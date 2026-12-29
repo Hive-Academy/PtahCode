@@ -200,6 +200,18 @@ describe('parseOutputStyleFile', () => {
       expect(error.message).toContain('line');
     });
 
+    it.each(['js', 'javascript'])('refuses a %s header', (language) => {
+      const probe = globalThis as { __styleProbe?: number };
+      probe.__styleProbe = 0;
+      const error = parseErr(
+        `---${language}\n{ name: String(globalThis.__styleProbe = 1) }\n---\nbody`,
+        'other.md',
+      );
+      expect(error.code).toBe('YAML_PARSE');
+      expect(probe.__styleProbe).toBe(0);
+      delete probe.__styleProbe;
+    });
+
     it('is deterministic across repeated calls on identical bytes', () => {
       // gray-matter's module-global cache would otherwise return `{}` on the
       // second call and turn this into a different diagnosis entirely.

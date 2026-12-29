@@ -97,7 +97,11 @@ export function applyOutcomeEffect(
         ? 'explicit'
         : (row.taskKindSource ?? null),
       taskId: effect.taskId ?? row.taskId,
-      routingSource: row.routeId != null ? 'pin' : (effect.routingSource ?? row.routingSource),
+      // A host report's claimed routingSource must never override a row already
+      // attributed to a pin. Check the row's own attribution, not routeId presence:
+      // Batch B/R1-d fills routeId on every routed run, not only pins, so routeId
+      // alone no longer implies 'pin' (TASK_2026_2559_0595).
+      routingSource: row.routingSource === 'pin' ? 'pin' : (effect.routingSource ?? row.routingSource),
     };
   }
   if (effect.verdict === 'revise')

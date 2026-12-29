@@ -7,11 +7,25 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import type { MemoryPartition } from '@ptah-extension/memory-contracts';
 import { eligibleChunkRowidsSql } from './memory-partition';
 import {
-  MAX_SCOPED_VECTOR_CANDIDATES,
+  codeVectorCandidates,
   prefilteredVectorCandidates,
-  scopedVectorCandidates,
 } from './scoped-vector-search';
-import type { CuratorLogger } from './sqlite-reader-deps.types';
+import type { VectorIndexHandle } from '@ptah-extension/persistence-sqlite';
+const handle: VectorIndexHandle = {
+  kind: 'memory',
+  table: 'memory_chunks_vec',
+  namespaceId: 1,
+  generation: 1,
+  selectionRevision: 0,
+  dim: 384,
+  space: {
+    providerId: 'local',
+    endpointId: 'local',
+    modelId: 'fixture',
+    dim: 384,
+    formatRevision: 'test',
+  },
+};
 import {
   createMemoryOwnershipFixture,
   type MemoryOwnershipFixture,
@@ -58,242 +72,44 @@ function fakeConnection(
   return { db };
 }
 
-function makeLogger(): jest.Mocked<Pick<CuratorLogger, 'debug'>> {
-  return { debug: jest.fn() };
-}
-
-/** One answer row as the single-pass statement returns it. */
-function answerRows(
-  inspected: number,
-  hits: ReadonlyArray<{ rowid: number; distance: number }>,
-): unknown[] {
-  if (hits.length === 0) return [{ inspected, rowid: null, distance: null }];
-  return hits.map((hit) => ({ inspected, ...hit }));
-}
-
-describe('scopedVectorCandidates', () => {
-  it('runs exactly one KNN pass, at the cap, per search', () => {
-    const requested: number[] = [];
-    const sql: string[] = [];
-    const connection = fakeConnection((...params) => {
-      requested.push(Number(params[1]));
-      const target = Number(params.at(-1));
-      const hits = Array.from(
-        { length: Math.floor(MAX_SCOPED_VECTOR_CANDIDATES * 0.05) },
-        (_, i) => ({ rowid: i + 1, distance: i }),
-      );
-      return answerRows(MAX_SCOPED_VECTOR_CANDIDATES, hits.slice(0, target));
-    }, sql);
-    const logger = makeLogger();
-    const rows = scopedVectorCandidates(
-      connection,
-      'code_symbols_vec',
-      Buffer.alloc(16),
-      20,
-      'JOIN code_symbols cs ON cs.rowid = candidates.rowid',
-      'cs.workspace_root = ?',
-      ['/small'],
-      logger,
-    );
-    expect(rows).toHaveLength(20);
-    expect(rows[0]).toEqual({ rowid: 1, distance: 0 });
-    expect(requested).toEqual([MAX_SCOPED_VECTOR_CANDIDATES]);
-    expect(sql).toHaveLength(1);
-    expect(sql[0]).toContain('embedding MATCH ? AND k = ?');
-    expect(sql[0]).not.toContain('vec_distance_l2');
-    expect(logger.debug).not.toHaveBeenCalled();
-  });
-
-  it('does not widen or re-query when the scope is rare', () => {
-    const requested: number[] = [];
-    const connection = fakeConnection((...params) => {
-      requested.push(Number(params[1]));
-      return answerRows(MAX_SCOPED_VECTOR_CANDIDATES, []);
-    });
-    expect(
-      scopedVectorCandidates(
-        connection,
-        'memory_chunks_vec',
-        Buffer.alloc(16),
-        100,
-        'JOIN memories m ON m.rowid = candidates.rowid',
-        'm.workspace_root = ?',
-        ['/rare'],
-        makeLogger(),
-      ),
-    ).toEqual([]);
-    expect(requested).toEqual([MAX_SCOPED_VECTOR_CANDIDATES]);
-  });
-
-  it('treats a KNN shorter than the cap as an exhausted table: exact, nothing logged', () => {
-    const connection = fakeConnection(() =>
-      answerRows(300, [{ rowid: 4, distance: 0.2 }]),
-    );
-    const logger = makeLogger();
-    expect(
-      scopedVectorCandidates(
-        connection,
-        'memory_chunks_vec',
-        Buffer.alloc(16),
-        20,
-        'JOIN memories m ON m.rowid = candidates.rowid',
-        'm.workspace_root IS ?',
-        ['/exhausted'],
-        logger,
-      ),
-    ).toEqual([{ rowid: 4, distance: 0.2 }]);
-    expect(logger.debug).not.toHaveBeenCalled();
-  });
-
-  it('returns partial hits at the cap and logs the shortfall once per scope', () => {
-    const connection = fakeConnection(() =>
-      answerRows(MAX_SCOPED_VECTOR_CANDIDATES, [
-        { rowid: 7, distance: 0.1 },
-        { rowid: 9, distance: 0.4 },
-      ]),
-    );
-    const logger = makeLogger();
-    const search = (scope: string) =>
-      scopedVectorCandidates(
-        connection,
-        'memory_chunks_vec',
-        Buffer.alloc(16),
-        20,
-        'JOIN memories m ON m.rowid = candidates.rowid',
-        'm.workspace_root IS ?',
-        [scope],
-        logger,
-      );
-
-    expect(search('/tiny-share')).toEqual([
-      { rowid: 7, distance: 0.1 },
-      { rowid: 9, distance: 0.4 },
-    ]);
-    expect(logger.debug).toHaveBeenCalledTimes(1);
-    expect(logger.debug).toHaveBeenCalledWith(
-      expect.stringContaining('candidate cap'),
-      {
-        table: 'memory_chunks_vec',
-        scopedHits: 2,
-        requested: 20,
-        candidatesInspected: MAX_SCOPED_VECTOR_CANDIDATES,
-      },
-    );
-
-    search('/tiny-share');
-    expect(logger.debug).toHaveBeenCalledTimes(1);
-
-    search('/another-tiny-share');
-    expect(logger.debug).toHaveBeenCalledTimes(2);
-  });
-});
-
-(nativeAvailable ? describe : describe.skip)(
-  'scopedVectorCandidates native recall',
+(nativeAvailable ? it : it.skip)(
+  'expands only eligible symbols and breaks boundary ties by id',
   () => {
-    it('keeps 50k-row, 5% workspace recall within the candidate cap', () => {
-      const Database = require('better-sqlite3');
-      const sqliteVec = require('sqlite-vec');
-      const db = new Database(':memory:');
-      try {
-        sqliteVec.load(db);
-        db.exec(
-          'CREATE TABLE code_symbols (workspace_root TEXT NOT NULL); CREATE VIRTUAL TABLE code_symbols_vec USING vec0(embedding float[1])',
-        );
-        const insert = db.prepare(
-          'INSERT INTO code_symbols (workspace_root) VALUES (?)',
-        );
-        const insertVec = db.prepare(
-          'INSERT INTO code_symbols_vec (rowid, embedding) VALUES (?, ?)',
-        );
-        db.transaction(() => {
-          for (let i = 0; i < 50_000; i++) {
-            const rowid = insert.run(
-              i % 20 === 0 ? '/target' : '/other',
-            ).lastInsertRowid;
-            // vec0 rejects a REAL rowid; bind it as an integer.
-            insertVec.run(
-              BigInt(rowid),
-              Buffer.from(new Float32Array([i]).buffer),
-            );
-          }
-        })();
-        const embedding = Buffer.from(new Float32Array([0]).buffer);
-        const actual = scopedVectorCandidates(
-          { db },
-          'code_symbols_vec',
-          embedding,
-          20,
-          'JOIN code_symbols cs ON cs.rowid = candidates.rowid',
-          'cs.workspace_root = ?',
-          ['/target'],
-          makeLogger(),
-        );
-        const exact = db
-          .prepare(
-            `SELECT v.rowid AS rowid FROM code_symbols_vec v
-        JOIN code_symbols cs ON cs.rowid = v.rowid WHERE cs.workspace_root = ?
-        ORDER BY vec_distance_l2(v.embedding, ?) LIMIT 20`,
-          )
-          .all('/target', embedding) as Array<{ rowid: number }>;
-        expect(actual.map((row) => row.rowid)).toEqual(
-          exact.map((row) => row.rowid),
-        );
-      } finally {
-        db.close();
+    const db: SqliteDatabase = new (require('better-sqlite3'))(':memory:');
+    try {
+      require('sqlite-vec').load(db);
+      db.exec(`CREATE TABLE code_symbols(id TEXT, workspace_root TEXT, text_hash TEXT);
+      CREATE TABLE code_vector_keys(vector_id INTEGER PRIMARY KEY, namespace_id INTEGER, text_hash TEXT);
+      CREATE VIRTUAL TABLE code_symbols_vec USING vec0(embedding FLOAT[384]);
+      INSERT INTO code_vector_keys VALUES (1,1,'a'),(2,1,'b'),(3,1,'c');
+      INSERT INTO code_symbols VALUES ('z','r','a'),('a','r','a'),('b','r','b'),('c','x','c'),('d','x','a');`);
+      for (const id of [1, 2, 3]) {
+        const buf = Buffer.alloc(1536);
+        buf.writeFloatLE(id === 3 ? 0 : 1);
+        db.prepare(
+          'INSERT INTO code_symbols_vec(rowid,embedding) VALUES (?,?)',
+        ).run(BigInt(id), buf);
       }
-    });
-
-    it('answers an empty scope with no rows and a small table exactly', () => {
-      const Database = require('better-sqlite3');
-      const sqliteVec = require('sqlite-vec');
-      const db = new Database(':memory:');
-      try {
-        sqliteVec.load(db);
-        db.exec(
-          'CREATE TABLE code_symbols (workspace_root TEXT NOT NULL); CREATE VIRTUAL TABLE code_symbols_vec USING vec0(embedding float[1])',
+      const code = {
+        ...handle,
+        kind: 'code',
+        table: 'code_symbols_vec',
+      } as const;
+      const search = (k: number, root?: string) =>
+        codeVectorCandidates({ db }, code, Buffer.alloc(1536), k, root).map(
+          (r) => r.rowid,
         );
-        const insert = db.prepare(
-          'INSERT INTO code_symbols (workspace_root) VALUES (?)',
-        );
-        const insertVec = db.prepare(
-          'INSERT INTO code_symbols_vec (rowid, embedding) VALUES (?, ?)',
-        );
-        for (let i = 0; i < 50; i++) {
-          const rowid = insert.run(
-            i % 2 === 0 ? '/even' : '/odd',
-          ).lastInsertRowid;
-          insertVec.run(
-            BigInt(rowid),
-            Buffer.from(new Float32Array([i]).buffer),
-          );
-        }
-        const embedding = Buffer.from(new Float32Array([0]).buffer);
-        const logger = makeLogger();
-        const search = (scope: string) =>
-          scopedVectorCandidates(
-            { db },
-            'code_symbols_vec',
-            embedding,
-            100,
-            'JOIN code_symbols cs ON cs.rowid = candidates.rowid',
-            'cs.workspace_root = ?',
-            [scope],
-            logger,
-          );
-        expect(search('/none')).toEqual([]);
-        const even = search('/even');
-        expect(even).toHaveLength(25);
-        expect(even[0]).toEqual({ rowid: 1, distance: 0 });
-        // 50 vectors < the cap: the table was exhausted, so no shortfall is logged.
-        expect(logger.debug).not.toHaveBeenCalled();
-      } finally {
-        db.close();
-      }
-    });
+      expect(search(1, 'r')).toEqual([2]);
+      expect(search(3, 'r')).toEqual([2, 3, 1]);
+      expect(search(5)).toEqual([4, 2, 3, 5, 1]);
+      expect(codeVectorCandidates({ db }, code, Buffer.alloc(4), 1)).toEqual(
+        [],
+      );
+    } finally {
+      db.close();
+    }
   },
 );
-
 describe('prefilteredVectorCandidates', () => {
   it('puts the eligible subquery inside the vec0 query, params in order', () => {
     const sql: string[] = [];
@@ -307,11 +123,17 @@ describe('prefilteredVectorCandidates', () => {
         null,
       ];
     }, sql);
-    const embedding = Buffer.alloc(16);
-    const rows = prefilteredVectorCandidates(connection, embedding, 7, {
-      sql: 'SELECT mc.rowid FROM memory_chunks mc WHERE mc.memory_id = ? AND mc.ord = ?',
-      params: ['m1', 0],
-    });
+    const embedding = Buffer.alloc(1536);
+    const rows = prefilteredVectorCandidates(
+      connection,
+      embedding,
+      7,
+      {
+        sql: 'SELECT mc.rowid FROM memory_chunks mc WHERE mc.memory_id = ? AND mc.ord = ?',
+        params: ['m1', 0],
+      },
+      handle,
+    );
     expect(rows).toEqual([
       { rowid: 3, distance: 0.1 },
       { rowid: 5, distance: 0.2 },
@@ -332,8 +154,20 @@ describe('prefilteredVectorCandidates', () => {
       return [];
     });
     const eligible = { sql: 'SELECT 1', params: [] };
-    prefilteredVectorCandidates(connection, Buffer.alloc(4), 0, eligible);
-    prefilteredVectorCandidates(connection, Buffer.alloc(4), 500, eligible);
+    prefilteredVectorCandidates(
+      connection,
+      Buffer.alloc(1536),
+      0,
+      eligible,
+      handle,
+    );
+    prefilteredVectorCandidates(
+      connection,
+      Buffer.alloc(1536),
+      500,
+      eligible,
+      handle,
+    );
     expect(ks).toEqual([1, 100]);
   });
 });
@@ -427,6 +261,7 @@ describe('prefilteredVectorCandidates', () => {
         query,
         5,
         eligibleChunkRowidsSql(partition, 'search'),
+        handle,
       );
       // Distances: ord 6 = 1, ord 5 = 2, ord 4 = 3, base chunk = 3.5, ord 3 = 4.
       const expected = [
@@ -451,6 +286,7 @@ describe('prefilteredVectorCandidates', () => {
         query,
         100,
         eligibleChunkRowidsSql(partition, 'search'),
+        handle,
       );
       const found = rows.map((row) => row.rowid);
       expect(found).toEqual(bruteForce(partition, 100));

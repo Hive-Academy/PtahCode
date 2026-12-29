@@ -1,3 +1,4 @@
+import { selectedRoute } from './providers/workspace-embedding-settings';
 /**
  * Message handling for the SQLite search utility process. Transport-free so it
  * can be driven by a test; `search-worker.ts` wires it to Electron's
@@ -11,7 +12,11 @@
  */
 import { NoopTracer } from '@ptah-extension/vscode-core';
 import type { MemoryPartition } from '@ptah-extension/memory-contracts';
-import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import {
+  type SqliteDatabase,
+  VectorIndexReader,
+} from '@ptah-extension/persistence-sqlite';
+import { localSpace } from './scoped-vector-search';
 import { CodeSymbolStore } from './code-symbol.store';
 import { MemorySearchService } from './memory-search.service';
 import { MemoryStore } from './memory.store';
@@ -199,6 +204,19 @@ export class SearchWorkerRuntime {
     };
     const vecStatus: VecAvailability = { available: vecLoaded };
     const bridge = new HostBridgeEmbedder({
+      lookup: (kind, root) => {
+        const selected = selectedRoute(db, root, kind);
+        if (selected) return selected;
+        const reader = new VectorIndexReader(db);
+        const route = reader.lookup(
+          localSpace({
+            dim: message.embedderDim,
+            modelId: message.embedderModelId,
+          }),
+          kind,
+        );
+        return route && reader.resolve(route)?.kind === kind ? route : null;
+      },
       dim: message.embedderDim,
       modelId: message.embedderModelId,
       canRerank: message.rerankAvailable,
@@ -207,7 +225,14 @@ export class SearchWorkerRuntime {
     });
     const memoryStore = new MemoryStore(logger, connection, bridge, vecStatus);
     const observationQueue = new ObservationQueueStore(logger, connection);
-    const symbols = new CodeSymbolStore(logger, connection, bridge, vecStatus);
+    const symbols = new CodeSymbolStore(
+      logger,
+      connection,
+      bridge,
+      vecStatus,
+      null,
+      bridge,
+    );
     // Hybrid symbol search in the main process repairs stale vec rows; this
     // connection cannot write, so it only honours the persisted stale marker.
     symbols.enableReadOnlySearch();
@@ -280,6 +305,8 @@ export class SearchWorkerRuntime {
       state.observationQueue,
       state.vecStatus,
       new NoopTracer(),
+      null,
+      state.bridge,
     );
   }
 
@@ -311,7 +338,9 @@ export class SearchWorkerRuntime {
       return;
     }
     try {
-      const result = await this.run(state, query, deadlineMs);
+      const result = await state.bridge.withRequest(query, () =>
+        this.run(state, query, deadlineMs),
+      );
       this.options.post({ kind: 'result', id: query.id, result });
     } catch (error: unknown) {
       const text = error instanceof Error ? error.message : String(error);

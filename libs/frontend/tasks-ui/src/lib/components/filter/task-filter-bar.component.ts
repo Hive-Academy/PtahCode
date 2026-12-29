@@ -5,6 +5,7 @@ import {
   inject,
   input,
   output,
+  signal,
 } from '@angular/core';
 import { Filter, LucideAngularModule, X } from 'lucide-angular';
 import {
@@ -124,14 +125,18 @@ export interface TaskFilterChip {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <details class="dropdown" [attr.data-testid]="'facet-menu-' + testId()">
+    <details
+      class="dropdown"
+      [attr.data-testid]="'facet-menu-' + testId()"
+      (toggle)="positionMenu($event)"
+    >
       <!-- summary is not in the app's global focus-visible rule (which lists
            button/input/select/textarea/a), so the ring is declared here rather
            than left to the browser's own — otherwise tabbing along this bar
            flips between two different focus styles. Same colour source as the
            global rule: the theme's secondary. -->
       <summary
-        class="btn btn-ghost btn-sm gap-1 border border-surface-border text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+        class="btn btn-ghost btn-sm gap-1 border border-surface-border text-sm text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
         [class.btn-active]="selectedCount() > 0"
         [class.font-normal]="selectedCount() === 0"
         [class.font-semibold]="selectedCount() > 0"
@@ -152,11 +157,13 @@ export interface TaskFilterChip {
            is not knowable here. dropdown-end would be a fixed guess that is
            wrong roughly half the time; a clamp is right at every width. -->
       <ul
-        class="dropdown-content menu menu-sm z-30 mt-1 w-[min(15rem,calc(100vw-1rem))] flex-nowrap overflow-y-auto max-h-72 rounded-box border border-surface-border bg-surface-2 p-1 text-base-content shadow-[var(--elev-shadow-raised)]"
+        class="dropdown-content menu menu-sm z-30 mt-1 w-[min(15rem,calc(100vw-1rem))] flex-nowrap overflow-y-auto max-h-72 rounded-box border border-surface-border bg-surface-2 p-1 text-base-content shadow-[var(--elev-shadow-raised)] compact:max-h-[50dvh]"
       >
         @for (option of options(); track option.key) {
           <li>
-            <label class="flex cursor-pointer items-center gap-2 py-1">
+            <label
+              class="flex cursor-pointer items-center gap-2 py-1 compact:min-h-11"
+            >
               <input
                 type="checkbox"
                 ptahCheckbox
@@ -184,6 +191,38 @@ export interface TaskFilterChip {
   `,
 })
 export class TaskFacetMenuComponent {
+  protected positionMenu(event: Event): void {
+    const details = event.target;
+    if (!(details instanceof HTMLDetailsElement)) return;
+    const menu = details.querySelector<HTMLElement>('.dropdown-content');
+    const view = details.ownerDocument.defaultView;
+    if (!menu || !view) return;
+    if (
+      !details.open ||
+      view.innerWidth >= 1024 ||
+      (view.innerWidth >= 640 && view.innerHeight >= 500)
+    ) {
+      menu.style.removeProperty('position');
+      menu.style.removeProperty('left');
+      menu.style.removeProperty('top');
+      return;
+    }
+    const trigger = details.querySelector('summary')?.getBoundingClientRect();
+    if (!trigger) return;
+    const bounds = menu.getBoundingClientRect();
+    const left = Math.max(
+      8,
+      Math.min(trigger.left, view.innerWidth - bounds.width - 8),
+    );
+    let top = trigger.bottom + 4;
+    if (top + bounds.height > view.innerHeight - 8)
+      top = trigger.top - bounds.height - 4;
+    top = Math.max(8, Math.min(top, view.innerHeight - bounds.height - 8));
+    menu.style.position = 'fixed';
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
   public readonly label = input.required<string>();
   public readonly testId = input.required<string>();
   public readonly options = input.required<readonly TaskFacetOption[]>();
@@ -264,6 +303,31 @@ export class TaskFacetMenuComponent {
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
+  styles: `
+    @media (max-width: 639.98px),
+      (max-height: 499.98px) and (max-width: 1023.98px) {
+      .filter-options:not(.is-open) {
+        display: none;
+      }
+      .filter-options.is-open {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        width: 100%;
+      }
+    }
+    @media (min-width: 640px) and (max-width: 1023.98px) and (max-height: 499.98px) {
+      :host {
+        width: auto !important;
+        flex: 1 1 0% !important;
+      }
+      input[data-testid='task-filter-text'] {
+        width: auto !important;
+        flex: 1 1 180px !important;
+      }
+    }
+  `,
   template: `
     <div
       class="flex min-w-0 flex-col gap-2 text-base-content"
@@ -276,7 +340,7 @@ export class TaskFacetMenuComponent {
              modifier is still allowed, because it carries no information. -->
         <lucide-angular
           [img]="FilterIcon"
-          class="h-4 w-4 shrink-0 text-base-content-muted"
+          class="h-4 w-4 shrink-0 text-base-content-muted compact:hidden"
           aria-hidden="true"
         />
 
@@ -284,7 +348,7 @@ export class TaskFacetMenuComponent {
           type="search"
           ptahInput
           size="sm"
-          class="min-w-[180px] max-w-[330px] flex-1"
+          class="min-w-[180px] max-w-[330px] flex-1 compact:min-w-0 compact:max-w-none compact:w-full compact:flex-none"
           placeholder="Find by id, title, text"
           aria-label="Filter tasks by text"
           data-testid="task-filter-text"
@@ -292,184 +356,227 @@ export class TaskFacetMenuComponent {
           (input)="onText($event)"
         />
 
-        <ptah-task-facet-menu
-          label="Status"
-          testId="status"
-          [options]="statusOptions()"
-          [selectedCount]="filter().statuses.length"
-          (picked)="filterChange.emit($event.next)"
-        />
-        <ptah-task-facet-menu
-          label="Type"
-          testId="type"
-          [options]="typeOptions()"
-          [selectedCount]="filter().types.length"
-          (picked)="filterChange.emit($event.next)"
-        />
-        <ptah-task-facet-menu
-          label="Estimate"
-          testId="estimate"
-          [options]="estimateOptions()"
-          [selectedCount]="estimateSelectedCount()"
-          (picked)="filterChange.emit($event.next)"
-        />
-        <ptah-task-facet-menu
-          label="Label"
-          testId="label"
-          [options]="labelOptions()"
-          [selectedCount]="filter().labels.length"
-          emptyText="No task on the board carries a label yet."
-          (picked)="filterChange.emit($event.next)"
-        />
-        <ptah-task-facet-menu
-          label="Executor"
-          testId="executor"
-          [options]="executorOptions()"
-          [selectedCount]="filter().executors.length"
-          emptyText="No task on the board names an executor yet."
-          (picked)="filterChange.emit($event.next)"
-        />
-        <ptah-task-facet-menu
-          label="Structure"
-          testId="parentage"
-          [options]="parentageOptions()"
-          [selectedCount]="filter().parentage.length"
-          (picked)="filterChange.emit($event.next)"
-        />
-        <ptah-task-facet-menu
-          label="Relations"
-          testId="relations"
-          [options]="relationOptions()"
-          [selectedCount]="relationSelectedCount()"
-          (picked)="filterChange.emit($event.next)"
-        />
-
-        <!-- ANY/ALL. Only rendered once a second label is selected: with one
-             label the two modes are identical, and a control whose two states
-             do the same thing teaches the user the wrong thing about it. -->
-        @if (filter().labels.length > 1) {
-          <div
-            class="join"
-            role="group"
-            aria-label="How multiple labels are combined"
-            data-testid="task-filter-labels-mode"
-          >
-            @for (mode of labelModes; track mode.value) {
-              <button
-                type="button"
-                ptahButton
-                variant="secondary"
-                size="sm"
-                [selected]="filter().labelsMode === mode.value"
-                selectedAs="none"
-                class="join-item font-normal"
-                [attr.aria-pressed]="filter().labelsMode === mode.value"
-                [title]="mode.title"
-                (click)="onLabelsMode(mode.value)"
-              >
-                {{ mode.label }}
-              </button>
-            }
-          </div>
-        }
-
-        <div class="flex-1"></div>
-
-        <label class="flex cursor-pointer items-center gap-1">
-          <input
-            type="checkbox"
-            ptahCheckbox
-            size="sm"
-            data-testid="task-filter-issues"
-            [checked]="filter().hasValidationIssues"
-            (change)="onIssuesToggle($event)"
-          />
-          <span class="text-sm">Warnings only</span>
-        </label>
-
-        <label
-          class="flex cursor-pointer items-center gap-1"
-          title="Show tasks retired in Review stale tasks. They stay hidden by default."
-        >
-          <input
-            type="checkbox"
-            ptahCheckbox
-            size="sm"
-            data-testid="task-filter-archived"
-            [checked]="filter().showArchived"
-            (change)="onShowArchivedToggle($event)"
-          />
-          <span class="text-sm">Show archived</span>
-          @if (!filter().showArchived && resolvedArchivedCount() > 0) {
-            <span
-              class="text-xs tabular-nums text-base-content-muted"
-              data-testid="task-filter-archived-count"
-              >({{ resolvedArchivedCount() }})</span
-            >
-          }
-        </label>
-
-        <label class="flex items-center gap-1">
-          <span class="text-sm text-base-content-muted">Sort</span>
-          <select
-            ptahSelect
-            size="sm"
-            aria-label="Sort tasks by"
-            data-testid="task-sort-field"
-            [value]="sort().field"
-            (change)="onSortField($event)"
-          >
-            @for (field of sortFields; track field.value) {
-              <option
-                [value]="field.value"
-                [selected]="field.value === sort().field"
-              >
-                {{ field.label }}
-              </option>
-            }
-          </select>
-        </label>
-        <button
-          type="button"
-          ptahIconButton
-          variant="secondary"
-          [label]="sortDirectionLabel()"
-          data-testid="task-sort-direction"
-          (click)="onSortDirection()"
-        >
-          {{ sort().direction === 'asc' ? '↑' : '↓' }}
-        </button>
-
-        <!-- The second number appears only while a filter is hiding something,
-             the same rule the column counter states and follows one row below.
-             At rest "181 of 181" is noise; the board size is the useful fact. -->
-        <span
-          class="text-sm tabular-nums text-base-content-muted"
-          data-testid="task-filter-count"
-          [title]="countTitle()"
-        >
-          @if (active()) {
-            {{ matchedCount() }} of {{ totalIndexed() }}
-          } @else {
-            {{ totalIndexed() }}
-          }
-        </span>
-
         <button
           type="button"
           ptahButton
-          variant="ghost"
-          data-testid="task-filter-clear"
-          [disabled]="!active()"
-          [title]="
-            active()
-              ? 'Remove every filter'
-              : 'No filter is active, so there is nothing to clear'
-          "
-          (click)="filterChange.emit(EMPTY_FILTER)"
+          variant="secondary"
+          class="!hidden compact:!inline-flex"
+          data-testid="task-filter-toggle"
+          [attr.aria-expanded]="filtersOpen()"
+          aria-controls="task-filter-options"
+          (click)="filtersOpen.set(!filtersOpen())"
         >
-          Clear
+          Filters
+          @if (activeControlCount() > 0) {
+            ({{ activeControlCount() }})
+          }
         </button>
+
+        @if (filter().text.trim()) {
+          <span
+            class="hidden text-sm tabular-nums text-base-content-muted compact:inline"
+            data-testid="task-filter-count-compact"
+          >
+            {{ matchedCount() }} of {{ totalIndexed() }}
+          </span>
+          <button
+            type="button"
+            ptahButton
+            variant="ghost"
+            class="!hidden compact:!inline-flex"
+            data-testid="task-filter-clear-compact"
+            (click)="filterChange.emit(EMPTY_FILTER)"
+          >
+            Clear
+          </button>
+        }
+
+        <div
+          id="task-filter-options"
+          class="filter-options contents"
+          [class.is-open]="filtersOpen()"
+        >
+          <ptah-task-facet-menu
+            label="Status"
+            testId="status"
+            [options]="statusOptions()"
+            [selectedCount]="filter().statuses.length"
+            (picked)="filterChange.emit($event.next)"
+          />
+          <ptah-task-facet-menu
+            label="Type"
+            testId="type"
+            [options]="typeOptions()"
+            [selectedCount]="filter().types.length"
+            (picked)="filterChange.emit($event.next)"
+          />
+          <ptah-task-facet-menu
+            label="Estimate"
+            testId="estimate"
+            [options]="estimateOptions()"
+            [selectedCount]="estimateSelectedCount()"
+            (picked)="filterChange.emit($event.next)"
+          />
+          <ptah-task-facet-menu
+            label="Label"
+            testId="label"
+            [options]="labelOptions()"
+            [selectedCount]="filter().labels.length"
+            emptyText="No task on the board carries a label yet."
+            (picked)="filterChange.emit($event.next)"
+          />
+          <ptah-task-facet-menu
+            label="Executor"
+            testId="executor"
+            [options]="executorOptions()"
+            [selectedCount]="filter().executors.length"
+            emptyText="No task on the board names an executor yet."
+            (picked)="filterChange.emit($event.next)"
+          />
+          <ptah-task-facet-menu
+            label="Structure"
+            testId="parentage"
+            [options]="parentageOptions()"
+            [selectedCount]="filter().parentage.length"
+            (picked)="filterChange.emit($event.next)"
+          />
+          <ptah-task-facet-menu
+            label="Relations"
+            testId="relations"
+            [options]="relationOptions()"
+            [selectedCount]="relationSelectedCount()"
+            (picked)="filterChange.emit($event.next)"
+          />
+
+          <!-- ANY/ALL. Only rendered once a second label is selected: with one
+             label the two modes are identical, and a control whose two states
+             do the same thing teaches the user the wrong thing about it. -->
+          @if (filter().labels.length > 1) {
+            <div
+              class="join"
+              role="group"
+              aria-label="How multiple labels are combined"
+              data-testid="task-filter-labels-mode"
+            >
+              @for (mode of labelModes; track mode.value) {
+                <button
+                  type="button"
+                  ptahButton
+                  variant="secondary"
+                  size="sm"
+                  [selected]="filter().labelsMode === mode.value"
+                  selectedAs="none"
+                  class="join-item font-normal"
+                  [attr.aria-pressed]="filter().labelsMode === mode.value"
+                  [title]="mode.title"
+                  (click)="onLabelsMode(mode.value)"
+                >
+                  {{ mode.label }}
+                </button>
+              }
+            </div>
+          }
+
+          <div class="flex-1"></div>
+
+          <label
+            class="flex cursor-pointer items-center gap-1 compact:min-h-11"
+          >
+            <input
+              type="checkbox"
+              ptahCheckbox
+              size="sm"
+              data-testid="task-filter-issues"
+              [checked]="filter().hasValidationIssues"
+              (change)="onIssuesToggle($event)"
+            />
+            <span class="text-sm">Warnings only</span>
+          </label>
+
+          <label
+            class="flex cursor-pointer items-center gap-1 compact:min-h-11"
+            title="Show tasks retired in Review stale tasks. They stay hidden by default."
+          >
+            <input
+              type="checkbox"
+              ptahCheckbox
+              size="sm"
+              data-testid="task-filter-archived"
+              [checked]="filter().showArchived"
+              (change)="onShowArchivedToggle($event)"
+            />
+            <span class="text-sm">Show archived</span>
+            @if (!filter().showArchived && resolvedArchivedCount() > 0) {
+              <span
+                class="text-xs tabular-nums text-base-content-muted"
+                data-testid="task-filter-archived-count"
+                >({{ resolvedArchivedCount() }})</span
+              >
+            }
+          </label>
+
+          <label class="flex items-center gap-1">
+            <span class="text-sm text-base-content-muted">Sort</span>
+            <select
+              ptahSelect
+              size="sm"
+              aria-label="Sort tasks by"
+              data-testid="task-sort-field"
+              [value]="sort().field"
+              (change)="onSortField($event)"
+            >
+              @for (field of sortFields; track field.value) {
+                <option
+                  [value]="field.value"
+                  [selected]="field.value === sort().field"
+                >
+                  {{ field.label }}
+                </option>
+              }
+            </select>
+          </label>
+          <button
+            type="button"
+            ptahIconButton
+            variant="secondary"
+            [label]="sortDirectionLabel()"
+            data-testid="task-sort-direction"
+            (click)="onSortDirection()"
+          >
+            {{ sort().direction === 'asc' ? '↑' : '↓' }}
+          </button>
+
+          <!-- The second number appears only while a filter is hiding something,
+             the same rule the column counter states and follows one row below.
+             At rest "181 of 181" is noise; the board size is the useful fact. -->
+          <span
+            class="text-sm tabular-nums text-base-content-muted"
+            data-testid="task-filter-count"
+            [title]="countTitle()"
+          >
+            @if (active()) {
+              {{ matchedCount() }} of {{ totalIndexed() }}
+            } @else {
+              {{ totalIndexed() }}
+            }
+          </span>
+
+          <button
+            type="button"
+            ptahButton
+            variant="ghost"
+            data-testid="task-filter-clear"
+            [disabled]="!active()"
+            [title]="
+              active()
+                ? 'Remove every filter'
+                : 'No filter is active, so there is nothing to clear'
+            "
+            (click)="filterChange.emit(EMPTY_FILTER)"
+          >
+            Clear
+          </button>
+        </div>
       </div>
 
       <!-- Active facet values, each removable on its own (FR-C1.6) -->
@@ -489,7 +596,7 @@ export class TaskFacetMenuComponent {
                    chip is as wide as its content and pushes the whole bar into
                    a horizontal scroll. -->
               <span
-                class="inline-flex h-8 max-w-full items-center gap-1 rounded-badge border pl-3 text-sm"
+                class="inline-flex h-8 max-w-full items-center gap-1 rounded-badge border pl-3 text-sm compact:min-h-11"
                 [class]="chip.classes"
               >
                 <span class="shrink-0 font-normal">{{ chip.facet }}</span>
@@ -524,7 +631,7 @@ export class TaskFacetMenuComponent {
                 }
                 <button
                   type="button"
-                  class="flex h-8 w-8 shrink-0 items-center justify-center rounded-badge focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-base-content"
+                  class="flex h-8 w-8 shrink-0 items-center justify-center rounded-badge focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-base-content compact:h-11 compact:w-11"
                   [attr.aria-label]="chip.removeLabel"
                   [title]="chip.removeLabel"
                   (click)="filterChange.emit(chip.next)"
@@ -540,6 +647,8 @@ export class TaskFacetMenuComponent {
   `,
 })
 export class TaskFilterBarComponent {
+  protected readonly filtersOpen = signal(false);
+  protected readonly activeControlCount = computed(() => this.chips().length);
   public readonly filter = input.required<TaskFilterSpec>();
   public readonly sort = input.required<TaskSortSpec>();
   /** Canonical display texts, first-seen order — the graph's label union. */

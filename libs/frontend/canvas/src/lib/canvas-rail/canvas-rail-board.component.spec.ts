@@ -1,3 +1,4 @@
+import { PortalModule } from '@angular/cdk/portal';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NgTemplateOutlet } from '@angular/common';
@@ -32,6 +33,8 @@ import {
   PreviousSessionsDialogService,
   RailTranscriptRetentionCoordinator,
   RecentSessionsStore,
+  SessionAgentRosterService,
+  SessionAgentTrayService,
   SessionInspectorStore,
   SessionOrganizerService,
   SessionRowActionsService,
@@ -40,10 +43,18 @@ import {
 import { ChildTabCloseService } from '@ptah-extension/chat-state';
 import { SessionInspectorComponent } from '@ptah-extension/chat/inspector';
 import {
+  AppStateManager,
   AuthStateService,
+  ClaudeRpcService,
+  LAYOUT_BREAKPOINT_QUERIES,
+  ModelStateService,
+  NavigationDrawerService,
   PlanLimitsStore,
   SURFACE_ACTIVE,
+  VSCodeService,
+  WallClockService,
 } from '@ptah-extension/core';
+import { PTAH_CLOCK, PtahIconButtonDirective } from '@ptah-extension/ui';
 import {
   AgentMonitorStore,
   BackgroundAgentStore,
@@ -61,7 +72,9 @@ import { CanvasLayoutService } from '../canvas-layout.service';
 import { CanvasLayoutPersistenceService } from '../canvas-layout-persistence.service';
 import { CanvasRenderMetricsService } from '../canvas-render-metrics.service';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
-import { RUNNING_CAP_MESSAGE } from '../canvas-running-cap';
+import { runningCapMessage } from '../canvas-running-cap';
+
+const RUNNING_CAP_MESSAGE = runningCapMessage(15);
 import { CanvasInspectorDockComponent } from './canvas-inspector-dock.component';
 import { CanvasRailBoardComponent } from './canvas-rail-board.component';
 import { CanvasRailCardComponent } from './canvas-rail-card.component';
@@ -118,15 +131,21 @@ class RailStub {
         : group.roots.map(({ tile }) => tile),
     );
   });
-  readonly tree = computed(() => buildRailTree({
-    tiles: this.tiles(),
-    parents: new Map(),
-    states: this.states(),
-    // The Board supplies this flat fixture in display-sort order.
-    sort: 'recent',
-    activity: (id) => this.tiles().length - this.tiles().findIndex((tile) => tile.tabId === id),
-  }));
-  readonly visibleIds = jest.fn(() => this.displayedTiles().map(({ tabId }) => tabId));
+  readonly tree = computed(() =>
+    buildRailTree({
+      tiles: this.tiles(),
+      parents: new Map(),
+      states: this.states(),
+      // The Board supplies this flat fixture in display-sort order.
+      sort: 'recent',
+      activity: (id) =>
+        this.tiles().length -
+        this.tiles().findIndex((tile) => tile.tabId === id),
+    }),
+  );
+  readonly visibleIds = jest.fn(() =>
+    this.displayedTiles().map(({ tabId }) => tabId),
+  );
   readonly layoutKey = jest.fn(() => this.tree().shapeKey);
   readonly consumedTileIds = jest.fn(() => new Set(this.tree().completeOrder));
   private readonly methods = railViewMethods();
@@ -137,8 +156,11 @@ class RailStub {
   readonly focusClearFinishedTrigger = this.methods.focusClearFinishedTrigger;
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   readonly focusRow = jest.fn((id: string) => {
-    const card = [...this.element.nativeElement.querySelectorAll<HTMLElement>('[data-rail-card]')]
-      .find((node) => node.dataset['tabId'] === id);
+    const card = [
+      ...this.element.nativeElement.querySelectorAll<HTMLElement>(
+        '[data-rail-card]',
+      ),
+    ].find((node) => node.dataset['tabId'] === id);
     card?.querySelector<HTMLElement>('.rc-select')?.focus();
   });
   readonly workspacePath = input('');
@@ -279,6 +301,7 @@ class FocusStub {
   readonly closeSplitRequested = output<'left' | 'right'>();
   readonly closePaneRequested = output<'left' | 'right'>();
   readonly swapPanesRequested = output<'left' | 'right'>();
+  readonly toggleDetailsRequested = output<HTMLElement>();
 }
 @Component({
   selector: 'ptah-session-inspector',
@@ -293,7 +316,11 @@ class FocusStub {
       </button>
       <ng-content select="[inspectorRailAgents]" />
     } @else {
-      <div [attr.role]="presentation() === 'sheet' ? 'dialog' : null">
+      <div
+        [attr.role]="
+          presentation() === 'sheet' && ownsModal() ? 'dialog' : null
+        "
+      >
         <button
           data-inspector-close
           aria-expanded="true"
@@ -314,6 +341,7 @@ class FocusStub {
 class InspectorStub {
   readonly tabId = input.required<string>();
   readonly presentation = input('embedded');
+  readonly ownsModal = input(true);
   readonly sessionTitle = input('');
   readonly sessionStatus = input('');
   readonly workflow = input<string | null>(null);
@@ -328,6 +356,7 @@ class InspectorStub {
   readonly limitSummary = input<unknown>();
   readonly laneRequested = output<string>();
   readonly agentSelected = output<string>();
+  readonly reviewRequested = output<void>();
   readonly closeRequested = output<void>();
 }
 
@@ -401,6 +430,9 @@ describe('CanvasRailBoardComponent actions', () => {
     Object.assign(instance, {
       store: {
         canStartRunningSession: () => true,
+        showsStartBlock: () => false,
+        runningLimit: () => 15,
+        runningCapMessage: () => RUNNING_CAP_MESSAGE,
         canAddTile: () => true,
         addTile,
         focusTile: (id: string) => {
@@ -416,9 +448,15 @@ describe('CanvasRailBoardComponent actions', () => {
       railStates: () => new Map<string, CompactRailState>(),
       railView: signal({
         ...railViewMethods(),
-        tree: signal(buildRailTree<CanvasTile>({
-          tiles: [], parents: new Map(), states: new Map(), sort: 'manual', activity: () => undefined,
-        })),
+        tree: signal(
+          buildRailTree<CanvasTile>({
+            tiles: [],
+            parents: new Map(),
+            states: new Map(),
+            sort: 'manual',
+            activity: () => undefined,
+          }),
+        ),
         visibleIds: jest.fn((): readonly string[] => []),
         layoutKey: jest.fn(() => ''),
         consumedTileIds: jest.fn((): ReadonlySet<string> => new Set()),
@@ -427,6 +465,7 @@ describe('CanvasRailBoardComponent actions', () => {
       activeSide: signal<'left' | 'right'>('left'),
       visualOrder: signal<readonly ('left' | 'right')[]>(['left', 'right']),
       splitDisplayed: () => false,
+      splitVisible: () => false,
       anchor: jest.fn(),
       newSessionRequested: { emit: jest.fn() },
       host: { nativeElement: document.createElement('div') },
@@ -466,6 +505,9 @@ describe('CanvasRailBoardComponent actions', () => {
       Object.assign(instance, {
         store: {
           canStartRunningSession: () => canStart,
+          showsStartBlock: () => !canStart,
+          runningLimit: () => 15,
+          runningCapMessage: () => RUNNING_CAP_MESSAGE,
           canAddTile: () => canAdd,
           addTile,
         },
@@ -494,11 +536,17 @@ describe('CanvasRailBoardComponent rendering', () => {
     surface?: WritableSignal<boolean>,
     realCard = false,
     realFocus = false,
+    isElectron = false,
+    realInspector = false,
   ) {
     sourceState.set('idle');
-    jest.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
-      return (this.matches('[data-rail-card]') ? [this.getBoundingClientRect()] : []) as unknown as DOMRectList;
-    });
+    jest
+      .spyOn(HTMLElement.prototype, 'getClientRects')
+      .mockImplementation(function (this: HTMLElement) {
+        return (this.matches('[data-rail-card]')
+          ? [this.getBoundingClientRect()]
+          : []) as unknown as DOMRectList;
+      });
     jest
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function (this: HTMLElement) {
@@ -528,6 +576,8 @@ describe('CanvasRailBoardComponent rendering', () => {
       ),
     );
     const canStart = signal(true);
+    // True while the passive text waits for its short delay.
+    const holdBlock = signal(false);
     const focused = signal<string | null>(initialFocus);
     const needsYou = signal<Record<string, number>>({});
     const board = signal<{
@@ -579,9 +629,14 @@ describe('CanvasRailBoardComponent rendering', () => {
       boardFor: () => board(),
       runningSessionCount: () => 0,
       canStartRunningSession: () => canStart(),
+      showsStartBlock: () => !canStart() && !holdBlock(),
+      runningLimit: () => 15,
+      runningCapMessage: () => RUNNING_CAP_MESSAGE,
       canAddTile: () => true,
       revealRequest: signal<RailRevealRequest | null>(null),
-      focusTile: jest.fn((id: string, _options?: { reveal?: boolean }) => focused.set(id)),
+      focusTile: jest.fn((id: string, _options?: { reveal?: boolean }) =>
+        focused.set(id),
+      ),
       setRailCollapsed,
       setRailDensity,
       setRailSort,
@@ -653,17 +708,42 @@ describe('CanvasRailBoardComponent rendering', () => {
         {
           provide: SessionInspectorStore,
           useValue: {
-            modelFor: (id: string) => () => ({
-              needsYouCount: needsYou()[id] ?? 0,
-            }),
+            modelFor: (id: string) => () =>
+              realInspector
+                ? {
+                    tabId: id,
+                    sessionId: null,
+                    orchestrator: {
+                      model: null,
+                      state: { kind: 'idle' },
+                      contextPercent: null,
+                      contextWindow: null,
+                      tokens: null,
+                      cost: null,
+                      turns: null,
+                      requests: [],
+                    },
+                    agents: { status: 'unknown', data: null },
+                    requests: [],
+                    needsYouCount: needsYou()[id] ?? 0,
+                  }
+                : {
+                    needsYouCount: needsYou()[id] ?? 0,
+                  },
+            answerMissed: () => false,
+            clearAnswerMiss: jest.fn(),
           },
         },
         ...(surface ? [{ provide: SURFACE_ACTIVE, useValue: surface }] : []),
+        ...(isElectron
+          ? [{ provide: VSCodeService, useValue: { isElectron: true } }]
+          : []),
         {
           provide: TabManagerService,
           useValue: {
             onTabClosed: () => () => undefined,
             activeTabId: () => focused(),
+            backgroundTabsRevision: () => 0,
             findTabByIdAcrossWorkspaces: (id: string) => ({
               tab: {
                 title: id,
@@ -693,10 +773,22 @@ describe('CanvasRailBoardComponent rendering', () => {
     });
     TestBed.overrideComponent(CanvasInspectorDockComponent, {
       set: {
-        imports: [InspectorStub, NgTemplateOutlet, SplitHandleComponent],
+        imports: [
+          realInspector ? SessionInspectorComponent : InspectorStub,
+          NgTemplateOutlet,
+          SplitHandleComponent,
+        ],
         schemas: [NO_ERRORS_SCHEMA],
       },
     });
+    if (realInspector) {
+      TestBed.overrideComponent(SessionInspectorComponent, {
+        set: {
+          imports: [NgTemplateOutlet, PtahIconButtonDirective],
+          schemas: [NO_ERRORS_SCHEMA],
+        },
+      });
+    }
     if (realFocus) {
       // The real focus area renders its own markup; its header, lane tabs and lane view stay inert.
       TestBed.overrideComponent(CanvasFocusAreaComponent, {
@@ -732,6 +824,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       writeFailed,
       store,
       canStart,
+      holdBlock,
       dialogOpen,
       metrics: TestBed.inject(CanvasRenderMetricsService),
     };
@@ -838,7 +931,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       'utf8',
     );
     expect(source).toMatch(
-      /<section[^>]*data-testid="canvas-tile"[^>]*\[animate\.enter\]="splitDisplayed\(\) \? 'rail-pane-enter' : ''"/,
+      /<section[^>]*data-testid="canvas-tile"[^>]*\[animate\.enter\]="splitVisible\(\) \? 'rail-pane-enter' : ''"/,
     );
     expect(source).toMatch(
       /\[data-testid=['"]rail-pane-container['"]\]:has\(> \.rail-pane-enter\) \{\s*overflow: clip;\s*\}/,
@@ -1164,7 +1257,9 @@ describe('CanvasRailBoardComponent rendering', () => {
     const { fixture, width } = mount();
     width.set(1200);
     fixture.detectChanges();
-    expect(dockParts(fixture.nativeElement).aside?.getAttribute('role')).toBe('dialog');
+    expect(dockParts(fixture.nativeElement).aside?.getAttribute('role')).toBe(
+      'dialog',
+    );
     expect(dockParts(fixture.nativeElement).separator).toBeNull();
     width.set(1264);
     fixture.detectChanges();
@@ -2161,6 +2256,21 @@ describe('CanvasRailBoardComponent rendering', () => {
     expect(store.setRailCollapsed).not.toHaveBeenCalled();
   });
 
+  it('0 tiles: the hero shows no reason while the passive text waits for its delay', async () => {
+    const { fixture, canStart, holdBlock } = mount(true, 0);
+    await completeDeferBlocks(fixture);
+    const hero = () =>
+      fixture.debugElement.query(By.directive(EmptyBoardStub))
+        .componentInstance as EmptyBoardStub;
+    canStart.set(false);
+    holdBlock.set(true);
+    fixture.detectChanges();
+    expect(hero().newSessionBlockReason()).toBeNull();
+    holdBlock.set(false);
+    fixture.detectChanges();
+    expect(hero().newSessionBlockReason()).toBe(RUNNING_CAP_MESSAGE);
+  });
+
   it('0 tiles: the deferred hero gets the running-cap reason and the workspace', async () => {
     const { fixture, canStart } = mount(true, 0);
     await completeDeferBlocks(fixture);
@@ -2458,6 +2568,8 @@ describe('CanvasRailBoardComponent rendering', () => {
         expect(pane.classList).toContain('min-h-[240px]');
         expect(pane.classList).not.toContain('min-h-[400px]');
         expect(pane.classList.contains('min-w-[360px]')).toBe(true);
+        // A compact window shows one pane, so the fixed minimum width is not set there.
+        expect(pane.classList).not.toContain('min-w-0');
         // The pane's floating controls live in the focus area; the wrapper adds no control over them.
         expect(
           pane.querySelector('ptah-canvas-focus-area [data-header-menu]'),
@@ -2539,7 +2651,9 @@ describe('CanvasRailBoardComponent rendering', () => {
     expect(instance.dockOpen()).toBe(false);
     // Expand from the rail: the sidebar opens as an overlay over the panes.
     fixture.nativeElement
-      .querySelector('[data-inspector-rail] [data-inspector-expand]')
+      .querySelector<HTMLButtonElement>(
+        '[data-inspector-rail] [data-inspector-expand]',
+      )
       .click();
     fixture.detectChanges();
     await completeDeferBlocks(fixture);
@@ -2670,9 +2784,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     const sheet = fixture.nativeElement.querySelector<HTMLElement>(
       '[data-compact-sheet]',
     )!;
-    const inspector = sheet.querySelector(
-      'ptah-session-inspector [role="dialog"]',
-    )!;
+    const inspector = sheet.querySelector('ptah-session-inspector')!;
     const nested = document.createElement('div');
     nested.setAttribute('role', 'dialog');
     nested.innerHTML = '<button type="button">Nested action</button>';
@@ -3817,5 +3929,872 @@ describe('CanvasRailBoardComponent rendering', () => {
       .componentInstance as FocusStub;
     expect(stub.splitDisplayed()).toBe(false);
     expect(panes[0].getAttribute('aria-label')).toMatch(/^Focused session: /);
+  });
+
+  describe('B3 drawer portal & breakpoint split', () => {
+    function createFakeMatchMedia(initial: 'compact' | 'medium' | 'expanded') {
+      const lists = new Map<
+        string,
+        {
+          matches: boolean;
+          media: string;
+          addEventListener: jest.Mock;
+          removeEventListener: jest.Mock;
+          dispatch: (next: boolean) => void;
+        }
+      >();
+      const make = (query: string, matches: boolean) => {
+        const listeners = new Set<() => void>();
+        const mql = {
+          matches,
+          media: query,
+          addEventListener: jest.fn((_: string, cb: () => void) =>
+            listeners.add(cb),
+          ),
+          removeEventListener: jest.fn((_: string, cb: () => void) =>
+            listeners.delete(cb),
+          ),
+          dispatch: (next: boolean) => {
+            mql.matches = next;
+            for (const cb of listeners) cb();
+          },
+        };
+        lists.set(query, mql);
+        return mql;
+      };
+      make(LAYOUT_BREAKPOINT_QUERIES.compact, initial === 'compact');
+      make(LAYOUT_BREAKPOINT_QUERIES.medium, initial === 'medium');
+      make(LAYOUT_BREAKPOINT_QUERIES.expanded, initial === 'expanded');
+      return {
+        matchMedia: jest.fn(
+          (query: string) => lists.get(query) ?? make(query, false),
+        ),
+        setBreakpoint: (bp: 'compact' | 'medium' | 'expanded') => {
+          lists
+            .get(LAYOUT_BREAKPOINT_QUERIES.compact)
+            ?.dispatch(bp === 'compact');
+          lists
+            .get(LAYOUT_BREAKPOINT_QUERIES.medium)
+            ?.dispatch(bp === 'medium');
+          lists
+            .get(LAYOUT_BREAKPOINT_QUERIES.expanded)
+            ?.dispatch(bp === 'expanded');
+        },
+      };
+    }
+
+    @Component({
+      standalone: true,
+      imports: [PortalModule],
+      template: `
+        @if (drawer.sessionListPortal(); as portal) {
+          <ng-template [cdkPortalOutlet]="portal" />
+        }
+      `,
+    })
+    class DrawerPortalOutletHostComponent {
+      readonly drawer = inject(NavigationDrawerService);
+    }
+
+    it('keeps a split through compact while showing one pane and a details sheet', async () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('expanded');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+      try {
+        const { fixture, width } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          false,
+          true,
+        );
+        const instance = fixture.componentInstance;
+        width.set(1500);
+        fixture.detectChanges();
+        expect(instance.splitStacked()).toBe(false);
+        instance.openBeside('b');
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelectorAll('[data-pane-side]'),
+        ).toHaveLength(2);
+
+        width.set(844);
+        fake.setBreakpoint('compact');
+        fixture.detectChanges();
+        expect(instance.splitDisplayed()).toBe(true);
+        expect(instance.splitVisible()).toBe(false);
+        const compactPanes =
+          fixture.nativeElement.querySelectorAll('[data-pane-side]');
+        expect(compactPanes).toHaveLength(1);
+        expect(compactPanes[0].getAttribute('data-pane-side')).toBe('right');
+        expect(compactPanes[0].getAttribute('aria-label')).toBe(
+          'Focused session: b',
+        );
+        expect(
+          fixture.nativeElement.querySelector('[data-canvas-rail-announcement]')
+            ?.textContent,
+        ).not.toContain('stacked');
+        expect(instance.dockShown()).toBe(false);
+        expect(
+          fixture.nativeElement.querySelector('[data-inspector-rail]'),
+        ).toBeNull();
+
+        instance.toggleDetails();
+        fixture.detectChanges();
+        await completeDeferBlocks(fixture);
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).not.toBeNull();
+        fixture.nativeElement
+          .querySelector<HTMLButtonElement>('[data-inspector-close]')
+          .click();
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).toBeNull();
+        expect(
+          fixture.nativeElement
+            .querySelector('[data-testid="rail-pane-container"]')
+            ?.hasAttribute('inert'),
+        ).toBe(false);
+
+        fake.setBreakpoint('expanded');
+        width.set(1400);
+        fixture.detectChanges();
+        const expandedPanes =
+          fixture.nativeElement.querySelectorAll('[data-pane-side]');
+        expect(expandedPanes).toHaveLength(2);
+        const leftPane = fixture.nativeElement.querySelector(
+          '[data-pane-side="left"]',
+        );
+        const rightPane = fixture.nativeElement.querySelector(
+          '[data-pane-side="right"]',
+        );
+        expect(instance.paneTab('left')).toBe('a');
+        expect(instance.paneTab('right')).toBe('b');
+        expect(leftPane?.getAttribute('aria-label')).toBe('Top session: a');
+        expect(rightPane?.getAttribute('aria-label')).toBe(
+          'Bottom session: b, active',
+        );
+        const focusStubs = fixture.debugElement
+          .queryAll(By.directive(FocusStub))
+          .map((de) => de.componentInstance as FocusStub);
+        expect(
+          focusStubs.find((stub) => stub.paneId() === 'left')?.focusedTabId(),
+        ).toBe('a');
+        expect(
+          focusStubs.find((stub) => stub.paneId() === 'right')?.focusedTabId(),
+        ).toBe('b');
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('opens sessions in the compact drawer and keeps the inline rail at medium and expanded widths', () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+
+      try {
+        const { fixture, store, focused } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          false,
+          true,
+        );
+        const navDrawer = TestBed.inject(NavigationDrawerService);
+        const opener = document.createElement('button');
+        document.body.appendChild(opener);
+        const openerFocusSpy = jest.spyOn(opener, 'focus');
+
+        // Only compact has a drawer opener in the shell.
+        expect(
+          fixture.nativeElement.querySelector('ptah-canvas-rail'),
+        ).toBeNull();
+        expect(navDrawer.sessionListPortal()).not.toBeNull();
+
+        // Mount the portal inside a CDK portal outlet (like NavigationDrawerComponent)
+        const outletFixture = TestBed.createComponent(
+          DrawerPortalOutletHostComponent,
+        );
+        outletFixture.detectChanges();
+
+        const drawerRail =
+          outletFixture.nativeElement.querySelector('ptah-canvas-rail');
+        expect(drawerRail).not.toBeNull();
+
+        fixture.componentInstance.toggleCollapse();
+        expect(store.setRailCollapsed).not.toHaveBeenCalled();
+
+        // Selecting a session from the drawer closes the drawer and returns focus to opener
+        navDrawer.open(opener);
+        fixture.componentInstance.focusFromDrawer('b');
+        fixture.detectChanges();
+        expect(focused()).toBe('b');
+        expect(navDrawer.isOpen()).toBe(false);
+        expect(openerFocusSpy).toHaveBeenCalled();
+
+        fake.setBreakpoint('medium');
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('ptah-canvas-rail'),
+        ).not.toBeNull();
+        expect(navDrawer.sessionListPortal()).toBeNull();
+
+        fake.setBreakpoint('expanded');
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('ptah-canvas-rail'),
+        ).not.toBeNull();
+        expect(navDrawer.sessionListPortal()).toBeNull();
+
+        outletFixture.destroy();
+        opener.remove();
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('returns to retained Chat and restores opener focus only when a drawer status chip finds a session', () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+      const opener = document.createElement('button');
+      document.body.appendChild(opener);
+      try {
+        const currentView = signal('settings');
+        TestBed.overrideProvider(AppStateManager, {
+          useValue: {
+            currentView,
+            setCurrentView: (view: string) => currentView.set(view),
+          },
+        });
+        const { fixture, focused } = mount(
+          true,
+          2,
+          'a',
+          signal(false),
+          false,
+          false,
+          true,
+        );
+        const drawer = TestBed.inject(NavigationDrawerService);
+        drawer.open(opener);
+        const outlet = TestBed.createComponent(DrawerPortalOutletHostComponent);
+        fixture.componentInstance.onRailState({ tabId: 'b', state: 'running' });
+        fixture.detectChanges();
+        outlet.detectChanges();
+        const rail = outlet.debugElement.query(By.directive(RailStub));
+        // The real rail registers its view when projected into the drawer.
+        fixture.componentInstance.setDrawerRailView(
+          rail.injector.get(CANVAS_RAIL_VIEW),
+        );
+        const chip = (rail.componentInstance as RailStub).jumpTo;
+
+        chip.emit('needs');
+        expect(focused()).toBe('a');
+        expect(currentView()).toBe('settings');
+        expect(drawer.isOpen()).toBe(true);
+
+        chip.emit('running');
+        expect(focused()).toBe('b');
+        expect(currentView()).toBe('chat');
+        expect(drawer.isOpen()).toBe(false);
+        expect(document.activeElement).toBe(opener);
+        outlet.destroy();
+      } finally {
+        opener.remove();
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('hides the empty-board Sessions tab in compact and restores it at medium', () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+
+      try {
+        const { fixture } = mount(true, 0, 'a', undefined, false, false, true);
+        expect(
+          fixture.nativeElement.querySelector('[data-sessions-tab]'),
+        ).toBeNull();
+
+        fake.setBreakpoint('medium');
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-sessions-tab]'),
+        ).not.toBeNull();
+
+        fake.setBreakpoint('expanded');
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-sessions-tab]'),
+        ).not.toBeNull();
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('settles close(id) cleanly in compact when inline rail is unmounted', async () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+
+      try {
+        const { fixture, tiles } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          false,
+          true,
+        );
+        await fixture.componentInstance.close('a');
+        expect(tiles().map((t) => t.tabId)).toEqual(['b']);
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('preserves narrow VS Code inline session rail and empty-board Sessions tab when no Electron drawer host', () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+
+      try {
+        const { fixture } = mount(true, 2);
+        const navDrawer = TestBed.inject(NavigationDrawerService);
+        expect(
+          fixture.nativeElement.querySelector('ptah-canvas-rail'),
+        ).not.toBeNull();
+        expect(navDrawer.sessionListPortal()).toBeNull();
+
+        fake.setBreakpoint('medium');
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('ptah-canvas-rail'),
+        ).not.toBeNull();
+        expect(navDrawer.sessionListPortal()).toBeNull();
+
+        TestBed.resetTestingModule();
+        const empty = mount(true, 0);
+        expect(
+          empty.fixture.nativeElement.querySelector('[data-sessions-tab]'),
+        ).not.toBeNull();
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('keeps drawer sort and scroll local without CanvasStore persistent writes', () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+
+      try {
+        const { fixture, store, board } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          false,
+          true,
+        );
+        const outletFixture = TestBed.createComponent(
+          DrawerPortalOutletHostComponent,
+        );
+        outletFixture.detectChanges();
+
+        const drawerRailDe = outletFixture.debugElement.query(
+          By.directive(RailStub),
+        );
+        const drawerRail = drawerRailDe.componentInstance as RailStub;
+
+        expect(drawerRail.sort()).toBe('manual');
+        drawerRail.sortToggled.emit();
+        fixture.detectChanges();
+        outletFixture.detectChanges();
+
+        expect(drawerRail.sort()).toBe('recent');
+        expect(board().railSort).toBe('manual');
+        expect(store.setRailSort).not.toHaveBeenCalled();
+
+        fixture.componentInstance.toggleSort();
+        fixture.detectChanges();
+        outletFixture.detectChanges();
+        expect(drawerRail.sort()).toBe('manual');
+        expect(store.setRailSort).not.toHaveBeenCalled();
+
+        drawerRail.scrolled.emit(240);
+        fixture.detectChanges();
+        expect(store.setRailScrollTop).not.toHaveBeenCalled();
+
+        drawerRail.densityToggled.emit();
+        fixture.componentInstance.toggleDensity();
+        expect(store.setRailDensity).not.toHaveBeenCalled();
+
+        outletFixture.destroy();
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('marks projected drawer inactive while hidden or closed even when parent surface is active', () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+
+      try {
+        const parentActive = signal(true);
+        const { fixture } = mount(
+          true,
+          2,
+          'a',
+          parentActive,
+          false,
+          false,
+          true,
+        );
+        const navDrawer = TestBed.inject(NavigationDrawerService);
+        const outletFixture = TestBed.createComponent(
+          DrawerPortalOutletHostComponent,
+        );
+        outletFixture.detectChanges();
+
+        const drawerRail = outletFixture.debugElement.query(
+          By.directive(RailStub),
+        ).componentInstance as RailStub;
+
+        expect(navDrawer.isOpen()).toBe(false);
+        expect(fixture.componentInstance.drawerSurfaceActive()).toBe(false);
+        expect(drawerRail.surfaceActive()).toBe(false);
+
+        navDrawer.open();
+        fixture.detectChanges();
+        outletFixture.detectChanges();
+        expect(fixture.componentInstance.drawerSurfaceActive()).toBe(true);
+        expect(drawerRail.surfaceActive()).toBe(true);
+
+        fixture.componentRef.setInput('visible', false);
+        fixture.detectChanges();
+        outletFixture.detectChanges();
+        expect(fixture.componentInstance.drawerSurfaceActive()).toBe(false);
+        expect(
+          outletFixture.debugElement.query(By.directive(RailStub)),
+        ).toBeNull();
+
+        // Hiding the board detaches its portal. Check the newly projected rail.
+        fixture.componentRef.setInput('visible', true);
+        fixture.detectChanges();
+        outletFixture.detectChanges();
+        const restoredRail = outletFixture.debugElement.query(
+          By.directive(RailStub),
+        ).componentInstance as RailStub;
+        expect(restoredRail.surfaceActive()).toBe(true);
+
+        navDrawer.close({ restoreFocus: false });
+        fixture.detectChanges();
+        outletFixture.detectChanges();
+        expect(fixture.componentInstance.drawerSurfaceActive()).toBe(false);
+        expect(restoredRail.surfaceActive()).toBe(false);
+
+        outletFixture.destroy();
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('keeps the inspector rail on a narrow (<400 px) desktop board and shows the 44 px Session details opener only in compact viewport', async () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('expanded');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+      try {
+        const { fixture, width } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          true,
+          true,
+        );
+        document.body.appendChild(fixture.nativeElement);
+        try {
+          width.set(1024);
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          const desktopTrigger =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-details-trigger]',
+            );
+          expect(
+            desktopTrigger?.parentElement?.classList.contains('hidden'),
+          ).toBe(true);
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-rail]'),
+          ).not.toBeNull();
+
+          // Narrow (<400 px) desktop board preserves the main-branch inspector rail
+          // with no visible opener row until the rail opens the details sheet.
+          width.set(380);
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-rail]'),
+          ).not.toBeNull();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).toBeNull();
+          expect(
+            fixture.nativeElement
+              .querySelector<HTMLButtonElement>('[data-details-trigger]')
+              ?.parentElement?.classList.contains('hidden'),
+          ).toBe(true);
+
+          const railExpand =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-inspector-expand]',
+            );
+          railExpand?.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).not.toBeNull();
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-rail]'),
+          ).toBeNull();
+
+          fixture.nativeElement
+            .querySelector<HTMLButtonElement>('[data-inspector-close]')
+            ?.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).toBeNull();
+          const restoredExpand =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-inspector-expand]',
+            );
+          expect(restoredExpand).not.toBeNull();
+          expect(document.activeElement).toBe(restoredExpand);
+
+          // Compact viewport suppresses the rail and exposes the 44 px opener row.
+          fake.setBreakpoint('compact');
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-rail]'),
+          ).toBeNull();
+          const compactTrigger =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-details-trigger]',
+            );
+          expect(compactTrigger).not.toBeNull();
+          expect(
+            compactTrigger?.parentElement?.classList.contains('compact:flex'),
+          ).toBe(true);
+          expect(compactTrigger?.classList.contains('min-h-11')).toBe(true);
+          expect(compactTrigger?.classList.contains('min-w-11')).toBe(true);
+
+          compactTrigger?.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).not.toBeNull();
+
+          fixture.nativeElement
+            .querySelector<HTMLButtonElement>('[data-inspector-close]')
+            ?.click();
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).toBeNull();
+          expect(document.activeElement).toBe(compactTrigger);
+
+          compactTrigger?.click();
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).not.toBeNull();
+
+          fake.setBreakpoint('expanded');
+          width.set(1024);
+          fixture.detectChanges();
+          expect(
+            fixture.nativeElement.querySelector('[data-compact-sheet]'),
+          ).toBeNull();
+          expect(
+            fixture.nativeElement.querySelector('[data-inspector-dock]'),
+          ).not.toBeNull();
+        } finally {
+          fixture.nativeElement.remove();
+        }
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('restores focus to the real Session details button after close and Escape even when a touch tap left focus elsewhere', async () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+      try {
+        const { fixture, width } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          true,
+          true,
+        );
+        document.body.appendChild(fixture.nativeElement);
+        try {
+          width.set(390);
+          fixture.detectChanges();
+          const composer = document.createElement('input');
+          fixture.nativeElement.appendChild(composer);
+          const trigger =
+            fixture.nativeElement.querySelector<HTMLButtonElement>(
+              '[data-details-trigger]',
+            );
+          expect(trigger).not.toBeNull();
+          if (!trigger) throw new Error('Expected details trigger');
+
+          composer.focus();
+          expect(document.activeElement).toBe(composer);
+          trigger.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+          const close = fixture.nativeElement.querySelector<HTMLButtonElement>(
+            '[data-inspector-close]',
+          );
+          expect(document.activeElement).toBe(close);
+
+          close?.click();
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          expect(document.activeElement).toBe(trigger);
+
+          composer.focus();
+          expect(document.activeElement).toBe(composer);
+          trigger.click();
+          fixture.detectChanges();
+          await completeDeferBlocks(fixture);
+          fixture.detectChanges();
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
+          fixture.detectChanges();
+          await fixture.whenStable();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          expect(document.activeElement).toBe(trigger);
+        } finally {
+          fixture.nativeElement.remove();
+        }
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
+
+    it('exposes one named modal with the real inspector loaded and makes notice dismiss and board siblings inert until closed', async () => {
+      const prevMatchMedia = window.matchMedia;
+      const fake = createFakeMatchMedia('compact');
+      Object.defineProperty(window, 'matchMedia', {
+        value: fake.matchMedia,
+        configurable: true,
+      });
+      try {
+        TestBed.configureTestingModule({
+          providers: [
+            {
+              provide: SessionAgentRosterService,
+              useValue: { roster: () => ({ rows: [] }) },
+            },
+            {
+              provide: SessionAgentTrayService,
+              useValue: { extrasFor: () => new Map() },
+            },
+            {
+              provide: ModelStateService,
+              useValue: { availableModels: () => [] },
+            },
+            {
+              provide: WallClockService,
+              useValue: {
+                now: () => signal(0),
+                acquire: () => () => undefined,
+              },
+            },
+            {
+              provide: PTAH_CLOCK,
+              useValue: { now: signal(0), acquire: () => () => undefined },
+            },
+            {
+              provide: ClaudeRpcService,
+              useValue: { call: jest.fn() },
+            },
+          ],
+        });
+        const { fixture, width } = mount(
+          true,
+          2,
+          'a',
+          undefined,
+          false,
+          true,
+          true,
+          true,
+        );
+        const dismissed = jest.fn();
+        fixture.componentInstance.noticeDismissed.subscribe(dismissed);
+        fixture.componentRef.setInput('notice', {
+          kind: 'cap',
+          key: 'cap-1',
+          text: 'Running session cap reached.',
+        });
+        width.set(390);
+        fixture.detectChanges();
+
+        const trigger = fixture.nativeElement.querySelector<HTMLButtonElement>(
+          '[data-details-trigger]',
+        );
+        trigger?.click();
+        fixture.detectChanges();
+        await completeDeferBlocks(fixture);
+        fixture.detectChanges();
+
+        const dialogs =
+          fixture.nativeElement.querySelectorAll('[role="dialog"]');
+        const modals = fixture.nativeElement.querySelectorAll(
+          '[aria-modal="true"]',
+        );
+        expect(dialogs).toHaveLength(1);
+        expect(modals).toHaveLength(1);
+        expect(dialogs[0].getAttribute('aria-label')).toBe('Session details');
+        expect(
+          fixture.nativeElement.querySelector(
+            'ptah-session-inspector [role="dialog"]',
+          ),
+        ).toBeNull();
+        expect(
+          fixture.nativeElement.querySelector(
+            'ptah-session-inspector [aria-modal="true"]',
+          ),
+        ).toBeNull();
+
+        const dismissBtn =
+          fixture.nativeElement.querySelector<HTMLButtonElement>(
+            '[aria-label="Dismiss notice"]',
+          );
+        const paneContainer = fixture.nativeElement.querySelector(
+          '[data-testid="rail-pane-container"]',
+        );
+        expect(dismissBtn?.closest('[inert]')).not.toBeNull();
+        expect(paneContainer?.closest('[inert]')).not.toBeNull();
+
+        fixture.nativeElement
+          .querySelector<HTMLButtonElement>('[data-inspector-close]')
+          ?.click();
+        fixture.detectChanges();
+        expect(
+          fixture.nativeElement.querySelector('[data-compact-sheet]'),
+        ).toBeNull();
+        expect(dismissBtn?.closest('[inert]')).toBeNull();
+        expect(paneContainer?.closest('[inert]')).toBeNull();
+
+        dismissBtn?.click();
+        expect(dismissed).toHaveBeenCalledWith('cap-1');
+      } finally {
+        Object.defineProperty(window, 'matchMedia', {
+          value: prevMatchMedia,
+          configurable: true,
+        });
+      }
+    });
   });
 });

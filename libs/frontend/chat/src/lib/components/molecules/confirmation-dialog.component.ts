@@ -55,20 +55,41 @@ let nextId = 0;
           @if (checkboxList().length > 0) {
             <div class="flex flex-col gap-2 pb-2">
               @for (cb of checkboxList(); track cb.id) {
-                <label class="cursor-pointer flex items-center justify-start gap-2">
+                <label
+                  class="cursor-pointer flex items-center justify-start gap-2"
+                >
                   <input
                     type="checkbox"
-                    ptahCheckbox size="sm"
+                    ptahCheckbox
+                    size="sm"
                     [checked]="checkboxState()[cb.id]"
                     (change)="onCheckboxChange(cb.id, $event)"
                   />
-                  <span >{{ cb.label }}</span>
+                  <span>{{ cb.label }}</span>
                 </label>
               }
             </div>
           }
           <div class="modal-action">
-            <button #cancelButton ptahButton variant="ghost" size="md" (click)="onCancel()">
+            @if (options.link; as link) {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="md"
+                class="mr-auto"
+                (click)="onLink(link)"
+              >
+                {{ link.label }}
+              </button>
+            }
+            <button
+              #cancelButton
+              ptahButton
+              variant="ghost"
+              size="md"
+              (click)="onCancel()"
+            >
               {{ options.cancelLabel }}
             </button>
             <button
@@ -168,6 +189,11 @@ export class ConfirmationDialogComponent {
 
   protected onCancel(): void {
     this.dialogService.handleCancel();
+  }
+
+  protected onLink(link: { readonly open: () => void }): void {
+    this.dialogService.handleCancel();
+    link.open();
   }
 
   private onOpenChange(open: boolean): void {

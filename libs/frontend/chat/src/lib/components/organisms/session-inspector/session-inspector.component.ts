@@ -36,14 +36,22 @@ import {
   PtahStatusComponent,
   type PtahStatus,
 } from '@ptah-extension/ui';
-import { GitBranch, LucideAngularModule, PanelRightClose, Workflow } from 'lucide-angular';
+import {
+  GitBranch,
+  LucideAngularModule,
+  PanelRightClose,
+  Workflow,
+} from 'lucide-angular';
 import {
   HandoffChainClient,
   InspectorShellController,
   SessionInspectorStore,
 } from '../../../services/session-inspector';
 import { SessionRowActionsService } from '../../../services/session-list/session-row-actions.service';
-import { injectInspectorAgentRows, type InspectorAgentRows } from './inspector-agent-rows';
+import {
+  injectInspectorAgentRows,
+  type InspectorAgentRows,
+} from './inspector-agent-rows';
 import { InspectorAgentsSectionComponent } from './inspector-agents-section.component';
 import { InspectorGitSectionComponent } from './inspector-git-section.component';
 import { InspectorSessionActionsComponent } from './inspector-session-actions.component';
@@ -53,7 +61,8 @@ import { InspectorTaskSectionComponent } from './inspector-task-section.componen
 /** Where the inspector body is shown; `sheet` is the modal overlay band. */
 export type SessionInspectorPresentation =
   'docked' | 'sheet' | 'embedded' | 'rail';
-type InspectorFocusSection = 'session' | 'agents' | 'orchestrator' | 'limits' | 'attention';
+type InspectorFocusSection =
+  'session' | 'agents' | 'orchestrator' | 'limits' | 'attention';
 
 const HEADER_STATUS = new Map<string, { status: PtahStatus; label: string }>([
   ['running', { status: 'running', label: 'Running' }],
@@ -64,7 +73,10 @@ const HEADER_STATUS = new Map<string, { status: PtahStatus; label: string }>([
   ['idle', { status: 'pending', label: 'Idle' }],
 ]);
 
-const FOCUS_TARGETS: Record<Exclude<InspectorFocusSection, 'attention'>, string> = {
+const FOCUS_TARGETS: Record<
+  Exclude<InspectorFocusSection, 'attention'>,
+  string
+> = {
   session: '[data-active-session-stats] [data-inspector-section="session"] h3',
   agents: '[data-inspector-section="agents"] h3',
   orchestrator: '[data-agent-key="orchestrator"]',
@@ -72,11 +84,16 @@ const FOCUS_TARGETS: Record<Exclude<InspectorFocusSection, 'attention'>, string>
 };
 
 function statsSwitchWindowMs(element: HTMLElement): number {
-  const value = typeof getComputedStyle === 'function'
-    ? getComputedStyle(element).getPropertyValue('--ptah-motion-switch').trim()
-    : '';
+  const value =
+    typeof getComputedStyle === 'function'
+      ? getComputedStyle(element)
+          .getPropertyValue('--ptah-motion-switch')
+          .trim()
+      : '';
   const match = /^(\d+(?:\.\d+)?)(ms|s)$/.exec(value);
-  const durationMs = match ? Number(match[1]) * (match[2] === 's' ? 1000 : 1) : 380;
+  const durationMs = match
+    ? Number(match[1]) * (match[2] === 's' ? 1000 : 1)
+    : 380;
   return durationMs + 40;
 }
 
@@ -120,23 +137,29 @@ function statsSwitchWindowMs(element: HTMLElement): number {
     :host-context([data-glass='on']) aside[data-inspector-pane] {
       background: transparent;
     }
-    .inspector-stats-switch { position: relative; }
+    .inspector-stats-switch {
+      position: relative;
+    }
     .inspector-stats-leave {
       position: absolute;
       inset: 0;
       pointer-events: none;
-      animation: ptahMotionLeave var(--ptah-motion-out) var(--ptah-ease-gentle-in) forwards;
+      animation: ptahMotionLeave var(--ptah-motion-out)
+        var(--ptah-ease-gentle-in) forwards;
     }
     .inspector-stats-enter {
-      animation: ptahMotionEnter var(--ptah-motion-switch) var(--ptah-ease-soft) backwards;
+      animation: ptahMotionEnter var(--ptah-motion-switch) var(--ptah-ease-soft)
+        backwards;
     }
     :host-context([data-glass='on']) .inspector-stats-enter {
       animation-name: ptahMotionEnterGlass;
     }
-    :host-context([data-glass='on'][data-motion-style='fade']) .inspector-stats-enter {
+    :host-context([data-glass='on'][data-motion-style='fade'])
+      .inspector-stats-enter {
       --ptah-motion-enter-y: 18px;
     }
-    :host-context([data-glass='on'][data-motion-style='scale']) .inspector-stats-enter {
+    :host-context([data-glass='on'][data-motion-style='scale'])
+      .inspector-stats-enter {
       --ptah-motion-enter-y: 6px;
     }
     :host-context([data-glass='on']) .inspector-stats-leave {
@@ -144,7 +167,9 @@ function statsSwitchWindowMs(element: HTMLElement): number {
       display: none;
     }
     @media (prefers-reduced-motion: reduce) {
-      .inspector-stats-leave { display: none; }
+      .inspector-stats-leave {
+        display: none;
+      }
       .inspector-stats-enter {
         animation: none;
       }
@@ -161,7 +186,9 @@ export class SessionInspectorComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
   private statsSwitchTimer: ReturnType<typeof setTimeout> | null = null;
-  protected readonly leavingModel = signal<ReturnType<typeof this.sessionModel> | null>(null);
+  protected readonly leavingModel = signal<ReturnType<
+    typeof this.sessionModel
+  > | null>(null);
   protected readonly statsSwitching = signal(false);
 
   readonly tabId = input.required<string>();
@@ -180,6 +207,8 @@ export class SessionInspectorComponent {
   readonly branch = input<string | null>(null);
   /** Host can retain this across a rail -> dock/sheet remount. */
   readonly focusSection = input<InspectorFocusSection | null>(null);
+  /** Whether sheet presentation declares its own modal dialog container. */
+  readonly ownsModal = input(true);
 
   readonly closeRequested = output<void>();
   readonly expandRequested = output<InspectorFocusSection | undefined>();
@@ -188,6 +217,7 @@ export class SessionInspectorComponent {
   /** An AGENTS row was selected (or the selected key was normalized). */
   readonly agentSelected = output<string>();
   readonly answerRequested = output<string>();
+  readonly reviewRequested = output<void>();
 
   protected readonly PanelRightCloseIcon = PanelRightClose;
   protected readonly workflowIcon = Workflow;
@@ -226,10 +256,14 @@ export class SessionInspectorComponent {
     const warning = this.railLimitDescription();
     return compactSessionMetrics(stats, this.totals()).map((metric) => ({
       ...metric,
-      target: metric.id === 'context' ? 'orchestrator' as const : 'session' as const,
-      ariaLabel: metric.id === 'context' && warning
-        ? `${metric.ariaLabel}; ${warning}`
-        : metric.ariaLabel,
+      target:
+        metric.id === 'context'
+          ? ('orchestrator' as const)
+          : ('session' as const),
+      ariaLabel:
+        metric.id === 'context' && warning
+          ? `${metric.ariaLabel}; ${warning}`
+          : metric.ariaLabel,
     }));
   });
   protected readonly runLabel = computed(() => {
@@ -241,7 +275,8 @@ export class SessionInspectorComponent {
   /** Uncached input and output tokens of the session. */
   protected readonly sessionTokens = computed(() => {
     const snapshot = this.stats()?.snapshot;
-    const tokens = snapshot?.sessionId === this.sessionId() ? snapshot.tokens : undefined;
+    const tokens =
+      snapshot?.sessionId === this.sessionId() ? snapshot.tokens : undefined;
     return tokens
       ? {
           input: tokens.input,
@@ -254,9 +289,17 @@ export class SessionInspectorComponent {
     this.store.modelFor(this.tabId())(),
   );
 
-  private readonly sessionId = computed(() => this.stats()?.sessionId ?? this.model().sessionId);
-  protected readonly laneRuns = computed(() => this.stats()?.limits?.inspectorRuns ?? []);
-  private readonly projection = injectInspectorAgentRows(this.tabId, this.sessionId, this.laneRuns);
+  private readonly sessionId = computed(
+    () => this.stats()?.sessionId ?? this.model().sessionId,
+  );
+  protected readonly laneRuns = computed(
+    () => this.stats()?.limits?.inspectorRuns ?? [],
+  );
+  private readonly projection = injectInspectorAgentRows(
+    this.tabId,
+    this.sessionId,
+    this.laneRuns,
+  );
   private readonly cliContributions = computed(() =>
     this.projection.contributions().filter((entry) => entry.source === 'cli'),
   );
@@ -278,7 +321,9 @@ export class SessionInspectorComponent {
       const rows = this.projection.rows();
       const requests = this.model().orchestrator.requests;
       return requests.length
-        ? rows?.map((row) => row.key === 'orchestrator' ? { ...row, requests } : row) ?? null
+        ? (rows?.map((row) =>
+            row.key === 'orchestrator' ? { ...row, requests } : row,
+          ) ?? null)
         : rows;
     }),
   };
@@ -286,11 +331,17 @@ export class SessionInspectorComponent {
    * The Orchestrator row carries the orchestrator's requests, so the top
    * request lines render only while that row is missing: never twice.
    */
-  protected readonly orchestratorRowShowsRequests = computed(() =>
-    this.inspectorAgentRows.rows()?.some((row) => row.key === 'orchestrator') ?? false,
+  protected readonly orchestratorRowShowsRequests = computed(
+    () =>
+      this.inspectorAgentRows
+        .rows()
+        ?.some((row) => row.key === 'orchestrator') ?? false,
   );
   protected readonly agentsSelection = linkedSignal({
-    source: () => ({ sessionId: this.sessionId(), key: this.selectedAgentKey() }),
+    source: () => ({
+      sessionId: this.sessionId(),
+      key: this.selectedAgentKey(),
+    }),
     computation: ({ key }) => key,
   });
   /**
@@ -301,7 +352,11 @@ export class SessionInspectorComponent {
     const stats = this.stats();
     if (!stats) return null;
     const modelSessionId = this.model().sessionId;
-    return !stats.sessionId || !modelSessionId || stats.sessionId === modelSessionId ? stats : null;
+    return !stats.sessionId ||
+      !modelSessionId ||
+      stats.sessionId === modelSessionId
+      ? stats
+      : null;
   });
   protected readonly sessionModel = computed(() => {
     const stats = this.stats();
@@ -315,15 +370,25 @@ export class SessionInspectorComponent {
       cliContributions: this.cliContributions(),
       turns: rosterMatches ? model.orchestrator.turns : null,
       agentCount: rows?.length ?? null,
-      liveAgentCount: rows === null ? null : this.inspectorAgentRows.captionCounts().running,
+      liveAgentCount:
+        rows === null ? null : this.inspectorAgentRows.captionCounts().running,
     };
   });
-  protected readonly showAttention = computed(() =>
-    this.inspectorAgentRows.rows() !== null && this.model().needsYouCount > 0,
+  protected readonly showAttention = computed(
+    () =>
+      this.inspectorAgentRows.rows() !== null && this.model().needsYouCount > 0,
   );
-  private readonly attentionKey = computed(() => this.inspectorAgentRows.rows()?.find((row) =>
-    row.requests.length > 0 || row.agent.openRequestIds.length > 0 || row.agent.status === 'waiting',
-  )?.key);
+  private readonly attentionKey = computed(
+    () =>
+      this.inspectorAgentRows
+        .rows()
+        ?.find(
+          (row) =>
+            row.requests.length > 0 ||
+            row.agent.openRequestIds.length > 0 ||
+            row.agent.status === 'waiting',
+        )?.key,
+  );
 
   /**
    * SDK id whose handoff chain the expanded body lists (TASK_2026_876).
@@ -366,8 +431,10 @@ export class SessionInspectorComponent {
         return;
       }
       const sessionId = current.stats.sessionId;
-      const changed = previousSessionId !== null &&
-        sessionId !== null && sessionId !== previousSessionId;
+      const changed =
+        previousSessionId !== null &&
+        sessionId !== null &&
+        sessionId !== previousSessionId;
       if (changed && previousModel) {
         if (this.statsSwitchTimer !== null) clearTimeout(this.statsSwitchTimer);
         this.leavingModel.set(previousModel);
@@ -403,16 +470,21 @@ export class SessionInspectorComponent {
         this.focusExpandControl();
       } else if (presentation !== 'rail' && section) {
         const host = this.element.nativeElement;
-        const target = section === 'attention'
-          ? this.attentionTarget(host) ?? host.querySelector<HTMLElement>(FOCUS_TARGETS.agents)
-          : host.querySelector<HTMLElement>(FOCUS_TARGETS[section]);
+        const target =
+          section === 'attention'
+            ? (this.attentionTarget(host) ??
+              host.querySelector<HTMLElement>(FOCUS_TARGETS.agents))
+            : host.querySelector<HTMLElement>(FOCUS_TARGETS[section]);
         const close = this.closeButton()?.nativeElement;
         (target ?? close)?.focus();
         if (presentation === 'sheet' && target && close) {
           // The canvas may focus close as its deferred sheet mounts.
           queueMicrotask(() => {
-            if (target.isConnected && this.focusSection() === section &&
-              host.ownerDocument.activeElement === close) {
+            if (
+              target.isConnected &&
+              this.focusSection() === section &&
+              host.ownerDocument.activeElement === close
+            ) {
               target.focus();
             }
           });
@@ -434,8 +506,9 @@ export class SessionInspectorComponent {
   private attentionTarget(host: HTMLElement): HTMLElement | undefined {
     const key = this.attentionKey();
     if (!key) return undefined;
-    return Array.from(host.querySelectorAll<HTMLElement>('[data-agent-key]'))
-      .find((button) => button.dataset['agentKey'] === key);
+    return Array.from(
+      host.querySelectorAll<HTMLElement>('[data-agent-key]'),
+    ).find((button) => button.dataset['agentKey'] === key);
   }
 
   /** For hosts that replace the expanded instance with a newly mounted rail. */
@@ -450,28 +523,46 @@ export class SessionInspectorComponent {
 
   protected answerFromHeader(requestId: string): void {
     this.answerRequested.emit(requestId);
-    const row = this.inspectorAgentRows.rows()?.find(({ key, requests }) =>
-      key === 'orchestrator' && requests.some((request) => request.requestId === requestId),
-    );
+    const row = this.inspectorAgentRows
+      .rows()
+      ?.find(
+        ({ key, requests }) =>
+          key === 'orchestrator' &&
+          requests.some((request) => request.requestId === requestId),
+      );
     if (!row) return;
 
     this.selectAgent(row.key);
-    const index = row.requests.findIndex((request) => request.requestId === requestId);
-    afterNextRender(() => {
-      const rowElement = this.element.nativeElement
-        .querySelector(FOCUS_TARGETS.orchestrator)?.closest('li');
-      const lines = rowElement?.querySelector('ptah-inspector-request-lines');
-      if (!lines) return;
-      const requestButton = () =>
-        lines.querySelectorAll<HTMLButtonElement>('[data-request-button]')[index];
-      const button = requestButton();
-      if (button) {
-        button.focus();
-      } else {
-        lines.querySelector<HTMLButtonElement>(':scope > button[aria-expanded="false"]')?.click();
-        afterNextRender(() => requestButton()?.focus(), { injector: this.injector });
-      }
-    }, { injector: this.injector });
+    const index = row.requests.findIndex(
+      (request) => request.requestId === requestId,
+    );
+    afterNextRender(
+      () => {
+        const rowElement = this.element.nativeElement
+          .querySelector(FOCUS_TARGETS.orchestrator)
+          ?.closest('li');
+        const lines = rowElement?.querySelector('ptah-inspector-request-lines');
+        if (!lines) return;
+        const requestButton = () =>
+          lines.querySelectorAll<HTMLButtonElement>('[data-request-button]')[
+            index
+          ];
+        const button = requestButton();
+        if (button) {
+          button.focus();
+        } else {
+          lines
+            .querySelector<HTMLButtonElement>(
+              ':scope > button[aria-expanded="false"]',
+            )
+            ?.click();
+          afterNextRender(() => requestButton()?.focus(), {
+            injector: this.injector,
+          });
+        }
+      },
+      { injector: this.injector },
+    );
   }
 
   protected announce(text: string): void {

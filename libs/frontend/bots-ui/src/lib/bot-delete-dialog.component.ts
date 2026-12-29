@@ -80,8 +80,8 @@ export type BotRemovalIntent =
                 [disabled]="disabled()"
                 [class]="
                   retention()[row.key] === option.value
-                    ? 'rounded-full bg-primary text-primary-content px-4 py-1'
-                    : 'rounded-full px-4 py-1'
+                    ? 'rounded-full bg-primary text-primary-content px-4 py-1 compact:min-h-11'
+                    : 'rounded-full px-4 py-1 compact:min-h-11'
                 "
                 (click)="setRetention(row.key, option.value)"
                 (keydown)="navigate($event, row.key, option.value)"

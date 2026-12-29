@@ -2,6 +2,7 @@ import { buildLaneFacts } from '@ptah-extension/shared';
 import type { ConfidenceBrief } from '../contracts/decision-brief.schema';
 import { type LaneCandidate, type RecentUsageLimit, defaultLaneFacts } from '../ranking/candidate.types';
 import type { BriefPhaseFacts } from './brief.types';
+import { chosenWhy } from './why';
 import { chosenCardWarnings } from './warnings';
 import { referenceRouteBriefInput } from './__fixtures__/reference-route';
 
@@ -61,6 +62,16 @@ describe('recent-usage-limit detail (R6.9, R21.1)', () => {
 });
 
 describe('effort-below-policy (R14.4, PR #1684 review)', () => {
+  it('uses the chosen model floor for warnings and explanations', () => {
+    const facts = planWithSupported(['medium']);
+    if (!facts.chosen) throw new Error('no chosen option');
+    const chosen = { ...facts.chosen, model: 'opus', effort: 'medium' as const };
+    const adjusted = { ...facts, policyEffort: 'high' as const, chosen };
+    expect(belowPolicy(adjusted)).toBeUndefined();
+    expect(chosenWhy(adjusted, chosen, confidence)).toContain('effort held at policy medium');
+    expect(belowPolicy({ ...adjusted, chosen: { ...chosen, effort: 'low' } })).toBe('policy medium, chosen low');
+  });
+
   it('reports a known empty effort list under a floor as highest supported none', () => {
     expect(belowPolicy(planWithSupported([]))).toBe('policy xhigh, highest supported none');
   });

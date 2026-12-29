@@ -23,7 +23,17 @@
  *   extend it.
  *
  * So the user-server disables are a single `mcp_servers={...}` entry with each
- * name quoted by TOML basic-string rules, emitted BEFORE `mcp_servers.ptah.*`.
+ * name quoted by TOML basic-string rules.
+ *
+ * ## The Ptah server entry is not built here
+ *
+ * `buildCodexLaneProfileSettings` (`codex-lane-profile.ts`) builds it, and only
+ * when the lane holds a credential (`attach = validPort && mcpToken`). This
+ * builder used to emit a second, token-free `mcp_servers.ptah.url` from the
+ * same `mcpPort`, `mcpWorkspaceRoot` and `agentId` fields. No production caller
+ * ever read that entry, and an untokened Ptah MCP URL is refused at the gate
+ * now (TASK_2026_2498), so it was removed. The three fields stay on
+ * {@link CodexLaneConfigInput} because the profile reads them.
  *
  * ## Purity
  *
@@ -31,9 +41,6 @@
  * two concurrent builds share nothing (R9.7). User server names are read by
  * `codex-user-mcp-servers.ts` and passed in.
  */
-
-import { CODEX_PTAH_TOOL_TIMEOUT_SEC } from '@ptah-extension/codex-runtime';
-import { ptahMcpServerUrl } from '../ptah-mcp-url';
 
 /**
  * Whether resume and `continue()` turns resend the role as
@@ -61,7 +68,7 @@ export interface CodexLaneConfigInput {
   webSearch: boolean;
   /** Resolved effort; emitted as `model_reasoning_effort` when non-empty. */
   reasoningEffort?: string;
-  /** Ptah MCP port. Absent or 0: no `mcp_servers.ptah.*` key is emitted. */
+  /** Ptah MCP port. Read by `buildCodexLaneProfileSettings`, not here. */
   mcpPort?: number;
   /** Lane working directory and fallback scope for the Ptah MCP URL. */
   workingDirectory: string;
@@ -138,27 +145,6 @@ export function buildCodexLaneConfig(
     entries.push(`mcp_servers={${tables}}`);
   }
 
-  // 0 means "no port", as `options.mcpPort` has always been read by the adapter.
-  if (input.mcpPort !== undefined && input.mcpPort !== 0) {
-    if (isValidPort(input.mcpPort)) {
-      const url = ptahMcpServerUrl(
-        input.mcpPort,
-        input.mcpWorkspaceRoot ?? input.workingDirectory,
-        input.agentId,
-      );
-      entries.push(
-        `mcp_servers.${PTAH_SERVER_NAME}.url=${tomlBasicString(url)}`,
-      );
-      entries.push(
-        `mcp_servers.${PTAH_SERVER_NAME}.tool_timeout_sec=${CODEX_PTAH_TOOL_TIMEOUT_SEC}`,
-      );
-    } else {
-      warnings.push(
-        `Ignored invalid Ptah MCP port ${String(input.mcpPort)}; the lane starts without Ptah tools.`,
-      );
-    }
-  }
-
   const instructions = input.developerInstructions ?? '';
   const resendRole = input.resendRoleOnResume ?? CODEX_RESUME_RESENDS_ROLE;
   if (instructions !== '' && (input.variant === 'first-turn' || resendRole)) {
@@ -203,10 +189,6 @@ function validCount(
     return null;
   }
   return value === 0 ? null : value;
-}
-
-function isValidPort(port: number): boolean {
-  return Number.isInteger(port) && port > 0 && port <= 65_535;
 }
 
 /** Distinct, non-empty, sorted, `ptah` excluded — so input order cannot leak. */

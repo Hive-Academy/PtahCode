@@ -9,6 +9,7 @@ import {
   type SystemCliType,
 } from '@ptah-extension/shared';
 import { ProviderAccountSelectionSchema, PhaseDispatchSchema } from '@ptah-extension/shared/schemas';
+import { PhaseHintsSchema } from '@ptah-extension/lane-routing';
 
 export const MAX_TASK_LENGTH = 100 * 1024;
 
@@ -164,6 +165,7 @@ export const AgentSpawnArgsSchema = z
       })
       .strict()
       .optional(),
+    routingContext: PhaseHintsSchema.optional(),
     // Bypasses duplicate and memory gates; the fixed concurrent cap still applies.
     force: z.boolean().optional(),
     pinReason: z.string().trim().min(1).max(500).optional(),

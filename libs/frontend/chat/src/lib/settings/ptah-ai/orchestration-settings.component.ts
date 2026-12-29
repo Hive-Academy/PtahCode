@@ -81,6 +81,10 @@ import { AdvancedSettingsGroupComponent } from '../advanced/advanced-settings-gr
           groupId="background-queries"
           headingStyle="section"
         />
+        <ptah-advanced-settings-group
+          groupId="canvas"
+          headingStyle="section"
+        />
       } @placeholder {
         <div
           class="min-h-[2.75rem] border-b border-base-content/10"

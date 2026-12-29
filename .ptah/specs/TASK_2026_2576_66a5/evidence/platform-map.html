@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Community platform: decisions and domain map</title>
+<style>
+:root{--bg:#f0f4f6;--ink:#1f2d57;--soft:#53618a;--room:#d9e5f4;--hall:#f9cb4a;--hallink:#1f2d57;--later:#f0f4f6;--hatch:#b9c5d6;--route:#c2255c;--panel:#fff;--line:#c4cfdd}
+:root[data-theme=dark]{--bg:#151e38;--ink:#dbe5fb;--soft:#a3b1d4;--room:#2a3a66;--hall:#e0ae2b;--hallink:#151e38;--later:#151e38;--hatch:#3a4a78;--route:#ff7aa8;--panel:#1d2847;--line:#3a4a78}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#151e38;--ink:#dbe5fb;--soft:#a3b1d4;--room:#2a3a66;--hall:#e0ae2b;--hallink:#151e38;--later:#151e38;--hatch:#3a4a78;--route:#ff7aa8;--panel:#1d2847;--line:#3a4a78}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Avenir Next",Ubuntu,"Segoe UI",Candara,sans-serif}
+main{max-width:1240px;margin:auto;padding:36px 24px 64px}
+h1{font-size:clamp(30px,4.4vw,50px);line-height:1.08;font-weight:500;letter-spacing:-.02em;margin:0 0 14px;max-width:28ch}
+h2{font-size:28px;font-weight:500;line-height:1.2;margin:68px 0 8px}
+h3{font-size:20px;font-weight:500;margin:0 0 6px}
+p{margin:0 0 12px;max-width:68ch}.soft{color:var(--soft)}
+.routes{display:flex;flex-wrap:wrap;gap:8px;margin:24px 0 16px}
+button{font:inherit;font-size:16px;color:var(--ink);background:none;border:2px solid var(--ink);border-radius:4px;padding:7px 13px;cursor:pointer}
+button[aria-pressed=true]{background:var(--route);border-color:var(--route);color:var(--bg)}
+:focus-visible{outline:3px solid var(--route);outline-offset:3px}
+.plan{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:28px;align-items:start}
+.scroll{overflow-x:auto}.scroll svg{display:block;width:100%;min-width:720px;height:auto}
+#panel{min-height:380px}
+#panel ol{padding-left:0;list-style:none;margin:12px 0}
+#panel li{display:grid;grid-template-columns:28px 1fr;margin-bottom:11px;font-size:16px;line-height:1.42}
+#panel li b{color:var(--route)}
+#panel ul{padding-left:20px;margin:6px 0 14px}
+svg text{fill:var(--ink);font-family:inherit}
+.r{cursor:pointer}.r:hover .f,.r.on .f{filter:brightness(1.06)}
+.r:focus{outline:none}.r:focus-visible .ring,.r.on .ring{stroke:var(--route)}
+.ring{fill:none;stroke:none;stroke-width:4}
+.hall text{fill:var(--hallink)}
+.wall{stroke:var(--ink);stroke-width:7;fill:none;stroke-linecap:square}
+.path{fill:none;stroke:var(--route);stroke-width:5;stroke-linejoin:round;stroke-linecap:round}
+@media(prefers-reduced-motion:no-preference){.path{animation:walk 1.5s ease-out}@keyframes walk{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}}
+.stop{fill:var(--route)}svg .n{fill:var(--bg);font-size:15px;font-weight:600;text-anchor:middle}
+.key{display:flex;flex-wrap:wrap;gap:8px 24px;margin-top:14px;font-size:15px}
+.key span::before{content:"";display:inline-block;width:20px;height:14px;margin-right:8px;vertical-align:-1px;border:2px solid var(--ink);background:var(--c)}
+.key .h::before{background:repeating-linear-gradient(45deg,var(--hatch) 0 2px,var(--later) 2px 7px)}
+.e{cursor:pointer}.e:focus{outline:none}.e.dim,.l.dim{opacity:.22}.e:focus-visible .box{stroke:var(--route);stroke-width:4}
+.box{fill:var(--panel);stroke:var(--ink);stroke-width:1.5}
+.l{fill:none;stroke:var(--ink);stroke-width:2}.l.x{stroke-dasharray:7 5}.l.hot{stroke:var(--route);stroke-width:3.5}
+.calls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));gap:26px 44px;margin-top:22px}
+.calls>div{border-left:5px solid var(--route);padding-left:18px}
+table{border-collapse:collapse;width:100%;margin-top:14px}
+th,td{text-align:left;vertical-align:top;padding:11px 18px 11px 0;border-bottom:1px solid var(--line)}
+th{font-weight:600}thead th{font-weight:400;color:var(--soft);font-size:15px}
+@media(max-width:900px){.plan{grid-template-columns:minmax(0,1fr)}#panel{min-height:0}main{padding:24px 16px 48px}}
+@media(max-width:560px){thead{display:none}tr{display:block;padding:12px 0;border-bottom:1px solid var(--line)}th,td{display:block;border:0;padding:0 0 3px}}
+</style></head><body><main>
+<h1>Your community platform, drawn as a floor plan</h1>
+<p>Each room is one domain with its own data. Domains only affect each other through a door. Follow a real situation through the building, or select a room to look inside.</p>
+<div class="routes" id="routes" role="group" aria-label="Situations to follow"></div>
+<div class="plan"><div><div class="scroll"><svg id="map" viewBox="0 0 1000 700" role="group" aria-label="Floor plan of nine domains around the Community domain"></svg></div>
+<div class="key"><span style="--c:var(--hall)">Community, which every other feature depends on</span><span style="--c:var(--room)">Ships at launch</span><span class="h">After launch</span></div></div>
+<div id="panel" aria-live="polite"></div></div>
+
+<h2>What gets stored at launch</h2>
+<p>Select an entity to see what it connects to. Solid lines stay inside one domain. Dashed lines cross between domains and carry only an ID. Fields are a first draft. Community data also carries a community ID, which keeps creators apart.</p>
+<div class="scroll"><svg id="er" role="group" aria-label="Entity diagram for launch"></svg></div>
+
+<h2>Decisions that need your call</h2>
+<p class="soft">These came out of combining your answers. Each has my recommendation.</p>
+<div class="calls">
+<div><h3>How many services at launch?</h3><p>Six separate services is a lot to build, deploy and monitor in three months. I recommend three: Identity, Billing, and one Community service holding Community, Content, Learning and Notifications. The domain walls stay, so you can split more out later.</p></div>
+<div><h3>How do services share one database?</h3><p>You chose a shared database and also microservices. I recommend one PostgreSQL server where each service has its own schema and cannot read the others. Otherwise a change in one service can break another.</p></div>
+<div><h3>What is your fee, and who covers refunds?</h3><p>We agreed on a transaction fee, but not the percentage, who pays Stripe’s own fee, or who absorbs refunds and disputes. This is needed before Billing is built.</p></div>
+<div><h3>Which ways can people sign in?</h3><p>You will own the login system and its data. I recommend email and password at launch, built on established security libraries, with social sign-in later.</p></div>
+</div>
+
+<h2>What is settled so far</h2>
+<table><thead><tr><th>Decision</th><th>Choice</th><th>Where it came from</th></tr></thead><tbody>
+<tr><th>Product</th><td>Platform for creators running paid communities</td><td>You</td></tr>
+<tr><th>Launch scope</th><td>Login, communities, feed, paid membership, basic courses</td><td>You</td></tr>
+<tr><th>After launch</th><td>Events, member directory, leaderboard</td><td>You</td></tr>
+<tr><th>Revenue</th><td>A fee on each member payment</td><td>You</td></tr>
+<tr><th>Payments</th><td>Stripe Connect</td><td>You</td></tr>
+<tr><th>Separating creators</th><td>Shared database, with rows isolated by community</td><td>You</td></tr>
+<tr><th>Login</th><td>Built in-house</td><td>You</td></tr>
+<tr><th>Architecture</th><td>Microservices from day one</td><td>You</td></tr>
+<tr><th>Web app</th><td>Angular</td><td>My default, easy to change now</td></tr>
+<tr><th>Backend</th><td>NestJS on Node and TypeScript</td><td>Framework is my default, language is yours</td></tr>
+<tr><th>Data access</th><td>PostgreSQL with Prisma and ZenStack</td><td>My default, easy to change now</td></tr>
+</tbody></table>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const R={
+directory:{n:'Directory',b:[40,40,410,210],later:1,e:['Member profile'],d:'Lets members find each other. It builds a searchable copy from Identity and Community, so it owns no original data.',u:['Identity, for names and profiles','Community, for who belongs where']},
+content:{n:'Content',b:[410,40,660,210],e:['Post','Comment'],d:'The discussion feed: posts, comments and reactions.',u:['Community, to check membership']},
+leaderboard:{n:'Leaderboard',b:[660,40,960,210],later:1,e:['Points score'],d:'Ranks members inside one community, using activity that already happened elsewhere.',u:['Content, for posts and comments','Learning, for completed lessons']},
+identity:{n:'Identity',b:[40,210,340,430],e:['User','Session'],d:'Your own login system. One person has one account and can join many communities. Every domain trusts the sign-in token issued here.',u:['Nothing. Everyone enters here.']},
+community:{n:'Community',b:[340,210,660,430],hall:1,e:['Community','Membership'],d:'The creator’s space and who may enter it. Membership holds a person’s role and access. Payments can open or suspend access, and creators can remove a member.',u:['Identity, for who the person is','Billing, for whether they have paid']},
+learning:{n:'Learning',b:[660,210,960,430],e:['Course','Enrollment'],d:'Courses made of modules and lessons, plus each member’s progress.',u:['Community, to check membership']},
+notifications:{n:'Notifications',b:[40,430,340,620],e:['Email delivery'],d:'Sends verification, password reset and payment emails. It reacts to other domains and makes no business decisions.',u:['Identity, for account emails','Billing, for payment emails']},
+billing:{n:'Billing',b:[340,430,590,620],e:['Offer','Subscription','Creator account','Ledger entry'],d:'Prices, subscriptions, creator payouts and your fee. The ledger is only ever added to, so there is always a record of the money. Only this domain talks to Stripe.',u:['Stripe, for payment results']},
+events:{n:'Events',b:[590,430,960,620],later:1,e:['Event','RSVP'],d:'The community calendar and who is attending.',u:['Community, to check membership']}};
+// doors: x, y, wall orientation, arrow rotation (direction information flows)
+const D=[[340,340,'v',0],[540,430,'h',-90],[600,210,'h',-90],[660,340,'v',0],[625,430,'h',90],[280,210,'h',-90],[375,210,'h',-90],[660,150,'v',0],[900,210,'h',-90],[280,430,'h',90],[340,582,'v',180],[540,620,'h',-90],[40,340,'v',0]];
+const T=[
+{t:'A member pays to join',p:'M10 340H526V665H554V310',s:[[280,340,'Identity creates the account and signs the person in.'],[450,340,'Community shows the creator’s page and what membership includes.'],[526,490,'Billing starts a pending subscription from the creator’s offer.'],[540,665,'Stripe takes the card payment and confirms it to Billing.'],[554,585,'Billing activates the subscription and records the total, your fee and the creator’s share.'],[554,310,'Community hears that payment succeeded and opens the membership.']]},
+{t:'A member writes a post',p:'M10 340H600V150H900',s:[[280,340,'Identity confirms who is signed in.'],[450,340,'Community confirms their membership is active.'],[600,150,'Content saves the post in that community’s feed.'],[900,150,'After launch, Leaderboard adds points for the post.']]},
+{t:'A member finishes a lesson',p:'M10 340H900V150',s:[[280,340,'Identity confirms who is signed in.'],[450,340,'Community confirms their membership is active.'],[900,340,'Learning marks the lesson complete on their enrollment.'],[900,150,'After launch, Leaderboard adds points for the lesson.']]},
+{t:'A renewal payment fails',p:'M540 665V582H280M540 582V340',s:[[540,665,'Stripe tells Billing the card was declined.'],[540,582,'Billing marks the subscription past due.'],[280,582,'Notifications emails the member to update their card.'],[540,340,'Community suspends access if it stays unpaid. The grace period is not decided yet.']]}];
+let m='<defs><pattern id="h" width="11" height="11" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="11" height="11" fill="var(--later)"/><path d="M0 0V11" stroke="var(--hatch)" stroke-width="2.5"/></pattern></defs>';
+for(const[k,r]of Object.entries(R)){const[a,b,c,d]=r.b;
+m+=`<g class="r ${r.hall?'hall':''}" data-k="${k}" tabindex="0" role="button" aria-label="${r.n}: ${r.e.join(', ')}${r.later?'. After launch':''}"><rect class="f" x="${a}" y="${b}" width="${c-a}" height="${d-b}" fill="${r.hall?'var(--hall)':r.later?'url(#h)':'var(--room)'}"/>`;
+if(r.later)m+=`<rect x="${a+10}" y="${b+12}" width="160" height="${34+r.e.length*21}" fill="var(--later)"/>`;
+m+=`<text x="${a+18}" y="${b+36}" font-size="23" font-weight="500">${r.n}</text>`+r.e.map((e,i)=>`<text x="${a+18}" y="${b+61+i*21}" font-size="16">${e}</text>`).join('')+`<rect class="ring" x="${a+7}" y="${b+7}" width="${c-a-14}" height="${d-b-14}"/></g>`}
+m+='<g pointer-events="none"><path class="wall" d="M40 40H960V620H40ZM40 210H960M40 430H960M410 40V210M660 40V430M340 210V620M590 430V620"/>';
+for(const[x,y,o,a]of D)m+=(o=='v'?`<rect x="${x-5}" y="${y-25}" width="10" height="50" fill="var(--bg)"/>`:`<rect x="${x-25}" y="${y-5}" width="50" height="10" fill="var(--bg)"/>`)+`<path d="M-6-8L8 0L-6 8Z" fill="var(--ink)" transform="translate(${x} ${y}) rotate(${a})"/>`;
+m+='<text x="580" y="671" font-size="17">Stripe, outside your system</text><circle cx="540" cy="665" r="13" fill="none" stroke="var(--ink)" stroke-width="3"/><g id="route"></g></g>';
+$('#map').innerHTML=m;
+$('#routes').innerHTML=T.map((t,i)=>`<button data-i="${i}" aria-pressed="false">${t.t}</button>`).join('');
+const clear=()=>{document.querySelectorAll('.r.on').forEach(e=>e.classList.remove('on'));document.querySelectorAll('#routes button').forEach(b=>b.setAttribute('aria-pressed','false'))};
+function walk(i){clear();const t=T[i];document.querySelectorAll('#routes button')[i].setAttribute('aria-pressed','true');
+$('#route').innerHTML=`<path class="path" pathLength="1" stroke-dasharray="1" d="${t.p}"/>`+t.s.map((s,j)=>`<circle class="stop" cx="${s[0]}" cy="${s[1]}" r="13"/><text class="n" x="${s[0]}" y="${s[1]+5}">${j+1}</text>`).join('');
+$('#panel').innerHTML=`<h3>${t.t}</h3><ol>${t.s.map((s,j)=>`<li><b>${j+1}</b><span>${s[2]}</span></li>`).join('')}</ol>`}
+function room(k){clear();$('#route').innerHTML='';const r=R[k];$(`[data-k=${k}]`).classList.add('on');
+$('#panel').innerHTML=`<h3>${r.n}</h3><p class="soft">${r.later?'After launch':'Ships at launch'}</p><p>${r.d}</p><b>Stores</b><ul>${r.e.map(e=>`<li style="display:list-item">${e}</li>`).join('')}</ul><b>Relies on</b><ul>${r.u.map(e=>`<li style="display:list-item">${e}</li>`).join('')}</ul>`}
+$('#routes').onclick=e=>{const b=e.target.closest('button');if(b)walk(+b.dataset.i)};
+const press=(el,sel,fn)=>{el.addEventListener('click',e=>{const g=e.target.closest(sel);if(g)fn(g.dataset.k)});el.addEventListener('keydown',e=>{const g=e.target.closest(sel);if(g&&(e.key=='Enter'||e.key==' ')){e.preventDefault();fn(g.dataset.k)}})};
+press($('#map'),'.r',room);walk(0);
+// entities: name, domain, fields
+const C=[[['Course','Learning',['title','published','modules and lessons']],['Enrollment','Learning',['course','member','completed lessons']],['Post','Content',['author','body','pinned','reactions']],['Comment','Content',['post','author','body']],['Email delivery','Notifications',['recipient','template','status']]],
+[['Community','Community',['web address','owner','branding']],['Membership','Community',['user','community','role','access status']],['User','Identity',['email','password hash','name','email verified']],['Session','Identity',['user','refresh token hash','expiry']]],
+[['Offer','Billing',['community','price','interval']],['Subscription','Billing',['user','offer','status']],['Ledger entry','Billing',['subscription','total paid','platform fee','creator share']],['Creator account','Billing',['user','Stripe account','onboarding status']]]];
+const L=[['Course','Community'],['Enrollment','Course'],['Enrollment','Membership'],['Post','Membership'],['Comment','Post'],['Comment','Membership'],['Email delivery','User'],['Membership','Community'],['Membership','User'],['Session','User'],['Offer','Community'],['Subscription','Offer'],['Subscription','User'],['Ledger entry','Subscription'],['Creator account','User']];
+const H=710,P={};let boxes='';
+C.forEach((col,ci)=>{const hs=col.map(e=>44+e[2].length*20),gap=(H-hs.reduce((a,b)=>a+b))/(col.length-1);let y=3;const x=3+ci*372;
+col.forEach((e,i)=>{const h=hs[i];P[e[0]]={x,y,h,c:ci,dom:e[1]};const hall=e[1]=='Community';
+boxes+=`<g class="e" data-k="${e[0]}" tabindex="0" role="button" aria-label="${e[0]}, ${e[1]}: ${e[2].join(', ')}"><rect class="box" x="${x}" y="${y}" width="250" height="${h}"/><rect x="${x+1}" y="${y+1}" width="248" height="30" fill="var(--${hall?'hall':'room'})"/><text x="${x+11}" y="${y+22}" font-size="17" font-weight="600" ${hall?'style="fill:var(--hallink)"':''}>${e[0]}</text>${e[0]!=e[1]?`<text x="${x+239}" y="${y+21}" font-size="14" text-anchor="end" ${hall?'style="fill:var(--hallink)"':''}>${e[1]}</text>`:''}${e[2].map((f,j)=>`<text x="${x+11}" y="${y+51+j*20}" font-size="15">${f}</text>`).join('')}</g>`;y+=h+gap})});
+const seen={};let lines='';
+for(const[a,b]of L){const p=P[a],q=P[b];let d;if(p.c==q.c){const x=p.x+125,dn=p.y<q.y;d=`M${x} ${dn?p.y+p.h:p.y}V${dn?q.y:q.y+q.h}`}else{const k=b+p.c;seen[k]=(seen[k]||0)+1;const off=[0,-22,0,22][seen[k]]||0,r=p.x<q.x,x1=r?p.x+250:p.x,x2=r?q.x:q.x+250,y1=p.y+p.h/2,y2=q.y+q.h/2+off,mx=(x1+x2)/2;d=`M${x1} ${y1}C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}`}
+lines+=`<path class="l ${p.dom!=q.dom?'x':''}" data-a="${a}" data-b="${b}" d="${d}"/>`}
+$('#er').setAttribute('viewBox',`0 0 1000 ${H+6}`);$('#er').innerHTML=lines+boxes;let cur=null;
+press($('#er'),'.e',k=>{cur=cur==k?null:k;const near=new Set([cur]);document.querySelectorAll('.l').forEach(l=>{const hit=l.dataset.a==cur||l.dataset.b==cur;l.classList.toggle('hot',!!cur&&hit);l.classList.toggle('dim',!!cur&&!hit);if(hit){near.add(l.dataset.a);near.add(l.dataset.b)}});document.querySelectorAll('.e').forEach(e=>e.classList.toggle('dim',!!cur&&!near.has(e.dataset.k)))});
+</script>
+<script>
+let nonce=null;
+const sendHeight=()=>{if(!nonce)return;const px=Math.max(160,Math.min(1600,Math.ceil(document.documentElement.scrollHeight)));parent.postMessage({type:'height',px,nonce},'*')};
+addEventListener('message',event=>{if(event.source!==parent)return;const data=event.data;if(data?.type!=='theme'||!['light','dark'].includes(data.mode)||typeof data.nonce!=='string'||!data.vars||typeof data.vars!=='object')return;nonce=data.nonce;document.documentElement.dataset.theme=data.mode;for(const[name,value]of Object.entries(data.vars)){if(typeof value==='string')document.documentElement.style.setProperty(name,value)}sendHeight()});
+new ResizeObserver(sendHeight).observe(document.documentElement);
+</script></body></html>

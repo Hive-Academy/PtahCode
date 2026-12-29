@@ -12,9 +12,9 @@
  *   - handleTurnEnded stamps the Stop snapshot (tasks, crons, terminal reason)
  *   - handleTurnEnded keeps a frontend-stamped abort reason when Stop has none
  *   - handleTurnEnded multi-tab fan-out (siblings sharing sessionId both stamped)
- *   - handleTurnEnded no-tab-bound → warn + no side effects; surface → silent
+ *   - handleTurnEnded no-tab-bound → debug + no side effects; surface → silent
  *   - handleTurnFailed stamps the terminal reason and routes the friendly error
- *   - handleTurnFailed no-tab-bound → warn + no side effects
+ *   - handleTurnFailed no-tab-bound → debug + no side effects
  *   - handleSubagentEnded stops a KNOWN background agent only, stamps the
  *     remaining-tasks snapshot, never flips status
  *   - formatTurnFailedError mapping table coverage
@@ -44,6 +44,7 @@ import {
 import type { TabState } from '@ptah-extension/chat-types';
 import { ChatLifecycleService } from './chat-lifecycle.service';
 import { TurnEndHandlerService } from './turn-end-handler.service';
+import { UsageLimitNoticeStore } from '../usage-limit-notice.store';
 
 const SESS_PRIMARY = SessionId.create();
 const SESS_SHARED = SessionId.create();
@@ -135,6 +136,7 @@ describe('TurnEndHandlerService', () => {
   let findKeyByAgentIdMock: jest.Mock;
   let getSubagentMock: jest.Mock;
   let warn: jest.SpyInstance;
+  let debug: jest.SpyInstance;
 
   beforeEach(() => {
     tabs = [makeTab()];
@@ -183,6 +185,7 @@ describe('TurnEndHandlerService', () => {
     } as unknown as AgentMonitorStore;
 
     warn = jest.spyOn(console, 'warn').mockImplementation();
+    debug = jest.spyOn(console, 'debug').mockImplementation();
 
     TestBed.configureTestingModule({
       providers: [
@@ -211,6 +214,7 @@ describe('TurnEndHandlerService', () => {
 
   afterEach(() => {
     warn.mockRestore();
+    debug.mockRestore();
     TestBed.resetTestingModule();
   });
 
@@ -308,14 +312,15 @@ describe('TurnEndHandlerService', () => {
       expect(setTurnEndedFieldsMock).toHaveBeenCalledTimes(2);
     });
 
-    it('warns and no-ops when no tab is bound to the sessionId', () => {
+    it('logs at debug and no-ops when no tab is bound to the sessionId', () => {
       tabs = [];
       service.handleTurnEnded(
         makeTurnEndedPayload({ sessionId: SESS_UNKNOWN }),
       );
 
       expect(setTurnEndedFieldsMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleTurnEnded: no tab bound to sessionId',
         expect.objectContaining({
           sessionId: SESS_UNKNOWN,
@@ -374,6 +379,43 @@ describe('TurnEndHandlerService', () => {
       });
     });
 
+    it('records a usage limit for the tab, and no other failure', () => {
+      const limits = TestBed.inject(UsageLimitNoticeStore);
+      service.handleTurnFailed(
+        makeTurnFailedPayload({ error: 'server_error', errorDetails: 'boom' }),
+      );
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).toBeNull();
+      service.handleTurnFailed(
+        makeTurnFailedPayload({
+          error: 'unknown',
+          errorDetails:
+            'Usage limit reached. Try again after 2026-11-02T13:00:00.000Z.',
+        }),
+      );
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).not.toBeNull();
+    });
+
+    it("reads Claude's limit message, and ignores a short 429 burst", () => {
+      const limits = TestBed.inject(UsageLimitNoticeStore);
+      service.handleTurnFailed(
+        makeTurnFailedPayload({
+          error: 'rate_limit',
+          errorDetails: '429 {"type":"error","error":{"type":"rate_limit_error"}}',
+          lastAssistantMessage:
+            'API Error: Server is temporarily limiting requests (not your usage limit) \u00b7 this may be a temporary capacity issue.',
+        }),
+      );
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).toBeNull();
+      service.handleTurnFailed(
+        makeTurnFailedPayload({
+          error: 'rate_limit',
+          errorDetails: null,
+          lastAssistantMessage: "You've hit your session limit \u00b7 resets 3pm",
+        }),
+      );
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).not.toBeNull();
+    });
+
     it('routes friendly error without details suffix when errorDetails is null', () => {
       service.handleTurnFailed(makeTurnFailedPayload({ errorDetails: null }));
       expect(handleChatErrorMock).toHaveBeenCalledWith({
@@ -382,7 +424,7 @@ describe('TurnEndHandlerService', () => {
       });
     });
 
-    it('warns and no-ops when no tab is bound to the sessionId', () => {
+    it('logs at debug and no-ops when no tab is bound to the sessionId', () => {
       tabs = [];
       service.handleTurnFailed(
         makeTurnFailedPayload({ sessionId: SESS_UNKNOWN }),
@@ -390,7 +432,8 @@ describe('TurnEndHandlerService', () => {
 
       expect(setLastTerminalReasonMock).not.toHaveBeenCalled();
       expect(handleChatErrorMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleTurnFailed: no tab bound to sessionId',
         expect.objectContaining({
           sessionId: SESS_UNKNOWN,
@@ -530,7 +573,7 @@ describe('TurnEndHandlerService', () => {
       expect(setPendingBackgroundTasksMock).toHaveBeenCalledWith('tab-1', []);
     });
 
-    it('warns and still completes a known agent when no tab is bound to the sessionId', () => {
+    it('logs at debug and still completes a known agent when no tab is bound to the sessionId', () => {
       tabs = [];
       findByAgentIdMock.mockReturnValue(knownEntry);
 
@@ -540,7 +583,8 @@ describe('TurnEndHandlerService', () => {
 
       expect(onCompletedMock).toHaveBeenCalledTimes(1);
       expect(setPendingBackgroundTasksMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleSubagentEnded: no tab bound to sessionId',
         expect.objectContaining({
           sessionId: SESS_UNKNOWN,

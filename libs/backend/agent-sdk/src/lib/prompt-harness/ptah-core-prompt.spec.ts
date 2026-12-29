@@ -18,9 +18,22 @@ describe('PTAH_CORE_SYSTEM_PROMPT', () => {
     );
   });
 
-  it('stays within the measured token budget plus five percent', () => {
-    expect(PTAH_CORE_SYSTEM_PROMPT.length).toBeLessThanOrEqual(9000);
-    expect(PTAH_CORE_SYSTEM_PROMPT_TOKENS).toBeLessThanOrEqual(2261);
+  it('stays within the measured token budget plus one percent', () => {
+    expect(PTAH_CORE_SYSTEM_PROMPT.length).toBeLessThanOrEqual(8800);
+    expect(PTAH_CORE_SYSTEM_PROMPT_TOKENS).toBeLessThanOrEqual(2200);
+  });
+
+  it('requires all three conditions and filters subagent questions', () => {
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('Ask only if all three hold');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('materially changes the outcome');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('cannot resolve it');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('costly to undo');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain(
+      'Bundle questions in at most one AskUserQuestion call per task (2–4 structured options, never plain-text lists)',
+    );
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain(
+      'Subagents cannot call it. They return questions to you for filtering first.',
+    );
   });
 
   it('carries the MCP substitution section exactly once', () => {
@@ -65,7 +78,9 @@ describe('PTAH_CORE_SYSTEM_PROMPT', () => {
     expect(PTAH_CORE_SYSTEM_PROMPT).toContain(
       'When a `Routing:` system reminder is present, follow its taskType, depth and executor suggestions unless the user says otherwise.',
     );
-    expect(PTAH_CORE_SYSTEM_PROMPT).not.toContain('ptah_route_decide');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain(
+      'For availability, call `ptah_agent_list` and never rank the results yourself. Use the matching current phase route or call `ptah_route_decide` with real phases. For one-off work omit lane selectors and pass phase context. Supply pinReason for an intentional pin, including an explicit user request.',
+    );
   });
 
   it('states the token-economy rules', () => {

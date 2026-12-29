@@ -18,7 +18,10 @@ import type {
 } from './provider-session-pid-ledger-store';
 
 const STARTED_AT = Date.UTC(2026, 10, 21, 20, 0, 0);
-const AGENT: ProcessIdentity = { createdAtMs: STARTED_AT - 400, image: 'node.exe' };
+const AGENT: ProcessIdentity = {
+  createdAtMs: STARTED_AT - 400,
+  image: 'node.exe',
+};
 
 function deps(
   live: Record<number, ProcessIdentity | Error | undefined> = {},
@@ -55,13 +58,22 @@ describe('provider-session orphan sweep', () => {
   });
 
   it('parses the Windows probe output; only the marker means gone', () => {
-    expect(parseWindowsIdentity(`${WINDOWS_NO_PROCESS_MARKER}
-`, 10)).toBeUndefined();
+    expect(
+      parseWindowsIdentity(
+        `${WINDOWS_NO_PROCESS_MARKER}
+`,
+        10,
+      ),
+    ).toBeUndefined();
     // Empty output or another process is a probe failure, never "gone".
     expect(() => parseWindowsIdentity('', 10)).toThrow();
     expect(() =>
       parseWindowsIdentity(
-        JSON.stringify({ ProcessId: 99, Name: 'x.exe', CreationDate: `/Date(${STARTED_AT})/` }),
+        JSON.stringify({
+          ProcessId: 99,
+          Name: 'x.exe',
+          CreationDate: `/Date(${STARTED_AT})/`,
+        }),
         10,
       ),
     ).toThrow();
@@ -78,7 +90,11 @@ describe('provider-session orphan sweep', () => {
     // A live process whose identity is unreadable is a probe failure.
     expect(() =>
       parseWindowsIdentity(
-        JSON.stringify({ ProcessId: 10, Name: null, CreationDate: `/Date(${STARTED_AT})/` }),
+        JSON.stringify({
+          ProcessId: 10,
+          Name: null,
+          CreationDate: `/Date(${STARTED_AT})/`,
+        }),
         10,
       ),
     ).toThrow();
@@ -91,20 +107,36 @@ describe('provider-session orphan sweep', () => {
       5,
     );
     expect(parsed?.image).toBe('/Applications/My App/node');
-    expect(parsed?.createdAtMs).toBe(new Date(2026, 10, 21, 20, 0, 0).getTime());
+    expect(parsed?.createdAtMs).toBe(
+      new Date(2026, 10, 21, 20, 0, 0).getTime(),
+    );
     expect(() => parsePosixIdentity('garbage', 5)).toThrow();
   });
 
   it('matches identity exactly, within the rounding tolerance only', () => {
-    expect(identityMatches({ ...AGENT, image: 'NODE.EXE' }, AGENT, 'win32')).toBe(true);
     expect(
-      identityMatches({ ...AGENT, image: 'NODE' }, { ...AGENT, image: 'node' }, 'linux'),
-    ).toBe(false);
-    expect(
-      identityMatches({ ...AGENT, createdAtMs: AGENT.createdAtMs + 1_000 }, AGENT, 'win32'),
+      identityMatches({ ...AGENT, image: 'NODE.EXE' }, AGENT, 'win32'),
     ).toBe(true);
     expect(
-      identityMatches({ ...AGENT, createdAtMs: AGENT.createdAtMs - 1_001 }, AGENT, 'win32'),
+      identityMatches(
+        { ...AGENT, image: 'NODE' },
+        { ...AGENT, image: 'node' },
+        'linux',
+      ),
+    ).toBe(false);
+    expect(
+      identityMatches(
+        { ...AGENT, createdAtMs: AGENT.createdAtMs + 1_000 },
+        AGENT,
+        'win32',
+      ),
+    ).toBe(true);
+    expect(
+      identityMatches(
+        { ...AGENT, createdAtMs: AGENT.createdAtMs - 1_001 },
+        AGENT,
+        'win32',
+      ),
     ).toBe(false);
   });
 
@@ -138,10 +170,21 @@ describe('provider-session orphan sweep', () => {
     expect(script).toContain('exit 2');
   });
 
+  it('refuses a generic Electron image even when the recorded identity matches', async () => {
+    const identity = { createdAtMs: STARTED_AT, image: 'Electron.exe' };
+    const d = deps({ 31: identity });
+    await sweepProviderSessionOrphans([row(31, { identity })], d);
+    expect(d.kill).not.toHaveBeenCalled();
+  });
+
   it('maps each profile to its binary image', () => {
-    expect(expectedProviderSessionImage('antigravity', 'win32')).toBe('agy.exe');
+    expect(expectedProviderSessionImage('antigravity', 'win32')).toBe(
+      'agy.exe',
+    );
     expect(expectedProviderSessionImage('antigravity', 'linux')).toBe('agy');
-    expect(expectedProviderSessionImage('copilot', 'win32')).toBe('copilot.exe');
+    expect(expectedProviderSessionImage('copilot', 'win32')).toBe(
+      'copilot.exe',
+    );
     expect(expectedProviderSessionImage('copilot', 'linux')).toBe('copilot');
     expect(expectedProviderSessionImage('opencode', 'darwin')).toBe('opencode');
     expect(expectedProviderSessionImage('kimi', 'win32')).toBe('kimi.exe');
@@ -152,15 +195,26 @@ describe('provider-session orphan sweep', () => {
     const spawned = { atSpawn: true, expectedImage: 'agy.exe' };
     const d = deps({
       31: { createdAtMs: STARTED_AT - 200, image: 'AGY.EXE' },
-      32: { createdAtMs: STARTED_AT + ORPHAN_SPAWN_WINDOW_MS, image: 'agy.exe' },
+      32: {
+        createdAtMs: STARTED_AT + ORPHAN_SPAWN_WINDOW_MS,
+        image: 'agy.exe',
+      },
     });
-    const result = await sweepProviderSessionOrphans([row(31, spawned), row(32, spawned)], d);
+    const result = await sweepProviderSessionOrphans(
+      [row(31, spawned), row(32, spawned)],
+      d,
+    );
     expect(d.kill.mock.calls).toEqual([[31], [32]]);
-    expect(result.outcomes.map((o) => o.outcome)).toEqual(['stopped', 'stopped']);
+    expect(result.outcomes.map((o) => o.outcome)).toEqual([
+      'stopped',
+      'stopped',
+    ]);
   });
 
   it('POSIX: compares the basename of a macOS command path', async () => {
-    const d = deps({ 33: { createdAtMs: STARTED_AT - 900, image: '/Users/u/.local/bin/agy' } });
+    const d = deps({
+      33: { createdAtMs: STARTED_AT - 900, image: '/Users/u/.local/bin/agy' },
+    });
     const result = await sweepProviderSessionOrphans(
       [row(33, { atSpawn: true, expectedImage: 'agy' })],
       { ...d, platform: 'darwin' },
@@ -173,7 +227,10 @@ describe('provider-session orphan sweep', () => {
       // spawn-time row, wrong image
       34: { createdAtMs: STARTED_AT, image: 'explorer.exe' },
       // spawn-time row, created outside the window
-      35: { createdAtMs: STARTED_AT - ORPHAN_SPAWN_WINDOW_MS - 1, image: 'agy.exe' },
+      35: {
+        createdAtMs: STARTED_AT - ORPHAN_SPAWN_WINDOW_MS - 1,
+        image: 'agy.exe',
+      },
       // recorded after the open (no atSpawn): the window does not apply
       36: { createdAtMs: STARTED_AT, image: 'agy.exe' },
       // nothing recorded but the pid
@@ -253,7 +310,12 @@ describe('provider-session orphan sweep', () => {
   it('drops a row after the last allowed failed start and logs it', async () => {
     const d = deps({ 60: new Error('CIM timeout') });
     const result = await sweepProviderSessionOrphans(
-      [row(60, { identity: AGENT, sweepAttempts: MAX_ORPHAN_SWEEP_ATTEMPTS - 1 })],
+      [
+        row(60, {
+          identity: AGENT,
+          sweepAttempts: MAX_ORPHAN_SWEEP_ATTEMPTS - 1,
+        }),
+      ],
       d,
     );
     expect(result.outcomes).toEqual([{ pid: 60, outcome: 'abandoned' }]);
@@ -266,14 +328,19 @@ describe('provider-session orphan sweep', () => {
 
   it('settles only the rows the sweep handled', async () => {
     const rows = [row(70), row(71)];
-    const store = { previous: () => rows, settlePrevious: jest.fn(async () => undefined) };
+    const store = {
+      previous: () => rows,
+      settlePrevious: jest.fn(async () => undefined),
+    };
     const onError = jest.fn();
     await startProviderSessionOrphanSweep(
       store,
       deps({ 70: AGENT, 71: new Error('denied') }),
       onError,
     );
-    expect(store.settlePrevious).toHaveBeenCalledWith([{ ...row(71), sweepAttempts: 1 }]);
+    expect(store.settlePrevious).toHaveBeenCalledWith([
+      { ...row(71), sweepAttempts: 1 },
+    ]);
     expect(onError).not.toHaveBeenCalled();
   });
 
@@ -285,13 +352,22 @@ describe('provider-session orphan sweep', () => {
       }),
     };
     const onError = jest.fn();
-    await startProviderSessionOrphanSweep(store, deps({ 80: undefined }), onError);
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'disk full' }));
+    await startProviderSessionOrphanSweep(
+      store,
+      deps({ 80: undefined }),
+      onError,
+    );
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'disk full' }),
+    );
   });
 
   it('does nothing without rows', async () => {
     const d = deps();
-    const store = { previous: () => [], settlePrevious: jest.fn(async () => undefined) };
+    const store = {
+      previous: () => [],
+      settlePrevious: jest.fn(async () => undefined),
+    };
     await startProviderSessionOrphanSweep(store, d, jest.fn());
     expect(d.identify).not.toHaveBeenCalled();
     expect(store.settlePrevious).not.toHaveBeenCalled();

@@ -113,7 +113,11 @@ describe('list-only CLI fallback and no-source CLIs', () => {
             owner: CLAUDE_RUN,
             windows: [],
             ownerEvidence: [
-              { observedAt: Date.now(), source: 'error-derived', resetsAt: reset },
+              {
+                observedAt: Date.now(),
+                source: 'error-derived',
+                resetsAt: reset,
+              },
             ],
           }
         : undefined,
@@ -121,11 +125,34 @@ describe('list-only CLI fallback and no-source CLIs', () => {
 
     const [limit] = await h.service.lookup([{ cli: 'claude' }]);
 
-    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('claude', undefined);
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith(
+      'claude',
+      undefined,
+    );
     expect(limit.lookup).toBe('ok');
     expect(limit.owner).toEqual(CLAUDE_RUN);
     expect(limit.state.state).toBe('at-limit');
     expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('returns spend owners without probing or reading plan windows for either API representation', async () => {
+    const h = createHarness(async (target) => snapshot(target.ownerRef));
+    const api = owner('codex-api', 'unknown', 'abcd');
+    h.rules.resolveOwnerForLane.mockResolvedValue(api);
+    const rows = await h.service.lookup([
+      { cli: 'codex-api' },
+      { cli: 'codex-api', quotaOwner: CODEX },
+      { cli: 'codex-api', quotaOwner: api },
+      {
+        cli: 'codex',
+        providerId: 'codex-api',
+        nativeConnectionId: 'openai-codex',
+      },
+    ]);
+    expect(rows.map((row) => row.owner)).toEqual([api, api, api, api]);
+    expect(rows.every((row) => row.snapshot === undefined)).toBe(true);
+    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+    expect(h.ledger.snapshotFor).not.toHaveBeenCalled();
   });
 
   it('keeps a recorded API home isolated when the connection is absent or conflicts', async () => {
@@ -149,7 +176,11 @@ describe('list-only CLI fallback and no-source CLIs', () => {
       { cli: 'codex', providerId: 'codex-api', quotaOwner: CODEX },
       { cli: 'codex', providerId: 'openai-codex' },
     ]);
-    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('codex', undefined, 'codex-api');
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith(
+      'codex',
+      undefined,
+      'codex-api',
+    );
     expect(apiRow.owner).toEqual(api);
     expect(apiRow.snapshot).toBeUndefined();
     expect(planRow.snapshot?.owner).toEqual(CODEX);
@@ -159,11 +190,29 @@ describe('list-only CLI fallback and no-source CLIs', () => {
   it('uses only the launch credential for Gemini API and never reads CLI limits', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     const credential = owner('gemini-api', 'credential', 'abcd');
-    h.rules.resolveOwnerForLane.mockResolvedValueOnce(undefined).mockResolvedValueOnce(credential);
-    const row = { cli: 'antigravity', nativeConnectionId: 'gemini-api' } as const;
-    const [missing, launched] = await h.service.lookup([row, { ...row, quotaOwner: credential }]);
-    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('antigravity', undefined, 'gemini-api', undefined);
-    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('antigravity', undefined, 'gemini-api', credential);
+    h.rules.resolveOwnerForLane
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(credential);
+    const row = {
+      cli: 'antigravity',
+      nativeConnectionId: 'gemini-api',
+    } as const;
+    const [missing, launched] = await h.service.lookup([
+      row,
+      { ...row, quotaOwner: credential },
+    ]);
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith(
+      'antigravity',
+      undefined,
+      'gemini-api',
+      undefined,
+    );
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith(
+      'antigravity',
+      undefined,
+      'gemini-api',
+      credential,
+    );
     expect(missing.lookup).toBe('no-owner');
     expect(launched.owner).toEqual(credential);
     expect(launched.snapshot).toBeUndefined();
@@ -174,19 +223,28 @@ describe('list-only CLI fallback and no-source CLIs', () => {
   it('forwards the flag only on explicit lookup opt-in', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     await h.service.lookup([{ cli: 'antigravity' }]);
-    expect(h.snapshots.getOwnerSnapshot).toHaveBeenLastCalledWith(expect.anything(),
-      expect.objectContaining({ allowCliFallback: false }));
-    await h.service.lookup([{ cli: 'antigravity' }], { allowCliFallback: true });
     expect(h.snapshots.getOwnerSnapshot).toHaveBeenLastCalledWith(
-      expect.anything(), expect.objectContaining({ allowCliFallback: true }));
+      expect.anything(),
+      expect.objectContaining({ allowCliFallback: false }),
+    );
+    await h.service.lookup([{ cli: 'antigravity' }], {
+      allowCliFallback: true,
+    });
+    expect(h.snapshots.getOwnerSnapshot).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ allowCliFallback: true }),
+    );
   });
-  it.each(['copilot', 'cursor', 'pi', 'grok'] as const)('%s has a typed status without a read', async (cli) => {
-    const h = createHarness(async (target) => snapshot(target.ownerRef));
-    const [result] = await h.service.lookup([{ cli }]);
-    expect(result.snapshot?.status).toBe('no-usage-source');
-    expect(result.state.state).toBe('unknown');
-    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
-  });
+  it.each(['copilot', 'cursor', 'pi', 'grok'] as const)(
+    '%s has a typed status without a read',
+    async (cli) => {
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+      const [result] = await h.service.lookup([{ cli }]);
+      expect(result.snapshot?.status).toBe('no-usage-source');
+      expect(result.state.state).toBe('unknown');
+      expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+    },
+  );
 });
 describe('LaneLimitLookupService', () => {
   it('reads the shared unknown Copilot owner through its synthetic key, never the shared key', async () => {
@@ -206,12 +264,17 @@ describe('LaneLimitLookupService', () => {
     ]);
 
     for (const result of results) {
-      expect(result.snapshot).toMatchObject({ status: 'no-usage-source', ownerEvidence: [] });
+      expect(result.snapshot).toMatchObject({
+        status: 'no-usage-source',
+        ownerEvidence: [],
+      });
       expect(result.owner?.key).not.toBe(shared.key);
       expect(result.state.state).toBe('unknown');
     }
     expect(h.ledger.snapshotFor).toHaveBeenCalledTimes(2);
-    expect(h.ledger.snapshotFor).toHaveBeenCalledWith('copilot#unknown:no-usage-source');
+    expect(h.ledger.snapshotFor).toHaveBeenCalledWith(
+      'copilot#unknown:no-usage-source',
+    );
     expect(h.ledger.snapshotFor).not.toHaveBeenCalledWith(shared.key);
   });
 
@@ -227,14 +290,20 @@ describe('LaneLimitLookupService', () => {
       const h = createHarness(async (target) => snapshot(target.ownerRef));
       h.ledger.snapshotFor.mockImplementation((key) =>
         key === 'grok#unknown:no-usage-source'
-          ? { owner: owner('grok', 'unknown', 'x'), windows: [], ownerEvidence: [mark(now)] }
+          ? {
+              owner: owner('grok', 'unknown', 'x'),
+              windows: [],
+              ownerEvidence: [mark(now)],
+            }
           : undefined,
       );
 
       const [result] = await h.service.lookup([{ cli: 'grok' }]);
 
       expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
-      expect(h.ledger.snapshotFor).toHaveBeenCalledWith('grok#unknown:no-usage-source');
+      expect(h.ledger.snapshotFor).toHaveBeenCalledWith(
+        'grok#unknown:no-usage-source',
+      );
       expect(result.owner?.key).toBe('grok#unknown:no-usage-source');
       expect(result.snapshot).toMatchObject({
         status: 'no-usage-source',
@@ -250,7 +319,11 @@ describe('LaneLimitLookupService', () => {
       h.rules.resolveOwnerForLane.mockResolvedValue(copilotLaneOwner());
       h.ledger.snapshotFor.mockImplementation((key) =>
         key === 'copilot#unknown:no-usage-source'
-          ? { owner: owner('copilot', 'unknown', 'x'), windows: [], ownerEvidence: [mark(now)] }
+          ? {
+              owner: owner('copilot', 'unknown', 'x'),
+              windows: [],
+              ownerEvidence: [mark(now)],
+            }
           : undefined,
       );
 
@@ -263,19 +336,24 @@ describe('LaneLimitLookupService', () => {
       expect(result.state.state).toBe('at-limit');
     });
 
-    it.each(['cursor', 'pi'] as const)('%s with no owner reads its synthetic ledger key', async (cli) => {
-      const h = createHarness(async (target) => snapshot(target.ownerRef));
+    it.each(['cursor', 'pi'] as const)(
+      '%s with no owner reads its synthetic ledger key',
+      async (cli) => {
+        const h = createHarness(async (target) => snapshot(target.ownerRef));
 
-      const [result] = await h.service.lookup([{ cli }]);
+        const [result] = await h.service.lookup([{ cli }]);
 
-      expect(h.ledger.snapshotFor).toHaveBeenCalledWith(`${cli}#unknown:no-usage-source`);
-      expect(result.snapshot).toMatchObject({
-        status: 'no-usage-source',
-        windows: [],
-        ownerEvidence: [],
-      });
-      expect(result.state.state).toBe('unknown');
-    });
+        expect(h.ledger.snapshotFor).toHaveBeenCalledWith(
+          `${cli}#unknown:no-usage-source`,
+        );
+        expect(result.snapshot).toMatchObject({
+          status: 'no-usage-source',
+          windows: [],
+          ownerEvidence: [],
+        });
+        expect(result.state.state).toBe('unknown');
+      },
+    );
   });
 
   describe('U8: refresh', () => {
@@ -295,6 +373,15 @@ describe('LaneLimitLookupService', () => {
           refresh: true,
         });
       }
+    });
+
+    it('forwards background to the snapshot read', async () => {
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+      await h.service.lookup([{ cli: 'codex' }], { background: true });
+      expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ background: true }),
+      );
     });
 
     it('forwards an explicit refresh:false and omits the key when not set', async () => {
@@ -320,16 +407,22 @@ describe('LaneLimitLookupService', () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     const now = Date.now();
     h.ledger.snapshotFor.mockImplementation((key) => {
-      const owner = [marked, markedRun].find((candidate) => candidate.key === key);
-      return owner && {
-        owner,
-        windows: [],
-        ownerEvidence: [{
-          observedAt: now,
-          source: 'error-derived',
-          resetsAt: now + 60_000,
-        }],
-      };
+      const owner = [marked, markedRun].find(
+        (candidate) => candidate.key === key,
+      );
+      return (
+        owner && {
+          owner,
+          windows: [],
+          ownerEvidence: [
+            {
+              observedAt: now,
+              source: 'error-derived',
+              resetsAt: now + 60_000,
+            },
+          ],
+        }
+      );
     });
     h.rules.resolveOwnerForLane.mockResolvedValue(otherRun);
     h.rules.lastLaneOwner.mockReturnValue(marked);
@@ -344,9 +437,13 @@ describe('LaneLimitLookupService', () => {
     expect(results.map((result) => result.snapshot?.status)).toEqual(
       Array(5).fill('no-usage-source'),
     );
-    expect(results.map((result) => result.state.state)).toEqual(
-      ['at-limit', 'unknown', 'at-limit', 'unknown', 'at-limit'],
-    );
+    expect(results.map((result) => result.state.state)).toEqual([
+      'at-limit',
+      'unknown',
+      'at-limit',
+      'unknown',
+      'at-limit',
+    ]);
     expect(h.rules.lastLaneOwner).toHaveBeenCalledWith({ cli: 'copilot' });
 
     h.rules.resolveOwnerForLane.mockResolvedValue(marked);
@@ -361,12 +458,14 @@ describe('LaneLimitLookupService', () => {
     const now = Date.now();
     const h = createHarness(async (target) => ({
       ...snapshot(target.ownerRef),
-      ownerEvidence: [{
-        observedAt: now,
-        source: 'error-derived',
-        modelScope: 'antigravity/gemini',
-        resetsAt: now + 60_000,
-      }],
+      ownerEvidence: [
+        {
+          observedAt: now,
+          source: 'error-derived',
+          modelScope: 'antigravity/gemini',
+          resetsAt: now + 60_000,
+        },
+      ],
     }));
 
     const [gemini, claude] = await h.service.lookup([
@@ -380,25 +479,66 @@ describe('LaneLimitLookupService', () => {
 
   it('honors remembered pool evidence until reset', async () => {
     const now = Date.now();
-    const h = createHarness(async () => ({ ...snapshot(ANTIGRAVITY), ownerEvidence: [{ source: 'error-derived', observedAt: now, resetsAt: now + 60000, modelScope: 'claude-gpt' }] }));
-    const [claude, gemini] = await h.service.lookup([{ cli: 'antigravity', model: 'claude-opus-5-5-medium' }, { cli: 'antigravity', model: 'gemini-4-neon-high' }]);
+    const h = createHarness(async () => ({
+      ...snapshot(ANTIGRAVITY),
+      ownerEvidence: [
+        {
+          source: 'error-derived',
+          observedAt: now,
+          resetsAt: now + 60000,
+          modelScope: 'claude-gpt',
+        },
+      ],
+    }));
+    const [claude, gemini] = await h.service.lookup([
+      { cli: 'antigravity', model: 'claude-opus-5-5-medium' },
+      { cli: 'antigravity', model: 'gemini-4-neon-high' },
+    ]);
     expect(claude.state.state).toBe('at-limit');
     expect(gemini.state.state).not.toBe('at-limit');
   });
 
   it('applies Antigravity grouped limits and remembered evidence to the matching pool', async () => {
     const now = Date.now();
-    const windows: PlanLimitWindow[] = [{ key: 'other:agy-weekly', kind: 'weekly', label: 'Weekly', group: 'Claude and GPT models', used: { kind: 'percent', percent: 100 }, usedSource: 'provider-unofficial', resetsAt: now + 60000, observedAt: now }];
+    const windows: PlanLimitWindow[] = [
+      {
+        key: 'other:agy-weekly',
+        kind: 'weekly',
+        label: 'Weekly',
+        group: 'Claude and GPT models',
+        used: { kind: 'percent', percent: 100 },
+        usedSource: 'provider-unofficial',
+        resetsAt: now + 60000,
+        observedAt: now,
+      },
+    ];
     const h = createHarness(async () => snapshot(ANTIGRAVITY, windows));
-    const [claude, gemini] = await h.service.lookup([{ cli: 'antigravity', model: 'claude-opus-5-5-medium' }, { cli: 'antigravity', model: 'gemini-4-neon-high' }]);
+    const [claude, gemini] = await h.service.lookup([
+      { cli: 'antigravity', model: 'claude-opus-5-5-medium' },
+      { cli: 'antigravity', model: 'gemini-4-neon-high' },
+    ]);
     expect(claude.state.state).toBe('at-limit');
     expect(gemini.state.state).not.toBe('at-limit');
   });
   it('ignores unknown Antigravity groups for mapped pools', async () => {
     const now = Date.now();
-    const windows: PlanLimitWindow[] = [{ key: 'other:agy-weekly', kind: 'weekly', label: 'Weekly', group: 'Image models', used: { kind: 'percent', percent: 100 }, usedSource: 'provider-unofficial', resetsAt: now + 60000, observedAt: now }];
+    const windows: PlanLimitWindow[] = [
+      {
+        key: 'other:agy-weekly',
+        kind: 'weekly',
+        label: 'Weekly',
+        group: 'Image models',
+        used: { kind: 'percent', percent: 100 },
+        usedSource: 'provider-unofficial',
+        resetsAt: now + 60000,
+        observedAt: now,
+      },
+    ];
     const h = createHarness(async () => snapshot(ANTIGRAVITY, windows));
-    const [claude, gemini] = await h.service.lookup([{ cli: 'antigravity', model: 'claude-opus-5-5-medium' }, { cli: 'antigravity', model: 'gemini-4-neon-high' }]);
+    const [claude, gemini] = await h.service.lookup([
+      { cli: 'antigravity', model: 'claude-opus-5-5-medium' },
+      { cli: 'antigravity', model: 'gemini-4-neon-high' },
+    ]);
     expect(claude.state.state).not.toBe('at-limit');
     expect(gemini.state.state).not.toBe('at-limit');
   });
@@ -410,13 +550,38 @@ describe('LaneLimitLookupService', () => {
     }));
     h.rules.resolveOwnerForLane.mockResolvedValue(grok);
 
-    const [result] = await h.service.lookup([{ cli: 'grok', cliSessionId: 'session1' }]);
+    const [result] = await h.service.lookup([
+      { cli: 'grok', cliSessionId: 'session1' },
+    ]);
 
     expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({ ownerRef: grok, cliSessionId: 'session1' }),
       expect.anything(),
     );
-    expect(result.snapshot).toMatchObject({ owner: grok, status: 'no-usage-source' });
+    expect(result.snapshot).toMatchObject({
+      owner: grok,
+      status: 'no-usage-source',
+    });
+  });
+
+  it('gives a signed-out Grok lane no usage source, not a service failure', async () => {
+    const grok = owner('grok', 'cli-store', 'a11c');
+    const h = createHarness(async (target) => ({
+      ...snapshot(target.ownerRef),
+      status: 'no-usage-source',
+      statusReason: 'cli-not-signed-in',
+    }));
+    h.rules.resolveOwnerForLane.mockResolvedValue(grok);
+
+    const [result] = await h.service.lookup([
+      { cli: 'grok', cliSessionId: 'session1' },
+    ]);
+
+    expect(result.snapshot).toMatchObject({
+      owner: grok,
+      status: 'no-usage-source',
+      statusReason: 'cli-not-signed-in',
+    });
   });
 
   it('reads the Kimi CLI-store owner through the plan-usage reader before a run', async () => {
@@ -779,8 +944,11 @@ describe('LaneLimitLookupService', () => {
     // ledger by key alone.
     expect(ledger.snapshotFor).toHaveBeenCalledTimes(2);
     expect(ledger.snapshotFor).toHaveBeenCalledWith(CLAUDE_RUN.key);
-    expect(ledger.snapshotFor).toHaveBeenCalledWith('copilot#unknown:no-usage-source');
-    for (const call of ledger.snapshotFor.mock.calls) expect(call).toHaveLength(1);
+    expect(ledger.snapshotFor).toHaveBeenCalledWith(
+      'copilot#unknown:no-usage-source',
+    );
+    for (const call of ledger.snapshotFor.mock.calls)
+      expect(call).toHaveLength(1);
   });
 
   it('returns nothing for no rows', async () => {

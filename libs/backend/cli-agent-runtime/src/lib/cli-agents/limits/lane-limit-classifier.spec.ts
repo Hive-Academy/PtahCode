@@ -25,10 +25,17 @@ function classify(cliOrProvider: string, ...texts: string[]) {
 
 describe('classifyLaneLimit', () => {
   it('anchors successful output notices and caps error-derived resets', () => {
-    const notice = 'Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 9999d.';
-    expect(classifyAntigravityQuotaNotice(`The log said: ${notice}`, NOON)).toBeNull();
-    expect(classifyAntigravityQuotaNotice(` ⚠️ ${notice}`, NOON)?.resetsAt).toBe(NOON + MAX_ERROR_DERIVED_RESET_MS);
-    expect(classify('antigravity', `The log said: ${notice}`)?.resetsAt).toBe(NOON + MAX_ERROR_DERIVED_RESET_MS);
+    const notice =
+      'Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 9999d.';
+    expect(
+      classifyAntigravityQuotaNotice(`The log said: ${notice}`, NOON),
+    ).toBeNull();
+    expect(
+      classifyAntigravityQuotaNotice(` ⚠️ ${notice}`, NOON)?.resetsAt,
+    ).toBe(NOON + MAX_ERROR_DERIVED_RESET_MS);
+    expect(classify('antigravity', `The log said: ${notice}`)?.resetsAt).toBe(
+      NOON + MAX_ERROR_DERIVED_RESET_MS,
+    );
   });
   describe('F34 — Claude "limit reached ∙ resets <clock>"', () => {
     it('names the 5-hour window and resolves the reset to the next 2am', () => {
@@ -132,7 +139,12 @@ describe('classifyLaneLimit', () => {
     });
 
     it('recognizes the agy 1.5.21 third-party quota wording', () => {
-      expect(classify('antigravity', 'transport error (ResourceExhausted, HTTP 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 124h20m32s.: RESOURCE_EXHAUSTED (code 429)')).toEqual({
+      expect(
+        classify(
+          'antigravity',
+          'transport error (ResourceExhausted, HTTP 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 124h20m32s.: RESOURCE_EXHAUSTED (code 429)',
+        ),
+      ).toEqual({
         failureKind: 'quota',
         resetsAt: NOON + (124 * 3600 + 20 * 60 + 32) * 1000,
         resetSource: 'error-derived',
@@ -152,6 +164,54 @@ describe('classifyLaneLimit', () => {
       failureKind: 'quota',
       resetSource: 'error-derived',
       pattern: 'opencode-free-usage',
+    });
+  });
+
+  describe('Grok weekly usage limit', () => {
+    const observed =
+      '[Grok] Grok is rate limited: Weekly usage limit reached. It resets in 1 day.: Buy credits to keep going now, or upgrade your plan for more weekly usage.';
+
+    it.each(['1 day', '1 day, 4 hours', '1-day, 4-hour'])(
+      'recognizes the weekly window with an unparseable reset of %s',
+      (duration) => {
+        expect(classify('grok', observed.replace('1 day', duration))).toEqual({
+          failureKind: 'quota',
+          pattern: 'grok-weekly',
+          windowKey: 'weekly',
+          resetSource: 'error-derived',
+        });
+      },
+    );
+
+    it('parses a compact duration inside the existing reset bound', () => {
+      expect(classify('grok', observed.replace('1 day', '1d'))?.resetsAt).toBe(
+        NOON + 24 * 60 * 60_000,
+      );
+      expect(
+        classify('grok', observed.replace('1 day', '9d'))?.resetsAt,
+      ).toBeUndefined();
+    });
+
+    it.each([
+      `> ${observed}`,
+      `The provider prints "${observed}"`,
+      '[Grok] Grok is rate limited: Weekly usage limit reached yesterday.',
+      `${observed}\nMODEL_CAPACITY_EXHAUSTED`,
+    ])('ignores unrelated output %s', (text) => {
+      expect(classify('grok', text)).toBeNull();
+    });
+
+    it.each(['ptah-cli', 'codex'])('ignores the Grok wording on %s', (cli) => {
+      expect(classify(cli, observed)).toBeNull();
+    });
+
+    it('preserves the current provider quota error after a quoted Grok line', () => {
+      const output = `Example from another CLI:\n${observed}\n5-hour limit reached ∙ resets 2am`;
+      expect(classify('ptah-cli', output)).toMatchObject({
+        failureKind: 'quota',
+        pattern: 'claude-limit-reached',
+        windowKey: 'five_hour',
+      });
     });
   });
 
@@ -264,20 +324,28 @@ describe('classifyLaneLimit', () => {
     it('matches the step-interruption form and the bare error name', () => {
       expect(
         classify('kimi', `[provider.api_error] ${QUOTA_MESSAGE}`),
-      ).toMatchObject({ pattern: 'kimi-5-hour-usage-limit', windowKey: 'five_hour' });
-      expect(
-        classify('kimi', 'APIProviderQuotaExhaustedError'),
-      ).toMatchObject({ pattern: 'kimi-5-hour-usage-limit', windowKey: 'five_hour' });
+      ).toMatchObject({
+        pattern: 'kimi-5-hour-usage-limit',
+        windowKey: 'five_hour',
+      });
+      expect(classify('kimi', 'APIProviderQuotaExhaustedError')).toMatchObject({
+        pattern: 'kimi-5-hour-usage-limit',
+        windowKey: 'five_hour',
+      });
     });
 
     it('leaves a generic Kimi 429 without quota wording unclassified', () => {
       expect(classify('kimi', '429 Too Many Requests')).toBeNull();
-      expect(classify('kimi', 'Error: request failed with status 429')).toBeNull();
+      expect(
+        classify('kimi', 'Error: request failed with status 429'),
+      ).toBeNull();
     });
 
     it('is not matched on another lane', () => {
       expect(classify('grok', QUOTA_MESSAGE)).toBeNull();
-      expect(classify('antigravity', 'APIProviderQuotaExhaustedError')).toBeNull();
+      expect(
+        classify('antigravity', 'APIProviderQuotaExhaustedError'),
+      ).toBeNull();
     });
   });
 
@@ -448,36 +516,59 @@ describe('laneLimitEvidence', () => {
     ['grok', 'subscription:free-usage-exhausted'],
     ['ollama-cloud', 'HTTP 429: Too Many Requests'],
     ['openai-codex', 'Usage limit reached'],
-  ])('keeps a %s owner mark without an unreported reset', (provider, message) => {
-    const classification = classify(provider === 'openai-codex' ? 'codex' : provider, message);
-    if (!classification) throw new Error('expected a classification');
+  ])(
+    'keeps a %s owner mark without an unreported reset',
+    (provider, message) => {
+      const classification = classify(
+        provider === 'openai-codex' ? 'codex' : provider,
+        message,
+      );
+      if (!classification) throw new Error('expected a classification');
 
-    expect(laneLimitEvidence(classification, NOON, provider)).toEqual({
-      kind: 'owner',
-      evidence: {
-        observedAt: NOON,
-        source: 'error-derived',
-      },
-    });
-  });
+      expect(laneLimitEvidence(classification, NOON, provider)).toEqual({
+        kind: 'owner',
+        evidence: {
+          observedAt: NOON,
+          source: 'error-derived',
+        },
+      });
+    },
+  );
 
   it('leaves an unparsed legacy window reset and its exhaustion reset absent', () => {
-    const classification = classify('anthropic', '5-hour limit reached ∙ resets sometime later');
+    const classification = classify(
+      'anthropic',
+      '5-hour limit reached ∙ resets sometime later',
+    );
     if (!classification) throw new Error('expected a classification');
-    expect(laneLimitEvidence(classification, NOON, 'anthropic', undefined, [{
-      key: 'weekly', kind: 'weekly', label: 'Weekly',
-      observedAt: NOON, resetsAt: NOON + HOUR, resetSource: 'provider-api',
-    }])).toEqual({
+    expect(
+      laneLimitEvidence(classification, NOON, 'anthropic', undefined, [
+        {
+          key: 'weekly',
+          kind: 'weekly',
+          label: 'Weekly',
+          observedAt: NOON,
+          resetsAt: NOON + HOUR,
+          resetSource: 'provider-api',
+        },
+      ]),
+    ).toEqual({
       kind: 'window',
       window: {
-        key: 'five_hour', kind: 'five_hour', label: '5-hour', observedAt: NOON,
+        key: 'five_hour',
+        kind: 'five_hour',
+        label: '5-hour',
+        observedAt: NOON,
         exhaustion: { observedAt: NOON, source: 'error-derived' },
       },
     });
   });
 
   it('requires the named kind and a future reset in the failed pool', () => {
-    const classification = classify('antigravity', 'RESOURCE_EXHAUSTED: quota exceeded');
+    const classification = classify(
+      'antigravity',
+      'RESOURCE_EXHAUSTED: quota exceeded',
+    );
     if (!classification) throw new Error('expected a classification');
     const weekly = {
       key: 'weekly',
@@ -493,13 +584,24 @@ describe('laneLimitEvidence', () => {
       { ...weekly, observedAt: NOON - 4, resetsAt: NOON + HOUR },
       { ...weekly, observedAt: NOON - 1, resetsAt: NOON },
       { ...weekly, observedAt: NOON, group: 'Claude and GPT models' },
-      { ...weekly, observedAt: NOON - 2, kind: 'five_hour', key: 'five_hour', resetsAt: NOON + HOUR },
+      {
+        ...weekly,
+        observedAt: NOON - 2,
+        kind: 'five_hour',
+        key: 'five_hour',
+        resetsAt: NOON + HOUR,
+      },
     ] as const;
 
-    expect(laneLimitEvidence(
-      { ...classification, windowKey: 'weekly' },
-      NOON, 'antigravity', 'gemini-2.5-pro', windows,
-    )).toEqual({
+    expect(
+      laneLimitEvidence(
+        { ...classification, windowKey: 'weekly' },
+        NOON,
+        'antigravity',
+        'gemini-2.5-pro',
+        windows,
+      ),
+    ).toEqual({
       kind: 'owner',
       evidence: {
         observedAt: NOON,
@@ -509,10 +611,17 @@ describe('laneLimitEvidence', () => {
         resetSource: weekly.resetSource,
       },
     });
-    expect(laneLimitEvidence(
-      { ...classification, windowKey: 'five_hour' },
-      NOON, 'antigravity', 'gemini-2.5-pro', [weekly],
-    )).toMatchObject({ evidence: { resetsAt: NOON + HOUR / 4, resetSource: 'estimated' } });
+    expect(
+      laneLimitEvidence(
+        { ...classification, windowKey: 'five_hour' },
+        NOON,
+        'antigravity',
+        'gemini-2.5-pro',
+        [weekly],
+      ),
+    ).toMatchObject({
+      evidence: { resetsAt: NOON + HOUR / 4, resetSource: 'estimated' },
+    });
   });
 
   it.each([
@@ -520,36 +629,68 @@ describe('laneLimitEvidence', () => {
     [90, 95, 2],
     [95, 95, 2],
     [undefined, undefined, 2],
-  ])('ranks same-pool five-hour (%s%%) and weekly (%s%%) resets by usage then reset time',
+  ])(
+    'ranks same-pool five-hour (%s%%) and weekly (%s%%) resets by usage then reset time',
     (fiveHourPercent, weeklyPercent, expectedHours) => {
-      const classification = classify('antigravity', 'RESOURCE_EXHAUSTED: quota exceeded');
+      const classification = classify(
+        'antigravity',
+        'RESOURCE_EXHAUSTED: quota exceeded',
+      );
       if (!classification) throw new Error('expected a classification');
-      expect(laneLimitEvidence(classification, NOON, 'antigravity', 'gemini-2.5-pro', [
-        {
-          key: 'five_hour', kind: 'five_hour', label: '5-hour',
-          modelScope: 'antigravity/gemini', observedAt: NOON, resetsAt: NOON + HOUR,
-          ...(fiveHourPercent !== undefined && { used: { kind: 'percent', percent: fiveHourPercent } }),
-        },
-        {
-          key: 'weekly', kind: 'weekly', label: 'Weekly',
-          modelScope: 'antigravity/gemini', observedAt: NOON - 1, resetsAt: NOON + 2 * HOUR,
-          ...(weeklyPercent !== undefined && { used: { kind: 'percent', percent: weeklyPercent } }),
-        },
-      ])).toMatchObject({ evidence: { resetsAt: NOON + HOUR * expectedHours } });
-    });
+      expect(
+        laneLimitEvidence(
+          classification,
+          NOON,
+          'antigravity',
+          'gemini-2.5-pro',
+          [
+            {
+              key: 'five_hour',
+              kind: 'five_hour',
+              label: '5-hour',
+              modelScope: 'antigravity/gemini',
+              observedAt: NOON,
+              resetsAt: NOON + HOUR,
+              ...(fiveHourPercent !== undefined && {
+                used: { kind: 'percent', percent: fiveHourPercent },
+              }),
+            },
+            {
+              key: 'weekly',
+              kind: 'weekly',
+              label: 'Weekly',
+              modelScope: 'antigravity/gemini',
+              observedAt: NOON - 1,
+              resetsAt: NOON + 2 * HOUR,
+              ...(weeklyPercent !== undefined && {
+                used: { kind: 'percent', percent: weeklyPercent },
+              }),
+            },
+          ],
+        ),
+      ).toMatchObject({ evidence: { resetsAt: NOON + HOUR * expectedHours } });
+    },
+  );
 
   it('keeps unmapped pool failures owner-wide and ignores sibling resets', () => {
-    const classification = classify('antigravity', 'RESOURCE_EXHAUSTED: quota exceeded');
+    const classification = classify(
+      'antigravity',
+      'RESOURCE_EXHAUSTED: quota exceeded',
+    );
     if (!classification) throw new Error('expected a classification');
-    expect(laneLimitEvidence(classification, NOON, 'antigravity', 'unknown-model', [{
-      key: 'weekly',
-      kind: 'weekly',
-      label: 'Weekly',
-      modelScope: 'antigravity/gemini',
-      observedAt: NOON,
-      resetsAt: NOON + HOUR,
-      resetSource: 'provider-api',
-    }])).toEqual({
+    expect(
+      laneLimitEvidence(classification, NOON, 'antigravity', 'unknown-model', [
+        {
+          key: 'weekly',
+          kind: 'weekly',
+          label: 'Weekly',
+          modelScope: 'antigravity/gemini',
+          observedAt: NOON,
+          resetsAt: NOON + HOUR,
+          resetSource: 'provider-api',
+        },
+      ]),
+    ).toEqual({
       kind: 'owner',
       evidence: {
         observedAt: NOON,
