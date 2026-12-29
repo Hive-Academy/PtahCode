@@ -6,6 +6,8 @@ import {
   commandCenterSessionRoleFor,
   chatDelegateFirstModeFor,
   chatDelegateFirstPersonaFor,
+  delegateFirstProviderSupported,
+  knownDelegateFirstProviderFor,
   sessionPersonaFor,
   COMMAND_CENTER_ORCHESTRATOR_RULES,
 } from './command-center-persona';
@@ -140,5 +142,88 @@ describe('commandCenterPersonaFor', () => {
       expect(chatDelegateFirstPersonaFor(childTab)).toBeUndefined();
       expect(sessionPersonaFor(childTab)).toBeUndefined();
     }
+  });
+
+  describe('Delegate first provider support', () => {
+    it.each([
+      [null, true],
+      [undefined, true],
+      ['', true],
+      ['anthropic', true],
+      ['openai-codex', false],
+      ['ptah-cli', false],
+      ['vscode-lm', false],
+    ])('delegateFirstProviderSupported(%p) is %p', (providerId, supported) => {
+      expect(delegateFirstProviderSupported(providerId)).toBe(supported);
+    });
+
+    it('resolves the known provider like the composer switch', () => {
+      const unbound = { claudeSessionId: null };
+      const bound = { claudeSessionId: 'sess-1' as never };
+      expect(
+        knownDelegateFirstProviderFor(
+          { ...bound, providerId: 'openai-codex' },
+          { selectedPtahCliAgentId: 'cli-1', activeProviderId: 'anthropic' },
+        ),
+      ).toBe('openai-codex');
+      expect(
+        knownDelegateFirstProviderFor(unbound, {
+          selectedPtahCliAgentId: 'cli-1',
+          activeProviderId: 'anthropic',
+        }),
+      ).toBe('ptah-cli');
+      expect(
+        knownDelegateFirstProviderFor(unbound, {
+          activeProviderId: 'openai-codex',
+        }),
+      ).toBe('openai-codex');
+      expect(knownDelegateFirstProviderFor(unbound)).toBeNull();
+      expect(knownDelegateFirstProviderFor(undefined)).toBeNull();
+      expect(
+        knownDelegateFirstProviderFor(bound, {
+          selectedPtahCliAgentId: 'cli-1',
+          activeProviderId: 'openai-codex',
+        }),
+      ).toBeNull();
+    });
+
+    it.each(['openai-codex', 'ptah-cli', 'vscode-lm'])(
+      'sends no persona and only a clearing hands-on for %s',
+      (providerId) => {
+        const on = { delegateFirst: true };
+        expect(chatDelegateFirstModeFor(on, providerId)).toBe('hands-on');
+        expect(chatDelegateFirstPersonaFor(on, providerId)).toBeUndefined();
+        expect(sessionPersonaFor(on, providerId)).toBeUndefined();
+        expect(on.delegateFirst).toBe(true);
+
+        const off = { delegateFirst: false };
+        expect(chatDelegateFirstModeFor(off, providerId)).toBeUndefined();
+        expect(sessionPersonaFor(off, providerId)).toBeUndefined();
+        expect(chatDelegateFirstModeFor({}, providerId)).toBeUndefined();
+      },
+    );
+
+    it.each(['anthropic', null, undefined])(
+      'keeps delegate-first and the persona for %p',
+      (providerId) => {
+        const on = { delegateFirst: true };
+        expect(chatDelegateFirstModeFor(on, providerId)).toBe('delegate-first');
+        expect(sessionPersonaFor(on, providerId)).toBe(
+          CHAT_DELEGATE_FIRST_PERSONA,
+        );
+        expect(
+          chatDelegateFirstModeFor({ delegateFirst: false }, providerId),
+        ).toBe('hands-on');
+      },
+    );
+
+    it('leaves Command Center personas unchanged on any provider', () => {
+      const ccTab = { commandCenterOrigin, delegateFirst: true };
+      expect(sessionPersonaFor(ccTab, 'openai-codex')).toBe(
+        commandCenterPersonaFor(ccTab),
+      );
+      expect(chatDelegateFirstModeFor(ccTab, 'openai-codex')).toBeUndefined();
+      expect(commandCenterSessionRoleFor(ccTab)).toBe('command-center');
+    });
   });
 });

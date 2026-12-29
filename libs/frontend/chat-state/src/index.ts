@@ -108,6 +108,9 @@ export {
   commandCenterPersonaFor,
   chatDelegateFirstModeFor,
   sessionPersonaFor,
+  delegateFirstProviderSupported,
+  knownDelegateFirstProviderFor,
+  type DelegateFirstProviderContext,
 } from './lib/command-center-persona';
 export {
   CommandCenterRecordsService,

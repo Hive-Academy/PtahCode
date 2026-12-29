@@ -1,5 +1,8 @@
 import type { TabState } from '@ptah-extension/chat-types';
-import type { DelegateFirstMode } from '@ptah-extension/shared';
+import {
+  providerRuntimeFor,
+  type DelegateFirstMode,
+} from '@ptah-extension/shared';
 import { validCommandCenterOrigin } from './tab-persistence';
 
 /** Stable session instruction shared by start, continue, resume and rewind. */
@@ -47,26 +50,80 @@ export function commandCenterPersonaFor(
     : COMMAND_CENTER_PERSONA + '\n\n' + COMMAND_CENTER_ORCHESTRATOR_RULES;
 }
 
-/** Returns the backend delegate-first mode override for an ordinary chat tab, or undefined if untouched, child, or Command Center. */
+/** Provider facts used to resolve the provider of a tab that has no bound session yet. */
+export interface DelegateFirstProviderContext {
+  /** The Ptah CLI agent selected in the composer, if any. */
+  readonly selectedPtahCliAgentId?: string | null;
+  /** The active auth provider of the workspace. */
+  readonly activeProviderId?: string | null;
+}
+
+/** True when Delegate first applies to `providerId`. An unknown provider counts as supported. */
+export function delegateFirstProviderSupported(
+  providerId: string | null | undefined,
+): boolean {
+  if (!providerId) return true;
+  return (
+    providerId !== 'ptah-cli' &&
+    providerId !== 'vscode-lm' &&
+    providerRuntimeFor(providerId) === 'claude-sdk'
+  );
+}
+
+/**
+ * Returns the known provider of a tab: its own provider; for a tab with no
+ * bound session, the selected Ptah CLI agent ('ptah-cli') or the active auth
+ * provider; otherwise null (unknown).
+ */
+export function knownDelegateFirstProviderFor(
+  tab: Pick<TabState, 'providerId' | 'claudeSessionId'> | null | undefined,
+  context: DelegateFirstProviderContext = {},
+): string | null {
+  if (tab?.providerId) return tab.providerId;
+  if (tab?.claudeSessionId) return null;
+  if (context.selectedPtahCliAgentId) return 'ptah-cli';
+  return context.activeProviderId ?? null;
+}
+
+/**
+ * Returns the backend delegate-first mode override for an ordinary chat tab, or
+ * undefined if untouched, child, or Command Center. For an unsupported
+ * `providerId` it never returns 'delegate-first': it returns 'hands-on' only to
+ * clear a stored override (tab.delegateFirst === true), and keeps the tab's choice.
+ */
 export function chatDelegateFirstModeFor(
   tab: SessionPersonaTab,
+  providerId?: string | null,
 ): DelegateFirstMode | undefined {
   if (validCommandCenterOrigin(tab.commandCenterOrigin) || isChildChatTab(tab))
     return undefined;
   if (typeof tab.delegateFirst !== 'boolean') return undefined;
+  if (!delegateFirstProviderSupported(providerId))
+    return tab.delegateFirst ? 'hands-on' : undefined;
   return tab.delegateFirst ? 'delegate-first' : 'hands-on';
 }
 
-/** Returns the answer-first persona for an ordinary chat tab with Delegate first enabled. */
+/** Returns the answer-first persona for an ordinary chat tab with Delegate first enabled on a supported provider. */
 export function chatDelegateFirstPersonaFor(
   tab: SessionPersonaTab,
+  providerId?: string | null,
 ): string | undefined {
   if (validCommandCenterOrigin(tab.commandCenterOrigin) || isChildChatTab(tab))
     return undefined;
+  if (!delegateFirstProviderSupported(providerId)) return undefined;
   return tab.delegateFirst === true ? CHAT_DELEGATE_FIRST_PERSONA : undefined;
 }
 
-/** Returns the effective session persona for either Command Center or an ordinary chat with Delegate first enabled. */
-export function sessionPersonaFor(tab: SessionPersonaTab): string | undefined {
-  return commandCenterPersonaFor(tab) ?? chatDelegateFirstPersonaFor(tab);
+/**
+ * Returns the effective session persona for either Command Center or an
+ * ordinary chat with Delegate first enabled. `providerId` is the tab's known
+ * provider (see knownDelegateFirstProviderFor); it affects only the chat persona.
+ */
+export function sessionPersonaFor(
+  tab: SessionPersonaTab,
+  providerId?: string | null,
+): string | undefined {
+  return (
+    commandCenterPersonaFor(tab) ?? chatDelegateFirstPersonaFor(tab, providerId)
+  );
 }

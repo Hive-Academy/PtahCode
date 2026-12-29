@@ -6,6 +6,7 @@ import {
   CHAT_DELEGATE_FIRST_PERSONA,
   commandCenterPersonaFor,
   commandCenterSessionRoleFor,
+  knownDelegateFirstProviderFor,
   sessionPersonaFor,
 } from '@ptah-extension/chat-state';
 
@@ -22,8 +23,25 @@ describe('Chat view rewind persona', () => {
     );
     expect(sessionPersonaFor({ delegateFirst: false })).toBeUndefined();
     expect(source).toMatch(
-      /const rewindTab = this\._tabManager\.findTabBySessionId\(sessionId\);\s*const systemPrompt = rewindTab\s*\? sessionPersonaFor\(rewindTab\)\s*: undefined;/,
+      /const rewindTab = this\._tabManager\.findTabBySessionId\(sessionId\);\s*const systemPrompt = rewindTab\s*\? sessionPersonaFor\(rewindTab, knownDelegateFirstProviderFor\(rewindTab\)\)\s*: undefined;/,
     );
+  });
+
+  it('drops the delegate-first rewind persona for a provider that does not support it', () => {
+    for (const providerId of ['openai-codex', 'ptah-cli']) {
+      const tab = { delegateFirst: true, providerId, claudeSessionId: null };
+      expect(
+        sessionPersonaFor(tab, knownDelegateFirstProviderFor(tab)),
+      ).toBeUndefined();
+    }
+    const claude = {
+      delegateFirst: true,
+      providerId: 'anthropic',
+      claudeSessionId: null,
+    };
+    expect(
+      sessionPersonaFor(claude, knownDelegateFirstProviderFor(claude)),
+    ).toBe(CHAT_DELEGATE_FIRST_PERSONA);
   });
 
   it('includes the role in rewind RPCs only for delegating Command Center tabs and keeps delegate-first persona without role', async () => {

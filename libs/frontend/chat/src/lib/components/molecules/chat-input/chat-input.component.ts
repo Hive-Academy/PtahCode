@@ -29,7 +29,7 @@ import {
   Pause,
   Play,
 } from 'lucide-angular';
-import { providerRuntimeFor, type EffortLevel } from '@ptah-extension/shared';
+import type { EffortLevel } from '@ptah-extension/shared';
 import { ChatStore } from '../../../services/chat.store';
 import {
   SESSION_FOLDER_UNAVAILABLE_CODE,
@@ -40,6 +40,8 @@ import { ComposerRestoreService } from '../../../services/composer-restore.servi
 import {
   CommandCenterSendLockService,
   TabManagerService,
+  delegateFirstProviderSupported,
+  knownDelegateFirstProviderFor,
   validCommandCenterOrigin,
 } from '@ptah-extension/chat-state';
 import {
@@ -923,25 +925,16 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     return tab?.agentOrigin != null || tab?.isChildSession === true;
   });
 
-  private readonly knownDelegateFirstProvider = computed(() => {
-    const tab = this.resolvedTab();
-    if (tab?.providerId) return tab.providerId;
-    if (!tab?.claudeSessionId) {
-      if (this.ptahCliState?.selectedAgentId?.()) return 'ptah-cli';
-      return this.authState.activeProviderId?.() ?? null;
-    }
-    return null;
-  });
+  private readonly knownDelegateFirstProvider = computed(() =>
+    knownDelegateFirstProviderFor(this.resolvedTab(), {
+      selectedPtahCliAgentId: this.ptahCliState?.selectedAgentId?.(),
+      activeProviderId: this.authState.activeProviderId?.(),
+    }),
+  );
 
-  protected readonly delegateFirstUnsupported = computed(() => {
-    const providerId = this.knownDelegateFirstProvider();
-    if (!providerId) return false;
-    return (
-      providerId === 'ptah-cli' ||
-      providerId === 'vscode-lm' ||
-      providerRuntimeFor(providerId) !== 'claude-sdk'
-    );
-  });
+  protected readonly delegateFirstUnsupported = computed(
+    () => !delegateFirstProviderSupported(this.knownDelegateFirstProvider()),
+  );
 
   protected readonly delegateFirstTooltip = computed(() => {
     const providerId = this.knownDelegateFirstProvider();

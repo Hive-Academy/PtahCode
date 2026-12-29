@@ -54,6 +54,7 @@ import {
   isValidSessionStatsSnapshot,
   chatDelegateFirstModeFor,
   commandCenterSessionRoleFor,
+  knownDelegateFirstProviderFor,
   sessionPersonaFor,
   contextFillStats,
   type LiveModelStatsPayload,
@@ -1388,9 +1389,13 @@ export class SessionLoaderService {
       const resumeTab = activate
         ? this.tabManager.findTabByIdAcrossWorkspaces(resolvedTabId)?.tab
         : undefined;
-      const systemPrompt = resumeTab && sessionPersonaFor(resumeTab);
+      // The resumed tab is bound to the session, so its own provider decides.
+      const delegateFirstProvider = knownDelegateFirstProviderFor(resumeTab);
+      const systemPrompt =
+        resumeTab && sessionPersonaFor(resumeTab, delegateFirstProvider);
       const sessionRole = resumeTab && commandCenterSessionRoleFor(resumeTab);
-      const delegateFirst = resumeTab && chatDelegateFirstModeFor(resumeTab);
+      const delegateFirst =
+        resumeTab && chatDelegateFirstModeFor(resumeTab, delegateFirstProvider);
       // A resumed New Project wizard tab keeps its questions on the page.
       const questionCards = questionCardsFor(
         resumeTab,

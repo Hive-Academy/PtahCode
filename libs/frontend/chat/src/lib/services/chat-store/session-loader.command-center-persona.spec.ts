@@ -207,6 +207,44 @@ describe('Command Center resume persona', () => {
     ).not.toHaveProperty('sessionRole');
   });
 
+  it.each([
+    ['openai-codex', 'hands-on', undefined],
+    ['ptah-cli', 'hands-on', undefined],
+    ['anthropic', 'delegate-first', CHAT_DELEGATE_FIRST_PERSONA],
+  ] as const)(
+    'gates Delegate first on an activated resume by the tab provider %p',
+    async (providerId, mode, persona) => {
+      selected = { ...plain, delegateFirst: true, providerId } as typeof plain;
+      await loader.switchSession(
+        SessionId.from('00000000-0000-4000-8000-000000000007'),
+        { activate: true },
+      );
+      const params = call.mock.calls.find(
+        ([method]) => method === 'chat:resume',
+      )?.[1] as Record<string, unknown>;
+      expect(params['delegateFirst']).toBe(mode);
+      if (persona) expect(params['systemPrompt']).toBe(persona);
+      else expect(params).not.toHaveProperty('systemPrompt');
+    },
+  );
+
+  it('sends nothing on an unsupported-provider resume when Delegate first was never on', async () => {
+    selected = {
+      ...plain,
+      delegateFirst: false,
+      providerId: 'openai-codex',
+    } as typeof plain;
+    await loader.switchSession(
+      SessionId.from('00000000-0000-4000-8000-000000000008'),
+      { activate: true },
+    );
+    const params = call.mock.calls.find(
+      ([method]) => method === 'chat:resume',
+    )?.[1];
+    expect(params).not.toHaveProperty('delegateFirst');
+    expect(params).not.toHaveProperty('systemPrompt');
+  });
+
   it('syncs tab delegateFirst when a session is reopened from history and marks child sessions', async () => {
     selected = plain;
     resumeExtraData = { success: true, delegateFirst: 'delegate-first' };

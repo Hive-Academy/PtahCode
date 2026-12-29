@@ -54,6 +54,7 @@ import {
   chatDelegateFirstModeFor,
   commandCenterPersonaFor,
   commandCenterSessionRoleFor,
+  knownDelegateFirstProviderFor,
   sessionPersonaFor,
   type QueuedFollowUpRef,
   resolveTabModel,
@@ -664,6 +665,16 @@ export class MessageSenderService {
     return true;
   }
 
+  /** The tab's known provider, resolved the same way as the composer's Delegate first switch. */
+  private delegateFirstProviderOf(
+    tab: TabState | null | undefined,
+  ): string | null {
+    return knownDelegateFirstProviderFor(tab, {
+      selectedPtahCliAgentId: this.ptahCliState?.selectedAgentId?.(),
+      activeProviderId: this.authState?.activeProviderId?.(),
+    });
+  }
+
   /**
    * The model the next turn of `tab` uses. The tab rule is shared with the
    * model dropdown (`resolveTabModel`), so the dropdown shows what is sent.
@@ -952,6 +963,8 @@ export class MessageSenderService {
           : deriveSessionTitle(content) || currentName || 'New Chat';
       const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
       this.tabManager.applyNewConversationStreaming(activeTabId);
+      // Delegate first follows the provider this start runs on.
+      let delegateFirstProvider = this.delegateFirstProviderOf(activeTab);
       // A tab without a bound session takes the provider of THIS start, even
       // when it still carries one from a detached or failed earlier start
       // (e.g. a missing Codex session file followed by a Claude send).
@@ -962,6 +975,7 @@ export class MessageSenderService {
           : this.backgroundWorkspaceOf(activeTabId) === null
             ? (this.authState.activeProviderId?.() ?? undefined)
             : undefined;
+        delegateFirstProvider = startProviderId ?? null;
         const boundTabId = activeTabId;
         if (startProviderId !== previousProviderId) {
           this.tabManager.setTabProvider?.(boundTabId, startProviderId);
@@ -1001,8 +1015,11 @@ export class MessageSenderService {
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
       const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
-      const systemPrompt = activeTab ? sessionPersonaFor(activeTab) : undefined;
-      const delegateFirst = activeTab && chatDelegateFirstModeFor(activeTab);
+      const systemPrompt = activeTab
+        ? sessionPersonaFor(activeTab, delegateFirstProvider)
+        : undefined;
+      const delegateFirst =
+        activeTab && chatDelegateFirstModeFor(activeTab, delegateFirstProvider);
       const abortSignal = this.wireAbortDispatch(activeTabId);
       const folderKey = this.folderUnavailable.key(activeTabId);
       const narration = this.narration.stamp(
@@ -1235,9 +1252,11 @@ export class MessageSenderService {
     const folderKey = this.folderUnavailable.key(tabId);
     const effectiveModel = this.modelForTab(tab);
     const effectiveEffort = this.resolveEffort(options?.effort, tab);
-    const systemPrompt = tab && sessionPersonaFor(tab);
+    const delegateFirstProvider = this.delegateFirstProviderOf(tab);
+    const systemPrompt = tab && sessionPersonaFor(tab, delegateFirstProvider);
     const sessionRole = tab && commandCenterSessionRoleFor(tab);
-    const delegateFirst = tab && chatDelegateFirstModeFor(tab);
+    const delegateFirst =
+      tab && chatDelegateFirstModeFor(tab, delegateFirstProvider);
     const images = options?.images;
     const narration = this.narration.stampQueued(
       clientMessageId,
@@ -1546,8 +1565,12 @@ export class MessageSenderService {
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
       const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
-      const systemPrompt = activeTab ? sessionPersonaFor(activeTab) : undefined;
-      const delegateFirst = activeTab && chatDelegateFirstModeFor(activeTab);
+      const delegateFirstProvider = this.delegateFirstProviderOf(activeTab);
+      const systemPrompt = activeTab
+        ? sessionPersonaFor(activeTab, delegateFirstProvider)
+        : undefined;
+      const delegateFirst =
+        activeTab && chatDelegateFirstModeFor(activeTab, delegateFirstProvider);
       const narration = this.narration.stamp(
         activeTabId,
         content,
