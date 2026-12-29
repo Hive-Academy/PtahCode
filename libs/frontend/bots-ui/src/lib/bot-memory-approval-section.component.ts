@@ -88,11 +88,19 @@ import { BotsStore } from './bots.store';
       <div class="fields">
         @for (trigger of triggers; track trigger) {
           <div>
-            <span>{{ trigger }}</span
-            ><span ptahBadge class="ml-2">Not available yet</span>
+            <span>{{ trigger }}</span>
+            @if (trigger === 'Start by hand' && store.executionAvailable()) {
+              <span ptahBadge tone="ok" class="ml-2">Available</span>
+            } @else {
+              <span ptahBadge class="ml-2">Not available yet</span>
+            }
           </div>
         }
-        <p>Comes in a later update. Bots cannot start yet.</p>
+        @if (store.executionAvailable()) {
+          <p>Schedules and messaging bridges come in a later update.</p>
+        } @else {
+          <p>Comes in a later update. Bots cannot start yet.</p>
+        }
       </div>
     </section>
   }`,

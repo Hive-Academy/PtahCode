@@ -17,6 +17,7 @@ import {
   PAIR_WRONG_ADDRESS_REASON,
   REMOTE_CLOSE,
   REMOTE_PANEL_ID,
+  REMOTE_PING,
   WS_LIMITS,
 } from '@ptah-extension/remote-access';
 
@@ -85,7 +86,9 @@ describe('remote access browser asset parity', () => {
       >;
       expect(framesTs).toContain(`type: z.literal('${types['auth']}')`);
       expect(framesTs).toContain(`type: z.literal('${types['rpcCall']}')`);
+      expect(framesTs).toContain(`type: z.literal('${types['ping']}')`);
       expect(framesTs).toContain(`type: '${types['authOk']}';`);
+      expect(framesTs).toContain(`type: '${types['pong']}';`);
       expect(portsTs).toContain(`type: '${types['rpcResponse']}';`);
 
       const version = readLiteral(bridgeJs, 'PROTOCOL_VERSION');
@@ -97,6 +100,11 @@ describe('remote access browser asset parity', () => {
       expect(readLiteral(bridgeJs, 'RECONNECT_MESSAGE_TYPE')).toBe(
         MESSAGE_TYPES.REMOTE_RECONNECTED,
       );
+    });
+
+    it('repeats REMOTE_PING limits and feature name', () => {
+      const { hostRateLimitMs: _hostOnly, ...expected } = REMOTE_PING;
+      expect(readLiteral(bridgeJs, 'REMOTE_PING')).toEqual(expected);
     });
   });
 

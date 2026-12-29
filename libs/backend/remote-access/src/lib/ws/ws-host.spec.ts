@@ -103,6 +103,7 @@ async function signedIn() {
   expect(frame).toMatchObject({
     type: 'auth:ok',
     v: 1,
+    features: ['ping'],
     config,
   });
   expect(frame.capabilities).toStrictEqual(buildRemoteCapabilitySnapshot());
@@ -401,3 +402,41 @@ it.each([false, true])(
   },
   20000,
 );
+describe('wake probe (remote:ping)', () => {
+  it('closes unauthenticated remote:ping with 4401 auth-required and sends no pong', async () => {
+    const ws = await open();
+    const received = jest.fn();
+    ws.on('message', received);
+    ws.send(JSON.stringify({ type: 'remote:ping', id: 1 }));
+    expect(await closed(ws)).toEqual([4401, 'auth-required']);
+    expect(received).not.toHaveBeenCalled();
+  });
+
+  it('answers valid post-auth remote:ping with remote:pong and ignores malformed or excess probes', async () => {
+    const ws = await signedIn();
+    const reply = once(ws, 'message');
+    ws.send(JSON.stringify({ type: 'remote:ping', id: 9 }));
+    const [raw] = await reply;
+    expect(JSON.parse(raw.toString())).toEqual({
+      type: 'remote:pong',
+      id: 9,
+    });
+
+    // Excess and malformed probes are ignored without closing the socket.
+    ws.send(JSON.stringify({ type: 'remote:ping', id: 10 }));
+    ws.send(JSON.stringify({ type: 'remote:ping', id: 0 }));
+    ws.send(JSON.stringify({ type: 'remote:ping', id: 11, extra: true }));
+
+    // Subsequent RPC still succeeds, proving the socket stayed open.
+    const rpcReply = once(ws, 'message');
+    ws.send(call);
+    const [rpcRaw] = await rpcReply;
+    expect(JSON.parse(rpcRaw.toString())).toMatchObject({
+      type: 'rpc:response',
+      correlationId: 'c',
+      success: true,
+    });
+    ws.close();
+    await closed(ws);
+  });
+});

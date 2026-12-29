@@ -20,7 +20,10 @@ import {
 import { LucideAngularModule, X } from 'lucide-angular';
 import { PtahTooltipDirective } from '../../button/tooltip.directive';
 import { detachConnectedChildren } from '../../overlays/shared/overlay-positions';
-import { openPtahDialog, updatePtahDialogName } from '../modal/native-modal.component';
+import {
+  openPtahDialog,
+  updatePtahDialogName,
+} from '../modal/native-modal.component';
 
 export type NativeDrawerSide = 'right' | 'left';
 
@@ -42,14 +45,16 @@ export type NativeDrawerSide = 'right' | 'left';
         data-glass-surface="overlay"
         data-testid="native-drawer-panel"
       >
-        <div class="flex flex-shrink-0 items-start gap-2 border-b border-base-300 px-4 py-3">
+        <div
+          class="flex flex-shrink-0 items-start gap-2 border-b border-base-300 px-4 py-3"
+        >
           <div class="min-w-0 flex-1">
             <ng-content select="[drawer-header]" />
           </div>
           @if (showCloseButton()) {
             <button
               type="button"
-              class="btn btn-ghost btn-sm btn-square -mr-1 flex-shrink-0"
+              class="btn btn-ghost btn-sm btn-square -mr-1 flex-shrink-0 compact:min-h-11 compact:min-w-11"
               data-testid="native-drawer-close"
               aria-label="Close panel"
               ptahTooltip="Close panel"
@@ -61,8 +66,11 @@ export type NativeDrawerSide = 'right' | 'left';
           }
         </div>
 
-        <div cdkScrollable class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3"
-          data-testid="native-drawer-body">
+        <div
+          cdkScrollable
+          class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3"
+          data-testid="native-drawer-body"
+        >
           <ng-content />
         </div>
 
@@ -78,13 +86,21 @@ export type NativeDrawerSide = 'right' | 'left';
     }
 
     @keyframes ptah-drawer-slide-in-right {
-      from { transform: translateX(100%); }
-      to { transform: translateX(0); }
+      from {
+        transform: translateX(100%);
+      }
+      to {
+        transform: translateX(0);
+      }
     }
 
     @keyframes ptah-drawer-slide-in-left {
-      from { transform: translateX(-100%); }
-      to { transform: translateX(0); }
+      from {
+        transform: translateX(-100%);
+      }
+      to {
+        transform: translateX(0);
+      }
     }
 
     .ptah-drawer-panel {
@@ -97,6 +113,24 @@ export type NativeDrawerSide = 'right' | 'left';
     .ptah-drawer-panel-left {
       animation-name: ptah-drawer-slide-in-left;
       margin-left: 0;
+    }
+
+    @media (max-width: 639.98px),
+      (max-height: 499.98px) and (max-width: 1023.98px) {
+      .ptah-drawer-panel {
+        box-sizing: border-box;
+        height: 100dvh;
+        max-height: 100dvh;
+        padding-top: env(safe-area-inset-top);
+        padding-right: env(safe-area-inset-right);
+        padding-bottom: env(safe-area-inset-bottom);
+        padding-left: env(safe-area-inset-left);
+      }
+
+      .ptah-drawer-panel:not(.ptah-nav-drawer-safe) {
+        width: 100vw;
+        max-width: none;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -124,7 +158,8 @@ export class NativeDrawerComponent implements OnDestroy {
   private readonly dialog = inject(Dialog);
   private readonly injector = inject(Injector);
   private readonly viewContainerRef = inject(ViewContainerRef);
-  private readonly template = viewChild.required<TemplateRef<unknown>>('dialog');
+  private readonly template =
+    viewChild.required<TemplateRef<unknown>>('dialog');
   private readonly position = createGlobalPositionStrategy(this.injector).top();
   private ref?: DialogRef;
 
@@ -154,20 +189,30 @@ export class NativeDrawerComponent implements OnDestroy {
 
   private open(template: TemplateRef<unknown>): void {
     this.position[this.side()]();
-    this.ref = openPtahDialog(this.dialog, template, {
-      viewContainerRef: this.viewContainerRef,
-      ariaLabel: this.ariaLabel(),
-      height: '100%',
-      positionStrategy: this.position,
-      // Keep a definite pane height for the panel's scrolling flex body.
-      panelClass: ['ptah-drawer-pane', 'w-full', 'h-full', 'self-stretch'],
-      backdropClass: ['cdk-overlay-dark-backdrop', 'ptah-drawer-backdrop'],
-    }, () => this.closed.emit(), this.closeOnEscape, this.closeOnBackdrop);
+    this.ref = openPtahDialog(
+      this.dialog,
+      template,
+      {
+        viewContainerRef: this.viewContainerRef,
+        ariaLabel: this.ariaLabel(),
+        height: '100%',
+        positionStrategy: this.position,
+        // Keep a definite pane height for the panel's scrolling flex body.
+        panelClass: ['ptah-drawer-pane', 'w-full', 'h-full', 'self-stretch'],
+        backdropClass: ['cdk-overlay-dark-backdrop', 'ptah-drawer-backdrop'],
+      },
+      () => this.closed.emit(),
+      this.closeOnEscape,
+      this.closeOnBackdrop,
+    );
 
     const ref = this.ref;
-    afterNextRender(() => {
-      if (this.ref === ref) this.opened.emit();
-    }, { injector: this.injector });
+    afterNextRender(
+      () => {
+        if (this.ref === ref) this.opened.emit();
+      },
+      { injector: this.injector },
+    );
   }
 
   private close(): void {

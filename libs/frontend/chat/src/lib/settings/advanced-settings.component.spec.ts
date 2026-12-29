@@ -77,7 +77,10 @@ class VsCodeLmStub {
   selector: 'ptah-advanced-settings-group',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `<section [attr.data-testid]="'group-' + groupId()" [attr.data-row-layout]="rowLayout()"></section>`,
+  template: `<section
+    [attr.data-testid]="'group-' + groupId()"
+    [attr.data-row-layout]="rowLayout()"
+  ></section>`,
 })
 class AdvancedGroupStub {
   readonly groupId = input.required<string>();
@@ -113,12 +116,24 @@ describe('AdvancedSettingsComponent', () => {
   });
 
   /** Configures a fresh module for the given host and renders the shell. */
-  async function render(isElectron: boolean): Promise<void> {
+  async function render(
+    isElectron: boolean,
+    /** Methods the host refuses; set only for a remote client. */
+    unavailable: readonly string[] = [],
+  ): Promise<void> {
     TestBed.configureTestingModule({
       imports: [AdvancedSettingsComponent],
       providers: [
         { provide: ClaudeRpcService, useValue: rpc },
-        { provide: VSCodeService, useValue: { isElectron } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: (method: string) =>
+              !unavailable.includes(method),
+            isRemoteClient: unavailable.length > 0,
+            isElectron,
+          },
+        },
         { provide: SettingsSaveFeedbackService, useValue: { announce } },
         {
           provide: AuthStateService,
@@ -198,7 +213,9 @@ describe('AdvancedSettingsComponent', () => {
       );
     }
     expect(
-      element.querySelector('ptah-mcp-port-config')?.nextElementSibling?.tagName.toLowerCase(),
+      element
+        .querySelector('ptah-mcp-port-config')
+        ?.nextElementSibling?.tagName.toLowerCase(),
     ).toBe('ptah-claude-builtins-config');
   });
 
@@ -208,17 +225,25 @@ describe('AdvancedSettingsComponent', () => {
       '[data-testid="fine-tuning-details"]',
     );
     expect(
-      details?.closest('[data-testid="fine-tuning-section"]')?.getAttribute('data-glass-surface'),
+      details
+        ?.closest('[data-testid="fine-tuning-section"]')
+        ?.getAttribute('data-glass-surface'),
     ).toBe('content');
     const rowButtons = Array.from(
-      details?.querySelectorAll<HTMLButtonElement>('ptah-disclosure button[aria-expanded]') ?? [],
+      details?.querySelectorAll<HTMLButtonElement>(
+        'ptah-disclosure button[aria-expanded]',
+      ) ?? [],
     );
     expect(rowButtons.map((button) => button.textContent?.trim())).toEqual([
       'Memory upkeep',
       'Scheduled jobs',
       'Workspace harness',
     ]);
-    expect(rowButtons.every((button) => button.getAttribute('aria-expanded') === 'false')).toBe(true);
+    expect(
+      rowButtons.every(
+        (button) => button.getAttribute('aria-expanded') === 'false',
+      ),
+    ).toBe(true);
     expect(
       element.querySelector('[data-testid="fine-tuning-summary"]')?.textContent,
     ).toContain('Fine-tuning');
@@ -249,11 +274,13 @@ describe('AdvancedSettingsComponent', () => {
   it('starts with the overview band: one idle segment per section until the section reports', async () => {
     await render(false);
     const band = element.querySelector('[data-testid="advanced-overview"]');
-    expect(band?.compareDocumentPosition(element.querySelector('[data-testid="data-section"]') as Node)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-    const segments = Array.from(band?.querySelectorAll('button') ?? []).map((button) =>
-      button.getAttribute('aria-label'),
+    expect(
+      band?.compareDocumentPosition(
+        element.querySelector('[data-testid="data-section"]') as Node,
+      ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const segments = Array.from(band?.querySelectorAll('button') ?? []).map(
+      (button) => button.getAttribute('aria-label'),
     );
     expect(segments).toEqual([
       'Agent behaviour Not loaded',
@@ -284,33 +311,58 @@ describe('AdvancedSettingsComponent', () => {
   it('F8/F38: separates the sections by one gap with and without glass, and caps the wide fields at 1400px', async () => {
     await render(false);
     const sections = element.querySelector('[data-advanced-sections]');
-    expect(sections?.classList.contains('gap-[var(--ptah-gap-section)]')).toBe(true);
+    expect(sections?.classList.contains('gap-[var(--ptah-gap-section)]')).toBe(
+      true,
+    );
     // The parent owns the gap from Fine-tuning to Setup: the list adds no block padding or margin of its own.
-    expect(Array.from(sections?.classList ?? []).filter((name) => /^(pb|py|mb|my)-/.test(name))).toEqual([]);
-    expect(sections?.lastElementChild?.getAttribute('data-testid')).toBe('fine-tuning-section');
     expect(
-      sections?.classList.contains('[@container(min-width:1400px)]:[--ptah-settings-content-max-w:56rem]'),
+      Array.from(sections?.classList ?? []).filter((name) =>
+        /^(pb|py|mb|my)-/.test(name),
+      ),
+    ).toEqual([]);
+    expect(sections?.lastElementChild?.getAttribute('data-testid')).toBe(
+      'fine-tuning-section',
+    );
+    expect(
+      sections?.classList.contains(
+        '[@container(min-width:1400px)]:[--ptah-settings-content-max-w:56rem]',
+      ),
     ).toBe(true);
   });
 
   it('F18: Export and Import are icon + label buttons whose aria-label equals the visible label', async () => {
     await render(false);
     for (const label of ['Export settings', 'Import settings']) {
-      const button = element.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+      const button = element.querySelector<HTMLButtonElement>(
+        `[aria-label="${label}"]`,
+      );
       expect(button?.textContent?.trim()).toBe(label);
-      expect(button?.querySelector('lucide-angular[aria-hidden="true"]')).not.toBeNull();
+      expect(
+        button?.querySelector('lucide-angular[aria-hidden="true"]'),
+      ).not.toBeNull();
     }
   });
 
   it('gives the Fine-tuning section its icon and asks its groups for the aligned row layout', async () => {
     await render(false);
-    const fineTuning = element.querySelector('[data-testid="fine-tuning-section"]');
+    const fineTuning = element.querySelector(
+      '[data-testid="fine-tuning-section"]',
+    );
     expect(fineTuning?.getAttribute('data-glass-surface')).toBe('content');
-    expect(fineTuning?.querySelector('[data-testid="form-section-icon"]')).not.toBeNull();
-    for (const block of await fixture.getDeferBlocks()) await block.render(DeferBlockState.Complete);
-    const groups = Array.from(element.querySelectorAll('[data-testid^="group-"]'));
+    expect(
+      fineTuning?.querySelector('[data-testid="form-section-icon"]'),
+    ).not.toBeNull();
+    for (const block of await fixture.getDeferBlocks())
+      await block.render(DeferBlockState.Complete);
+    const groups = Array.from(
+      element.querySelectorAll('[data-testid^="group-"]'),
+    );
     expect(groups).toHaveLength(3);
-    expect(groups.every((group) => group.getAttribute('data-row-layout') === 'aligned')).toBe(true);
+    expect(
+      groups.every(
+        (group) => group.getAttribute('data-row-layout') === 'aligned',
+      ),
+    ).toBe(true);
   });
 
   it('keeps the Export settings aria-label and calls ptah.exportSettings in VS Code', async () => {
@@ -409,11 +461,13 @@ describe('AdvancedSettingsComponent', () => {
     const confirm = element.querySelector('[data-testid="import-confirm"]');
     expect(confirm?.closest('[data-testid="data-backup-row"]')).not.toBeNull();
     expect(
-      confirm?.closest('[data-testid="data-section"]')?.getAttribute('data-glass-surface'),
+      confirm
+        ?.closest('[data-testid="data-section"]')
+        ?.getAttribute('data-glass-surface'),
     ).toBe('content');
-    expect(
-      element.querySelector('#advanced-data')?.textContent,
-    ).toContain('Import & export');
+    expect(element.querySelector('#advanced-data')?.textContent).toContain(
+      'Import & export',
+    );
     // The full warning stays available to assistive technology.
     const detail = element.querySelector(
       `#${confirm?.getAttribute('aria-describedby')}`,
@@ -620,5 +674,44 @@ describe('AdvancedSettingsComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(exportBtn?.disabled).toBe(false);
+  });
+
+  it('B9c: a remote client sees a notice instead of Export and Import, and no call is sent', async () => {
+    await render(true, ['settings:export', 'settings:import']);
+
+    expect(
+      element
+        .querySelector('[data-testid="data-desktop-only"]')
+        ?.textContent?.trim(),
+    ).toBe('Export or import settings in the desktop app.');
+    expect(
+      element.querySelectorAll('[data-testid="data-actions"] button'),
+    ).toHaveLength(0);
+
+    await fixture.componentInstance.exportSettings();
+    fixture.componentInstance.requestImport();
+    await fixture.componentInstance.importSettings();
+    expect(fixture.componentInstance.confirmingImport()).toBe(false);
+    expect(rpc.call).not.toHaveBeenCalled();
+    // The rest of the page stays reachable.
+    expect(
+      element.querySelectorAll('[data-testid^="fine-tuning-row-"]'),
+    ).toHaveLength(3);
+  });
+
+  it('B9c: the desktop keeps both buttons, enabled and with no notice', async () => {
+    await render(true);
+
+    expect(element.querySelector('[data-desktop-only-notice]')).toBeNull();
+    const labels = Array.from(
+      element.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="data-actions"] button',
+      ),
+      (button) => [button.getAttribute('aria-label'), button.disabled],
+    );
+    expect(labels).toEqual([
+      ['Export settings', false],
+      ['Import settings', false],
+    ]);
   });
 });

@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type WebSocket from 'ws';
 import type { RemoteLog } from '../log';
 import type { Clock, RemoteMessageSource } from '../ports';
-import { REMOTE_CLOSE, WS_LIMITS, TOKENS } from '../remote-access.constants';
+import {
+  REMOTE_CLOSE,
+  REMOTE_PING,
+  WS_LIMITS,
+  TOKENS,
+} from '../remote-access.constants';
 import type { DeviceRecordV1 } from '../store/device-store';
 
 export type ClientSocket = Pick<
@@ -32,6 +37,7 @@ export class RemoteClient {
   private device?: ClientDevice;
   private forceClose?: NodeJS.Timeout;
   private nextDropLog = -Infinity;
+  private nextWakePingAt = -Infinity;
   closing = false;
   pingSentAt: number | null = null;
   constructor(
@@ -89,6 +95,13 @@ export class RemoteClient {
     if (this.clock.now() < this.nextDropLog) return;
     this.nextDropLog = this.clock.now() + 1000;
     this.log.event('frame-dropped', { type });
+  }
+  /** Rate-limits post-auth application wake pings to one reply per second per client. */
+  allowWakePing(): boolean {
+    const now = this.clock.now();
+    if (now < this.nextWakePingAt) return false;
+    this.nextWakePingAt = now + REMOTE_PING.hostRateLimitMs;
+    return true;
   }
   send<T extends { type: string }>(frame: T): boolean {
     if (!this.canDeliver()) return false;
