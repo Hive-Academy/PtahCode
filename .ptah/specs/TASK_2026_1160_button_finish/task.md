@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1160_button_finish
-status: in_progress
+status: done
 type: REFACTORING
 title: Adopt ptahButton and ptahIconButton
 depends_on: []

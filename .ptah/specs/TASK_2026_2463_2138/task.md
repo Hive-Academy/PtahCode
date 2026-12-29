@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2463_2138
-status: in_review
+status: done
 type: BUGFIX
 title: Fix dark-theme alert contrast and Preview badge glyph
 depends_on: []

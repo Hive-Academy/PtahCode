@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2534_06e7
-status: in_review
+status: done
 type: BUGFIX
 title: Stop lane-default spawns of below-floor configured models
 depends_on: []

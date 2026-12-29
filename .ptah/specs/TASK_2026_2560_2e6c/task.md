@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2560_2e6c
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix review verdict capture: contract mismatch causes 605 refused reviews'
 depends_on: []

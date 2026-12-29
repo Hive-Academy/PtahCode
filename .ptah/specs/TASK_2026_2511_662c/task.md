@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2511_662c
-status: in_review
+status: done
 type: DEVOPS
 title: Refresh mcp-bench gate baseline and fix MCP config log message
 depends_on: []

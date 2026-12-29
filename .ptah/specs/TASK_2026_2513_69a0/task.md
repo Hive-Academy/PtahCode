@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2513_69a0
-status: in_review
+status: done
 type: DEVOPS
 title: 'PR gate, guidance and pre-commit for task.md'
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2600_81af
-status: in_review
+status: done
 type: BUGFIX
 title: Harden execute_code process startup
 depends_on: []

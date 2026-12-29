@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2553_03d0
-status: in_progress
+status: done
 type: BUGFIX
 title: Fix voice reply pile-up with reply coalescing
 depends_on: []

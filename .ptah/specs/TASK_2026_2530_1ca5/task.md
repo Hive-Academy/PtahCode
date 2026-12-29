@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2530_1ca5
-status: in_review
+status: done
 type: BUGFIX
 title: Distribute review lenses across lanes with room when some lanes fail or are at limit
 depends_on: []
