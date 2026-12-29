@@ -23,7 +23,7 @@ describe('botRunErrorMessage', () => {
 
   it('explains sign-in, model and provider failures the host records', () => {
     expect(botRunErrorMessage('AUTH_REQUIRED')).toBe(
-      'Sign in to the provider, then retry the message.',
+      'Check your provider credentials and account access, then retry the message.',
     );
     expect(botRunErrorMessage('MODEL_NOT_AVAILABLE')).toBe(
       'The requested model is unavailable. Choose another model for this bot.',
