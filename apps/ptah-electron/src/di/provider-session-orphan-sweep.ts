@@ -34,7 +34,7 @@
 import { killProcessTree } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { z } from 'zod';
-import type { ProviderSessionProfileId } from '@ptah-extension/shared';
+import type { ExternalProviderSessionProfileId } from '@ptah-extension/shared';
 import type {
   ProcessIdentity,
   StoredProviderSessionPidEntry,
@@ -60,7 +60,9 @@ const PROBE_TIMEOUT_MS = 5_000;
 export const WINDOWS_NO_PROCESS_MARKER = 'PTAH_NO_PROCESS';
 
 /** The binary each provider-session profile spawns (Windows adds `.exe`). */
-const PROFILE_BINARIES: Readonly<Record<ProviderSessionProfileId, string>> = {
+const PROFILE_BINARIES: Readonly<
+  Record<ExternalProviderSessionProfileId, string>
+> = {
   antigravity: 'agy',
   copilot: 'copilot',
   grok: 'grok',
@@ -70,7 +72,7 @@ const PROFILE_BINARIES: Readonly<Record<ProviderSessionProfileId, string>> = {
 
 /** The image name a live agent of `profile` reports on `platform`. */
 export function expectedProviderSessionImage(
-  profile: ProviderSessionProfileId,
+  profile: ExternalProviderSessionProfileId,
   platform: NodeJS.Platform,
 ): string {
   const binary = PROFILE_BINARIES[profile];
@@ -81,7 +83,9 @@ export function expectedProviderSessionImage(
  * The identity of the live process with `pid`, or undefined when no process
  * has that pid. Throws when the probe itself failed.
  */
-export type ProcessIdentityProbe = (pid: number) => Promise<ProcessIdentity | undefined>;
+export type ProcessIdentityProbe = (
+  pid: number,
+) => Promise<ProcessIdentity | undefined>;
 
 export interface ProviderSessionOrphanSweepDeps {
   readonly platform: NodeJS.Platform;
@@ -126,7 +130,8 @@ export function identityMatches(
       : live.image === recorded.image;
   return (
     sameImage &&
-    Math.abs(live.createdAtMs - recorded.createdAtMs) <= ORPHAN_TIME_TOLERANCE_MS
+    Math.abs(live.createdAtMs - recorded.createdAtMs) <=
+      ORPHAN_TIME_TOLERANCE_MS
   );
 }
 
@@ -147,7 +152,8 @@ export function spawnWindowMatches(
 ): boolean {
   if (!entry.atSpawn || !entry.expectedImage) return false;
   return (
-    imageKey(live.image, platform) === imageKey(entry.expectedImage, platform) &&
+    imageKey(live.image, platform) ===
+      imageKey(entry.expectedImage, platform) &&
     Math.abs(live.createdAtMs - entry.startedAt) <= ORPHAN_SPAWN_WINDOW_MS
   );
 }
@@ -164,7 +170,10 @@ export async function sweepProviderSessionOrphans(
   entries: readonly StoredProviderSessionPidEntry[],
   deps: ProviderSessionOrphanSweepDeps,
 ): Promise<ProviderSessionOrphanSweepResult> {
-  const outcomes: Array<{ pid: number; outcome: ProviderSessionOrphanOutcome }> = [];
+  const outcomes: Array<{
+    pid: number;
+    outcome: ProviderSessionOrphanOutcome;
+  }> = [];
   const retained: StoredProviderSessionPidEntry[] = [];
   for (const entry of entries) {
     let outcome: ProviderSessionOrphanOutcome;
@@ -179,7 +188,12 @@ export async function sweepProviderSessionOrphans(
     }
     if (outcome === 'retry' || outcome === 'unverifiable') {
       const attempts = (entry.sweepAttempts ?? 0) + 1;
-      const detail = { pid: entry.pid, profile: entry.profile, attempts, error: reason };
+      const detail = {
+        pid: entry.pid,
+        profile: entry.profile,
+        attempts,
+        error: reason,
+      };
       if (attempts >= MAX_ORPHAN_SWEEP_ATTEMPTS) {
         outcome = 'abandoned';
         deps.logger.warn(
@@ -210,6 +224,8 @@ async function sweepOne(
 ): Promise<ProviderSessionOrphanOutcome> {
   const live = await deps.identify(entry.pid);
   if (!live) return 'gone';
+  if (/^electron(?:\.exe)?$/i.test(imageKey(live.image, deps.platform)))
+    return 'unverifiable';
   if (entry.identity) {
     if (!identityMatches(live, entry.identity, deps.platform)) return 'reused';
   } else if (!spawnWindowMatches(live, entry, deps.platform)) {
@@ -224,7 +240,8 @@ function countOutcomes(
   outcomes: ReadonlyArray<{ outcome: ProviderSessionOrphanOutcome }>,
 ): Partial<Record<ProviderSessionOrphanOutcome, number>> {
   const counts: Partial<Record<ProviderSessionOrphanOutcome, number>> = {};
-  for (const { outcome } of outcomes) counts[outcome] = (counts[outcome] ?? 0) + 1;
+  for (const { outcome } of outcomes)
+    counts[outcome] = (counts[outcome] ?? 0) + 1;
   return counts;
 }
 
@@ -251,7 +268,8 @@ export function parseWindowsIdentity(
   const row = (Array.isArray(parsed) ? parsed : [parsed]).find(
     (candidate) => candidate.ProcessId === pid,
   );
-  if (!row) throw new Error(`Process probe for ${pid} returned another process`);
+  if (!row)
+    throw new Error(`Process probe for ${pid} returned another process`);
   const createdAtMs = cimCreationTime(row.CreationDate);
   // A live process whose identity cannot be read is a probe failure, not a
   // gone process: the caller must not treat it as safe to forget or to kill.
@@ -261,7 +279,10 @@ export function parseWindowsIdentity(
 }
 
 /** Parses `ps -o lstart= -o comm=` output: five lstart tokens, then the command. */
-export function parsePosixIdentity(output: string, pid: number): ProcessIdentity | undefined {
+export function parsePosixIdentity(
+  output: string,
+  pid: number,
+): ProcessIdentity | undefined {
   const text = output.trim();
   if (!text) return undefined;
   const tokens = text.split(/\s+/);
@@ -302,7 +323,9 @@ export function createProcessIdentityProbe(
         : 'powershell.exe';
       // `pid` is a validated positive integer; nothing else enters the
       // script. -EncodedCommand avoids any argv quoting of it.
-      const encoded = Buffer.from(windowsProbeScript(pid), 'utf16le').toString('base64');
+      const encoded = Buffer.from(windowsProbeScript(pid), 'utf16le').toString(
+        'base64',
+      );
       const output = await new Promise<string>((resolve, reject) => {
         execFile(
           executable,
@@ -320,7 +343,11 @@ export function createProcessIdentityProbe(
         'ps',
         ['-o', 'lstart=', '-o', 'comm=', '-p', String(pid)],
         // `lstart` is localised; C keeps it parseable by Date.parse.
-        { timeout: PROBE_TIMEOUT_MS, windowsHide: true, env: { ...process.env, LC_ALL: 'C' } },
+        {
+          timeout: PROBE_TIMEOUT_MS,
+          windowsHide: true,
+          env: { ...process.env, LC_ALL: 'C' },
+        },
         (error, stdout) => {
           if (!error) return resolve(String(stdout));
           // `ps` exits 1 when no process has that pid.
@@ -368,7 +395,9 @@ export function defaultProviderSessionOrphanSweepDeps(
 export function startProviderSessionOrphanSweep(
   store: {
     previous(): readonly StoredProviderSessionPidEntry[];
-    settlePrevious(retained: readonly StoredProviderSessionPidEntry[]): Promise<void>;
+    settlePrevious(
+      retained: readonly StoredProviderSessionPidEntry[],
+    ): Promise<void>;
   },
   deps: ProviderSessionOrphanSweepDeps,
   onError: (error: Error) => void,

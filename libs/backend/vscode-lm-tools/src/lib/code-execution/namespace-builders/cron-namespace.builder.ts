@@ -13,13 +13,18 @@
  * construction: a host that registers the scheduler after the API builder
  * would otherwise hold `undefined` for the life of the process.
  */
+import { isUnavailableNamespace } from '../unavailable-namespace';
 import {
   CronJobValidationError,
   CronSchedulerError,
   type CronJobCreator,
   type CronJobService,
 } from '@ptah-extension/cron-scheduler';
-import type { JobRunDto, RequiredOutput, ScheduledJobDto } from '@ptah-extension/shared';
+import type {
+  JobRunDto,
+  RequiredOutput,
+  ScheduledJobDto,
+} from '@ptah-extension/shared';
 
 /** Prompt preview length in a list row. `get` returns the full prompt. */
 const LIST_PROMPT_PREVIEW_MAX = 200;
@@ -261,6 +266,8 @@ const WRITE_NEEDS_TOOL = (method: string, tool: string): CronRefusal => ({
  * where the caller policy and the user approval apply to that exact call.
  */
 export function readOnlyCronNamespace(cron: CronNamespace): CronNamespace {
+  // A stand-in for a namespace that failed to build keeps its marker.
+  if (isUnavailableNamespace(cron)) return cron;
   return {
     list: (args) => cron.list(args),
     get: (args) => cron.get(args),

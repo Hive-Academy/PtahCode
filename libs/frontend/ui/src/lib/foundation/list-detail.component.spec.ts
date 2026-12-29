@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { PtahListDetailComponent } from './list-detail.component';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { LIST_DETAIL_COMPACT_QUERY, PtahListDetailComponent } from './list-detail.component';
 
 class TestResizeObserver implements ResizeObserver {
   static instances: TestResizeObserver[] = [];
@@ -56,6 +58,13 @@ describe.each([768, 960] as const)('splitAt %i', (splitAt) => {
     const root = query(host, ':scope > div');
     const [list, detail] = root.querySelectorAll('section');
     const back = query<HTMLButtonElement>(root, 'button');
+    expect(root.classList.contains('compact:gap-3')).toBe(true);
+    expect(list.classList.contains('compact:p-3')).toBe(true);
+    expect(detail.classList.contains('compact:p-3')).toBe(true);
+    expect(back.hasAttribute('data-ptah-button')).toBe(true);
+    expect(back.parentElement?.classList.contains('compact:mb-3')).toBe(true);
+    // A landscape phone is wider than the split, so compact must win over the container rule that hides Back.
+    expect(back.parentElement?.classList.contains('compact:!block')).toBe(true);
     expect(fixture.componentInstance.splitAt()).toBe(splitAt);
     expect(root.classList.contains(`[@container(min-width:${splitAt}px)]:grid`)).toBe(true);
     expect(root.classList.contains(`[@container(min-width:${splitAt}px)]:grid-cols-[320px_minmax(0,1fr)]`)).toBe(true);
@@ -81,7 +90,7 @@ describe.each([768, 960] as const)('splitAt %i', (splitAt) => {
     fixture.detectChanges();
     const host: HTMLElement = fixture.nativeElement;
     const root = query(host, 'ptah-list-detail > div');
-    Object.defineProperty(root, 'clientWidth', { value: splitAt - 1 });
+    Object.defineProperty(query(host, 'ptah-list-detail'), 'clientWidth', { value: splitAt - 1 });
     const row = query<HTMLButtonElement>(host, '[list]');
     row.focus();
     fixture.componentInstance.selected.set('row');
@@ -109,7 +118,9 @@ describe.each([768, 960] as const)('splitAt %i', (splitAt) => {
     fixture.detectChanges();
     const host: HTMLElement = fixture.nativeElement;
     const container = query(host, 'ptah-list-detail');
-    Object.defineProperty(query(container, ':scope > div'), 'clientWidth', { value: splitAt });
+    // The bordered inner panel is 2 px narrower; the host width decides, as in the container queries.
+    Object.defineProperty(container, 'clientWidth', { value: splitAt });
+    Object.defineProperty(query(container, ':scope > div'), 'clientWidth', { value: splitAt - 2 });
     const observer = TestResizeObserver.instances[0];
     expect(observer.observe).toHaveBeenCalledWith(container);
     observer.empty();
@@ -147,4 +158,57 @@ it('updates split classes when the input changes', () => {
   const host: HTMLElement = fixture.nativeElement;
   expect(host.innerHTML).not.toContain('min-width:768px');
   expect(query(host, 'button').textContent).toBe('Bots');
+});
+
+it('keeps the focus query and component styles aligned with the core compact breakpoint', () => {
+  const breakpointSource = readFileSync(join(__dirname, '../../../../core/src/lib/layout/layout-breakpoints.ts'), 'utf8');
+  const componentSource = readFileSync(join(__dirname, 'list-detail.component.ts'), 'utf8');
+  expect(LIST_DETAIL_COMPACT_QUERY).toBe(breakpointSource.match(/compact:\s*'([^']+)'/)?.[1]);
+  expect(componentSource).toContain(`@media ${LIST_DETAIL_COMPACT_QUERY} {`);
+});
+
+it('moves focus to Back and returns it to the row in landscape compact mode', async () => {
+  const original = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+  let matches = true;
+  const listeners = new Set<() => void>();
+  const media = {
+    get matches() { return matches; },
+    addEventListener: jest.fn((_event: string, listener: () => void) => listeners.add(listener)),
+    removeEventListener: jest.fn((_event: string, listener: () => void) => listeners.delete(listener)),
+  } as unknown as MediaQueryList;
+  Object.defineProperty(window, 'matchMedia', { configurable: true, value: jest.fn(() => media) });
+  try {
+    const fixture = TestBed.createComponent(Host);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const container = query(host, 'ptah-list-detail');
+    Object.defineProperty(container, 'clientWidth', { value: 844 });
+    const row = query<HTMLButtonElement>(host, '[list]');
+    row.focus();
+    fixture.componentInstance.selected.set('row');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const back = query<HTMLButtonElement>(host, 'button:not([list])');
+    expect(document.activeElement).toBe(back);
+    back.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(row);
+
+    matches = false;
+    listeners.forEach((listener) => listener());
+    row.focus();
+    fixture.componentInstance.selected.set('row');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(row);
+    matches = true;
+    listeners.forEach((listener) => listener());
+    expect(document.activeElement).toBe(query(host, 'button:not([list])'));
+    fixture.destroy();
+    expect(media.removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
+  } finally {
+    if (original) Object.defineProperty(window, 'matchMedia', original);
+    else Reflect.deleteProperty(window, 'matchMedia');
+  }
 });

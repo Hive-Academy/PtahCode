@@ -1,0 +1,216 @@
+{
+  "width": 1200,
+  "files": [
+    {
+      "file": "providers-overview-dark-after.png",
+      "surface": "providers-connections-overview",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-api-card-missing-dark-after.png",
+      "surface": "codex-api-card-key-missing",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-api-drawer-missing-dark-after.png",
+      "surface": "codex-api-drawer-credentials-key-missing",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-api-key-block-missing-dark-after.png",
+      "surface": "codex-api-key-block-key-missing",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-signin-drawer-dark-after.png",
+      "surface": "codex-subscription-drawer-credentials",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-signin-panel-dark-after.png",
+      "surface": "codex-sign-in-credentials-panel",
+      "theme": "dark"
+    },
+    {
+      "file": "cli-matrix-viewport-dark-after.png",
+      "surface": "cli-orchestration-matrix-viewport",
+      "theme": "dark"
+    },
+    {
+      "file": "cli-matrix-element-dark-after.png",
+      "surface": "cli-orchestration-matrix-element",
+      "theme": "dark"
+    },
+    {
+      "file": "providers-overview-light-after.png",
+      "surface": "providers-connections-overview",
+      "theme": "light"
+    },
+    {
+      "file": "codex-api-card-missing-light-after.png",
+      "surface": "codex-api-card-key-missing",
+      "theme": "light"
+    },
+    {
+      "file": "codex-api-drawer-missing-light-after.png",
+      "surface": "codex-api-drawer-credentials-key-missing",
+      "theme": "light"
+    },
+    {
+      "file": "codex-api-key-block-missing-light-after.png",
+      "surface": "codex-api-key-block-key-missing",
+      "theme": "light"
+    },
+    {
+      "file": "codex-signin-drawer-light-after.png",
+      "surface": "codex-subscription-drawer-credentials",
+      "theme": "light"
+    },
+    {
+      "file": "codex-signin-panel-light-after.png",
+      "surface": "codex-sign-in-credentials-panel",
+      "theme": "light"
+    },
+    {
+      "file": "cli-matrix-viewport-light-after.png",
+      "surface": "cli-orchestration-matrix-viewport",
+      "theme": "light"
+    },
+    {
+      "file": "cli-matrix-element-light-after.png",
+      "surface": "cli-orchestration-matrix-element",
+      "theme": "light"
+    },
+    {
+      "file": "codex-api-drawer-typed-dark-after.png",
+      "surface": "codex-api-drawer-key-typed",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-api-card-saved-dark-after.png",
+      "surface": "codex-api-card-key-saved",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-api-drawer-saved-dark-after.png",
+      "surface": "codex-api-drawer-credentials-key-saved",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-api-key-block-saved-dark-after.png",
+      "surface": "codex-api-key-block-key-saved",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-api-key-block-remove-confirm-dark-after.png",
+      "surface": "codex-api-key-remove-confirm",
+      "theme": "dark"
+    },
+    {
+      "file": "cli-matrix-element-saved-dark-after.png",
+      "surface": "cli-matrix-key-saved",
+      "theme": "dark"
+    },
+    {
+      "file": "codex-api-card-saved-light-after.png",
+      "surface": "codex-api-card-key-saved",
+      "theme": "light"
+    },
+    {
+      "file": "codex-api-drawer-saved-light-after.png",
+      "surface": "codex-api-drawer-credentials-key-saved",
+      "theme": "light"
+    },
+    {
+      "file": "codex-api-key-block-saved-light-after.png",
+      "surface": "codex-api-key-block-key-saved",
+      "theme": "light"
+    },
+    {
+      "file": "codex-api-key-block-remove-confirm-light-after.png",
+      "surface": "codex-api-key-remove-confirm",
+      "theme": "light"
+    },
+    {
+      "file": "cli-matrix-element-saved-light-after.png",
+      "surface": "cli-matrix-key-saved",
+      "theme": "light"
+    }
+  ],
+  "notes": [
+    {
+      "step": "codex-sign-in-block-testid",
+      "theme": "dark",
+      "count": 0
+    },
+    {
+      "step": "cli-matrix-rows",
+      "theme": "dark",
+      "rowIds": [
+        "lanes-group-cli",
+        "cli-provider-card-codex",
+        "cli-provider-card-antigravity",
+        "cli-provider-card-grok",
+        "cli-provider-card-kimi",
+        "cli-provider-card-claude",
+        "cli-provider-card-cursor",
+        "lanes-group-ptah"
+      ]
+    },
+    {
+      "step": "codex-sign-in-block-testid",
+      "theme": "light",
+      "count": 0
+    },
+    {
+      "step": "cli-matrix-rows",
+      "theme": "light",
+      "rowIds": [
+        "lanes-group-cli",
+        "cli-provider-card-codex",
+        "cli-provider-card-antigravity",
+        "cli-provider-card-grok",
+        "cli-provider-card-kimi",
+        "cli-provider-card-claude",
+        "cli-provider-card-cursor",
+        "lanes-group-ptah"
+      ]
+    },
+    {
+      "step": "save-confirm",
+      "result": "no-confirmation-prompt"
+    },
+    {
+      "step": "after-save",
+      "statusText": "Key saved in Ptah."
+    },
+    {
+      "step": "cli-matrix-rows-key-saved",
+      "theme": "dark",
+      "rowIds": [
+        "lanes-group-cli",
+        "cli-provider-card-codex",
+        "cli-provider-card-antigravity",
+        "cli-provider-card-grok",
+        "cli-provider-card-kimi",
+        "cli-provider-card-claude",
+        "cli-provider-card-cursor",
+        "lanes-group-ptah"
+      ]
+    },
+    {
+      "step": "cli-matrix-rows-key-saved",
+      "theme": "light",
+      "rowIds": [
+        "lanes-group-cli",
+        "cli-provider-card-codex",
+        "cli-provider-card-antigravity",
+        "cli-provider-card-grok",
+        "cli-provider-card-kimi",
+        "cli-provider-card-claude",
+        "cli-provider-card-cursor",
+        "lanes-group-ptah"
+      ]
+    }
+  ]
+}

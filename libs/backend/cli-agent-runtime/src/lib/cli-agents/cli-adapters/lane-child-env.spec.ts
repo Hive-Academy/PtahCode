@@ -25,13 +25,11 @@ import {
 } from './provider-session/lane-env-baseline.fixture';
 
 /** Captures the env `spawnCli` composed, without starting anything. */
-function captureChildEnv(
-  input: {
-    readonly ambient: Readonly<Record<string, string>>;
-    readonly host: Readonly<Record<string, string>>;
-    readonly laneEnv?: NodeJS.ProcessEnv;
-  },
-): Record<string, string | undefined> {
+function captureChildEnv(input: {
+  readonly ambient: Readonly<Record<string, string>>;
+  readonly host: Readonly<Record<string, string>>;
+  readonly laneEnv?: NodeJS.ProcessEnv;
+}): Record<string, string | undefined> {
   const requests: ProcessSpawnRequest[] = [];
   const spawner: IProcessSpawner = {
     spawnProcess: (request) => {
@@ -161,6 +159,16 @@ describe('the environment a CLI lane child receives', () => {
         NODE_NO_READLINE: '1',
       });
     });
+
+    it('keeps Pi offline, even over a user export', () => {
+      const user = { PI_OFFLINE: '0' };
+      const env = captureChildEnv({ ambient: user, host: user });
+
+      expect(env).toMatchObject({
+        PI_OFFLINE: '1',
+        PI_SKIP_VERSION_CHECK: '1',
+      });
+    });
   });
 
   describe('detection and the child agree (the BD-2 regression)', () => {
@@ -175,16 +183,13 @@ describe('the environment a CLI lane child receives', () => {
       ...new Set([...OPENCODE_PROVIDER_ENV_KEYS, ...PI_PROVIDER_ENV_KEYS]),
     ];
 
-    it.each(detectionKeys)(
-      'delivers %s when the user exported it',
-      (key) => {
-        const ambient = { [key]: `value-of-${key}` };
+    it.each(detectionKeys)('delivers %s when the user exported it', (key) => {
+      const ambient = { [key]: `value-of-${key}` };
 
-        const env = captureChildEnv({ ambient, host: { ...ambient } });
+      const env = captureChildEnv({ ambient, host: { ...ambient } });
 
-        expect(env[key]).toBe(`value-of-${key}`);
-      },
-    );
+      expect(env[key]).toBe(`value-of-${key}`);
+    });
 
     it.each(detectionKeys)(
       'does not deliver %s when Ptah put it there',

@@ -135,13 +135,18 @@ export function adaptSqliteDatabase(
     },
     transaction: (<T extends (...args: unknown[]) => unknown>(fn: T): T =>
       ((...args: unknown[]) => {
-        raw.exec('BEGIN');
+        // Match better-sqlite3 when publication runs inside a recount.
+        const nested = raw.inTransaction ?? raw.isTransaction;
+        raw.exec(nested ? 'SAVEPOINT retention_tx' : 'BEGIN');
         try {
           const out = fn(...args);
-          raw.exec('COMMIT');
+          raw.exec(nested ? 'RELEASE retention_tx' : 'COMMIT');
           return out;
         } catch (error: unknown) {
-          raw.exec('ROLLBACK');
+          if (raw.inTransaction ?? raw.isTransaction) {
+            raw.exec(nested ? 'ROLLBACK TO retention_tx' : 'ROLLBACK');
+            if (nested) raw.exec('RELEASE retention_tx');
+          }
           throw error;
         }
       }) as T) as SqliteDatabase['transaction'],
@@ -336,7 +341,11 @@ function prepareMemorySeedStatements(raw: RawDb): MemorySeedStatements {
       'SELECT rowid FROM memory_chunks WHERE id = ?',
     ),
     insertVec: raw.prepare(
-      'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (?, ?)',
+      raw
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_chunks_vec_1'")
+        .get()
+        ? 'INSERT INTO memory_chunks_vec_1(rowid, embedding) VALUES (?, ?)'
+        : 'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (?, ?)',
     ),
     insertConcept: raw.prepare(
       'INSERT INTO memory_concepts_fts(memory_id, concept) VALUES (?, ?)',

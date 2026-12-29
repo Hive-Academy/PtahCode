@@ -23,11 +23,13 @@
  * @see libs/backend/vscode-core/src/di/tokens.ts for canonical convention reference
  */
 export interface SdkCliAgentOwnerLookup {
-  findAgentInfo(agentId: string): {
-    parentSessionId?: string;
-    startedAt?: string;
-    status?: string;
-  } | undefined;
+  findAgentInfo(agentId: string):
+    | {
+        parentSessionId?: string;
+        startedAt?: string;
+        status?: string;
+      }
+    | undefined;
 }
 
 /**
@@ -183,7 +185,9 @@ export const SDK_TOKENS = {
   SDK_INTERNAL_QUERY_SERVICE: Symbol.for('SdkInternalQueryService'),
 
   SDK_BACKGROUND_MODEL_RUNNER: Symbol.for('SdkBackgroundModelRunner'),
-  SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY: Symbol.for('SdkBackgroundNativeRunnerRegistry'),
+  SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY: Symbol.for(
+    'SdkBackgroundNativeRunnerRegistry',
+  ),
   SDK_BACKGROUND_TARGET_RESOLVER: Symbol.for('SdkBackgroundTargetResolver'),
 
   SDK_PLUGIN_LOADER: Symbol.for('SdkPluginLoader'),
@@ -198,6 +202,15 @@ export const SDK_TOKENS = {
   SDK_MEMORY_PROMPT_INJECTOR: Symbol.for('SdkMemoryPromptInjector'),
 
   SDK_CODE_SYMBOL_PROMPT_INJECTOR: Symbol.for('SdkCodeSymbolPromptInjector'),
+
+  /**
+   * `KnowledgePromptInjector` — ingested knowledge at a decision step
+   * (TASK_2026_2577). Registered by the HOST, and only when the knowledge
+   * capability is on: resolving the class needs the knowledge ports, so an
+   * unconditional registration would fail on a host that has none. Absent is
+   * the normal state, and then no knowledge hook is composed at all.
+   */
+  SDK_KNOWLEDGE_PROMPT_INJECTOR: Symbol.for('SdkKnowledgePromptInjector'),
 
   SDK_CURATOR_LLM_ADAPTER: Symbol.for('PtahCuratorLlm'),
 
@@ -225,8 +238,12 @@ export const SDK_TOKENS = {
   SDK_SUBAGENT_BUDGET_STOP_CALLBACK_REGISTRY: Symbol.for(
     'SdkSubagentBudgetStopCallbackRegistry',
   ),
-  SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY: Symbol.for('PtahSdkSubagentToolStartCallbackRegistry'),
-  SDK_PLAN_APPROVED_CALLBACK_REGISTRY: Symbol.for('SdkPlanApprovedCallbackRegistry'),
+  SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY: Symbol.for(
+    'PtahSdkSubagentToolStartCallbackRegistry',
+  ),
+  SDK_PLAN_APPROVED_CALLBACK_REGISTRY: Symbol.for(
+    'SdkPlanApprovedCallbackRegistry',
+  ),
   SDK_POST_TOOL_USE_CALLBACK_REGISTRY: Symbol.for(
     'SdkPostToolUseCallbackRegistry',
   ),
@@ -368,6 +385,12 @@ export const SDK_TOKENS = {
    * to feed child-session cap state.
    */
   SDK_SESSION_TOOL_DISPOSITION: Symbol.for('SdkSessionToolDisposition'),
+
+  /**
+   * `DelegateFirstService`: owns the delegate-first session records and gate
+   * state machine (`TASK_2026_2604_e0c2`).
+   */
+  SDK_DELEGATE_FIRST_SERVICE: Symbol.for('SdkDelegateFirstService'),
 } as const;
 
 /**

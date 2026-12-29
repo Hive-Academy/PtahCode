@@ -13,3 +13,8 @@ HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
 HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
   this.removeAttribute('open');
 };
+
+// jsdom hides Node's `structuredClone`. The blueprint data files (reached
+// through `@ptah-extension/shared/schemas`) clone plain data with it.
+globalThis.structuredClone ??= <T>(value: T): T =>
+  JSON.parse(JSON.stringify(value)) as T;

@@ -25,11 +25,14 @@ import type {
 } from '../lane-model-listing.port';
 import {
   MATRIX_INVALID_PREFIX,
+  OUTCOMES_READER_ABSENT_REASON,
+  OUTCOMES_UNAVAILABLE_REASON,
   NO_OUTCOME_HISTORY_REASON,
   MATRIX_LOAD_FAILED_REASON,
   MATRIX_TIMEOUT_REASON,
   OUTCOMES_TIMEOUT_REASON,
   type CapabilityMatrixSnapshot,
+  type CapabilityMatrixStore,
   type MatrixLoadInput,
   type MatrixOutcomeQuery,
 } from '../matrix/capability-matrix.store';
@@ -44,10 +47,11 @@ import {
 import {
   emptyRotationState,
   ROTATION_UNAVAILABLE_REASON,
+  type ChallengeClock,
   type RotationLoad,
   type RotationState,
 } from '../ranking/rotation.store';
-import type { FallbackModel, ListedModel } from '../ranking/score';
+import { isPromotable, type FallbackModel, type ListedModel } from '../ranking/score';
 import { MISSING_INPUTS, type MissingInput } from '../reasons/compile-reasons';
 import type {
   RouteCandidateSource,
@@ -100,6 +104,7 @@ export interface GatheredCall {
   readonly matrix: CapabilityMatrixSnapshot;
   readonly rotation: RotationState;
   readonly rotationUnavailable: boolean;
+  readonly historyUnavailable?: boolean;
   readonly models: ReadonlyMap<string, LaneModelFacts>;
   readonly missing: readonly MissingInput[];
   /** Store phrases and per-lane/gather diagnostics not covered by `missing`. */
@@ -121,10 +126,14 @@ export interface GatheredCall {
 }
 
 export interface RouteMatrix {
+  prepareRoute?: CapabilityMatrixStore['prepareRoute'];
   load(input: MatrixLoadInput): Promise<CapabilityMatrixSnapshot>;
 }
 
 export interface RouteRotation {
+  readonly challengeRevision?: number;
+  loadChallengeClock?(): ChallengeClock | undefined;
+  saveChallengeClock?(clock: ChallengeClock): Promise<{ readonly persisted: boolean }>;
   load(): RotationLoad;
   save(state: RotationState): Promise<{ readonly persisted: boolean }>;
 }
@@ -247,11 +256,13 @@ export async function gatherRouteCall(input: {
     input.choice,
     gatherDeadline,
   );
-  const limitsPromise = readLimits(input.source, rowSnapshot, input.logger, gatherDeadline);
+  const burnOn = input.burnRatePenalty ?? true;
+  const limitsPromise = readLimits(input.source, rowSnapshot, input.logger, burnOn, gatherDeadline);
   const recentPromise = readRecentLimitInputs(input.source, rowSnapshot, input.logger, gatherDeadline);
   const listedPromise = input.choice === true && input.catalog !== undefined
     ? readCatalogModels(
         input.catalog,
+        input.listing,
         rowSnapshot,
         input.nowMs,
         input.listingBudgetMs,
@@ -270,7 +281,7 @@ export async function gatherRouteCall(input: {
     limits,
     roles,
     listed,
-    loadedMatrix,
+    preparedMatrix,
     resolvedPhases,
     phaseDefReasons,
     timedOutPhaseDefinitions,
@@ -292,14 +303,17 @@ export async function gatherRouteCall(input: {
     recentPromise,
   ]);
 
-  const burnOn = input.burnRatePenalty ?? true;
   const lanes = applyLaneHealth(
     applyRecentLimits(
       rowSnapshot.map((row) => {
         const lane = toLaneCandidate(row, limits.map, limits.evidence, input.nowMs);
-        if (burnOn || lane.facts.burn === undefined) return lane;
+        if (burnOn) return lane;
         const { burn: _burn, ...facts } = lane.facts;
-        return { ...lane, facts };
+        return {
+          ...lane,
+          facts,
+          ...(lane.modelLimits && { modelLimits: { ...lane.modelLimits, burnRatePenalty: false } }),
+        };
       }),
       recentInputs,
       input.nowMs,
@@ -309,7 +323,9 @@ export async function gatherRouteCall(input: {
     input.laneHealthBreaker ?? true,
   );
 
-  const catalogReason = diagnoseCatalog(loadedMatrix, lanes, listed.byLaneId);
+  const { catalogLanes, incompleteFamilies } = routingCatalog(lanes, listed.byLaneId);
+  const loadedMatrix = typeof preparedMatrix === 'function' ? preparedMatrix(catalogLanes) : preparedMatrix;
+  const catalogReason = loadedMatrix.diagnoseCatalog?.(catalogLanes, incompleteFamilies);
   const matrix = catalogReason === undefined
     ? loadedMatrix
     : { ...loadedMatrix, reasons: [...loadedMatrix.reasons, catalogReason] };
@@ -348,6 +364,10 @@ export async function gatherRouteCall(input: {
     matrix,
     rotation: rotation.state,
     rotationUnavailable: rotation.reason !== null,
+    historyUnavailable: input.choice === true && (!matrix.evidence || matrix.reasons.some(reason => [
+      OUTCOMES_READER_ABSENT_REASON, OUTCOMES_UNAVAILABLE_REASON, OUTCOMES_TIMEOUT_REASON,
+      NO_OUTCOME_HISTORY_REASON, MATRIX_TIMEOUT_REASON, MATRIX_LOAD_FAILED_REASON,
+    ].includes(reason))),
     models: listed.byLaneId,
     missing,
     detailReasons,
@@ -399,6 +419,7 @@ async function readLimits(
   source: RouteCandidateSource,
   rows: readonly CliDetectionResult[],
   logger: LaneRoutingLogger,
+  burnRatePenalty: boolean,
   deadline?: RouteDeadline,
 ): Promise<{
   readonly map: ReadonlyMap<string, LaneLimitState> | null;
@@ -415,7 +436,7 @@ async function readLimits(
     const read = async (signal?: AbortSignal) => {
       const options = deadlineMs === undefined ? undefined : { deadlineMs, signal };
       if (readEvidence !== undefined) {
-        const result = await readEvidence.call(source, [row], options);
+        const result = await readEvidence.call(source, [row], burnRatePenalty ? options : { ...options, burnRatePenalty });
         return { failed: result === null, entry: result?.get(id) };
       }
       const result = await source.limits([row], options);
@@ -559,26 +580,28 @@ async function listModels(
   const pairs = await Promise.all(
     rows.map(async (row) => {
       const result = await listOne(listing, row, budgetMs, logger, deadline);
-      return [laneCandidateId(row), result] as const;
+      return [row, result] as const;
     }),
   );
   const byLaneId = new Map<string, LaneModelFacts>();
   const reasons: string[] = [];
   let failed = false;
-  for (const [id, result] of pairs) {
+  for (const [row, result] of pairs) {
+    const id = laneCandidateId(row);
     if (result.status !== 'ok') {
       failed = true;
       byLaneId.set(id, { models: [], status: result.status });
       reasons.push(modelUnknownReason(id, result.status));
       continue;
     }
-    byLaneId.set(id, { ...factsFrom(result.models), status: 'ok' });
+    byLaneId.set(id, { ...factsFrom(result.models, row, listing), status: 'ok' });
   }
   return { byLaneId, failed, reasons };
 }
 
 async function readCatalogModels(
   catalog: Pick<LaneCatalogSnapshotReader, 'get'> & LaneCatalogRefresher,
+  listing: LaneModelListing | undefined,
   rows: readonly CliDetectionResult[],
   nowMs: number,
   budgetMs: number,
@@ -626,7 +649,7 @@ async function readCatalogModels(
       const ageMs = Math.max(0, nowMs - entry.lastOkAt);
       return {
         id,
-        facts: { ...factsFrom(entry.models), status: 'ok' } as const,
+        facts: { ...factsFrom(entry.models, row, listing), status: 'ok' } as const,
         reason: entry.status === 'ok'
           ? undefined
           : `catalog for ${id} is ${ageMs}ms old (${entry.status})`,
@@ -702,17 +725,23 @@ async function listOne(
   return { status: 'ok', models: raced.value };
 }
 
-function factsFrom(entries: readonly LaneModelEntry[]): LaneModelFacts {
+function factsFrom(
+  entries: readonly LaneModelEntry[],
+  row: CliDetectionResult,
+  listing: LaneModelListing | undefined,
+): LaneModelFacts {
+  const setting = row.cli === 'ptah-cli' ? undefined : listing?.configuredModel?.(row.cli);
   const models: ListedModel[] = [];
   let configured: FallbackModel | undefined;
   for (const entry of entries) {
+    const provenance = entry.id === setting && isPromotable(entry) ? 'configured' : entry.provenance;
     models.push({
       id: entry.id,
-      provenance: entry.provenance,
+      provenance,
       ...(entry.auto === true ? { auto: true } : {}),
       ...(entry.efforts === undefined ? {} : { efforts: entry.efforts }),
     });
-    if (configured === undefined && entry.provenance === 'configured') {
+    if (configured === undefined && provenance === 'configured') {
       configured = { id: entry.id, provenance: 'configured' };
     }
   }
@@ -721,12 +750,10 @@ function factsFrom(entries: readonly LaneModelEntry[]): LaneModelFacts {
     : { models, configuredModel: configured };
 }
 
-function diagnoseCatalog(
-  matrix: CapabilityMatrixSnapshot,
+function routingCatalog(
   lanes: readonly LaneCandidate[],
   byLaneId: ReadonlyMap<string, LaneModelFacts>,
-): string | undefined {
-  if (matrix.diagnoseCatalog === undefined) return undefined;
+) {
   const incompleteFamilies = new Set<string>();
   const catalogLanes = lanes.filter(lane => lane.installed).map(lane => {
     const facts = byLaneId.get(lane.id);
@@ -742,7 +769,7 @@ function diagnoseCatalog(
       )),
     };
   });
-  return matrix.diagnoseCatalog(catalogLanes, incompleteFamilies);
+  return { catalogLanes, incompleteFamilies };
 }
 
 async function loadMatrix(
@@ -752,23 +779,38 @@ async function loadMatrix(
   logger: LaneRoutingLogger,
   choice?: boolean,
   deadline?: RouteDeadline,
-): Promise<CapabilityMatrixSnapshot> {
+) {
   const outcomeQueries: MatrixOutcomeQuery[] = rows.map((row) => ({
     laneId: laneCandidateId(row),
     subagent: false,
   }));
   outcomeQueries.push({ laneId: SUBAGENT_LANE_ID, subagent: true });
   let settledOutcomes: Parameters<NonNullable<MatrixLoadInput['onOutcomesSettled']>>[0] | undefined;
-  const load = (signal?: AbortSignal) => matrix.load({
-    nowMs,
-    outcomeQueries,
-    ...(choice === true ? { choice: true } : {}),
-    onOutcomesSettled: (outcomes) => {
-      if (!signal?.aborted && (deadline === undefined || deadline.remainingMs() > 0)) {
-        settledOutcomes = outcomes;
+  const failed = (error: unknown) => {
+    logger.warn('[lane-routing] capability matrix could not be loaded', logFacts(error));
+    return neutralSnapshot([MATRIX_LOAD_FAILED_REASON, ...(settledOutcomes?.reasons ?? [])], settledOutcomes?.outcomeFigures);
+  };
+  const load = async (signal?: AbortSignal) => {
+    const input: MatrixLoadInput = {
+      nowMs,
+      outcomeQueries,
+      ...(choice === true ? { choice: true } : {}),
+      onOutcomesSettled: (outcomes) => {
+        if (!signal?.aborted && (deadline === undefined || deadline.remainingMs() > 0)) {
+          settledOutcomes = outcomes;
+        }
+      },
+    };
+    if (!matrix.prepareRoute) return matrix.load(input);
+    const finalize = await matrix.prepareRoute(input);
+    return (catalog: MatrixLoadInput['catalogLanes']) => {
+      try {
+        return finalize(catalog);
+      } catch (error: unknown) {
+        return failed(error);
       }
-    },
-  });
+    };
+  };
   if (deadline !== undefined) {
     const raced = await withinBudget(
       deadline,
@@ -788,20 +830,12 @@ async function loadMatrix(
         settledOutcomes?.outcomeFigures,
       );
     }
-    logger.warn(
-      '[lane-routing] capability matrix could not be loaded',
-      logFacts(raced.error),
-    );
-    return neutralSnapshot([MATRIX_LOAD_FAILED_REASON, ...(settledOutcomes?.reasons ?? [])], settledOutcomes?.outcomeFigures);
+    return failed(raced.error);
   }
   try {
     return await load();
   } catch (error: unknown) {
-    logger.warn(
-      '[lane-routing] capability matrix could not be loaded',
-      logFacts(error),
-    );
-    return neutralSnapshot([MATRIX_LOAD_FAILED_REASON, ...(settledOutcomes?.reasons ?? [])], settledOutcomes?.outcomeFigures);
+    return failed(error);
   }
 }
 

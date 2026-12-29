@@ -1,8 +1,11 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ClaudeRpcService, LoggingService, RpcResult } from '@ptah-extension/core';
-import type { UsageSummary } from '@ptah-extension/shared';
+import { AppStateManager, ClaudeRpcService, LoggingService, RpcResult } from '@ptah-extension/core';
+import { MESSAGE_TYPES, type UsageSummary } from '@ptah-extension/shared';
 import {
+  USAGE_VITALS_LEDGER_INVALIDATE_MIN_INTERVAL_MS,
   USAGE_VITALS_MAX_ENTRIES,
+  USAGE_VITALS_ERROR_RETRY_MAX_MS,
   USAGE_VITALS_ERROR_RETRY_MS,
   USAGE_VITALS_TIMEOUT_MS,
   UsageVitalsCache,
@@ -26,13 +29,13 @@ async function flush(): Promise<void> {
 
 describe('UsageVitalsCache', () => {
   let call: jest.Mock;
-  let logger: { error: jest.Mock };
+  let logger: { error: jest.Mock; warn: jest.Mock; info: jest.Mock };
   let cache: UsageVitalsCache;
 
   beforeEach(() => {
     jest.useFakeTimers();
     call = jest.fn(async () => new RpcResult(true, SUMMARY));
-    logger = { error: jest.fn() };
+    logger = { error: jest.fn(), warn: jest.fn(), info: jest.fn() };
     TestBed.configureTestingModule({
       providers: [
         { provide: ClaudeRpcService, useValue: { call } },
@@ -136,8 +139,9 @@ describe('UsageVitalsCache', () => {
     const state = cache.summary('/ws', 7);
     await flush();
 
-    expect(state()).toEqual({ status: 'ready', value: summary });
-    expect(state().status === 'ready' && state().value.facts[0]?.knownCostUsd).toBe(2.5);
+    const result = state();
+    expect(result).toEqual({ status: 'ready', value: summary });
+    expect(result.status === 'ready' && result.value.facts[0]?.knownCostUsd).toBe(2.5);
   });
 
   it('accepts a summary with source reason codes and worktree totals', async () => {
@@ -190,19 +194,28 @@ describe('UsageVitalsCache', () => {
     await flush();
 
     expect(state()).toEqual({ status: 'error' });
-    expect(logger.error).toHaveBeenCalledWith(
+    expect(logger.warn).toHaveBeenCalledWith(
       'UsageVitalsCache',
       'Usage summary result is invalid',
     );
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it('reports a failed call as error and retries after the retry floor', async () => {
-    call.mockResolvedValueOnce(new RpcResult(false, undefined, 'boom'));
+    call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'boom', 'PERSISTENCE_UNAVAILABLE'),
+    );
     const state = cache.summary('/ws', 90);
     await flush();
 
     expect(state()).toEqual({ status: 'error' });
-    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'UsageVitalsCache',
+      'Usage summary RPC failed',
+      { errorCode: 'PERSISTENCE_UNAVAILABLE' },
+    );
+    expect(logger.error).not.toHaveBeenCalled();
 
     jest.advanceTimersByTime(USAGE_VITALS_ERROR_RETRY_MS - 1);
     cache.summary('/ws', 90);
@@ -212,6 +225,12 @@ describe('UsageVitalsCache', () => {
     await flush();
     expect(call).toHaveBeenCalledTimes(2);
     expect(state()).toEqual({ status: 'ready', value: SUMMARY });
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith(
+      'UsageVitalsCache',
+      'Usage summary RPC recovered',
+      { failedAttempts: 1 },
+    );
   });
 
   it('keeps one request in flight and doubles the delay after repeated failures', async () => {
@@ -221,7 +240,7 @@ describe('UsageVitalsCache', () => {
     cache.summary('/ws', 90);
     cache.summary('/ws', 90);
     expect(call).toHaveBeenCalledTimes(1);
-    finish?.(new RpcResult(false, undefined, 'boom'));
+    finish?.(new RpcResult<UsageSummary>(false, undefined, 'boom'));
     await flush();
     jest.advanceTimersByTime(USAGE_VITALS_ERROR_RETRY_MS);
     cache.summary('/ws', 90);
@@ -238,5 +257,227 @@ describe('UsageVitalsCache', () => {
     await flush();
 
     expect(state()).toEqual({ status: 'error' });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'UsageVitalsCache',
+      'Usage summary RPC rejected',
+      { errorType: 'Error' },
+    );
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('preserves the doubled retry floor across ledger invalidation', async () => {
+    call.mockResolvedValue(
+      new RpcResult(false, undefined, 'unavailable', 'PERSISTENCE_UNAVAILABLE'),
+    );
+    cache.summary('/ws', 90);
+    await flush();
+    jest.advanceTimersByTime(USAGE_VITALS_ERROR_RETRY_MS);
+    cache.summary('/ws', 90);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(2);
+
+    jest.advanceTimersByTime(USAGE_VITALS_ERROR_RETRY_MS);
+    cache.handleMessage({ type: MESSAGE_TYPES.USAGE_LEDGER_CHANGED });
+    jest.advanceTimersByTime(USAGE_VITALS_ERROR_RETRY_MS - 1);
+    cache.summary('/ws', 90);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(2);
+
+    jest.advanceTimersByTime(1);
+    cache.summary('/ws', 90);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a closed workspace as empty without a failure episode', async () => {
+    call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'closed', 'WORKSPACE_NOT_OPEN'),
+    );
+    const state = cache.summary(null, 7);
+    await flush();
+    expect(state()).toEqual({ status: 'empty' });
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.info).not.toHaveBeenCalled();
+  });
+
+  it('backs off exponentially (30s -> 60s -> 2m -> 4m -> 5m cap) and logs once per failure episode', async () => {
+    call.mockResolvedValue(
+      new RpcResult(false, undefined, 'unavailable', 'PERSISTENCE_UNAVAILABLE'),
+    );
+
+    expect(USAGE_VITALS_ERROR_RETRY_MAX_MS).toBe(300_000);
+    const scheduleMs = [30_000, 60_000, 120_000, 240_000, 300_000, 300_000];
+
+    cache.summary('/ws', 90);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'UsageVitalsCache',
+      'Usage summary RPC failed',
+      { errorCode: 'PERSISTENCE_UNAVAILABLE' },
+    );
+
+    let expectedCalls = 1;
+    for (const delayMs of scheduleMs) {
+      jest.advanceTimersByTime(delayMs - 1);
+      cache.summary('/ws', 90);
+      await flush();
+      expect(call).toHaveBeenCalledTimes(expectedCalls);
+
+      jest.advanceTimersByTime(1);
+      cache.summary('/ws', 90);
+      await flush();
+      expectedCalls++;
+      expect(call).toHaveBeenCalledTimes(expectedCalls);
+    }
+
+    // No per-poll error or warn spam during the entire episode.
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.info).not.toHaveBeenCalled();
+  });
+
+  it('logs recovery once on success and resets both backoff and logging for a future episode', async () => {
+    call
+      .mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'down', 'PERSISTENCE_UNAVAILABLE'),
+      )
+      .mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'still down', 'PERSISTENCE_UNAVAILABLE'),
+      )
+      .mockResolvedValueOnce(new RpcResult(true, SUMMARY))
+      .mockResolvedValueOnce(new RpcResult(true, SUMMARY))
+      .mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'down again', 'PERSISTENCE_UNAVAILABLE'),
+      );
+
+    // Episode 1: two failures (30s then 60s), single warn.
+    const state = cache.summary('/ws', 90);
+    await flush();
+    jest.advanceTimersByTime(USAGE_VITALS_ERROR_RETRY_MS);
+    cache.summary('/ws', 90);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+
+    // Recovery after 60s backoff -> single info log with failedAttempts: 2.
+    jest.advanceTimersByTime(USAGE_VITALS_ERROR_RETRY_MS * 2);
+    cache.summary('/ws', 90);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(state()).toEqual({ status: 'ready', value: SUMMARY });
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith(
+      'UsageVitalsCache',
+      'Usage summary RPC recovered',
+      { failedAttempts: 2 },
+    );
+
+    // Steady-state refresh does not log recovery again.
+    jest.advanceTimersByTime(VITALS_READY_TTL_MS);
+    cache.summary('/ws', 90);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(logger.info).toHaveBeenCalledTimes(1);
+
+    // Episode 2: fresh failure logs a new warn and restarts backoff at 30s.
+    jest.advanceTimersByTime(VITALS_READY_TTL_MS);
+    cache.summary('/ws', 90);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(5);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+
+    call.mockResolvedValueOnce(new RpcResult(true, SUMMARY));
+    jest.advanceTimersByTime(USAGE_VITALS_ERROR_RETRY_MS - 1);
+    cache.summary('/ws', 90);
+    expect(call).toHaveBeenCalledTimes(5);
+
+    jest.advanceTimersByTime(1);
+    cache.summary('/ws', 90);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(6);
+    expect(logger.info).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips fetching when the document is hidden and fetches once visible', async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let hidden = true;
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (hidden ? 'hidden' : 'visible'),
+    });
+    try {
+      const state = cache.summary('/ws', 7);
+      await flush();
+      expect(call).not.toHaveBeenCalled();
+      expect(state()).toEqual({ status: 'loading' });
+
+      hidden = false;
+      cache.summary('/ws', 7);
+      await flush();
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(state()).toEqual({ status: 'ready', value: SUMMARY });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'visibilityState', originalDescriptor);
+      } else {
+        delete (document as unknown as Record<string, unknown>)['visibilityState'];
+      }
+    }
+  });
+
+  it('skips fetching when a non-vitals view such as space or analytics is active', async () => {
+    TestBed.resetTestingModule();
+    const currentView = signal<string>('space');
+    const workspaceInfo = signal<{ path: string } | null>({ path: '/ws' });
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: ClaudeRpcService, useValue: { call } },
+        { provide: LoggingService, useValue: logger },
+        { provide: AppStateManager, useValue: { currentView, workspaceInfo } },
+      ],
+    });
+    cache = TestBed.inject(UsageVitalsCache);
+
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).not.toHaveBeenCalled();
+
+    currentView.set('analytics');
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).not.toHaveBeenCalled();
+
+    currentView.set('chat');
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('rate-limits repeated usage:ledgerChanged invalidations', async () => {
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(1);
+
+    // First invalidation applies immediately.
+    cache.handleMessage({ type: MESSAGE_TYPES.USAGE_LEDGER_CHANGED });
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(2);
+
+    // A second push inside the rate-limit window does not trigger an immediate refetch.
+    jest.advanceTimersByTime(5_000);
+    cache.handleMessage({ type: MESSAGE_TYPES.USAGE_LEDGER_CHANGED });
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(2);
+
+    // Once the rate-limit window elapses, the deferred invalidation allows refetch.
+    jest.advanceTimersByTime(USAGE_VITALS_LEDGER_INVALIDATE_MIN_INTERVAL_MS);
+    cache.summary('/ws', 7);
+    await flush();
+    expect(call).toHaveBeenCalledTimes(3);
   });
 });

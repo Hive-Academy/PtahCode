@@ -146,8 +146,12 @@ describe('TabManagerService — intent-named mutators', () => {
   describe('page-lifetime turn activity', () => {
     const activity = () => TestBed.inject(SessionTurnActivityStore);
     const terminal: SessionTurnState = {
-      phase: 'idle', revision: 2, backgroundTasks: [], sessionCrons: [],
-      terminalReason: 'completed', timestamp: 1,
+      phase: 'idle',
+      revision: 2,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'completed',
+      timestamp: 1,
     };
 
     it('records streaming immediately and remains sticky after the turn ends', () => {
@@ -163,9 +167,15 @@ describe('TabManagerService — intent-named mutators', () => {
     it('retains generating and idle accepted in the same tick', () => {
       const id = service.createTab('short turn');
       service.attachSession(id, SESS_123);
-      service.applyTurnState(id, { ...terminal, phase: 'generating', revision: 1, terminalReason: null }, SESS_123);
+      service.applyTurnState(
+        id,
+        { ...terminal, phase: 'generating', revision: 1, terminalReason: null },
+        SESS_123,
+      );
       service.applyTurnState(id, terminal, SESS_123);
-      expect(service.tabs().find((tab) => tab.id === id)?.status).toBe('loaded');
+      expect(service.tabs().find((tab) => tab.id === id)?.status).toBe(
+        'loaded',
+      );
       expect(activity().hasTurnActivity(SESS_123)).toBe(true);
     });
 
@@ -173,10 +183,16 @@ describe('TabManagerService — intent-named mutators', () => {
       const id = service.createTab('old session');
       service.attachSession(id, SESS_123);
       service.markLoaded(id);
-      service.markTabAttached(id, { bindingId: 'binding', platform: 'telegram' });
+      service.markTabAttached(id, {
+        bindingId: 'binding',
+        platform: 'telegram',
+      });
       service.markSessionActive(id);
       service.applyResumingSession(id, {
-        sessionId: SESS_123, name: 'old', title: 'old', streamingState: createEmptyStreamingState(),
+        sessionId: SESS_123,
+        name: 'old',
+        title: 'old',
+        streamingState: createEmptyStreamingState(),
       });
       service.applyFinalizedHistory(id, []);
       expect(activity().hasTurnActivity(SESS_123)).toBe(false);
@@ -191,19 +207,35 @@ describe('TabManagerService — intent-named mutators', () => {
     });
 
     // An event with no session id is not accepted, as before: it records nothing.
-    it.each([true, false])('records hidden activity only for an accepted event (session given: %s)', (explicitSession) => {
-      const id = service.createTab('hidden turn');
-      service.attachSession(id, SESS_123);
-      service.applyHiddenTurnStateStatus(id, terminal, explicitSession ? SESS_123 : undefined, { turnRan: true });
-      expect(activity().hasTurnActivity(SESS_123)).toBe(explicitSession);
-    });
+    it.each([true, false])(
+      'records hidden activity only for an accepted event (session given: %s)',
+      (explicitSession) => {
+        const id = service.createTab('hidden turn');
+        service.attachSession(id, SESS_123);
+        service.applyHiddenTurnStateStatus(
+          id,
+          terminal,
+          explicitSession ? SESS_123 : undefined,
+          { turnRan: true },
+        );
+        expect(activity().hasTurnActivity(SESS_123)).toBe(explicitSession);
+      },
+    );
 
     it('rejects stale and unowned hidden activity', () => {
       const id = service.createTab('hidden stale');
       service.attachSession(id, SESS_123);
-      service.applyTurnState(id, { ...terminal, revision: terminal.revision + 1 }, SESS_123);
-      service.applyHiddenTurnStateStatus(id, terminal, SESS_123, { turnRan: true });
-      service.applyHiddenTurnStateStatus(id, terminal, SESS_XYZ, { turnRan: true });
+      service.applyTurnState(
+        id,
+        { ...terminal, revision: terminal.revision + 1 },
+        SESS_123,
+      );
+      service.applyHiddenTurnStateStatus(id, terminal, SESS_123, {
+        turnRan: true,
+      });
+      service.applyHiddenTurnStateStatus(id, terminal, SESS_XYZ, {
+        turnRan: true,
+      });
       expect(activity().hasTurnActivity(SESS_123)).toBe(false);
       expect(activity().hasTurnActivity(SESS_XYZ)).toBe(false);
     });
@@ -226,7 +258,8 @@ describe('TabManagerService — intent-named mutators', () => {
       if (!background) throw new Error('Missing fixture tab');
       service.forceCloseTab(id);
       partitionMock.findTabByIdAcrossWorkspaces?.mockReturnValue({
-        tab: { ...background, sessionBudget: null }, workspacePath: '/background',
+        tab: { ...background, sessionBudget: null },
+        workspacePath: '/background',
       });
       service.markStreaming(id);
       expect(activity().hasTurnActivity(SESS_123)).toBe(true);
@@ -438,6 +471,129 @@ describe('TabManagerService — intent-named mutators', () => {
       expect(service.isTabStreaming(id)).toBe(true);
       expect(tabOf(id)?.lastTurnStateRevision).toBe(1);
       expect(tabOf(id)?.lastTurnStateSessionId).toBe(SESS_123);
+    });
+
+    it('tracks generatingStartedAt, backgroundWorking and stallNotice for Antigravity and clears them on terminal phases', () => {
+      const id = service.createTab('agy');
+      service.attachSession(id, SESS_123);
+      service.setSessionProvider(id, SESS_123, 'antigravity-cli');
+
+      service.applyTurnState(
+        id,
+        base({
+          phase: 'generating',
+          revision: 1,
+          terminalReason: null,
+          timestamp: 10_000,
+          backgroundWorking: false,
+          stallNotice: null,
+          generatingTasks: [],
+        }),
+        SESS_123,
+      );
+
+      expect(tabOf(id)?.generatingStartedAt).toBe(10_000);
+      expect(tabOf(id)?.backgroundWorking).toBe(false);
+      expect(tabOf(id)?.stallNotice).toBeNull();
+
+      service.applyTurnState(
+        id,
+        base({
+          phase: 'generating',
+          revision: 2,
+          terminalReason: null,
+          timestamp: 10_000,
+          backgroundWorking: true,
+          stallNotice: { reason: 'reply-unsettled', silentMs: 30_000 },
+          generatingTasks: [
+            {
+              taskId: 'sh-1',
+              taskType: 'shell',
+              description: 'Run build',
+              status: 'running',
+            },
+          ],
+        }),
+        SESS_123,
+      );
+
+      expect(tabOf(id)?.generatingStartedAt).toBe(10_000);
+      expect(tabOf(id)?.backgroundWorking).toBe(true);
+      expect(tabOf(id)?.stallNotice).toEqual({
+        reason: 'reply-unsettled',
+        silentMs: 30_000,
+      });
+
+      service.applyTurnState(
+        id,
+        base({ phase: 'idle', revision: 3, timestamp: 25_000 }),
+        SESS_123,
+      );
+
+      expect(tabOf(id)?.status).toBe('loaded');
+      expect(tabOf(id)?.generatingStartedAt).toBeNull();
+      expect(tabOf(id)?.backgroundWorking).toBeUndefined();
+      expect(tabOf(id)?.stallNotice).toBeNull();
+    });
+
+    it('leaves Antigravity generating fields unset for non-Antigravity providers', () => {
+      const id = service.createTab('claude');
+      service.attachSession(id, SESS_123);
+      service.setSessionProvider(id, SESS_123, 'claude-cli');
+
+      service.applyTurnState(
+        id,
+        base({
+          phase: 'generating',
+          revision: 1,
+          terminalReason: null,
+          timestamp: 50_000,
+        }),
+        SESS_123,
+      );
+
+      expect(tabOf(id)?.status).toBe('streaming');
+      expect(tabOf(id)?.generatingStartedAt).toBeNull();
+      expect(tabOf(id)?.backgroundWorking).toBeUndefined();
+      expect(tabOf(id)?.stallNotice).toBeNull();
+    });
+
+    it('clears Antigravity generating fields on applyHiddenTurnStateStatus and drops stale revisions', () => {
+      const id = service.createTab('agy-hidden');
+      service.attachSession(id, SESS_123);
+      service.setSessionProvider(id, SESS_123, 'gemini-api');
+
+      service.applyTurnState(
+        id,
+        base({
+          phase: 'generating',
+          revision: 5,
+          terminalReason: null,
+          timestamp: 77_000,
+          backgroundWorking: true,
+          stallNotice: { reason: 'inactive', silentMs: 900_000 },
+          generatingTasks: [],
+        }),
+        SESS_123,
+      );
+
+      service.applyHiddenTurnStateStatus(
+        id,
+        base({ phase: 'idle', revision: 4 }),
+        SESS_123,
+      );
+      expect(tabOf(id)?.status).toBe('streaming');
+      expect(tabOf(id)?.generatingStartedAt).toBe(77_000);
+
+      service.applyHiddenTurnStateStatus(
+        id,
+        base({ phase: 'idle', revision: 6 }),
+        SESS_123,
+      );
+      expect(tabOf(id)?.status).toBe('loaded');
+      expect(tabOf(id)?.generatingStartedAt).toBeNull();
+      expect(tabOf(id)?.backgroundWorking).toBeUndefined();
+      expect(tabOf(id)?.stallNotice).toBeNull();
     });
   });
 
@@ -1565,7 +1721,11 @@ describe('TabManagerService — intent-named mutators', () => {
     it('clears a budget owned by the previously bound session', () => {
       const id = service.createTab('resume budget');
       service.attachSession(id, SESS_X);
-      service.installSessionStats(id, sessionSnapshot(SESS_X, 1, 1), budgetState(SESS_X, 1, 100));
+      service.installSessionStats(
+        id,
+        sessionSnapshot(SESS_X, 1, 1),
+        budgetState(SESS_X, 1, 100),
+      );
 
       service.applyResumingSession(id, {
         sessionId: SESS_R,
@@ -1574,7 +1734,9 @@ describe('TabManagerService — intent-named mutators', () => {
         streamingState: createEmptyStreamingState(),
       });
 
-      expect(service.tabs().find((tab) => tab.id === id)?.sessionBudget).toBeNull();
+      expect(
+        service.tabs().find((tab) => tab.id === id)?.sessionBudget,
+      ).toBeNull();
     });
 
     it('applyResumeFailure clears streamingState', () => {

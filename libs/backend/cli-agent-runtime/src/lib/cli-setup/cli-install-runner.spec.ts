@@ -501,6 +501,35 @@ describe('CliInstallRunner', () => {
   });
 
   describe('output', () => {
+    it.each(['cancelled', 'failed'] as const)('filters both pipes before state and every push when %s', async (status) => {
+      jest.useFakeTimers();
+      const t = setup();
+      await t.runner.start('kimi-cli', t.onState);
+      const handle = t.handles[0];
+      const secret = 'fixture-sensitive-tail';
+      handle.stdout.emit('data', 'token=' + 'x'.repeat(4088));
+      handle.stderr.emit('data', 'stderr progress\r');
+      handle.stdout.emit('data', secret);
+      handle.stderr.emit('data', 'password=' + 'y'.repeat(4096));
+      handle.stdout.emit('data', '\n' + 'x'.repeat(489) + ' Bearer ' + secret + '\n');
+      handle.stderr.emit('data', secret + '\n');
+      handle.stdout.emit('data', 'token=' + secret);
+      jest.advanceTimersByTime(CLI_INSTALL_FLUSH_MS);
+      const runningLines = [
+        { stream: 'stderr', text: 'stderr progress' },
+        { stream: 'stdout', text: '[long line removed]' },
+        { stream: 'stdout', text: ('x'.repeat(489) + ' Bearer [removed]').slice(0, 500) },
+        { stream: 'stderr', text: '[long line removed]' },
+      ];
+      expect(t.runner.getState('kimi-cli')?.lines).toEqual(runningLines);
+      if (status === 'cancelled') await t.runner.cancel('kimi-cli');
+      else handle.emit('close', 2, null);
+      await settle();
+      const final = t.runner.getState('kimi-cli');
+      expect(final).toMatchObject({ status, lines: [...runningLines, { stream: 'stdout', text: 'token=[removed]' }] });
+      expect(t.states.map((state) => state.lines)).toEqual([[], runningLines, final?.lines]);
+    });
+
     it('strips ANSI, caps lines at 200 x 500 chars and coalesces pushes', async () => {
       jest.useFakeTimers();
       const t = setup();

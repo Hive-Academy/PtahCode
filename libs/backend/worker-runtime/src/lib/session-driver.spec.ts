@@ -150,7 +150,13 @@ it('starts a session within the shared limit and delivers early tab events after
   expect(turn.sessionId).toBe('s1');
   expect(open).toHaveBeenCalledWith('s1');
   expect(handleMessage).toHaveBeenCalledWith(
-    expect.objectContaining({ method: 'chat:start', params: start }),
+    expect.objectContaining({
+      method: 'chat:start',
+      params: {
+        ...start,
+        clientMessageId: expect.any(String),
+      },
+    }),
   );
   expect(types(enqueue)).toEqual(['worker:baseline', 'worker:turn.begin']);
   expect(enqueue.mock.calls[0]?.[1]).toEqual({

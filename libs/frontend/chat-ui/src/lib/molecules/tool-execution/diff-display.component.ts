@@ -1,7 +1,12 @@
 import {
   Component,
+  ElementRef,
+  afterRenderEffect,
+  effect,
   input,
   computed,
+  signal,
+  viewChild,
   ChangeDetectionStrategy,
 } from '@angular/core';
 import type { EditToolInput } from '@ptah-extension/shared';
@@ -9,6 +14,10 @@ import {
   getLanguageFromPath,
   getLanguageLabel,
 } from '../../utils/tool-language.utils';
+import {
+  approvalTextParts,
+  type ApprovalTextPart,
+} from '../permissions/browser-approval';
 
 /** One rendered diff row: removed rows first, then added rows. */
 interface DiffRow {
@@ -19,14 +28,100 @@ interface DiffRow {
    */
   lineNumber: number;
   text: string;
+  parts?: readonly ApprovalTextPart[];
 }
 
 /**
- * Lines of an Edit string; an empty string has none. Line terminators are
- * CRLF, CR or LF, so no `\r` is left in a row's text.
+ * Lines of an Edit string; an empty string has none. By default line
+ * terminators are CRLF, CR or LF so no `\r` is left in a row's text. When
+ * `keepCarriageReturn` is true (permission cards), `\r` stays so CRLF-only
+ * edits remain visible via hidden-character markers.
  */
-function splitLines(value: string | undefined): string[] {
-  return value ? value.split(/\r\n|\r|\n/) : [];
+function splitLines(
+  value: string | undefined,
+  keepCarriageReturn = false,
+): string[] {
+  if (!value) return [];
+  return keepCarriageReturn ? value.split('\n') : value.split(/\r\n|\r|\n/);
+}
+
+function endsWithLineBreak(
+  value: string,
+  keepCarriageReturn: boolean,
+): boolean {
+  return keepCarriageReturn
+    ? value.endsWith('\n')
+    : /(?:\r\n|\r|\n)$/.test(value);
+}
+
+function stripOneTrailingBreak(
+  value: string,
+  keepCarriageReturn: boolean,
+): string {
+  return keepCarriageReturn
+    ? value.replace(/\n$/, '')
+    : value.replace(/(?:\r\n|\r|\n)$/, '');
+}
+
+/**
+ * Splits old/new strings into lines while dropping a redundant final empty row
+ * when a trailing line break is unchanged (or is a new/deleted file's normal
+ * final newline), keeping any real trailing-newline addition or removal visible.
+ * When a one-sided (new or deleted file) trailing break is stripped, returns a
+ * short note so `"x"` and `"x\n"` remain distinguishable.
+ */
+function splitDiffPair(
+  oldValue: string | undefined,
+  newValue: string | undefined,
+  keepCarriageReturn: boolean,
+): {
+  oldLines: string[];
+  newLines: string[];
+  trailingBreakNote: string | null;
+} {
+  const oldStr = oldValue ?? '';
+  const newStr = newValue ?? '';
+  const oldHasBreak = endsWithLineBreak(oldStr, keepCarriageReturn);
+  const newHasBreak = endsWithLineBreak(newStr, keepCarriageReturn);
+  const canStrip =
+    (oldHasBreak && newHasBreak) ||
+    (oldStr === '' && newHasBreak) ||
+    (newStr === '' && oldHasBreak);
+  if (!canStrip) {
+    return {
+      oldLines: splitLines(oldStr, keepCarriageReturn),
+      newLines: splitLines(newStr, keepCarriageReturn),
+      trailingBreakNote: null,
+    };
+  }
+  const strippedOld = oldStr
+    ? stripOneTrailingBreak(oldStr, keepCarriageReturn)
+    : '';
+  const strippedNew = newStr
+    ? stripOneTrailingBreak(newStr, keepCarriageReturn)
+    : '';
+  // Guard against collapsing a single-newline string into zero lines ("Empty file").
+  if (
+    (oldStr !== '' && strippedOld === '') ||
+    (newStr !== '' && strippedNew === '')
+  ) {
+    return {
+      oldLines: splitLines(oldStr, keepCarriageReturn),
+      newLines: splitLines(newStr, keepCarriageReturn),
+      trailingBreakNote: null,
+    };
+  }
+  const trailingBreakNote =
+    oldStr === '' && newHasBreak
+      ? 'Ends with trailing newline'
+      : newStr === '' && oldHasBreak
+        ? 'Ended with trailing newline'
+        : null;
+  return {
+    oldLines: splitLines(strippedOld, keepCarriageReturn),
+    newLines: splitLines(strippedNew, keepCarriageReturn),
+    trailingBreakNote,
+  };
 }
 
 /**
@@ -81,13 +176,23 @@ function splitLines(value: string | undefined): string[] {
           data-testid="diff-gutter-caption"
           >Snippet lines</span
         >
+        @if (showHiddenCharacters() && overflows()) {
+          <span
+            class="font-semibold text-base-content"
+            data-testid="diff-scroll-hint"
+            >Scroll to read all lines.</span
+          >
+        }
       </div>
 
       <div
-        tabindex="0"
+        #container
+        [attr.tabindex]="constrainHeight() ? 0 : null"
         role="region"
         [attr.aria-label]="blockLabel()"
-        class="diff-container bg-base-300/50 rounded max-h-64 overflow-y-auto font-mono text-[11px] leading-normal py-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+        class="diff-container bg-base-300/50 rounded font-mono text-[11px] leading-normal py-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+        [class.max-h-64]="constrainHeight()"
+        [class.overflow-y-auto]="constrainHeight()"
       >
         @for (row of rows(); track $index) {
           <div
@@ -109,8 +214,41 @@ function splitLines(value: string | undefined): string[] {
               [attr.aria-label]="row.kind"
               >{{ row.kind === 'removed' ? '-' : '+' }}</span
             >
-            <span class="diff-code min-w-0 flex-1 pr-2">{{ row.text }}</span>
+            @if (row.parts) {
+              <span class="diff-code min-w-0 flex-1 pr-2">
+                @for (part of row.parts; track $index) {
+                  @if (part.marker) {
+                    <span
+                      class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err"
+                      data-hidden-character
+                      >{{ part.text }}</span
+                    >
+                  } @else {
+                    <ng-container>{{ part.text }}</ng-container>
+                  }
+                }
+              </span>
+            } @else {
+              <span class="diff-code min-w-0 flex-1 pr-2">{{ row.text }}</span>
+            }
           </div>
+        } @empty {
+          @if (showHiddenCharacters()) {
+            <p
+              class="m-0 px-2 py-1 text-base-content-muted"
+              data-testid="diff-empty-note"
+            >
+              Empty file (no lines before or after).
+            </p>
+          }
+        }
+        @if (trailingNewlineNote(); as note) {
+          <p
+            class="m-0 px-2 py-0.5 text-[10px] text-base-content-muted"
+            data-testid="diff-trailing-newline-note"
+          >
+            {{ note }}
+          </p>
         }
       </div>
     </div>
@@ -131,35 +269,81 @@ function splitLines(value: string | undefined): string[] {
 export class DiffDisplayComponent {
   readonly toolInput = input.required<EditToolInput>();
   readonly replacements = input<number>(1);
+  readonly showHiddenCharacters = input(false);
+  readonly constrainHeight = input(true);
+  protected readonly overflows = signal(false);
+  private readonly container = viewChild<ElementRef<HTMLElement>>('container');
 
   /**
    * Get file path from tool input
    */
   readonly filePath = computed(() => this.toolInput().file_path);
 
-  private readonly oldLines = computed(() =>
-    splitLines(this.toolInput()?.old_string),
+  private readonly linePair = computed(() =>
+    splitDiffPair(
+      this.toolInput()?.old_string,
+      this.toolInput()?.new_string,
+      this.showHiddenCharacters(),
+    ),
   );
-  private readonly newLines = computed(() =>
-    splitLines(this.toolInput()?.new_string),
+  private readonly oldLines = computed(() => this.linePair().oldLines);
+  private readonly newLines = computed(() => this.linePair().newLines);
+  protected readonly trailingNewlineNote = computed(
+    () => this.linePair().trailingBreakNote,
   );
 
   readonly removedCount = computed(() => this.oldLines().length);
   readonly addedCount = computed(() => this.newLines().length);
 
   /** Old lines (removed) then new lines (added), the order the tool applies. */
-  readonly rows = computed((): DiffRow[] => [
-    ...this.oldLines().map((text, i) => ({
-      kind: 'removed' as const,
-      lineNumber: i + 1,
+  readonly rows = computed((): DiffRow[] => {
+    const showHidden = this.showHiddenCharacters();
+    const toRow = (
+      kind: 'removed' | 'added',
+      text: string,
+      index: number,
+    ): DiffRow => ({
+      kind,
+      lineNumber: index + 1,
       text,
-    })),
-    ...this.newLines().map((text, i) => ({
-      kind: 'added' as const,
-      lineNumber: i + 1,
-      text,
-    })),
-  ]);
+      ...(showHidden && {
+        parts: approvalTextParts(text, { keepCarriageReturn: true }),
+      }),
+    });
+    return [
+      ...this.oldLines().map((text, i) => toRow('removed', text, i)),
+      ...this.newLines().map((text, i) => toRow('added', text, i)),
+    ];
+  });
+
+  constructor() {
+    const measure = (): void => {
+      const el = this.container()?.nativeElement;
+      this.overflows.set(
+        !!el &&
+          this.showHiddenCharacters() &&
+          this.constrainHeight() &&
+          el.scrollHeight > el.clientHeight + 1,
+      );
+    };
+    afterRenderEffect(() => {
+      this.rows();
+      this.showHiddenCharacters();
+      this.constrainHeight();
+      measure();
+    });
+    effect((onCleanup) => {
+      if (!this.showHiddenCharacters() || !this.constrainHeight()) {
+        this.overflows.set(false);
+        return;
+      }
+      const el = this.container()?.nativeElement;
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(el);
+      onCleanup(() => observer.disconnect());
+    });
+  }
 
   protected readonly languageLabel = computed(() =>
     getLanguageLabel(getLanguageFromPath(this.filePath() ?? '')),

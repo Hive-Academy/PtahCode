@@ -75,6 +75,7 @@ function summary(
         [organizationAvailable]="organizationAvailable()"
         [isCurrent]="isCurrent()"
         [isOpenInTab]="isOpenInTab()"
+        [voice]="voice()"
         [editing]="editing()"
         [editingName]="editingName()"
         [renameError]="renameError()"
@@ -96,6 +97,7 @@ class RowHostComponent {
   readonly organizationAvailable = signal(true);
   readonly isCurrent = signal(false);
   readonly isOpenInTab = signal(false);
+  readonly voice = signal<'speaking' | 'listening' | null>(null);
   readonly editing = signal(false);
   readonly editingName = signal('');
   readonly renameError = signal('');
@@ -111,7 +113,9 @@ describe('SessionListRowComponent', () => {
   let root: HTMLElement;
 
   const li = (): HTMLLIElement => {
-    const found = root.querySelector<HTMLLIElement>('li[ptah-session-list-row]');
+    const found = root.querySelector<HTMLLIElement>(
+      'li[ptah-session-list-row]',
+    );
     if (!found) throw new Error('Missing row li');
     return found;
   };
@@ -150,9 +154,9 @@ describe('SessionListRowComponent', () => {
 
       hostCmp.session.set(summary({ messageCount: 0 }));
       render();
-      expect(
-        req('[data-testid="session-row-meta"]').textContent,
-      ).not.toContain('msgs');
+      expect(req('[data-testid="session-row-meta"]').textContent).not.toContain(
+        'msgs',
+      );
     });
 
     it('shows the relative time and the display name with the full name as tooltip', () => {
@@ -273,9 +277,9 @@ describe('SessionListRowComponent', () => {
       render();
       expect(li().classList.contains('session-row-open-tab')).toBe(false);
       expect(li().classList.contains('session-row-current')).toBe(true);
-      expect(
-        req('[data-testid="session-row-meta"]').textContent,
-      ).not.toContain('Open in a tab');
+      expect(req('[data-testid="session-row-meta"]').textContent).not.toContain(
+        'Open in a tab',
+      );
     });
   });
 
@@ -308,7 +312,12 @@ describe('SessionListRowComponent', () => {
       req<HTMLButtonElement>('[data-testid="session-organize"]').click();
       req<HTMLButtonElement>('button[data-action="rename"]').click();
       req<HTMLButtonElement>('button[data-action="delete"]').click();
-      expect(hostCmp.events).toEqual(['opened', 'organize', 'rename', 'delete']);
+      expect(hostCmp.events).toEqual([
+        'opened',
+        'organize',
+        'rename',
+        'delete',
+      ]);
     });
 
     it('names the actions after the session, in Organize, Rename, Delete order, as 24 px targets', () => {
@@ -316,9 +325,7 @@ describe('SessionListRowComponent', () => {
       render();
 
       const actions = Array.from(
-        li().querySelectorAll<HTMLButtonElement>(
-          '.session-row-actions button',
-        ),
+        li().querySelectorAll<HTMLButtonElement>('.session-row-actions button'),
       );
       expect(actions.map((b) => b.dataset['action'])).toEqual([
         'organize',
@@ -362,9 +369,7 @@ describe('SessionListRowComponent', () => {
       expect(q('ptah-session-organization-chips')).toBeNull();
       expect(q('[data-testid="session-organize"]')).toBeNull();
       expect(
-        req('[data-testid="session-row-meta"]').classList.contains(
-          'pr-[56px]',
-        ),
+        req('[data-testid="session-row-meta"]').classList.contains('pr-[56px]'),
       ).toBe(true);
     });
 
@@ -503,6 +508,20 @@ describe('SessionListRowComponent', () => {
       expect(editRow?.classList.contains('pl-[34px]')).toBe(false);
     });
   });
+
+  it('shows the voice mark only while the session owns live voice', () => {
+    expect(q('ptah-session-voice-mark')).toBeNull();
+    hostCmp.voice.set('speaking');
+    fixture.detectChanges();
+    expect(
+      req('[data-action="open"] ptah-session-voice-mark').getAttribute(
+        'aria-label',
+      ),
+    ).toBe('Live voice — speaking');
+    hostCmp.voice.set(null);
+    fixture.detectChanges();
+    expect(q('ptah-session-voice-mark')).toBeNull();
+  });
 });
 
 describe('SessionListRowComponent — session account (U6)', () => {
@@ -588,9 +607,7 @@ describe('SessionListRowComponent — session account (U6)', () => {
     (isActive) => {
       const el = render(summary({ isActive }));
       expect(accountText(el)).toBe('Default');
-      const anthropic = render(
-        summary({ isActive, providerId: 'anthropic' }),
-      );
+      const anthropic = render(summary({ isActive, providerId: 'anthropic' }));
       expect(accountText(anthropic)).toBe('Default');
       const cli = render(summary({ isActive, providerId: 'claude-cli' }));
       expect(accountText(cli)).toBe('Default');
@@ -600,9 +617,7 @@ describe('SessionListRowComponent — session account (U6)', () => {
 
   it('shows no account for a session whose last turn ran on another provider', () => {
     const el = render(summary({ providerId: 'openrouter' }));
-    expect(
-      el.querySelector('[data-testid="session-row-account"]'),
-    ).toBeNull();
+    expect(el.querySelector('[data-testid="session-row-account"]')).toBeNull();
   });
 
   it('shows "Removed account" once the loaded list lacks the profile', () => {

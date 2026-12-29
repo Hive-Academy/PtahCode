@@ -587,7 +587,7 @@ let nextTitleId = 0;
         </h3>
         <p class="mt-[var(--ptah-gap-heading)] text-sm">
           {{
-            cli() === 'codex'
+            cli() === 'codex' || cli() === 'codex-api'
               ? warning
               : 'Full auto can approve every action. Network access may let the lane reach external services. Choose this only for runs you trust.'
           }}

@@ -18,6 +18,7 @@ import { TOKENS } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import {
+  PERMISSION_ID_REFERENCE,
   isBashToolInput,
   isEditToolInput,
   isGlobToolInput,
@@ -37,6 +38,7 @@ import type { ApprovalPromptParams } from '../code-execution/types';
  */
 const RULES_STORAGE_KEY = 'ptah.permission.rules';
 export const MCP_PERMISSION_TIMEOUT_MS = 60_000;
+export const MCP_PERMISSION_TIMED_OUT_REASON = 'Permission request timed out';
 
 /**
  * Pending request state with Promise resolver
@@ -62,6 +64,8 @@ export class PermissionPromptService {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE)
     private readonly workspaceState: IStateStorage,
+    @inject(PERMISSION_ID_REFERENCE, { isOptional: true })
+    private readonly referenceId?: (id: string) => string,
   ) {}
 
   /**
@@ -98,9 +102,14 @@ export class PermissionPromptService {
    * Create a new permission request
    *
    * @param params - Approval prompt parameters from Claude CLI
+   * @param timeoutMs - Time that the person has for an answer
    * @returns Permission request with unique ID and finite deadline
    */
-  createRequest(params: ApprovalPromptParams, ownerId?: string): PermissionRequest {
+  createRequest(
+    params: ApprovalPromptParams,
+    ownerId?: string,
+    timeoutMs = MCP_PERMISSION_TIMEOUT_MS,
+  ): PermissionRequest {
     const requestId = crypto.randomUUID();
     const timestamp = Date.now();
     const description = this.buildDescription(
@@ -115,7 +124,7 @@ export class PermissionPromptService {
       toolUseId: params.tool_use_id,
       timestamp,
       description,
-      timeoutAt: timestamp + MCP_PERMISSION_TIMEOUT_MS,
+      timeoutAt: timestamp + timeoutMs,
       ...(ownerId ? { sessionId: ownerId, tabId: ownerId } : {}),
     };
 
@@ -143,9 +152,20 @@ export class PermissionPromptService {
     resolve: (response: PermissionResponse) => void,
     request: PermissionRequest,
   ): void {
-    const timer = setTimeout(() => {
-      this.resolveRequest({ id, decision: 'deny', reason: 'Permission request timed out' });
-    }, Math.max(0, (request.timeoutAt || Date.now() + MCP_PERMISSION_TIMEOUT_MS) - Date.now()));
+    const timer = setTimeout(
+      () => {
+        this.resolveRequest({
+          id,
+          decision: 'deny',
+          reason: MCP_PERMISSION_TIMED_OUT_REASON,
+        });
+      },
+      Math.max(
+        0,
+        (request.timeoutAt || Date.now() + MCP_PERMISSION_TIMEOUT_MS) -
+          Date.now(),
+      ),
+    );
     timer.unref?.();
     this.pendingRequests.set(id, { resolve, request, timer });
     this.logger.debug('Pending resolver stored', { id });
@@ -181,28 +201,32 @@ export class PermissionPromptService {
    * @returns true if request was found and resolved, false if not found
    */
   resolveRequest(response: PermissionResponse): boolean {
+    const logId = this.referenceId?.(response.id) ?? response.id;
     const pending = this.pendingRequests.get(response.id);
 
     if (!pending) {
       this.logger.warn('No pending request found for response', {
-        id: response.id,
+        id: logId,
       });
       return false;
     }
     this.pendingRequests.delete(response.id);
     clearTimeout(pending.timer);
-    if (response.decision === 'always_allow') {
+    // A request that forbids it is approved once and stores no rule.
+    if (
+      response.decision === 'always_allow' &&
+      pending.request.canAlwaysAllow !== false
+    ) {
       this.createRuleFromRequest(pending.request);
-      this.logger.info('Created "Always Allow" rule from request', {
-        id: response.id,
+      this.logger.info('Permission rule saved', {
+        id: logId,
         toolName: pending.request.toolName,
       });
     }
     pending.resolve(response);
 
     this.logger.info('Permission request resolved', {
-      id: response.id,
-      decision: response.decision,
+      id: logId,
     });
 
     return true;
@@ -228,7 +252,6 @@ export class PermissionPromptService {
       id: completeRule.id,
       pattern: completeRule.pattern,
       toolName: completeRule.toolName,
-      action: completeRule.action,
     });
 
     return completeRule;

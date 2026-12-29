@@ -1,0 +1,230 @@
+[
+  {
+    "h": 1,
+    "epoch": "fixture-epoch",
+    "sessionId": "s1",
+    "createdAt": "2000-01-01T00:00:00.000Z"
+  },
+  {
+    "s": 1,
+    "t": "worker:baseline",
+    "ts": 0,
+    "p": {
+      "events": [
+        {
+          "id": "h1",
+          "eventType": "message_start",
+          "timestamp": 1,
+          "messageId": "m0",
+          "role": "user",
+          "source": "history"
+        },
+        {
+          "id": "h2",
+          "eventType": "text_delta",
+          "timestamp": 1,
+          "messageId": "m0",
+          "delta": "earlier prompt",
+          "blockIndex": 0,
+          "source": "history"
+        }
+      ],
+      "historyMark": {
+        "count": 2,
+        "lastEventId": "h2"
+      }
+    }
+  },
+  {
+    "s": 2,
+    "t": "worker:turn.begin",
+    "ts": 55,
+    "p": {
+      "turnId": "turn1"
+    }
+  },
+  {
+    "s": 3,
+    "t": "chat:chunk",
+    "ts": 55,
+    "p": {
+      "tabId": "t",
+      "sessionId": "s1",
+      "event": {
+        "id": "e67",
+        "eventType": "text_delta",
+        "timestamp": 2,
+        "messageId": "m1",
+        "delta": "a",
+        "blockIndex": 0,
+        "source": "stream"
+      }
+    }
+  },
+  {
+    "s": 4,
+    "t": "chat:chunk",
+    "ts": 55,
+    "p": {
+      "tabId": "t",
+      "sessionId": "s1",
+      "event": {
+        "id": "e68",
+        "eventType": "text_delta",
+        "timestamp": 2,
+        "messageId": "m1",
+        "delta": "b1",
+        "blockIndex": 0,
+        "source": "stream"
+      }
+    }
+  },
+  {
+    "s": 5,
+    "t": "permission:request",
+    "ts": 55,
+    "p": {
+      "id": "p1",
+      "toolName": "Bash",
+      "toolInput": {
+        "command": "true"
+      },
+      "timestamp": 3,
+      "description": "x",
+      "timeoutAt": 0,
+      "sessionId": "s1"
+    }
+  },
+  {
+    "s": 6,
+    "t": "worker:permission.answered",
+    "ts": 57,
+    "p": {
+      "requestId": "p1",
+      "decision": "allow",
+      "by": "Fixture client"
+    }
+  },
+  {
+    "s": 7,
+    "t": "chat:chunk",
+    "ts": 57,
+    "p": {
+      "tabId": "t",
+      "sessionId": "s1",
+      "event": {
+        "id": "e69",
+        "eventType": "text_delta",
+        "timestamp": 2,
+        "messageId": "m1",
+        "delta": "c",
+        "blockIndex": 0,
+        "source": "stream"
+      }
+    }
+  },
+  {
+    "s": 8,
+    "t": "worker:turn.end",
+    "ts": 57,
+    "p": {
+      "turnId": "turn1"
+    }
+  },
+  {
+    "s": 9,
+    "t": "worker:turn.begin",
+    "ts": 67,
+    "p": {
+      "turnId": "turn2"
+    }
+  },
+  {
+    "s": 10,
+    "t": "chat:chunk",
+    "ts": 67,
+    "p": {
+      "tabId": "t",
+      "sessionId": "s1",
+      "event": {
+        "id": "e76",
+        "eventType": "text_delta",
+        "timestamp": 2,
+        "messageId": "m2",
+        "delta": "a",
+        "blockIndex": 0,
+        "source": "stream"
+      }
+    }
+  },
+  {
+    "s": 11,
+    "t": "chat:chunk",
+    "ts": 67,
+    "p": {
+      "tabId": "t",
+      "sessionId": "s1",
+      "event": {
+        "id": "e77",
+        "eventType": "text_delta",
+        "timestamp": 2,
+        "messageId": "m2",
+        "delta": "b2",
+        "blockIndex": 0,
+        "source": "stream"
+      }
+    }
+  },
+  {
+    "s": 12,
+    "t": "permission:request",
+    "ts": 67,
+    "p": {
+      "id": "p2",
+      "toolName": "Bash",
+      "toolInput": {
+        "command": "true"
+      },
+      "timestamp": 3,
+      "description": "x",
+      "timeoutAt": 0,
+      "sessionId": "s1"
+    }
+  },
+  {
+    "s": 13,
+    "t": "worker:permission.answered",
+    "ts": 67,
+    "p": {
+      "requestId": "p2",
+      "decision": "allow",
+      "by": "Fixture client"
+    }
+  },
+  {
+    "s": 14,
+    "t": "chat:chunk",
+    "ts": 68,
+    "p": {
+      "tabId": "t",
+      "sessionId": "s1",
+      "event": {
+        "id": "e78",
+        "eventType": "text_delta",
+        "timestamp": 2,
+        "messageId": "m2",
+        "delta": "c",
+        "blockIndex": 0,
+        "source": "stream"
+      }
+    }
+  },
+  {
+    "s": 15,
+    "t": "worker:turn.end",
+    "ts": 68,
+    "p": {
+      "turnId": "turn2"
+    }
+  }
+]

@@ -31,12 +31,20 @@ import {
   type CompactSummaryContext,
   type CompactSummaryMetrics,
   type CompactTodoState,
+  approvalTextParts,
+  isPiInput,
+  needsFullApprovalCard,
 } from '@ptah-extension/chat-ui';
-import { injectWallClock, VSCodeService, UnavailableGitRootsStore } from '@ptah-extension/core';
+import {
+  injectWallClock,
+  VSCodeService,
+  UnavailableGitRootsStore,
+} from '@ptah-extension/core';
 import {
   ConversationRegistry,
   TabManagerService,
   TabSessionBinding,
+  VoiceOwnerService,
   workspaceLabelFromPath,
 } from '@ptah-extension/chat-state';
 import {
@@ -192,6 +200,7 @@ function sameLaneSummary(
         [state]="railStateValue()"
         [density]="density()"
         [focused]="focused()"
+        [voice]="voice()"
         [relation]="railRelation()"
         [nameId]="railNameId()"
         [childOf]="railRelation() ? null : relation().childOf"
@@ -342,7 +351,11 @@ export class CompactSessionCardComponent {
   protected readonly canvasHost =
     inject(RAIL_TRANSCRIPT_RETENTION, { optional: true }) === true;
 
+  private readonly voiceOwner = inject(VoiceOwnerService);
   readonly tab = input.required<TabState>();
+  protected readonly voice = computed(() =>
+    this.voiceOwner.sessionVoice(this.tab().id),
+  );
   readonly needsYouCount = input(0);
   readonly variant = input<'tile' | 'rail'>('tile');
   readonly density = input<CompactRailDensity>('comfortable');
@@ -478,8 +491,9 @@ export class CompactSessionCardComponent {
           source: 'session' as const,
           requestId: request.id,
           canAlwaysAllow: request.canAlwaysAllow,
+          needsFullCard: needsFullApprovalCard(request),
           tabId: this.tabId(),
-          text: request.description || request.toolName,
+          text: compactPermissionText(request),
         },
       })),
       ...this.sessionQuestions().map((request) => ({
@@ -710,12 +724,17 @@ export class CompactSessionCardComponent {
       this.sessionStatus() === 'resuming'
     )
       return 'running';
-    if (this.laneSummary().counts.running > 0 || this.hasRunningBackgroundTask())
+    if (
+      this.laneSummary().counts.running > 0 ||
+      this.hasRunningBackgroundTask()
+    )
       return 'background';
     return this.messages().length > 0 ||
-      (this.sessionStatus() === 'loaded' && this.tab().hasLiveSession &&
+      (this.sessionStatus() === 'loaded' &&
+        this.tab().hasLiveSession &&
         this.tab().streamingState === null)
-      ? 'done' : 'idle';
+      ? 'done'
+      : 'idle';
   });
 
   /**
@@ -726,7 +745,9 @@ export class CompactSessionCardComponent {
   private readonly hasRunningBackgroundTask = computed(() =>
     this.backgroundTasks
       .tasksForSession(this.tab().claudeSessionId ?? null)
-      .some((task) => task.status === 'running' && !isAgentTaskType(task.taskType)),
+      .some(
+        (task) => task.status === 'running' && !isAgentTaskType(task.taskType),
+      ),
   );
 
   private readonly relationFocus = inject(SessionRelationFocus);
@@ -780,7 +801,12 @@ export class CompactSessionCardComponent {
         this.ownParentId(),
         this.relationRows(),
       ),
-    { equal: (a, b) => a.childOf === b.childOf && a.childCount === b.childCount && a.childRunning === b.childRunning },
+    {
+      equal: (a, b) =>
+        a.childOf === b.childOf &&
+        a.childCount === b.childCount &&
+        a.childRunning === b.childRunning,
+    },
   );
   readonly relatedHighlight = computed(() => {
     const focus = this.relationFocus.focused();
@@ -819,11 +845,14 @@ export class CompactSessionCardComponent {
     effect(() => this.railState.emit(this.railStateValue()));
     let keyboardId: string | null = null;
     effect(() => {
-      const rowFocused = this.railTreeMode() ? this.railRowFocused() : undefined;
+      const rowFocused = this.railTreeMode()
+        ? this.railRowFocused()
+        : undefined;
       const id = rowFocused !== undefined ? this.tab().claudeSessionId : null;
       const parent = id && rowFocused ? this.tintParent() : null;
       untracked(() => {
-        if (keyboardId && keyboardId !== id) this.relationFocus.clearKeyboard(keyboardId);
+        if (keyboardId && keyboardId !== id)
+          this.relationFocus.clearKeyboard(keyboardId);
         if (id) {
           if (rowFocused) this.relationFocus.setKeyboard(id, parent);
           else this.relationFocus.clearKeyboard(id);
@@ -843,6 +872,13 @@ export class CompactSessionCardComponent {
   ): void {
     if (this.callout()?.requestId !== callout.requestId) {
       this.staleAction.emit();
+      return;
+    }
+    if (
+      callout.needsFullCard &&
+      (decision === 'allow' || decision === 'always_allow')
+    ) {
+      this.openRequest(callout);
       return;
     }
     if (callout.source === 'session') {
@@ -955,7 +991,10 @@ export class CompactSessionCardComponent {
       );
     }
     if (kind === 'permission' && 'tabId' in request && request.tabId) {
-      return this.tabManager.findTabByIdAcrossWorkspaces(request.tabId)?.tab.id === this.tabId();
+      return (
+        this.tabManager.findTabByIdAcrossWorkspaces(request.tabId)?.tab.id ===
+        this.tabId()
+      );
     }
     if (!request.sessionId) return false;
     return (
@@ -963,4 +1002,81 @@ export class CompactSessionCardComponent {
         .id === this.tabId()
     );
   }
+}
+
+function markHiddenText(value: string): string {
+  const collapsed = value
+    .replace(/[\n\t]+/g, ' ')
+    .replace(/ +/g, ' ')
+    .trim();
+  return approvalTextParts(collapsed, { keepCarriageReturn: true })
+    .map((part) => (part.marker ? `[${part.text}]` : part.text))
+    .join('');
+}
+
+function shortenCompactPath(rawPath: string, limit = 60): string {
+  const trimmed = rawPath.trim();
+  const parts = trimmed.replace(/\\/g, '/').split('/');
+  const shortened =
+    (trimmed.includes('/') || trimmed.includes('\\')) && parts.length > 2
+      ? `.../${parts.slice(-2).join('/')}`
+      : trimmed;
+  const marked = markHiddenText(shortened);
+  if (marked.length <= limit) return marked;
+  const lastSlash = marked.lastIndexOf('/');
+  const tailFile = lastSlash >= 0 ? marked.slice(lastSlash) : '';
+  const minHead = Math.min(12, Math.floor((limit - 3) / 3));
+  const maxTail = Math.max(0, limit - 3 - minHead);
+  const tailLen =
+    tailFile && tailFile.length <= maxTail
+      ? Math.max(tailFile.length, Math.floor((limit - 3) / 2))
+      : tailFile
+        ? maxTail
+        : Math.floor((limit - 3) / 2);
+  const headLen = limit - 3 - tailLen;
+  return `${marked.slice(0, headLen)}...${marked.slice(marked.length - tailLen)}`;
+}
+
+function shortenCompactId(rawId: string): string {
+  const marked = markHiddenText(rawId);
+  if (!marked) return '';
+  return marked.length > 20
+    ? `${marked.slice(0, 8)}...${marked.slice(-6)}`
+    : marked;
+}
+
+function compactPermissionText(request: {
+  readonly toolName: string;
+  readonly description: string;
+  readonly toolInput?: unknown;
+}): string {
+  const base = markHiddenText(request.description || request.toolName);
+  if (!isPiInput(request.toolInput)) return base;
+  const input = request.toolInput;
+  let detail = '';
+  if (typeof input['command'] === 'string' && input['command'].trim()) {
+    const markedCommand = markHiddenText(input['command']);
+    detail =
+      markedCommand.length > 40
+        ? `${markedCommand.slice(0, 40)}...`
+        : markedCommand;
+  } else if (typeof input['target'] === 'string' && input['target'].trim()) {
+    const rawTarget = input['target'].trim();
+    detail =
+      rawTarget.includes('/') || rawTarget.includes('\\')
+        ? shortenCompactPath(rawTarget)
+        : markHiddenText(rawTarget);
+  }
+  const targetId =
+    typeof input['targetId'] === 'string' && input['targetId'].trim()
+      ? shortenCompactId(input['targetId'])
+      : '';
+  const summary = [
+    base,
+    detail,
+    targetId && targetId !== detail ? targetId : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return summary || base;
 }

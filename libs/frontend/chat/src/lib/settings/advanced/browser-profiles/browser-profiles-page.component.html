@@ -1,0 +1,395 @@
+@if (store.load() === 'loading') {
+  <div aria-busy="true" data-testid="browser-profiles-loading">
+    <ptah-skeleton shape="block" />
+  </div>
+} @else if (store.load() === 'error') {
+  <ptah-alert
+    tone="error"
+    live="assertive"
+    data-testid="browser-profiles-load-error"
+  >
+    Could not load the browser profile settings.
+    <button
+      alertAction
+      type="button"
+      ptahButton
+      variant="ghost"
+      size="xs"
+      (click)="store.refresh()"
+    >
+      Try again
+    </button>
+  </ptah-alert>
+} @else if (store.state(); as state) {
+  @let draft = store.draft();
+  <div class="flex flex-col gap-[var(--ptah-gap-section)]">
+    @if (state.pendingWidenings.length > 0) {
+      <ptah-alert
+        tone="warning"
+        title="The settings file asks for more rights"
+        [headingLevel]="2"
+        live="polite"
+        data-testid="browser-profiles-pending"
+      >
+        <div class="flex flex-col gap-[var(--ptah-gap-controls)] text-sm">
+          <p>
+            The settings file was changed outside this page. Agents do not have
+            these rights now. They get them only if you allow them.
+          </p>
+          <ul
+            class="list-disc ps-[var(--ptah-gap-group)] font-mono text-xs [overflow-wrap:anywhere]"
+          >
+            @for (right of state.pendingWidenings; track $index) {
+              <li>{{ right }}</li>
+            }
+          </ul>
+          <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
+            <button
+              type="button"
+              ptahButton
+              variant="secondary"
+              [busy]="store.busy() === 'discard'"
+              [disabled]="store.busy() !== null && store.busy() !== 'discard'"
+              data-testid="browser-pending-discard"
+              (click)="discardPending()"
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              ptahButton
+              variant="secondary"
+              [busy]="store.busy() === 'confirm'"
+              [disabled]="
+                !state.canConfirm ||
+                (store.busy() !== null && store.busy() !== 'confirm')
+              "
+              [attr.aria-describedby]="
+                state.canConfirm ? null : 'browser-cannot-confirm'
+              "
+              data-testid="browser-pending-allow"
+              (click)="allowPending()"
+            >
+              Allow these rights
+            </button>
+          </div>
+        </div>
+      </ptah-alert>
+    }
+    <ptah-browser-profile-message place="pending" />
+
+    <section data-glass-surface="content">
+      <ptah-form-section
+        #access
+        heading="Access"
+        description="Agents can work in a Chrome profile where you are signed in."
+        [level]="2"
+        [wide]="true"
+        [divider]="true"
+        flushInGlass
+      >
+        <ptah-status
+          aside
+          [status]="state.effective.enabled ? 'online' : 'queued'"
+          [label]="state.effective.enabled ? 'On now' : 'Off now'"
+          data-testid="browser-profiles-effective"
+        />
+        <div
+          class="flex flex-col gap-[var(--ptah-gap-label)] text-sm"
+          data-testid="browser-profiles-risk"
+        >
+          <p>
+            Agents act with your signed-in identity on the sites that you list,
+            and a hostile page can influence an agent.
+          </p>
+          <p>
+            A program or an agent with shell access on this computer can go
+            around these limits.
+          </p>
+          <p>
+            A remote device that you paired with Ptah can also approve an
+            action.
+          </p>
+        </div>
+        @if (!state.canConfirm) {
+          <ptah-alert
+            tone="warning"
+            data-testid="browser-profiles-cannot-confirm"
+          >
+            <p id="browser-cannot-confirm">
+              Ptah cannot use the keyring of this operating system, so it cannot
+              store your approval. Here you can only reduce rights. Set up or
+              unlock the keyring, then restart Ptah.
+            </p>
+          </ptah-alert>
+        }
+        @if (state.confirmationError; as error) {
+          <ptah-alert
+            tone="error"
+            live="polite"
+            data-testid="browser-profiles-confirmation-error"
+          >
+            <p class="[overflow-wrap:anywhere]">
+              Ptah could not read the rights that you approved before:
+              {{ error }}
+            </p>
+          </ptah-alert>
+        }
+        @if (otherRejected().length > 0) {
+          <ptah-alert tone="warning" data-testid="browser-profiles-rejected">
+            <p>Ptah ignores these entries in the settings file:</p>
+            <ul
+              class="list-disc ps-[var(--ptah-gap-group)] text-xs [overflow-wrap:anywhere]"
+            >
+              @for (entry of otherRejected(); track $index) {
+                <li>
+                  <span class="font-mono"
+                    >{{ entry.key }}: {{ entry.value }}</span
+                  >. {{ entry.reason }}
+                </li>
+              }
+            </ul>
+          </ptah-alert>
+        }
+        <div class="flex flex-col text-sm">
+          <ptah-setting-row
+            label="Let agents use real browser profiles"
+            hint="The change applies when you save."
+            controlId="browser-real-profiles"
+            controlAlign="end"
+            [compactSplit]="true"
+          >
+            <input
+              #mainSwitch
+              type="checkbox"
+              ptahToggle
+              id="browser-real-profiles"
+              [checked]="draft?.enabled"
+              (change)="setEnabled(mainSwitch.checked)"
+              data-testid="browser-profiles-enabled"
+            />
+          </ptah-setting-row>
+          @if (state.effective.enabled) {
+            <ptah-setting-row
+              label="Stop access at once"
+              hint="Turns real browser profiles off and closes each Chrome that uses one. You do not have to save."
+              controlAlign="end"
+              [compactSplit]="true"
+            >
+              <button
+                type="button"
+                ptahButton
+                variant="danger"
+                [busy]="store.busy() === 'revoke'"
+                data-testid="browser-profiles-revoke"
+                (click)="revoke()"
+              >
+                Revoke now
+              </button>
+            </ptah-setting-row>
+          }
+        </div>
+        <ptah-browser-profile-message place="switch" />
+      </ptah-form-section>
+    </section>
+
+    <section data-glass-surface="content">
+      <ptah-form-section
+        #profiles
+        heading="Profiles"
+        description="Each profile is a separate Chrome profile that Ptah keeps on this computer."
+        [level]="2"
+        [wide]="true"
+        [divider]="true"
+        flushInGlass
+      >
+        <div
+          class="flex flex-col gap-[var(--ptah-gap-label)] text-sm text-base-content-muted"
+        >
+          <p>
+            “Sign in to profile” opens a normal Chrome window that agents cannot
+            control. Agents cannot use the profile while that window is open.
+          </p>
+          <p>
+            Write a site as https://example.com, or as https://*.example.com for
+            all its subdomains. You cannot add sign-in and account-security
+            sites.
+          </p>
+          <p>
+            “Remove” takes a profile off this page but keeps its data on this
+            computer. To delete the data, use “Erase data” first.
+          </p>
+        </div>
+        <div
+          class="grid max-w-md grid-cols-[minmax(0,1fr)_auto] items-start gap-[var(--ptah-gap-controls)]"
+        >
+          <ptah-field
+            label="New profile name"
+            hint="For example: work"
+            [error]="idError()"
+            errorRole="alert"
+            errorTestId="browser-profile-id-error"
+          >
+            <input
+              #newId
+              type="text"
+              ptahInput
+              tone="mono"
+              class="w-full min-w-0"
+              autocomplete="off"
+              spellcheck="false"
+              [value]="newProfileId()"
+              (input)="onIdInput(newId.value)"
+              (keydown.enter)="$event.preventDefault(); addProfile()"
+              data-testid="browser-profile-id"
+            />
+          </ptah-field>
+          <button
+            type="button"
+            ptahButton
+            variant="secondary"
+            class="[--ptah-control-h-sm:var(--ptah-field-h-md)]"
+            data-testid="browser-profile-add"
+            (click)="addProfile()"
+          >
+            Add profile
+          </button>
+        </div>
+        @for (id of draft?.profiles; track id) {
+          <ptah-browser-profile-card
+            [profileId]="id"
+            (removed)="focusProfiles()"
+          />
+        } @empty {
+          <p class="text-sm" data-testid="browser-profiles-empty">
+            No profiles yet. Agents use the temporary browser, without your
+            sign-ins.
+          </p>
+        }
+      </ptah-form-section>
+    </section>
+
+    <section data-glass-surface="content">
+      <ptah-form-section
+        heading="Who can use a profile"
+        description="Each kind of session has its own browser, highest right and approvals."
+        [level]="2"
+        [wide]="true"
+        [divider]="true"
+        flushInGlass
+      >
+        @for (kind of kinds; track kind) {
+          <ptah-browser-session-rights [kind]="kind" />
+        }
+      </ptah-form-section>
+    </section>
+
+    <section data-glass-surface="content">
+      <ptah-disclosure
+        label="Audit log and Chrome path"
+        size="sm"
+        [(open)]="moreOpen"
+        data-testid="browser-profiles-more"
+      >
+        <div
+          class="flex flex-col gap-[var(--ptah-gap-field)] pt-[var(--ptah-gap-field)] text-sm"
+        >
+          <div class="flex flex-col gap-[var(--ptah-gap-label)]">
+            <p class="font-medium">Audit log folder</p>
+            <p class="text-base-content-muted">
+              Ptah writes each decision about a real browser profile to a file
+              in this folder.
+            </p>
+            <code
+              class="text-xs [overflow-wrap:anywhere]"
+              data-testid="browser-audit-dir"
+              >{{ state.auditLogDir }}</code
+            >
+          </div>
+          <div
+            class="grid items-start gap-[var(--ptah-gap-field)] [@container(min-width:900px)]:grid-cols-2"
+          >
+            <ptah-field
+              label="Days to keep the audit log"
+              hint="1 to 365 days"
+              [error]="retentionError()"
+              errorRole="alert"
+            >
+              <input
+                #days
+                type="number"
+                ptahInput
+                min="1"
+                max="365"
+                step="1"
+                [value]="draft?.auditRetentionDays"
+                (input)="setRetention(days.valueAsNumber)"
+                data-testid="browser-audit-days"
+              />
+            </ptah-field>
+            <ptah-field
+              label="Chrome path (optional)"
+              hint="Leave this empty to let Ptah find Chrome."
+            >
+              <input
+                #chrome
+                type="text"
+                ptahInput
+                tone="mono"
+                autocomplete="off"
+                spellcheck="false"
+                [value]="draft?.chromePath"
+                (input)="setChromePath(chrome.value)"
+                data-testid="browser-chrome-path"
+              />
+            </ptah-field>
+          </div>
+        </div>
+      </ptah-disclosure>
+    </section>
+
+    <div class="flex flex-col gap-[var(--ptah-gap-controls)]">
+      <ptah-browser-profile-message place="save" />
+      <ptah-form-actions
+        label="Save browser profile settings"
+        [dirty]="store.dirty()"
+        [saving]="store.busy() === 'save'"
+        sticky
+      >
+        @if (retentionError()) {
+          <span
+            start
+            class="text-xs text-state-err"
+            data-testid="browser-profiles-invalid"
+            >Correct the number of days to keep the audit log.</span
+          >
+        }
+        <button
+          type="button"
+          ptahButton
+          variant="ghost"
+          [disabled]="!store.dirty() || store.busy() !== null"
+          data-testid="browser-profiles-reset"
+          (click)="store.reset()"
+        >
+          Reset
+        </button>
+        <button
+          type="button"
+          ptahButton
+          variant="primary"
+          [busy]="store.busy() === 'save'"
+          [disabled]="
+            !store.canSave() ||
+            (store.busy() !== null && store.busy() !== 'save')
+          "
+          data-testid="browser-profiles-save"
+          (click)="store.save()"
+        >
+          Save
+        </button>
+      </ptah-form-actions>
+    </div>
+  </div>
+  <ptah-browser-rights-dialog />
+}

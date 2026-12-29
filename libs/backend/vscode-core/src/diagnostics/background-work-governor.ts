@@ -45,8 +45,8 @@
  * A machine with constant lag, or a session that never leaves `generating`,
  * would otherwise hold background lanes forever. `whenClear` therefore has a
  * ceiling ({@link DEFAULT_MAX_DEFER_MS}, 10 min): past it the waiter resolves
- * `'timeout'` and the work proceeds. The ceiling is logged once per lane per
- * deferral episode; an episode ends when the state next becomes `clear`.
+ * `'timeout'` and the caller decides how to proceed. The ceiling is logged once
+ * per lane per deferral episode, which ends when the state becomes `clear`.
  *
  * ## Why it never holds the process open
  *
@@ -111,7 +111,7 @@ export interface WhenClearOptions {
   signal?: AbortSignal;
   /**
    * Starvation ceiling. Past it the promise resolves `'timeout'` and the caller
-   * proceeds. A non-finite or non-positive value uses
+   * decides how to proceed. A non-finite or non-positive value uses
    * {@link DEFAULT_MAX_DEFER_MS}.
    */
   maxDeferMs?: number;
@@ -129,8 +129,8 @@ export type WhenClearOutcome = 'clear' | 'timeout';
  *
  * `whenClear` rejections: an `AbortError` (the caller's signal, or the
  * governor disposed at shutdown) cancels the held unit quietly; any other
- * rejection is a defect — warn and run the unit (fail open). `'timeout'` runs
- * it.
+ * rejection is a defect — warn and run the unit (fail open). `'timeout'` leaves
+ * admission to the caller.
  */
 export interface BackgroundWorkAdmission {
   isClear(): boolean;
@@ -407,7 +407,7 @@ export class BackgroundWorkGovernor
   private logCeilingOnce(lane: string, maxDeferMs: number): void {
     if (this.ceilingLoggedLanes.has(lane)) return;
     this.ceilingLoggedLanes.add(lane);
-    this.logger.warn(`${LOG_TAG} deferral ceiling reached — proceeding`, {
+    this.logger.warn(`${LOG_TAG} deferral ceiling reached`, {
       lane,
       maxDeferMs,
       state: this.current,

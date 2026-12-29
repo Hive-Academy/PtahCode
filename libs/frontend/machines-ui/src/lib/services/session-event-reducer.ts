@@ -8,6 +8,7 @@ import {
   appendTranscriptEvent,
   parseFlatStreamEvent,
   parseFlatStreamEvents,
+  parseTranscriptRecord,
   toTranscriptEvents,
   type TranscriptEvents,
 } from './transcript-events';
@@ -220,16 +221,33 @@ function attachSucceeded(
   }
 
   const firstSeq = Math.max(1, result.fromSeq);
+  // The cursor of an `attaching` view is stable: events are held while the
+  // attach is in flight. A held frame that the connection flagged as a
+  // restart, or a head below the cursor in the same epoch, means that the
+  // worker lost the tail of its log. A `log` view needs no such rule. A
+  // flagged frame restarted it when it arrived, and a replay result can be
+  // late, so a lower head or a held flag there proves nothing.
+  const restarted =
+    state.mode === 'attaching' &&
+    (state.held.some(
+      (held) => held.restart === true && held.epoch === result.epoch,
+    ) ||
+      (state.epoch === result.epoch && result.headSeq < state.last));
   const continues =
     state.epoch === result.epoch &&
     (state.mode === 'log' || state.mode === 'attaching') &&
-    firstSeq <= state.last + 1;
+    firstSeq <= state.last + 1 &&
+    !restarted;
   const base: SessionEventState = continues
     ? { ...state, mode: 'log', drivenBy: null }
     : restartLog(state, result.epoch, firstSeq - 1);
+  const maxHeldSeq = base.held.reduce(
+    (max, held) => (held.epoch === base.epoch ? Math.max(max, held.seq) : max),
+    0,
+  );
   const drained = drainHeld({
     ...base,
-    target: Math.max(base.target, result.headSeq, base.last),
+    target: Math.max(base.target, result.headSeq, base.last, maxHeldSeq),
   });
   return { ...drained, recovery: isCaughtUp(drained) ? 'none' : 'streaming' };
 }
@@ -247,8 +265,23 @@ function onEvent(
     return none({ ...state, held: insertHeld(state.held, event) });
   }
 
-  let current =
-    state.epoch === event.epoch ? state : restartLog(state, event.epoch, 0);
+  // A flagged frame starts this epoch over (the worker lost the tail of its
+  // log and kept its epoch). Start at 0, not at seq - 1: if this is not the
+  // first frame of the replay, the normal gap rule asks for a replay, and a
+  // baseline still applies past a gap.
+  const restarts = event.restart === true;
+  let current: SessionEventState;
+  if (restarts) {
+    // Held frames belong to the old log: the replay brings the new ones.
+    current = {
+      ...restartLog(state, event.epoch, 0),
+      held: [],
+      recovery: 'none',
+    };
+  } else {
+    current =
+      state.epoch === event.epoch ? state : restartLog(state, event.epoch, 0);
+  }
   current = { ...current, target: Math.max(current.target, event.seq) };
 
   if (event.seq <= current.last) return none(current);
@@ -279,7 +312,10 @@ function insertHeld(
     previous.epoch === event.epoch &&
     previous.seq === event.seq
   ) {
-    return held;
+    // Keep the restart flag over an unflagged copy of the same frame.
+    return event.restart === true && previous.restart !== true
+      ? [...held.slice(0, index - 1), event, ...held.slice(index)]
+      : held;
   }
   return [...held.slice(0, index), event, ...held.slice(index)];
 }
@@ -317,7 +353,11 @@ function applyEvent(
   state: SessionEventState,
   event: MachinesEventPayload,
 ): SessionEventState {
-  const advanced: SessionEventState = { ...state, last: event.seq };
+  const advanced: SessionEventState = {
+    ...state,
+    last: event.seq,
+    target: Math.max(state.target, event.seq),
+  };
   const payload = asRecord(event.payload);
   switch (event.type) {
     case 'worker:baseline': {
@@ -436,7 +476,9 @@ function parsePermissionRequest(
   return {
     id,
     toolName: displayBlockText(toolName),
-    toolInput: displayBlockValue(toolInput) as Readonly<Record<string, unknown>>,
+    toolInput: displayBlockValue(toolInput) as Readonly<
+      Record<string, unknown>
+    >,
     timestamp,
     description: displayBlockText(description),
     timeoutAt,
@@ -452,4 +494,20 @@ function isFiniteNumber(value: unknown): value is number {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
+}
+
+/** Apply a record to the caller's projection cursor without starting replay I/O. */
+export function reduceTranscriptRecord(
+  state: SessionEventState,
+  machineId: string,
+  value: unknown,
+): SessionEventState {
+  let event: MachinesEventPayload | null;
+  try {
+    event = parseTranscriptRecord(value, machineId, state.sessionId);
+  } catch {
+    // Exotic objects such as revoked proxies can throw even on inspection.
+    return state;
+  }
+  return event === null ? state : onEvent(state, event).state;
 }
