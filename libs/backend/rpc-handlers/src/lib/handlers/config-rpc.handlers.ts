@@ -438,6 +438,12 @@ export class ConfigRpcHandlers {
       const resolvedTargetSessionId = await this.resolveAutopilotTargetSession(
         params?.sessionId,
       );
+      // Bot RPCs are host only, so a remote caller must not change the live
+      // permission level of a bot session either. The owner of the session
+      // may still do it on the host.
+      if (tx.source.kind === 'remote' && resolvedTargetSessionId) {
+        await this.assertSessionConfigMutable(resolvedTargetSessionId);
+      }
       let checkedTarget: SessionId | undefined;
       this.permissionGuard.evaluate(tx, 'config:autopilot-toggle', () => {
         checkedTarget = resolvedTargetSessionId;
@@ -625,7 +631,14 @@ export class ConfigRpcHandlers {
 
       return { enabled, permissionLevel };
     } catch (error) {
-      if (error instanceof RemotePermissionRefusal) throw error;
+      if (
+        error instanceof RemotePermissionRefusal ||
+        (error instanceof RpcUserError &&
+          (error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE'))
+      ) {
+        throw error;
+      }
       this.logger.error(
         'RPC: config:autopilot-toggle failed',
         error instanceof Error ? error : new Error(String(error)),

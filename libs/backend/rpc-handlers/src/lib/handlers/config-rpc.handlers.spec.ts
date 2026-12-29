@@ -96,6 +96,7 @@ import {
   BOT_SESSION_OWNED_MESSAGE,
   BotSessionOwnershipGuard,
 } from '../bots/bot-session-ownership.guard';
+import { runWithRpcSource } from '../remote-access';
 import { ConfigRpcHandlers } from './config-rpc.handlers';
 import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import type { SessionRuntimeControls } from '@ptah-extension/shared';
@@ -2682,6 +2683,38 @@ describe('ConfigRpcHandlers', () => {
         'bot-sess-1',
         'yolo',
       );
+    });
+
+    it('refuses a remote config:autopilot-toggle that names a bot-owned session', async () => {
+      const h = makeHarness({
+        botOwnershipGuard: makeBotGuard(['bot-sess-1']),
+      });
+      h.handlers.register();
+
+      const response = await runWithRpcSource(
+        { kind: 'remote', deviceId: 'd', clientId: 'c' },
+        () =>
+          h.rpcHandler.handleMessage({
+            method: 'config:autopilot-toggle',
+            params: {
+              enabled: true,
+              permissionLevel: 'auto-edit',
+              sessionId: 'bot-sess-1',
+            },
+            correlationId: 'corr-remote-autopilot-bot',
+          }),
+      );
+
+      // The harness has no permission settings provider, so a request that
+      // reached the transition guard would answer REMOTE_FORBIDDEN: the
+      // ownership refusal comes first.
+      expect(response).toMatchObject({
+        success: false,
+        errorCode: 'BOT_SESSION_OWNED',
+        error: BOT_SESSION_OWNED_MESSAGE,
+      });
+      expect(h.sdkAdapter.setSessionPermissionLevel).not.toHaveBeenCalled();
+      expect(h.configManager.set).not.toHaveBeenCalled();
     });
   });
 });

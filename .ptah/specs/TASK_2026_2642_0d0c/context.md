@@ -5,14 +5,14 @@
 Program definition: `TASK_2026_2261_63e3` (`task-description.md`, "Phase 2b", lines 166-172).
 Earlier phases are merged: phase 1 `TASK_2026_2274_eb79`, phase 2a `TASK_2026_2391_c203`.
 
-| Phase | Task ID | PR | State |
-|---|---|---|---|
-| 1 — audit, record, manual editor | TASK_2026_2274_eb79 | #1433 | merged |
-| 2a — bot-private memory ownership | TASK_2026_2391_c203 | merged | done |
-| 2b — conversation, run history, delegation | TASK_2026_2642_0d0c | — | in progress (this task) |
-| 3a — schedules and catch-up | — | — | not started |
-| 3b — gateway dispatch | — | — | not started |
-| 4 — designer output, controlled transition | — | — | not started |
+| Phase                                      | Task ID             | PR     | State                   |
+| ------------------------------------------ | ------------------- | ------ | ----------------------- |
+| 1 — audit, record, manual editor           | TASK_2026_2274_eb79 | #1433  | merged                  |
+| 2a — bot-private memory ownership          | TASK_2026_2391_c203 | merged | done                    |
+| 2b — conversation, run history, delegation | TASK_2026_2642_0d0c | —      | in progress (this task) |
+| 3a — schedules and catch-up                | —                   | —      | not started             |
+| 3b — gateway dispatch                      | —                   | —      | not started             |
+| 4 — designer output, controlled transition | —                   | —      | not started             |
 
 ## Request
 
@@ -67,19 +67,18 @@ design approval. Phase 2b has a UI ("Talk to bot"). Plan: deliver the backend an
 
 ## Progress (2026-12-28, end of fix waves)
 
-| Batch | State |
-|---|---|
-| B1 shared | done |
-| B2 persistence (+F2, F2b fixes) | done |
-| B3a/B3b agent-sdk (+F1 fix) | done |
-| B4 bots service (+F3 fixes) | done |
-| B5 chat host, B6 RPC, B7 hosts (+F4 fixes) | done |
-| B8 "Talk to bot" UI (+F5 fixes) | done; design NOT approved (user decision); Electron visual check still to do |
-| Independent review (codex logic + style) | round 1 done: CHANGES REQUIRED; fixes F1-F5 applied; re-review of the fix diff still to do |
-| Verify, merge origin/main, commit, push, PR, CI | not done |
+| Batch                                           | State                                                                 |
+| ----------------------------------------------- | --------------------------------------------------------------------- |
+| B1 shared                                       | done                                                                  |
+| B2 persistence (+F2, F2b fixes)                 | done                                                                  |
+| B3a/B3b agent-sdk (+F1 fix)                     | done                                                                  |
+| B4 bots service (+F3 fixes)                     | done                                                                  |
+| B5 chat host, B6 RPC, B7 hosts (+F4 fixes)      | done                                                                  |
+| B8 "Talk to bot" UI (+F5 fixes)                 | done; design NOT approved (user decision); Electron visual check done |
+| Independent review (codex logic + style)        | done in several rounds; see the sections below                        |
+| Verify, merge origin/main, commit, push, PR, CI | PR open; CI and review bots watched per push                          |
 
-Migration 0105 check (2026-12-28, local only; `git fetch` failed, GitHub unreachable): `main` ends at
-104. `TASK_2026_2604_e0c2` also plans `0105_routing_bypass_direct_work` and is unmerged. Whichever PR
+Migration 0105 check (2026-12-28, local only; `git fetch` failed, GitHub unreachable): `main` ends at 104. `TASK_2026_2604_e0c2` also plans `0105_routing_bypass_direct_work` and is unmerged. Whichever PR
 merges second renumbers. Recheck before the push.
 
 ## Base and check rules (user, 2026-12-28)
@@ -263,3 +262,17 @@ existing chat patterns". The mandatory Electron visual check (both themes) appli
 - Checks: prettier, lint and typecheck (bots-ui), related tests (bots-ui), focused Jest (138 tests).
   Each new test fails without its fix.
 - Visual check: not required (no template or style change in this round).
+
+## Review-bot findings on 185b8c1f16
+
+- Confirmed, fixed with a test (fails without the fix): a remote `config:autopilot-toggle` that named a
+  bot-owned session could change its live permission level, although every bot RPC is host only.
+  A remote caller now gets `BOT_SESSION_OWNED` (or `BOT_POLICY_UNAVAILABLE`) for such a target, before
+  the permission transition guard runs. The host owner keeps the explicit live level change.
+- CI at that head failed in one place: the reviewed write-site audit counted a third `Map.set` in
+  `alignSessionRunsToTurns` (the client message id index, local to the call, never a permission key).
+  The reviewed count is 3 and the spec names all three writes.
+- Open for a decision, not changed here: (a) a bot-store fault refuses `chat:resume` and `chat:continue`
+  of a stored session that has no `sessionKind` marker (created before bot support), because ownership
+  cannot be proven; (b) bot sessions appear in the ordinary session list and are refused on open
+  (`BOT_SESSION_OWNED`). Both are recorded follow-ups.
