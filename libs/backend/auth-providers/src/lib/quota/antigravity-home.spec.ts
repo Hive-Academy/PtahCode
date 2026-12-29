@@ -88,6 +88,22 @@ describe('antigravity home resolution', () => {
       rmSync(marker);
       writeFileSync(marker, JSON.stringify({ active: 'synthetic-account' }));
       check(true);
+      chmodSync(home, 0o700);
+      chmodSync(profile, 0o700);
+      expect(
+        antigravityAcpLaunchProfileDir({
+          HOME: home,
+          USERPROFILE: home,
+          ANTIGRAVITY_HOME: home,
+        }),
+      ).toBeNull();
+      expect(
+        antigravityAcpLaunchProfileDir({
+          HOME: home,
+          USERPROFILE: home,
+          ANTIGRAVITY_HOME: profile,
+        }),
+      ).toBe(profile);
       rmSync(profile, { recursive: true });
       symlinkSync(foreign, profile, dirType);
       check(false);
@@ -161,6 +177,23 @@ describe('antigravity home resolution', () => {
         false,
       );
       chmodSync(config, 0o700);
+      mkdirSync(join(home, '.gemini'), { mode: 0o700 });
+      expect(
+        isTrustedAntigravityOverride(
+          home,
+          config,
+          process.platform,
+          'ANTIGRAVITY_HOME',
+        ),
+      ).toBe(false);
+      expect(
+        isTrustedAntigravityOverride(
+          home,
+          join(home, '.gemini'),
+          process.platform,
+          'ANTIGRAVITY_HOME',
+        ),
+      ).toBe(true);
       expect(isTrustedAntigravityOverride(home, join(config, 'missing'))).toBe(
         true,
       );

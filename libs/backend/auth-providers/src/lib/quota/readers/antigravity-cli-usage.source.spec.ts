@@ -1492,7 +1492,6 @@ describe('agy process inputs', () => {
               HOMEPATH: home.slice(2) || '\\',
             }
           : {}),
-        ANTIGRAVITY_HOME: join(home, '..local'),
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

@@ -46,6 +46,7 @@ import type {
   QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import { parseQuotaOwnerRef } from '@ptah-extension/agent-sdk';
+import { laneAcpBaseEnv } from '../cli-adapters/provider-session/lane-acp-spawn';
 import { namedSourceMaterial } from './plan-owner-read';
 
 /** Never substitute the current slot or a CLI store for a launch credential. */
@@ -213,6 +214,7 @@ export class LaneOwnerResolver {
   /**
    * {@link ownerForLane} for a limit lookup, which may wait: Codex reads its
    * account first, so the lookup names the owner its reader reports on.
+   * Antigravity checks the prospective ACP environment before launch.
    * Never rejects.
    */
   async resolveOwnerForLane(
@@ -221,10 +223,17 @@ export class LaneOwnerResolver {
     nativeConnectionId?: GeminiConnectionId | CodexConnectionId,
     launchOwner?: QuotaOwnerRef,
   ): Promise<QuotaOwnerRef | undefined> {
-    if (cli !== 'codex' || nativeConnectionId === 'codex-api') {
-      return this.ownerForLane(cli, model, nativeConnectionId, launchOwner);
-    }
     try {
+      if (
+        cli === 'antigravity' &&
+        nativeConnectionId !== 'gemini-api' &&
+        !launchOwner
+      ) {
+        return this.owners.ownerForAntigravityAcpLaunch?.(laneAcpBaseEnv());
+      }
+      if (cli !== 'codex' || nativeConnectionId === 'codex-api') {
+        return this.ownerForLane(cli, model, nativeConnectionId, launchOwner);
+      }
       return await this.owners.resolveCodexHomeOwner();
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the lookup reports the

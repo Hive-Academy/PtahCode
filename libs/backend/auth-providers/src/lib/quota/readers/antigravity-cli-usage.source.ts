@@ -223,7 +223,7 @@ export function antigravityCliEnv(
     if (
       ANTIGRAVITY_PROFILE_OVERRIDE_VARS.has(folded) &&
       value &&
-      !isTrustedAntigravityOverride(home, value, platform)
+      !isTrustedAntigravityOverride(home, value, platform, name)
     ) {
       delete scoped[name];
     }

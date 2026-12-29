@@ -947,8 +947,14 @@ export class PlanUsageService {
     ) {
       this.ledger.removeAntigravityCliWindowEvidence(owner);
     }
-    // No open session says nothing about the owner; the next read retries.
-    if (reading.unavailableReason !== 'no-open-session') {
+    // Missing sessions and sign-ins may return before the cache TTL expires.
+    if (
+      reading.unavailableReason !== 'no-open-session' &&
+      !(
+        normaliseOwnerProviderId(target.providerId) === 'antigravity' &&
+        reading.statusReason === 'cli-not-signed-in'
+      )
+    ) {
       this.cache.set(key, {
         reading,
         readAt: this.now(),

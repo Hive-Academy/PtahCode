@@ -152,8 +152,17 @@ export function isTrustedAntigravityOverride(
   home: string,
   candidate: string,
   platform: NodeJS.Platform = process.platform,
+  name?: string,
 ): boolean {
   if (!isPathInsideHome(home, candidate, platform)) return false;
+  if (name?.toLowerCase() === 'antigravity_home') {
+    const profile = pathApi(platform).join(home, '.gemini');
+    if (
+      !isPathInsideHome(profile, candidate, platform) ||
+      !isPathInsideHome(candidate, profile, platform)
+    )
+      return false;
+  }
   if (platform !== process.platform || platform === 'win32') return true;
   const api = pathApi(platform);
   const resolvedHome = resolveThroughLinks(home, platform);
@@ -278,7 +287,7 @@ export function antigravityAcpLaunchProfileDir(
     if (
       ANTIGRAVITY_PROFILE_OVERRIDE_VARS.has(name.toLowerCase()) &&
       value?.trim() &&
-      !isTrustedAntigravityOverride(home, value, platform)
+      !isTrustedAntigravityOverride(home, value, platform, name)
     ) {
       return null;
     }

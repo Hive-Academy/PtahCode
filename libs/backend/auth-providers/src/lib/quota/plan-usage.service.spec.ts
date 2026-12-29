@@ -2953,6 +2953,37 @@ describe('stale reading provenance', () => {
     });
   });
 
+  it('does not cache a sign-out that occurs during an Antigravity read', async () => {
+    const h = harness();
+    const target = {
+      providerId: 'antigravity',
+      ownerRef: quotaOwnerRefFromKey(antigravityCliStoreOwnerKey()),
+    };
+    const marker = join(suiteEvidenceHome, '.gemini', 'google_accounts.json');
+    const reader = jest.fn(async () => {
+      unlinkSync(marker);
+      return {
+        status: 'available' as const,
+        windows: [],
+        windowSetEstablished: false,
+      };
+    });
+    (
+      h.service as unknown as { readers: Record<string, PlanUsageReader> }
+    ).readers.antigravity = reader;
+    expect((await h.service.getOwnerSnapshot(target)).statusReason).toBe(
+      'cli-not-signed-in',
+    );
+    writeFileSync(marker, JSON.stringify({ active: 'synthetic-account' }));
+    reader.mockImplementation(async () => ({
+      status: 'available' as const,
+      windows: [],
+      windowSetEstablished: false,
+    }));
+    expect((await h.service.getOwnerSnapshot(target)).status).toBe('available');
+    expect(reader).toHaveBeenCalledTimes(2);
+  });
+
   it('retires cached and ledger Antigravity quota immediately when profile evidence disappears', async () => {
     const root = mkdtempSync(join(tmpdir(), 'agy-retire-'));
     const profileDir = join(root, '.gemini');
@@ -3027,6 +3058,15 @@ describe('stale reading provenance', () => {
       });
       expect(retired.staleSince).toBeUndefined();
       expect(h.ledger.snapshotFor(ownerRef.key)?.windows ?? []).toEqual([]);
+
+      writeFileSync(
+        accountFile,
+        JSON.stringify({ active: 'synthetic-account' }),
+      );
+      shouldReadLive = true;
+      const signedInAgain = await h.service.getOwnerSnapshot(target);
+      expect(signedInAgain.status).toBe('available');
+      expect(signedInAgain.windows.length).toBeGreaterThan(0);
     } finally {
       if (previousHome === undefined) delete process.env['HOME'];
       else process.env['HOME'] = previousHome;
