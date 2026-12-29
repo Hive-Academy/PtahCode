@@ -22,6 +22,7 @@
     "lint:all": "nx run-many -t lint",
     "lint:fix": "nx run-many -t lint --fix",
     "verify": "node scripts/verify.mjs",
+    "preflight": "node scripts/preflight.mjs",
     "typecheck:affected": "nx affected -t typecheck ",
     "typecheck:webview": "nx run ptah-extension-webview:typecheck",
     "typecheck:shared": "nx run shared:typecheck",

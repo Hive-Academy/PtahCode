@@ -160,6 +160,7 @@ jobs:
         run: |
           npm run test:scripts
           node --test scripts/jest-cache.test.mjs
+          node --test scripts/preflight.test.mjs
           node --test scripts/perf/clean-stale-nx.test.mjs
           node --test scripts/seo/check-site.test.mjs
 

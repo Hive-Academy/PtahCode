@@ -1,0 +1,488 @@
+#!/usr/bin/env node
+// Fast CI guards and whole-tree guard specs in one local run. The pre-push
+// hook runs it, so these failures do not cost a CI cycle.
+//
+//   npm run preflight                        all guards
+//   npm run preflight -- --list              print the guards
+//   npm run preflight -- --only a,b          selected guards only
+//   npm run preflight -- --skip-specs        no whole-tree specs
+//
+// PTAH_PREFLIGHT_PARALLEL sets how many guards run at once (default 2).
+// PTAH_PREFLIGHT_TIMEOUT_SEC stops a command that runs longer (default 300).
+// The log of each guard is .ptah/tmp/preflight/<guard>.log.
+//
+// The run takes one slot of the verify lock (scripts/verify.mjs) unless this
+// process tree already holds one. scripts/preflight.test.mjs fails when CI
+// gets a guard line that is in neither a guard here nor its CI-only list.
+
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  writeSync,
+} from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import { observeExit, stopWithFallback } from './lib/kill-tree.mjs';
+import { isLinkedWorktree, nxChildEnv } from './verify-nx-env.mjs';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const LOG_DIR = path.join(ROOT, '.ptah', 'tmp', 'preflight');
+const TAIL_LINES = 40;
+const KILL_GRACE_MS = 10_000;
+const NX = 'node_modules/.bin/nx run';
+
+// Specs that read files outside their own Nx project (Nx does not hash those
+// files, and related-test runs do not select the specs), plus the guard specs
+// that scan a whole tree. Add a new one here.
+export const WHOLE_TREE_SPECS = [
+  'apps/ptah-electron/src/config/local-production-build.spec.ts',
+  'apps/ptah-electron/src/config/mac-microphone.spec.ts',
+  'apps/ptah-electron/src/config/package-contents.spec.ts',
+  'apps/ptah-electron/src/config/packaged-deps.spec.ts',
+  'apps/ptah-electron/src/config/publish-release-rerun.spec.ts',
+  'apps/ptah-electron/src/config/renderer-cache-key.spec.ts',
+  'apps/ptah-electron/src/config/sandbox-runtime-packaging.spec.ts',
+  'apps/ptah-electron/src/config/worker-host-packaging.spec.ts',
+  'apps/ptah-electron/src/di/desktop-control-composition.spec.ts',
+  // Not apps/ptah-electron/src/di/pi/pi-composition.spec.ts: it reads only the
+  // root CLAUDE.md, and its file-watch timing tests fail on a busy machine.
+  'apps/ptah-electron/src/di/pi/pi-prompt.spec.ts',
+  'apps/ptah-electron/src/di/surface-composition.spec.ts',
+  'apps/ptah-electron/src/di/usage-reconciliation-composition.spec.ts',
+  'apps/ptah-electron/src/remote-access/browser/asset-parity.spec.ts',
+  'apps/ptah-electron/src/remote-access/browser/bridge.spec.ts',
+  'apps/ptah-electron/src/remote-access/remote-response-secrets.spec.ts',
+  // Not apps/ptah-electron/src/windows/shell-csp.spec.ts: it starts a real
+  // Electron window, which CI runs under xvfb.
+  'apps/ptah-extension-webview/src/app/app.routes.spec.ts',
+  'apps/ptah-extension-webview/src/app/design-tokens.spec.ts',
+  'apps/ptah-extension-webview/src/app/git-window/git-window.config.spec.ts',
+  'apps/ptah-extension-webview/src/app/glass-roles.spec.ts',
+  'apps/ptah-extension-webview/src/app/glass-scrim.spec.ts',
+  'apps/ptah-extension-webview/src/app/motion-presets.spec.ts',
+  'apps/ptah-extension-webview/src/app/no-alpha-base-content.spec.ts',
+  'apps/ptah-extension-webview/src/app/setup-wizard-entry.spec.ts',
+  'apps/ptah-extension-webview/src/app/status-badge-contrast.spec.ts',
+  'apps/ptah-extension-webview/src/app/surface-message-routing.spec.ts',
+  'apps/ptah-extension-webview/src/app/theme-boot-lists.spec.ts',
+  'apps/ptah-landing-page/src/app/no-alpha-base-content.spec.ts',
+  'libs/backend/agent-generation/src/lib/services/generation-prompt-rules.spec.ts',
+  'libs/backend/agent-sdk/src/lib/detector/no-shell-spawn.guard.spec.ts',
+  'libs/backend/agent-sdk/src/lib/detector/windows-hide-spawn.guard.spec.ts',
+  'libs/backend/agent-sdk/src/lib/permission/bot-host-denied-tools.spec.ts',
+  'libs/backend/agent-sdk/src/lib/permission/sdk-permission-mode.guard.spec.ts',
+  'libs/backend/lane-routing/src/lib/matrix/seed/capability-seed.asset.spec.ts',
+  'libs/backend/lane-routing/src/lib/route-decide.gate.spec.ts',
+  'libs/backend/lane-routing/src/lib/scoring/lane-routing.metrics.spec.ts',
+  'libs/backend/output-styles/src/lib/output-style-activation.resolver.spec.ts',
+  'libs/backend/platform-cli/src/bots-host-compatibility.spec.ts',
+  'libs/backend/platform-core/src/utils/git-direct-calls.guard.spec.ts',
+  'libs/backend/platform-core/src/utils/yaml-frontmatter-options.spec.ts',
+  'libs/backend/remote-access/src/lib/http/renderer-html.spec.ts',
+  'libs/backend/remote-access/src/lib/http/upload-endpoint.spec.ts',
+  'libs/backend/remote-access/src/lib/service/remote-access.service.spec.ts',
+  'libs/backend/rpc-handlers/src/lib/remote-access/permission-write-sites.spec.ts',
+  'libs/backend/rpc-handlers/src/lib/skills-sh/services/skill-services.spec.ts',
+  'libs/backend/settings-core/src/settings-core.spec.ts',
+  'libs/backend/task-specs/src/lib/contract.guard.spec.ts',
+  'libs/backend/vscode-core/src/api-wrappers/host-attention-ingress.spec.ts',
+  'libs/backend/vscode-core/src/testing/tokens-uniqueness.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/lane-policy-sync.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/lane-rule-single-home.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/code-outliner.adapter.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/dashboard-propose-spec.tool.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-mandate-manifest.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/skill-description-shape.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/surface-catalog-reference.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/tool-guidance-drift.spec.ts',
+  'libs/backend/vscode-lm-tools/src/lib/code-execution/vendor-roster-drift.spec.ts',
+  'libs/backend/workspace-intelligence/src/ast/grammar-manifest.spec.ts',
+  'libs/frontend/chat/src/lib/components/molecules/setup-plugins/chat-empty-state.lazy-boundary.spec.ts',
+  'libs/frontend/chat/src/lib/components/templates/electron-welcome.lazy-boundary.spec.ts',
+  'libs/frontend/declarative-dashboard/src/lib/trust-boundary.spec.ts',
+  'libs/frontend/live-voice/src/lib/engine/speech-dispatch-guard.spec.ts',
+  'libs/frontend/marketplace/src/lib/shell/marketplace-motion-key.spec.ts',
+  'libs/frontend/project-page/src/lib/type-scale.spec.ts',
+  'libs/frontend/ui/src/lib/button/button-css.spec.ts',
+  'libs/frontend/ui/src/lib/dependency-boundaries.spec.ts',
+  'libs/frontend/ui/src/lib/form-controls/form-controls-look.spec.ts',
+  'libs/frontend/ui/src/lib/foundation/list-detail.component.spec.ts',
+  'libs/frontend/ui/src/lib/surfaces/inbox-layout.component.spec.ts',
+  'libs/frontend/ui/src/lib/tokens/ptah-tokens.spec.ts',
+  'libs/shared/src/lib/providers/provider-env-vars.spec.ts',
+  'scripts/agent-usage/codex-rollout.reader.spec.ts',
+  'scripts/nav-benchmark/tasks.spec.ts',
+];
+
+/** The directory of the nearest Jest config above a spec, and that config. */
+function jestProject(spec) {
+  let dir = path.posix.dirname(spec);
+  while (dir !== '.') {
+    for (const name of ['jest.config.ts', 'jest.config.cjs']) {
+      const config = `${dir}/${name}`;
+      if (existsSync(path.join(ROOT, config))) return { dir, config };
+    }
+    dir = path.posix.dirname(dir);
+  }
+  throw new Error(`no Jest config for ${spec}`);
+}
+
+function specGuards(specs) {
+  const projects = new Map();
+  for (const spec of specs) {
+    const { dir, config } = jestProject(spec);
+    const project = projects.get(dir) ?? { config, specs: [] };
+    project.specs.push(spec);
+    projects.set(dir, project);
+  }
+  return [...projects].map(([dir, project]) => ({
+    name: `specs:${path.posix.basename(dir)}`,
+    specs: true,
+    ciCommands: [],
+    commands: [
+      [
+        'npx',
+        'jest',
+        '--config',
+        project.config,
+        '--runInBand',
+        '--coverage=false',
+        '--runTestsByPath',
+        ...project.specs,
+      ],
+    ],
+  }));
+}
+
+function mergeBase() {
+  try {
+    return execFileSync('git', ['merge-base', 'origin/main', 'HEAD'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  } catch {
+    throw new Error(
+      'no merge base with origin/main: run `git fetch origin`, then try again',
+    );
+  }
+}
+
+// `commands` is a list, or a function for values that are known only at run
+// time. `ciCommands` are the exact CI `run` lines that the guard covers.
+export const GUARDS = [
+  {
+    name: 'home-paths',
+    ciCommands: [
+      'node --test scripts/check-home-paths.test.mjs',
+      'node scripts/check-home-paths.mjs --all',
+    ],
+    commands: [
+      ['node', '--test', 'scripts/check-home-paths.test.mjs'],
+      ['node', 'scripts/check-home-paths.mjs', '--all'],
+    ],
+  },
+  {
+    // One Nx process, so the project graph is built one time.
+    name: 'repo-tools',
+    ciCommands: [
+      `${NX} di-lint:self-test`,
+      `${NX} di-lint:lint`,
+      `${NX} degradation-audit:self-test`,
+      `${NX} degradation-audit:lint`,
+      `${NX} role-census:self-test`,
+      `${NX} role-census:lint`,
+      `${NX} ui-class-audit:test`,
+      `${NX} ui-class-audit:lint`,
+    ],
+    commands: [
+      [
+        'npx',
+        'nx',
+        'run-many',
+        '-t',
+        'self-test',
+        'lint',
+        'test',
+        '-p',
+        'di-lint,degradation-audit,role-census,ui-class-audit',
+        '--parallel=2',
+      ],
+    ],
+  },
+  {
+    name: 'no-error-reporting',
+    ciCommands: [
+      'node --test scripts/check-no-error-reporting.test.mjs',
+      'node scripts/check-no-error-reporting.mjs',
+    ],
+    commands: [
+      ['node', '--test', 'scripts/check-no-error-reporting.test.mjs'],
+      ['node', 'scripts/check-no-error-reporting.mjs'],
+    ],
+  },
+  {
+    name: 'validate-skill',
+    ciCommands: ['npm run validate-skill'],
+    commands: [['npm', 'run', 'validate-skill']],
+  },
+  {
+    // This list itself: a new CI guard line fails here before CI.
+    name: 'preflight-sync',
+    ciCommands: ['node --test scripts/preflight.test.mjs'],
+    commands: [['node', '--test', 'scripts/preflight.test.mjs']],
+  },
+  {
+    name: 'landing-snapshot',
+    ciCommands: ['node --test scripts/landing/write-release-snapshot.test.mjs'],
+    commands: [
+      ['node', '--test', 'scripts/landing/write-release-snapshot.test.mjs'],
+    ],
+  },
+  {
+    name: 'task-carriers',
+    ciCommands: [
+      'node --test scripts/check-task-carrier-pr-gate.test.mjs',
+      'node scripts/check-task-carrier-pr-gate.mjs "$BASE_SHA" "$HEAD_SHA"',
+    ],
+    commands: () => [
+      ['node', '--test', 'scripts/check-task-carrier-pr-gate.test.mjs'],
+      ['node', 'scripts/check-task-carrier-pr-gate.mjs', mergeBase(), 'HEAD'],
+    ],
+  },
+  ...specGuards(WHOLE_TREE_SPECS),
+];
+
+/** Parse the flags and select the guards. Throws on an unknown guard name. */
+export function selectGuards(argv, guards = GUARDS) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      list: { type: 'boolean', default: false },
+      only: { type: 'string', multiple: true },
+      'skip-specs': { type: 'boolean', default: false },
+    },
+  });
+  const only = values.only
+    ?.flatMap((value) => value.split(','))
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const unknown = only?.filter((n) => !guards.some((g) => g.name === n)) ?? [];
+  if (unknown.length || only?.length === 0)
+    throw new Error(
+      `unknown guard in --only: ${unknown.join(', ') || '(empty)'}. See --list.`,
+    );
+  const selected = guards.filter(
+    (guard) =>
+      (!only || only.includes(guard.name)) &&
+      !(values['skip-specs'] && guard.specs),
+  );
+  if (!selected.length) throw new Error('no guard is selected');
+  return { list: values.list, guards: selected };
+}
+
+export function formatList(guards) {
+  return guards.map((guard) => guard.name).join('\n');
+}
+
+// A git hook exports these. A spec that makes a temporary repository would
+// then work on this repository instead.
+const GIT_HOOK_VARIABLES = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_PREFIX',
+];
+
+function childEnv() {
+  const { env } = nxChildEnv(
+    process.env,
+    isLinkedWorktree(path.join(ROOT, '.git'), (entry) =>
+      statSync(entry, { throwIfNoEntry: false }),
+    ),
+  );
+  for (const name of GIT_HOOK_VARIABLES) delete env[name];
+  return env;
+}
+
+/** Seconds one command may run before preflight stops it and fails the guard. */
+export function commandTimeoutSeconds(
+  raw = process.env.PTAH_PREFLIGHT_TIMEOUT_SEC,
+) {
+  const seconds = raw === undefined ? 300 : Number(raw);
+  if (!Number.isInteger(seconds) || seconds < 1)
+    throw new Error('PTAH_PREFLIGHT_TIMEOUT_SEC must be a positive integer');
+  return seconds;
+}
+
+// Live children, so a timeout or a stop signal ends their whole process tree.
+const live = new Set();
+
+function stopAll(signal) {
+  for (const child of live) stopWithFallback(child, signal);
+}
+
+function run([command, ...args], fd, env, timeoutSeconds) {
+  // Windows starts npm and npx only through a shell.
+  const shell =
+    process.platform === 'win32' && (command === 'npx' || command === 'npm');
+  return new Promise((resolve) => {
+    const child = spawn(command === 'node' ? process.execPath : command, args, {
+      cwd: ROOT,
+      env,
+      shell,
+      // On POSIX the child leads its own process group, so killTree() reaches
+      // the Jest and Nx workers too.
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', fd, fd],
+    });
+    observeExit(child);
+    live.add(child);
+    // A command that runs out of time fails, even if it then exits with 0.
+    let timedOut = false;
+    let killTimer;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      writeSync(fd, `\npreflight: stopped after ${timeoutSeconds} s\n`);
+      stopWithFallback(child);
+      killTimer = setTimeout(
+        () => stopWithFallback(child, 'SIGKILL'),
+        KILL_GRACE_MS,
+      );
+    }, timeoutSeconds * 1000);
+    const settle = (ok) => {
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      live.delete(child);
+      resolve(ok && !timedOut);
+    };
+    child.on('error', (error) => {
+      writeSync(fd, `${error.message}\n`);
+      settle(false);
+    });
+    child.on('close', (code) => settle(code === 0));
+  });
+}
+
+async function runGuard(guard, env, timeoutSeconds) {
+  const log = path.join(LOG_DIR, `${guard.name.replace(':', '-')}.log`);
+  const fd = openSync(log, 'w');
+  const start = Date.now();
+  let ok = true;
+  let retried = false;
+  try {
+    const commands =
+      typeof guard.commands === 'function' ? guard.commands() : guard.commands;
+    for (const command of commands) {
+      writeSync(fd, `$ ${command.join(' ')}\n`);
+      ok = await run(command, fd, env, timeoutSeconds);
+      // Some whole-tree spec files also hold timing tests that can fail on a
+      // busy machine. One retry keeps a flaky test from blocking a push; CI
+      // still runs every spec without this retry.
+      if (!ok && guard.specs) {
+        retried = true;
+        writeSync(
+          fd,
+          `\npreflight: retry after a failure\n$ ${command.join(' ')}\n`,
+        );
+        ok = await run(command, fd, env, timeoutSeconds);
+      }
+      if (!ok) break;
+    }
+  } catch (error) {
+    writeSync(fd, `${error.message}\n`);
+    ok = false;
+  } finally {
+    closeSync(fd);
+  }
+  const seconds = ((Date.now() - start) / 1000).toFixed(1);
+  const note = ok && retried ? ', passed on retry: see the log' : '';
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${guard.name} (${seconds} s${note})`);
+  return { guard, ok, log };
+}
+
+async function runAll(guards) {
+  const raw = process.env.PTAH_PREFLIGHT_PARALLEL;
+  const parallel = raw === undefined ? 2 : Number(raw);
+  if (!Number.isInteger(parallel) || parallel < 1)
+    throw new Error('PTAH_PREFLIGHT_PARALLEL must be a positive integer');
+  const timeoutSeconds = commandTimeoutSeconds();
+  mkdirSync(LOG_DIR, { recursive: true });
+  const env = childEnv();
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+    process.once(signal, () => {
+      stopAll(signal);
+      process.exit(1);
+    });
+  const queue = [...guards];
+  const results = [];
+  const worker = async () => {
+    for (let guard = queue.shift(); guard; guard = queue.shift())
+      results.push(await runGuard(guard, env, timeoutSeconds));
+  };
+  const start = Date.now();
+  await Promise.all(Array.from({ length: parallel }, worker));
+  const failed = results.filter((result) => !result.ok);
+  for (const { guard, log } of failed) {
+    const lines = readFileSync(log, 'utf8').trimEnd().split('\n');
+    console.log(`\n--- ${guard.name}: tail of ${path.relative(ROOT, log)}`);
+    console.log(lines.slice(-TAIL_LINES).join('\n'));
+  }
+  const seconds = ((Date.now() - start) / 1000).toFixed(1);
+  console.log(
+    `preflight: ${results.length - failed.length}/${results.length} guards passed in ${seconds} s`,
+  );
+  return failed.length ? 1 : 0;
+}
+
+/** True when this process tree can run without taking a verify-lock slot. */
+function lockCovered() {
+  // The documented escape of the pre-push hook for a wedged lock.
+  if (process.env.PTAH_SKIP_VERIFY_LOCK === '1') return true;
+  return (
+    spawnSync(process.execPath, ['scripts/verify.mjs', '--check-token'], {
+      cwd: ROOT,
+    }).status === 0
+  );
+}
+
+async function main(argv) {
+  const { list, guards } = selectGuards(argv);
+  if (list) {
+    console.log(formatList(guards));
+    return 0;
+  }
+  if (lockCovered()) return runAll(guards);
+  const locked = spawnSync(
+    process.execPath,
+    [
+      'scripts/verify.mjs',
+      '--exec',
+      '--task',
+      'preflight',
+      '--',
+      process.execPath,
+      'scripts/preflight.mjs',
+      ...argv,
+    ],
+    { cwd: ROOT, stdio: 'inherit' },
+  );
+  return locked.status ?? 1;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(`preflight: ${error.message}`);
+    process.exitCode = 2;
+  }
+}

@@ -66,6 +66,8 @@ runs every suite, so do not run the full test target after each edit.
   user asks for it or when CI cannot run.
 - Before a push, run only the inner loop above, or the focused checks below, for the files that
   changed.
+- Before a push, run `npm run preflight` (fast CI guards and whole-tree guard specs, about 1 min).
+  The pre-push hook runs it too.
 - CLI lanes do not run `npm run verify` or `nx`. Use the project’s
   `jest.config.ts` or `jest.config.cjs` for focused tests:
   `node scripts/verify.mjs --exec --task <name> -- npx jest --config <config> --runInBand --coverage=false --runTestsByPath <specs>`.
@@ -198,9 +200,9 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
     running blocks for at most 30 minutes after CI for `<sha>` ends. This bot rule does not
     apply to GitGuardian or to any other check run.
   - No confirmed defect is open.
-  Follow a merge order that the user or a program task set. A child session started with
-  `ptah_session_start` does not use this authorization: it reports to its parent that the
-  pull request is ready, and the parent merges.
+    Follow a merge order that the user or a program task set. A child session started with
+    `ptah_session_start` does not use this authorization: it reports to its parent that the
+    pull request is ready, and the parent merges.
 - It does not permit force pushes, history rewrites, branch deletion, or worktree removal.
   Keep the branch and worktree until the user authorizes cleanup. A public release or a store
   submission, such as a merge to `release/electron`, needs the explicit approval of the user

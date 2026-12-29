@@ -21,12 +21,16 @@ fi
 
 echo "🚀 Running pre-push checks..."
 
-# DI invariant check — runs on every push regardless of branch (fast, ~2s).
-# Asserts every @inject(token) resolves to a register*(token, ...) call.
-echo "🔗 Running di-lint (DI invariant check)..."
-npx nx run di-lint:lint
-if [ $? -ne 0 ]; then
-  echo "❌ di-lint failed — an @inject token has no matching registration."
+# Fast CI guards and whole-tree guard specs — run on every push regardless of
+# branch (about 1 min). See scripts/preflight.mjs. They read the working tree,
+# so uncommitted edits to tracked files can change the result.
+echo "🔎 Running preflight (CI guards and whole-tree guard specs)..."
+if ! git diff --quiet HEAD -- 2>/dev/null; then
+  echo "⚠️  Uncommitted changes to tracked files: preflight checks them too, not only the pushed commits."
+fi
+if ! node scripts/preflight.mjs; then
+  echo "❌ Preflight failed — fix the guards marked FAIL above (logs in .ptah/tmp/preflight/), then push again."
+  echo "   Run one guard again with: npm run preflight -- --only <name>"
   exit 1
 fi
 
