@@ -39,8 +39,11 @@ bwrap_args=(
 if [[ -d /tmp/.X11-unix ]]; then
   bwrap_args+=(--bind /tmp/.X11-unix /tmp/.X11-unix)
 fi
-if [[ "${XAUTHORITY:-}" == /tmp/* ]]; then
-  bwrap_args+=(--bind "$XAUTHORITY" "$XAUTHORITY")
+if [[ -n "${XAUTHORITY:-}" && -f "$XAUTHORITY" ]]; then
+  resolved=$(realpath -e -- "$XAUTHORITY")
+  if [[ "$resolved" == /tmp/* ]]; then
+    bwrap_args+=(--ro-bind "$resolved" "$resolved")
+  fi
 fi
 
 # Mask each target once, by its resolved path: /var/run and /bin are often

@@ -26,8 +26,6 @@ const UPLOAD_STORE_TS = join(
 );
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
-const OWNER_KEY = 'ptah.remote.pageOwner.v1';
-const OWNER_RELOAD_KEY = 'ptah.remote.pageOwnerReload.v1';
 const STATE_KEY = 'ptah.remote.webviewState.v1';
 const TOKEN =
   'ptr1.ABCDEFGHJKMN.dummy-token-secret-value-for-tests-only-0000000';
@@ -1577,185 +1575,6 @@ describe('upload helper (RT-06, PLAN 11)', () => {
   });
 });
 
-describe('owner claim lifecycle table', () => {
-  function leavePage(): void {
-    document.dispatchEvent(new Event('freeze'));
-    for (const cleanup of bridgeCleanups) cleanup();
-    bridgeCleanups = [];
-  }
-
-  it.each([false, true])(
-    'reload while host down preserves predecessor; newer owner=%s',
-    async (newerOwner) => {
-      load();
-      authOk();
-      const previous = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
-      leavePage();
-      jest.advanceTimersByTime(30_000);
-      const env = load();
-      env.fetch.mockRejectedValue(new Error('offline'));
-      lastSocket().serverClose(1006);
-      await flush();
-      if (newerOwner) {
-        localStorage.setItem(
-          OWNER_KEY,
-          JSON.stringify({ id: 'newer', at: Date.now() }),
-        );
-      }
-      jest.advanceTimersByTime(1000);
-      expect(FakeSocket.instances).toHaveLength(newerOwner ? 2 : 3);
-      if (newerOwner) {
-        expect(overlayTitle()).toBe('Opened on another tab or device');
-        expect(visibleAction()?.textContent).toBe('Retry');
-      } else {
-        expect(overlayTitle()).not.toBe('Opened on another tab or device');
-        authOk();
-        expect(
-          JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null').id,
-        ).not.toBe(previous.id);
-      }
-    },
-  );
-
-  it('idle owner for 11 minutes prevents a frozen second tab taking over', () => {
-    load();
-    authOk();
-    const firstTitle = document.getElementById('ptah-ro-title');
-    document.dispatchEvent(new Event('freeze'));
-    load();
-    authOk();
-    const owner = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
-    jest.advanceTimersByTime(660_000);
-    document.dispatchEvent(new Event('resume'));
-    expect(FakeSocket.instances).toHaveLength(2);
-    expect(firstTitle?.textContent).toBe('Opened on another tab or device');
-    const refreshed = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
-    expect(refreshed.id).toBe(owner.id);
-    expect(Date.now() - refreshed.at).toBeLessThan(60_000);
-  });
-
-  it.each([1009, 4400])(
-    'automatic reload %s refuses a newer owner and consumes its marker',
-    (code) => {
-      const env = load();
-      authOk();
-      lastSocket().serverClose(code);
-      localStorage.setItem(
-        OWNER_KEY,
-        JSON.stringify({ id: 'newer', at: Date.now() }),
-      );
-      jest.advanceTimersByTime(2000);
-      expect(env.location.reload).toHaveBeenCalledTimes(1);
-      leavePage();
-      load();
-      expect(FakeSocket.instances).toHaveLength(1);
-      expect(overlayTitle()).toBe('Opened on another tab or device');
-      expect(visibleAction()?.textContent).toBe('Retry');
-      leavePage();
-      load(); // The marker is one-shot: a new intentional load can take over.
-      expect(FakeSocket.instances).toHaveLength(2);
-    },
-  );
-
-  it('automatic reload with its own predecessor retries while the host is down', async () => {
-    const env = load();
-    authOk();
-    lastSocket().serverClose(1009);
-    jest.advanceTimersByTime(2000);
-    expect(env.location.reload).toHaveBeenCalledTimes(1);
-    leavePage();
-    const next = load();
-    next.fetch.mockRejectedValue(new Error('offline'));
-    lastSocket().serverClose(1006);
-    await flush();
-    jest.advanceTimersByTime(1000);
-    expect(FakeSocket.instances).toHaveLength(3);
-    authOk();
-    expect(overlayOpen()).toBe(false);
-  });
-
-  it('closed owner permits Retry now or automatic reconnect on wake after expiry', () => {
-    load();
-    authOk();
-    document.dispatchEvent(new Event('freeze'));
-    localStorage.setItem(
-      OWNER_KEY,
-      JSON.stringify({ id: 'closed-page', at: Date.now() }),
-    );
-    document.dispatchEvent(new Event('resume'));
-    expect(visibleAction()?.textContent).toBe('Retry');
-    jest.advanceTimersByTime(600_001);
-    window.dispatchEvent(new Event('focus'));
-    expect(FakeSocket.instances).toHaveLength(2);
-    authOk();
-    lastSocket().serverClose(4411);
-    for (let i = 0; i < 3; i += 1) {
-      jest.advanceTimersByTime(60_000);
-      window.dispatchEvent(new Event('focus'));
-    }
-    expect(FakeSocket.instances).toHaveLength(2);
-    visibleAction()?.click();
-    expect(FakeSocket.instances).toHaveLength(3);
-    authOk();
-    expect(overlayOpen()).toBe(false);
-  });
-
-  it.each([false, true])(
-    'write-only storage failure requires neutral Retry after freeze; prior claim=%s',
-    (priorClaim) => {
-      if (priorClaim) {
-        localStorage.setItem(
-          OWNER_KEY,
-          JSON.stringify({ id: 'previous-load', at: Date.now() }),
-        );
-      }
-      const setItem = Storage.prototype.setItem;
-      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-        this: Storage,
-        key,
-        value,
-      ) {
-        if (key === OWNER_KEY)
-          throw new DOMException('full', 'QuotaExceededError');
-        setItem.call(this, key, value);
-      });
-      load();
-      authOk();
-      document.dispatchEvent(new Event('freeze'));
-      document.dispatchEvent(new Event('resume'));
-      expect(FakeSocket.instances).toHaveLength(1);
-      expect(overlayTitle()).toBe('Cannot open the live connection to Ptah');
-      visibleAction()?.click();
-      expect(FakeSocket.instances).toHaveLength(2);
-    },
-  );
-
-  it('a claim-only stop uses neutral Retry when ownership becomes unreadable', () => {
-    load();
-    authOk();
-    document.dispatchEvent(new Event('freeze'));
-    localStorage.setItem(
-      OWNER_KEY,
-      JSON.stringify({ id: 'other-page', at: Date.now() }),
-    );
-    document.dispatchEvent(new Event('resume'));
-    expect(overlayTitle()).toBe('Opened on another tab or device');
-    const getItem = Storage.prototype.getItem;
-    jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
-      this: Storage,
-      key,
-    ) {
-      if (key === OWNER_KEY) throw new DOMException('blocked', 'SecurityError');
-      return getItem.call(this, key);
-    });
-    document.dispatchEvent(new Event('resume'));
-    expect(FakeSocket.instances).toHaveLength(1);
-    expect(overlayTitle()).toBe('Cannot open the live connection to Ptah');
-    visibleAction()?.click();
-    expect(FakeSocket.instances).toHaveLength(2);
-  });
-});
-
 describe('wake probe (A1)', () => {
   const sentPings = (socket = lastSocket()) =>
     socket.sent
@@ -1764,204 +1583,6 @@ describe('wake probe (A1)', () => {
 
   const authOkPing = (socket = lastSocket()) =>
     authOk(socket, undefined, ['ping']);
-
-  it('claims a random page id only on auth and keeps it out of socket frames', () => {
-    load();
-    expect(localStorage.getItem(OWNER_KEY)).toBeNull();
-    authOkPing();
-    const owner = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
-    expect(owner.id).toMatch(/^[0-9a-f]{32}$/);
-    expect(owner.at).toBe(Date.now());
-    window.dispatchEvent(new Event('focus'));
-    expect(lastSocket().sent.join('')).not.toContain(owner.id);
-    expect(lastSocket().sent.join('')).not.toContain(OWNER_KEY);
-  });
-
-  it('single owner freeze/resume and online reconnect stay automatic', () => {
-    load();
-    authOkPing();
-    const owner = localStorage.getItem(OWNER_KEY);
-    document.dispatchEvent(new Event('freeze'));
-    document.dispatchEvent(new Event('resume'));
-    expect(FakeSocket.instances).toHaveLength(2);
-    authOkPing();
-    expect(localStorage.getItem(OWNER_KEY)).toBe(owner);
-    jest.advanceTimersByTime(250);
-    lastSocket().serverClose(4408);
-    window.dispatchEvent(new Event('online'));
-    expect(FakeSocket.instances).toHaveLength(3);
-  });
-
-  it.each(['backoff', 'online', 'probe', 'session', 'token-refresh'])(
-    'fresh foreign owner blocks automatic %s reconnect with Retry',
-    async (route) => {
-      const env = load();
-      authOkPing();
-      const foreign = JSON.stringify({ id: 'other-page', at: Date.now() });
-      localStorage.setItem(OWNER_KEY, foreign);
-      if (route === 'probe') {
-        window.dispatchEvent(new Event('focus'));
-        jest.advanceTimersByTime(5000);
-      } else if (route === 'session') {
-        env.fetch.mockImplementation(() => sessionReply(200));
-        lastSocket().serverClose(1006);
-        await flush();
-        jest.advanceTimersByTime(1000);
-      } else if (route === 'token-refresh') {
-        localStorage.setItem(TOKEN_KEY, TOKEN + '-new');
-        lastSocket().serverClose(4401, 'revoked');
-      } else {
-        lastSocket().serverClose(4408);
-        if (route === 'online') window.dispatchEvent(new Event('online'));
-        else jest.advanceTimersByTime(1000);
-      }
-      expect(FakeSocket.instances).toHaveLength(1);
-      expect(overlayTitle()).toBe('Opened on another tab or device');
-      expect(visibleAction()?.textContent).toBe('Retry');
-      expect(localStorage.getItem(OWNER_KEY)).toBe(foreign);
-      visibleAction()?.click();
-      expect(FakeSocket.instances).toHaveLength(2);
-      authOkPing();
-      expect(localStorage.getItem(OWNER_KEY)).not.toBe(foreign);
-    },
-  );
-
-  it('rechecks an ownership-only stop after the foreign claim expires', () => {
-    load();
-    authOkPing();
-    document.dispatchEvent(new Event('freeze'));
-    localStorage.setItem(
-      OWNER_KEY,
-      JSON.stringify({ id: 'other', at: Date.now() }),
-    );
-    document.dispatchEvent(new Event('resume'));
-    expect(FakeSocket.instances).toHaveLength(1);
-    expect(visibleAction()?.textContent).toBe('Retry');
-    jest.advanceTimersByTime(600_001);
-    window.dispatchEvent(new Event('focus'));
-    expect(FakeSocket.instances).toHaveLength(2);
-  });
-
-  it('refreshes its own claim after more than ten minutes without inbound activity', () => {
-    load();
-    authOkPing();
-    const owner = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
-    jest.advanceTimersByTime(600_001);
-    lastSocket().receive({ type: 'activity' });
-    const refreshed = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
-    expect(refreshed.id).toBe(owner.id);
-    expect(Date.now() - refreshed.at).toBeLessThan(60_000);
-  });
-
-  it.each(['stale', 'malformed', 'missing-id', 'future'])(
-    '%s owner record counts as gone on automatic reconnect',
-    (kind) => {
-      load();
-      authOkPing();
-      const record =
-        kind === 'malformed'
-          ? '{'
-          : JSON.stringify({
-              id: kind === 'missing-id' ? '' : 'other-page',
-              at:
-                Date.now() +
-                (kind === 'future' ? 1 : kind === 'stale' ? -600_001 : 0),
-            });
-      localStorage.setItem(OWNER_KEY, record);
-      document.dispatchEvent(new Event('freeze'));
-      document.dispatchEvent(new Event('resume'));
-      expect(FakeSocket.instances).toHaveLength(2);
-    },
-  );
-
-  it.each([true, false])(
-    'unavailable owner storage with freeze=%s',
-    (freeze) => {
-      const getItem = Storage.prototype.getItem;
-      const setItem = Storage.prototype.setItem;
-      jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
-        this: Storage,
-        key,
-      ) {
-        if (key === OWNER_KEY)
-          throw new DOMException('blocked', 'SecurityError');
-        return getItem.call(this, key);
-      });
-      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-        this: Storage,
-        key,
-        value,
-      ) {
-        if (key === OWNER_KEY)
-          throw new DOMException('blocked', 'SecurityError');
-        setItem.call(this, key, value);
-      });
-      load();
-      authOkPing();
-      if (freeze) document.dispatchEvent(new Event('freeze'));
-      else lastSocket().serverClose(4408);
-      document.dispatchEvent(new Event('resume'));
-      expect(FakeSocket.instances).toHaveLength(freeze ? 1 : 2);
-      if (freeze) {
-        expect(overlayTitle()).toBe('Cannot open the live connection to Ptah');
-        expect(visibleAction()?.textContent).toBe('Retry');
-        visibleAction()?.click();
-        expect(FakeSocket.instances).toHaveLength(2);
-      }
-    },
-  );
-
-  it('refreshes owner on accepted pong and throttles activity refresh to 60 seconds', () => {
-    load();
-    authOkPing();
-    const initial = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
-    window.dispatchEvent(new Event('focus'));
-    jest.advanceTimersByTime(100);
-    lastSocket().receive({ type: 'remote:pong', id: 1 });
-    const pong = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
-    expect(pong.at).toBe(initial.at + 100);
-    jest.advanceTimersByTime(59_999);
-    lastSocket().receive({ type: 'activity' });
-    expect(JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null').at).toBe(
-      pong.at,
-    );
-    jest.advanceTimersByTime(1);
-    lastSocket().receive({ type: 'activity' });
-    expect(JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null').at).toBe(
-      Date.now(),
-    );
-    const foreign = JSON.stringify({ id: 'other', at: Date.now() });
-    localStorage.setItem(OWNER_KEY, foreign);
-    jest.advanceTimersByTime(60_000);
-    lastSocket().receive({ type: 'activity' });
-    expect(localStorage.getItem(OWNER_KEY)).toBe(foreign);
-    lastSocket().serverClose(4411);
-    expect(localStorage.getItem(OWNER_KEY)).toBe(foreign);
-  });
-
-  it.each(['close', 'session'])(
-    'revocation via %s removes the owner record with the token',
-    async (route) => {
-      const env = load();
-      authOkPing();
-      localStorage.setItem(
-        OWNER_KEY,
-        JSON.stringify({ id: 'foreign', at: Date.now() }),
-      );
-      sessionStorage.setItem(OWNER_RELOAD_KEY, 'previous-page');
-      if (route === 'close') lastSocket().serverClose(4401, 'revoked');
-      else {
-        env.fetch.mockImplementation(() =>
-          sessionReply(401, { reason: 'revoked' }),
-        );
-        lastSocket().serverClose(1006);
-        await flush();
-      }
-      expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
-      expect(localStorage.getItem(OWNER_KEY)).toBeNull();
-      expect(sessionStorage.getItem(OWNER_RELOAD_KEY)).toBeNull();
-    },
-  );
 
   it('coalesces a wake burst into one probe, ignores hidden wakes, and enforces 1.25 s between sends', () => {
     load();
@@ -2642,17 +2263,20 @@ describe('wake probe (A1)', () => {
       };
     }
 
-    it('tab B auth stops tab A on 4411, ignores A wakes, and keeps B live; resume after freeze requires explicit Retry to take ownership', () => {
-      window.localStorage.setItem(TOKEN_KEY, TOKEN);
-
+    function hostAuthFactory() {
       let activeHostSocket: FakeSocket | null = null;
-      const hostAuth = (sock: FakeSocket) => {
+      return (sock: FakeSocket) => {
         if (activeHostSocket && activeHostSocket !== sock) {
           activeHostSocket.serverClose(4411, 'opened-elsewhere');
         }
         activeHostSocket = sock;
         authOkPing(sock);
       };
+    }
+
+    it('stops live tab A with 4411 and Retry when tab B opens and authenticates', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
 
       const tabA = loadTab();
       hostAuth(tabA.socket);
@@ -2662,11 +2286,13 @@ describe('wake probe (A1)', () => {
       hostAuth(tabB.socket);
       expect(tabA.overlayOpen()).toBe(true);
       expect(tabA.overlayTitle()).toBe('Opened on another tab or device');
+      expect(tabA.retryButton()?.textContent).toBe('Retry');
       expect(tabB.overlayOpen()).toBe(false);
       expect(FakeSocket.instances).toHaveLength(2);
 
       // Focus, resume, and other wake events on stopped tab A open no socket; tab B stays live.
       tabA.dispatchWakeBurst();
+      jest.advanceTimersByTime(10_000);
       expect(FakeSocket.instances).toHaveLength(2);
 
       tabB.win.dispatchEvent(new Event('focus'));
@@ -2675,38 +2301,84 @@ describe('wake probe (A1)', () => {
       jest.advanceTimersByTime(10_000);
       expect(FakeSocket.instances).toHaveLength(2);
       expect(tabB.overlayOpen()).toBe(false);
+    });
 
-      // Separate freeze/resume flow: if A froze while live and B took the slot,
-      // resuming A leaves B live until A explicitly retries.
-      const tabA2 = loadTab();
-      hostAuth(tabA2.socket);
-      expect(tabB.overlayOpen()).toBe(true);
+    it('reconnects resumed tab A and stops tab B with 4411, without looping afterward', () => {
+      window.localStorage.setItem(TOKEN_KEY, TOKEN);
+      const hostAuth = hostAuthFactory();
+
+      const tabA = loadTab();
+      hostAuth(tabA.socket);
+      const closeSpy = jest.spyOn(tabA.socket, 'close');
+
+      // Tab A freezes (closes with 1000); tab B opens and authenticates.
+      tabA.doc.dispatchEvent(new Event('freeze'));
+      expect(closeSpy).toHaveBeenCalledWith(1000);
+      const tabB = loadTab();
+      hostAuth(tabB.socket);
+      expect(tabB.overlayOpen()).toBe(false);
+      expect(FakeSocket.instances).toHaveLength(2);
+
+      // Tab A resumes visible -> reconnects and displaces B with 4411 + Retry.
+      tabA.doc.dispatchEvent(new Event('resume'));
+      expect(FakeSocket.instances).toHaveLength(3);
+      const tabASocket2 = lastSocket();
+      hostAuth(tabASocket2);
+      expect(tabA.overlayOpen()).toBe(false);
+      expect(tabB.socket.readyState).toBe(3);
+      expect(tabB.overlayTitle()).toBe('Opened on another tab or device');
+      expect(tabB.retryButton()?.textContent).toBe('Retry');
+
+      // No loop: neither tab reconnects automatically again on wakes or timers.
+      tabB.dispatchWakeBurst();
+      tabA.dispatchWakeBurst();
+      jest.advanceTimersByTime(60_000);
+      tabB.dispatchWakeBurst();
+      tabA.dispatchWakeBurst();
+      expect(FakeSocket.instances).toHaveLength(3);
+      expect(sentPings(tabASocket2)).toEqual([{ type: 'remote:ping', id: 1 }]);
+      tabASocket2.receive({ type: 'remote:pong', id: 1 });
+      expect(tabA.overlayOpen()).toBe(false);
       expect(tabB.overlayTitle()).toBe('Opened on another tab or device');
 
-      tabA2.doc.dispatchEvent(new Event('freeze'));
-      const tabB2 = loadTab();
-      hostAuth(tabB2.socket);
-      expect(tabB2.overlayOpen()).toBe(false);
+      // Explicit Retry on tab B reconnects and displaces tab A, again with no loop.
+      tabB.retryButton()?.click();
+      expect(FakeSocket.instances).toHaveLength(4);
+      const tabBSocket2 = lastSocket();
+      hostAuth(tabBSocket2);
+      expect(tabB.overlayOpen()).toBe(false);
+      expect(tabA.overlayTitle()).toBe('Opened on another tab or device');
 
-      const beforeResume = FakeSocket.instances.length;
-      tabA2.doc.dispatchEvent(new Event('resume'));
-      expect(FakeSocket.instances).toHaveLength(beforeResume);
-      expect(tabA2.overlayTitle()).toBe('Opened on another tab or device');
-      expect(tabA2.retryButton()?.textContent).toBe('Retry');
-      expect(tabB2.overlayOpen()).toBe(false);
-      tabA2.dispatchWakeBurst();
-      jest.advanceTimersByTime(10_000);
-      expect(FakeSocket.instances).toHaveLength(beforeResume);
+      tabA.dispatchWakeBurst();
+      tabB.dispatchWakeBurst();
+      jest.advanceTimersByTime(60_000);
+      expect(FakeSocket.instances).toHaveLength(4);
+    });
 
-      // Explicit Retry takes over and the host closes B with 4411.
-      tabA2.retryButton()?.click();
-      expect(FakeSocket.instances).toHaveLength(beforeResume + 1);
-      hostAuth(lastSocket());
-      expect(tabA2.overlayOpen()).toBe(false);
-      expect(tabB2.socket.readyState).toBe(3);
-      expect(tabB2.overlayTitle()).toBe('Opened on another tab or device');
-      tabB2.dispatchWakeBurst();
-      expect(FakeSocket.instances).toHaveLength(beforeResume + 1);
+    it('keeps retrying when a single tab reloads while the host is down', async () => {
+      load();
+      authOkPing();
+      document.dispatchEvent(new Event('freeze'));
+      for (const cleanup of bridgeCleanups) cleanup();
+      bridgeCleanups = [];
+
+      const reloaded = load();
+      reloaded.fetch.mockRejectedValue(new Error('offline'));
+      lastSocket().serverClose(1006);
+      await flush();
+      expect(overlayTitle()).toBe('Reconnecting');
+      expect(overlayTitle()).not.toBe('Opened on another tab or device');
+
+      jest.advanceTimersByTime(1_000);
+      expect(FakeSocket.instances).toHaveLength(3);
+      lastSocket().serverClose(1006);
+      await flush();
+      expect(overlayTitle()).toBe('Reconnecting');
+
+      jest.advanceTimersByTime(2_000);
+      expect(FakeSocket.instances).toHaveLength(4);
+      authOkPing();
+      expect(overlayOpen()).toBe(false);
     });
   });
 });
