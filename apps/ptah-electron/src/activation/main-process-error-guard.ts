@@ -1,8 +1,4 @@
-import {
-  TOKENS,
-  type Logger,
-  type SentryService,
-} from '@ptah-extension/vscode-core';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { reportBootFailure, type BootProcessEvents } from './boot-trace';
 
 /** The slice of the tsyringe container the guard needs. */
@@ -30,9 +26,6 @@ export function installMainProcessErrorGuardFrom(
     }
     return installMainProcessErrorGuard(
       container.resolve<Logger>(TOKENS.LOGGER),
-      container.isRegistered(TOKENS.SENTRY_SERVICE)
-        ? container.resolve<SentryService>(TOKENS.SENTRY_SERVICE)
-        : null,
       events,
     );
   } catch (error: unknown) {
@@ -42,10 +35,13 @@ export function installMainProcessErrorGuardFrom(
   }
 }
 
-/** Keep recoverable errors visible without Electron's blocking native dialog. */
+/**
+ * Keep recoverable errors visible without Electron's blocking native dialog.
+ * Each `uncaughtException` and `unhandledRejection` reaches the local log
+ * once; when the logger itself fails, both lines go to stderr instead.
+ */
 export function installMainProcessErrorGuard(
   logger: Pick<Logger, 'error'>,
-  sentry: Pick<SentryService, 'captureException'> | null,
   events: BootProcessEvents = process,
 ): () => void {
   const report = (kind: string, value: unknown): void => {
@@ -56,20 +52,9 @@ export function installMainProcessErrorGuard(
       reportBootFailure('Post-boot error logging failed', logError);
       reportBootFailure(kind, error);
     }
-    if (kind === 'uncaughtException') {
-      try {
-        sentry?.captureException(error, {
-          errorSource: 'electron-main-uncaughtException',
-        });
-      } catch (captureError: unknown) {
-        // degradation-audit: reported - the guard must not trigger another uncaught exception.
-        reportBootFailure('Post-boot Sentry capture failed', captureError);
-      }
-    }
   };
   const onException = (error: unknown): void =>
     report('uncaughtException', error);
-  // Sentry's unhandled-rejection integration captures every rejection; a second capture can duplicate it.
   const onRejection = (reason: unknown): void =>
     report('unhandledRejection', reason);
   events.on('uncaughtException', onException);
