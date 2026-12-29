@@ -2602,6 +2602,28 @@ describe('host restart (quit close)', () => {
     );
   });
 
+  it('a reload after a quit still shows the restart text while reconnecting', () => {
+    load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    for (const cleanup of bridgeCleanups) cleanup();
+    bridgeCleanups = [];
+    FakeSocket.instances = [];
+    const env = load({ hostname: TAILNET });
+    env.fetch.mockImplementation(() => sessionReply(502));
+    lastSocket().serverClose(1006);
+    expect(overlayTitle()).toBe(RESTARTING);
+  });
+
+  it('a hostname that only starts like a loopback address keeps reason=revoked', () => {
+    const env = load({ hostname: '127.0.0.1.evil.example' });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(4401, 'revoked');
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=revoked');
+  });
+
   it('an abrupt close (1006, no frame) reconnects a tailnet device like a quit', async () => {
     const env = load({ hostname: TAILNET });
     authOk();

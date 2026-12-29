@@ -1491,7 +1491,7 @@
    * @param noAction hide the action (O8 while the automatic reload runs)
    */
   function showOverlay(stateId, reason, meta, noAction) {
-    if (stateId === 'reconnecting' && hostQuit) stateId = 'restarting';
+    if (stateId === 'reconnecting' && hostQuitSeen()) stateId = 'restarting';
     const def = STATES[stateId];
     if (!def || !document.body) return;
     if (!overlay) overlay = buildOverlay();
