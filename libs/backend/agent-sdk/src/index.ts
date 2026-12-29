@@ -243,6 +243,34 @@ export {
   isCronMutatingTool,
   type CronMutatingToolBaseName,
 } from './lib/permission/cron-tool-policy';
+export {
+  BOT_RUN_POLICY_PROVIDER_TOKEN,
+  botPolicyInitialLevel,
+  type BotRunPolicyLookup,
+  type BotRunPolicyLookupIds,
+  type BotRunPolicyProvider,
+} from './lib/permission/bot-run-policy.provider';
+export {
+  BOT_HOST_DENIED_BUILTIN_TOOLS,
+  BOT_HOST_DENIED_MCP_BASE_NAMES,
+  BOT_HOST_DENIED_TOOLS,
+  isBotHostDeniedTool,
+  matchesBotToolEntry,
+  matchesBotToolList,
+} from './lib/permission/bot-host-denied-tools';
+export {
+  BOT_POLICY_ERROR_DENY_MESSAGE,
+  BOT_POLICY_INACTIVE_DENY_MESSAGE,
+  BOT_POLICY_NO_NEXT_CALLBACK_DENY_MESSAGE,
+  BOT_POLICY_UNAVAILABLE_DENY_MESSAGE,
+  createBotRunPolicyGate,
+  decideBotToolCall,
+  type BotRunPolicyGate,
+  type BotRunPolicyGateOptions,
+  type BotToolCallDecision,
+  type BotToolCallSeam,
+  type DecideBotToolCallInput,
+} from './lib/permission/bot-run-policy-gate';
 export type { IAuthEnvProvider } from './lib/auth-env.port';
 export {
   MODEL_DISPATCH_PROVENANCE_TAP,

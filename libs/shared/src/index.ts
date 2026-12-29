@@ -20,6 +20,8 @@ export * from './lib/types/rpc.types';
 export { isValidSpacePath } from './mcp-apps-contracts/space-path';
 export * from './lib/types/rpc-bots.types';
 export * from './lib/types/rpc-bots.schemas';
+export * from './lib/types/rpc-bots-conversation.types';
+export * from './lib/types/rpc-bots-conversation.schemas';
 export * from './lib/types/rpc/machine-security-profile';
 export * from './lib/types/source-slug';
 export * from './lib/types/sdk-hook.types';

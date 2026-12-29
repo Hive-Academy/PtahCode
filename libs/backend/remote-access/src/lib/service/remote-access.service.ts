@@ -690,6 +690,9 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         Promise.all([
           this.closing,
           this.admission.settled(budgetMs),
+          // Queued store writes (last-seen saves, expiry and revocation saves) settle before quit returns.
+          this.devices.drain(),
+          this.settings.drain(),
           clean ? this.queue.run(() => this.exposure.cleanup()) : undefined,
         ]),
         new Promise<void>((resolve) => {

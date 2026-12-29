@@ -395,10 +395,14 @@ function splitStatements(sql: string): string[] {
   const statements: string[] = [];
   let buffer = '';
   let inTriggerBody = false;
+  let inTriggerHeader = false;
   for (const line of noComments.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (/CREATE TRIGGER/i.test(trimmed) && /\bBEGIN\b\s*$/i.test(trimmed)) {
+    if (/CREATE TRIGGER/i.test(trimmed)) inTriggerHeader = true;
+    // The header can span lines (WHEN clause); BEGIN may sit on its own line.
+    if (inTriggerHeader && /\bBEGIN\b\s*$/i.test(trimmed)) {
       inTriggerBody = true;
+      inTriggerHeader = false;
     }
     buffer += line + '\n';
     if (inTriggerBody) {

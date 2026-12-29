@@ -89,6 +89,11 @@ import { configRuntimeControls } from './config-runtime-controls';
 import { isTierAlias, savedModelOption } from './config-saved-model-option';
 import { modelPickerGroups } from './model-picker-groups';
 import { providerSessionModelOptions } from './config-provider-session-models';
+import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BOT_SESSION_OWNED_MESSAGE,
+  type BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
 
 /**
  * RPC handlers for configuration operations
@@ -146,6 +151,11 @@ export class ConfigRpcHandlers {
     ),
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspace?: IWorkspaceProvider,
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, { isOptional: true })
+    private readonly botOwnershipGuard: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    > | null = null,
   ) {}
 
   /**
@@ -249,6 +259,9 @@ export class ConfigRpcHandlers {
             startsWithClaude: model.startsWith('claude-'),
           },
         );
+        if (sessionId) {
+          await this.assertSessionConfigMutable(sessionId);
+        }
         if (sessionId && this.runtimeControls) {
           await this.runtimeControls.setModel(sessionId, model, { applyTo });
         } else {
@@ -274,6 +287,13 @@ export class ConfigRpcHandlers {
 
         return { model };
       } catch (error) {
+        if (
+          error instanceof RpcUserError &&
+          (error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+        ) {
+          throw error;
+        }
         this.logger.error(
           'RPC: config:model-switch failed',
           error instanceof Error ? error : new Error(String(error)),
@@ -415,9 +435,18 @@ export class ConfigRpcHandlers {
     tx: GuardTransaction,
   ): Promise<ConfigAutopilotToggleResult> {
     try {
+      const resolvedTargetSessionId = await this.resolveAutopilotTargetSession(
+        params?.sessionId,
+      );
+      // Bot RPCs are host only, so a remote caller must not change the live
+      // permission level of a bot session either. The owner of the session
+      // may still do it on the host.
+      if (tx.source.kind === 'remote' && resolvedTargetSessionId) {
+        await this.assertSessionConfigMutable(resolvedTargetSessionId);
+      }
       let checkedTarget: SessionId | undefined;
       this.permissionGuard.evaluate(tx, 'config:autopilot-toggle', () => {
-        checkedTarget = this.autopilotTargetSession(params?.sessionId);
+        checkedTarget = resolvedTargetSessionId;
         return {
           workspace: this.requireWorkspace(),
           params,
@@ -453,9 +482,7 @@ export class ConfigRpcHandlers {
 
       const effectiveLevel = enabled ? permissionLevel : 'ask';
       const targetSessionId =
-        tx.source.kind === 'remote'
-          ? checkedTarget
-          : this.autopilotTargetSession(params.sessionId);
+        tx.source.kind === 'remote' ? checkedTarget : resolvedTargetSessionId;
       // An unnamed target is not the choice of the user for that session, so
       // the change applies to it live and is not stored as its level.
       const source = params.sessionId ? undefined : ('live-only' as const);
@@ -604,7 +631,14 @@ export class ConfigRpcHandlers {
 
       return { enabled, permissionLevel };
     } catch (error) {
-      if (error instanceof RemotePermissionRefusal) throw error;
+      if (
+        error instanceof RemotePermissionRefusal ||
+        (error instanceof RpcUserError &&
+          (error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE'))
+      ) {
+        throw error;
+      }
       this.logger.error(
         'RPC: config:autopilot-toggle failed',
         error instanceof Error ? error : new Error(String(error)),
@@ -655,12 +689,55 @@ export class ConfigRpcHandlers {
    *   An empty string counts as omitted: `??` alone kept it, and the
    *   truthiness check after it discarded it, so the fallback never fired.
    */
-  private autopilotTargetSession(
+  private async resolveAutopilotTargetSession(
     sessionId: ConfigAutopilotToggleParams['sessionId'],
-  ): SessionId | undefined {
+  ): Promise<SessionId | undefined> {
     if (sessionId === null) return undefined;
     if (sessionId) return sessionId;
-    return this.sdkAdapter.getActiveSessionIds()[0];
+    for (const candidateId of this.sdkAdapter.getActiveSessionIds()) {
+      if (!(await this.isBotOwnedSession(candidateId))) {
+        return candidateId;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Refuse live/persisted config mutations (model, effort) for bot-owned
+   * sessions so their resolved run configuration stays immutable.
+   */
+  private async assertSessionConfigMutable(
+    sessionId: SessionId,
+  ): Promise<void> {
+    if (this.botOwnershipGuard) {
+      await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
+    }
+    if (this.lifecycle?.find(sessionId)?.config?.botId !== undefined) {
+      throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
+    }
+  }
+
+  private async isBotOwnedSession(sessionId: SessionId): Promise<boolean> {
+    if (this.lifecycle?.find(sessionId)?.config?.botId !== undefined) {
+      return true;
+    }
+    if (!this.botOwnershipGuard) {
+      return false;
+    }
+    try {
+      await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
+      return false;
+    } catch (error) {
+      // degradation-audit: reported — implicit global toggle skips bot-owned or unverified sessions instead of mutating them
+      if (
+        error instanceof RpcUserError &&
+        (error.errorCode === 'BOT_SESSION_OWNED' ||
+          error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+      ) {
+        return true;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -697,6 +774,13 @@ export class ConfigRpcHandlers {
           null;
         return { enabled, permissionLevel, sessionPermissionLevel };
       } catch (error) {
+        if (
+          error instanceof RpcUserError &&
+          (error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+        ) {
+          throw error;
+        }
         this.logger.error(
           'RPC: config:autopilot-get failed',
           error instanceof Error ? error : new Error(String(error)),
@@ -1064,6 +1148,13 @@ export class ConfigRpcHandlers {
           effort: parseEffortLevel(effortRaw),
         };
       } catch (error) {
+        if (
+          error instanceof RpcUserError &&
+          (error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+        ) {
+          throw error;
+        }
         this.logger.error(
           'RPC: config:effort-get failed',
           error instanceof Error ? error : new Error(String(error)),
@@ -1124,6 +1215,9 @@ export class ConfigRpcHandlers {
           effort,
           sessionId: sessionId ?? null,
         });
+        if (sessionId) {
+          await this.assertSessionConfigMutable(sessionId);
+        }
 
         if (sessionId && this.runtimeControls) {
           await this.runtimeControls.setEffort(sessionId, effort, { applyTo });
@@ -1146,7 +1240,9 @@ export class ConfigRpcHandlers {
       } catch (error) {
         if (
           error instanceof RpcUserError &&
-          error.errorCode === 'PROVIDER_SESSION_UNSUPPORTED_OPTION'
+          (error.errorCode === 'PROVIDER_SESSION_UNSUPPORTED_OPTION' ||
+            error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE')
         )
           throw error;
         this.logger.error(

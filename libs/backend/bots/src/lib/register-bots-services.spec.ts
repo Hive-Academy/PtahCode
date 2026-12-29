@@ -3,15 +3,18 @@ import {
   BotRepositoryError,
   PERSISTENCE_TOKENS,
   type BotRepository,
+  type BotRunRepository,
 } from '@ptah-extension/persistence-sqlite';
 import { type BotScope, type BotDefinition } from '@ptah-extension/shared';
 import {
   BotApplicationService,
   type BotRetentionParticipant,
 } from './bot-application.service';
+import { BotConversationService } from './bot-conversation.service';
 import {
   BOTS_TOKENS,
   type BotCatalogPort,
+  type BotSessionHostPort,
   type BotSourceReaderPort,
   type BotWorkspaceAuthorizationPort,
 } from './bot-ports';
@@ -322,5 +325,223 @@ describe('registerBotsServices', () => {
       code: 'PERSISTENCE_UNAVAILABLE',
       message: 'Bot storage is unavailable.',
     });
+  });
+
+  it('registers BOTS_TOKENS.CONVERSATION lazily and wires BotRunRetentionParticipant when BOT_RUN_REPOSITORY is bound', async () => {
+    const child = container.createChildContainer();
+    const repository = fakeRepository();
+    const runRepository = {
+      countRuns: jest.fn(() => ({ total: 2, active: 0, rollingOver: 0 })),
+      purgeInTransaction: jest.fn(() => ({
+        runsRemoved: 2,
+        linksRemoved: 1,
+        conversationsRemoved: 1,
+      })),
+    } as unknown as BotRunRepository;
+    const sessionHost: BotSessionHostPort = {
+      resolve: async () => ({
+        ok: true,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        model: 'claude-sonnet-4-6',
+        hostDeny: [],
+      }),
+      start: async () => ({ started: true }),
+      send: async () => ({ sent: true }),
+      retireForRevision: async () => undefined,
+      interruptTurn: async () => true,
+      end: async () => undefined,
+      contextUsage: () => null,
+      summarize: async () => ({ ok: true, text: 'summary' }),
+      subscribe: () => () => undefined,
+    };
+    const memoryOwner: BotRetentionParticipant = {
+      ownsMemory: true,
+      inspect: () => ({
+        memory: 0,
+        history: 0,
+        activeWork: false,
+        supported: true,
+      }),
+      applyInTransaction: () => ({ memoryRemoved: 0 }),
+    };
+
+    bindPorts(child, repository);
+    child.registerInstance(
+      PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
+      runRepository,
+    );
+    child.registerInstance(BOTS_TOKENS.SESSION_HOST, sessionHost);
+    child.registerInstance(BOTS_TOKENS.RETENTION_PARTICIPANT, memoryOwner);
+
+    registerBotsServices(child, { newId: () => ID });
+    expect(child.isRegistered(BOTS_TOKENS.CONVERSATION)).toBe(true);
+    expect(runRepository.countRuns).not.toHaveBeenCalled();
+
+    const conversation = child.resolve<BotConversationService>(
+      BOTS_TOKENS.CONVERSATION,
+    );
+    expect(conversation).toBeInstanceOf(BotConversationService);
+    expect(child.resolve(BOTS_TOKENS.CONVERSATION)).toBe(conversation);
+    conversation.dispose();
+
+    const app = child.resolve<BotApplicationService>(BOTS_TOKENS.APPLICATION);
+    const rows = new Map<string, BotDefinition>();
+    repository.get = (id) => {
+      const def = rows.get(id);
+      return def ? { raw: def, definition: def, diagnostics: [] } : null;
+    };
+    repository.save = (def) => {
+      rows.set(def.id, def);
+      return { changed: true, definition: def };
+    };
+    repository.delete = (id, _scope, _rev, retention, hooks = []) => {
+      for (const hook of hooks) hook(id, retention);
+      rows.delete(id);
+      return { revisionsRemoved: 1, imagesRemoved: 0 };
+    };
+    await app.create({
+      definition: {
+        name: 'Wired',
+        instructions: 'Text',
+        scope: { kind: 'user' },
+      },
+    });
+    const deleted = await app.delete({
+      id: ID,
+      expectedRevision: 1,
+      retention: { memory: 'keep', history: 'purge' },
+    });
+    expect(deleted.removed.history).toBe(3);
+    expect(runRepository.purgeInTransaction).toHaveBeenCalledWith(ID, {
+      memory: 'keep',
+      history: 'purge',
+    });
+  });
+
+  it('reports executionAvailable only when conversation, session host, and BOT_RUN_REPOSITORY are registered', async () => {
+    const child = container.createChildContainer();
+    const repository = fakeRepository();
+    const rows = new Map<string, BotDefinition>();
+    repository.list = (scope) =>
+      [...rows.values()]
+        .filter((def) => JSON.stringify(def.scope) === JSON.stringify(scope))
+        .map((def) => ({ raw: def, definition: def, diagnostics: [] }));
+    repository.get = (id, scope) => {
+      const def = rows.get(id);
+      return def && JSON.stringify(def.scope) === JSON.stringify(scope)
+        ? { raw: def, definition: def, diagnostics: [] }
+        : null;
+    };
+    repository.save = (def) => {
+      rows.set(def.id, def);
+      return { changed: true, definition: def };
+    };
+    bindPorts(child, repository);
+    registerBotsServices(child, { newId: () => ID });
+
+    const app = child.resolve<BotApplicationService>(BOTS_TOKENS.APPLICATION);
+    await app.create({
+      definition: {
+        name: 'Readiness',
+        instructions: 'Text',
+        scope: { kind: 'user' },
+      },
+    });
+    expect((await app.list({ workspaceRoot: ROOT })).executionAvailable).toBe(
+      false,
+    );
+    expect((await app.get({ id: ID }, [ROOT])).executionAvailable).toBe(false);
+
+    const resolveSpy = jest.spyOn(child, 'resolve');
+    const sessionHost = {
+      resolve: jest.fn(),
+      start: jest.fn(),
+      send: jest.fn(),
+      retireForRevision: jest.fn(),
+      interruptTurn: jest.fn(),
+      end: jest.fn(),
+      contextUsage: jest.fn(),
+      summarize: jest.fn(),
+      subscribe: jest.fn(() => () => undefined),
+    } as unknown as BotSessionHostPort;
+    child.registerInstance(BOTS_TOKENS.SESSION_HOST, sessionHost);
+    expect((await app.list({ workspaceRoot: ROOT })).executionAvailable).toBe(
+      false,
+    );
+
+    child.registerInstance(
+      PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
+      {} as BotRunRepository,
+    );
+    expect((await app.list({ workspaceRoot: ROOT })).executionAvailable).toBe(
+      true,
+    );
+    expect((await app.get({ id: ID }, [ROOT])).executionAvailable).toBe(true);
+    expect(app.isExecutionAvailable()).toBe(true);
+    expect(resolveSpy).not.toHaveBeenCalledWith(BOTS_TOKENS.CONVERSATION);
+    expect(resolveSpy).not.toHaveBeenCalledWith(BOTS_TOKENS.SESSION_HOST);
+  });
+
+  it('honors an explicit executionAvailable=false override in list/get and isExecutionAvailable while keeping conversation resolvable', async () => {
+    const child = container.createChildContainer();
+    const repository = fakeRepository();
+    const rows = new Map<string, BotDefinition>();
+    repository.list = (scope) =>
+      [...rows.values()]
+        .filter((def) => JSON.stringify(def.scope) === JSON.stringify(scope))
+        .map((def) => ({ raw: def, definition: def, diagnostics: [] }));
+    repository.get = (id, scope) => {
+      const def = rows.get(id);
+      return def && JSON.stringify(def.scope) === JSON.stringify(scope)
+        ? { raw: def, definition: def, diagnostics: [] }
+        : null;
+    };
+    repository.save = (def) => {
+      rows.set(def.id, def);
+      return { changed: true, definition: def };
+    };
+    const sessionHost = {
+      resolve: jest.fn(),
+      start: jest.fn(),
+      send: jest.fn(),
+      retireForRevision: jest.fn(),
+      interruptTurn: jest.fn(),
+      end: jest.fn(),
+      contextUsage: jest.fn(),
+      summarize: jest.fn(),
+      subscribe: jest.fn(() => () => undefined),
+    } as unknown as BotSessionHostPort;
+    bindPorts(child, repository);
+    child.registerInstance(BOTS_TOKENS.SESSION_HOST, sessionHost);
+    child.registerInstance(
+      PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
+      {} as BotRunRepository,
+    );
+
+    registerBotsServices(child, {
+      newId: () => ID,
+      executionAvailable: false,
+    });
+
+    const app = child.resolve<BotApplicationService>(BOTS_TOKENS.APPLICATION);
+    await app.create({
+      definition: {
+        name: 'Disabled Execution',
+        instructions: 'Text',
+        scope: { kind: 'user' },
+      },
+    });
+    expect(app.isExecutionAvailable()).toBe(false);
+    expect((await app.list({ workspaceRoot: ROOT })).executionAvailable).toBe(
+      false,
+    );
+    expect((await app.get({ id: ID }, [ROOT])).executionAvailable).toBe(false);
+
+    const conversation = child.resolve<BotConversationService>(
+      BOTS_TOKENS.CONVERSATION,
+    );
+    expect(conversation).toBeInstanceOf(BotConversationService);
+    conversation.dispose();
   });
 });
