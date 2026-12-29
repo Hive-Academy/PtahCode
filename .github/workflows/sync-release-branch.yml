@@ -1,5 +1,6 @@
-# Sync a release/* branch to main through a pull request, then dispatch its
-# pipeline. Never force pushes.
+# Open a pull request that syncs a release/* branch to main. This workflow
+# NEVER merges: a person merges the pull request by hand after review, and
+# starts the deploy/publish workflow by hand afterwards. Never force pushes.
 #
 # WHY THIS EXISTS
 # The release branches carry no unique work -- they are deploy triggers that
@@ -49,20 +50,32 @@
 # simply behind -- is pushed to a throwaway
 # `sync/release-<target>-<run_id>-<run_attempt>` branch, and a PR is opened
 # into release/<target> with the subject
-# `chore(release): resync release/<target> with main`. When trigger_pipeline
-# is true the PR is merged with method `merge` (the only method the ruleset
-# allows); when it is false the PR is left open and nothing else happens.
+# `chore(release): resync release/<target> with main @ <short main SHA>`.
 # The PR head carries main's tree at the pinned main SHA, re-verified before
-# the PR is opened and, after a merge, on the release branch itself.
+# the PR is opened.
 #
-# The merge runs with RELEASE_TOKEN, not GITHUB_TOKEN: GITHUB_TOKEN cannot
-# bypass the ruleset, so the merge needs a token whose actor has ruleset
-# bypass (`gh pr merge --admin`) or an approved review (auto-merge fallback,
-# waited on for a bounded time). That token's push DOES trigger the release
-# branch workflows: deploy-docs and deploy-landing have no head-commit guard,
-# while publish-electron skips a `chore(release):` head commit. The explicit
-# pipeline dispatch at the end stays the guaranteed path, and may duplicate a
-# push-triggered docs/landing run, which their concurrency groups cancel.
+# WHAT THIS WORKFLOW NEVER DOES
+# It never merges the pull request: no `gh pr merge` of any kind, no
+# administrator bypass, no auto-merge. It never pushes to release/*. It never
+# dispatches a deploy, publish or store workflow (deploy-docs, deploy-landing
+# and publish-electron are started by hand by the project owner after the PR
+# has been reviewed and merged by hand).
+#
+# STALE PULL REQUESTS
+# Every run uses a new sync branch, so an earlier sync PR would stay open
+# pinned to an older main SHA, and merging it after a newer one would move
+# release/<target> back to older content. Before opening a new PR, the run
+# closes every other open sync PR for the same target and deletes its branch.
+#
+# TOKENS
+# Checkout, the push of the throwaway sync branch and the closing of stale
+# PRs use the default GITHUB_TOKEN (job permissions: contents write,
+# pull-requests write). No credential is persisted in .git/config. A push made
+# with GITHUB_TOKEN does not trigger other workflows on the sync branch.
+# RELEASE_TOKEN is handed to ONE step only, the one that creates the PR:
+# pull requests created with GITHUB_TOKEN do not trigger pull_request
+# workflows, so the required checks of the `release` ruleset would never
+# start on them. RELEASE_TOKEN is never given to a merge step (there is none).
 name: Sync Release Branch
 
 on:
@@ -76,20 +89,6 @@ on:
           - landing
           - docs
           - electron
-      trigger_pipeline:
-        description: 'Merge the sync pull request and dispatch the deploy/publish workflow (false: only open the pull request)'
-        required: false
-        type: boolean
-        default: true
-      bump:
-        description: 'Version bump (electron only, ignored otherwise)'
-        required: false
-        type: choice
-        options:
-          - patch
-          - minor
-          - major
-        default: patch
       discard_release_only_changes:
         description: >-
           Default false fails closed and prints the conflicting files and
@@ -107,19 +106,40 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
   sync:
+    if: github.repository == 'Hive-Academy/PtahCode'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Least privilege for the one job: contents to push the throwaway sync
+    # branch (and delete superseded ones), pull-requests to close superseded
+    # sync PRs. No actions: write -- this workflow dispatches nothing.
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.RELEASE_TOKEN }}
+          # Default GITHUB_TOKEN, and nothing written to .git/config: the next
+          # step hands git an in-memory credential for this run only.
+          persist-credentials: false
+
+      - name: Configure git credentials for this run only
+        env:
+          GITHUB_TOKEN_VALUE: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          AUTH="$(printf 'x-access-token:%s' "$GITHUB_TOKEN_VALUE" | base64 -w0)"
+          echo "::add-mask::$AUTH"
+          {
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader"
+            echo "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $AUTH"
+          } >> "$GITHUB_ENV"
 
       - name: Build the sync commit for release/${{ inputs.target }}
         id: sync
@@ -302,6 +322,31 @@ jobs:
           fi
           echo ":white_check_mark: \`$SYNC_BRANCH\` ($SYNC_SHA) carries main's tree ($MAIN_SHA)." >> "$GITHUB_STEP_SUMMARY"
 
+      # Only the sync branch of a PREVIOUS run can be stale: the current run
+      # has not opened its PR yet. Closing deletes the superseded throwaway
+      # branch too. Runs even when nothing needs syncing, because then every
+      # older sync PR is moot.
+      - name: Close superseded sync pull requests for release/${{ inputs.target }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: release/${{ inputs.target }}
+          PREFIX: sync/release-${{ inputs.target }}-
+          CURRENT: ${{ steps.sync.outputs.sync_branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          STALE="$(gh pr list --base "$BRANCH" --state open --limit 100 --json number,headRefName,isCrossRepository \
+            | jq -r --arg p "$PREFIX" --arg c "$CURRENT" '.[] | select((.isCrossRepository | not) and (.headRefName | startswith($p)) and .headRefName != $c) | .number')"
+          for NUM in $STALE; do
+            echo "Closing superseded sync pull request #$NUM."
+            gh pr close "$NUM" --delete-branch --comment "Superseded by a newer run of the Sync Release Branch workflow: $RUN_URL. Merging an older sync pull request could move $BRANCH back to older content." \
+              || echo "::warning::Could not close #$NUM; close it by hand."
+          done
+
+      # RELEASE_TOKEN is used here and nowhere else. A PR opened with
+      # GITHUB_TOKEN does not trigger pull_request workflows, so the checks the
+      # `release` ruleset requires would never start on it. This step only
+      # creates a PR; nothing in this workflow merges it.
       - name: Open the sync pull request into release/${{ inputs.target }}
         id: pr
         if: steps.sync.outputs.nothing_to_do != 'true'
@@ -311,11 +356,10 @@ jobs:
           SYNC_BRANCH: ${{ steps.sync.outputs.sync_branch }}
           MAIN_SHA: ${{ steps.sync.outputs.main_sha }}
           DISCARD: ${{ inputs.discard_release_only_changes }}
-          TRIGGER: ${{ inputs.trigger_pipeline }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          SUBJECT="chore(release): resync $BRANCH with main"
+          SUBJECT="chore(release): resync $BRANCH with main @ ${MAIN_SHA:0:10}"
           PR_NUMBER="$(gh pr list --head "$SYNC_BRANCH" --base "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$PR_NUMBER" ]; then
             BODY_FILE="$RUNNER_TEMP/sync-pr.md"
@@ -325,7 +369,11 @@ jobs:
 
           - The head commit's tree is exactly main's tree at the pinned SHA above.
           - discard_release_only_changes: $DISCARD
-          - trigger_pipeline: $TRIGGER (the PR is merged automatically only when true)
+
+          This workflow never merges. Review this pull request and merge it by
+          hand. Start the deploy/publish workflow by hand after the merge.
+          A newer run closes this pull request if it is superseded; do not merge
+          an older sync pull request after a newer one exists.
 
           Do not edit this branch by hand; $SYNC_BRANCH is a throwaway sync branch.
           EOF
@@ -336,120 +384,9 @@ jobs:
           echo "subject=$SUBJECT" >> "$GITHUB_OUTPUT"
           echo "Pull request #$PR_NUMBER: $(gh pr view "$PR_NUMBER" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Merge the sync pull request
-        id: merge
-        if: inputs.trigger_pipeline && steps.pr.outputs.number != ''
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
-          SYNC_SHA: ${{ steps.sync.outputs.sync_sha }}
-          SUBJECT: ${{ steps.pr.outputs.subject }}
-        run: |
-          set -euo pipefail
-          STATE="$(gh pr view "$PR_NUMBER" --json state --jq .state)"
-          if [ "$STATE" = "MERGED" ]; then
-            echo "PR #$PR_NUMBER is already merged."
-            echo "merged=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$STATE" != "OPEN" ]; then
-            echo "::error::PR #$PR_NUMBER is $STATE, not open."
-            exit 1
-          fi
-
-          # GitHub computes mergeability asynchronously after a PR is opened;
-          # merging while it is still UNKNOWN fails spuriously.
-          MERGEABLE=""
-          for _ in $(seq 1 12); do
-            MERGEABLE="$(gh pr view "$PR_NUMBER" --json mergeable --jq .mergeable)"
-            if [ "$MERGEABLE" != "UNKNOWN" ]; then break; fi
-            sleep 5
-          done
-          if [ "$MERGEABLE" = "CONFLICTING" ]; then
-            echo "::error::PR #$PR_NUMBER cannot be merged (conflicting head)."
-            exit 1
-          fi
-
-          if gh pr merge "$PR_NUMBER" --merge --admin --match-head-commit "$SYNC_SHA" --subject "$SUBJECT"; then
-            echo "merged=true" >> "$GITHUB_OUTPUT"
-            echo "Merged PR #$PR_NUMBER with administrator privileges." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          echo "::warning::PR #$PR_NUMBER could not be admin-merged; enabling auto-merge instead."
-          if ! gh pr merge "$PR_NUMBER" --merge --auto --subject "$SUBJECT"; then
-            echo "::error::Could not merge or enable auto-merge on PR #$PR_NUMBER; it stays open."
-            exit 1
-          fi
-
-          # Auto-merge waits for the ruleset's review requirement. Wait a
-          # bounded time so a merge that does happen is verified and dispatched
-          # below, and fail closed (PR stays open) instead of hanging the job.
-          DEADLINE=$((SECONDS + 300))
-          while :; do
-            STATE="$(gh pr view "$PR_NUMBER" --json state --jq .state)"
-            case "$STATE" in
-              MERGED) break ;;
-              CLOSED)
-                echo "::error::PR #$PR_NUMBER was closed without merging."
-                exit 1
-                ;;
-            esac
-            if [ "$SECONDS" -ge "$DEADLINE" ]; then
-              echo "::error::PR #$PR_NUMBER is still open after 5 minutes (auto-merge waits for the ruleset's review). It stays open with auto-merge enabled; the pipeline was not dispatched."
-              exit 1
-            fi
-            sleep 15
-          done
-          echo "merged=true" >> "$GITHUB_OUTPUT"
-          echo "Auto-merge merged PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Verify release/${{ inputs.target }} now matches main exactly
-        if: steps.merge.outputs.merged == 'true'
-        env:
-          BRANCH: release/${{ inputs.target }}
-          MAIN_SHA: ${{ steps.sync.outputs.main_sha }}
-        run: |
-          set -euo pipefail
-          git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
-          MAIN_TREE="$(git rev-parse "${MAIN_SHA}^{tree}")"
-          BRANCH_TREE="$(git rev-parse "origin/$BRANCH^{tree}")"
-          if [ "$MAIN_TREE" != "$BRANCH_TREE" ]; then
-            echo "::error::$BRANCH still differs from main ($MAIN_SHA) after the merge."
-            git diff --stat "$MAIN_SHA" "origin/$BRANCH"
-            exit 1
-          fi
-          echo ":white_check_mark: \`$BRANCH\` matches main ($MAIN_SHA) exactly." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Delete the merged sync branch
-        if: steps.merge.outputs.merged == 'true'
-        env:
-          SYNC_BRANCH: ${{ steps.sync.outputs.sync_branch }}
-        run: git push origin --delete "$SYNC_BRANCH" || echo "::warning::Could not delete $SYNC_BRANCH; it can be removed by hand."
-
       - name: Report the open pull request
-        if: steps.pr.outputs.number != '' && steps.merge.outputs.merged != 'true'
+        if: steps.pr.outputs.number != ''
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: |
-          echo ":information_source: Pull request #$PR_NUMBER is open and was not merged. Merge it by hand when its review is done, or re-run with trigger_pipeline=true." >> "$GITHUB_STEP_SUMMARY"
-
-      # A push made with GITHUB_TOKEN does not trigger other workflows, so the
-      # deploy/publish job that listens on `push: release/*` will NOT fire on
-      # its own. Dispatch it explicitly. (The PR merge above is made with
-      # RELEASE_TOKEN and may already trigger docs/landing; their concurrency
-      # groups cancel the duplicate.)
-      - name: Dispatch the pipeline for release/${{ inputs.target }}
-        if: inputs.trigger_pipeline && (steps.merge.outputs.merged == 'true' || steps.sync.outputs.nothing_to_do == 'true')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET: ${{ inputs.target }}
-          BUMP: ${{ inputs.bump }}
-        run: |
-          set -euo pipefail
-          case "$TARGET" in
-            landing)  gh workflow run deploy-landing.yml  --ref "release/landing" ;;
-            docs)     gh workflow run deploy-docs.yml     --ref "release/docs" ;;
-            electron) gh workflow run publish-electron.yml --ref "release/electron" -f "bump=$BUMP" ;;
-          esac
-          echo "Dispatched the pipeline for release/$TARGET." >> "$GITHUB_STEP_SUMMARY"
+          echo ":information_source: Pull request #$PR_NUMBER is open. This workflow never merges it and dispatches no pipeline: review it, merge it by hand, then start the deploy/publish workflow by hand." >> "$GITHUB_STEP_SUMMARY"

@@ -22,19 +22,30 @@ Restructure only `.github/workflows/sync-release-branch.yml`:
    `sync/release-<target>-<run_id>-<run_attempt>` branch instead of `release/<target>`.
 2. Open a PR into `release/<target>` titled
    `chore(release): resync release/<target> with main`.
-3. Merge it with method `merge` and that subject only when `trigger_pipeline` is true;
-   with `trigger_pipeline=false`, open the PR (left open) and stop.
+3. Stop there: the workflow only OPENS the pull request. It never merges (no
+   administrator bypass, no auto-merge, no merge step), never pushes to `release/*`, and
+   never dispatches `publish-electron`, `deploy-docs`, `deploy-landing` or any store
+   workflow. A person merges the PR by hand after review and starts the deploy/publish
+   workflow by hand. The `trigger_pipeline` and `bump` inputs are removed.
 4. Keep the fail-closed / discard semantics of #1662 and the pinned-main-SHA
    verification of #1665.
-5. Document the token assumption the merge relies on.
+5. Close superseded sync PRs of the same target (and delete their branches) before
+   opening a new one, so an older sync PR cannot be merged after a newer one.
+6. Least privilege: checkout and the sync-branch push use the default `GITHUB_TOKEN`
+   with `persist-credentials: false`; `RELEASE_TOKEN` is passed only to the step that
+   creates the PR. The job carries `contents: write` and `pull-requests: write` only,
+   and runs only in `Hive-Academy/PtahCode`.
+7. Document the token assumption the PR creation relies on.
 
 Nothing else in the repository changes.
 
 ## Verification done locally
 
-- `js-yaml` parses the workflow; all 8 `run:` blocks pass `bash -n`.
-- The sync step (unchanged except its final push) was exercised against real throwaway
-  git repositories in Git Bash - 21 checks across 7 scenarios: fast-forward, already at
+- The workflow parses as YAML and every `run:` block passes `bash -n`.
+- `grep -nE -- '--admin|--auto|gh workflow run|publish-electron'` on the workflow matches
+  only comments that explain the absence.
+- The sync step (unchanged except for how git is authenticated) was exercised against real
+  throwaway git repositories in an earlier revision of this task: fast-forward, already at
   main, same tree with different history, release-only drift (fail closed), discard
   rebuild, real conflict (fail closed), identical trees after both sides changed.
 - No workflow/scripts test exists for GitHub Actions YAML in this repository
@@ -42,12 +53,15 @@ Nothing else in the repository changes.
 
 ## What only a real dispatch can verify
 
-- That `RELEASE_TOKEN` can merge (ruleset bypass via `--admin`, or auto-merge after a
-  review), and the exact ruleset requirements on `release/*`.
-- That `gh pr merge --auto --subject` is accepted by the installed gh.
-- Whether the merge push triggers deploy-docs / deploy-landing (assumed: yes, it is a
-  PAT push), and that publish-electron skips the `chore(release):` merge subject.
-- That the release branch's tree equals main's after the merge (the workflow checks it,
-  but it cannot run here).
+- That `RELEASE_TOKEN` can create a pull request into `release/*`, and that the PR gets its
+  required checks (a PR created with `GITHUB_TOKEN` would not trigger `pull_request`
+  workflows).
+- That `GITHUB_TOKEN` (`contents: write`) may push the throwaway `sync/*` branch when the
+  synced tree changes files under `.github/workflows/`. A token without the `workflows`
+  permission can be refused for such a push. If it is, the failure is loud and the push
+  step must use `RELEASE_TOKEN` (documented fallback; a person decides).
+- That the ruleset's required checks can be satisfied on a PR into `release/*`.
+- That the release branch's tree equals main's after a person merges the PR (the PR head is
+  verified against the pinned main SHA before the PR is opened).
 
 Recorded in decisions.md and the PR body.

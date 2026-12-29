@@ -9,8 +9,8 @@ updated: '2026-12-16T00:00:00.000Z'
 description: >-
   Issue #1668: the release ruleset requires a pull request and GITHUB_TOKEN
   cannot bypass it, so the sync workflow must push its sync commit to a
-  throwaway branch, open a PR into release/<target>, and merge it only when
-  trigger_pipeline is true.
+  throwaway branch and open a PR into release/<target>. It never merges the
+  PR and never dispatches a deploy or publish workflow; a person does both.
 labels:
   - ci
   - release
