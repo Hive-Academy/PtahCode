@@ -52,8 +52,10 @@ function totalHiddenCount(
  *   a `<pre>` (never markdown, never `[innerHTML]`, no links) isolated from
  *   trusted Ptah labels and action buttons.
  * - "Accept skill" stays disabled until the user explicitly opens the full
- *   content for that exact `draftId` + `contentHash`, when `conflict !== 'none'`,
- *   and on remote clients (`VSCodeService.isRemoteClient`).
+ *   content for that exact `draftId` + `contentHash`, and when
+ *   `conflict !== 'none'`.
+ * - Remote clients (`VSCodeService.isRemoteClient`) load nothing and show no
+ *   drafts section: the host keeps drafts on the desktop.
  * - Neither action button is autofocused or styled as a primary default.
  */
 @Component({
@@ -361,17 +363,7 @@ function totalHiddenCount(
                   </button>
                 </div>
 
-                @if (isRemoteClient()) {
-                  <p
-                    [id]="'skill-draft-accept-help-' + draft.draftId"
-                    class="text-xs text-base-content-muted"
-                    data-testid="skill-draft-remote-note"
-                  >
-                    Accept this skill on your desktop.
-                  </p>
-                } @else if (
-                  draft.conflict === 'none' && !hasOpenedContent(draft)
-                ) {
+                @if (draft.conflict === 'none' && !hasOpenedContent(draft)) {
                   <p
                     [id]="'skill-draft-accept-help-' + draft.draftId"
                     class="text-xs text-base-content-muted"
@@ -522,7 +514,11 @@ export class SkillDraftsReviewComponent {
     destroyRef.onDestroy(() => {
       this.destroyed = true;
     });
-    this.store.mount(destroyRef);
+    // A remote device cannot read, discard or accept drafts: the host refuses
+    // those methods for it, so the section stays hidden and nothing is loaded.
+    if (!this.isRemoteClient()) {
+      this.store.mount(destroyRef);
+    }
 
     effect(() => {
       if (!this.loading()) {
@@ -586,7 +582,9 @@ export class SkillDraftsReviewComponent {
         this.sectionError.set(null);
         this.successMessage.set(null);
         this.retryingLoadError.set(null);
-        void this.store.load();
+        if (!this.isRemoteClient()) {
+          void this.store.load();
+        }
       });
     }
   }
@@ -695,10 +693,7 @@ export class SkillDraftsReviewComponent {
   }
 
   protected acceptHelpId(draft: HarnessSkillDraftView): string | null {
-    if (
-      this.isRemoteClient() ||
-      (draft.conflict === 'none' && !this.hasOpenedContent(draft))
-    ) {
+    if (draft.conflict === 'none' && !this.hasOpenedContent(draft)) {
       return `skill-draft-accept-help-${draft.draftId}`;
     }
     return null;

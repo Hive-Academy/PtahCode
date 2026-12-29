@@ -135,6 +135,8 @@ it.each([
   'harness:apply',
   'harness:create-skill',
   'harness:skill-draft-accept',
+  'harness:skill-draft-discard',
+  'harness:skill-drafts-list',
   'harness:repairBlocked',
   'harness:set-skill-selection',
   'wizard:install-skills-with-consent',
@@ -268,12 +270,12 @@ it('classifies every catalog method once and preserves the expected totals', () 
     counts[verdict.allow ? 'allowed' : verdict.errorCode]++;
   }
   expect(counts).toEqual({
-    allowed: 385,
+    allowed: 383,
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
     // Plus seven host-only bot conversation methods (Bots phase 2b) and the
-    // host-only skill draft accept.
-    HOST_ONLY: 219,
+    // three host-only skill draft methods.
+    HOST_ONLY: 221,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });
@@ -466,8 +468,6 @@ it.each([
   'agent:permissionResponse',
   'file:viewContent',
   'workspace:switch',
-  'harness:skill-drafts-list',
-  'harness:skill-draft-discard',
 ])('still allows %s for the remote chat flow', (method) =>
   expect(
     checkRemoteRpc(

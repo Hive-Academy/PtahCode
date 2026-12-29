@@ -2171,12 +2171,6 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'harness:get-skill-selection': drive(harness, {
       selectedSkillIds: [skill.id],
     }),
-    'harness:skill-drafts-list': drive(harness, { drafts: [] }),
-    'harness:skill-draft-discard': drive(
-      harness,
-      { discarded: false },
-      { draftId: id },
-    ),
     'harness:workflow-prompt': drive(
       harness,
       { prompt: 'Configure' },

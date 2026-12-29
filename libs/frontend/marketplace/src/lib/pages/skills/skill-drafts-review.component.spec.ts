@@ -355,26 +355,27 @@ describe('SkillDraftsReviewComponent', () => {
     expect(acceptBtn.disabled).toBe(false);
   });
 
-  it('disables Accept with desktop-only text on a remote client while keeping Discard enabled', async () => {
+  it('loads nothing and shows no drafts section or error on a remote client', async () => {
     vscodeStub.isRemoteClient = true;
     const draft = makeDraft();
     responders.set('harness:skill-drafts-list', () => ok({ drafts: [draft] }));
     await mount();
 
-    await click(must(q('[data-testid="skill-draft-toggle-content"]')));
-
-    const acceptBtn = must(
-      q<HTMLButtonElement>('[data-testid="skill-draft-accept"]'),
+    workspaceGeneration.set(1);
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: {
+          type: 'harness:skill-drafts-changed',
+          payload: { draftId: draft.draftId },
+        },
+      }),
     );
-    const discardBtn = must(
-      q<HTMLButtonElement>('[data-testid="skill-draft-discard"]'),
-    );
+    await settle();
 
-    expect(acceptBtn.disabled).toBe(true);
-    expect(discardBtn.disabled).toBe(false);
-    expect(
-      q('[data-testid="skill-draft-remote-note"]')?.textContent?.trim(),
-    ).toBe('Accept this skill on your desktop.');
+    expect(calls).toEqual([]);
+    expect(q('[data-testid="skill-drafts-review"]')).toBeNull();
+    expect(q('[data-testid="skill-drafts-load-error"]')).toBeNull();
+    expect(q('[data-testid="skill-drafts-retry"]')).toBeNull();
   });
 
   it('sends draftId and contentHash on Accept, shows success, reloads drafts, and refreshes inventory', async () => {
