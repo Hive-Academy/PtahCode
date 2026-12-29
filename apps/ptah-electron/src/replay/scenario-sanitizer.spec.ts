@@ -1165,17 +1165,71 @@ describe('scenario-sanitizer (B5)', () => {
 
 describe('task folder replay methods', () => {
   it('keeps the task digest response and sanitizes workspace paths in its text', () => {
-    const { scenario } = sanitizeScenario({
-      rpc: { 'tasks:getDigest': { digest: { task: { title: 'See /Users/alice/work/project' } } } },
-      timeline: [],
-    }, { id: 'task-digest' });
+    const { scenario } = sanitizeScenario(
+      {
+        rpc: {
+          'tasks:getDigest': {
+            digest: { task: { title: 'See /Users/alice/work/project' } },
+          },
+        },
+        timeline: [],
+      },
+      { id: 'task-digest' },
+    );
     expect(scenario.rpc['tasks:getDigest']).toHaveProperty('digest.task.title');
-    expect(JSON.stringify(scenario.rpc['tasks:getDigest'])).not.toContain('/Users/alice');
+    expect(JSON.stringify(scenario.rpc['tasks:getDigest'])).not.toContain(
+      '/Users/alice',
+    );
   });
 
   it('permits bounded read-only task methods', () => {
-    expect(DEFAULT_ALLOWED_RPC_METHODS.has('tasks:readFolderMarkdown')).toBe(true);
-    expect(DEFAULT_ALLOWED_RPC_METHODS.has('tasks:listFolderEntries')).toBe(true);
+    expect(DEFAULT_ALLOWED_RPC_METHODS.has('tasks:readFolderMarkdown')).toBe(
+      true,
+    );
+    expect(DEFAULT_ALLOWED_RPC_METHODS.has('tasks:listFolderEntries')).toBe(
+      true,
+    );
   });
 });
 
+describe('skill drafts replay sanitization', () => {
+  it('replaces harness:skill-drafts-list draft content with the file content placeholder even for plain prose', () => {
+    const { scenario } = sanitizeScenario(
+      {
+        rpc: {
+          'harness:skill-drafts-list': {
+            drafts: [
+              {
+                draftId: 'draft-1',
+                skillId: 'house-style',
+                name: 'House Style',
+                description: 'Repository coding style guidance',
+                scope: 'workspace',
+                workspaceRoot: '/home/amun/private-client-repo',
+                workspaceName: 'private-client-repo',
+                destinationPath:
+                  '/home/amun/private-client-repo/.ptah/plugins/ptah-harness-house-style/skills/house-style/SKILL.md',
+                allowedTools: ['Read'],
+                content:
+                  'Always run unit tests and check formatting before opening a pull request.',
+                contentHash: 'a'.repeat(64),
+                hiddenCharacters: [],
+                proposedBy: { kind: 'agent', sessionId: 'sess-1' },
+                createdAt: '2026-01-01T00:00:00.000Z',
+                conflict: 'none',
+              },
+            ],
+          },
+        },
+        timeline: [],
+      },
+      { id: 'skill-drafts-list' },
+    );
+
+    const listed = scenario.rpc['harness:skill-drafts-list'] as {
+      drafts: Array<{ content: string }>;
+    };
+    expect(listed.drafts).toHaveLength(1);
+    expect(listed.drafts[0].content).toBe(PLACEHOLDER_FILE_CONTENT);
+  });
+});

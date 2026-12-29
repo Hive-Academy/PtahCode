@@ -448,6 +448,7 @@ const FILE_CONTENT_RPC_METHODS = new Set([
   'git:reviewFile',
   'git:stashShow',
   'git:reviewChanges',
+  'harness:skill-drafts-list',
 ]);
 
 const DIFF_FIELD_NAMES = new Set(['diff', 'patch', 'rawDiff', 'unifiedDiff']);

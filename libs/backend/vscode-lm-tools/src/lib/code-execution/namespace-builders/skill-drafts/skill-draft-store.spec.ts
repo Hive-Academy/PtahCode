@@ -8,6 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'fs';
+import { open as fsOpen, unlink as fsUnlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import * as path from 'path';
 import {
@@ -15,6 +16,7 @@ import {
   checkSkillDraftConflict,
   computeSkillDraftContentHash,
   MAX_SKILL_DRAFT_CONTENT_BYTES,
+  MAX_SKILL_DRAFTS_STORED,
   renderHarnessSkillMarkdown,
   SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
   SKILL_DRAFT_CHANGED_ERROR_MESSAGE,
@@ -22,9 +24,12 @@ import {
   SkillDraftRefusalError,
   SkillDraftStore,
   TOO_MANY_SKILL_DRAFTS_MESSAGE,
+  TOO_MANY_SKILL_DRAFTS_PER_SESSION_MESSAGE,
+  TOO_MANY_SKILL_DRAFTS_STORED_MESSAGE,
   validateAllowedTools,
   verifySkillDraftHash,
   writeHarnessSkillSource,
+  type SkillDraftRecord,
 } from './skill-draft-store';
 
 describe('SkillDraftStore & writeHarnessSkillSource', () => {
@@ -188,7 +193,7 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
     }
     await expect(
       store.save(makeSaveInput({ skillId: 'skill-5', sessionId: 'sess-a' })),
-    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_MESSAGE);
+    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_PER_SESSION_MESSAGE);
 
     // Replacing an existing draft in the same session does not exceed the 5-draft limit.
     await expect(
@@ -225,7 +230,18 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
 
     await expect(
       store.save(makeSaveInput({ skillId: 'null-skill-5', sessionId: null })),
-    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_MESSAGE);
+    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_PER_SESSION_MESSAGE);
+
+    // Session limit spans workspaces and uses the session-specific message.
+    await expect(
+      store.save(
+        makeSaveInput({
+          skillId: 'null-skill-ws-b',
+          workspaceRoot: workspaceB,
+          sessionId: null,
+        }),
+      ),
+    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_PER_SESSION_MESSAGE);
 
     // A draft from a named session is still accepted when total drafts < 20.
     await expect(
@@ -539,7 +555,7 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
     expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
-      message: TOO_MANY_SKILL_DRAFTS_MESSAGE,
+      message: TOO_MANY_SKILL_DRAFTS_PER_SESSION_MESSAGE,
     });
     expect(await store.list(workspaceA)).toHaveLength(5);
   });
@@ -661,7 +677,585 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
 
     await expect(saveBPromise).rejects.toMatchObject({
       errorCode: 'SKILL_EXISTS',
+      message:
+        'A skill with this name already exists. Pick a different name, or ask the user to edit the existing skill.',
     });
     expect(await store.list(workspaceA)).toEqual([]);
+  });
+
+  it('scopes the 20-draft review queue limit per visible queue and enforces MAX_SKILL_DRAFTS_STORED', async () => {
+    expect(MAX_SKILL_DRAFTS_STORED).toBe(200);
+
+    // Fill workspaceA with 20 drafts across 4 sessions.
+    for (let i = 0; i < 20; i += 1) {
+      await store.save(
+        makeSaveInput({
+          skillId: `ws-a-${i}`,
+          scope: 'workspace',
+          workspaceRoot: workspaceA,
+          sessionId: `sess-a-${Math.floor(i / 5)}`,
+        }),
+      );
+    }
+
+    // A 21st draft in workspaceA is blocked.
+    await expect(
+      store.save(
+        makeSaveInput({
+          skillId: 'ws-a-20',
+          scope: 'workspace',
+          workspaceRoot: workspaceA,
+          sessionId: 'sess-a-extra',
+        }),
+      ),
+    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_MESSAGE);
+
+    // A user-scoped draft is also blocked while workspaceA already has 20 drafts.
+    await expect(
+      store.save(
+        makeSaveInput({
+          skillId: 'user-blocked-by-ws-a',
+          scope: 'user',
+          workspaceRoot: null,
+          sessionId: 'sess-u-blocked',
+        }),
+      ),
+    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_MESSAGE);
+
+    // workspaceB has an empty queue and is not blocked by workspaceA for workspace-scoped saves.
+    await expect(
+      store.save(
+        makeSaveInput({
+          skillId: 'ws-b-0',
+          scope: 'workspace',
+          workspaceRoot: workspaceB,
+          sessionId: 'sess-b-0',
+        }),
+      ),
+    ).resolves.toBeDefined();
+
+    // User-scope save counts user drafts + largest workspace draft count across workspaces.
+    const queueDir = path.join(rootDir, 'queue-mix-drafts');
+    const queueStore = new SkillDraftStore({ draftsDir: queueDir, logger });
+    for (let i = 0; i < 15; i += 1) {
+      await queueStore.save(
+        makeSaveInput({
+          skillId: `mix-ws-a-${i}`,
+          scope: 'workspace',
+          workspaceRoot: workspaceA,
+          sessionId: `sess-mix-a-${Math.floor(i / 5)}`,
+        }),
+      );
+    }
+    for (let i = 0; i < 5; i += 1) {
+      await queueStore.save(
+        makeSaveInput({
+          skillId: `mix-user-${i}`,
+          scope: 'user',
+          workspaceRoot: null,
+          sessionId: `sess-mix-u-${i}`,
+        }),
+      );
+    }
+    // workspaceA now has 15 + 5 = 20 visible drafts; a 6th user-scope save is refused.
+    await expect(
+      queueStore.save(
+        makeSaveInput({
+          skillId: 'mix-user-5',
+          scope: 'user',
+          workspaceRoot: null,
+          sessionId: 'sess-mix-u-extra',
+        }),
+      ),
+    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_MESSAGE);
+
+    // Replacing one of the existing user-scope drafts still succeeds at the 20 limit.
+    await expect(
+      queueStore.save(
+        makeSaveInput({
+          skillId: 'mix-user-0',
+          scope: 'user',
+          workspaceRoot: null,
+          sessionId: 'sess-mix-u-0',
+          content: '# updated user skill\n',
+        }),
+      ),
+    ).resolves.toBeDefined();
+
+    // workspaceB with 15 workspace drafts + 5 user drafts also reaches 20 and blocks a 16th.
+    for (let i = 0; i < 15; i += 1) {
+      await queueStore.save(
+        makeSaveInput({
+          skillId: `mix-ws-b-${i}`,
+          scope: 'workspace',
+          workspaceRoot: workspaceB,
+          sessionId: `sess-mix-b-${Math.floor(i / 5)}`,
+        }),
+      );
+    }
+    await expect(
+      queueStore.save(
+        makeSaveInput({
+          skillId: 'mix-ws-b-15',
+          scope: 'workspace',
+          workspaceRoot: workspaceB,
+          sessionId: 'sess-mix-b-extra',
+        }),
+      ),
+    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_MESSAGE);
+
+    // Overall disk cap MAX_SKILL_DRAFTS_STORED (200) still bounds total stored drafts.
+    const capDir = path.join(rootDir, 'cap-drafts');
+    const capStore = new SkillDraftStore({ draftsDir: capDir, logger });
+    mkdirSync(capDir, { recursive: true });
+    for (let w = 0; w < 10; w += 1) {
+      const ws = path.join(rootDir, `cap-ws-${w}`);
+      mkdirSync(ws, { recursive: true });
+      for (let i = 0; i < 20; i += 1) {
+        const skillId = `cap-${w}-${i}`;
+        const pluginId = `ptah-harness-${skillId}`;
+        const destinationPath = path.join(
+          ws,
+          '.ptah',
+          'plugins',
+          pluginId,
+          'skills',
+          skillId,
+          'SKILL.md',
+        );
+        const content = `# ${skillId}\n`;
+        const draftId = `draft-${w}-${i}`;
+        const record: SkillDraftRecord = {
+          draftId,
+          skillId,
+          name: skillId,
+          description: 'desc',
+          allowedTools: [],
+          scope: 'workspace',
+          workspaceRoot: ws,
+          destinationPath,
+          pluginId,
+          content,
+          proposedBy: { kind: 'agent', sessionId: `sess-${w}-${i}` },
+          createdAt: new Date().toISOString(),
+          contentHash: computeSkillDraftContentHash({
+            scope: 'workspace',
+            workspaceRoot: ws,
+            destinationPath,
+            skillId,
+            name: skillId,
+            description: 'desc',
+            allowedTools: [],
+            content,
+          }),
+        };
+        writeFileSync(
+          path.join(capDir, `${draftId}.json`),
+          JSON.stringify(record),
+          'utf8',
+        );
+      }
+    }
+    const extraWs = path.join(rootDir, 'cap-ws-extra');
+    mkdirSync(extraWs, { recursive: true });
+    await expect(
+      capStore.save(
+        makeSaveInput({
+          skillId: 'cap-201',
+          scope: 'workspace',
+          workspaceRoot: extraWs,
+          sessionId: 'sess-201',
+        }),
+      ),
+    ).rejects.toThrow(TOO_MANY_SKILL_DRAFTS_STORED_MESSAGE);
+  });
+
+  it('recovers when two drafts share a slot by preferring the newest and deleting all older duplicates on saveWithReplaced', async () => {
+    mkdirSync(draftsDir, { recursive: true });
+    const skillId = 'dup-slot';
+    const pluginId = `ptah-harness-${skillId}`;
+    const destinationPath = path.join(
+      workspaceA,
+      '.ptah',
+      'plugins',
+      pluginId,
+      'skills',
+      skillId,
+      'SKILL.md',
+    );
+    const writeRawDraft = (
+      draftId: string,
+      createdAt: string,
+      content: string,
+    ): SkillDraftRecord => {
+      const record: SkillDraftRecord = {
+        draftId,
+        skillId,
+        name: 'Dup Slot',
+        description: 'desc',
+        allowedTools: [],
+        scope: 'workspace',
+        workspaceRoot: workspaceA,
+        destinationPath,
+        pluginId,
+        content,
+        proposedBy: { kind: 'agent', sessionId: 'sess-dup' },
+        createdAt,
+        contentHash: computeSkillDraftContentHash({
+          scope: 'workspace',
+          workspaceRoot: workspaceA,
+          destinationPath,
+          skillId,
+          name: 'Dup Slot',
+          description: 'desc',
+          allowedTools: [],
+          content,
+        }),
+      };
+      writeFileSync(
+        path.join(draftsDir, `${draftId}.json`),
+        JSON.stringify(record),
+        'utf8',
+      );
+      return record;
+    };
+
+    const older = writeRawDraft(
+      'draft-older',
+      '2026-01-01T00:00:00.000Z',
+      '# older\n',
+    );
+    const newer = writeRawDraft(
+      'draft-newer',
+      '2026-01-02T00:00:00.000Z',
+      '# newer\n',
+    );
+
+    expect(await store.list(workspaceA)).toEqual([newer]);
+    expect(await store.get(older.draftId)).toBeNull();
+    expect(await store.get(newer.draftId)).toEqual(newer);
+    expect(
+      await store.acceptExclusive(older.draftId, async (draft) => draft),
+    ).toBeNull();
+
+    // Tie-break on identical createdAt matches list sort (smaller draftId wins).
+    const tieTime = '2026-01-03T00:00:00.000Z';
+    const tieWinner = writeRawDraft('draft-aaa', tieTime, '# tie-a\n');
+    const tieLoser = writeRawDraft('draft-zzz', tieTime, '# tie-z\n');
+    expect(await store.list(workspaceA)).toEqual([tieWinner]);
+    expect(await store.get(tieLoser.draftId)).toBeNull();
+    expect(await store.get(tieWinner.draftId)).toEqual(tieWinner);
+
+    const replacement = await store.saveWithReplaced(
+      makeSaveInput({
+        skillId,
+        workspaceRoot: workspaceA,
+        content: '# final\n',
+      }),
+    );
+
+    expect(replacement.replacedDraftIds.sort()).toEqual(
+      [
+        older.draftId,
+        newer.draftId,
+        tieWinner.draftId,
+        tieLoser.draftId,
+      ].sort(),
+    );
+    expect(await store.list(workspaceA)).toEqual([replacement.draft]);
+    for (const id of replacement.replacedDraftIds) {
+      expect(existsSync(path.join(draftsDir, `${id}.json`))).toBe(false);
+    }
+  });
+
+  it('writeHarnessSkillSource unlinks SKILL.md if writing or closing fails after open and preserves existing file on EEXIST', async () => {
+    const draft = await store.save(
+      makeSaveInput({
+        skillId: 'atomic-skill',
+        workspaceRoot: workspaceA,
+      }),
+    );
+
+    // 1. Write failure after open('wx') creates the file: file is unlinked and error is rethrown.
+    const writeError = Object.assign(new Error('ENOSPC: no space'), {
+      code: 'ENOSPC',
+    });
+    await expect(
+      writeHarnessSkillSource(draft, {
+        currentWorkspaceRoot: workspaceA,
+        ptahHomeDir,
+        open: async (filePath, flags, mode) => {
+          const realHandle = await fsOpen(filePath, flags, mode);
+          return {
+            writeFile: jest.fn().mockRejectedValueOnce(writeError),
+            close: () => realHandle.close(),
+          } as unknown as Awaited<ReturnType<typeof fsOpen>>;
+        },
+      }),
+    ).rejects.toThrow('ENOSPC: no space');
+    expect(existsSync(draft.destinationPath)).toBe(false);
+
+    // 2. Close failure after open('wx') and write: file is unlinked and error is rethrown.
+    const closeError = Object.assign(new Error('EIO: close failed'), {
+      code: 'EIO',
+    });
+    await expect(
+      writeHarnessSkillSource(draft, {
+        currentWorkspaceRoot: workspaceA,
+        ptahHomeDir,
+        open: async (filePath, flags, mode) => {
+          const realHandle = await fsOpen(filePath, flags, mode);
+          return {
+            writeFile: realHandle.writeFile.bind(realHandle),
+            close: async () => {
+              await realHandle.close();
+              throw closeError;
+            },
+          } as unknown as Awaited<ReturnType<typeof fsOpen>>;
+        },
+      }),
+    ).rejects.toThrow('EIO: close failed');
+    expect(existsSync(draft.destinationPath)).toBe(false);
+
+    // 3. EEXIST from open maps to SKILL_EXISTS and never unlinks the existing file.
+    mkdirSync(path.dirname(draft.destinationPath), { recursive: true });
+    writeFileSync(draft.destinationPath, '# keep existing', 'utf8');
+    await expect(
+      writeHarnessSkillSource(draft, {
+        currentWorkspaceRoot: workspaceA,
+        ptahHomeDir,
+      }),
+    ).rejects.toMatchObject({
+      errorCode: 'SKILL_EXISTS',
+      message: SKILL_EXISTS_ERROR_MESSAGE,
+    });
+    expect(readFileSync(draft.destinationPath, 'utf8')).toBe('# keep existing');
+  });
+
+  it('removes older same-slot records on discard and accept while never removing newer ones', async () => {
+    mkdirSync(draftsDir, { recursive: true });
+    const skillId = 'cleanup-slot';
+    const pluginId = `ptah-harness-${skillId}`;
+    const destinationPath = path.join(
+      workspaceA,
+      '.ptah',
+      'plugins',
+      pluginId,
+      'skills',
+      skillId,
+      'SKILL.md',
+    );
+    const writeRaw = (
+      draftId: string,
+      createdAt: string,
+      content: string,
+    ): SkillDraftRecord => {
+      const record: SkillDraftRecord = {
+        draftId,
+        skillId,
+        name: 'Cleanup Slot',
+        description: 'desc',
+        allowedTools: [],
+        scope: 'workspace',
+        workspaceRoot: workspaceA,
+        destinationPath,
+        pluginId,
+        content,
+        proposedBy: { kind: 'agent', sessionId: 'sess-cleanup' },
+        createdAt,
+        contentHash: computeSkillDraftContentHash({
+          scope: 'workspace',
+          workspaceRoot: workspaceA,
+          destinationPath,
+          skillId,
+          name: 'Cleanup Slot',
+          description: 'desc',
+          allowedTools: [],
+          content,
+        }),
+      };
+      writeFileSync(
+        path.join(draftsDir, `${draftId}.json`),
+        JSON.stringify(record),
+        'utf8',
+      );
+      return record;
+    };
+
+    // 1. Discarding the newest draft removes older same-slot files too -> list() empty.
+    const olderA = writeRaw(
+      'slot-older-a',
+      '2026-01-01T00:00:00.000Z',
+      '# a1\n',
+    );
+    const newerA = writeRaw(
+      'slot-newer-a',
+      '2026-01-02T00:00:00.000Z',
+      '# a2\n',
+    );
+    expect(await store.discard(newerA.draftId)).toBe(true);
+    expect(await store.list(workspaceA)).toEqual([]);
+    expect(existsSync(path.join(draftsDir, `${olderA.draftId}.json`))).toBe(
+      false,
+    );
+    expect(existsSync(path.join(draftsDir, `${newerA.draftId}.json`))).toBe(
+      false,
+    );
+
+    // 2. Discarding an older draft never removes a newer same-slot file.
+    const olderB = writeRaw(
+      'slot-older-b',
+      '2026-01-01T00:00:00.000Z',
+      '# b1\n',
+    );
+    const newerB = writeRaw(
+      'slot-newer-b',
+      '2026-01-02T00:00:00.000Z',
+      '# b2\n',
+    );
+    expect(await store.discard(olderB.draftId)).toBe(true);
+    expect(await store.list(workspaceA)).toEqual([newerB]);
+    expect(existsSync(path.join(draftsDir, `${olderB.draftId}.json`))).toBe(
+      false,
+    );
+    expect(existsSync(path.join(draftsDir, `${newerB.draftId}.json`))).toBe(
+      true,
+    );
+
+    // 3. Accept discard callback removes both the accepted newest draft and older same-slot files -> list() empty.
+    const olderC = writeRaw(
+      'slot-older-c',
+      '2026-01-01T00:00:00.000Z',
+      '# c1\n',
+    );
+    const accepted = await store.acceptExclusive(
+      newerB.draftId,
+      async (loaded, discardDraft) => {
+        expect(loaded?.draftId).toBe(newerB.draftId);
+        return discardDraft();
+      },
+    );
+    expect(accepted).toBe(true);
+    expect(await store.list(workspaceA)).toEqual([]);
+    expect(existsSync(path.join(draftsDir, `${olderC.draftId}.json`))).toBe(
+      false,
+    );
+    expect(existsSync(path.join(draftsDir, `${newerB.draftId}.json`))).toBe(
+      false,
+    );
+  });
+
+  it('logs and succeeds in saveWithReplaced when deleting superseded or duplicate drafts fails with a non-ENOENT error', async () => {
+    mkdirSync(draftsDir, { recursive: true });
+    const skillId = 'cleanup-warn-slot';
+    const pluginId = `ptah-harness-${skillId}`;
+    const destinationPath = path.join(
+      workspaceA,
+      '.ptah',
+      'plugins',
+      pluginId,
+      'skills',
+      skillId,
+      'SKILL.md',
+    );
+    const writeRaw = (
+      draftId: string,
+      createdAt: string,
+      content: string,
+    ): SkillDraftRecord => {
+      const record: SkillDraftRecord = {
+        draftId,
+        skillId,
+        name: 'Cleanup Warn Slot',
+        description: 'desc',
+        allowedTools: [],
+        scope: 'workspace',
+        workspaceRoot: workspaceA,
+        destinationPath,
+        pluginId,
+        content,
+        proposedBy: { kind: 'agent', sessionId: 'sess-warn' },
+        createdAt,
+        contentHash: computeSkillDraftContentHash({
+          scope: 'workspace',
+          workspaceRoot: workspaceA,
+          destinationPath,
+          skillId,
+          name: 'Cleanup Warn Slot',
+          description: 'desc',
+          allowedTools: [],
+          content,
+        }),
+      };
+      writeFileSync(
+        path.join(draftsDir, `${draftId}.json`),
+        JSON.stringify(record),
+        'utf8',
+      );
+      return record;
+    };
+
+    const older = writeRaw('warn-older', '2026-01-01T00:00:00.000Z', '# v1\n');
+    const newerIdentical = writeRaw(
+      'warn-newer',
+      '2026-01-02T00:00:00.000Z',
+      '# v2\n',
+    );
+
+    const eperm = Object.assign(new Error('EPERM: operation not permitted'), {
+      code: 'EPERM',
+    });
+    const warnStore = new SkillDraftStore({
+      draftsDir,
+      logger,
+      unlink: async (targetPath) => {
+        if (String(targetPath).endsWith(`${older.draftId}.json`)) {
+          throw eperm;
+        }
+        return fsUnlink(targetPath);
+      },
+    });
+
+    // 1. Identical-draft branch logs warning and returns the identical draft when duplicate unlink fails.
+    logger.warn.mockClear();
+    const identicalRes = await warnStore.saveWithReplaced(
+      makeSaveInput({
+        skillId,
+        name: 'Cleanup Warn Slot',
+        description: 'desc',
+        workspaceRoot: workspaceA,
+        content: '# v2\n',
+      }),
+    );
+    expect(identicalRes.draft.draftId).toBe(newerIdentical.draftId);
+    expect(identicalRes.replacedDraftIds).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `Failed to delete duplicate draft ${older.draftId}`,
+      ),
+      expect.objectContaining({ error: 'EPERM: operation not permitted' }),
+    );
+    expect(await warnStore.list(workspaceA)).toEqual([newerIdentical]);
+
+    // 2. Superseded cleanup branch logs warning and returns the new draft when superseded unlink fails.
+    logger.warn.mockClear();
+    const replacedRes = await warnStore.saveWithReplaced(
+      makeSaveInput({
+        skillId,
+        name: 'Cleanup Warn Slot',
+        description: 'desc',
+        workspaceRoot: workspaceA,
+        content: '# v3\n',
+      }),
+    );
+    expect(replacedRes.draft.content).toBe('# v3\n');
+    expect(replacedRes.replacedDraftIds).toEqual([newerIdentical.draftId]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `Failed to delete superseded draft ${older.draftId}`,
+      ),
+      expect.objectContaining({ error: 'EPERM: operation not permitted' }),
+    );
+    expect(await warnStore.list(workspaceA)).toEqual([replacedRes.draft]);
   });
 });

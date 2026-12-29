@@ -59,7 +59,7 @@ READ THE STATUS FIELD. Both searches return \`status\` ('ok' | 'degraded') and a
 When the user clicks Apply, Ptah materializes the configuration:
 - \`.claude/CLAUDE.md\` — the team's system prompt / guidance.
 - \`.claude/agents/*.md\` — one file per designed subagent.
-- \`~/.ptah/plugins/ptah-harness-*/skills/*/SKILL.md\` — one per entry in skills.createdSkills, written at apply time if not already installed (agent-proposed drafts from createSkill are installed when the user accepts them in Ptah Skills).
+- \`~/.ptah/plugins/ptah-harness-*/skills/*/SKILL.md\` — one per entry in skills.createdSkills, written when the user clicks Apply. This is separate from createSkill: a createSkill draft is installed only when the user accepts it in Ptah Skills, never by Apply.
 - \`.claude/skills/\` — junctions for skills that exist on disk under an enabled plugin or a ptah-harness-* plugin, PLUS every skills.sh skill installed from \`skills.selectedSkillRefs\`.
 - MCP servers — no config file is written. Every enabled mcp.servers entry you recorded WITH a transport config is recorded for this workspace, and Ptah serves it to every session and CLI lane through its own \`ptah\` MCP server.
 - \`~/.ptah/harnesses/<name>.json\` — the reusable preset.

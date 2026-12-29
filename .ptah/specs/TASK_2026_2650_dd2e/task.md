@@ -1,12 +1,14 @@
 ---
 id: TASK_2026_2650_dd2e
-status: backlog
+status: in_review
 type: BUGFIX
 title: Require approval for agent-created skills
 depends_on: []
-created: "2026-12-28T21:55:44.631Z"
-updated: "2026-12-28T21:55:44.631Z"
-description: "ptah_harness_create_skill saves a draft; the user accepts it in the Skills UI before any session can load it."
+created: '2026-12-28T21:55:44.631Z'
+updated: '2026-12-29T00:57:12.253Z'
+description: >-
+  ptah_harness_create_skill saves a draft; the user accepts it in the Skills UI
+  before any session can load it.
 estimate: M
 labels:
   - security

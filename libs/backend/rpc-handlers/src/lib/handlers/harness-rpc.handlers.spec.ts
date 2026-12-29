@@ -3971,6 +3971,87 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
       );
     });
 
+    it('harness:skill-draft-accept returns success and runs projection when draft deletion fails after SKILL.md is written', async () => {
+      await withTempPtahHome(
+        'ptah-rpc-cleanup-fail-',
+        async ({ wsDir, store, draftsDir }) => {
+          const skillId = 'cleanup-fail';
+          const pluginId = `ptah-harness-${skillId}`;
+          const dest = join(
+            wsDir,
+            '.ptah',
+            'plugins',
+            pluginId,
+            'skills',
+            skillId,
+            'SKILL.md',
+          );
+          const skillContent =
+            '---\nname: "Cleanup Fail"\nsource: harness\n---\n\n# Body\n';
+          const draft = await store.save({
+            skillId,
+            name: 'Cleanup Fail',
+            description: 'desc',
+            allowedTools: [],
+            scope: 'workspace',
+            workspaceRoot: wsDir,
+            destinationPath: dest,
+            pluginId,
+            content: skillContent,
+            sessionId: 'sess-1',
+          });
+
+          const suite = buildSuite([wsDir]);
+          const broadcastMessage = jest.fn().mockResolvedValue(undefined);
+          suite.container.__register(Symbol.for('WebviewManager'), {
+            broadcastMessage,
+          });
+          const { writeHarnessSkillSource: realWrite } = jest.requireActual(
+            '../../../../vscode-lm-tools/src/lib/code-execution/namespace-builders/skill-drafts',
+          ) as typeof import('@ptah-extension/vscode-lm-tools');
+          const writeMock = writeHarnessSkillSource as jest.MockedFunction<
+            typeof realWrite
+          >;
+          writeMock.mockImplementationOnce(async (d, opts) => {
+            const written = await realWrite(d, opts);
+            const draftPath = join(draftsDir, `${draft.draftId}.json`);
+            rmSync(draftPath);
+            mkdirSync(draftPath);
+            return written;
+          });
+          suite.handlers.register();
+
+          const res = await getHandler(
+            suite.rpc,
+            'harness:skill-draft-accept',
+          )({
+            draftId: draft.draftId,
+            contentHash: draft.contentHash,
+          });
+
+          expect(res).toMatchObject({
+            skillId,
+            skillPath: dest,
+            scope: 'workspace',
+          });
+          expect(existsSync(dest)).toBe(true);
+          expect(readFileSync(dest, 'utf8')).toBe(skillContent);
+          expect(
+            suite.harnessPropagation.propagateWithReport,
+          ).toHaveBeenCalledWith(wsDir, 'harness:skill-draft-accept');
+          expect(suite.logger.warn).toHaveBeenCalledWith(
+            '[harness] Skill accepted, but draft cleanup failed.',
+            { draftId: draft.draftId },
+          );
+          expect(broadcastMessage).toHaveBeenCalledWith(
+            'harness:skill-drafts-changed',
+            { draftId: draft.draftId },
+          );
+          expect(suite.sentry.captureException).not.toHaveBeenCalled();
+        },
+      );
+    });
+
     it('harness:skill-draft-accept serializes with concurrent saveWithReplaced and releases lock before projection', async () => {
       await withTempPtahHome('ptah-rpc-race-', async ({ wsDir, store }) => {
         const { writeHarnessSkillSource: realWrite } = jest.requireActual(
@@ -4209,6 +4290,368 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
             'harness:skill-drafts-changed',
             { draftId: draft.draftId },
           );
+        },
+      );
+    });
+
+    it('harness:skill-draft-accept returns SKILL_DRAFT_NOT_FOUND for an older duplicate draft in the same slot', async () => {
+      await withTempPtahHome(
+        'ptah-rpc-dup-slot-',
+        async ({ wsDir, draftsDir, store }) => {
+          const { computeSkillDraftContentHash } = jest.requireActual(
+            '../../../../vscode-lm-tools/src/lib/code-execution/namespace-builders/skill-drafts',
+          ) as typeof import('@ptah-extension/vscode-lm-tools');
+          const skillId = 'dup-accept';
+          const pluginId = `ptah-harness-${skillId}`;
+          const dest = join(
+            wsDir,
+            '.ptah',
+            'plugins',
+            pluginId,
+            'skills',
+            skillId,
+            'SKILL.md',
+          );
+          const nowMs = Date.now();
+          const olderHash = computeSkillDraftContentHash({
+            scope: 'workspace',
+            workspaceRoot: wsDir,
+            destinationPath: dest,
+            skillId,
+            name: 'Dup Accept',
+            description: 'desc',
+            allowedTools: [],
+            content: '# older\n',
+          });
+          const newerHash = computeSkillDraftContentHash({
+            scope: 'workspace',
+            workspaceRoot: wsDir,
+            destinationPath: dest,
+            skillId,
+            name: 'Dup Accept',
+            description: 'desc',
+            allowedTools: [],
+            content: '# newer\n',
+          });
+          mkdirSync(draftsDir, { recursive: true });
+          writeFileSync(
+            join(draftsDir, 'dup-old.json'),
+            JSON.stringify({
+              draftId: 'dup-old',
+              skillId,
+              name: 'Dup Accept',
+              description: 'desc',
+              allowedTools: [],
+              scope: 'workspace',
+              workspaceRoot: wsDir,
+              destinationPath: dest,
+              pluginId,
+              content: '# older\n',
+              proposedBy: { kind: 'agent', sessionId: 'sess-1' },
+              createdAt: new Date(nowMs - 20_000).toISOString(),
+              contentHash: olderHash,
+            }),
+            'utf8',
+          );
+          writeFileSync(
+            join(draftsDir, 'dup-new.json'),
+            JSON.stringify({
+              draftId: 'dup-new',
+              skillId,
+              name: 'Dup Accept',
+              description: 'desc',
+              allowedTools: [],
+              scope: 'workspace',
+              workspaceRoot: wsDir,
+              destinationPath: dest,
+              pluginId,
+              content: '# newer\n',
+              proposedBy: { kind: 'agent', sessionId: 'sess-1' },
+              createdAt: new Date(nowMs - 10_000).toISOString(),
+              contentHash: newerHash,
+            }),
+            'utf8',
+          );
+
+          expect(await store.get('dup-new')).not.toBeNull();
+
+          const suite = buildSuite([wsDir]);
+          suite.handlers.register();
+
+          await expect(
+            getHandler(
+              suite.rpc,
+              'harness:skill-draft-accept',
+            )({
+              draftId: 'dup-old',
+              contentHash: olderHash,
+            }),
+          ).rejects.toMatchObject({
+            errorCode: 'SKILL_DRAFT_NOT_FOUND',
+          });
+          expect(existsSync(dest)).toBe(false);
+        },
+      );
+    });
+
+    it('harness:skill-draft-accept reports user-layer copy failure in projection when mirror fails and no workspace projection succeeds', async () => {
+      await withTempPtahHome(
+        'ptah-rpc-user-mirror-fail-',
+        async ({ ptahHomeDir, store }) => {
+          const skillId = 'user-mirror-fail';
+          const pluginId = `ptah-harness-${skillId}`;
+          const dest = join(
+            ptahHomeDir,
+            'plugins',
+            pluginId,
+            'skills',
+            skillId,
+            'SKILL.md',
+          );
+          const skillContent =
+            '---\nname: "User Mirror Fail"\nsource: harness\n---\n\n# Body\n';
+          const draft = await store.save({
+            skillId,
+            name: 'User Mirror Fail',
+            description: 'desc',
+            allowedTools: [],
+            scope: 'user',
+            workspaceRoot: null,
+            destinationPath: dest,
+            pluginId,
+            content: skillContent,
+            sessionId: 'sess-1',
+          });
+
+          // Case 1: mirrorAll rejects with no workspace open -> projection { ok: false, message }.
+          const rejectSuite = buildSuite([]);
+          rejectSuite.container.__register(
+            Symbol.for('PtahUserLayerMirrorService'),
+            {
+              mirrorAll: jest
+                .fn()
+                .mockRejectedValue(new Error('mirror disk error')),
+            },
+          );
+          rejectSuite.handlers.register();
+
+          const rejectRes = await getHandler(
+            rejectSuite.rpc,
+            'harness:skill-draft-accept',
+          )({
+            draftId: draft.draftId,
+            contentHash: draft.contentHash,
+          });
+          expect(rejectRes).toEqual({
+            skillId,
+            skillPath: dest,
+            scope: 'user',
+            projection: {
+              ok: false,
+              message: 'mirror disk error',
+            },
+          });
+          expect(existsSync(dest)).toBe(true);
+          expect(await store.get(draft.draftId)).toBeNull();
+          expect(rejectSuite.sentry.captureException).not.toHaveBeenCalled();
+
+          // Case 2: mirrorAll resolves with errors count and no workspace open -> projection { ok: false, message }.
+          const skillId2 = 'user-mirror-errors';
+          const pluginId2 = `ptah-harness-${skillId2}`;
+          const dest2 = join(
+            ptahHomeDir,
+            'plugins',
+            pluginId2,
+            'skills',
+            skillId2,
+            'SKILL.md',
+          );
+          const draft2 = await store.save({
+            skillId: skillId2,
+            name: 'User Mirror Errors',
+            description: 'desc',
+            allowedTools: [],
+            scope: 'user',
+            workspaceRoot: null,
+            destinationPath: dest2,
+            pluginId: pluginId2,
+            content: skillContent,
+            sessionId: 'sess-1',
+          });
+          const errResultSuite = buildSuite([]);
+          errResultSuite.container.__register(
+            Symbol.for('PtahUserLayerMirrorService'),
+            {
+              mirrorAll: jest.fn().mockResolvedValue({
+                retiredSkills: { retired: 0, errors: 1 },
+                skillsMirrored: 0,
+                agentsMirrored: 0,
+                commandsMirrored: 0,
+                skipped: 0,
+                conflicts: 0,
+                errors: 1,
+              }),
+            },
+          );
+          errResultSuite.handlers.register();
+
+          const errResultRes = await getHandler(
+            errResultSuite.rpc,
+            'harness:skill-draft-accept',
+          )({
+            draftId: draft2.draftId,
+            contentHash: draft2.contentHash,
+          });
+          expect(errResultRes).toMatchObject({
+            skillId: skillId2,
+            skillPath: dest2,
+            scope: 'user',
+            projection: {
+              ok: false,
+            },
+          });
+          expect(
+            (errResultRes as { projection?: { message?: string } }).projection
+              ?.message,
+          ).toMatch(/2 error/);
+
+          // Case 3: missing mirror service with no workspace open is not a failure.
+          const skillId3 = 'user-no-mirror';
+          const pluginId3 = `ptah-harness-${skillId3}`;
+          const dest3 = join(
+            ptahHomeDir,
+            'plugins',
+            pluginId3,
+            'skills',
+            skillId3,
+            'SKILL.md',
+          );
+          const draft3 = await store.save({
+            skillId: skillId3,
+            name: 'User No Mirror',
+            description: 'desc',
+            allowedTools: [],
+            scope: 'user',
+            workspaceRoot: null,
+            destinationPath: dest3,
+            pluginId: pluginId3,
+            content: skillContent,
+            sessionId: 'sess-1',
+          });
+          const noMirrorSuite = buildSuite([]);
+          noMirrorSuite.handlers.register();
+
+          const noMirrorRes = await getHandler(
+            noMirrorSuite.rpc,
+            'harness:skill-draft-accept',
+          )({
+            draftId: draft3.draftId,
+            contentHash: draft3.contentHash,
+          });
+          expect(noMirrorRes).toEqual({
+            skillId: skillId3,
+            skillPath: dest3,
+            scope: 'user',
+          });
+        },
+      );
+    });
+
+    it('harness:skill-draft-accept returns projection { ok: true } when mirror fails but later workspace projection succeeds', async () => {
+      await withTempPtahHome(
+        'ptah-rpc-user-mirror-recover-',
+        async ({ ptahHomeDir, wsDir, store }) => {
+          const skillId = 'user-recover';
+          const pluginId = `ptah-harness-${skillId}`;
+          const sourceDir = join(
+            ptahHomeDir,
+            'plugins',
+            pluginId,
+            'skills',
+            skillId,
+          );
+          const dest = join(sourceDir, 'SKILL.md');
+          const skillContent =
+            '---\nname: "User Recover"\nsource: harness\n---\n\n# Body\n';
+          const draft = await store.save({
+            skillId,
+            name: 'User Recover',
+            description: 'desc',
+            allowedTools: [],
+            scope: 'user',
+            workspaceRoot: null,
+            destinationPath: dest,
+            pluginId,
+            content: skillContent,
+            sessionId: 'sess-1',
+          });
+
+          const relPath = `.claude/skills/${skillId}`;
+          const projectedPath = join(wsDir, relPath, 'SKILL.md');
+          const manifestPath = join(
+            wsDir,
+            '.ptah',
+            'harness',
+            'claude.manifest.json',
+          );
+          mkdirSync(dirname(projectedPath), { recursive: true });
+          writeFileSync(projectedPath, skillContent, 'utf8');
+          mkdirSync(dirname(manifestPath), { recursive: true });
+          writeFileSync(
+            manifestPath,
+            JSON.stringify({ entries: { [relPath]: { source: sourceDir } } }),
+            'utf8',
+          );
+
+          const suite = buildSuite([wsDir]);
+          suite.container.__register(Symbol.for('PtahUserLayerMirrorService'), {
+            mirrorAll: jest
+              .fn()
+              .mockRejectedValue(new Error('transient mirror error')),
+          });
+          suite.harnessPropagation.propagateWithReport.mockResolvedValue({
+            health: {
+              ...cleanHealth(),
+              workspaceRoot: wsDir,
+              targets: [
+                {
+                  target: 'claude',
+                  detected: true,
+                  facets: {
+                    skills: 'supported',
+                    commands: 'supported',
+                    agents: 'supported',
+                    mcp: 'supported',
+                  },
+                  expected: 1,
+                  found: 1,
+                  missing: [],
+                  foreign: [],
+                  writeFailed: [],
+                  keptLocalEdit: [],
+                  removed: [],
+                  durationMs: 1,
+                },
+              ],
+            },
+            userLayer: 'refreshed',
+          });
+          suite.handlers.register();
+
+          const res = await getHandler(
+            suite.rpc,
+            'harness:skill-draft-accept',
+          )({
+            draftId: draft.draftId,
+            contentHash: draft.contentHash,
+          });
+
+          expect(res).toEqual({
+            skillId,
+            skillPath: dest,
+            scope: 'user',
+            projection: { ok: true },
+          });
         },
       );
     });

@@ -735,6 +735,8 @@ export class HarnessRpcHandlers {
     try {
       messenger = this.container?.resolve(TOKENS.WEBVIEW_MANAGER) ?? null;
     } catch {
+      // degradation-audit: optional-capability - a host without a webview
+      // manager has no Skills page to refresh; the draft change is stored.
       return;
     }
     if (!messenger || typeof messenger.broadcastMessage !== 'function') {
@@ -751,7 +753,9 @@ export class HarnessRpcHandlers {
       });
   }
 
-  private async mirrorUserScopeSkillPlugin(pluginDir: string): Promise<void> {
+  private async mirrorUserScopeSkillPlugin(
+    pluginDir: string,
+  ): Promise<{ ok: boolean; message?: string }> {
     let mirror: UserLayerMirrorService | null;
     try {
       mirror =
@@ -759,21 +763,38 @@ export class HarnessRpcHandlers {
           USER_LAYER_MIRROR_SERVICE_TOKEN,
         ) ?? null;
     } catch {
-      return;
+      // degradation-audit: optional-capability - hosts without the user
+      // layer mirror keep the skill in the plugin directory only.
+      return { ok: true };
     }
     if (!mirror || typeof mirror.mirrorAll !== 'function') {
-      return;
+      return { ok: true };
     }
     try {
-      await mirror.mirrorAll({
+      const result = await mirror.mirrorAll({
         pluginPaths: [],
         harnessPluginRoots: [pluginDir],
         synthesizedSkillsRoot: resolveSkillsRoot(this.workspaceProvider),
       });
+      const failures = result
+        ? (result.errors ?? 0) + (result.retiredSkills?.errors ?? 0)
+        : 0;
+      if (failures > 0) {
+        const message = `User-layer skill copy failed (${failures} error${failures === 1 ? '' : 's'}).`;
+        this.logger.warn(
+          `RPC: harness:skill-draft-accept mirrored user-layer clone with errors: ${message}`,
+        );
+        return { ok: false, message };
+      }
+      return { ok: true };
     } catch (error: unknown) {
+      // degradation-audit: reported - user-layer mirror failure is logged and
+      // surfaced in the accept response projection notice.
+      const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(
-        `RPC: harness:skill-draft-accept mirrored no user-layer clone: ${error instanceof Error ? error.message : String(error)}`,
+        `RPC: harness:skill-draft-accept mirrored no user-layer clone: ${message}`,
       );
+      return { ok: false, message };
     }
   }
 
@@ -922,15 +943,23 @@ export class HarnessRpcHandlers {
           throw error;
         }
 
-        await discardDraft();
+        try {
+          await discardDraft();
+        } catch {
+          this.logger.warn(
+            '[harness] Skill accepted, but draft cleanup failed.',
+            { draftId: loadedDraft.draftId },
+          );
+        }
         return { draft: loadedDraft, written: writtenResult };
       },
     );
 
     this.broadcastSkillDraftsChanged(draft.draftId);
 
+    let mirrorOutcome: { ok: boolean; message?: string } | undefined;
     if (draft.scope === 'user') {
-      await this.mirrorUserScopeSkillPlugin(written.pluginDir);
+      mirrorOutcome = await this.mirrorUserScopeSkillPlugin(written.pluginDir);
     }
 
     const projectionWorkspaceRoot =
@@ -960,9 +989,18 @@ export class HarnessRpcHandlers {
             error: message,
           },
         );
-        projection = { ok: false, message };
+        projection = {
+          ok: false,
+          message:
+            mirrorOutcome && !mirrorOutcome.ok && mirrorOutcome.message
+              ? `${mirrorOutcome.message}; ${message}`
+              : message,
+        };
       }
     } else {
+      if (mirrorOutcome && !mirrorOutcome.ok) {
+        projection = mirrorOutcome;
+      }
       this.logger.info(
         'RPC: harness:skill-draft-accept — no workspace open, wrote user-scope skill source and skipped workspace projection',
         {

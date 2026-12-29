@@ -13,12 +13,14 @@ import { existsSync } from 'fs';
 import {
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
   realpath,
   rename,
   unlink,
   writeFile,
+  type FileHandle,
 } from 'fs/promises';
 import * as path from 'path';
 import { z } from 'zod';
@@ -34,8 +36,13 @@ export const MAX_SKILL_SLUG_LENGTH = 64;
 export const MAX_SKILL_DRAFT_CONTENT_BYTES = 64 * 1024;
 export const MAX_SKILL_DRAFTS_PER_SESSION = 5;
 export const MAX_SKILL_DRAFTS_TOTAL = 20;
+export const MAX_SKILL_DRAFTS_STORED = 200;
 export const TOO_MANY_SKILL_DRAFTS_MESSAGE =
-  'Too many skill drafts wait for review. Ask the user to review or discard them in Ptah Skills first.';
+  'Too many skill drafts wait for review in this workspace. Ask the user to accept or discard drafts in Ptah Skills, then try again.';
+export const TOO_MANY_SKILL_DRAFTS_PER_SESSION_MESSAGE =
+  'This session already has 5 skill drafts waiting for review, possibly in other workspaces. Ask the user to accept or discard them in Ptah Skills, then try again.';
+export const TOO_MANY_SKILL_DRAFTS_STORED_MESSAGE =
+  'Too many skill drafts wait for review across workspaces. Ask the user to accept or discard drafts in Ptah Skills, then try again.';
 
 export const SKILL_EXISTS_ERROR_MESSAGE =
   'A skill with this name already exists. Discard this draft.';
@@ -141,6 +148,7 @@ export interface SkillDraftStoreOptions {
   draftsDir?: string;
   logger?: SkillDraftStoreLogger;
   writeFile?: typeof writeFile;
+  unlink?: typeof unlink;
 }
 
 const SkillDraftRecordSchema = z
@@ -537,6 +545,7 @@ export async function writeHarnessSkillSource(
   options: {
     currentWorkspaceRoot?: string | null;
     ptahHomeDir?: string;
+    open?: typeof open;
   } = {},
 ): Promise<WriteHarnessSkillSourceResult> {
   if (
@@ -601,11 +610,10 @@ export async function writeHarnessSkillSource(
     );
   }
 
+  const openFn = options.open ?? open;
+  let handle: FileHandle;
   try {
-    await writeFile(resolved.skillMdPath, draft.content, {
-      encoding: 'utf8',
-      flag: 'wx',
-    });
+    handle = await openFn(resolved.skillMdPath, 'wx', 0o666);
   } catch (error: unknown) {
     if (isErrnoCode(error, 'EEXIST')) {
       throw new SkillDraftRefusalError(
@@ -614,6 +622,23 @@ export async function writeHarnessSkillSource(
         { cause: error },
       );
     }
+    throw error;
+  }
+
+  let closeAttempted = false;
+  try {
+    await handle.writeFile(draft.content, 'utf8');
+    closeAttempted = true;
+    await handle.close();
+  } catch (error: unknown) {
+    if (!closeAttempted) {
+      // degradation-audit: optional-capability - closing the handle before
+      // unlinking a partial SKILL.md is best effort; the write error is rethrown.
+      await handle.close().catch(() => undefined);
+    }
+    // degradation-audit: optional-capability - unlinking a partial SKILL.md
+    // after write or close failure is best effort; the original error is rethrown.
+    await unlink(resolved.skillMdPath).catch(() => undefined);
     throw error;
   }
 
@@ -693,15 +718,107 @@ async function withDraftsDirLock<T>(
   }
 }
 
+function skillDraftSlotKey(input: {
+  scope: HarnessSkillDraftScope;
+  skillId: string;
+  workspaceRoot: string | null;
+}): string {
+  const workspaceKey =
+    input.scope === 'workspace' && input.workspaceRoot !== null
+      ? normalizePathForComparison(input.workspaceRoot)
+      : '';
+  return JSON.stringify([input.scope, input.skillId, workspaceKey]);
+}
+
+function compareDraftsNewestFirst(
+  a: SkillDraftRecord,
+  b: SkillDraftRecord,
+): number {
+  if (a.createdAt !== b.createdAt) {
+    return a.createdAt > b.createdAt ? -1 : 1;
+  }
+  return a.draftId.localeCompare(b.draftId);
+}
+
+function isDraftVisibleInWorkspace(
+  record: SkillDraftRecord,
+  canonicalWorkspaceRoot: string | null,
+): boolean {
+  if (record.scope === 'user') {
+    return true;
+  }
+  if (canonicalWorkspaceRoot === null || record.workspaceRoot === null) {
+    return false;
+  }
+  return sameCanonicalWorkspacePath(
+    record.workspaceRoot,
+    canonicalWorkspaceRoot,
+  );
+}
+
+function countVisibleQueueForSave(
+  remaining: readonly SkillDraftRecord[],
+  scope: HarnessSkillDraftScope,
+  canonicalWorkspaceRoot: string | null,
+): number {
+  if (scope === 'workspace') {
+    return remaining.filter((record) =>
+      isDraftVisibleInWorkspace(record, canonicalWorkspaceRoot),
+    ).length;
+  }
+
+  let userCount = 0;
+  const perWorkspaceCounts = new Map<string, number>();
+  let maxWorkspaceCount = 0;
+  for (const record of remaining) {
+    if (record.scope === 'user') {
+      userCount += 1;
+      continue;
+    }
+    if (record.workspaceRoot === null) {
+      continue;
+    }
+    const wsKey = normalizePathForComparison(record.workspaceRoot);
+    const next = (perWorkspaceCounts.get(wsKey) ?? 0) + 1;
+    perWorkspaceCounts.set(wsKey, next);
+    if (next > maxWorkspaceCount) {
+      maxWorkspaceCount = next;
+    }
+  }
+  return userCount + maxWorkspaceCount;
+}
+
+function partitionNewestPerSlot(drafts: readonly SkillDraftRecord[]): {
+  valid: SkillDraftRecord[];
+  duplicates: SkillDraftRecord[];
+} {
+  const sorted = [...drafts].sort(compareDraftsNewestFirst);
+  const seenSlots = new Set<string>();
+  const valid: SkillDraftRecord[] = [];
+  const duplicates: SkillDraftRecord[] = [];
+  for (const draft of sorted) {
+    const slotKey = skillDraftSlotKey(draft);
+    if (!seenSlots.has(slotKey)) {
+      seenSlots.add(slotKey);
+      valid.push(draft);
+    } else {
+      duplicates.push(draft);
+    }
+  }
+  return { valid, duplicates };
+}
+
 export class SkillDraftStore {
   private readonly explicitDraftsDir?: string;
   private readonly logger?: SkillDraftStoreLogger;
   private readonly writeFileFn: typeof writeFile;
+  private readonly unlinkFn: typeof unlink;
 
   constructor(options: SkillDraftStoreOptions = {}) {
     this.explicitDraftsDir = options.draftsDir;
     this.logger = options.logger;
     this.writeFileFn = options.writeFile ?? writeFile;
+    this.unlinkFn = options.unlink ?? unlink;
   }
 
   getDraftsDir(): string {
@@ -738,7 +855,7 @@ export class SkillDraftStore {
 
       if (existsSync(input.destinationPath)) {
         throw new SkillDraftRefusalError(
-          SKILL_EXISTS_ERROR_MESSAGE,
+          'A skill with this name already exists. Pick a different name, or ask the user to edit the existing skill.',
           'SKILL_EXISTS',
         );
       }
@@ -755,39 +872,62 @@ export class SkillDraftStore {
       });
 
       const existing = await this.readAllDrafts();
-      const isSameSlot = (record: SkillDraftRecord): boolean =>
-        record.scope === input.scope &&
-        record.skillId === input.skillId &&
-        ((record.workspaceRoot === null && canonicalWorkspaceRoot === null) ||
-          (record.workspaceRoot !== null &&
-            canonicalWorkspaceRoot !== null &&
-            sameCanonicalWorkspacePath(
-              record.workspaceRoot,
-              canonicalWorkspaceRoot,
-            )));
+      const targetSlotKey = skillDraftSlotKey({
+        scope: input.scope,
+        skillId: input.skillId,
+        workspaceRoot: canonicalWorkspaceRoot,
+      });
+      const { valid: validActive, duplicates: slotDuplicates } =
+        partitionNewestPerSlot(existing);
 
-      const identical = existing.find(
-        (record) => isSameSlot(record) && record.contentHash === contentHash,
+      const identical = validActive.find(
+        (record) =>
+          skillDraftSlotKey(record) === targetSlotKey &&
+          record.contentHash === contentHash,
       );
       if (identical) {
-        return { draft: identical, replacedDraftIds: [] };
+        const replacedDraftIds: string[] = [];
+        for (const dup of slotDuplicates) {
+          if (skillDraftSlotKey(dup) === targetSlotKey) {
+            if (
+              await this.discardBestEffortUnlocked(dup.draftId, 'duplicate')
+            ) {
+              replacedDraftIds.push(dup.draftId);
+            }
+          }
+        }
+        return { draft: identical, replacedDraftIds };
       }
 
-      const superseded = existing.filter(isSameSlot);
+      const superseded = existing.filter(
+        (record) => skillDraftSlotKey(record) === targetSlotKey,
+      );
       const supersededIds = new Set(superseded.map((record) => record.draftId));
-      const remaining = existing.filter(
+      const remaining = validActive.filter(
         (record) => !supersededIds.has(record.draftId),
       );
+      const remainingStoredCount = existing.filter(
+        (record) => !supersededIds.has(record.draftId),
+      ).length;
 
       const sessionCount = remaining.filter(
         (record) => record.proposedBy.sessionId === input.sessionId,
       ).length;
       if (sessionCount >= MAX_SKILL_DRAFTS_PER_SESSION) {
+        throw new Error(TOO_MANY_SKILL_DRAFTS_PER_SESSION_MESSAGE);
+      }
+
+      const queueCount = countVisibleQueueForSave(
+        remaining,
+        input.scope,
+        canonicalWorkspaceRoot,
+      );
+      if (queueCount >= MAX_SKILL_DRAFTS_TOTAL) {
         throw new Error(TOO_MANY_SKILL_DRAFTS_MESSAGE);
       }
 
-      if (remaining.length >= MAX_SKILL_DRAFTS_TOTAL) {
-        throw new Error(TOO_MANY_SKILL_DRAFTS_MESSAGE);
+      if (remainingStoredCount >= MAX_SKILL_DRAFTS_STORED) {
+        throw new Error(TOO_MANY_SKILL_DRAFTS_STORED_MESSAGE);
       }
 
       const draft = SkillDraftRecordSchema.parse({
@@ -821,13 +961,15 @@ export class SkillDraftStore {
         });
         await rename(tempPath, finalPath);
       } catch (error: unknown) {
-        await unlink(tempPath).catch(() => undefined);
+        // degradation-audit: optional-capability - temp file cleanup is best
+        // effort; the original write error is re-thrown to the caller.
+        await this.unlinkFn(tempPath).catch(() => undefined);
         throw error;
       }
 
       const replacedDraftIds: string[] = [];
       for (const older of superseded) {
-        if (await this.discardUnlocked(older.draftId)) {
+        if (await this.discardBestEffortUnlocked(older.draftId, 'superseded')) {
           replacedDraftIds.push(older.draftId);
         }
       }
@@ -837,37 +979,20 @@ export class SkillDraftStore {
   }
 
   async list(workspaceRoot?: string | null): Promise<SkillDraftRecord[]> {
-    const drafts = await this.readAllDrafts();
+    const { valid } = partitionNewestPerSlot(await this.readAllDrafts());
     const trimmedRoot = workspaceRoot?.trim() ?? '';
     const canonicalFilter =
       trimmedRoot.length > 0
         ? await canonicalizeWorkspaceRoot(trimmedRoot)
         : null;
 
-    const filtered = drafts.filter((draft) => {
-      if (draft.scope === 'user') {
-        return true;
-      }
-      if (canonicalFilter === null || draft.workspaceRoot === null) {
-        return false;
-      }
-      return sameCanonicalWorkspacePath(draft.workspaceRoot, canonicalFilter);
-    });
-
-    return filtered.sort((a, b) => {
-      if (a.createdAt !== b.createdAt) {
-        return a.createdAt > b.createdAt ? -1 : 1;
-      }
-      return a.draftId.localeCompare(b.draftId);
-    });
+    return valid.filter((draft) =>
+      isDraftVisibleInWorkspace(draft, canonicalFilter),
+    );
   }
 
   async get(draftId: string): Promise<SkillDraftRecord | null> {
-    if (!SAFE_DRAFT_ID_RE.test(draftId)) {
-      return null;
-    }
-    const filePath = path.join(this.getDraftsDir(), `${draftId}.json`);
-    return this.readDraftFile(filePath, `${draftId}.json`);
+    return this.readValidDraft(draftId);
   }
 
   /**
@@ -886,10 +1011,33 @@ export class SkillDraftStore {
     }
     const draftsDir = this.getDraftsDir();
     return withDraftsDirLock(draftsDir, async () => {
-      const filePath = path.join(draftsDir, `${draftId}.json`);
-      const draft = await this.readDraftFile(filePath, `${draftId}.json`);
-      return fn(draft, () => this.discardUnlocked(draftId));
+      const draft = await this.readValidDraft(draftId);
+      return fn(draft, () =>
+        this.discardWithOlderSameSlotUnlocked(draftId, draft),
+      );
     });
+  }
+
+  private async readValidDraft(
+    draftId: string,
+  ): Promise<SkillDraftRecord | null> {
+    if (!SAFE_DRAFT_ID_RE.test(draftId)) {
+      return null;
+    }
+    const filePath = path.join(this.getDraftsDir(), `${draftId}.json`);
+    const target = await this.readDraftFile(filePath, `${draftId}.json`);
+    if (!target) {
+      return null;
+    }
+    const allDrafts = await this.readAllDrafts();
+    const targetSlotKey = skillDraftSlotKey(target);
+    const slotDrafts = allDrafts
+      .filter((draft) => skillDraftSlotKey(draft) === targetSlotKey)
+      .sort(compareDraftsNewestFirst);
+    if (slotDrafts[0]?.draftId !== target.draftId) {
+      return null;
+    }
+    return target;
   }
 
   async discard(draftId: string): Promise<boolean> {
@@ -897,17 +1045,67 @@ export class SkillDraftStore {
       return false;
     }
     return withDraftsDirLock(this.getDraftsDir(), () =>
-      this.discardUnlocked(draftId),
+      this.discardWithOlderSameSlotUnlocked(draftId),
     );
   }
 
-  private async discardUnlocked(draftId: string): Promise<boolean> {
+  private async discardWithOlderSameSlotUnlocked(
+    draftId: string,
+    knownTarget?: SkillDraftRecord | null,
+  ): Promise<boolean> {
+    if (!SAFE_DRAFT_ID_RE.test(draftId)) {
+      return false;
+    }
+    const filePath = path.join(this.getDraftsDir(), `${draftId}.json`);
+    const target =
+      knownTarget !== undefined
+        ? knownTarget
+        : await this.readDraftFile(filePath, `${draftId}.json`);
+    const removed = await this.discardFileUnlocked(draftId);
+    if (!removed || !target) {
+      return removed;
+    }
+    const targetSlotKey = skillDraftSlotKey(target);
+    const remaining = await this.readAllDrafts();
+    for (const other of remaining) {
+      if (
+        other.draftId !== target.draftId &&
+        skillDraftSlotKey(other) === targetSlotKey &&
+        compareDraftsNewestFirst(target, other) < 0
+      ) {
+        await this.discardBestEffortUnlocked(other.draftId, 'superseded');
+      }
+    }
+    return true;
+  }
+
+  private async discardBestEffortUnlocked(
+    draftId: string,
+    label: string,
+  ): Promise<boolean> {
+    try {
+      return await this.discardFileUnlocked(draftId);
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability - older slot cleanup is best
+      // effort once the winning draft is in place; read-back filtering hides
+      // older slot records.
+      this.logger?.warn(
+        `[SkillDraftStore] Failed to delete ${label} draft ${draftId}`,
+        {
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return false;
+    }
+  }
+
+  private async discardFileUnlocked(draftId: string): Promise<boolean> {
     if (!SAFE_DRAFT_ID_RE.test(draftId)) {
       return false;
     }
     const filePath = path.join(this.getDraftsDir(), `${draftId}.json`);
     try {
-      await unlink(filePath);
+      await this.unlinkFn(filePath);
       return true;
     } catch (error: unknown) {
       if (isErrnoCode(error, 'ENOENT')) {
@@ -953,6 +1151,8 @@ export class SkillDraftStore {
     try {
       raw = await readFile(filePath, 'utf8');
     } catch (error: unknown) {
+      // degradation-audit: reported - a missing file was discarded meanwhile;
+      // any other read error is logged and the draft is left out of the list.
       if (isErrnoCode(error, 'ENOENT')) {
         return null;
       }
@@ -969,6 +1169,8 @@ export class SkillDraftStore {
     try {
       json = JSON.parse(raw);
     } catch (error: unknown) {
+      // degradation-audit: reported - a malformed draft file is logged and
+      // left out of the list; it can never be accepted.
       this.logger?.warn(
         `[SkillDraftStore] Skipping malformed JSON draft file ${fileName}`,
         {

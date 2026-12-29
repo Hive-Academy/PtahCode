@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -58,7 +59,7 @@ function totalHiddenCount(
 @Component({
   selector: 'ptah-skill-drafts-review',
   standalone: true,
-  imports: [PtahBadgeDirective, PtahButtonDirective],
+  imports: [NgTemplateOutlet, PtahBadgeDirective, PtahButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (drafts().length > 0) {
@@ -105,6 +106,13 @@ function totalHiddenCount(
           >
             {{ message }}
           </p>
+        }
+
+        @if (displayedLoadError(); as error) {
+          <ng-container
+            [ngTemplateOutlet]="loadErrorAlert"
+            [ngTemplateOutletContext]="{ $implicit: error }"
+          />
         }
 
         <ul class="space-y-3" aria-label="Skill drafts waiting for your review">
@@ -396,7 +404,45 @@ function totalHiddenCount(
           {{ message }}
         </p>
       }
+      @if (displayedLoadError(); as error) {
+        <ng-container
+          [ngTemplateOutlet]="loadErrorAlert"
+          [ngTemplateOutletContext]="{ $implicit: error }"
+        />
+      }
     }
+
+    <ng-template #loadErrorAlert let-error>
+      <div
+        role="alert"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-error/40 bg-error/10 px-3 py-2 text-xs text-base-content"
+        data-testid="skill-drafts-load-error"
+      >
+        <p class="min-w-0 flex-1 break-words">
+          {{ loadErrorMessage(error) }}
+        </p>
+        <button
+          type="button"
+          ptahButton
+          variant="ghost"
+          size="xs"
+          data-testid="skill-drafts-retry"
+          [disabled]="loading()"
+          aria-label="Retry loading skill drafts"
+          (click)="retryLoad()"
+        >
+          @if (loading()) {
+            <span
+              class="loading loading-spinner loading-xs"
+              aria-hidden="true"
+            ></span>
+            Retrying…
+          } @else {
+            Retry
+          }
+        </button>
+      </div>
+    </ng-template>
   `,
   styles: [
     `
@@ -422,8 +468,16 @@ export class SkillDraftsReviewComponent {
   public readonly draftAccepted = output<void>();
 
   protected readonly drafts = this.store.drafts;
+  protected readonly loading = this.store.loading;
+  protected readonly loadError = this.store.loadError;
   protected readonly isRemoteClient = computed(
     () => this.vscode.isRemoteClient === true,
+  );
+
+  private readonly retryingLoadError = signal<string | null>(null);
+  protected readonly displayedLoadError = computed(
+    () =>
+      this.loadError() ?? (this.loading() ? this.retryingLoadError() : null),
   );
 
   private readonly expandedIds = signal<ReadonlySet<string>>(new Set());
@@ -469,6 +523,12 @@ export class SkillDraftsReviewComponent {
       this.destroyed = true;
     });
     this.store.mount(destroyRef);
+
+    effect(() => {
+      if (!this.loading()) {
+        this.retryingLoadError.set(null);
+      }
+    });
 
     // Prune review state whenever drafts disappear or their contentHash
     // changes so Accept stays disabled until the user actively opens the
@@ -525,9 +585,23 @@ export class SkillDraftsReviewComponent {
         this.cardErrors.set(new Map());
         this.sectionError.set(null);
         this.successMessage.set(null);
+        this.retryingLoadError.set(null);
         void this.store.load();
       });
     }
+  }
+
+  protected loadErrorMessage(error: string): string {
+    const detail = error.trim();
+    return detail
+      ? `Could not load skill drafts for review. ${detail}`
+      : 'Could not load skill drafts for review.';
+  }
+
+  protected retryLoad(): void {
+    if (this.loading()) return;
+    this.retryingLoadError.set(this.loadError());
+    void this.store.load();
   }
 
   protected whereLabel(draft: HarnessSkillDraftView): string {

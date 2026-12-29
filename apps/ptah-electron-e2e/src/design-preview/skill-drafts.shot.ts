@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
+import { UI_RPC_ERROR_KEY } from '../support/ui-driver';
 
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
@@ -133,14 +134,25 @@ test('captures the skill draft review section', async ({
       activeFolder: WORKSPACE,
       name: 'demo-workspace',
     },
-    'harness:skill-drafts-list': { drafts: drafts(Date.now()) },
+    // `before` shows the page without pending drafts: the review section is
+    // not rendered, which is how the Skills page looked before drafts.
+    // `load-error` shows the message and Retry button of a failed list call.
+    'harness:skill-drafts-list':
+      PHASE === 'load-error'
+        ? { [UI_RPC_ERROR_KEY]: 'The draft list is not available right now.' }
+        : { drafts: PHASE === 'before' ? [] : drafts(Date.now()) },
   });
   await ui.goto('marketplace');
   await page
     .getByRole('link', { name: /Skills/ })
     .first()
     .click();
-  const heading = page.getByText('Waiting for your review').first();
+  const heading =
+    PHASE === 'before'
+      ? page.getByRole('heading', { name: 'Skills & Plugins' }).first()
+      : PHASE === 'load-error'
+        ? page.getByText('Could not load skill drafts for review').first()
+        : page.getByText('Waiting for your review').first();
   await expect(heading).toBeVisible();
 
   const cdp = await page.context().newCDPSession(page);
@@ -172,12 +184,14 @@ test('captures the skill draft review section', async ({
     await resize(1440);
     await shot('closed-dark-1440');
     await openContent();
-    await shot('open-dark-1440');
+    await shot('dark-1440');
     await resize(390, 1400);
-    await shot('open-dark-390');
+    await shot('dark-390');
     await resize(1440);
     await setTheme(page, 'light');
-    await shot('open-light-1440');
+    await shot('light-1440');
+    await resize(390, 1400);
+    await shot('light-390');
   } finally {
     await cdp
       .send('Emulation.clearDeviceMetricsOverride')

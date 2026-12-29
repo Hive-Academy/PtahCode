@@ -1,5 +1,10 @@
+import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  VSCodeService,
+  WorkspaceScopeService,
+} from '@ptah-extension/core';
 import {
   MESSAGE_TYPES,
   type HarnessSkillDraftView,
@@ -65,6 +70,7 @@ describe('SkillDraftsReviewComponent', () => {
   let responders: Map<string, (params: unknown) => unknown>;
   let vscodeStub: { isElectron: boolean; isRemoteClient: boolean };
   let inventoryMock: { notifyContentChanged: jest.Mock };
+  let workspaceGeneration: ReturnType<typeof signal<number>>;
 
   const q = <T extends Element = HTMLElement>(selector: string): T | null =>
     fixture.nativeElement.querySelector(selector);
@@ -93,6 +99,7 @@ describe('SkillDraftsReviewComponent', () => {
     responders = new Map();
     vscodeStub = { isElectron: true, isRemoteClient: false };
     inventoryMock = { notifyContentChanged: jest.fn() };
+    workspaceGeneration = signal(0);
 
     responders.set('harness:skill-drafts-list', () => ok({ drafts: [] }));
 
@@ -112,6 +119,10 @@ describe('SkillDraftsReviewComponent', () => {
         },
         { provide: VSCodeService, useValue: vscodeStub },
         { provide: MarketplaceInventoryStore, useValue: inventoryMock },
+        {
+          provide: WorkspaceScopeService,
+          useValue: { generation: workspaceGeneration.asReadonly() },
+        },
       ],
     });
   });
@@ -494,6 +505,25 @@ describe('SkillDraftsReviewComponent', () => {
     ).toBe(true);
   });
 
+  it('reloads the list and shows fixed copy on SKILL_DRAFT_WORKSPACE_MISMATCH at accept', async () => {
+    const draft = makeDraft({ draftId: 'draft-workspace-mismatch' });
+    responders.set('harness:skill-drafts-list', () => ok({ drafts: [draft] }));
+    responders.set('harness:skill-draft-accept', () =>
+      fail('raw path error', 'SKILL_DRAFT_WORKSPACE_MISMATCH'),
+    );
+
+    await mount();
+    await click(must(q('[data-testid="skill-draft-toggle-content"]')));
+    await click(must(q('[data-testid="skill-draft-accept"]')));
+
+    expect(
+      calls.filter((call) => call.method === 'harness:skill-drafts-list'),
+    ).toHaveLength(2);
+    expect(q('[data-testid="skill-draft-error"]')?.textContent?.trim()).toBe(
+      'This draft belongs to a different workspace or no workspace is open.',
+    );
+  });
+
   it('shows a section-level notice and refreshes inventory when accept writes SKILL.md but projection fails', async () => {
     const draft = makeDraft({
       draftId: 'draft-proj-fail',
@@ -682,5 +712,109 @@ describe('SkillDraftsReviewComponent', () => {
       q('[data-testid="skill-drafts-section-error"]')?.textContent?.trim(),
     ).toBe('This draft was replaced or removed. Review the current list.');
     expect(q('[data-testid="skill-draft-card"]')).toBeNull();
+  });
+
+  it('shows a load error alert and non-autofocused Retry button when listing fails with no drafts', async () => {
+    responders.set('harness:skill-drafts-list', () => fail('RPC timed out'));
+
+    await mount();
+
+    const alert = must(q('[data-testid="skill-drafts-load-error"]'));
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain(
+      'Could not load skill drafts for review. RPC timed out',
+    );
+
+    const retryBtn = must(
+      q<HTMLButtonElement>('[data-testid="skill-drafts-retry"]'),
+    );
+    expect(retryBtn.getAttribute('type')).toBe('button');
+    expect(retryBtn.getAttribute('aria-label')).toBe(
+      'Retry loading skill drafts',
+    );
+    expect(retryBtn.disabled).toBe(false);
+    expect(retryBtn.hasAttribute('autofocus')).toBe(false);
+    expect(document.activeElement).not.toBe(retryBtn);
+    expect(retryBtn.textContent?.trim()).toBe('Retry');
+    expect(q('[data-testid="skill-drafts-review"]')).toBeNull();
+  });
+
+  it('disables Retry with loading state while reloading, then shows drafts and hides the alert on success', async () => {
+    const draft = makeDraft({ draftId: 'draft-retry', name: 'retried-skill' });
+    let resolveRetry: ((value: unknown) => void) | null = null;
+    let attempt = 0;
+
+    const rpc = TestBed.inject(ClaudeRpcService) as unknown as {
+      call: jest.Mock;
+    };
+    rpc.call.mockImplementation((method: string, params: unknown) => {
+      calls.push({ method, params });
+      if (method === 'harness:skill-drafts-list') {
+        attempt += 1;
+        if (attempt === 1) {
+          return Promise.resolve(fail('Host disconnected'));
+        }
+        return new Promise((resolve) => {
+          resolveRetry = resolve;
+        });
+      }
+      return Promise.resolve(fail(`No responder for ${method}`));
+    });
+
+    await mount();
+    expect(q('[data-testid="skill-drafts-load-error"]')).not.toBeNull();
+
+    const retryBtn = must(
+      q<HTMLButtonElement>('[data-testid="skill-drafts-retry"]'),
+    );
+    retryBtn.click();
+    fixture.detectChanges();
+
+    expect(
+      calls.filter((c) => c.method === 'harness:skill-drafts-list'),
+    ).toHaveLength(2);
+    const busyRetryBtn = must(
+      q<HTMLButtonElement>('[data-testid="skill-drafts-retry"]'),
+    );
+    expect(busyRetryBtn.disabled).toBe(true);
+    expect(busyRetryBtn.querySelector('.loading-spinner')).not.toBeNull();
+
+    resolveRetry?.(ok({ drafts: [draft] }));
+    await settle();
+
+    expect(q('[data-testid="skill-drafts-load-error"]')).toBeNull();
+    expect(q('[data-testid="skill-drafts-review"]')).not.toBeNull();
+    expect(q('[data-testid="skill-draft-name"]')?.textContent?.trim()).toBe(
+      'retried-skill',
+    );
+  });
+
+  it('clears previous workspace drafts when workspace generation changes and list fails', async () => {
+    const ws1Draft = makeDraft({
+      draftId: 'draft-ws-1',
+      name: 'ws1-skill',
+    });
+    responders.set('harness:skill-drafts-list', () =>
+      ok({ drafts: [ws1Draft] }),
+    );
+
+    await mount();
+    expect(qa('[data-testid="skill-draft-card"]')).toHaveLength(1);
+    expect(q('[data-testid="skill-draft-name"]')?.textContent?.trim()).toBe(
+      'ws1-skill',
+    );
+
+    responders.set('harness:skill-drafts-list', () => fail('Host unavailable'));
+    workspaceGeneration.set(1);
+    fixture.detectChanges();
+    await settle();
+
+    expect(qa('[data-testid="skill-draft-card"]')).toHaveLength(0);
+    expect(q('[data-testid="skill-drafts-review"]')).toBeNull();
+    const alert = must(q('[data-testid="skill-drafts-load-error"]'));
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain(
+      'Could not load skill drafts for review. Host unavailable',
+    );
   });
 });

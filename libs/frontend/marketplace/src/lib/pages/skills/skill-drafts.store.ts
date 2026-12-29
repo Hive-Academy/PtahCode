@@ -94,6 +94,7 @@ export class SkillDraftsStore {
   private loadGeneration = 0;
   private activeMounts = 0;
   private listening = false;
+  private lastWorkspaceGeneration = this.scope?.generation() ?? 0;
 
   private readonly onWindowMessage = (event: MessageEvent): void => {
     if (!isSkillDraftsChangedMessage(event.data)) return;
@@ -128,6 +129,10 @@ export class SkillDraftsStore {
   public async load(): Promise<void> {
     const generation = ++this.loadGeneration;
     const workspace = this.scope?.generation() ?? 0;
+    if (workspace !== this.lastWorkspaceGeneration) {
+      this.lastWorkspaceGeneration = workspace;
+      this._drafts.set([]);
+    }
     this._loading.set(true);
     this._loadError.set(null);
     try {
@@ -139,12 +144,14 @@ export class SkillDraftsStore {
         return;
       }
       if (!result.isSuccess()) {
-        this._loadError.set(result.error ?? DEFAULT_LOAD_ERROR);
+        this._loadError.set(errorMessageOf(result.error, DEFAULT_LOAD_ERROR));
         return;
       }
       const drafts = result.data.drafts;
       this._drafts.set(Array.isArray(drafts) ? drafts : []);
     } catch (error: unknown) {
+      // degradation-audit: reported - a stale load is dropped because a newer
+      // load owns the state; a current failure is shown as the load error.
       if (
         generation !== this.loadGeneration ||
         (this.scope?.generation() ?? 0) !== workspace
