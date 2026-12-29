@@ -305,6 +305,22 @@ export class FaultProxy {
     };
   }
 
+  private acceptsAuthority(req: http.IncomingMessage): boolean {
+    // Reject duplicates before rewriting raw headers, including extra Host
+    // fields that Node discards from req.headers.
+    const { host, origin } = req.headersDistinct;
+    if (host?.length !== 1) return false;
+    const authority = host[0].toLowerCase();
+    if (
+      authority !== `${LOOPBACK}:${this.port}` &&
+      authority !== `localhost:${this.port}`
+    )
+      return false;
+    return (
+      !origin || (origin.length === 1 && origin[0] === `http://${authority}`)
+    );
+  }
+
   private rewriteHeaders(raw: readonly string[]): string[][] {
     const authority = `${LOOPBACK}:${this.targetPort}`;
     const pairs: string[][] = [];
@@ -334,6 +350,10 @@ export class FaultProxy {
   }
 
   private onRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    if (!this.acceptsAuthority(req)) {
+      res.writeHead(421).end();
+      return;
+    }
     this.httpRequests += 1;
     // Buffer the request body until the upstream request exists.
     const early: Buffer[] = [];
@@ -420,6 +440,10 @@ export class FaultProxy {
     client: net.Socket,
     head: Buffer,
   ): void {
+    if (!this.acceptsAuthority(req)) {
+      client.destroy();
+      return;
+    }
     this.wsUpgrades += 1;
     client.on('error', () => undefined);
     this.whenForwarding(() => {

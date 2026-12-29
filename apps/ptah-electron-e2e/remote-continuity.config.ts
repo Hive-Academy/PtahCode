@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { defineConfig } from '@playwright/test';
 
 /**
@@ -18,6 +19,9 @@ export default defineConfig({
   expect: { timeout: 30_000 },
   globalSetup: './src/support/build-precheck.ts',
   reporter: [['list']],
-  outputDir: '../../dist/apps/ptah-electron-e2e/remote-continuity-results',
+  outputDir: resolve(
+    __dirname,
+    '../../.ptah/tmp/TASK_2026_2647_a572/playwright-results',
+  ),
   use: { actionTimeout: 15_000, trace: 'off', video: 'off', screenshot: 'off' },
 });

@@ -63,6 +63,7 @@ function probeInit(): void {
     frames,
     hidden: false,
     wsCreated: 0,
+    authenticatedOpen: (): boolean => false,
     state: null as null | Record<string, unknown>,
   };
   w['__probe'] = probe;
@@ -124,9 +125,14 @@ function probeInit(): void {
       this.addEventListener('close', (e) =>
         log('ws-close', { id, code: e.code, reason: e.reason }),
       );
-      this.addEventListener('message', (e) =>
-        frames.push([Date.now(), 'in', size(e.data), kind(e.data)]),
-      );
+      this.addEventListener('message', (e) => {
+        const type = kind(e.data);
+        frames.push([Date.now(), 'in', size(e.data), type]);
+        if (type === 'auth:ok') {
+          probe.authenticatedOpen = () => this.readyState === WebSocket.OPEN;
+          log('ws-auth', { id });
+        }
+      });
     }
     override send(data: Parameters<WebSocket['send']>[0]): void {
       frames.push([Date.now(), 'out', size(data), kind(data)]);
@@ -713,8 +719,17 @@ function analyse(
   faultStart: number,
   faultEnd: number,
   windowEnd: number,
+  requireReplacementAuth = false,
 ) {
-  const states = d.events.filter((e) => e.type === 'state');
+  let states = d.events.filter((e) => e.type === 'state');
+  if (requireReplacementAuth) {
+    // The old session can stay painted throughout the probe. Count it as
+    // unavailable from wake until the new socket authenticates.
+    const auth = d.events.find((e) => e.type === 'ws-auth' && e.t >= faultEnd);
+    const atAuth = auth && [...states].reverse().find((e) => e.t <= auth.t);
+    states = auth ? states.filter((e) => e.t > auth.t) : [];
+    if (auth && atAuth) states.unshift({ ...atAuth, t: auth.t });
+  }
   const connected = (e: ProbeEvent | undefined): boolean =>
     !!e && !e['shown'] && !e['inert'];
   const usable = (e: ProbeEvent | undefined): boolean =>
@@ -809,9 +824,12 @@ function traffic(
   d: ProbeDump,
   from: number,
   to: number,
-  tab: string,
+  tab: string | string[],
 ): TrafficWindow {
-  const http = httpLog.filter((h) => h.tab === tab && h.t >= from && h.t <= to);
+  const tabs = Array.isArray(tab) ? tab : [tab];
+  const http = httpLog.filter(
+    (h) => tabs.includes(h.tab) && h.t >= from && h.t <= to,
+  );
   const fr = d.frames.filter(([t]) => t >= from && t <= to);
   const sum = (dir: 'in' | 'out'): [number, number] => {
     const f = fr.filter(([, d2]) => d2 === dir);
@@ -897,6 +915,13 @@ interface CaseSpec {
   duringFault?: (ctx: FaultContext) => Promise<void>;
   /** Extra checks after recovery. */
   afterRecovery?: (ctx: FaultContext) => Promise<void>;
+  requireReplacementAuth?: boolean;
+  checkWindow?: (
+    ctx: FaultContext,
+    summary: ReturnType<typeof analyse>,
+    dump: ProbeDump,
+    wake: number,
+  ) => boolean;
 }
 
 async function runCase(spec: CaseSpec): Promise<void> {
@@ -914,12 +939,13 @@ async function runCase(spec: CaseSpec): Promise<void> {
   try {
     before = await prepare(page, spec.size, spec.id, spec.withPanel ?? true);
     if (spec.beforeFault) await spec.beforeFault(ctx);
+    if (spec.checkWindow) proxy?.reset();
     const out = await spec.fault(ctx);
     page = out.page;
     ctx.page = page;
     faultStart = out.faultStart;
     faultEnd = out.faultEnd ?? Date.now();
-    proxy?.reset();
+    if (!spec.checkWindow) proxy?.reset();
     const duringShot = (async () => {
       await page
         .waitForFunction(
@@ -959,14 +985,21 @@ async function runCase(spec: CaseSpec): Promise<void> {
     if (spec.afterRecovery) await spec.afterRecovery(ctx);
     const finalEnd = Date.now();
     const d = await dump(page);
-    const a = analyse(d, faultStart, faultEnd, finalEnd);
+    const a = analyse(
+      d,
+      faultStart,
+      faultEnd,
+      finalEnd,
+      spec.requireReplacementAuth,
+    );
+    const passed = spec.checkWindow?.(ctx, a, d, faultEnd) ?? true;
     const after = await readState(page);
     await shot(page, `${spec.id}-after`);
     extra['firstUsableWallMs'] = firstUsable - faultEnd;
     record({
       id: spec.id,
       size: spec.size,
-      ok,
+      ok: ok && passed,
       faultStart,
       faultEnd,
       tConnectedMs: a.tConnectedMs,
@@ -1147,6 +1180,128 @@ let secondTabFirst: Page | undefined;
 
 // ------------------------------------------------------------------ cases
 
+async function visibleWake(page: Page, requireAuth = false): Promise<number> {
+  return page.evaluate((checkAuth) => {
+    if (document.visibilityState !== 'visible') throw new Error('hidden wake');
+    const { __probe } = window as unknown as {
+      __probe: { authenticatedOpen: () => boolean };
+    };
+    if (checkAuth && !__probe.authenticatedOpen()) {
+      throw new Error('wake requires an authenticated OPEN socket');
+    }
+    const wake = Date.now();
+    window.dispatchEvent(new Event('focus'));
+    return wake;
+  }, requireAuth);
+}
+
+async function readyForWake(page: Page): Promise<void> {
+  await page.bringToFront();
+  // Let any focus probe from bringing the tab forward finish first.
+  await page.waitForTimeout(1_500);
+}
+
+async function waitForSocketEvent(
+  page: Page,
+  type: 'ws-new' | 'ws-auth',
+  since: number,
+  timeout: number,
+): Promise<boolean> {
+  return page
+    .waitForFunction(
+      (args) => {
+        const { __probe } = window as unknown as { __probe: ProbeDump };
+        return __probe.events.some(
+          (e) => e.type === args.type && e.t >= args.since,
+        );
+      },
+      { type, since },
+      { timeout, polling: 50 },
+    )
+    .then(() => true)
+    .catch(() => false);
+}
+
+const deadOpenWake: CaseSpec = {
+  id: 'dead-open-wake',
+  requireReplacementAuth: true,
+  size: 'phone',
+  withPanel: false,
+  fault: async ({ page, extra }) => {
+    if (!proxy) throw new Error('proxy missing');
+    await readyForWake(page);
+    const faultStart = Date.now();
+    proxy.setMode('blackhole');
+    const wake = await visibleWake(page, true);
+    // The constructor runs even while the proxy blocks the new handshake.
+    // Allow the full adaptive deadline (4–8 s) plus scheduling margin.
+    const replaced = await waitForSocketEvent(page, 'ws-new', wake, 9_000);
+    proxy.setMode('normal');
+    extra['restoredMs'] = Date.now() - wake;
+    if (replaced) await waitForSocketEvent(page, 'ws-auth', wake, 30_000);
+    return { page, faultStart, faultEnd: wake };
+  },
+  checkWindow: ({ extra }, a, d, wake) => {
+    const events = d.events.filter((e) => e.t >= wake);
+    const replacement = events.find((e) => e.type === 'ws-new');
+    const auth = events.find(
+      (e) => e.type === 'ws-auth' && e['id'] === replacement?.['id'],
+    );
+    const ping = d.frames.find(
+      ([t, dir, , type]) =>
+        t >= wake && dir === 'out' && type === 'remote:ping',
+    );
+    extra['replacementMs'] = replacement ? replacement.t - wake : null;
+    extra['authMs'] = auth ? auth.t - wake : null;
+    if (!replacement || !auth || !ping) return false;
+    return (
+      a.tUsableMs !== null &&
+      a.wsOpened === 1 &&
+      replacement.t - ping[0] >= 4_000 &&
+      replacement.t - wake <= 9_000 &&
+      !a.wsCloses.some((e) => e.dt < replacement.t - wake) &&
+      !d.frames.some(
+        ([t, dir]) => dir === 'in' && t >= wake && t < replacement.t,
+      )
+    );
+  },
+};
+
+const slowWakes: CaseSpec = {
+  id: 'slow-wakes-20',
+  size: 'phone',
+  withPanel: false,
+  fault: async ({ page, extra }) => {
+    if (!proxy) throw new Error('proxy missing');
+    await readyForWake(page);
+    proxy.setSlowDelay(1_500);
+    proxy.setMode('slow');
+    const faultStart = Date.now();
+    const wakes: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      wakes.push(await visibleWake(page, i === 0));
+      // Allow 3 s round trip and the 1.25 s interval after a pong.
+      await page.waitForTimeout(4_500);
+    }
+    extra['wakeOffsetsMs'] = wakes.map((t) => t - faultStart);
+    proxy.setMode('normal');
+    return { page, faultStart, faultEnd: wakes[0] };
+  },
+  checkWindow: ({ extra }, a, d, wake) => {
+    const pongs = d.frames.filter(
+      ([t, dir, , type]) => t >= wake && dir === 'in' && type === 'remote:pong',
+    );
+    extra['pongs'] = pongs.length;
+    return (
+      pongs.length > 0 &&
+      a.wsOpened === 0 &&
+      a.wsCloses.length === 0 &&
+      a.reconnected === 0 &&
+      a.tUsableMs !== null
+    );
+  },
+};
+
 const bg = (id: string, size: Size, ms: number): CaseSpec => ({
   id,
   size,
@@ -1156,6 +1311,8 @@ const bg = (id: string, size: Size, ms: number): CaseSpec => ({
 });
 
 const BASE_CASES: CaseSpec[] = [
+  deadOpenWake,
+  slowWakes,
   bg('bg-10s', 'phone', 10_000),
   bg('bg-1min', 'phone', 60_000),
   bg('bg-10min', 'phone', BG_10MIN_MS),
@@ -1641,19 +1798,21 @@ test('weak-network-two-tabs', async () => {
   await tab2.waitForTimeout(30_000);
   await shot(c.page, 'weak-network-two-tabs-tab1-during');
   await shot(tab2, 'weak-network-two-tabs-tab2-during');
+  await c.page.bringToFront();
+  await visibleWake(c.page);
   await tab2.waitForTimeout(30_000);
   proxy.setMode('normal');
   const end = Date.now();
-  const counters = proxy.counters();
   await tab2.waitForTimeout(3_000);
-  const perTab: Record<string, unknown> = {};
-  for (const [name, page] of [
-    ['tab1', c.page],
-    ['tab2', tab2],
-  ] as const) {
-    const d = await dump(page);
-    const inWin = d.events.filter((e) => e.t >= start && e.t <= end);
-    perTab[name] = {
+  const observedUntil = Date.now();
+  const [first, second] = await Promise.all([dump(c.page), dump(tab2)]);
+  const summarize = async (page: Page, d: ProbeDump) => {
+    const inWin = d.events.filter((e) => e.t >= start && e.t <= observedUntil);
+    const a = analyse(d, start, end, observedUntil);
+    return {
+      wsCloses: a.wsCloses,
+      reconnected: a.reconnected,
+      authenticated: inWin.filter((e) => e.type === 'ws-auth').length,
       wsOpened: inWin.filter((e) => e.type === 'ws-new').length,
       wsOpen: inWin.filter((e) => e.type === 'ws-open').length,
       wsClosed: inWin.filter((e) => e.type === 'ws-close').length,
@@ -1669,14 +1828,34 @@ test('weak-network-two-tabs', async () => {
         .filter((v, i, a) => i === 0 || a[i - 1] !== v),
       endOverlay: await overlayState(page),
     };
-  }
+  };
+  const tab1 = await summarize(c.page, first);
+  const owner = await summarize(tab2, second);
+  const wsCloses = [...tab1.wsCloses, ...owner.wsCloses].sort(
+    (a, b) => a.dt - b.dt,
+  );
+  const combined = traffic(
+    { events: [], state: null, frames: [...first.frames, ...second.frames] },
+    start,
+    observedUntil,
+    ['tab1', 'tab2'],
+  );
   await shot(c.page, 'weak-network-two-tabs-tab1-after');
   await shot(tab2, 'weak-network-two-tabs-tab2-after');
   await tab2.close();
   record({
     id: 'weak-network-two-tabs',
     size: 'phone',
-    ok: true,
+    ok:
+      tab1.wsOpened === 0 &&
+      tab1.wsClosed === 1 &&
+      tab1.wsCloses[0].code === 4411 &&
+      tab1.reconnected === 0 &&
+      owner.wsOpened === 1 &&
+      owner.wsOpen === 1 &&
+      owner.authenticated === 1 &&
+      owner.wsClosed === 0 &&
+      !owner.endOverlay.shown,
     faultStart: start,
     faultEnd: end,
     tConnectedMs: null,
@@ -1684,21 +1863,17 @@ test('weak-network-two-tabs', async () => {
     tUsableFirstMs: null,
     unusableSpansAfterFaultEnd: [],
     titles: [],
-    wsOpened: 0,
-    wsCloses: [],
-    reconnectedEvents: 0,
-    traffic: {
-      http: { n: 0, bytes: 0, paths: [] },
-      ws: { framesIn: 0, bytesIn: 0, framesOut: 0, bytesOut: 0 },
-      proxy: counters,
-    },
+    wsOpened: tab1.wsOpened + owner.wsOpened,
+    wsCloses,
+    reconnectedEvents: tab1.reconnected + owner.reconnected,
+    traffic: combined,
     before: null,
     after: null,
     stateLost: [],
     notes: [
       `slow mode ${proxy ? 'on' : ''} 60 s, delay per chunk both directions`,
     ],
-    extra: { perTab },
+    extra: { perTab: { tab1, tab2: owner } },
   });
 });
 
