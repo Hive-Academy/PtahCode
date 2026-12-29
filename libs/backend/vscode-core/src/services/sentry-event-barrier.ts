@@ -489,6 +489,8 @@ export function sanitizeErrorEvent(
       result.transaction = event.transaction;
     return result;
   } catch {
+    // degradation-audit: optional-capability - an error report that cannot be
+    // cleaned is dropped, so the SDK sends nothing for it.
     return null;
   }
 }
@@ -522,6 +524,8 @@ export function sanitizeTransactionEvent(
       })) as NonNullable<Event['spans']>;
     return result;
   } catch {
+    // degradation-audit: optional-capability - a trace that cannot be cleaned
+    // is dropped, so the SDK sends nothing for it.
     return null;
   }
 }

@@ -90,6 +90,8 @@ export class SentryService {
         // Continue closing even when client options are unavailable.
       }
       try {
+        // degradation-audit: optional-capability - a failed close leaves
+        // reporting off: the service stays uninitialized and sends nothing.
         void Sentry.close(0).catch(() => undefined);
       } catch {
         // Closing may also fail when SDK initialization is incomplete.
