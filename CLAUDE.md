@@ -66,8 +66,9 @@ runs every suite, so do not run the full test target after each edit.
   user asks for it or when CI cannot run.
 - Before a push, run only the inner loop above, or the focused checks below, for the files that
   changed.
-- Before a push, run `npm run preflight` (fast CI guards and whole-tree guard specs, about 1 min).
-  The pre-push hook runs it too.
+- Before a push, run `npm run preflight` on the committed tree (fast CI guards and whole-tree
+  guard specs, about 40 s). The pre-push hook then runs only the fast guards (about 10 s) and
+  runs the whole-tree specs itself when no pass is recorded for that HEAD.
 - CLI lanes do not run `npm run verify` or `nx`. Use the project’s
   `jest.config.ts` or `jest.config.cjs` for focused tests:
   `node scripts/verify.mjs --exec --task <name> -- npx jest --config <config> --runInBand --coverage=false --runTestsByPath <specs>`.

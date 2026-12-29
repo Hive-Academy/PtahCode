@@ -10,8 +10,12 @@ import {
   WHOLE_TREE_SPECS,
   commandTimeoutSeconds,
   formatList,
+  jestSummaryProblem,
+  nxSummaryProblem,
   selectGuards,
   specEnv,
+  specsKey,
+  stampCovers,
 } from './preflight.mjs';
 
 const root = new URL('../', import.meta.url);
@@ -133,4 +137,74 @@ test('spec guards get a fresh home folder and keep the Jest cache', () => {
       .PTAH_JEST_CACHE_DIR,
     '/set',
   );
+});
+
+test('a guard summary must show every suite or task as run', () => {
+  const jest = (suites, tests) =>
+    `\u001b[1mTest Suites: \u001b[22m${suites}\nTests:       ${tests}\n`;
+  assert.equal(
+    jestSummaryProblem(jest('3 passed, 3 total', '9 passed, 9 total'), 3),
+    null,
+  );
+  assert.match(
+    jestSummaryProblem(jest('2 passed, 2 total', '9 passed, 9 total'), 3),
+    /expected/,
+  );
+  assert.match(
+    jestSummaryProblem(
+      jest('1 skipped, 2 passed, 2 of 3 total', '9 passed, 9 total'),
+      3,
+    ),
+    /expected/,
+  );
+  assert.match(
+    jestSummaryProblem(
+      jest('3 passed, 3 total', '1 skipped, 8 passed, 9 total'),
+      3,
+    ),
+    /only passed/,
+  );
+  assert.match(jestSummaryProblem('No tests found', 3), /no summary/);
+  // A retry leaves two summaries; the last one decides.
+  assert.equal(
+    jestSummaryProblem(
+      jest('1 failed, 2 passed, 3 total', '1 failed, 8 passed, 9 total') +
+        jest('3 passed, 3 total', '9 passed, 9 total'),
+      3,
+    ),
+    null,
+  );
+  assert.equal(
+    nxSummaryProblem(' NX   8 tasks: 8 succeeded, 4 cached', 8),
+    null,
+  );
+  assert.match(nxSummaryProblem(' NX   7 tasks: 7 succeeded', 8), /expected/);
+  assert.match(nxSummaryProblem('No tasks were run', 8), /no summary/);
+});
+
+test('a recorded pass covers only the same HEAD, a clean tree and the same specs', () => {
+  const key = specsKey(['a.spec.ts']);
+  const stamp = { head: 'abc', key };
+  assert.equal(stampCovers(stamp, { head: 'abc', clean: true }, key), true);
+  assert.equal(stampCovers(stamp, { head: 'abd', clean: true }, key), false);
+  assert.equal(stampCovers(stamp, { head: 'abc', clean: false }, key), false);
+  assert.equal(
+    stampCovers(stamp, { head: 'abc', clean: true }, specsKey(['b.spec.ts'])),
+    false,
+  );
+  assert.equal(stampCovers(null, { head: 'abc', clean: true }, key), false);
+});
+
+test('--hook selects the full set and refuses filters', () => {
+  const fake = [{ name: 'a' }, { name: 'c', specs: true }];
+  const selection = selectGuards(['--hook'], fake);
+  assert.equal(selection.hook, true);
+  assert.equal(selection.full, true);
+  assert.deepEqual(
+    selection.guards.map((guard) => guard.name),
+    ['a', 'c'],
+  );
+  assert.throws(() => selectGuards(['--hook', '--skip-specs'], fake), /--hook/);
+  assert.throws(() => selectGuards(['--hook', '--only', 'a'], fake), /--hook/);
+  assert.equal(selectGuards(['--only', 'a'], fake).full, false);
 });

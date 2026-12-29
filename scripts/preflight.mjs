@@ -6,6 +6,8 @@
 //   npm run preflight -- --list              print the guards
 //   npm run preflight -- --only a,b          selected guards only
 //   npm run preflight -- --skip-specs        no whole-tree specs
+//   node scripts/preflight.mjs --hook        pre-push: skips the specs when a
+//                                            full run passed for this HEAD
 //
 // PTAH_PREFLIGHT_PARALLEL sets how many guards run at once (default 2).
 // PTAH_PREFLIGHT_TIMEOUT_SEC stops a command that runs longer (default 300).
@@ -16,7 +18,9 @@
 // gets a guard line that is in neither a guard here nor its CI-only list.
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -25,6 +29,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -139,6 +144,32 @@ function jestProject(spec) {
   throw new Error(`no Jest config for ${spec}`);
 }
 
+// A guard that could not run is an error, so each guard with a summary line
+// checks that the summary shows every suite or task as run and passed.
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
+
+/** Null when Jest ran and passed all `suites` spec files, else the problem. */
+export function jestSummaryProblem(log, suites) {
+  const text = log.replace(ANSI, '');
+  const summary = [...text.matchAll(/^Test Suites: (.+)$/gm)].at(-1)?.[1];
+  if (summary !== `${suites} passed, ${suites} total`)
+    return `expected "Test Suites: ${suites} passed, ${suites} total", got "${summary ?? 'no summary'}"`;
+  const tests = [...text.matchAll(/^Tests: +(.+)$/gm)].at(-1)?.[1] ?? '';
+  if (!/^\d+ passed, \d+ total$/.test(tests))
+    return `expected only passed tests, got "${tests || 'no summary'}"`;
+  return null;
+}
+
+/** Null when Nx ran and passed exactly `tasks` tasks, else the problem. */
+export function nxSummaryProblem(log, tasks) {
+  const match = [
+    ...log.replace(ANSI, '').matchAll(/(\d+) tasks?: (\d+) succeeded/g),
+  ].at(-1);
+  if (!match || Number(match[1]) !== tasks || Number(match[2]) !== tasks)
+    return `expected "${tasks} tasks: ${tasks} succeeded", got "${match?.[0] ?? 'no summary'}"`;
+  return null;
+}
+
 function specGuards(specs) {
   const projects = new Map();
   for (const spec of specs) {
@@ -151,6 +182,7 @@ function specGuards(specs) {
     name: `specs:${path.posix.basename(dir)}`,
     specs: true,
     ciCommands: [],
+    verify: (log) => jestSummaryProblem(log, project.specs.length),
     commands: [
       [
         'npx',
@@ -221,6 +253,7 @@ export const GUARDS = [
         '--parallel=2',
       ],
     ],
+    verify: (log) => nxSummaryProblem(log, 8),
   },
   {
     name: 'no-error-reporting',
@@ -273,8 +306,11 @@ export function selectGuards(argv, guards = GUARDS) {
       list: { type: 'boolean', default: false },
       only: { type: 'string', multiple: true },
       'skip-specs': { type: 'boolean', default: false },
+      hook: { type: 'boolean', default: false },
     },
   });
+  if (values.hook && (values.only || values['skip-specs']))
+    throw new Error('--hook runs the full set; do not combine it');
   const only = values.only
     ?.flatMap((value) => value.split(','))
     .map((name) => name.trim())
@@ -290,7 +326,12 @@ export function selectGuards(argv, guards = GUARDS) {
       !(values['skip-specs'] && guard.specs),
   );
   if (!selected.length) throw new Error('no guard is selected');
-  return { list: values.list, guards: selected };
+  return {
+    list: values.list,
+    hook: values.hook,
+    full: !only && !values['skip-specs'],
+    guards: selected,
+  };
 }
 
 export function formatList(guards) {
@@ -433,8 +474,20 @@ async function runGuard(guard, env, timeoutSeconds) {
   } finally {
     closeSync(fd);
   }
+  const problem = ok && guard.verify?.(readFileSync(log, 'utf8'));
+  if (problem) {
+    appendFileSync(
+      log,
+      `\npreflight: the guard did not run fully: ${problem}\n`,
+    );
+    ok = false;
+  }
   const seconds = ((Date.now() - start) / 1000).toFixed(1);
-  const note = ok && retried ? ', passed on retry: see the log' : '';
+  const note = problem
+    ? `, did not run fully: ${problem}`
+    : ok && retried
+      ? ', passed on retry: see the log'
+      : '';
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${guard.name} (${seconds} s${note})`);
   return { guard, ok, log };
 }
@@ -491,6 +544,65 @@ async function runAll(guards) {
   return failed.length ? 1 : 0;
 }
 
+// A full run that passes on a clean tree records its HEAD. The pre-push hook
+// then skips the whole-tree specs for that exact HEAD, so it stays short, and
+// runs them itself for any other HEAD or a changed working tree.
+const STAMP = path.join(LOG_DIR, 'specs-pass.json');
+
+/** Changes when the spec list changes, so an old pass does not cover new specs. */
+export function specsKey(specs = WHOLE_TREE_SPECS) {
+  return createHash('sha256').update(specs.join('\n')).digest('hex');
+}
+
+/** True when the recorded pass covers this exact HEAD, a clean tree and this spec list. */
+export function stampCovers(stamp, state, key) {
+  return Boolean(
+    stamp && state.clean && stamp.head === state.head && stamp.key === key,
+  );
+}
+
+function gitState() {
+  const git = (args) =>
+    execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
+  return {
+    head: git(['rev-parse', 'HEAD']),
+    clean: git(['status', '--porcelain']) === '',
+  };
+}
+
+function readStamp() {
+  try {
+    return JSON.parse(readFileSync(STAMP, 'utf8'));
+  } catch {
+    return null; // no pass recorded: the hook runs the specs
+  }
+}
+
+async function runSelected({ hook, full, guards }) {
+  const key = specsKey();
+  const before = gitState();
+  let selected = guards;
+  const short = before.head.slice(0, 10);
+  if (hook && stampCovers(readStamp(), before, key)) {
+    selected = guards.filter((guard) => !guard.specs);
+    console.log(
+      `whole-tree specs: passed for ${short} in \`npm run preflight\`; not run again`,
+    );
+  } else if (hook) {
+    console.log(
+      `whole-tree specs: no pass recorded for ${short}${before.clean ? '' : ' with this working tree'}, so they run now. ` +
+        'Run `npm run preflight` before the push to keep the hook short.',
+    );
+  }
+  const code = await runAll(selected);
+  if (code === 0 && full && selected.some((guard) => guard.specs)) {
+    const after = gitState();
+    if (before.clean && after.clean && after.head === before.head)
+      writeFileSync(STAMP, `${JSON.stringify({ head: after.head, key })}\n`);
+  }
+  return code;
+}
+
 /** True when this process tree can run without taking a verify-lock slot. */
 function lockCovered() {
   // The documented escape of the pre-push hook for a wedged lock.
@@ -503,12 +615,12 @@ function lockCovered() {
 }
 
 async function main(argv) {
-  const { list, guards } = selectGuards(argv);
-  if (list) {
-    console.log(formatList(guards));
+  const selection = selectGuards(argv);
+  if (selection.list) {
+    console.log(formatList(selection.guards));
     return 0;
   }
-  if (lockCovered()) return runAll(guards);
+  if (lockCovered()) return runSelected(selection);
   const locked = spawnSync(
     process.execPath,
     [

@@ -21,14 +21,16 @@ fi
 
 echo "🚀 Running pre-push checks..."
 
-# Fast CI guards and whole-tree guard specs — run on every push regardless of
-# branch (about 1 min). See scripts/preflight.mjs. They read the working tree,
-# so uncommitted edits to tracked files can change the result.
+# Fast CI guards on every push regardless of branch (about 10 s), plus the
+# whole-tree guard specs unless `npm run preflight` already passed for this
+# exact HEAD on a clean tree (then they are not run twice; otherwise about
+# 30 s more). See scripts/preflight.mjs. The guards read the working tree, so
+# uncommitted edits to tracked files can change the result.
 echo "🔎 Running preflight (CI guards and whole-tree guard specs)..."
 if ! git diff --quiet HEAD -- 2>/dev/null; then
   echo "⚠️  Uncommitted changes to tracked files: preflight checks them too, not only the pushed commits."
 fi
-if ! node scripts/preflight.mjs; then
+if ! node scripts/preflight.mjs --hook; then
   echo "❌ Preflight failed — fix the guards marked FAIL above (logs in .ptah/tmp/preflight/), then push again."
   echo "   Run one guard again with: npm run preflight -- --only <name>"
   exit 1
