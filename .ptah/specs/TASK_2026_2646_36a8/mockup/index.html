@@ -941,6 +941,7 @@ addEventListener('click', (event) => {
     .reduce((a, b) => a + b, 0);
   for (const sit of document.querySelectorAll('.sit')) {
     const out = sit.querySelector('[data-load]');
+    if (!out) continue; // sections without a comparison, such as the strip and the states
     const today = words(sit.querySelectorAll('.today .md'));
     const proposed = words(sit.querySelectorAll('.proposed .result, .proposed .after'));
     out.textContent = `Words to read outside the block: today ${today}, proposed ${proposed}.`;
