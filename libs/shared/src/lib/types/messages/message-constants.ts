@@ -265,6 +265,8 @@ export const MESSAGE_TYPES = {
   HARNESS_OPEN_WORKFLOW: 'harness:open-workflow',
   /** Backend → Frontend: agent proposed harness config updates via the proposeConfig MCP tool. */
   HARNESS_CONFIG_PROPOSED: 'harness:config-proposed',
+  /** Backend → Frontend: agent skill draft queue changed (saved, accepted, or discarded). */
+  HARNESS_SKILL_DRAFTS_CHANGED: 'harness:skill-drafts-changed',
   /**
    * An agent proposed a declarative dashboard spec via the
    * `ptah_dashboard_propose_spec` MCP tool (TASK_2026_493_9f58).
