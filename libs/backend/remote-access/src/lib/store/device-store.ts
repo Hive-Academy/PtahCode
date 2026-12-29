@@ -349,6 +349,10 @@ export class DeviceStore {
       })
       .catch(() => undefined);
   }
+  /** Resolves once every write queued so far has settled, including advisory last-seen and fire-and-forget saves. */
+  drain(): Promise<void> {
+    return this.queue.run(async () => undefined);
+  }
   resetUnreadable(): Promise<void> {
     return this.queue.run(async () => {
       if (!this.unreadable) throw Error('Device store is readable');

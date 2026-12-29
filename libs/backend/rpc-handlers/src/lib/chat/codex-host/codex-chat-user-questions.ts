@@ -1,18 +1,25 @@
 import { z } from 'zod';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SdkPermissionHandler } from '@ptah-extension/agent-sdk';
-import type { CodexApprovalRequest, CodexRuntimeRegistrationPorts } from '@ptah-extension/codex-runtime';
+import type {
+  CodexApprovalRequest,
+  CodexRuntimeRegistrationPorts,
+} from '@ptah-extension/codex-runtime';
 import { SessionId, TabId, type QuestionItem } from '@ptah-extension/shared';
 
 const questionsSchema = z.object({
-  questions: z.array(z.object({
-    id: z.string().min(1),
-    header: z.string(),
-    question: z.string().min(1),
-    isOther: z.boolean().optional(),
-    isSecret: z.boolean().optional(),
-    options: z.array(z.object({ label: z.string(), description: z.string() })).nullish(),
-  })),
+  questions: z.array(
+    z.object({
+      id: z.string().min(1),
+      header: z.string(),
+      question: z.string().min(1),
+      isOther: z.boolean().optional(),
+      isSecret: z.boolean().optional(),
+      options: z
+        .array(z.object({ label: z.string(), description: z.string() }))
+        .nullish(),
+    }),
+  ),
 });
 const responseSchema = z.object({ answers: z.record(z.string(), z.string()) });
 
@@ -65,6 +72,7 @@ export function createCodexChatUserQuestions(
       undefined,
       undefined,
       routingHint,
+      false,
     );
     const result = await ask(
       'AskUserQuestion',
@@ -97,9 +105,11 @@ export function createCodexChatUserQuestions(
       });
       return {};
     }
-    return Object.fromEntries(mapping.flatMap(({ id, text }) => {
-      const answer = response.data.answers[text];
-      return answer === undefined ? [] : [[id, { answers: [answer] }]];
-    }));
+    return Object.fromEntries(
+      mapping.flatMap(({ id, text }) => {
+        const answer = response.data.answers[text];
+        return answer === undefined ? [] : [[id, { answers: [answer] }]];
+      }),
+    );
   };
 }

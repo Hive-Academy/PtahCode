@@ -2480,4 +2480,113 @@ describe('ChatStreamBroadcaster — Antigravity tile cleanup & turn fencing (B4b
       expect(h.turnState.get(SESSION_ID)).toBeUndefined();
     },
   );
+
+  it('Major 1: skips attaching a stream whose createdSessionToken does not match getSessionToken and never ends replacement on exit', async () => {
+    const h = makeHarness();
+    let activeToken: string | null = 'tok-replacement';
+    h.sdkAdapter.getSessionToken.mockImplementation(() => activeToken);
+    h.sdkAdapter.endSessionIfTokenMatches.mockImplementation(
+      async (_id, token) => {
+        if (token !== activeToken) return false;
+        activeToken = null;
+        return true;
+      },
+    );
+
+    let releaseReplacement!: () => void;
+    const replacementGate = new Promise<void>((resolve) => {
+      releaseReplacement = resolve;
+    });
+    async function* replacementStream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield toTurnStateEvent(
+        SESSION_ID,
+        requireState(
+          h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+        ),
+      );
+      await replacementGate;
+    }
+
+    const replacementLoop = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      Object.assign(replacementStream(), {
+        createdSessionToken: 'tok-replacement',
+      }),
+      TAB_ID,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.broadcaster.isStreaming(SESSION_ID)).toBe(true);
+
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+    async function* staleStream(): AsyncGenerator<FlatStreamEventUnion> {
+      await staleGate;
+      yield toTurnStateEvent(
+        SESSION_ID,
+        h.turnState.settleTurn(SESSION_ID, 'completed'),
+      );
+    }
+
+    const staleLoop = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      Object.assign(staleStream(), { createdSessionToken: 'tok-stale' }),
+      TAB_ID,
+    );
+    releaseStale();
+    await staleLoop;
+
+    // Replacement remains active and untouched; endSessionIfTokenMatches was never called for tok-replacement.
+    expect(activeToken).toBe('tok-replacement');
+    expect(h.broadcaster.isStreaming(SESSION_ID)).toBe(true);
+    expect(h.sdkAdapter.endSessionIfTokenMatches).not.toHaveBeenCalled();
+
+    releaseReplacement();
+    await replacementLoop;
+    expect(activeToken).toBeNull();
+    expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
+      SESSION_ID,
+      'tok-replacement',
+      'stream-exit',
+    );
+  });
+
+  it('Minor 1: ordinary stream without createdSessionToken performs one getSessionToken lookup and keeps unchanged attachment', async () => {
+    const h = makeHarness();
+    h.sdkAdapter.getSessionToken.mockReturnValue('tok-ordinary');
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    async function* ordinaryStream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield toTurnStateEvent(
+        SESSION_ID,
+        requireState(
+          h.turnState.markGenerating(SESSION_ID, { generatingTasks: [] }),
+        ),
+      );
+      await gate;
+    }
+
+    const loop = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      ordinaryStream(),
+      TAB_ID,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(h.broadcaster.isStreaming(SESSION_ID)).toBe(true);
+    expect(h.sdkAdapter.getSessionToken).toHaveBeenCalledTimes(1);
+    expect(h.sdkAdapter.endSessionIfTokenMatches).not.toHaveBeenCalled();
+
+    release();
+    await loop;
+    expect(h.sdkAdapter.endSessionIfTokenMatches).toHaveBeenCalledWith(
+      SESSION_ID,
+      'tok-ordinary',
+      'stream-exit',
+    );
+  });
 });

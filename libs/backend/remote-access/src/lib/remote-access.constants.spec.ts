@@ -12,6 +12,7 @@ import {
   PAIRING,
   REMOTE_ACCESS_PORTS,
   REMOTE_CLOSE,
+  REMOTE_PING,
   SAFE_ID_PATTERN,
   SERVE_HOST_HEADER,
   STATUS_PUSH,
@@ -124,6 +125,17 @@ describe('remote access contracts', () => {
       minCliVersion: { major: 1, minor: 52 },
     });
     expect(STATUS_PUSH.maxWaitMs).toBe(250);
+    expect(REMOTE_PING).toEqual({
+      feature: 'ping',
+      hostRateLimitMs: 1000,
+      wakeBurstMs: 250,
+      minIntervalMs: 1250,
+      timeoutMinMs: 4000,
+      timeoutInitialMs: 5000,
+      timeoutMaxMs: 8000,
+      timeoutMultiplier: 3,
+      stormCooldownMs: 30000,
+    });
   });
 
   it('validates protocol IDs structurally even when they contain code-shaped text', () => {

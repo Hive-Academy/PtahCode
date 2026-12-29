@@ -60,6 +60,18 @@
     authOk: 'auth:ok',
     rpcCall: 'rpc:call',
     rpcResponse: 'rpc:response',
+    ping: 'remote:ping',
+    pong: 'remote:pong',
+  };
+  const REMOTE_PING = {
+    feature: 'ping',
+    wakeBurstMs: 250,
+    minIntervalMs: 1250,
+    timeoutMinMs: 4000,
+    timeoutInitialMs: 5000,
+    timeoutMaxMs: 8000,
+    timeoutMultiplier: 3,
+    stormCooldownMs: 30000,
   };
   const RECONNECT_MESSAGE_TYPE = 'remote:reconnected';
   const PANEL_ID = 'ptah.panel.remote';
@@ -370,6 +382,7 @@
 
   let socket = null;
   let authed = false;
+  let supportsPing = false;
   let started = false;
   let modulesStarted = false;
   let moduleLoadFailed = false;
@@ -382,11 +395,22 @@
   let wakeWindowDeadline = null;
   let wakeAttemptUsed = false;
   let retryTimer = null;
+  let retryDueAt = null;
+  let reloadTimer = null;
   let countdownTimer = null;
   /** The ten-minute outage deadline across attempts (design 6.2, O4). */
   let outageTimer = null;
   /** Cancels the session check in flight, if any, without scheduling a retry. */
   let cancelSessionCheckFn = null;
+  let nextPingId = 1;
+  let probeInFlight = null;
+  let deferredProbeTimer = null;
+  let lastProbe = null;
+  let lastPingSentAt = -Infinity;
+  let lastPongAt = -Infinity;
+  let lastRttMs = null;
+  let lastWakeAt = -Infinity;
+  let fastReconnectCooldownUntil = -Infinity;
   const pendingCalls = new Set();
   const pushQueue = [];
 
@@ -410,6 +434,8 @@
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
+    supportsPing = false;
+    clearProbeState();
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
@@ -420,9 +446,15 @@
   }
 
   function reloadPage() {
+    if (reloadTimer !== null) {
+      clearTimeout(reloadTimer);
+      reloadTimer = null;
+    }
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
+    supportsPing = false;
+    clearProbeState();
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
@@ -437,7 +469,8 @@
     }
   }
 
-  function clearTimers() {
+  function clearTimers(preserveRetryDueAt) {
+    if (!preserveRetryDueAt) retryDueAt = null;
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
       retryTimer = null;
@@ -535,6 +568,7 @@
   }
 
   function onSocketMessage(event) {
+    clearProbeDeadline();
     if (typeof event.data !== 'string') return;
     let frame;
     try {
@@ -547,6 +581,10 @@
       if (frame.type === FRAME_TYPES.authOk && frame.v === PROTOCOL_VERSION) {
         onAuthOk(frame);
       }
+      return;
+    }
+    if (frame.type === FRAME_TYPES.pong) {
+      onPongFrame(frame);
       return;
     }
     if (
@@ -620,6 +658,9 @@
 
   function onAuthOk(frame) {
     authed = true;
+    supportsPing =
+      Array.isArray(frame.features) &&
+      frame.features.indexOf(REMOTE_PING.feature) !== -1;
     cancelSessionCheck();
     clearTimers();
     resetRetryState();
@@ -689,6 +730,8 @@
     }
     socket = ws;
     authed = false;
+    supportsPing = false;
+    clearProbeState();
     ws.addEventListener('open', function () {
       if (socket !== ws) return;
       ws.send(
@@ -747,6 +790,8 @@
 
   function onClose(code, reason, token, wasAuthed) {
     authed = false;
+    supportsPing = false;
+    clearProbeState();
     failPendingCalls();
     if (stopped) return;
     // An intervening successful upgrade ends a run of failed upgrades.
@@ -772,7 +817,10 @@
         ) {
           stopped = true;
           showOverlay('message-too-large', null, 'Reloading...', true);
-          retryTimer = setTimeout(reloadPage, TOO_BIG_RELOAD_DELAY_MS);
+          reloadTimer = setTimeout(function () {
+            reloadTimer = null;
+            reloadPage();
+          }, TOO_BIG_RELOAD_DELAY_MS);
         } else {
           stop('message-too-large');
         }
@@ -812,18 +860,31 @@
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
+    supportsPing = false;
+    clearProbeState();
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
     showOverlay(stateId);
   }
 
+  function ensureOutageTimer() {
+    if (outageTimer !== null || outageStartedAt === null) return;
+    const deadline =
+      wakeWindowDeadline !== null
+        ? wakeWindowDeadline
+        : outageStartedAt + OUTAGE_LIMIT_MS;
+    outageTimer = setTimeout(
+      onOutageExpired,
+      Math.max(0, deadline - Date.now()),
+    );
+  }
+
   function noteOutage() {
     if (outageStartedAt === null) {
       outageStartedAt = Date.now();
-      // A separate deadline: a silent socket or a stalled reply fires no other event.
-      outageTimer = setTimeout(onOutageExpired, OUTAGE_LIMIT_MS);
     }
+    ensureOutageTimer();
     if (wakeWindowDeadline !== null) {
       return Date.now() >= wakeWindowDeadline;
     }
@@ -840,10 +901,12 @@
   /** Abandon any attempt in flight and show O4, allowing one bounded wake window on wake. */
   function expireOutage() {
     if (stopped) return;
+    clearProbeState();
     cancelSessionCheck();
     const ws = socket;
     socket = null;
     authed = false;
+    supportsPing = false;
     if (ws) {
       try {
         ws.close();
@@ -991,24 +1054,32 @@
       Math.round(base * (0.75 + Math.random() * 0.5)),
     );
     attempt += 1;
+    armRetry(Date.now() + delay);
+  }
+
+  function armRetry(fireAt) {
     clearTimers();
-    const fireAt = Date.now() + delay;
+    retryDueAt = fireAt;
     showOverlay('reconnecting', null, nextTryText(fireAt));
     countdownTimer = setInterval(function () {
       setMeta(nextTryText(fireAt));
     }, 1000);
-    retryTimer = setTimeout(function () {
-      retryTimer = null;
-      if (countdownTimer !== null) {
-        clearInterval(countdownTimer);
-        countdownTimer = null;
-      }
-      if (noteOutage()) {
-        expireOutage();
-        return;
-      }
-      connect();
-    }, delay);
+    retryTimer = setTimeout(
+      function () {
+        retryTimer = null;
+        retryDueAt = null;
+        if (countdownTimer !== null) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+        if (noteOutage()) {
+          expireOutage();
+          return;
+        }
+        connect();
+      },
+      Math.max(0, fireAt - Date.now()),
+    );
   }
 
   function nextTryText(fireAt) {
@@ -1018,6 +1089,9 @@
 
   function retryNow() {
     stopped = false;
+    supportsPing = false;
+    clearProbeState();
+    fastReconnectCooldownUntil = -Infinity;
     cancelSessionCheck();
     clearTimers();
     resetRetryState();
@@ -1072,14 +1146,206 @@
       }
       startWakeWindow();
     }
+    ensureOutageTimer();
+    if (Date.now() < fastReconnectCooldownUntil) {
+      if (retryDueAt !== null && retryDueAt > Date.now()) {
+        if (retryTimer === null) armRetry(retryDueAt);
+        return;
+      }
+      if (cancelSessionCheckFn !== null) return;
+    }
     cancelSessionCheck();
     clearTimers();
     showOverlay('reconnecting');
     connect();
   }
 
-  function onVisibilityChange() {
-    if (document.visibilityState === 'visible') reconnectNow();
+  function clearProbeDeadline() {
+    if (!probeInFlight) return;
+    clearTimeout(probeInFlight.timer);
+    probeInFlight = null;
+  }
+
+  function clearDeferredProbe() {
+    if (deferredProbeTimer === null) return;
+    clearTimeout(deferredProbeTimer);
+    deferredProbeTimer = null;
+  }
+
+  function clearProbeState() {
+    clearProbeDeadline();
+    clearDeferredProbe();
+    lastProbe = null;
+  }
+
+  function scheduleDeferredProbe(delayMs) {
+    if (deferredProbeTimer !== null) return;
+    deferredProbeTimer = setTimeout(
+      function () {
+        deferredProbeTimer = null;
+        sendProbe();
+      },
+      Math.max(0, delayMs),
+    );
+  }
+
+  function onPongFrame(frame) {
+    if (
+      Array.isArray(frame) ||
+      !lastProbe ||
+      lastProbe.socket !== socket ||
+      !Number.isSafeInteger(frame.id) ||
+      frame.id <= 0 ||
+      frame.id !== lastProbe.id ||
+      Object.keys(frame).length !== 2
+    ) {
+      return;
+    }
+    const now = Date.now();
+    lastRttMs = Math.max(0, now - lastProbe.sentAt);
+    lastPongAt = now;
+    lastProbe = null;
+    if (deferredProbeTimer !== null) {
+      clearDeferredProbe();
+      const earliestAt =
+        Math.max(lastPingSentAt, lastPongAt) + REMOTE_PING.minIntervalMs;
+      scheduleDeferredProbe(earliestAt - now);
+    }
+  }
+
+  function nextProbeTimeoutMs() {
+    if (lastRttMs === null) return REMOTE_PING.timeoutInitialMs;
+    const scaled = lastRttMs * REMOTE_PING.timeoutMultiplier;
+    return Math.max(
+      REMOTE_PING.timeoutMinMs,
+      Math.min(REMOTE_PING.timeoutMaxMs, scaled),
+    );
+  }
+
+  function onProbeFailed(entry, isSendError) {
+    if (probeInFlight !== entry) return;
+    clearProbeDeadline();
+    clearDeferredProbe();
+    const ws = entry.socket;
+    if (socket !== ws || !authed || stopped) return;
+    if (!isSendError && ws.readyState !== 1) return;
+    if (isSendError && ws.readyState === 2) return;
+    const now = Date.now();
+    const inCooldown = now < fastReconnectCooldownUntil;
+    lastProbe = null;
+    socket = null;
+    authed = false;
+    supportsPing = false;
+    failPendingCalls();
+    try {
+      ws.close();
+    } catch {
+      // Already closed.
+    }
+    if (noteOutage()) {
+      expireOutage();
+      return;
+    }
+    if (inCooldown) {
+      scheduleReconnect();
+      return;
+    }
+    fastReconnectCooldownUntil = now + REMOTE_PING.stormCooldownMs;
+    attempt = 0;
+    cancelSessionCheck();
+    clearTimers();
+    showOverlay('reconnecting');
+    connect();
+  }
+
+  function sendProbe() {
+    if (probeInFlight !== null) return;
+    const ws = socket;
+    if (!ws || !authed || ws.readyState !== 1 || !supportsPing) return;
+    const now = Date.now();
+    if (lastProbe !== null) {
+      if (lastProbe.socket !== ws) {
+        lastProbe = null;
+      } else if (now - lastProbe.sentAt < REMOTE_PING.timeoutMaxMs) {
+        scheduleDeferredProbe(
+          lastProbe.sentAt + REMOTE_PING.timeoutMaxMs - now,
+        );
+        return;
+      } else {
+        lastProbe = null;
+      }
+    }
+    const earliestAt =
+      Math.max(lastPingSentAt, lastPongAt) + REMOTE_PING.minIntervalMs;
+    if (now < earliestAt) {
+      scheduleDeferredProbe(earliestAt - now);
+      return;
+    }
+    clearDeferredProbe();
+    const id = nextPingId;
+    nextPingId += 1;
+    lastPingSentAt = now;
+    const timeoutMs = nextProbeTimeoutMs();
+    const entry = {
+      id: id,
+      socket: ws,
+      sentAt: now,
+      timer: null,
+    };
+    probeInFlight = entry;
+    lastProbe = { id: id, socket: ws, sentAt: now };
+    entry.timer = setTimeout(function () {
+      onProbeFailed(entry, false);
+    }, timeoutMs);
+    try {
+      ws.send(JSON.stringify({ type: FRAME_TYPES.ping, id: id }));
+    } catch {
+      onProbeFailed(entry, true);
+    }
+  }
+
+  function onWake() {
+    if (!started || document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    const recoveryIdle =
+      socket === null && retryTimer === null && cancelSessionCheckFn === null;
+    if (!recoveryIdle && now - lastWakeAt < REMOTE_PING.wakeBurstMs) return;
+    lastWakeAt = now;
+    if (stopped || !socket) {
+      reconnectNow();
+      return;
+    }
+    if (socket.readyState === 3) {
+      reconnectNow();
+      return;
+    }
+    if (!authed || socket.readyState !== 1 || !supportsPing) {
+      return;
+    }
+    sendProbe();
+  }
+
+  function onFreeze() {
+    if (!started) return;
+    clearProbeState();
+    lastRttMs = null;
+    lastPongAt = -Infinity;
+    lastWakeAt = -Infinity;
+    cancelSessionCheck();
+    clearTimers(true);
+    clearOutageTimer();
+    const ws = socket;
+    socket = null;
+    authed = false;
+    supportsPing = false;
+    failPendingCalls();
+    if (ws) {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
   }
 
   // ---------------------------------------------------------- overlay (U4)
@@ -1259,9 +1525,15 @@
       return;
     }
     started = true;
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pageshow', reconnectNow);
-    window.addEventListener('online', reconnectNow);
+    if (document.wasDiscarded === true) {
+      // Reserved for A3 cold recovery.
+    }
+    document.addEventListener('visibilitychange', onWake);
+    document.addEventListener('resume', onWake);
+    document.addEventListener('freeze', onFreeze);
+    window.addEventListener('pageshow', onWake);
+    window.addEventListener('online', onWake);
+    window.addEventListener('focus', onWake);
     showOverlay('connecting');
     connect();
   }
