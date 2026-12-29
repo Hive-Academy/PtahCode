@@ -7,6 +7,12 @@
 # --check-token is true only inside that re-run (or under another holder
 # from this process tree), so a stale token in the environment cannot skip
 # the lock. PTAH_SKIP_VERIFY_LOCK=1 skips the lock if it is ever wedged.
+# The start time is recorded before the lock wait and kept by the re-run, so
+# the totals that preflight and this hook print include that wait.
+if [ -z "${PTAH_PREFLIGHT_STARTED_AT:-}" ]; then
+  PTAH_PREFLIGHT_STARTED_AT=$(node -p 'Date.now()') || PTAH_PREFLIGHT_STARTED_AT=""
+  export PTAH_PREFLIGHT_STARTED_AT
+fi
 if [ "${PTAH_SKIP_VERIFY_LOCK:-0}" != "1" ] && ! node scripts/verify.mjs --check-token; then
   exec node scripts/verify.mjs --exec --task "pre-push $(git rev-parse --abbrev-ref HEAD)" -- sh -e "$0" "$@"
 fi
@@ -80,4 +86,7 @@ if [ "$current_branch" = "main" ] || [ "$current_branch" = "develop" ]; then
   fi
 fi
 
-echo "✅ Pre-push checks passed!"
+# Same bounds as formatTotal in scripts/preflight.mjs: a missing, future or
+# day-old start prints "unknown time".
+total=$(node -p 'const s = Number(process.env.PTAH_PREFLIGHT_STARTED_AT); const d = Date.now() - s; s > 0 && d >= 0 && d <= 864e5 ? (d / 1000).toFixed(1) + " s" : "unknown time"') || total="unknown time"
+echo "✅ Pre-push checks passed in $total, including the verify lock wait."

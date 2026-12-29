@@ -10,6 +10,7 @@ import {
   WHOLE_TREE_SPECS,
   commandTimeoutSeconds,
   formatList,
+  formatTotal,
   jestSummaryProblem,
   nxSummaryProblem,
   selectGuards,
@@ -207,4 +208,19 @@ test('--hook selects the full set and refuses filters', () => {
   assert.throws(() => selectGuards(['--hook', '--skip-specs'], fake), /--hook/);
   assert.throws(() => selectGuards(['--hook', '--only', 'a'], fake), /--hook/);
   assert.equal(selectGuards(['--only', 'a'], fake).full, false);
+});
+
+test('formatTotal counts the time before the guards as lock wait', () => {
+  assert.equal(
+    formatTotal('1000', 31_000, 37_500),
+    'preflight: 36.5 s in total, of which 30.0 s before the guards started (mostly the verify lock wait)',
+  );
+});
+
+test('formatTotal prints nothing for a missing or implausible start', () => {
+  for (const startedAt of [undefined, '', 'abc', '0', '-5', '40000']) {
+    assert.equal(formatTotal(startedAt, 31_000, 37_500), null, startedAt);
+  }
+  const day = 24 * 60 * 60 * 1000;
+  assert.equal(formatTotal('1000', 2000, 1000 + day + 1), null);
 });

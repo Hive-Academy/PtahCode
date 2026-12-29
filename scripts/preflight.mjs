@@ -541,7 +541,30 @@ async function runAll(guards) {
   console.log(
     `preflight: ${results.length - failed.length}/${results.length} guards passed in ${seconds} s`,
   );
+  const total = formatTotal(process.env[STARTED_AT_ENV], start, Date.now());
+  if (total) console.log(total);
   return failed.length ? 1 : 0;
+}
+
+// The first caller (the pre-push hook or `npm run preflight`) records its
+// start time here before it waits for a verify-lock slot, so the total shows
+// the real cost of a push.
+const STARTED_AT_ENV = 'PTAH_PREFLIGHT_STARTED_AT';
+const MAX_TOTAL_MS = 24 * 60 * 60 * 1000;
+
+/** The total-time line, or null when the recorded start is missing or implausible. */
+export function formatTotal(startedAt, guardsStartedAt, now) {
+  const begin = Number(startedAt);
+  if (
+    !Number.isFinite(begin) ||
+    begin <= 0 ||
+    begin > guardsStartedAt ||
+    now - begin > MAX_TOTAL_MS
+  )
+    return null;
+  const total = ((now - begin) / 1000).toFixed(1);
+  const wait = ((guardsStartedAt - begin) / 1000).toFixed(1);
+  return `preflight: ${total} s in total, of which ${wait} s before the guards started (mostly the verify lock wait)`;
 }
 
 // A full run that passes on a clean tree records its HEAD. The pre-push hook
@@ -620,6 +643,9 @@ async function main(argv) {
     console.log(formatList(selection.guards));
     return 0;
   }
+  // Kept when the pre-push hook set it, so its lock wait counts too.
+  if (!process.env[STARTED_AT_ENV])
+    process.env[STARTED_AT_ENV] = String(Date.now());
   if (lockCovered()) return runSelected(selection);
   const locked = spawnSync(
     process.execPath,
