@@ -162,7 +162,10 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
           provide: ProvidersSettingsStateService,
           useValue: { commit: signal({ status: 'idle' }) },
         },
-        { provide: VSCodeService, useValue: { isElectron: true } },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true, isElectron: true },
+        },
         SettingsSaveFeedbackService,
       ],
     });

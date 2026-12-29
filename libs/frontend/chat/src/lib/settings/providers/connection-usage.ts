@@ -31,6 +31,8 @@ export interface ConnectionUsageSources {
   readonly curatorProvider: string | null;
   /** `skills.enhancement.provider` (`''` = follows main). */
   readonly enhancementProvider: string | null;
+  /** Remote clients skip the Enhancement preference read; omit it instead of waiting on it or assuming inheritance. */
+  readonly enhancementUnavailable?: boolean;
   /** Ptah CLI agents; each uses its own provider connection. */
   readonly cliAgents:
     readonly Pick<PtahCliSummary, 'id' | 'name' | 'providerId'>[] | null;
@@ -56,7 +58,12 @@ export interface ConnectionUsageSources {
 }
 
 function codexOwner(home?: CodexHomeSnapshot | null) {
-  if (!home?.installed || home.busy || home.reason === 'stale' || home.reason === 'unknown')
+  if (
+    !home?.installed ||
+    home.busy ||
+    home.reason === 'stale' ||
+    home.reason === 'unknown'
+  )
     return null;
   return home.homeAccount === 'chatgpt' ? 'openai-codex' : null;
 }
@@ -83,8 +90,12 @@ function codexCliEnabled(
   cli: 'codex' | 'codex-api',
 ): boolean {
   return (
-    !(Array.isArray(systemClis.disabledClis) && systemClis.disabledClis.includes(cli)) &&
-    Array.isArray(systemClis.detectedClis) && systemClis.detectedClis.some(
+    !(
+      Array.isArray(systemClis.disabledClis) &&
+      systemClis.disabledClis.includes(cli)
+    ) &&
+    Array.isArray(systemClis.detectedClis) &&
+    systemClis.detectedClis.some(
       (entry) =>
         entry.cli === cli && entry.installed && entry.disabled !== true,
     )
@@ -101,6 +112,8 @@ export interface ConnectionUsage {
   readonly complete: boolean;
   /** The API lane does not need a settled subscription login. */
   readonly codexApiComplete: boolean;
+  /** At least one usage source (e.g. Enhancement remotely) is unavailable and not shown. */
+  readonly partial: boolean;
 }
 
 /**
@@ -140,8 +153,12 @@ export function connectionUsage(
     });
   }
   addRole(sources.curatorProvider, 'memory-curator', 'Memory curator');
-  addRole(sources.enhancementProvider, 'enhancement', 'Enhancement');
-  for (const agent of Array.isArray(sources.cliAgents) ? sources.cliAgents : []) {
+  if (!sources.enhancementUnavailable) {
+    addRole(sources.enhancementProvider, 'enhancement', 'Enhancement');
+  }
+  for (const agent of Array.isArray(sources.cliAgents)
+    ? sources.cliAgents
+    : []) {
     const provider = agent.providerId.trim();
     if (provider) {
       add(provider, {
@@ -152,7 +169,8 @@ export function connectionUsage(
       });
     }
   }
-  const enabled = sources.systemClis && codexCliEnabled(sources.systemClis, 'codex');
+  const enabled =
+    sources.systemClis && codexCliEnabled(sources.systemClis, 'codex');
   const owner = codexOwner(sources.codexHome);
   if (enabled && owner) {
     add(owner, {
@@ -162,7 +180,11 @@ export function connectionUsage(
       followsMain: false,
     });
   }
-  if (sources.codexApiSaved && sources.systemClis && codexCliEnabled(sources.systemClis, 'codex-api')) {
+  if (
+    sources.codexApiSaved &&
+    sources.systemClis &&
+    codexCliEnabled(sources.systemClis, 'codex-api')
+  ) {
     add('codex-api', {
       // IDs are scoped to one connection. Both lanes run the Codex CLI.
       id: 'codex-cli',
@@ -171,18 +193,23 @@ export function connectionUsage(
       followsMain: false,
     });
   }
+  const partial = sources.enhancementUnavailable === true;
   const assignmentsReady =
     sources.mainProviderId !== undefined &&
     sources.curatorProvider !== null &&
-    sources.enhancementProvider !== null &&
+    (partial || sources.enhancementProvider !== null) &&
     Array.isArray(sources.cliAgents) &&
     sources.systemClis !== null;
   return {
     byProvider: Object.fromEntries(usage),
     codexApiComplete: assignmentsReady && sources.codexApiSaved !== undefined,
-    complete: assignmentsReady &&
-      (!enabled || owner !== null || sources.codexHome === null ||
+    complete:
+      assignmentsReady &&
+      (!enabled ||
+        owner !== null ||
+        sources.codexHome === null ||
         codexHomeSettled(sources.codexHome)),
+    partial,
   };
 }
 

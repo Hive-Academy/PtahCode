@@ -12,12 +12,17 @@ import {
   viewChild,
 } from '@angular/core';
 import { AlertTriangle, Info, LucideAngularModule } from 'lucide-angular';
-import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  VSCodeService,
+  WorkspaceScopeService,
+} from '@ptah-extension/core';
 import type {
   DiagnosticsGoVetConsentGetResult,
   DiagnosticsGoVetConsentSetError,
   GoVetConsentStaleReasonDto,
 } from '@ptah-extension/shared';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { SettingsSectionStateComponent } from '../shared/settings-section-state.component';
 import { SearchVoiceSummaryStore } from './search-voice-summary.store';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
@@ -81,6 +86,7 @@ const LOAD_ERROR = 'Could not read the go vet setting for this workspace.';
   selector: 'ptah-go-vet-consent-config',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     LucideAngularModule,
     NativePopoverComponent,
     PtahButtonDirective,
@@ -124,6 +130,12 @@ const LOAD_ERROR = 'Could not read the go vet setting for this workspace.';
               "
               [label]="badgeLabel()"
           /></span>
+          @if (!canChange()) {
+            <ptah-desktop-only-notice
+              id="go-vet-consent-desktop-only"
+              data-testid="go-vet-consent-desktop-only"
+            />
+          }
           <ptah-setting-row
             label="Allow go vet in this workspace"
             hint="Ptah asks again when the folder or the Go binary changes."
@@ -135,21 +147,30 @@ const LOAD_ERROR = 'Could not read the go vet setting for this workspace.';
               [keepInViewport]="true"
               (closed)="whatRunsOpen.set(false)"
             >
-              <button trigger ptahButton variant="ghost" size="sm"
+              <button
+                trigger
+                ptahButton
+                variant="ghost"
+                size="sm"
                 [attr.aria-expanded]="whatRunsOpen()"
-                (click)="whatRunsOpen.set(!whatRunsOpen())">
+                (click)="whatRunsOpen.set(!whatRunsOpen())"
+              >
                 <lucide-angular [img]="InfoIcon" size="16" aria-hidden="true" />
                 What runs
               </button>
-              <p content class="max-w-prose p-ptah-controls text-sm text-base-content-muted">
-                When on, Ptah's diagnostics tools run your installed Go toolchain
-                (<span class="font-mono">go vet</span>) on the Go packages they are asked to check. It
-                reads the module source and module cache and writes the build cache.
-                It does not run go:generate, tests, build scripts, custom vet tools,
-                downloaded toolchains, network fetches, git or C compilers. Turning
-                this on authorises that run for this folder only; it is not a
-                sandbox. Consent ends when the folder moves or is replaced, or when
-                the Go binary changes.
+              <p
+                content
+                class="max-w-prose p-ptah-controls text-sm text-base-content-muted"
+              >
+                When on, Ptah's diagnostics tools run your installed Go
+                toolchain (<span class="font-mono">go vet</span>) on the Go
+                packages they are asked to check. It reads the module source and
+                module cache and writes the build cache. It does not run
+                go:generate, tests, build scripts, custom vet tools, downloaded
+                toolchains, network fetches, git or C compilers. Turning this on
+                authorises that run for this folder only; it is not a sandbox.
+                Consent ends when the folder moves or is replaced, or when the
+                Go binary changes.
               </p>
             </ptah-native-popover>
             <label data-testid="go-vet-consent-toggle-target">
@@ -162,7 +183,11 @@ const LOAD_ERROR = 'Could not read the go vet setting for this workspace.';
                 [checked]="toggleChecked()"
                 [attr.aria-checked]="toggleChecked()"
                 [disabled]="toggleDisabled()"
-                aria-describedby="go-vet-consent-status"
+                [attr.aria-describedby]="
+                  canChange()
+                    ? 'go-vet-consent-status'
+                    : 'go-vet-consent-desktop-only go-vet-consent-status'
+                "
                 (change)="onToggle($event)"
                 data-testid="go-vet-consent-toggle"
               />
@@ -272,7 +297,15 @@ export class GoVetConsentConfigComponent {
   private readonly injector = inject(Injector);
   private readonly feedback = inject(SettingsSaveFeedbackService);
 
-  private readonly summary = inject(SearchVoiceSummaryStore, { optional: true });
+  private readonly summary = inject(SearchVoiceSummaryStore, {
+    optional: true,
+  });
+
+  private readonly vscode = inject(VSCodeService);
+  /** Consent is given on the desktop only; a paired phone can read it. */
+  protected readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('diagnostics:go-vet-consent-set'),
+  );
 
   readonly whatRunsOpen = signal(false);
   readonly InfoIcon = Info;
@@ -338,6 +371,7 @@ export class GoVetConsentConfigComponent {
     () =>
       this.loading() ||
       this.saving() ||
+      !this.canChange() ||
       !this.consent()?.supported ||
       !this.consent()?.workspace,
   );
@@ -353,11 +387,22 @@ export class GoVetConsentConfigComponent {
       const state = this.badgeView();
       this.summary?.report('go-vet', {
         value: this.badgeLabel(),
-        meta: state === 'on' ? 'Runs in this workspace'
-          : state === 'stale' ? 'Consent is out of date'
-            : state === 'pending' ? 'Saving' : 'Asks before it runs',
-        tone: state === 'on' ? 'ok' : state === 'stale' ? 'warn'
-          : state === 'pending' ? 'info' : 'idle',
+        meta:
+          state === 'on'
+            ? 'Runs in this workspace'
+            : state === 'stale'
+              ? 'Consent is out of date'
+              : state === 'pending'
+                ? 'Saving'
+                : 'Asks before it runs',
+        tone:
+          state === 'on'
+            ? 'ok'
+            : state === 'stale'
+              ? 'warn'
+              : state === 'pending'
+                ? 'info'
+                : 'idle',
       });
     });
     effect(() => {
@@ -410,6 +455,10 @@ export class GoVetConsentConfigComponent {
     const wanted = (event.target as HTMLInputElement).checked;
     const root = this.consent()?.workspace?.root;
     if (!root) return;
+    if (!this.canChange()) {
+      (event.target as HTMLInputElement).checked = !wanted;
+      return;
+    }
     if (wanted) {
       this.openConfirm(root);
       return;

@@ -234,11 +234,14 @@ function isBackgroundEligibilityResult(
   });
 }
 
-type SettingsConnection = ProvidersConnection & { readonly keyRevision?: number };
+type SettingsConnection = ProvidersConnection & {
+  readonly keyRevision?: number;
+};
 
 @Injectable({ providedIn: 'root' })
 export class ProvidersSettingsStateService {
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly vscode = inject(VSCodeService);
   private readonly accounts = inject(VSCodeService).isElectron
     ? inject(ProviderAccountsStateService)
     : null;
@@ -286,6 +289,7 @@ export class ProvidersSettingsStateService {
     SCOPED_SETTING_KEYS,
   ).filter((key) => !key.includes('<'));
   private tierRequest: RpcMethodParams<'provider:getModelTiers'> | null = null;
+  private refreshIncludedTierGeneration: number | null = null;
 
   readonly route = this.view(this.routeStore);
   readonly scopes = this.view(this.scopesStore);
@@ -393,6 +397,11 @@ export class ProvidersSettingsStateService {
     // settings save confirms on the reads below only. Its own status drives the
     // usage section, and `load()` records its failure instead of rejecting.
     void this.planLimits.load();
+    const tierReq = this.tierRequest;
+    const tierRead = tierReq ? this.refreshTiers(tierReq) : null;
+    this.refreshIncludedTierGeneration = tierReq
+      ? this.tiersStore.generation
+      : null;
     await Promise.all([
       Promise.all([this.readRoute(true), this.readConnectionSections()]).then(
         () => this.startBackgroundEligibilityRefresh(),
@@ -409,7 +418,7 @@ export class ProvidersSettingsStateService {
       this.refreshCliAgents(),
       this.refreshCliModels(),
       this.refreshOrchestration(),
-      ...(this.tierRequest ? [this.refreshTiers(this.tierRequest)] : []),
+      ...(tierRead ? [tierRead] : []),
     ]);
   }
 
@@ -738,7 +747,10 @@ export class ProvidersSettingsStateService {
         ]);
         const customIds = new Set(accepted.map((entry) => entry.id));
         const home = auth.codexHome;
-        const stableHome = home?.installed && !home.busy && home.reason !== 'stale' ? home : undefined;
+        const stableHome =
+          home?.installed && !home.busy && home.reason !== 'stale'
+            ? home
+            : undefined;
         const entries = getAllAnthropicProviders();
         const savedSetupIds = new Set(
           await Promise.all(
@@ -770,15 +782,25 @@ export class ProvidersSettingsStateService {
             const host =
               isCodexConnectionId(entry.id) || entry.id === 'antigravity-cli'
                 ? undefined
-                : status.providers.find((provider) => provider.provider === slot);
+                : status.providers.find(
+                    (provider) => provider.provider === slot,
+                  );
             const nativeKey = isNativeApiProviderId(entry.id)
               ? auth.nativeApiKeyStatus?.[entry.id]
               : undefined;
-            const codexKey = entry.id === 'codex-api' ? auth.nativeApiKeyStatus?.['codex-api'] : undefined;
-            const keyUnreadable = host?.keyUnreadable === true || nativeKey?.status === 'unreadable';
-            const hasKey = codexKey?.status === 'saved' || host?.hasApiKey === true;
-            const hint = codexKey?.status === 'saved' ? codexKey.keyHint : host?.keyHint;
-            const nativeUnavailable = !nativeKey || nativeKey.status === 'disabled';
+            const codexKey =
+              entry.id === 'codex-api'
+                ? auth.nativeApiKeyStatus?.['codex-api']
+                : undefined;
+            const keyUnreadable =
+              host?.keyUnreadable === true ||
+              nativeKey?.status === 'unreadable';
+            const hasKey =
+              codexKey?.status === 'saved' || host?.hasApiKey === true;
+            const hint =
+              codexKey?.status === 'saved' ? codexKey.keyHint : host?.keyHint;
+            const nativeUnavailable =
+              !nativeKey || nativeKey.status === 'disabled';
             // Native CLI auth has no stored setup of its own; an installed CLI is the connection.
             // An API connection never counts the CLI's sign-in as its own (no fallback).
             const authenticated = isNativeApiProviderId(entry.id)
@@ -786,7 +808,8 @@ export class ProvidersSettingsStateService {
               : sessionRow
                 ? sessionRow.installed && sessionRow.authenticated
                 : entry.id === 'openai-codex'
-                  ? stableHome?.homeAccount === 'chatgpt' && !auth.codexTokenStale
+                  ? stableHome?.homeAccount === 'chatgpt' &&
+                    !auth.codexTokenStale
                   : entry.nativeAuth
                     ? auth.claudeCliInstalled === true
                     : false;
@@ -795,18 +818,25 @@ export class ProvidersSettingsStateService {
               id: entry.id,
               name: connectionDisplayName(entry.id) ?? entry.name,
               hasKey: !keyUnreadable && hasKey,
-              ...(codexKey && codexKey.status !== 'disabled' && codexKey.revision !== undefined &&
-                Number.isSafeInteger(codexKey.revision) && codexKey.revision >= 0
-                ? { keyRevision: codexKey.revision } : {}),
-              ...(isCodexConnectionId(entry.id) && home ? { codexHome: home } : {}),
+              ...(codexKey &&
+              codexKey.status !== 'disabled' &&
+              codexKey.revision !== undefined &&
+              Number.isSafeInteger(codexKey.revision) &&
+              codexKey.revision >= 0
+                ? { keyRevision: codexKey.revision }
+                : {}),
+              ...(isCodexConnectionId(entry.id) && home
+                ? { codexHome: home }
+                : {}),
               ...hostKeyHint(!keyUnreadable && hasKey ? hint : undefined),
               // An unreadable key (M-6) is unknown, not absent: configured, with no hint and `hasKey` false.
               ...(keyUnreadable ? { keyUnreadable: true } : {}),
               ...(isNativeApiProviderId(entry.id)
                 ? {
-                    runtimeInstalled: entry.id === 'codex-api'
-                      ? home?.installed === true
-                      : sessionRow?.installed === true,
+                    runtimeInstalled:
+                      entry.id === 'codex-api'
+                        ? home?.installed === true
+                        : sessionRow?.installed === true,
                     ...(nativeUnavailable
                       ? { nativeUnavailable: true as const }
                       : {}),
@@ -1022,6 +1052,7 @@ export class ProvidersSettingsStateService {
     );
   }
   async refreshEnhancement(): Promise<void> {
+    if (this.vscode.isRemoteClient) return;
     await this.read(this.enhancementStore, async () => {
       const [provider, model, timeoutMs] = await Promise.all(
         (['provider', 'model', 'timeoutMs'] as const).map(async (field) => {
@@ -1044,11 +1075,13 @@ export class ProvidersSettingsStateService {
     });
   }
   async refreshIntern(): Promise<void> {
+    if (this.vscode.isRemoteClient) return;
     await this.read(this.internStore, () =>
       this.readRolePair(PROVIDERS_INTERN_KEYS, 'Intern settings unavailable'),
     );
   }
   async refreshVoiceRefiner(): Promise<void> {
+    if (this.vscode.isRemoteClient) return;
     await this.read(this.voiceRefinerStore, () =>
       this.readRolePair(
         PROVIDERS_VOICE_REFINER_KEYS,
@@ -1092,6 +1125,8 @@ export class ProvidersSettingsStateService {
   }
   /** The CLI summary omits pinned models. Project only model fields from persisted non-secret configuration. */
   async refreshCliModels(): Promise<void> {
+    // settings:get is refused per key; ptahCliAgents is not remotely readable.
+    if (this.vscode.isRemoteClient) return;
     await this.read(this.cliModelsStore, async () => {
       const result = await this.require('settings:get', {
         key: 'ptahCliAgents',
@@ -1208,7 +1243,7 @@ export class ProvidersSettingsStateService {
       await Promise.all([
         this.refreshOrchestration(missingFields),
         this.refreshCliAgents(),
-        this.refreshCliModels(),
+        ...(this.vscode.isRemoteClient ? [] : [this.refreshCliModels()]),
       ]);
       let reads: readonly Promise<void>[];
       do {
@@ -1288,10 +1323,14 @@ export class ProvidersSettingsStateService {
     if (patch.orchestration?.cliLaneDefaults) {
       const rows = patch.orchestration.cliLaneDefaults;
       return this.runCommit(
-        laneDefaultOperations(rows, (method, params) =>
-          this.require(method, params),
+        laneDefaultOperations(
+          rows,
+          (method, params) => this.require(method, params),
+          {
+            isRemoteClient: this.vscode.isRemoteClient,
+            detectedClis: this.orchestration().data?.detectedClis,
+          },
         ),
-
         context,
       );
     }
@@ -1386,12 +1425,22 @@ export class ProvidersSettingsStateService {
         this.model(),
         this.effort(),
         this.memory(),
-        this.enhancement(),
-        this.intern(),
-        this.voiceRefiner(),
+        ...(this.vscode.isRemoteClient
+          ? // Check only the tier request and generation actually included in
+            // this refresh, so a later Models open or provider switch cannot
+            // make a completed refresh report failure.
+            this.refreshIncludedTierGeneration !== null &&
+            this.tiersStore.generation === this.refreshIncludedTierGeneration
+            ? [this.tiers()]
+            : []
+          : [
+              this.enhancement(),
+              this.intern(),
+              this.voiceRefiner(),
+              this.cliModels(),
+            ]),
         this.setupModel(),
         this.cliAgents(),
-        this.cliModels(),
         this.orchestration(),
         this.connections(),
       ].every((state) => state.status === 'ready'),
