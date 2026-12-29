@@ -1,4 +1,7 @@
-# Context: `$tests` shows "not run" when no tests ran
+# Context: `$tests` shows "not detected" when no test run was detected
+
+The task title and summary in `task.md` still say "not run" (the first wording, D1); D3
+replaces it.
 
 Program: TASK_2026_2646_36a8 (visual agent reports), phase 2, PR 0.
 

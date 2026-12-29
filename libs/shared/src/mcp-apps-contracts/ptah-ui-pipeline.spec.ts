@@ -147,7 +147,10 @@ describe('renderPtahUiBlock', () => {
       const stats = result.content.surface.components.filter(
         (component) => component.kind === 'stat',
       );
-      expect(stats[1]).toMatchObject({ value: expected });
+      expect(stats[1]).toMatchObject({
+        title: { text: 'Tests' },
+        value: expected,
+      });
     },
   );
 
