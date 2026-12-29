@@ -141,6 +141,7 @@ describe('OrchestraCanvasComponent workspace effects', () => {
   let switchSessionMock: jest.Mock;
   let canvasStoreMock: CanvasStore;
   let canStartRunningSession: ReturnType<typeof signal<boolean>>;
+  let runningCapMessage: ReturnType<typeof signal<string>>;
   let canAddTile: ReturnType<typeof signal<boolean>>;
   let writeFailed: ReturnType<typeof signal<boolean>>;
   let writeFailureCount: ReturnType<typeof signal<number>>;
@@ -193,6 +194,9 @@ describe('OrchestraCanvasComponent workspace effects', () => {
     });
     onTabClosedMock = jest.fn(() => jest.fn());
     canStartRunningSession = signal(true);
+    runningCapMessage = signal(
+      '15 sessions are running. Wait for one to finish to start another.',
+    );
     canAddTile = signal(true);
     writeFailed = signal(false);
     writeFailureCount = signal(0);
@@ -231,6 +235,8 @@ describe('OrchestraCanvasComponent workspace effects', () => {
       tileCount: signal(0),
       canAddTile,
       canStartRunningSession,
+      runningCapMessage,
+      refreshRunningLimit: jest.fn().mockResolvedValue(undefined),
       workspacePaths: signal<string[]>([]),
       activeWorkspacePath: signal<string | null>(null),
       switchWorkspaceTiles: switchWorkspaceTilesMock,
@@ -328,7 +334,7 @@ describe('OrchestraCanvasComponent workspace effects', () => {
           headerMessage: () => string | null;
         }
       ).headerMessage(),
-    ).toBe('9 sessions are running. Wait for one to finish to start another.');
+    ).toBe('15 sessions are running. Wait for one to finish to start another.');
     canStartRunningSession.set(true);
     flush();
     fixture.detectChanges();
@@ -339,6 +345,86 @@ describe('OrchestraCanvasComponent workspace effects', () => {
         }
       ).headerMessage(),
     ).toBeNull();
+  });
+
+  it('shows the pending message at once for a request during the delay of the passive text', () => {
+    const fixture = mount();
+    // The first read is open: a start is refused, but the passive text still waits.
+    canStartRunningSession.set(false);
+    runningCapMessage.set('Checking the session limit. Try again in a moment.');
+    newCanvasSessionRequest.set('new');
+    flush();
+    fixture.detectChanges();
+    expect(canvasStoreMock.addTile).not.toHaveBeenCalled();
+    expect(
+      (
+        fixture.componentInstance as unknown as {
+          headerMessage: () => string | null;
+        }
+      ).headerMessage(),
+    ).toBe('Checking the session limit. Try again in a moment.');
+    // The read ends with room for a start: the message goes away.
+    canStartRunningSession.set(true);
+    flush();
+    fixture.detectChanges();
+    expect(
+      (
+        fixture.componentInstance as unknown as {
+          headerMessage: () => string | null;
+        }
+      ).headerMessage(),
+    ).toBeNull();
+  });
+
+  it('updates a shown running-cap notice when the limit changes', () => {
+    const fixture = mount();
+    canStartRunningSession.set(false);
+    (
+      fixture.componentInstance as unknown as {
+        handleCreateSession: () => void;
+      }
+    ).handleCreateSession();
+    const header = () =>
+      (
+        fixture.componentInstance as unknown as {
+          headerMessage: () => string | null;
+        }
+      ).headerMessage();
+    expect(header()).toContain('15 sessions are running');
+    runningCapMessage.set(
+      '10 sessions are running. Wait for one to finish to start another.',
+    );
+    flush();
+    fixture.detectChanges();
+    expect(header()).toContain('10 sessions are running');
+  });
+
+  it('shows the tile bound, not the running cap, when a limit change frees a start at the tile bound', () => {
+    const fixture = mount();
+    canStartRunningSession.set(false);
+    (
+      fixture.componentInstance as unknown as {
+        handleCreateSession: () => void;
+      }
+    ).handleCreateSession();
+    const header = () =>
+      (
+        fixture.componentInstance as unknown as {
+          headerMessage: () => string | null;
+        }
+      ).headerMessage();
+    expect(header()).toContain('15 sessions are running');
+    // The limit becomes 0 (no limit): a start is allowed, but the board is full.
+    canAddTile.set(false);
+    canStartRunningSession.set(true);
+    runningCapMessage.set(
+      '0 sessions are running. Wait for one to finish to start another.',
+    );
+    flush();
+    fixture.detectChanges();
+    expect(header()).toBe(
+      'The board holds 20 sessions. Close one to add another.',
+    );
   });
 
   it('refuses popover creation at the running cap', () => {
@@ -356,7 +442,7 @@ describe('OrchestraCanvasComponent workspace effects', () => {
           headerMessage: () => string | null;
         }
       ).headerMessage(),
-    ).toBe('9 sessions are running. Wait for one to finish to start another.');
+    ).toBe('15 sessions are running. Wait for one to finish to start another.');
   });
 
   it('does not move focus when the tile bound is reached with the popover closed', () => {

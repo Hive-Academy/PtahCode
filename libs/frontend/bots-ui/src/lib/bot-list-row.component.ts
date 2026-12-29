@@ -48,6 +48,7 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
         type="button"
         class="bot-row"
         [attr.aria-label]="accessibleName()"
+        [attr.title]="accessibleName()"
         [attr.aria-current]="selected() ? 'true' : null"
         (click)="selectedBot.emit(item.id)"
       >
@@ -156,6 +157,16 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
         gap: 4px 8px;
         align-items: center;
         font-size: 0.75rem;
+      }
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        .bot-row {
+          min-height: 44px;
+        }
+        button:not(.bot-row) {
+          min-height: 44px;
+          min-width: 44px;
+        }
       }
       button:focus-visible {
         outline: 2px solid var(--ptah-btn-primary-bg);

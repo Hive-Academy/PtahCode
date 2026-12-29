@@ -71,12 +71,46 @@ describe('TaskDetailHeaderComponent', () => {
     );
   });
 
+  it('reads "Back" on a phone and "Board" elsewhere under one accessible name', () => {
+    const { at } = render(makeDetail());
+    const back = at('task-detail-back');
+    const labels = Array.from(back?.querySelectorAll('span') ?? []).map(
+      (span) => [span.textContent?.trim(), span.className],
+    );
+    expect(labels).toEqual([
+      ['Board', 'compact:hidden'],
+      ['Back', 'hidden compact:inline'],
+    ]);
+    expect(back?.getAttribute('aria-label')).toBe('Back to board');
+  });
+
+  it('names the whole folder on the breadcrumb, before and after the load', () => {
+    const { fixture, at } = render(null, { folderHint: 'TASK_2026_hint' });
+    expect(at('task-detail-breadcrumb')?.getAttribute('title')).toBe(
+      'TASK_2026_hint',
+    );
+    fixture.componentRef.setInput('detail', makeDetail());
+    fixture.detectChanges();
+    expect(at('task-detail-breadcrumb')?.getAttribute('title')).toBe(
+      'TASK_2026_871_0d04',
+    );
+  });
+
+  it('gives each status menu item 44 px on a phone', () => {
+    const { host } = render(makeDetail());
+    for (const item of host.querySelectorAll('[role="menuitem"]')) {
+      expect(item.classList).toContain('compact:min-h-11');
+    }
+  });
+
   it('names the enabled Start button with its visible phrase', () => {
     const { at } = render(makeDetail());
     const start = at('task-detail-start');
     expect(start?.hasAttribute('disabled')).toBe(false);
     expect(start?.getAttribute('aria-disabled')).toBeNull();
-    expect(start?.getAttribute('aria-label') ?? start?.textContent?.trim()).toBe('Start in chat');
+    expect(
+      start?.getAttribute('aria-label') ?? start?.textContent?.trim(),
+    ).toBe('Start in chat');
   });
 
   it('moves focus to Back when the page opens', () => {

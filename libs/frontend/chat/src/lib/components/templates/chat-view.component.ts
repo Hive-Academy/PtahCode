@@ -23,9 +23,7 @@ import {
   DisplayDockState,
   DisplayDockRegistry,
 } from '../../services/display-dock/display-dock.state';
-import {
-  connectDisplayWindowSource,
-} from './display-window-wiring';
+import { connectDisplayWindowSource } from './display-window-wiring';
 import { ChatInputComponent } from '../molecules/chat-input/chat-input.component';
 import { BackgroundTaskTilesContainerComponent } from '../molecules/background-task-tiles/background-task-tiles-container.component';
 import { ChatSessionLayoutComponent } from './chat-session-layout.component';
@@ -43,6 +41,7 @@ import { ResumeNotificationBannerComponent } from '../molecules/notifications/re
 import { AuthRequiredBannerComponent } from '../molecules/notifications/auth-required-banner.component';
 import { CodexSignInBlockComponent } from '../../settings/providers/connection-drawer/codex-sign-in-block.component';
 import { SessionBudgetBannerComponent } from '../molecules/notifications/session-budget-banner.component';
+import { ProviderSwitchBannerComponent } from '../molecules/notifications/provider-switch-banner.component';
 import { SessionOverdueBannerComponent } from '../molecules/notifications/session-overdue-banner.component';
 import { SessionOverdueStore } from '../../services/session-overdue.store';
 import {
@@ -115,8 +114,7 @@ import {
 import {
   SessionId,
   isLiveAgentStatus,
-  isNativeApiProviderId,
-  isProviderSessionProviderId,
+  signsInThroughProviderCli,
 } from '@ptah-extension/shared';
 import type {
   ChatSessionSummary,
@@ -219,6 +217,7 @@ const VIEW_PANEL_KEY = '';
     AuthRequiredBannerComponent,
     CodexSignInBlockComponent,
     SessionBudgetBannerComponent,
+    ProviderSwitchBannerComponent,
     SessionOverdueBannerComponent,
     InstallScopeMigrationNoticeComponent,
     CompactionNotificationComponent,
@@ -358,10 +357,11 @@ export class ChatViewComponent implements OnDestroy {
     const banner = this.authRequiredBanner();
     if (!banner) return undefined;
     if (banner.errorCode === 'PROVIDER_MISMATCH') return banner.message;
-    // A native API-key id shares its CLI's profile, never its sign-in (D-12).
-    const row = isNativeApiProviderId(banner.providerId)
-      ? null
-      : this._authState.providerSessionRow(banner.providerId);
+    // Native API keys and Pi have no CLI sign-in, so their own message stays (D-12).
+    const row =
+      banner.providerId && signsInThroughProviderCli(banner.providerId)
+        ? this._authState.providerSessionRow(banner.providerId)
+        : null;
     return row?.signInHint || banner.message;
   });
 
@@ -373,8 +373,7 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly providerSessionChecking = computed(() => {
     const check = this.providerSessionCheck();
     return (
-      check?.status === 'checking' &&
-      check.banner === this.authRequiredBanner()
+      check?.status === 'checking' && check.banner === this.authRequiredBanner()
     );
   });
   protected readonly providerSessionCheckNote = computed(() => {
@@ -485,11 +484,7 @@ export class ChatViewComponent implements OnDestroy {
       this._authState.clearAuthRequiredBanner();
       return;
     }
-    if (
-      banner?.providerId &&
-      isProviderSessionProviderId(banner.providerId) &&
-      !isNativeApiProviderId(banner.providerId)
-    ) {
+    if (banner?.providerId && signsInThroughProviderCli(banner.providerId)) {
       await this.checkProviderSessionSignIn(banner);
       return;
     }
@@ -523,7 +518,11 @@ export class ChatViewComponent implements OnDestroy {
     }
     this.providerSessionCheck.set({
       banner,
-      status: !read ? 'failed' : row?.authenticationCheckedOnOpen ? 'authentication-deferred' : 'signed-out',
+      status: !read
+        ? 'failed'
+        : row?.authenticationCheckedOnOpen
+          ? 'authentication-deferred'
+          : 'signed-out',
     });
   }
 
@@ -1107,6 +1106,10 @@ export class ChatViewComponent implements OnDestroy {
   });
 
   readonly resolvedSessionIsActive = computed(() => {
+    // Pi can rewind a closed journal without a live query.
+    if (this.resolvedActiveTab()?.providerId === 'ptah-pi') {
+      return !!this.resolvedSessionId() && !this.resolvedIsStreaming();
+    }
     const ctx = this._sessionContext;
     if (ctx) {
       const tabId = ctx();
@@ -1209,9 +1212,7 @@ export class ChatViewComponent implements OnDestroy {
     const partitionedRoot = tabId
       ? this._tabManager.findTabByIdAcrossWorkspaces(tabId)?.workspacePath
       : undefined;
-    return (
-      partitionedRoot ?? this._tabManager.activeWorkspacePath ?? undefined
-    );
+    return partitionedRoot ?? this._tabManager.activeWorkspacePath ?? undefined;
   }
 
   private readonly _planLimits = inject(PlanLimitsStore);
@@ -1230,10 +1231,13 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly budgetDismissedStage = this._budgetActions.dismissedStage;
   protected readonly budgetWrapUpSent = this._budgetActions.wrapUpSent;
   protected readonly budgetHandoffLabel = this._budgetActions.handoffLabel;
-  protected readonly budgetManualWrapUpQueued = this._budgetActions.manualWrapUpQueued;
+  protected readonly budgetManualWrapUpQueued =
+    this._budgetActions.manualWrapUpQueued;
   protected readonly budgetAdvisoryWait = this._budgetActions.advisoryWait;
   protected readonly budgetHandoffNotice = this._budgetActions.handoffNotice;
-  protected onBudgetRetryHandoff(): Promise<void> { return this._budgetActions.retryHandoff(); }
+  protected onBudgetRetryHandoff(): Promise<void> {
+    return this._budgetActions.retryHandoff();
+  }
   protected readonly budgetAutoHandoffQueued =
     this._budgetActions.autoHandoffQueued;
 
@@ -1389,6 +1393,17 @@ export class ChatViewComponent implements OnDestroy {
       tabId === this._tabManager.activeTabId()
     );
   });
+
+  /**
+   * Cheap gate for the deferred provider banner (TASK_2026_2626): a writable
+   * chat with a session and no running turn. The banner decides the rest.
+   */
+  protected readonly showProviderSwitch = computed(
+    () =>
+      !this.readOnly &&
+      !!this.resolvedActiveTab()?.claudeSessionId &&
+      !this.resolvedIsStreaming(),
+  );
 
   private readonly _overdue = inject(SessionOverdueStore);
 
@@ -1614,7 +1629,9 @@ export class ChatViewComponent implements OnDestroy {
       const sessionId = this.resolvedSessionId();
       if (
         !sessionId ||
-        (workflow !== undefined && workflow !== 'harness-new-project' && workflow !== 'harness-configure')
+        (workflow !== undefined &&
+          workflow !== 'harness-new-project' &&
+          workflow !== 'harness-configure')
       ) {
         lastHydratedProposalKey = null;
         return;
@@ -1731,55 +1748,77 @@ export class ChatViewComponent implements OnDestroy {
     }
   }
 
+  /** Agents whose resume prompt is being sent: a second click skips them. */
+  private readonly resumingAgents = new Set<string>();
+
   /**
    * Handle per-agent resume action from the resume notification banner.
-   * Builds a structured resume prompt and sends it via ChatStore,
-   * then clears the resumable subagents to dismiss the banner.
-   *
+   * Sends a structured resume prompt, then drops the agent from the banner.
+   */
+  handleResumeAgent(agent: SubagentRecord): Promise<void> {
+    return this.resumeAgents([agent]);
+  }
+
+  /**
+   * Handle "Resume All" - one combined prompt for all interrupted agents,
+   * sent as one message to the existing session.
+   */
+  handleResumeAllAgents(agents: SubagentRecord[]): Promise<void> {
+    return this.resumeAgents(agents);
+  }
+
+  /**
    * Uses sendOrQueueMessage instead of sendMessage so that:
    * - If streaming: message is queued and auto-sent when the turn completes
    * - If not streaming: message is sent immediately to the existing session
    * This prevents creating a new session when the tab is in streaming status.
+   *
+   * An agent leaves the banner only after its prompt was sent or queued, so a
+   * refused send can be retried.
    */
-  handleResumeAgent(agent: SubagentRecord): void {
-    const reason = this._sessionStartGuard?.();
-    if (reason) {
-      this.showActionError(reason, this._sessionContext?.() ?? null);
-      return;
-    }
-    const prompt = `Resume agent ${agent.agentId} (the interrupted ${agent.agentType} agent) and have it continue its previous work from where it was interrupted.`;
-    const tabId = this._sessionContext?.() ?? undefined;
-    this.chatStore.sendOrQueueMessage(prompt, { tabId });
-    this.chatStore.removeResumableSubagent(agent.toolCallId);
-  }
-
-  /**
-   * Handle "Resume All" — builds a single combined prompt for all interrupted agents
-   * and sends it as one message to the existing session.
-   */
-  handleResumeAllAgents(agents: SubagentRecord[]): void {
+  private async resumeAgents(requested: SubagentRecord[]): Promise<void> {
+    const agents = requested.filter(
+      (agent) => !this.resumingAgents.has(agent.toolCallId),
+    );
     if (agents.length === 0) return;
 
-    if (agents.length === 1) {
-      this.handleResumeAgent(agents[0]);
-      return;
-    }
-
+    const tabId = this._sessionContext?.() ?? undefined;
     const reason = this._sessionStartGuard?.();
     if (reason) {
-      this.showActionError(reason, this._sessionContext?.() ?? null);
+      this.showActionError(reason, tabId ?? null);
       return;
     }
 
+    for (const agent of agents) this.resumingAgents.add(agent.toolCallId);
+    try {
+      const outcome = await this.chatStore.sendOrQueueMessage(
+        this.resumePrompt(agents),
+        { tabId, origin: 'generated' },
+      );
+      if (!outcome?.success) return;
+      for (const agent of agents) {
+        this.chatStore.removeResumableSubagent(agent.toolCallId);
+      }
+    } catch {
+      // degradation-audit: reported - the user sees the error and the banner keeps the agents.
+      this.showActionError(
+        'Could not send the resume request. Please try again.',
+        tabId ?? null,
+      );
+    } finally {
+      for (const agent of agents) this.resumingAgents.delete(agent.toolCallId);
+    }
+  }
+
+  private resumePrompt(agents: readonly SubagentRecord[]): string {
+    if (agents.length === 1) {
+      const [agent] = agents;
+      return `Resume agent ${agent.agentId} (the interrupted ${agent.agentType} agent) and have it continue its previous work from where it was interrupted.`;
+    }
     const agentList = agents
       .map((a) => `- Resume agent ${a.agentId} (${a.agentType})`)
       .join('\n');
-    const prompt = `Resume all ${agents.length} interrupted agents and have each continue its previous work from where it was interrupted:\n${agentList}`;
-    const tabId = this._sessionContext?.() ?? undefined;
-    this.chatStore.sendOrQueueMessage(prompt, { tabId });
-    for (const agent of agents) {
-      this.chatStore.removeResumableSubagent(agent.toolCallId);
-    }
+    return `Resume all ${agents.length} interrupted agents and have each continue its previous work from where it was interrupted:\n${agentList}`;
   }
 
   /**
@@ -1878,6 +1917,18 @@ export class ChatViewComponent implements OnDestroy {
   async onBranchRequested(messageId: string): Promise<void> {
     // The tab this branch was started from; a late failure is scoped to it.
     const originTabId = this.resolvedTabId();
+    // Read before the fork request: the user can close the tab while it runs.
+    const originTab = originTabId
+      ? this._tabManager.findTabByIdAcrossWorkspaces(originTabId)
+      : null;
+    const wizardOrigin =
+      originTab?.tab.workflow === 'harness-new-project' &&
+      originTab.workspacePath
+        ? {
+            workspacePath: originTab.workspacePath,
+            workflow: originTab.tab.workflow,
+          }
+        : null;
     const sessionId = this.resolvedSessionId();
     if (!sessionId) {
       this.showActionError('No active session to branch from.');
@@ -1898,6 +1949,15 @@ export class ChatViewComponent implements OnDestroy {
 
       if (result.isSuccess()) {
         const newSessionId = result.data.newSessionId;
+        // The backend keeps the wizard's page-only questions on the branch, so
+        // the branch tab must open with the wizard workflow.
+        if (wizardOrigin) {
+          this._tabManager.rememberWorkflowSession(
+            newSessionId,
+            wizardOrigin.workspacePath,
+            wizardOrigin.workflow,
+          );
+        }
         // `false` covers the tile cap, the canvas not draining in time, and a
         // failed load: the fork exists on disk either way.
         // The canvas drains the request BEFORE it awaits the session load, so
@@ -2034,6 +2094,7 @@ export class ChatViewComponent implements OnDestroy {
       return;
     }
 
+    const pi = originalTab?.providerId === 'ptah-pi';
     const dryData = dryRun.data;
     const cannotRewind = !dryData.canRewind;
     const files = dryData.filesChanged ?? [];
@@ -2056,27 +2117,42 @@ export class ChatViewComponent implements OnDestroy {
             .join('\n') +
           (files.length > 10 ? `\n…and ${files.length - 10} more` : '');
 
-    const header = checkpointsLost
-      ? 'The conversation will be rewound to this message in place.'
-      : `${files.length} file(s) will be reverted (${ins} insertions, ${del} deletions removed). The conversation will be rewound to this message in place.`;
+    const header = pi
+      ? 'This tab will open a new chat at this message. The original chat will stay in your history.'
+      : checkpointsLost
+        ? 'The conversation will be rewound to this message in place.'
+        : `${files.length} file(s) will be reverted (${ins} insertions, ${del} deletions removed). The conversation will be rewound to this message in place.`;
 
     const dialogResult = await this._confirmDialog.confirmWithCheckboxes({
       title: 'Rewind to this message?',
-      message: `${header}\n\n${fileList}`,
+      message: pi
+        ? [
+            header,
+            checkpointsLost
+              ? 'No files will be restored.'
+              : `Files to restore or remove:\n${fileList}`,
+            dryData.error,
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : `${header}\n\n${fileList}`,
       confirmLabel: 'Rewind',
       cancelLabel: 'Cancel',
       confirmStyle: 'warning',
-      checkboxes: [
-        {
-          id: 'deleteOriginal',
-          label: 'Also delete original session',
-          defaultChecked: false,
-        },
-      ],
+      checkboxes: pi
+        ? []
+        : [
+            {
+              id: 'deleteOriginal',
+              label: 'Also delete original session',
+              defaultChecked: false,
+            },
+          ],
     });
 
     if (!dialogResult.confirmed) return;
-    const deleteOriginal = dialogResult.checkboxes['deleteOriginal'] === true;
+    const deleteOriginal =
+      !pi && dialogResult.checkboxes['deleteOriginal'] === true;
 
     // Resolve the originating tab BEFORE any irreversible operation (file
     // rollback + fork). The rewind does a transparent in-place swap of the
@@ -2108,15 +2184,20 @@ export class ChatViewComponent implements OnDestroy {
         false,
         anchorHint,
         systemPrompt,
-      sessionRole,
+        sessionRole,
       );
       if (!commit.isSuccess()) {
         const errMsg = commit.error ?? 'unknown error';
-        if (this.isHardRewindFailure(errMsg)) {
+        if (pi || this.isHardRewindFailure(errMsg)) {
           this.showActionError(`Rewind failed: ${errMsg}`);
           return;
         }
         rollbackSuffix = `file rollback skipped: ${errMsg}`;
+      } else if (pi && !commit.data.canRewind) {
+        this.showActionError(
+          `Rewind failed: ${commit.data.error ?? 'files changed'}`,
+        );
+        return;
       } else if (!commit.data.canRewind) {
         rollbackSuffix = `file rollback skipped: ${
           commit.data.error ?? 'unknown reason'
@@ -2133,6 +2214,13 @@ export class ChatViewComponent implements OnDestroy {
     );
 
     if (!forkResult.isSuccess()) {
+      if (pi) {
+        const restored = checkpointsLost ? '' : 'Files were restored. ';
+        this.showActionError(
+          `${restored}Pi could not open the rewound chat. ${forkResult.error ?? 'Try again.'}`,
+        );
+        return;
+      }
       if (this.isMessageIdNotFoundError(forkResult)) {
         this.showActionError(
           'Cannot rewind to this point — no assistant reply exists yet.',
@@ -2164,6 +2252,7 @@ export class ChatViewComponent implements OnDestroy {
     const now = Date.now();
     this.chatStore.upsertSessionSummary({
       id: newSessionId,
+      ...(pi ? { providerId: 'ptah-pi' } : {}),
       name: replacementTitle,
       messageCount: 0,
       createdAt: now,

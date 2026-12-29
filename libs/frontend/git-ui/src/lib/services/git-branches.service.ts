@@ -5,12 +5,12 @@ import {
   computed,
   DestroyRef,
 } from '@angular/core';
-import { VSCodeService, rpcCall } from '@ptah-extension/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { UnavailableGitRootsStore, VSCodeService, rpcCall } from '@ptah-extension/core';
 import type { MessageHandler } from '@ptah-extension/core';
 import {
   GIT_FETCH_TIMEOUT_MS,
   GIT_ROOT_PROBE_FAILED_MESSAGE,
-  GIT_ROOT_MISSING_MESSAGE,
   GIT_HOOK_TIMEOUT_MS,
   MESSAGE_TYPES,
   gitRpcTimeoutFor,
@@ -112,7 +112,7 @@ export class GitBranchesService implements MessageHandler {
   static readonly READ_TIMEOUT_BACKOFF_MS = 30_000;
   private readonly readFlights = new Map<string, Promise<unknown>>();
   private readonly readBackoffUntil = new Map<string, number>();
-  private readonly unavailableRoots = new Set<string>();
+  private readonly unavailableRoots = inject(UnavailableGitRootsStore);
   private readonly readGenerations = new Map<string, number>();
   private readonly vscodeService = inject(VSCodeService);
   private readonly destroyRef = inject(DestroyRef);
@@ -194,6 +194,11 @@ export class GitBranchesService implements MessageHandler {
 
   constructor() {
     this.restoreRecentBranches();
+    this.unavailableRoots.resumed$.pipe(takeUntilDestroyed()).subscribe((path) => {
+      if (!this._isListening || !isSameWorkingRoot(this.workspaceKey(), path)) return;
+      this.reactivateRoot(this.workspaceKey() ?? '');
+      void this.refreshForCauses(['initial']);
+    });
     this.destroyRef.onDestroy(() => this.stopListening());
   }
 
@@ -213,9 +218,8 @@ export class GitBranchesService implements MessageHandler {
    * the surface arms the service, or after it disarms, is dropped. A push for
    * a different workspace folder is dropped too.
    *
-   * A push for a root this service stopped reading (a `GIT_ROOT_MISSING`
-   * refusal) resumes it with a full 'initial' refresh: the refusal cleared
-   * every slice, so the push's own causes may select nothing to refill.
+   * Only a successful status snapshot can resume a paused root. Watcher
+   * causes alone do not establish that the worktree is back.
    */
   handleMessage(message: { type: string; payload?: unknown }): void {
     if (!this._isListening) return;
@@ -232,13 +236,11 @@ export class GitBranchesService implements MessageHandler {
       return;
     }
     const root = this.workspaceKey() ?? '';
-    // A resumed root had every slice cleared when the refusal arrived (see
-    // `readRpc`), so the push's own cause selection could select nothing —
-    // a 'workspace'-only push would leave branch, stash and commit state
-    // empty after the root came back. Resume with a full ('initial') read.
-    const resumed = this.unavailableRoots.has(root);
-    if (resumed) this.reactivateRoot(root);
-    void this.refreshForCauses(resumed ? ['initial'] : payload?.causes);
+    if (this.unavailableRoots.isPaused(root)) {
+      if (payload?.isGitRepo && !payload.statusUnavailable) this.unavailableRoots.clear(root);
+      return;
+    }
+    void this.refreshForCauses(payload?.causes);
   }
 
   /**
@@ -268,6 +270,7 @@ export class GitBranchesService implements MessageHandler {
 
   /** Reset state when the active workspace folder is removed. */
   removeWorkspaceState(workspacePath: string): void {
+    if (this.unavailableRoots.isPaused(workspacePath)) this.unavailableRoots.release(workspacePath);
     if (this._activeWorkspacePath !== workspacePath) return;
     this._activeWorkspacePath = null;
     this.resetState();
@@ -319,7 +322,7 @@ export class GitBranchesService implements MessageHandler {
    * when the pass that covers their slices has drained.
    */
   private requestRefresh(slices: RefreshSlices): Promise<void> {
-    if (this.unavailableRoots.has(this.workspaceKey() ?? '')) return Promise.resolve();
+    if (this.unavailableRoots.isPaused(this.workspaceKey() ?? '')) return Promise.resolve();
     if (!slices.branches && !slices.stash && !slices.lastCommit) {
       return Promise.resolve();
     }
@@ -419,7 +422,6 @@ export class GitBranchesService implements MessageHandler {
 
   private reactivateRoot(root: string, clearBackoff = true): void {
     this.readGenerations.set(root, (this.readGenerations.get(root) ?? 0) + 1);
-    this.unavailableRoots.delete(root);
     if (clearBackoff) {
       for (const key of this.readBackoffUntil.keys()) {
         if (key.endsWith(`:${root}`)) this.readBackoffUntil.delete(key);
@@ -438,7 +440,7 @@ export class GitBranchesService implements MessageHandler {
   private isStale(workspaceAtRequest: string | null, generation: number): boolean {
     return this.workspaceKey() !== workspaceAtRequest ||
       (this.readGenerations.get(workspaceAtRequest ?? '') ?? 0) !== generation ||
-      this.unavailableRoots.has(workspaceAtRequest ?? '');
+      this.unavailableRoots.isPaused(workspaceAtRequest ?? '');
   }
 
   /** Refresh the local + remote branch list signal. */
@@ -506,6 +508,7 @@ export class GitBranchesService implements MessageHandler {
    * `unavailable: 'failed'`, so callers always get the typed result.
    */
   async readPrStatus(workspaceRoot: string): Promise<GitPrStatusResult> {
+    if (this.unavailableRoots.isPaused(workspaceRoot)) return PR_STATUS_FAILED;
     try {
       const response = await rpcCall<GitPrStatusResult>(
         this.vscodeService,
@@ -513,6 +516,7 @@ export class GitBranchesService implements MessageHandler {
         { workspaceRoot },
         PR_STATUS_RPC_TIMEOUT_MS,
       );
+      if (this.unavailableRoots.pauseIfUnavailable(workspaceRoot, response)) return PR_STATUS_FAILED;
       const data = response.success ? response.data : undefined;
       if (data?.status === 'ok' || data?.status === 'unavailable') return data;
       return PR_STATUS_FAILED;
@@ -682,7 +686,7 @@ export class GitBranchesService implements MessageHandler {
   ): Promise<T | null> {
     const root = this.workspaceKey() ?? '';
     if ((this.readGenerations.get(root) ?? 0) !== generation) return null;
-    if (this.unavailableRoots.has(root)) return null;
+    if (this.unavailableRoots.isPaused(root)) return null;
     const key = `${method}:${root}`;
     if (Date.now() < (this.readBackoffUntil.get(key) ?? 0)) return null;
     const flightKey = `${key}:${generation}`;
@@ -721,20 +725,19 @@ export class GitBranchesService implements MessageHandler {
         this.readBackoffUntil.delete(key);
         return response.data;
       }
-      if (response.error === GIT_ROOT_MISSING_MESSAGE) {
-        if (!this.unavailableRoots.has(root)) {
-          this.unavailableRoots.add(root);
-          if (this.workspaceKey() === root) {
-            this._branches.set(EMPTY_BRANCHES);
-            this._stashCount.set(0);
-            this._lastCommit.set(null);
-            this._remotes.set([]);
-          }
-          console.warn(`[GitBranchesService] ${response.error}`);
-        }
+      if ((this.workspaceKey() ?? '') !== root) return null;
+      if (root && this.unavailableRoots.pauseIfUnavailable(root, response)) {
+        this._branches.set(EMPTY_BRANCHES);
+        this._stashCount.set(0);
+        this._lastCommit.set(null);
+        this._remotes.set([]);
         return null;
       }
-      if (response.error === GIT_ROOT_PROBE_FAILED_MESSAGE || /timeout/i.test(response.error ?? '')) {
+      if (
+        response.errorCode === 'GIT_ROOT_PROBE_FAILED' ||
+        response.error === GIT_ROOT_PROBE_FAILED_MESSAGE ||
+        /timeout/i.test(response.error ?? '')
+      ) {
         this.readBackoffUntil.set(key, Date.now() + GitBranchesService.READ_TIMEOUT_BACKOFF_MS);
       }
       if (response.error) {

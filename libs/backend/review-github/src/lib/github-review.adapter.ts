@@ -1,7 +1,7 @@
 import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
 import type {
-  GitHubDiff, GitHubInlineComment, GitHubIssueComment, GitHubPage,
+  GitHubDiff, GitHubInlineComment, GitHubIssueComment, GitHubPage, IGitHubMentionPort,
   GitHubPull, GitHubReview, GitHubReviewThread, IGitHubReviewPort, RepoIdentity,
 } from '@ptah-extension/review-contracts';
 import { RepoIdentitySchema, ShaSchema } from '@ptah-extension/review-contracts';
@@ -25,6 +25,15 @@ const pullSchema = z.object({
 const issueCommentSchema = z.object({
   id: z.number().int().positive(), body: z.string(),
   user: z.object({ login: z.string().min(1) }), created_at: z.string().datetime(),
+});
+const loginSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?$/);
+const mentionCommentSchema = issueCommentSchema.extend({
+  id: z.number().int().positive().safe(),
+  user: z.object({ login: loginSchema }).nullable(),
+  updated_at: z.string().datetime(),
+});
+const permissionSchema = z.object({
+  permission: z.string().refine((value) => value.trim().length > 0),
 });
 const reviewSchema = z.object({
   id: z.number().int().positive(), body: z.string().nullable(),
@@ -167,11 +176,18 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
     return parse(z.number().int().positive(), number);
   }
 
-  private async request(path: string, accept = 'application/vnd.github+json', etag?: string, signal?: AbortSignal): Promise<Response> {
+  private async request(
+    path: string,
+    accept = 'application/vnd.github+json',
+    etag?: string,
+    signal?: AbortSignal,
+    postBody?: string,
+  ): Promise<Response> {
+    const attempts = postBody === undefined ? 3 : 1;
     const token = await this.secrets.get(REVIEW_GITHUB_TOKEN_KEY);
     if (!token) throw new GitHubReviewError('missing-token', 'GitHub bot token is unavailable');
     let timeouts = 0;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       const started = Date.now();
       if (signal?.aborted) throw aborted();
       const controller = new AbortController();
@@ -181,10 +197,13 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
       let status: number | undefined;
       try {
         const received = await this.fetcher(`${API}${path}`, {
-          method: 'GET', signal: requestSignal,
+          method: postBody === undefined ? 'GET' : 'POST',
+          body: postBody,
+          signal: requestSignal,
           headers: {
             Authorization: `Bearer ${token}`, Accept: accept,
             'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'PtahReview/1.0',
+            ...(postBody === undefined ? {} : { 'Content-Type': 'application/json' }),
             ...(etag ? { 'If-None-Match': etag } : {}),
           },
         });
@@ -203,7 +222,7 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
         const timedOut = controller.signal.aborted;
         this.logger.warn(`[review-github] attempt=${attempt + 1} path=${path.split('?')[0]} elapsedMs=${Date.now() - started} timedOut=${timedOut} cause=${describeNetworkCause(error)}`);
         if (timedOut) timeouts++;
-        if (attempt < 2 && (!timedOut || timeouts < 2)) {
+        if (attempt + 1 < attempts && (!timedOut || timeouts < 2)) {
           await delay(100 * (2 ** attempt) + Math.random() * 100, signal);
           continue;
         }
@@ -212,7 +231,7 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
       } finally {
         clearTimeout(timer);
       }
-      if (response.status >= 500 && attempt < 2) {
+      if (response.status >= 500 && attempt + 1 < attempts) {
         this.logger.warn('[review-github] retrying GitHub GET');
         await delay(100 * (2 ** attempt) + Math.random() * 100, signal);
         continue;
@@ -323,10 +342,57 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
       nextPage: nextPage(response.headers.get('link')), etag: response.headers.get('etag'), notModified: false };
   }
 
-  private async ownLogin(): Promise<string> {
-    const response = await this.request('/user');
-    return (await this.json(response, z.object({ login: z.string().min(1) }))).login;
+  private async ownLogin(signal?: AbortSignal): Promise<string> {
+    const response = await this.request('/user', undefined, undefined, signal);
+    return (await this.json(response, z.object({ login: loginSchema }))).login;
   }
+
+  readonly mentions: IGitHubMentionPort = {
+    getBotLogin: (signal) => this.ownLogin(signal),
+
+    listIssueCommentsSince: async (repo, number, since, page, signal) => {
+      const timestamp = encodeURIComponent(parse(z.string().datetime(), since));
+      const path = this.path(repo, `/issues/${this.number(number)}/comments?since=${timestamp}&per_page=100&page=${this.number(page)}`);
+      const response = await this.request(path, undefined, undefined, signal);
+      const raw = await this.json(response, z.array(mentionCommentSchema));
+      return {
+        items: raw.map((comment) => ({
+          id: comment.id,
+          body: comment.body,
+          authorLogin: comment.user?.login ?? null,
+          createdAt: comment.created_at,
+          updatedAt: comment.updated_at,
+        })),
+        nextPage: nextPage(response.headers.get('link')),
+        etag: response.headers.get('etag'),
+        notModified: false,
+      };
+    },
+
+    getCollaboratorPermission: async (repo, login, signal) => {
+      const username = encodeURIComponent(parse(loginSchema, login));
+      const path = this.path(repo, `/collaborators/${username}/permission`);
+      try {
+        const response = await this.request(path, undefined, undefined, signal);
+        const { permission } = await this.json(response, permissionSchema);
+        return ['write', 'maintain', 'admin'].includes(permission) ? 'allowed' : 'denied';
+      } catch (error: unknown) {
+        if (error instanceof GitHubReviewError && error.code === 'http' && error.status === 404) {
+          return 'denied';
+        }
+        throw error;
+      }
+    },
+
+    addEyesReaction: async (repo, commentId, signal) => {
+      const id = parse(z.number().int().positive().safe(), commentId);
+      const path = this.path(repo, `/issues/comments/${id}/reactions`);
+      const response = await this.request(path, undefined, undefined, signal, JSON.stringify({ content: 'eyes' }));
+      if (response.status !== 200 && response.status !== 201) {
+        throw new GitHubReviewError('http', 'Unexpected GitHub reaction status', undefined, response.status);
+      }
+    },
+  };
 
   private async graphql(query: string, variables: object): Promise<unknown> {
     const token = await this.secrets.get(REVIEW_GITHUB_TOKEN_KEY);

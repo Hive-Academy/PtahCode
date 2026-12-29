@@ -30,6 +30,14 @@ export const walCheckpointResultSchema = z.object({
   walFrames: z.number().int(),
   checkpointedFrames: z.number().int(),
   durationMs: z.number().finite().nonnegative(),
+  truncate: z
+    .object({
+      busy: z.boolean(),
+      log: z.number().int(),
+      checkpointed: z.number().int(),
+      durationMs: z.number().finite().nonnegative(),
+    })
+    .optional(),
 });
 export type WalCheckpointResult = z.infer<typeof walCheckpointResultSchema>;
 

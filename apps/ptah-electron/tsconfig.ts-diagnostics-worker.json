@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.build.json",
+  "include": [
+    "../../libs/backend/workspace-intelligence/src/diagnostics/ts-diagnostics-worker-entry.ts"
+  ],
+  "exclude": ["**/*.spec.ts"]
+}

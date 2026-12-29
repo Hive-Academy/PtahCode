@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2473_b7c0
-status: backlog
+status: done
 type: BUGFIX
 title: Classify deterministic PR lookup errors and retry worktrees
 depends_on: []

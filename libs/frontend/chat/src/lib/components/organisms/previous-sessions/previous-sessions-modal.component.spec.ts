@@ -188,6 +188,7 @@ describe('PreviousSessionsModalComponent', () => {
   const startupRows = signal<readonly AgentSessionStartupRow[]>([]);
   const startupCancellations = signal<ReadonlySet<string>>(new Set());
   const cancelQueuedStart = jest.fn();
+  const dismissFailedStart = jest.fn();
   const requestCanvasSession = jest.fn();
   const workflowForSession = jest.fn();
   const forgetWorkflowSession = jest.fn();
@@ -202,6 +203,7 @@ describe('PreviousSessionsModalComponent', () => {
     startupRows.set([]);
     startupCancellations.set(new Set());
     cancelQueuedStart.mockReset();
+    dismissFailedStart.mockReset();
     isBooting.set(false);
     requestCanvasSession.mockReset().mockResolvedValue(true);
     workflowForSession.mockReset().mockReturnValue(null);
@@ -217,7 +219,7 @@ describe('PreviousSessionsModalComponent', () => {
         { provide: ChatStore, useValue: store },
         {
           provide: AgentSessionAdoptionService,
-          useValue: { startupRows, startupCancellations, startupCancelNotice: signal(''), cancelQueuedStart },
+          useValue: { startupRows, startupCancellations, startupCancelNotice: signal(''), cancelQueuedStart, dismissFailedStart },
         },
         { provide: ClaudeRpcService, useValue: rpc },
         {
@@ -361,6 +363,16 @@ describe('PreviousSessionsModalComponent', () => {
     render();
     expect(startup().textContent).toContain('Checkout failed.');
     expect(startup().textContent).toContain('Git lock is still present.');
+    // A failed rollback step keeps the row: no Dismiss.
+    expect(maybe('[data-testid="dismiss-session-start"]')).toBeNull();
+
+    startupRows.set([{ ...queued, state: {
+      kind: 'failed', refusal: 'WORKTREE_FAILED', detail: 'Attach refused.',
+    } }]);
+    startupCancellations.set(new Set());
+    render();
+    el<HTMLButtonElement>('[data-testid="dismiss-session-start"]').click();
+    expect(dismissFailedStart).toHaveBeenCalledWith(startupRows()[0]);
 
     startupRows.set([{ ...queued, state: {
       kind: 'reconciliation-required', detail: 'Checkout status is unknown.',
@@ -369,6 +381,7 @@ describe('PreviousSessionsModalComponent', () => {
     render();
     expect(startup().textContent).toContain('Verify that Git has finished');
     expect(startup().textContent).toContain('/work/child');
+    expect(maybe('[data-testid="dismiss-session-start"]')).toBeNull();
   });
 
   async function reopen(): Promise<void> {
@@ -527,14 +540,6 @@ describe('PreviousSessionsModalComponent', () => {
               new MouseEvent('pointerdown', { bubbles: true }),
             );
             scrim.click();
-          },
-        ],
-        [
-          'select',
-          async () => {
-            action('a', 'open').click();
-            // The modal closes once the open has resolved.
-            await new Promise((resolve) => setTimeout(resolve, 0));
           },
         ],
       ];
@@ -778,13 +783,19 @@ describe('PreviousSessionsModalComponent', () => {
       return answer;
     }
 
-    it('opens the session on the canvas and closes (D-1)', async () => {
-      await open([session('a', 'Alpha')]);
+    it('opens the session on the canvas and stays open for more opens', async () => {
+      await open([session('a', 'Alpha'), session('b', 'Beta')]);
       action('a', 'open').click();
       await drain();
 
       expect(requestCanvasSession).toHaveBeenCalledWith('a', 'Alpha');
-      expect(isOpen()).toBe(false);
+      expect(isOpen()).toBe(true);
+      expect(status()).toBe('Opened "Alpha".');
+
+      action('b', 'open').click();
+      await drain();
+      expect(requestCanvasSession).toHaveBeenLastCalledWith('b', 'Beta');
+      expect(isOpen()).toBe(true);
     });
 
     it('stays open and says so when the canvas does not open the session', async () => {
@@ -813,7 +824,8 @@ describe('PreviousSessionsModalComponent', () => {
       action('a', 'open').click();
       await drain();
       expect(requestCanvasSession).toHaveBeenCalledTimes(2);
-      expect(isOpen()).toBe(false);
+      expect(isOpen()).toBe(true);
+      expect(openError()).toBeNull();
     });
 
     it('clears the failed-open notice on the next open attempt (FU-9)', async () => {
@@ -892,7 +904,7 @@ describe('PreviousSessionsModalComponent', () => {
 
       answer(true);
       await drain();
-      expect(isOpen()).toBe(false);
+      expect(isOpen()).toBe(true);
     });
 
     it('does nothing with an open result that arrives after the modal closed', async () => {

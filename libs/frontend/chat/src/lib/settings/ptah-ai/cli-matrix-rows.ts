@@ -1,4 +1,3 @@
-import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
 import { credentialLabels } from '@ptah-extension/core';
 import type {
   ProvidersCliModels,
@@ -6,6 +5,11 @@ import type {
   ProvidersOrchestration,
 } from '@ptah-extension/core';
 import {
+  CLI_SETUP_PROVIDER_IDS,
+  cliSetupEntry,
+  type CliSetupProviderId,
+  CONNECTION_DISPLAY_NAMES,
+  connectionDisplayName,
   SYSTEM_CLI_TYPES,
   type GeminiConnectionId,
   cliVersionLabel,
@@ -48,13 +52,14 @@ export type CliEffortSettingKey =
 
 /**
  * Status column. System rows show only what detection reports (D11: no quota state, no system-CLI test):
- * Ready / Disabled / Not installed, and Needs API key for Cursor. Instance rows map `PtahCliSummary.status`
+ * Ready / Disabled / Not installed, and Needs API key for key-based lanes. Instance rows map `PtahCliSummary.status`
  * (#43), with Disabled when the instance is switched off.
  */
 export type CliMatrixStatusKind =
   | 'ready'
   | 'disabled'
   | 'not-installed'
+  | 'update-codex'
   | 'needs-key'
   | 'error'
   | 'initializing';
@@ -100,10 +105,7 @@ export interface SystemCliMatrixRow extends CliMatrixRowBase {
     readonly key: CliEffortSettingKey;
     readonly value: string;
   } | null;
-  /**
-   * Cursor only: the Credentials action. Cursor reports "installed" only once a key resolves
-   * (`cursor-cli.adapter.ts:208-223`), so the action stays on the Uninstalled row too.
-   */
+  /** Offer the lane’s credentials editor in the expanded row. */
   readonly credentialAction: boolean;
 }
 
@@ -250,6 +252,12 @@ const SYSTEM_CLIS: Readonly<Record<SystemCliSpecKey, SystemCliSpec>> = {
     modelKey: 'codexModel',
     effortKey: 'codexReasoningEffort',
   },
+  'codex-api': {
+    name: 'Codex (API)',
+    provider: CONNECTION_DISPLAY_NAMES['codex-api'],
+    modelKey: 'codexModel',
+    effortKey: 'codexReasoningEffort',
+  },
   copilot: {
     name: 'Copilot',
     provider: 'GitHub Copilot',
@@ -294,6 +302,19 @@ const SYSTEM_CLIS: Readonly<Record<SystemCliSpecKey, SystemCliSpec>> = {
   },
 };
 
+/** Claude uses the bundled SDK. Both Codex lanes use the same executable. */
+export function laneInstaller(cli: SystemCliType): CliSetupProviderId | undefined {
+  if (cli === 'claude') return undefined;
+  return CLI_SETUP_PROVIDER_IDS.find((id) => cliSetupEntry(id).cliType === cli);
+}
+
+function needsCodexUpdate(version: string | undefined | null): boolean {
+  const match = cliVersionLabel(version ?? '').match(/^v(\d+)\.(\d+)\.(\d+)/);
+  if (!match) return false;
+  const [, major, minor, patch] = match.map(Number);
+  return major === 0 && (minor < 177 || (minor === 177 && patch < 3));
+}
+
 /** Labels shared by routing displays without changing persisted executor IDs. */
 export function systemCliDisplayName(id: string): string | null {
   return Object.prototype.hasOwnProperty.call(SYSTEM_CLIS, id)
@@ -316,7 +337,7 @@ const NOT_INSTALLED: CliMatrixStatus = {
   label: 'Not installed',
   tone: 'neutral',
 };
-const CURSOR_NEEDS_KEY: CliMatrixStatus = {
+const NEEDS_KEY: CliMatrixStatus = {
   kind: 'needs-key',
   label: 'Needs API key',
   tone: 'warning',
@@ -367,7 +388,9 @@ function systemRows(
   const disabled = new Set(Array.isArray(orchestration.disabledClis) ? orchestration.disabledClis : []);
   const rows: SystemCliMatrixRow[] = [];
   const seen = new Set<SystemCliType>();
-  for (const detected of Array.isArray(orchestration.detectedClis) ? orchestration.detectedClis : []) {
+  const detections = Array.isArray(orchestration.detectedClis) ? orchestration.detectedClis : [];
+  const codex = detections.find((item) => item.cli === 'codex' && !item.ptahCliId);
+  for (const detected of detections) {
     // Ptah instances come from `cliAgents()`, not from detection.
     if (
       detected.ptahCliId ||
@@ -381,15 +404,19 @@ function systemRows(
     const enabled = !disabled.has(cli);
     const installed = detected.installed;
     const model = spec.modelKey ? (orchestration[spec.modelKey] ?? '') : '';
-    const status = !installed
-      ? cli === 'cursor'
-        ? CURSOR_NEEDS_KEY
-        : NOT_INSTALLED
-      : enabled
-        ? READY
-        : DISABLED;
+    const missingApi = cli === 'codex-api' && !installed;
+    const updateCodex = missingApi && codex?.installed && needsCodexUpdate(codex.version);
+    if (missingApi && codex?.installed === false && detected.codexReason !== 'needs-key') continue;
+    const credentialAction =
+      cli === 'cursor' ||
+      (missingApi && !updateCodex && detected.codexReason === 'needs-key');
+    const status: CliMatrixStatus = updateCodex
+      ? { kind: 'update-codex', label: 'Update Codex', tone: 'warning' }
+      : installed
+        ? enabled ? READY : DISABLED
+        : credentialAction ? NEEDS_KEY : NOT_INSTALLED;
     const version = detected.version?.trim();
-    const codexStatusLine = cli === 'codex' && installed && version && detected.codexSource
+    const codexStatusLine = (cli === 'codex' || cli === 'codex-api') && installed && version && detected.codexSource
       ? `${detected.codexSource === 'installed' ? 'Installed' : 'Bundled'} Codex ${version}` +
         (detected.codexSource === 'bundled' && detected.codexReason
           ? ` — ${detected.codexReason.split('; using bundled Codex')[0]}` : '')
@@ -419,8 +446,14 @@ function systemRows(
         ? { key: spec.effortKey, value: orchestration[spec.effortKey] ?? '' }
         : null,
       permission: cliPermissionNote(cli),
-      credentialAction: cli === 'cursor',
+      credentialAction,
     });
+  }
+  // Detection appends new lanes. Group Codex lanes before applying saved order.
+  const apiIndex = rows.findIndex((row) => row.cli === 'codex-api');
+  if (apiIndex >= 0 && seen.has('codex')) {
+    const [api] = rows.splice(apiIndex, 1);
+    rows.splice(rows.findIndex((row) => row.cli === 'codex') + 1, 0, api);
   }
   return rows;
 }

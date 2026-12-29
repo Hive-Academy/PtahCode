@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Pair this device - Ptah</title>
+    <link rel="stylesheet" href="/pair/pair.css" />
+    <script src="/pair/pair.js" defer></script>
+  </head>
+  <body>
+    <main id="pair-main" class="pair" aria-labelledby="pair-title">
+      <p class="pair-brand">Ptah</p>
+      <h1 id="pair-title" class="pair-title">Pair this device</h1>
+      <noscript>
+        <p class="pair-noscript">
+          Pairing needs JavaScript. Turn it on for this address.
+        </p>
+      </noscript>
+      <div id="pair-banner-slot" class="pair-banner-slot"></div>
+      <a id="pair-open" class="pair-btn pair-btn-secondary" href="/" hidden
+        >Open Ptah</a
+      >
+      <form id="pair-form" class="pair-form" method="post" novalidate>
+        <div class="pair-field">
+          <label for="pair-code" class="pair-label">Pairing code</label>
+          <input
+            id="pair-code"
+            class="pair-input pair-code-input"
+            type="text"
+            inputmode="text"
+            autocapitalize="characters"
+            autocomplete="off"
+            autocorrect="off"
+            spellcheck="false"
+            maxlength="9"
+            enterkeyhint="go"
+            placeholder="XXXX-XXXX"
+            aria-describedby="pair-code-hint pair-code-error"
+          />
+          <p id="pair-code-hint" class="pair-hint">
+            Open Ptah on your computer, go to Settings, Advanced, Remote access,
+            then choose Pair a device.
+          </p>
+          <p id="pair-code-error" class="pair-error" role="alert"></p>
+        </div>
+        <div class="pair-field">
+          <label for="pair-label" class="pair-label"
+            >Device name (optional)</label
+          >
+          <input
+            id="pair-label"
+            class="pair-input"
+            type="text"
+            autocomplete="off"
+            maxlength="40"
+            enterkeyhint="done"
+            placeholder="My phone"
+          />
+        </div>
+        <button
+          id="pair-submit"
+          class="pair-btn pair-btn-primary"
+          type="submit"
+        >
+          <span id="pair-spinner" class="pair-spin" aria-hidden="true" hidden></span>
+          <span id="pair-submit-text">Pair this device</span>
+        </button>
+        <p id="pair-status" class="pair-sr-only" role="status" aria-live="polite"></p>
+      </form>
+    </main>
+  </body>
+</html>

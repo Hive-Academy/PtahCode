@@ -132,6 +132,8 @@ function start({
   onTurnEnd,
   capacityRoute,
   onBudgetUsage,
+  onBudgetToolUses,
+  onMessage,
   onCompactBoundary,
   onBudgetStreamEnd,
 }: {
@@ -142,6 +144,8 @@ function start({
   beforeLiveStatsDispose?: (owner: SessionStatsOwnerService) => void;
   onTurnEnd?: (owner: SessionStatsOwnerService) => void;
   capacityRoute?: StreamTransformConfig['capacityRoute'];
+  onMessage?: StreamTransformConfig['onMessage'];
+  onBudgetToolUses?: StreamTransformConfig['onBudgetToolUses'];
   onBudgetUsage?: StreamTransformConfig['onBudgetUsage'];
   onCompactBoundary?: StreamTransformConfig['onCompactBoundary'];
   onBudgetStreamEnd?: StreamTransformConfig['onBudgetStreamEnd'];
@@ -190,6 +194,8 @@ function start({
     capacityRoute,
     runToken: RUN,
     onBudgetUsage,
+    onBudgetToolUses,
+    onMessage,
     onCompactBoundary,
     onBudgetStreamEnd,
     usageCostSource: 'reported',
@@ -503,6 +509,63 @@ describe('StreamTransformer — live session stats', () => {
     await h.feed(result({ modelUsage: { [SONNET]: { input: 2600, output: 0 } } }));
     expect(states[1]).toMatchObject({ stage: 'limit', used: 2600, autoHandoff: !drained });
     expect(post).toHaveBeenCalledTimes(1);
+    expect(await h.end()).toBeNull();
+  });
+
+  it.each([false, true])('keeps valid calls after malformed assistant data (monitor %s)', async (monitor) => {
+    const onBudgetToolUses = jest.fn();
+    const h = start({ onBudgetToolUses, onMessage: monitor ? jest.fn() : undefined });
+    const frame = { type: 'assistant', session_id: SESSION, parent_tool_use_id: null };
+    const fed = h.feed(
+      init(),
+      msg(frame),
+      msg({ ...frame, message: null }),
+      msg({
+        ...frame,
+        message: {
+          id: 'mixed',
+          content: [null, 3, { type: 'tool_use', id: 'valid' }],
+        },
+      }),
+    );
+    await expect(Promise.race([fed, h.done])).resolves.toBeUndefined();
+    expect(onBudgetToolUses.mock.calls).toEqual([[SESSION, ['valid']]]);
+    expect(await h.end()).toBeNull();
+  });
+
+  it('forwards only keyed root tool requests even without usage or a live listener', async () => {
+    const owner = new SessionStatsOwnerService();
+    const onBudgetToolUses = jest.fn().mockImplementationOnce(() => {
+      throw new Error('observer failed');
+    });
+    const h = start({ owner, onBudgetToolUses, live: false });
+    const frame = msg({
+      ...assistant('tool', {}),
+      message: {
+        id: 'tool',
+        content: [
+          { type: 'tool_use', id: 'first' },
+          { type: 'text', text: 'text' },
+          { type: 'tool_use', id: '' },
+          { type: 'tool_use', id: 'second' },
+        ],
+      },
+    });
+    await h.feed(
+      frame,
+      init(),
+      msg({ ...frame, parent_tool_use_id: 'agent' }),
+      frame,
+      frame,
+    );
+    const lease = owner.leaseOf(SESSION);
+    if (!lease) throw new Error('missing owner');
+    owner.release(lease);
+    await h.feed(frame);
+    expect(onBudgetToolUses.mock.calls).toEqual([
+      [SESSION, ['first', 'second']],
+      [SESSION, ['first', 'second']],
+    ]);
     expect(await h.end()).toBeNull();
   });
 

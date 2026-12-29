@@ -25,6 +25,22 @@ describe('transferHeldPeerMessages', () => {
     expect(result).toEqual([]);
   });
 
+  it('carries the held message renderAtDelivery hook to the successor', async () => {
+    const send = jest.fn().mockResolvedValue(undefined);
+    const renderAtDelivery = jest.fn(() => 'rendered at delivery');
+    await transferHeldPeerMessages(
+      adapterWith([{ content: 'a', origin, renderAtDelivery }], send),
+      'p' as SessionId,
+      's' as SessionId,
+      jest.fn(),
+    );
+    expect(send).toHaveBeenCalledWith(
+      's',
+      'a',
+      expect.objectContaining({ renderAtDelivery }),
+    );
+  });
+
   it('continues after a failure and returns collapsed, truncated previews', async () => {
     const long = `x${' y'.repeat(100)}`;
     const send = jest

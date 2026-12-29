@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2447_d531
-status: in_review
+status: done
 type: DOCUMENTATION
 title: "Electron visual review of #1750, #1730, #1731"
 depends_on: []

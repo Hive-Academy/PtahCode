@@ -26,7 +26,10 @@ import {
   CLAUDE_CLI_PROVIDER_ID,
   toCatalogueProviderId,
 } from './claude-connection-ids';
-import { isCodexConnectionId, isNativeApiProviderId } from './native-connection-ids';
+import {
+  isCodexConnectionId,
+  isNativeApiProviderId,
+} from './native-connection-ids';
 import { isValidProviderBaseUrl } from './provider-base-url';
 import {
   CODEX_API_PROVIDER_ENTRY,
@@ -41,6 +44,7 @@ import { CLAUDE_CLI_PROVIDER_ENTRY } from './entries/claude-cli-provider-entry';
 import { ANTHROPIC_API_LANE_ENTRY } from './entries/anthropic-api-lane-entry';
 import { SAKANA_PROVIDER_ENTRY } from './entries/sakana-provider-entry';
 import { REQUESTY_PROVIDER_ENTRY } from './entries/requesty-provider-entry';
+import { UNSLOTH_PROVIDER_ENTRY } from './entries/unsloth-provider-entry';
 import {
   OPENCODE_ZEN_PROVIDER_ENTRY,
   OPENCODE_GO_PROVIDER_ENTRY,
@@ -50,6 +54,7 @@ import {
   COPILOT_CLI_PROVIDER_ENTRY,
   GEMINI_API_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
+  PI_PROVIDER_ENTRY,
 } from './entries/provider-session-provider-entries';
 
 /**
@@ -252,6 +257,7 @@ export const ANTHROPIC_PROVIDERS = [
   OLLAMA_PROVIDER_ENTRY,
   OLLAMA_CLOUD_PROVIDER_ENTRY,
   LM_STUDIO_PROVIDER_ENTRY,
+  UNSLOTH_PROVIDER_ENTRY,
   CLAUDE_CLI_PROVIDER_ENTRY,
   SAKANA_PROVIDER_ENTRY,
   REQUESTY_PROVIDER_ENTRY,
@@ -261,6 +267,7 @@ export const ANTHROPIC_PROVIDERS = [
   GEMINI_API_PROVIDER_ENTRY,
   COPILOT_CLI_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
+  PI_PROVIDER_ENTRY,
 ] as const satisfies readonly AnthropicProvider[];
 
 /**
@@ -275,6 +282,7 @@ export type AnthropicProviderId =
   | 'ollama'
   | 'ollama-cloud'
   | 'lm-studio'
+  | 'unsloth-studio'
   | typeof CLAUDE_CLI_PROVIDER_ID
   | 'sakana'
   | 'requesty'
@@ -283,7 +291,8 @@ export type AnthropicProviderId =
   | 'antigravity-cli'
   | 'gemini-api'
   | 'copilot-cli'
-  | 'kimi-cli';
+  | 'kimi-cli'
+  | 'ptah-pi';
 
 /**
  * Provider-session ids can share a profile across credentials. An id
@@ -297,6 +306,7 @@ export const PROVIDER_SESSION_PROVIDER_IDS = [
   'grok-cli',
   'kimi-cli',
   'opencode-cli',
+  'ptah-pi',
 ] as const;
 
 export type ProviderSessionProviderId =
@@ -671,7 +681,9 @@ export function getProviderSessionProfile(
  */
 export function planOwnerProviderId(providerId: string): string {
   if (isNativeApiProviderId(providerId)) return providerId;
-  return getProviderSessionProfile(providerId) ?? toCatalogueProviderId(providerId);
+  return (
+    getProviderSessionProfile(providerId) ?? toCatalogueProviderId(providerId)
+  );
 }
 
 /** True when `providerId` names a registry entry with a provider session. */
@@ -679,6 +691,19 @@ export function isProviderSessionProviderId(
   providerId: string,
 ): providerId is ProviderSessionProviderId {
   return getProviderSessionProfile(providerId) !== undefined;
+}
+
+/**
+ * True when the user signs in to `providerId` through that provider's own CLI.
+ * Native API keys and Pi are set up in Ptah's settings, so a CLI sign-in check
+ * can never recover them.
+ */
+export function signsInThroughProviderCli(providerId: string): boolean {
+  return (
+    providerId !== 'ptah-pi' &&
+    isProviderSessionProviderId(providerId) &&
+    !isNativeApiProviderId(providerId)
+  );
 }
 
 /**

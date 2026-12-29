@@ -11,6 +11,26 @@ describe('CostBadgeComponent', () => {
     fixture = TestBed.createComponent(CostBadgeComponent);
   });
 
+  it('shows an untagged stored reported zero as a numeric cost', () => {
+    fixture.componentRef.setInput('costBasis', 'reported');
+    fixture.componentRef.setInput('cost', 0);
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent;
+    expect(text).toContain('$0.00');
+    expect(text).not.toContain('no fee');
+  });
+
+  it.each([
+    ['local', 0, 'local, no fee'],
+    ['api-key', null, 'unknown'],
+    ['api-key', 0, '$0.00'],
+  ] as const)('distinguishes Pi billing %s at %s', (basis, cost, label) => {
+    fixture.componentRef.setInput('piBillingBasis', basis);
+    fixture.componentRef.setInput('cost', cost);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain(label);
+  });
+
   it('creates with required cost input', () => {
     fixture.componentRef.setInput('cost', 0.0042);
     fixture.detectChanges();
@@ -40,15 +60,18 @@ describe('CostBadgeComponent', () => {
   it.each([
     ['estimated', 'estimated'],
     ['covered-by-subscription', 'covered by subscription'],
-  ] as const)('labels a %s final cost in the badge and tooltip', (basis, label) => {
-    fixture.componentRef.setInput('cost', 0.5);
-    fixture.componentRef.setInput('costBasis', basis);
-    fixture.detectChanges();
+  ] as const)(
+    'labels a %s final cost in the badge and tooltip',
+    (basis, label) => {
+      fixture.componentRef.setInput('cost', 0.5);
+      fixture.componentRef.setInput('costBasis', basis);
+      fixture.detectChanges();
 
-    const badge = fixture.nativeElement.querySelector('[data-ptah-badge]');
-    expect(badge.textContent).toContain(label);
-    expect(badge.getAttribute('title')).toContain(label);
-  });
+      const badge = fixture.nativeElement.querySelector('[data-ptah-badge]');
+      expect(badge.textContent).toContain(label);
+      expect(badge.getAttribute('title')).toContain(label);
+    },
+  );
 
   it('keeps a null cost unavailable even with a final basis', () => {
     fixture.componentRef.setInput('cost', null);
@@ -56,7 +79,9 @@ describe('CostBadgeComponent', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('cost unavailable');
-    expect(fixture.nativeElement.textContent).not.toContain('covered by subscription');
+    expect(fixture.nativeElement.textContent).not.toContain(
+      'covered by subscription',
+    );
   });
 
   it('says "cost unavailable" when cost is null (no pricing known)', () => {
@@ -93,24 +118,27 @@ describe('CostBadgeComponent', () => {
     fixture.componentRef.setInput('costUnavailableReason', 'rate-missing');
     fixture.detectChanges();
 
-    const badge = fixture.nativeElement.querySelector('[data-testid="cost-not-priced"]');
+    const badge = fixture.nativeElement.querySelector(
+      '[data-testid="cost-not-priced"]',
+    );
     expect(badge.textContent).toContain('not priced');
     expect(badge.getAttribute('title')).toBe(
       'Ptah does not have the rate needed to calculate this cost.',
     );
-    expect(fixture.nativeElement.querySelector('[data-testid="cost-unavailable"]')).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="cost-unavailable"]'),
+    ).toBeNull();
   });
 
-  it.each([
-    ['billing-unknown'],
-    ['usage-incomplete'],
-    [undefined],
-  ] as const)('keeps "cost unavailable" for a %s null cost', (reason) => {
-    fixture.componentRef.setInput('cost', null);
-    fixture.componentRef.setInput('costUnavailableReason', reason);
-    fixture.detectChanges();
+  it.each([['billing-unknown'], ['usage-incomplete'], [undefined]] as const)(
+    'keeps "cost unavailable" for a %s null cost',
+    (reason) => {
+      fixture.componentRef.setInput('cost', null);
+      fixture.componentRef.setInput('costUnavailableReason', reason);
+      fixture.detectChanges();
 
-    expect(fixture.nativeElement.textContent).toContain('cost unavailable');
-    expect(fixture.nativeElement.textContent).not.toContain('not priced');
-  });
+      expect(fixture.nativeElement.textContent).toContain('cost unavailable');
+      expect(fixture.nativeElement.textContent).not.toContain('not priced');
+    },
+  );
 });

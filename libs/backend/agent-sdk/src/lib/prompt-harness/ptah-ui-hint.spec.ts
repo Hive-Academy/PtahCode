@@ -25,17 +25,17 @@ const HOST_SOURCES = Object.keys(HOST_SOURCE_SCALARS) as Array<
 >;
 
 const CLAUDE_PTAH_UI_HINT =
-  'Use ```ptah-ui blocks for compact turn summaries, stats, changed files, test results or charts in Ptah Electron; ```ptah-ui display [id] shows one in the side panel, and reusing an id updates it in place. Reference $diff $tests $usage $agents $limits; the host supplies real values—never type them yourself. For a report, dashboard or other visual view of the work, publish one self-contained HTML page with ptah_artifact_publish and describe it in one sentence. Do not answer a report with ptah-ui blocks alone. Load the ptah-surface-authoring skill and any available design or data-visualization skill such as frontend-design or dataviz before publishing.';
+  'In Ptah Electron use ```ptah-ui for compact summaries, stats, changed files, tests or charts. ```ptah-ui display [id] opens the side panel. Reuse the id to update in place. Reference $diff $tests $usage $agents $limits. The host supplies values. Never type them. For reports, dashboards or visual views, publish one self-contained HTML page via ptah_artifact_publish and describe it in one sentence. Blocks alone never suffice for reports. Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).';
 
 describe('PTAH_UI_HINT', () => {
   it('stays within the report-rule token budget', () => {
-    expect(encode(PTAH_UI_HINT).length).toBeLessThanOrEqual(220);
+    expect(encode(PTAH_UI_HINT).length).toBeLessThanOrEqual(140);
   });
 
   it('keeps the Claude text byte-identical, including the skill sentence', () => {
     expect(PTAH_UI_HINT).toBe(CLAUDE_PTAH_UI_HINT);
     expect(PTAH_UI_HINT).toContain(
-      'Load the ptah-surface-authoring skill and any available design or data-visualization skill such as frontend-design or dataviz before publishing.',
+      'Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).',
     );
     expect(PTAH_UI_HINT).toContain('ptah_artifact_publish');
   });
@@ -46,7 +46,7 @@ describe('PTAH_UI_HINT', () => {
   });
 
   it('says that the host supplies values for every available source', () => {
-    expect(PTAH_UI_HINT).toContain('the host supplies');
+    expect(PTAH_UI_HINT).toContain('The host supplies');
     expect(PTAH_UI_HINT).toContain(
       HOST_SOURCES.map((source) => `$${source}`).join(' '),
     );
@@ -54,7 +54,7 @@ describe('PTAH_UI_HINT', () => {
 
   it('names the display target and the id-update rule', () => {
     expect(PTAH_UI_HINT).toContain('```ptah-ui display [id]');
-    expect(PTAH_UI_HINT).toContain('reusing an id updates it in place');
+    expect(PTAH_UI_HINT).toContain('Reuse the id to update in place');
   });
 
   it('keeps the session scope and row fields in the skill only (R8.3)', () => {
@@ -99,14 +99,14 @@ describe('PTAH_UI_HINT_CODEX', () => {
   it('keeps the shared sentences and drops the skill-loading sentence', () => {
     expect(PTAH_UI_HINT.startsWith(PTAH_UI_HINT_CODEX)).toBe(true);
     expect(PTAH_UI_HINT).toBe(
-      `${PTAH_UI_HINT_CODEX} Load the ptah-surface-authoring skill and any available design or data-visualization skill such as frontend-design or dataviz before publishing.`,
+      `${PTAH_UI_HINT_CODEX} Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).`,
     );
     expect(PTAH_UI_HINT_CODEX).toContain('ptah_artifact_publish');
     expect(PTAH_UI_HINT_CODEX).not.toContain('ptah-surface-authoring');
     expect(PTAH_UI_HINT_CODEX).not.toContain('skill');
     expect(PTAH_UI_HINT_CODEX).not.toContain('frontend-design');
     expect(PTAH_UI_HINT_CODEX).not.toContain('dataviz');
-    expect(encode(PTAH_UI_HINT_CODEX).length).toBeLessThanOrEqual(180);
+    expect(encode(PTAH_UI_HINT_CODEX).length).toBeLessThanOrEqual(110);
   });
 });
 

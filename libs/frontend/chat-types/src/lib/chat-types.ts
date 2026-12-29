@@ -12,8 +12,12 @@ import {
   GatewayPlatformId,
   SessionStatsEntry,
   SessionBudgetState,
+  getProviderSessionProfile,
+  type ChatPromptProvenance,
   type ChildSettingSource,
   type ContextCapacity,
+  type SessionTurnState,
+  type TurnStallNotice,
 } from '@ptah-extension/shared';
 
 /**
@@ -21,7 +25,7 @@ import {
  * Replaces positional optional parameters for clarity and extensibility.
  * Defined here (not in service file) to avoid circular dependencies with TabState.
  */
-export interface SendMessageOptions {
+export interface SendMessageOptions extends ChatPromptProvenance {
   /** Workspace captured by a launch flow for its first chat turn. */
   workspacePath?: string;
   /** Optional file paths to include */
@@ -228,6 +232,26 @@ export function markStructuralChange(state: StreamingState): void {
   state.structuralRevision = (state.structuralRevision ?? 0) + 1;
 }
 
+/**
+ * The oldest event the cap may drop. A `message_start` stays while its message
+ * still has other events: the tree builder cannot show a message without it,
+ * so dropping it would hide an answer that is still streaming.
+ */
+function oldestEvictableKey(
+  state: StreamingState,
+  incoming: FlatStreamEventUnion,
+): string | undefined {
+  for (const [key, event] of state.events) {
+    if (
+      event.eventType !== 'message_start' ||
+      (event.messageId !== incoming.messageId &&
+        (state.eventsByMessage.get(event.messageId)?.length ?? 0) <= 1)
+    )
+      return key;
+  }
+  return state.events.keys().next().value;
+}
+
 export function setStreamingEventCapped(
   state: StreamingState,
   event: FlatStreamEventUnion,
@@ -253,7 +277,7 @@ export function setStreamingEventCapped(
   }
   const eventCap = state.eventCap ?? STREAMING_EVENT_CAP;
   if (state.events.size >= eventCap) {
-    const oldestKey = state.events.keys().next().value;
+    const oldestKey = oldestEvictableKey(state, event);
     if (oldestKey !== undefined) {
       const evicted = state.events.get(oldestKey);
       state.events.delete(oldestKey);
@@ -871,6 +895,95 @@ export interface TabState {
    * Sentry NODE-NESTJS-2Y / 2N / 2X.
    */
   hasLiveSession?: boolean;
+
+  /**
+   * True while an Antigravity chat turn closed its foreground reply and at
+   * least one tool continues running in the background.
+   */
+  backgroundWorking?: boolean;
+
+  /**
+   * Advisory stall notice emitted while a live Antigravity turn appears silent
+   * (`reply-unsettled` or `inactive`). Never implies the turn ended.
+   */
+  stallNotice?: TurnStallNotice | null;
+
+  /**
+   * Admission timestamp (Unix epoch ms) of the active generating Antigravity
+   * turn, anchored from `SessionTurnState.timestamp` across steers and reloads.
+   */
+  generatingStartedAt?: number | null;
+}
+
+/** True when `providerId` belongs to the Antigravity ACP chat profile. */
+export function isAntigravityProviderId(
+  providerId: string | undefined,
+): boolean {
+  return (
+    typeof providerId === 'string' &&
+    getProviderSessionProfile(providerId) === 'antigravity'
+  );
+}
+
+/**
+ * True when a tab and incoming `SessionTurnState` belong to an Antigravity
+ * chat turn. Explicitly non-Antigravity tabs never match; draft tabs without a
+ * `providerId` match only when Antigravity-only fields are present.
+ */
+export function isAntigravityTurnState(
+  tab:
+    | Pick<
+        TabState,
+        | 'providerId'
+        | 'generatingStartedAt'
+        | 'backgroundWorking'
+        | 'stallNotice'
+      >
+    | undefined,
+  state: Pick<
+    SessionTurnState,
+    'backgroundWorking' | 'stallNotice' | 'generatingTasks'
+  >,
+): boolean {
+  if (tab?.providerId !== undefined) {
+    return isAntigravityProviderId(tab.providerId);
+  }
+  return (
+    state.generatingTasks !== undefined ||
+    state.backgroundWorking !== undefined ||
+    state.stallNotice !== undefined ||
+    tab?.generatingStartedAt != null ||
+    tab?.backgroundWorking !== undefined ||
+    tab?.stallNotice != null
+  );
+}
+
+/**
+ * True while a tab is an Antigravity chat currently in the `generating`
+ * (`streaming`) state.
+ */
+export function isAntigravityGeneratingTab(
+  tab:
+    | Pick<
+        TabState,
+        | 'status'
+        | 'providerId'
+        | 'generatingStartedAt'
+        | 'backgroundWorking'
+        | 'stallNotice'
+      >
+    | null
+    | undefined,
+): boolean {
+  if (!tab || tab.status !== 'streaming') return false;
+  if (tab.providerId !== undefined) {
+    return isAntigravityProviderId(tab.providerId);
+  }
+  return (
+    tab.generatingStartedAt != null ||
+    tab.backgroundWorking !== undefined ||
+    tab.stallNotice != null
+  );
 }
 
 export type WorkflowKind =

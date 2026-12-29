@@ -34,6 +34,7 @@ import {
 } from '@ptah-extension/auth-providers';
 import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
 import type { QuotaOwnerRef } from '@ptah-extension/shared';
+import { getAnthropicProvider } from '@ptah-extension/shared';
 import type { LaneOwnerResolver } from '../../cli-agents/limits/lane-owner.resolver';
 import type { PtahCliPlanLimitSignal } from './ptah-cli-stream-loop.service';
 
@@ -92,6 +93,21 @@ const OWNER_RULES: Readonly<Record<string, OwnerRule>> = {
  */
 export function isPlanBilledLaneProvider(providerId: string): boolean {
   return providerId === 'ollama-cloud';
+}
+
+/**
+ * Whether a provider's lane runs through the translation proxy to a local or
+ * user-defined OpenAI-compatible endpoint (LM Studio, a custom `openai`-lane
+ * entry). Only these lanes get the stream stall guard: such models are the
+ * ones that emit malformed tool calls the SDK can stall on.
+ */
+export function isLocalOrCustomProxyLaneProvider(providerId: string): boolean {
+  const provider = getAnthropicProvider(providerId);
+  return (
+    !!provider &&
+    provider.requiresProxy === true &&
+    (provider.isLocal === true || provider.isCustom === true)
+  );
 }
 
 /** The owner of the run with this agent id; `null` when it is unknown. */

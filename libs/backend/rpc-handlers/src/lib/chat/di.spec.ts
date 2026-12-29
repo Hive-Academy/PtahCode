@@ -30,7 +30,10 @@ jest.mock('@ptah-extension/agent-generation', () => ({
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  NativeApiKeyAccess,
+} from '@ptah-extension/auth-providers';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 
@@ -356,12 +359,17 @@ describe('registerChatServices — ChatCarryOverService', () => {
     c.register(CHAT_TOKENS.SESSION, { useValue: {} });
     c.register(CHAT_TOKENS.HISTORY_READ, { useValue: {} });
     c.register(CHAT_TOKENS.RUNTIME_PROFILE, { useValue: {} });
+    c.register(CHAT_TOKENS.STREAM_BROADCASTER, { useValue: {} });
+    c.register(TOKENS.AGENT_ADAPTER, { useValue: {} });
+    c.register(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { useValue: {} });
     c.register(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { useValue: {} });
     c.register(SDK_TOKENS.SESSION_HISTORY_ROUTER, { useValue: {} });
     c.register(AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER, {
       useValue: {},
     });
     c.register(SETTINGS_TOKENS.MODEL_SETTINGS, { useValue: {} });
+    // A class token: tsyringe would build it, optional or not.
+    c.register(NativeApiKeyAccess, { useValue: {} as NativeApiKeyAccess });
 
     expect(c.isRegistered(CHAT_TOKENS.CARRY_OVER)).toBe(true);
     const first = c.resolve(CHAT_TOKENS.CARRY_OVER);

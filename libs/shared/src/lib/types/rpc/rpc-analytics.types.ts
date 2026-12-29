@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 const id = z.string().min(1).max(160).regex(/^[\w.\-:/]+$/);
+const modelIdSchema = z.string().min(1).max(160).regex(/^[\w.\-:/@[\]()]+(?: [\w.\-:/@[\]()]+)*$/);
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) =>
   !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`)) &&
   new Date(`${value}T00:00:00.000Z`).toISOString().startsWith(value),
@@ -19,7 +20,7 @@ export type UsageSummaryParams = z.infer<typeof UsageSummaryParamsSchema>;
 export const SessionCostBasisSchema = z.enum(['reported', 'estimated', 'covered-by-subscription', 'unknown']);
 
 export const UsageFactSchema = z.object({
-  day, providerId: id, modelId: id,
+  day, providerId: id, modelId: modelIdSchema,
   inputUncachedTokens: count, cacheReadTokens: count,
   cacheWriteTokens: count, outputTokens: count,
   costUsd: usd.nullable(), knownCostUsd: usd.optional(), cacheSavingsUsd: usd.nullable(),
@@ -33,7 +34,7 @@ export type CostSource = 'provider-reported' | 'model-priced' | 'unpriced';
 export type UsageFact = z.infer<typeof UsageFactSchema>;
 
 export const UsageTopSessionSchema = z.object({
-  sessionId: id, title: z.string().min(1).max(500), providerId: id, modelId: id,
+  sessionId: id, title: z.string().min(1).max(500), providerId: id, modelId: modelIdSchema,
   costUsd: usd.nullable(), unpriced: z.boolean(), tokens: count,
   messageCount: count, subagentCount: count, lastActive: instant,
 }).strict();

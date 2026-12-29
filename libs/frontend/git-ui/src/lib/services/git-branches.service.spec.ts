@@ -18,7 +18,7 @@
 
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { VSCodeService } from '@ptah-extension/core';
+import { UnavailableGitRootsStore, VSCodeService } from '@ptah-extension/core';
 import { GIT_ROOT_PROBE_FAILED_MESSAGE, GIT_ROOT_MISSING_MESSAGE, GIT_ROOT_UNAVAILABLE_MESSAGE, MESSAGE_TYPES } from '@ptah-extension/shared';
 import { GitBranchesService } from './git-branches.service';
 
@@ -145,7 +145,7 @@ describe('GitBranchesService (TASK_2026_111)', () => {
     }
   });
 
-  it('stops reads and logs once for a removed root until an explicit refresh or root change', async () => {
+  it('stops reads and logs once for a removed root across repeated refreshes', async () => {
     jest.useFakeTimers();
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
@@ -163,17 +163,21 @@ describe('GitBranchesService (TASK_2026_111)', () => {
       const manual = service.refreshBranches();
       await jest.advanceTimersByTimeAsync(1_000);
       await manual;
-      expect(mockRpcCall).toHaveBeenCalledTimes(6);
+      expect(mockRpcCall).toHaveBeenCalledTimes(3);
       service.switchWorkspace('/another-root');
       await jest.advanceTimersByTimeAsync(1_000);
-      expect(mockRpcCall).toHaveBeenCalledTimes(9);
+      expect(mockRpcCall).toHaveBeenCalledTimes(6);
+      service.switchWorkspace('/test-workspace');
+      await jest.advanceTimersByTimeAsync(500);
+      expect(TestBed.inject(UnavailableGitRootsStore).isPaused('/test-workspace')).toBe(true);
+      expect(mockRpcCall).toHaveBeenCalledTimes(6);
     } finally {
       warn.mockRestore();
       jest.useRealTimers();
     }
   });
 
-  it('resumes a stopped root on a matching status push', async () => {
+  it('ignores watcher causes without evidence the root is back', async () => {
     jest.useFakeTimers();
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
@@ -185,7 +189,7 @@ describe('GitBranchesService (TASK_2026_111)', () => {
       service.startListening();
       service.handleMessage({ type: MESSAGE_TYPES.GIT_STATUS_UPDATE, payload: { workspaceRoot: '/test-workspace', causes: ['initial'] } });
       await jest.advanceTimersByTimeAsync(1_000);
-      expect(mockRpcCall).toHaveBeenCalledTimes(6);
+      expect(mockRpcCall).toHaveBeenCalledTimes(3);
     } finally {
       warn.mockRestore();
       jest.useRealTimers();
@@ -215,7 +219,7 @@ describe('GitBranchesService (TASK_2026_111)', () => {
       });
       service.handleMessage({
         type: MESSAGE_TYPES.GIT_STATUS_UPDATE,
-        payload: { workspaceRoot: '/test-workspace', causes: ['workspace'] },
+        payload: { workspaceRoot: '/test-workspace', isGitRepo: true, files: [], causes: ['workspace'] },
       });
       await jest.advanceTimersByTimeAsync(1_000);
 
@@ -281,10 +285,49 @@ describe('GitBranchesService (TASK_2026_111)', () => {
     }
   });
 
-  it('retries a present but unregistered root on the next event', async () => {
+  it('ignores recovery after stopListening and for unrelated roots', async () => {
     jest.useFakeTimers();
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
+      const roots = TestBed.inject(UnavailableGitRootsStore);
+      const missing = { success: false, error: GIT_ROOT_MISSING_MESSAGE };
+      service.startListening();
+      roots.pauseIfUnavailable('/other', missing);
+      roots.clear('/other');
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(mockRpcCall).not.toHaveBeenCalled();
+
+      roots.pauseIfUnavailable('/test-workspace', missing);
+      service.stopListening();
+      roots.clear('/test-workspace');
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(mockRpcCall).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('skips the pause request without a workspace root', async () => {
+    jest.useFakeTimers();
+    const pause = jest.spyOn(TestBed.inject(UnavailableGitRootsStore), 'pauseIfUnavailable');
+    try {
+      mockRpcCall.mockResolvedValue({ success: false, errorCode: 'GIT_ROOT_UNAVAILABLE' });
+      service.switchWorkspace('');
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(mockRpcCall).toHaveBeenCalledTimes(3);
+      expect(pause).not.toHaveBeenCalled();
+    } finally {
+      pause.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('pauses an unregistered root until the shared probe succeeds', async () => {
+    jest.useFakeTimers();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      service.startListening();
       mockRpcCall.mockResolvedValue({ success: false, error: GIT_ROOT_UNAVAILABLE_MESSAGE });
       const first = service.refreshForCauses(['initial']);
       await jest.advanceTimersByTimeAsync(1_000);
@@ -293,6 +336,11 @@ describe('GitBranchesService (TASK_2026_111)', () => {
       const second = service.refreshForCauses(['initial']);
       await jest.advanceTimersByTimeAsync(1_000);
       await second;
+      expect(mockRpcCall).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledTimes(1);
+      mockRpcCall.mockResolvedValue({ success: true, data: EMPTY_BRANCHES });
+      TestBed.inject(UnavailableGitRootsStore).clear('/test-workspace');
+      await jest.advanceTimersByTimeAsync(1_000);
       expect(mockRpcCall).toHaveBeenCalledTimes(6);
     } finally {
       warn.mockRestore();
