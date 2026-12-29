@@ -57,8 +57,15 @@ const TEXT_PATTERNS = [
   { re: /https?:\/\/[0-9a-f]{32}@/i, reason: 'DSN-shaped URL' },
 ];
 
-const SOURCE_EXT = /\.(?:ts|tsx|js|cjs|mjs)$/;
-const TEXT_EXT = /\.(?:ts|tsx|js|cjs|mjs|json|ya?ml|html|toml|env|sh|ps1)$/;
+const SOURCE_EXT = /\.(?:ts|tsx|mts|cts|js|cjs|mjs)$/;
+const TEXT_EXT =
+  /\.(?:ts|tsx|mts|cts|js|cjs|mjs|json|ya?ml|html|toml|env|sh|ps1)$/;
+
+/** Text files by extension, plus Dockerfile and env files such as `.env.local`. */
+const isTextFile = (file, base) =>
+  TEXT_EXT.test(file) ||
+  base === 'Dockerfile' ||
+  (base.startsWith('.env') && !base.endsWith('.md'));
 
 const ALL_RULES = ['dependency', 'lock', 'import', 'text'];
 
@@ -137,7 +144,7 @@ export function findViolations(file, text) {
   if (base === 'package.json') found.push(...dependencyViolations(text, lines));
   const isLock = base === 'package-lock.json';
   const isSource = SOURCE_EXT.test(file);
-  const isText = TEXT_EXT.test(file) || base === 'Dockerfile';
+  const isText = isTextFile(file, base);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (isLock && LOCK_ENTRY.test(line)) {
@@ -185,8 +192,7 @@ export function checkFiles(files, read = readTextFile) {
     if (
       base !== 'package.json' &&
       base !== 'package-lock.json' &&
-      base !== 'Dockerfile' &&
-      !TEXT_EXT.test(file)
+      !isTextFile(file, base)
     ) {
       continue;
     }

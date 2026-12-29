@@ -179,6 +179,31 @@ test('text: flags the DSN define, an ingest URL and a DSN-shaped URL', () => {
   }
 });
 
+test('env, .mts and .cts files: text rule, and the import rule for sources', () => {
+  for (const file of [
+    '.env',
+    'apps/a/.env.local',
+    'apps/a/.env.production',
+    'x.env',
+  ]) {
+    assert.deepEqual(rules(findViolations(file, `DSN=${DSN}`)), ['text'], file);
+  }
+  assert.deepEqual(rules(findViolations('apps/a/env.local', `DSN=${DSN}`)), []);
+  assert.deepEqual(rules(findViolations('docs/.env.md', `DSN=${DSN}`)), []);
+  const imp = `import * as X from ${Q}${SCOPE}node${Q};`;
+  for (const file of ['libs/x/src/a.mts', 'libs/x/src/b.cts']) {
+    assert.deepEqual(rules(findViolations(file, imp)), ['import'], file);
+    assert.deepEqual(rules(findViolations(file, DSN)), ['text'], file);
+  }
+  const read = () => `DSN=${DSN}`;
+  assert.deepEqual(
+    checkFiles(['apps/a/.env.local', 'libs/x/src/a.mts'], read).map(
+      (f) => f.file,
+    ),
+    ['apps/a/.env.local', 'libs/x/src/a.mts'],
+  );
+});
+
 test('text: ignores loopback, short keys and Markdown', () => {
   assert.deepEqual(
     findViolations('a.ts', `${Q}http://public@127.0.0.1:9/1${Q}`),
