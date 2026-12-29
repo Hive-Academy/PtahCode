@@ -1,6 +1,6 @@
 # TASK_2026_2647_a572 — Remote client continuity and PWA
 
-Child session of parent `d46659b2-86fe-41a6-b23a-66910941dd0a`. Worktree
+Child session of the remote access program coordinator. Worktree
 `.claude-worktrees/feat-remote-client-continuity-925c52cf50fe`, branch `feat/remote-client-continuity`.
 Related: TASK_2026_2458_c54c (remote browser access program), TASK_2026_858_f7b9 (earlier PWA
 plan), TASK_2026_2617_3e1b (mobile epic).
@@ -104,7 +104,7 @@ antigravity lane, codex fallback.
 
 ## Display slice (parent requirement 2026-12-29): HTML reports and Markdown in a remote browser
 
-Root cause (code, reproduction pending in display-repro/repro.md): the bridge sets
+Root cause (code, reproduction pending in `.ptah/tmp/TASK_2026_2647_a572/display-repro/repro.md` (local)): the bridge sets
 `isElectron: true`, so the renderer takes the detached Display window path
 (`DisplayDockState.requestWindow` → `displayWindow:open`, HOST_ONLY) and shows
 "Could not open the Display window." The artifact viewer loads only `ptah-artifact://`, which

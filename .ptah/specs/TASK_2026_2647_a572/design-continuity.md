@@ -179,7 +179,7 @@ type Receipt = { type: 'remote:receipt', requestId: string,
 - Should shared-device users have an option to keep drafts only in memory?
 - What fraction of real stream gaps fit the proposed 2 MiB window?
 
-## Amendments after the security review (security-review.md, PASS WITH CHANGES)
+## Amendments after the security review (`.ptah/tmp/TASK_2026_2647_a572/security-review.md`, local, PASS WITH CHANGES)
 
 These amendments replace the conflicting text above. The coordinator accepted every blocking finding.
 
@@ -213,7 +213,7 @@ These amendments replace the conflicting text above. The coordinator accepted ev
 7. Fire-and-forget answers must return a real apply status (applied, stale, refused) before any
    automatic retry (A4b). `ports.ts` returns `void` today.
 
-## Amendments after the design review (design-review.md, PASS WITH CHANGES)
+## Amendments after the design review (`.ptah/tmp/TASK_2026_2647_a572/design-review.md`, local, PASS WITH CHANGES)
 
 8. A2 ladder: no full overlay after 30 s. Short break: the pill only. After 30 s offline: an
    in-page banner with "Try now", not modal. The full overlay opens only for terminal states
@@ -226,7 +226,7 @@ These amendments replace the conflicting text above. The coordinator accepted ev
     permissions list) and A4a (resume). Question choices stay editable offline; only "Send
     answer" is disabled.
 
-## Deferred from A1 (a1-code-review.md finding 3)
+## Deferred from A1 (`.ptah/tmp/TASK_2026_2647_a572/a1-code-review.md` finding 3, local)
 
 The page owner id of A1 step 6 (origin-storage claim, recheck before automatic reconnect after a
 freeze, discarded-tab claim) is not built in PR1. Today a displaced live tab stops on 4411 and

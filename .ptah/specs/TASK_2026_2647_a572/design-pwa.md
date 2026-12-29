@@ -1,7 +1,7 @@
 # Step B design: installable PWA for the remote client
 
 Status: proposal. Step B waits for the user's choice (sent through the parent session).
-Sources: `research-pwa.md` (cited platform rules), `state-audit.md`, `context.md`.
+Sources: `research-pwa.md` (cited platform rules), `.ptah/tmp/TASK_2026_2647_a572/state-audit.md` (local), `context.md`.
 
 ## 1. What a PWA solves and what it does not solve
 
@@ -71,7 +71,7 @@ From `research-pwa.md`, section "Valid parts of TASK_2026_858_f7b9":
 4. iOS: accept a second pairing inside the installed app. No platform transfer exists.
 5. Tell users before they turn on Serve that Tailscale HTTPS publishes the machine name in Certificate Transparency logs.
 
-## Amendments after the security review (security-review.md)
+## Amendments after the security review (`.ptah/tmp/TASK_2026_2647_a572/security-review.md`, local)
 
 - B3 local notifications use the same "no content" rule as B4: the text is "Ptah needs you" or
   "A run finished", with no session title, prompt, file path or tool name on a lock screen.

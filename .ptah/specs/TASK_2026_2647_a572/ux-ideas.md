@@ -1,7 +1,7 @@
 # UX ideas: remote client continuity
 
 Scope: the remote browser client (phone, tablet or other computer over Tailscale). Inputs:
-`context.md`, `state-audit.md`, `research-pwa.md`, `design-continuity.md`, `design-review.md`,
+`context.md`, `.ptah/tmp/TASK_2026_2647_a572/state-audit.md` (local), `research-pwa.md`, `design-continuity.md`, `.ptah/tmp/TASK_2026_2647_a572/design-review.md` (local),
 `bridge.js` `STATES`, `overlay.css`, the `anubis` and `anubis-light` themes, and the chat-ui
 permission and question cards. Mock-up: `mockup/index.html` (invented data only).
 
@@ -55,7 +55,7 @@ connected again. The request stays open on the desktop." The user can still pick
 choice, so the answer is ready on reconnect. The UI never shows a success that did not happen.
 
 **3. Draft restore (idea 5).** Phones reload background tabs often. Today the draft is lost on
-reload and on browser reopen (`state-audit.md` gap 3). Save the text per tab with a debounce and a
+reload and on browser reopen (`.ptah/tmp/TASK_2026_2647_a572/state-audit.md` gap 3, local). Save the text per tab with a debounce and a
 size cap. Do not save image data. Show "Draft saved on this device" under the composer.
 
 **4. Pending cards come back (idea 6).** A permission request that came while the client was away
