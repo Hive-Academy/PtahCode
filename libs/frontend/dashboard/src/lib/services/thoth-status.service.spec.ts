@@ -5,8 +5,11 @@ import {
   ClaudeRpcService,
   VSCodeService,
 } from '@ptah-extension/core';
-import { MemoryRpcService } from '@ptah-extension/memory-curator-ui';
-import { MemoryDiagnosticsRpcService } from '@ptah-extension/memory-curator-ui/services';
+import {
+  KnowledgeRpcService,
+  MemoryDiagnosticsRpcService,
+  MemoryRpcService,
+} from '@ptah-extension/memory-curator-ui/services';
 import { CronRpcService } from '@ptah-extension/cron-scheduler-ui';
 import { GatewayRpcService } from '@ptah-extension/messaging-gateway-ui';
 import {
@@ -22,7 +25,10 @@ import {
 import { ThothStatusService } from './thoth-status.service';
 
 interface VscodeStub {
-  config: ReturnType<typeof signal<{ isElectron: boolean }>>;
+  config: ReturnType<
+    typeof signal<{ isElectron: boolean; isRemoteClient?: boolean }>
+  >;
+  isRemoteClient: boolean;
 }
 
 interface AppStateStub {
@@ -71,6 +77,7 @@ function flushAsync(): Promise<void> {
 
 describe('ThothStatusService', () => {
   let memoryRpc: jest.Mocked<MemoryRpcService>;
+  let knowledgeRpc: jest.Mocked<KnowledgeRpcService>;
   let memoryDiagnosticsRpc: { getTriggers: jest.Mock };
   let settingsCall: jest.Mock;
   let telemetryRead: jest.Mock;
@@ -82,7 +89,11 @@ describe('ThothStatusService', () => {
   beforeEach(() => {
     memoryRpc = {
       stats: jest.fn(),
+      listCorpora: jest.fn(async () => ({ corpora: [] })),
     } as unknown as jest.Mocked<MemoryRpcService>;
+    knowledgeRpc = {
+      listBases: jest.fn(async () => ({ bases: [] })),
+    } as unknown as jest.Mocked<KnowledgeRpcService>;
     memoryDiagnosticsRpc = {
       getTriggers: jest.fn(async () => ({ triggers: {}, enabled: true })),
     };
@@ -105,7 +116,12 @@ describe('ThothStatusService', () => {
       status: jest.fn(),
       listBindings: jest.fn(),
     } as unknown as jest.Mocked<GatewayRpcService>;
-    vscode = { config: signal({ isElectron: true }) };
+    vscode = {
+      config: signal({ isElectron: true }),
+      get isRemoteClient() {
+        return vscode.config().isRemoteClient === true;
+      },
+    };
     appState = { workspaceInfo: signal<{ path: string } | null>(null) };
 
     TestBed.configureTestingModule({
@@ -114,6 +130,7 @@ describe('ThothStatusService', () => {
         { provide: VSCodeService, useValue: vscode },
         { provide: AppStateManager, useValue: appState },
         { provide: MemoryRpcService, useValue: memoryRpc },
+        { provide: KnowledgeRpcService, useValue: knowledgeRpc },
         {
           provide: MemoryDiagnosticsRpcService,
           useValue: memoryDiagnosticsRpc,
@@ -170,7 +187,12 @@ describe('ThothStatusService', () => {
     expect(summary.memory).toEqual({
       available: true,
       totalFacts: 18,
-      queueLength: 4,
+      lastCuratedAt: null,
+    });
+    expect(summary.knowledge).toEqual({
+      available: true,
+      boardsCount: 0,
+      basesCount: 0,
     });
     expect(summary.skills).toEqual({
       available: true,
@@ -283,10 +305,16 @@ describe('ThothStatusService', () => {
 
     const summary = service.summary();
 
+    expect(memoryRpc.listCorpora).not.toHaveBeenCalled();
+    expect(knowledgeRpc.listBases).not.toHaveBeenCalled();
     expect(cronRpc.list).not.toHaveBeenCalled();
     expect(gatewayRpc.status).not.toHaveBeenCalled();
     expect(gatewayRpc.listBindings).not.toHaveBeenCalled();
 
+    expect(summary.knowledge).toEqual({
+      available: false,
+      reason: 'desktop-only',
+    });
     expect(summary.cron).toEqual({ available: false, reason: 'desktop-only' });
     expect(summary.gateway).toEqual({
       available: false,
@@ -710,7 +738,7 @@ describe('ThothStatusService', () => {
       expect(summary.memory).toEqual({
         available: true,
         totalFacts: 7,
-        queueLength: 0,
+        lastCuratedAt: null,
       });
       expect(memoryRpc.stats).toHaveBeenLastCalledWith('/ws-b');
     });
@@ -834,6 +862,252 @@ describe('ThothStatusService', () => {
         memory: false,
         skills: false,
       });
+    });
+  });
+
+  describe('memory & knowledge sidebar derivation', () => {
+    beforeEach(() => {
+      vscode.config.set({ isElectron: true });
+      cronRpc.list.mockResolvedValue({ jobs: [] });
+      gatewayRpc.status.mockResolvedValue({ enabled: false, adapters: [] });
+      gatewayRpc.listBindings.mockResolvedValue({ bindings: [] });
+    });
+
+    it('never displays a large recall count as a curation queue', async () => {
+      memoryRpc.stats.mockResolvedValue({
+        core: 10,
+        recall: 6518,
+        archival: 5,
+        codeIndex: 0,
+        lastCuratedAt: null,
+      });
+
+      const service = TestBed.inject(ThothStatusService);
+      await service.refresh();
+
+      const pillar = service.pillars().memory;
+      expect(pillar.value).toBe('6,533');
+      expect(pillar.unit).toBe('memories');
+      expect(pillar.desc).toBe('Not curated yet');
+      expect(pillar.desc).not.toContain('queue');
+    });
+
+    it('formats lastCuratedAt as a relative duration on the Memory tile', async () => {
+      memoryRpc.stats.mockResolvedValue({
+        core: 100,
+        recall: 200,
+        archival: 50,
+        codeIndex: 0,
+        lastCuratedAt: Date.now() - 2 * 3_600_000,
+      });
+
+      const service = TestBed.inject(ThothStatusService);
+      await service.refresh();
+
+      const pillar = service.pillars().memory;
+      expect(pillar.value).toBe('350');
+      expect(pillar.unit).toBe('memories');
+      expect(pillar.desc).toBe('Curated 2h ago');
+    });
+
+    it('populates Knowledge pillar from corpora and bases on local Electron', async () => {
+      memoryRpc.stats.mockResolvedValue({
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt: null,
+      });
+      memoryRpc.listCorpora.mockResolvedValue({
+        corpora: [
+          { id: '1' },
+          { id: '2' },
+          { id: '3' },
+          { id: '4' },
+        ] as never[],
+      });
+      knowledgeRpc.listBases.mockResolvedValue({
+        bases: [{ id: 'b1' }, { id: 'b2' }] as never[],
+      });
+
+      const service = TestBed.inject(ThothStatusService);
+      await service.refresh();
+
+      expect(memoryRpc.listCorpora).toHaveBeenCalledTimes(1);
+      expect(knowledgeRpc.listBases).toHaveBeenCalledTimes(1);
+      const knowledge = service.pillars().knowledge;
+      expect(knowledge.value).toBe('4');
+      expect(knowledge.unit).toBe('boards');
+      expect(knowledge.desc).toBe('2 knowledge bases');
+    });
+
+    it('skips knowledge:listBases on a remote client and shows neutral copy', async () => {
+      vscode.config.set({ isElectron: true, isRemoteClient: true });
+      memoryRpc.stats.mockResolvedValue({
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt: null,
+      });
+      memoryRpc.listCorpora.mockResolvedValue({
+        corpora: [{ id: '1' }, { id: '2' }] as never[],
+      });
+
+      const service = TestBed.inject(ThothStatusService);
+      await service.refresh();
+
+      expect(memoryRpc.listCorpora).toHaveBeenCalledTimes(1);
+      expect(knowledgeRpc.listBases).not.toHaveBeenCalled();
+      const knowledge = service.pillars().knowledge;
+      expect(knowledge.value).toBe('2');
+      expect(knowledge.unit).toBe('boards');
+      expect(knowledge.desc).toBe('Snapshots of memories');
+    });
+
+    it('updates Knowledge boards count via updateKnowledgeBoards and invalidates on workspace switch', async () => {
+      appState.workspaceInfo.set({ path: '/ws-a' });
+      memoryRpc.stats.mockResolvedValue({
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt: null,
+      });
+      memoryRpc.listCorpora.mockResolvedValue({
+        corpora: [{ id: '1' }, { id: '2' }] as never[],
+      });
+      knowledgeRpc.listBases.mockResolvedValue({
+        bases: [{ id: 'b1' }] as never[],
+      });
+
+      const service = TestBed.inject(ThothStatusService);
+      TestBed.tick();
+      await service.refresh();
+      expect(service.pillars().knowledge.value).toBe('2');
+      expect(service.pillars().knowledge.desc).toBe('1 knowledge base');
+
+      // In-page board build/delete updates count while keeping basesCount.
+      service.updateKnowledgeBoards({ count: 5, error: false });
+      expect(service.pillars().knowledge.value).toBe('5');
+      expect(service.pillars().knowledge.unit).toBe('boards');
+      expect(service.pillars().knowledge.desc).toBe('1 knowledge base');
+
+      // Workspace switch invalidates stale count; failed reload shows Unavailable.
+      memoryRpc.listCorpora.mockRejectedValueOnce(new Error('store gone'));
+      appState.workspaceInfo.set({ path: '/ws-b' });
+      TestBed.tick();
+      expect(service.pillars().knowledge.available).toBe(false);
+      await flushAsync();
+      expect(service.pillars().knowledge.available).toBe(false);
+      expect(service.pillars().knowledge.desc).toBe('Unavailable');
+    });
+
+    it('drops a Boards update that names another workspace', async () => {
+      appState.workspaceInfo.set({ path: '/ws-b' });
+      memoryRpc.stats.mockResolvedValue({
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt: null,
+      });
+      memoryRpc.listCorpora.mockResolvedValue({
+        corpora: [{ id: '1' }, { id: '2' }] as never[],
+      });
+      knowledgeRpc.listBases.mockResolvedValue({ bases: [] as never[] });
+
+      const service = TestBed.inject(ThothStatusService);
+      TestBed.tick();
+      await service.refresh();
+      expect(service.pillars().knowledge.value).toBe('2');
+
+      // A late count and a late error from workspace A must not change B.
+      service.updateKnowledgeBoards({
+        count: 9,
+        error: false,
+        workspaceRoot: '/ws-a',
+      });
+      service.updateKnowledgeBoards({
+        count: null,
+        error: true,
+        workspaceRoot: '/ws-a',
+      });
+      expect(service.pillars().knowledge.available).toBe(true);
+      expect(service.pillars().knowledge.value).toBe('2');
+
+      // An update for the current workspace still applies.
+      service.updateKnowledgeBoards({
+        count: 4,
+        error: false,
+        workspaceRoot: '/ws-b',
+      });
+      expect(service.pillars().knowledge.value).toBe('4');
+    });
+
+    it('merges only basesCount and preserves newer Boards count or Unavailable when listBases settles slowly', async () => {
+      appState.workspaceInfo.set({ path: '/ws-a' });
+      memoryRpc.stats.mockResolvedValue({
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt: null,
+      });
+
+      let resolveBases!: (val: { bases: never[] }) => void;
+      memoryRpc.listCorpora.mockResolvedValueOnce({
+        corpora: [{ id: '1' }, { id: '2' }] as never[],
+      });
+      knowledgeRpc.listBases.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveBases = resolve;
+        }),
+      );
+
+      const service = TestBed.inject(ThothStatusService);
+      TestBed.tick();
+
+      const refreshPromise = service.refresh();
+      // Let listCorpora settle while listBases is still pending.
+      await Promise.resolve();
+
+      // Build a board and publish the newer count before listBases resolves.
+      service.updateKnowledgeBoards({ count: 5, error: false });
+      expect(service.pillars().knowledge.value).toBe('5');
+
+      resolveBases({
+        bases: [{ id: 'b1' }, { id: 'b2' }, { id: 'b3' }] as never[],
+      });
+      await refreshPromise;
+
+      expect(service.pillars().knowledge.available).toBe(true);
+      expect(service.pillars().knowledge.value).toBe('5');
+      expect(service.pillars().knowledge.desc).toBe('3 knowledge bases');
+
+      // Same race when updateKnowledgeBoards reports Unavailable: stale bases must not erase Unavailable.
+      let resolveSecondBases!: (val: { bases: never[] }) => void;
+      memoryRpc.listCorpora.mockResolvedValueOnce({
+        corpora: [{ id: '1' }, { id: '2' }] as never[],
+      });
+      knowledgeRpc.listBases.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSecondBases = resolve;
+        }),
+      );
+
+      const secondRefresh = service.refresh();
+      await Promise.resolve();
+
+      service.updateKnowledgeBoards({ count: null, error: true });
+      expect(service.pillars().knowledge.available).toBe(false);
+      expect(service.pillars().knowledge.desc).toBe('Unavailable');
+
+      resolveSecondBases({ bases: [{ id: 'b1' }] as never[] });
+      await secondRefresh;
+
+      expect(service.pillars().knowledge.available).toBe(false);
+      expect(service.pillars().knowledge.desc).toBe('Unavailable');
     });
   });
 });

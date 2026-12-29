@@ -34,7 +34,11 @@ import {
   resolveSurfaceAlias,
   type ViewType,
 } from '../routing/surface-routes';
-import { onboardingReadyTarget, type OnboardingReadyOpen, type OnboardingReadyStep } from '../routing/onboarding-routes';
+import {
+  onboardingReadyTarget,
+  type OnboardingReadyOpen,
+  type OnboardingReadyStep,
+} from '../routing/onboarding-routes';
 import {
   marketplaceRouteCommands,
   type MarketplaceRoute,
@@ -52,7 +56,8 @@ export type { ViewType };
  * `@ptah-extension/thoth-shell`; declared here so app-state callers
  * (dashboard, app-shell) don't require a cross-library import for the type.
  */
-export type ThothActiveTabId = 'memory' | 'skills' | 'cron' | 'gateway';
+export type ThothActiveTabId =
+  'memory' | 'knowledge' | 'skills' | 'cron' | 'gateway';
 
 /**
  * The four configuration surfaces. They are GLOBAL, not workspace-partitioned:
@@ -179,7 +184,8 @@ export const MIN_COMMAND_SEND_WAIT_MS = 2000;
 export const MAX_COMMAND_SEND_WAIT_MS = 8000;
 
 /** `localStorage` key that persists the hands-free send wait per app profile. */
-export const COMMAND_CENTER_SEND_WAIT_MS_KEY = 'ptah-command-center-send-wait-ms';
+export const COMMAND_CENTER_SEND_WAIT_MS_KEY =
+  'ptah-command-center-send-wait-ms';
 
 /** Keeps a stored or typed send wait inside the range the setting advertises. */
 export function clampCommandSendWaitMs(value: number): number {
@@ -1692,7 +1698,10 @@ export class AppStateManager implements MessageHandler {
     this._chatPromptRequest.set(null);
   }
 
-  requestSettingsTab(target: PendingSettingsTab, returnTo: SettingsReturn | null = null): void {
+  requestSettingsTab(
+    target: PendingSettingsTab,
+    returnTo: SettingsReturn | null = null,
+  ): void {
     this.settingsReturn.set(returnTo);
     this._pendingSettingsTab.set(target);
   }
@@ -1703,8 +1712,15 @@ export class AppStateManager implements MessageHandler {
     this.settingsReturn.set(null);
   }
 
-  settleRequestedDrawer(target: PendingSettingsTab, result: RequestedDrawerSettled): void {
-    if (target.drawer && this._pendingSettingsTab() === target && result === 'opened') {
+  settleRequestedDrawer(
+    target: PendingSettingsTab,
+    result: RequestedDrawerSettled,
+  ): void {
+    if (
+      target.drawer &&
+      this._pendingSettingsTab() === target &&
+      result === 'opened'
+    ) {
       this.consumePendingSettingsTab();
     }
   }
