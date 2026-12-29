@@ -72,6 +72,7 @@ class FakeSocket extends EventTarget {
 interface FakeLocation {
   protocol: string;
   host: string;
+  hostname: string;
   replace: jest.Mock;
   reload: jest.Mock;
 }
@@ -86,6 +87,7 @@ interface LoadOptions {
   token?: string | null;
   modules?: string[];
   protocol?: string;
+  hostname?: string;
   storageBlocked?: boolean;
 }
 
@@ -114,7 +116,8 @@ function load(options: LoadOptions = {}): Env {
 
   const location: FakeLocation = {
     protocol: options.protocol ?? 'http:',
-    host: '127.0.0.1:47811',
+    host: `${options.hostname ?? '127.0.0.1'}:47811`,
+    hostname: options.hostname ?? '127.0.0.1',
     replace: jest.fn(),
     reload: jest.fn(),
   };
@@ -1077,7 +1080,7 @@ describe('prompt reconnect on visibility, pageshow, and online', () => {
     expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
     expect(visibleAction()?.textContent).toBe('Retry');
 
-    // A wake after the 10-minute stop gets one bounded 10 s wake window, not a fresh outage clock.
+    // A wake after the 10-minute stop gets a bounded 10 s wake window, not a fresh outage clock.
     const countAtStop = FakeSocket.instances.length;
     window.dispatchEvent(new Event('online'));
     expect(FakeSocket.instances).toHaveLength(countAtStop + 1);
@@ -1093,7 +1096,8 @@ describe('prompt reconnect on visibility, pageshow, and online', () => {
     expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
     expect(visibleAction()?.textContent).toBe('Retry');
 
-    // Once that bounded wake window is exhausted, further wake events open no socket.
+    // Right after the wake window ended (less than 15 s after it started), further wake events open no socket.
+    // Later wakes start a new window: see 'wake windows after the 10-minute limit'.
     const countAfterWakeWindow = FakeSocket.instances.length;
     window.dispatchEvent(new Event('online'));
     window.dispatchEvent(new Event('pageshow'));
@@ -1162,7 +1166,7 @@ describe('prompt reconnect on visibility, pageshow, and online', () => {
     expect(overlayOpen()).toBe(false);
   });
 
-  it('stops with cannot-reach once the bounded wake window is exhausted and grants no second window', async () => {
+  it('stops with cannot-reach once the bounded wake window is exhausted and grants no second window within 15 s', async () => {
     const env = load();
     authOk();
     env.fetch.mockImplementation(() =>
@@ -1194,7 +1198,7 @@ describe('prompt reconnect on visibility, pageshow, and online', () => {
     expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
     expect(visibleAction()?.textContent).toBe('Retry');
 
-    // Further wake events do not grant another wake window.
+    // Within 15 s of the window start, further wake events do not grant another wake window.
     const countAfterFail = FakeSocket.instances.length;
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new Event('online'));
@@ -1975,7 +1979,7 @@ describe('wake probe (A1)', () => {
     await flush();
     expect(FakeSocket.instances).toHaveLength(1);
 
-    // Resume after > 10 minutes grants only the single bounded 10 s wake window.
+    // Resume after > 10 minutes grants one bounded 10 s wake window.
     document.dispatchEvent(new Event('resume'));
     expect(FakeSocket.instances).toHaveLength(2);
     for (let i = 0; i < 6; i += 1) {
@@ -2466,5 +2470,681 @@ describe('wake probe (A1)', () => {
       authOkPing();
       expect(overlayOpen()).toBe(false);
     });
+  });
+});
+
+describe('host restart (quit close)', () => {
+  const TAILNET = 'desk.example.ts.net';
+  const RESTARTING = 'Ptah on your computer is closed or restarting';
+  const HOST_QUIT_FLAG = 'ptah.remote.hostQuit.v1';
+
+  /** Fail every reconnect until the host is back; the session check cannot connect. */
+  async function failUntilCannotReach(env: Env): Promise<void> {
+    env.fetch.mockImplementation(() =>
+      Promise.reject(new TypeError('offline')),
+    );
+    for (
+      let i = 0;
+      i < 40 && overlayTitle() !== 'Cannot reach Ptah on the desktop';
+      i += 1
+    ) {
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+      jest.advanceTimersByTime(31_000);
+      await flush();
+    }
+  }
+
+  it('4410 quit shows the restart text without an action and reconnects by itself', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    expect(overlayTitle()).toBe(RESTARTING);
+    expect(visibleAction()).toBeNull();
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(env.location.replace).not.toHaveBeenCalled();
+
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    jest.advanceTimersByTime(1_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(overlayTitle()).toBe(RESTARTING);
+    authOk();
+    expect(overlayOpen()).toBe(false);
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).toBeNull();
+  });
+
+  it.each(['disabled', 'funnel', ''])(
+    '4410 %p keeps O5 with Retry and never retries automatically',
+    (reason) => {
+      const env = load();
+      authOk();
+      lastSocket().serverClose(4410, reason);
+      expect(overlayTitle()).toBe('Remote access is off on the desktop');
+      expect(visibleAction()?.textContent).toBe('Retry');
+      jest.advanceTimersByTime(15 * 60_000);
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(env.fetch).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).toBeNull();
+    },
+  );
+
+  it('Retry from O5 while the desktop answers 502 stays reconnecting and keeps the token', async () => {
+    const env = load();
+    authOk();
+    lastSocket().serverClose(4410, 'disabled');
+    env.fetch.mockImplementation(() => sessionReply(502));
+    visibleAction()?.click();
+    expect(FakeSocket.instances).toHaveLength(2);
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(env.fetch).toHaveBeenCalledTimes(1);
+    expect(overlayTitle()).toBe('Reconnecting');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(env.location.replace).not.toHaveBeenCalled();
+  });
+
+  it('a 403 from the session check right after a quit keeps reconnecting', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    // The host listens again but has not verified the tailnet address yet.
+    env.fetch.mockImplementation(() => sessionReply(403));
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe(RESTARTING);
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    jest.advanceTimersByTime(5_000);
+    authOk();
+    expect(overlayOpen()).toBe(false);
+  });
+
+  it('a 403 from the session check without a quit still stops', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    env.fetch.mockImplementation(() => sessionReply(403));
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe('This address is not allowed by the desktop');
+  });
+
+  it.each([
+    ['within 30 minutes of the quit', 'restarted', 15 * 60_000],
+    ['more than 30 minutes after the quit', 'revoked', 31 * 60_000],
+  ])('a loopback 401 revoked %s says %s', async (_name, expected, wait) => {
+    const env = load({ hostname: '127.0.0.1' });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    await failUntilCannotReach(env);
+    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).not.toBeNull();
+    jest.advanceTimersByTime(Math.max(0, wait - 11 * 60_000));
+    env.fetch.mockImplementation(() =>
+      sessionReply(401, { reason: 'revoked' }),
+    );
+    visibleAction()?.click();
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(env.location.replace).toHaveBeenCalledWith(
+      '/pair?reason=' + expected,
+    );
+  });
+
+  it('keeps tolerating 403 from the session check only for 3 minutes', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    env.fetch.mockImplementation(() => sessionReply(403));
+    let elapsed = 0;
+    for (
+      let i = 0;
+      i < 40 && overlayTitle() !== 'This address is not allowed by the desktop';
+      i += 1
+    ) {
+      jest.advanceTimersByTime(31_000);
+      elapsed += 31_000;
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+    }
+    expect(overlayTitle()).toBe('This address is not allowed by the desktop');
+    expect(elapsed).toBeGreaterThanOrEqual(150_000);
+    expect(elapsed).toBeLessThanOrEqual(300_000);
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  it('a backward clock step after a quit keeps the restart text and the restarted redirect', () => {
+    const env = load({ hostname: '127.0.0.1' });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    jest.setSystemTime(Date.now() - 60 * 60_000);
+    expect(overlayTitle()).not.toBe('');
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(4401, 'revoked');
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=restarted');
+  });
+
+  it('the 403 grace does not restart on a reload of the tab', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    env.fetch.mockImplementation(() => sessionReply(403));
+    let elapsed = 0;
+    while (elapsed < 150_000) {
+      jest.advanceTimersByTime(31_000);
+      elapsed += 31_000;
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+    }
+    expect(overlayTitle()).toBe(RESTARTING);
+    // The tab reloads: the quit time and the start of the 403 run stay in the tab.
+    // The old page goes quiet (its timers stop) before the new one loads.
+    document.dispatchEvent(new Event('freeze'));
+    for (const cleanup of bridgeCleanups) cleanup();
+    bridgeCleanups = [];
+    FakeSocket.instances = [];
+    const second = load({ hostname: TAILNET });
+    second.fetch.mockImplementation(() => sessionReply(403));
+    let more = 0;
+    for (
+      let i = 0;
+      i < 8 && overlayTitle() !== 'This address is not allowed by the desktop';
+      i += 1
+    ) {
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+      jest.advanceTimersByTime(31_000);
+      more += 31_000;
+      await flush();
+    }
+    // A restarted grace would last 180 s more; the run started 155 s before the reload.
+    expect(overlayTitle()).toBe('This address is not allowed by the desktop');
+    expect(more).toBeLessThanOrEqual(93_000);
+  });
+
+  it('the 403 grace still ends when the tab storage rejects writes', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    });
+    lastSocket().serverClose(4410, 'quit');
+    env.fetch.mockImplementation(() => sessionReply(403));
+    for (
+      let i = 0;
+      i < 10 && overlayTitle() !== 'This address is not allowed by the desktop';
+      i += 1
+    ) {
+      jest.advanceTimersByTime(31_000);
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+    }
+    expect(overlayTitle()).toBe('This address is not allowed by the desktop');
+  });
+
+  it('a new quit does not inherit the start of an old 403 run', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    window.sessionStorage.setItem(
+      'ptah.remote.firstForbidden.v1',
+      String(Date.now() - 170_000),
+    );
+    lastSocket().serverClose(4410, 'quit');
+    env.fetch.mockImplementation(() => sessionReply(403));
+    jest.advanceTimersByTime(31_000);
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe(RESTARTING);
+  });
+
+  it('keeps the quit flag when the outage limit stops the page', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    await failUntilCannotReach(env);
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).not.toBeNull();
+  });
+
+  it('a definite stop after a quit clears the quit flag', () => {
+    load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    expect(Number(window.sessionStorage.getItem(HOST_QUIT_FLAG))).toBe(
+      Date.now(),
+    );
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(4410, 'disabled');
+    expect(overlayTitle()).toBe('Remote access is off on the desktop');
+    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).toBeNull();
+  });
+
+  it('after a quit, a loopback 401 revoked opens /pair?reason=restarted and clears the token', () => {
+    const env = load({ hostname: '127.0.0.1' });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    jest.advanceTimersByTime(1_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    lastSocket().serverClose(4401, 'revoked');
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=restarted');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+  });
+
+  it('after a quit, a session-check 401 revoked on loopback opens /pair?reason=restarted', async () => {
+    const env = load({ hostname: 'localhost' });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    env.fetch.mockImplementation(() =>
+      sessionReply(401, { reason: 'revoked' }),
+    );
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=restarted');
+  });
+
+  it('after a quit, a tailnet 401 revoked keeps reason=revoked', () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(4401, 'revoked');
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=revoked');
+  });
+
+  it('a loopback 401 revoked without a quit keeps reason=revoked', () => {
+    const env = load({ hostname: '127.0.0.1' });
+    authOk();
+    lastSocket().serverClose(4401, 'revoked');
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=revoked');
+  });
+
+  it('a quit in the same tab survives a reload: loopback 401 revoked still says restarted', () => {
+    const first = load({ hostname: '127.0.0.1' });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    expect(first.location.replace).not.toHaveBeenCalled();
+    expect(Number(window.sessionStorage.getItem(HOST_QUIT_FLAG))).toBe(
+      Date.now(),
+    );
+    for (const cleanup of bridgeCleanups) cleanup();
+    bridgeCleanups = [];
+    FakeSocket.instances = [];
+    const second = load({ hostname: '127.0.0.1' });
+    lastSocket().serverClose(4401, 'revoked');
+    expect(second.location.replace).toHaveBeenCalledWith(
+      '/pair?reason=restarted',
+    );
+  });
+
+  it('a reload after a quit still shows the restart text while reconnecting', () => {
+    load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    for (const cleanup of bridgeCleanups) cleanup();
+    bridgeCleanups = [];
+    FakeSocket.instances = [];
+    const env = load({ hostname: TAILNET });
+    env.fetch.mockImplementation(() => sessionReply(502));
+    lastSocket().serverClose(1006);
+    expect(overlayTitle()).toBe(RESTARTING);
+  });
+
+  it('a hostname that only starts like a loopback address keeps reason=revoked', () => {
+    const env = load({ hostname: '127.0.0.1.evil.example' });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(4401, 'revoked');
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=revoked');
+  });
+
+  it('an abrupt close (1006, no frame) reconnects a tailnet device like a quit', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    env.fetch.mockImplementation(() => sessionReply(502));
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe('Reconnecting');
+    expect(visibleAction()).toBeNull();
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    jest.advanceTimersByTime(2_000);
+    expect(FakeSocket.instances.length).toBeGreaterThan(1);
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(5_000);
+    authOk();
+    expect(overlayOpen()).toBe(false);
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  describe('the desktop returns after more than 10 minutes', () => {
+    const triggers: Array<[string, () => void]> = [
+      ['online', () => window.dispatchEvent(new Event('online'))],
+      [
+        'focus after the window was away',
+        () => {
+          window.dispatchEvent(new Event('blur'));
+          window.dispatchEvent(new Event('focus'));
+        },
+      ],
+      [
+        'visibilitychange',
+        () => document.dispatchEvent(new Event('visibilitychange')),
+      ],
+      ['Retry', () => visibleAction()?.click()],
+    ];
+    it.each(triggers)(
+      '%s reconnects, keeps the token and shows the app',
+      async (_name, trigger) => {
+        const env = load({ hostname: TAILNET });
+        authOk();
+        lastSocket().serverClose(4410, 'quit');
+        await failUntilCannotReach(env);
+        expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+        expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+
+        env.fetch.mockImplementation(() =>
+          sessionReply(200, { status: 'valid' }),
+        );
+        const count = FakeSocket.instances.length;
+        trigger();
+        await flush();
+        expect(FakeSocket.instances.length).toBe(count + 1);
+        authOk();
+        expect(overlayOpen()).toBe(false);
+        expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+        expect(env.location.replace).not.toHaveBeenCalled();
+      },
+    );
+  });
+});
+
+describe('wake windows after the 10-minute limit', () => {
+  const TAILNET = 'desk.example.ts.net';
+
+  /** Run the page into cannot-reach: outage over 10 minutes, hidden, then no answer. */
+  async function stopAtOutageLimit(env: Env): Promise<void> {
+    authOk();
+    env.fetch.mockImplementation(() =>
+      Promise.reject(new TypeError('offline')),
+    );
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(11 * 60_000);
+    await flush();
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+  }
+
+  /** Let every attempt of a started wake window fail until it stops again. */
+  async function failWindow(): Promise<void> {
+    for (let i = 0; i < 6; i += 1) {
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+      jest.advanceTimersByTime(2_000);
+      await flush();
+    }
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+  }
+
+  const hideAndShow = (): void => {
+    setVisibilityState('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    setVisibilityState('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+
+  it('a wake an hour later starts a new window after an unsuccessful one, without Retry', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+
+    // First wake: window starts and fails.
+    let count = FakeSocket.instances.length;
+    hideAndShow();
+    expect(FakeSocket.instances).toHaveLength(count + 1);
+    await failWindow();
+
+    // An hour later the person opens the phone and the desktop is back.
+    jest.advanceTimersByTime(60 * 60_000);
+    await flush();
+    count = FakeSocket.instances.length;
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    hideAndShow();
+    expect(FakeSocket.instances).toHaveLength(count + 1);
+    authOk();
+    expect(overlayOpen()).toBe(false);
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  it.each([
+    [
+      'online',
+      (): void => {
+        window.dispatchEvent(new Event('online'));
+      },
+    ],
+    [
+      'focus after the window was in the background',
+      (): void => {
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('focus'));
+      },
+    ],
+    [
+      'pageshow',
+      (): void => {
+        window.dispatchEvent(new Event('pageshow'));
+      },
+    ],
+  ])(
+    '%s starts a new window after an unsuccessful one',
+    async (_name, wake) => {
+      const env = load({ hostname: TAILNET });
+      await stopAtOutageLimit(env);
+      hideAndShow();
+      await failWindow();
+      jest.advanceTimersByTime(60_000);
+      await flush();
+      const count = FakeSocket.instances.length;
+      wake();
+      expect(FakeSocket.instances).toHaveLength(count + 1);
+    },
+  );
+
+  it('a focus without any earlier hide or blur starts no window', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    await failWindow();
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    const count = FakeSocket.instances.length;
+    window.dispatchEvent(new Event('focus'));
+    expect(FakeSocket.instances).toHaveLength(count);
+  });
+
+  it('starts no window while the page is hidden', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    await failWindow();
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    const count = FakeSocket.instances.length;
+    setVisibilityState('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('pageshow'));
+    window.dispatchEvent(new Event('focus'));
+    expect(FakeSocket.instances).toHaveLength(count);
+  });
+
+  it('repeated visibility changes cannot make a fast loop: at most one window per 15 s', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    const first = FakeSocket.instances.length;
+    hideAndShow();
+    const windowStart = Date.now();
+    expect(FakeSocket.instances).toHaveLength(first + 1);
+    await failWindow();
+    const afterFirst = FakeSocket.instances.length;
+
+    // Toggle every 500 ms until 14 s after the window start: no new socket.
+    while (Date.now() - windowStart < 14_000) {
+      jest.advanceTimersByTime(500);
+      await flush();
+      hideAndShow();
+    }
+    expect(FakeSocket.instances).toHaveLength(afterFirst);
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+
+    // Keep toggling every 500 ms for 2 minutes. A window opens, runs its 10 s and
+    // stops again; the next one never starts less than 15 s after the previous start.
+    // Inside a window a wake still reconnects at once (as before); that is bounded by
+    // the window length and by the person toggling, not by a timer.
+    const starts: number[] = [];
+    let previousTitle = overlayTitle();
+    for (let i = 0; i < 240; i += 1) {
+      jest.advanceTimersByTime(500);
+      await flush();
+      hideAndShow();
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+      const title = overlayTitle();
+      if (
+        previousTitle === 'Cannot reach Ptah on the desktop' &&
+        title !== previousTitle
+      ) {
+        starts.push(Date.now());
+      }
+      previousTitle = title;
+    }
+    expect(starts.length).toBeGreaterThanOrEqual(2);
+    expect(starts.length).toBeLessThanOrEqual(8);
+    for (let i = 1; i < starts.length; i += 1) {
+      expect(starts[i] - starts[i - 1]).toBeGreaterThanOrEqual(15_000);
+    }
+  });
+
+  it('a real wake denied by the 15 s gap is replayed once when the gap ends', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    const windowStart = Date.now();
+    await failWindow();
+    // The wake window ended after 10 s; a second real wake 12 s after the start is denied.
+    jest.advanceTimersByTime(Math.max(0, windowStart + 12_000 - Date.now()));
+    const count = FakeSocket.instances.length;
+    hideAndShow();
+    expect(FakeSocket.instances).toHaveLength(count);
+    // Many denied wakes arm only one replay.
+    hideAndShow();
+    hideAndShow();
+    jest.advanceTimersByTime(Math.max(0, windowStart + 15_000 - Date.now()));
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(count + 1);
+    expect(overlayTitle()).toBe('Reconnecting');
+  });
+
+  it('a single real wake after a freeze inside a window still opens a window', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    jest.advanceTimersByTime(3_000);
+    document.dispatchEvent(new Event('freeze'));
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    const count = FakeSocket.instances.length;
+    // Only one event arrives on resume.
+    window.dispatchEvent(new Event('online'));
+    expect(FakeSocket.instances.length).toBeGreaterThan(count);
+    expect(overlayTitle()).toBe('Reconnecting');
+  });
+
+  it('a backward clock step of more than the outage time does not block a window', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    await failWindow();
+    jest.setSystemTime(Date.now() - 60 * 60_000);
+    const count = FakeSocket.instances.length;
+    hideAndShow();
+    expect(FakeSocket.instances).toHaveLength(count + 1);
+  });
+
+  it('a denied wake is not replayed after a definite stop or when the page is hidden', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    const windowStart = Date.now();
+    await failWindow();
+    jest.advanceTimersByTime(Math.max(0, windowStart + 12_000 - Date.now()));
+    const count = FakeSocket.instances.length;
+    hideAndShow();
+    setVisibilityState('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    jest.advanceTimersByTime(30_000);
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(count);
+  });
+
+  it('a backward step of the clock does not block a new window', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    await failWindow();
+    jest.setSystemTime(Date.now() - 60_000);
+    const count = FakeSocket.instances.length;
+    hideAndShow();
+    expect(FakeSocket.instances).toHaveLength(count + 1);
+  });
+
+  it.each([
+    ['4410 disabled', 4410, 'disabled'],
+    ['4411 opened elsewhere', 4411, 'opened-elsewhere'],
+    ['4429 too many tabs', 4429, 'too-many'],
+  ])('no window after a definite stop (%s)', (_name, code, reason) => {
+    load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(code, reason);
+    jest.advanceTimersByTime(60 * 60_000);
+    const count = FakeSocket.instances.length;
+    hideAndShow();
+    window.dispatchEvent(new Event('online'));
+    expect(FakeSocket.instances).toHaveLength(count);
+  });
+
+  it('no window after a revoke: the page goes to the pair page and stays', () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4401, 'revoked');
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=revoked');
+    const count = FakeSocket.instances.length;
+    jest.advanceTimersByTime(60 * 60_000);
+    hideAndShow();
+    window.dispatchEvent(new Event('online'));
+    expect(FakeSocket.instances).toHaveLength(count);
   });
 });
