@@ -19,3 +19,9 @@ Full original scope: `../TASK_2026_444_1078/` and `../TASK_2026_445_6ece/`.
 
 - The TUI Memory panel shows the storage block with the same fields as the Electron panel.
 - No memory UI date or number formatter depends on the machine locale (spec with a non-en-US locale).
+
+## Cancelled (2026-12-29)
+
+Rated low value; it has no issue. Parent epic TASK_2026_637_e30b is cancelled. The new memory page can set common date and number formatting as its views migrate.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

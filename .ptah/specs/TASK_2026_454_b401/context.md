@@ -14,3 +14,9 @@ Verdict: STALE-REWRITE (lane kimi-code, verified by Claude).
 - Remaining contradiction is in code: `main:libs/backend/memory-curator/src/lib/curator-llm/queue-slot-timeout.ts:14-19` says importing `@ptah-extension/agent-sdk` would close the cycle, while `main:libs/backend/memory-curator/src/lib/curator-llm/curator-pass-admission.ts:55` imports `NetworkBackoff` from it.
 
 New scope: decide whether memory-curator may depend on agent-sdk under the memory-contracts boundary; move the dependency behind a contract or correct the comment.
+
+## Cancelled (2026-12-29)
+
+Rated low value; it has no issue. Parent epic TASK_2026_638_7a8e is cancelled. memory-curator imports agent-sdk, but no reverse import was found, so the cycle that the comment claims does not exist today. Correcting the comment fixes no present runtime problem.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

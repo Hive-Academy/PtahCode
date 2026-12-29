@@ -24,9 +24,20 @@ export const RpcCallFrameSchema = z.object({
 export const FireAndForgetFrameSchema = z.looseObject({
   type: z.enum(REMOTE_FIRE_AND_FORGET_TYPES),
 });
+export const RemotePingFrameSchema = z
+  .object({
+    type: z.literal('remote:ping'),
+    id: z.number().refine((n) => Number.isSafeInteger(n) && n > 0),
+  })
+  .strict();
 export type AuthFrame = z.infer<typeof AuthFrameSchema>;
 export type RpcCallFrame = z.infer<typeof RpcCallFrameSchema>;
 export type FireAndForgetFrame = z.infer<typeof FireAndForgetFrameSchema>;
+export type RemotePingFrame = z.infer<typeof RemotePingFrameSchema>;
+export interface RemotePongFrame {
+  type: 'remote:pong';
+  id: number;
+}
 export interface AuthOkFrame {
   type: 'auth:ok';
   v: 1;
@@ -34,4 +45,5 @@ export interface AuthOkFrame {
   expiresAt: number;
   config: RemoteStartupConfig;
   capabilities: RemoteCapabilitySnapshot;
+  features?: string[];
 }

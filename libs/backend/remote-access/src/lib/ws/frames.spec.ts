@@ -2,6 +2,7 @@ import {
   AuthFrameSchema,
   RpcCallFrameSchema,
   FireAndForgetFrameSchema,
+  RemotePingFrameSchema,
 } from './frames';
 import { REMOTE_FIRE_AND_FORGET_TYPES } from '../ports';
 import { isRemoteFireAndForget } from '../policy/remote-rpc-gate';
@@ -50,5 +51,24 @@ it('preserves allowed messages and refuses all other types', () => {
   for (const type of ['auth', 'rpc:call', 'unknown']) {
     expect(isRemoteFireAndForget(type)).toBe(false);
     expect(FireAndForgetFrameSchema.safeParse({ type }).success).toBe(false);
+  }
+});
+it('accepts only strict remote:ping frames with positive safe integer id', () => {
+  for (const id of [1, 42, Number.MAX_SAFE_INTEGER]) {
+    expect(
+      RemotePingFrameSchema.safeParse({ type: 'remote:ping', id }).success,
+    ).toBe(true);
+  }
+  for (const bad of [
+    { type: 'remote:ping' },
+    { type: 'remote:ping', id: 0 },
+    { type: 'remote:ping', id: -1 },
+    { type: 'remote:ping', id: 1.5 },
+    { type: 'remote:ping', id: Number.MAX_SAFE_INTEGER + 1 },
+    { type: 'remote:ping', id: '1' },
+    { type: 'remote:ping', id: 1, extra: true },
+    { type: 'remote:pong', id: 1 },
+  ]) {
+    expect(RemotePingFrameSchema.safeParse(bad).success).toBe(false);
   }
 });

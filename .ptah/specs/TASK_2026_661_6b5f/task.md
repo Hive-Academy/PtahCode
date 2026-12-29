@@ -1,14 +1,15 @@
 ---
 id: TASK_2026_661_6b5f
-status: backlog
+status: cancelled
 type: RESEARCH
-title: "Skill value metric (Gate 0): compute Use and Lift for authored skills"
+title: 'Skill value metric (Gate 0): compute Use and Lift for authored skills'
 depends_on: []
-created: "2026-10-14T01:25:24.496Z"
-updated: "2026-11-07T00:00:00.000Z"
+created: '2026-10-14T01:25:24.496Z'
+updated: '2026-12-29T13:15:03.492Z'
 description: >-
-  When lane outcomes hold 30 days of records with skillsLoaded, compute Use(S) and Lift(S,K) per
-  the TASK_2026_659 evaluation report Step 2, and decide go / no-go for a skill-learning rethink.
+  When lane outcomes hold 30 days of records with skillsLoaded, compute Use(S)
+  and Lift(S,K) per the TASK_2026_659 evaluation report Step 2, and decide go /
+  no-go for a skill-learning rethink.
 estimate: S
 labels:
   - skills

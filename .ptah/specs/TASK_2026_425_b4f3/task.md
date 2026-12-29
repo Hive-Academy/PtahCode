@@ -1,13 +1,14 @@
 ---
 id: TASK_2026_425_b4f3
-status: backlog
+status: cancelled
 type: BUGFIX
 title: No regression guard for rewind while a prompt boundary is live
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-29T13:14:56.796Z'
 description: >-
-  A mid-turn prompt is anchored through a user `message_start` boundary in the live streaming
-  state. No spec covers a rewind or fork that removes or replaces that user message while the
-  boundary is live. Trace the gate, add the specs, and fix only a real misplacement.
+  A mid-turn prompt is anchored through a user `message_start` boundary in the
+  live streaming state. No spec covers a rewind or fork that removes or replaces
+  that user message while the boundary is live. Trace the gate, add the specs,
+  and fix only a real misplacement.
 ---
 
 Follow-up from TASK_2026_420 (code-logic review M2). See `context.md`.

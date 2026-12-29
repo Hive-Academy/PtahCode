@@ -9,6 +9,7 @@ import {
   Injector,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
+  DestroyRef,
   viewChild,
   ElementRef,
   OnInit,
@@ -1651,6 +1652,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     this.setupCompactComposer();
     this.draftTabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
     if (this.draftTabId) this.restoreDraft(this.draftTabId);
+    const releaseDraftFlush = this.draftStore.registerLiveComposer((tabId) =>
+      this.liveDraftFor(tabId),
+    );
+    inject(DestroyRef).onDestroy(releaseDraftFlush);
     effect(() => {
       const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
       if (tabId !== this.draftTabId) {
@@ -1704,6 +1709,25 @@ export class ChatInputComponent implements OnInit, OnDestroy {
         this._lastSessionId = currentTabId;
       }
     });
+  }
+
+  /**
+   * This composer's current value for `tabId`, or `null` when the local
+   * fields belong to another tab. `ComposerDraftStore` reads it before a close
+   * check so the check sees text typed in the same frame: the save effect has
+   * not run yet.
+   *
+   * Matches `draftTabId`, the owner of the local fields. After a tab switch
+   * the fields keep the old tab's content until the switch effect saves it and
+   * restores the new tab, so the shown tab is not the owner yet.
+   */
+  liveDraftFor(tabId: string): ComposerDraft | null {
+    if (this.draftTabId !== tabId) return null;
+    return {
+      text: this._currentMessage(),
+      files: this._selectedFiles(),
+      images: this._pastedImages(),
+    };
   }
 
   private saveDraft(): void {

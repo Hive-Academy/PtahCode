@@ -7,7 +7,11 @@ import type { DeviceStore } from '../store/device-store';
 import { originKind, type AllowedAuthority } from '../http/origin-policy';
 import { securityHeaders } from '../http/security-headers';
 import { buildRemoteCapabilitySnapshot } from '../policy/remote-capability-snapshot';
-import { REMOTE_CLOSE, WS_LIMITS } from '../remote-access.constants';
+import {
+  REMOTE_CLOSE,
+  REMOTE_PING,
+  WS_LIMITS,
+} from '../remote-access.constants';
 import { AuthFrameSchema, type AuthOkFrame } from './frames';
 import { PreAuthGate } from './pre-auth-gate';
 import type { RemoteClient } from './remote-client';
@@ -146,6 +150,7 @@ export class WsHost {
           deviceId: record.deviceId,
           expiresAt: record.absoluteExpiresAt,
           capabilities: buildRemoteCapabilitySnapshot(),
+          features: [REMOTE_PING.feature],
           config: {
             workspaceRoot,
             workspaceName,

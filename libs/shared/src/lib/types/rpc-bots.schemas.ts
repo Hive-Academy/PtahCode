@@ -162,7 +162,7 @@ export const BotDiagnosticSchema = z.strictObject({
   severity: z.enum(['warning', 'error']),
 });
 export const BotAvailabilitySchema = z.strictObject({
-  executionAvailable: z.literal(false),
+  executionAvailable: z.boolean(),
 });
 export const BotSummarySchema = BotRecordSchema.pick({
   id: true,

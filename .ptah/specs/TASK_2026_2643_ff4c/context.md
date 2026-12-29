@@ -49,3 +49,7 @@ Fixes the four findings of the independent review of PR #2083:
 ## Merge gate
 `git-real-git (macos-latest)` must pass on the exact merge head. It was cancelled twice on
 `57c9a60cc1` ("job was not acquired by Runner", macOS capacity).
+
+## Done (2026-12-29)
+
+Evidence: merged #2083, #2086. #2083 makes the header, composer and status row compact on phones and has the audit of the other screens in its PR body. #2086 fixes the folded bar and the peer dialog that review found. Both are merged.

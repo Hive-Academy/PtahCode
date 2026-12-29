@@ -81,3 +81,9 @@ the identifiers it is meant for. This predates this PR; not introduced by
 the bracketed-model-id widening. Needs a decision on whether to tighten the
 pattern, and whether any caller could ever put private data into one of
 these fields in the first place.
+
+## Cancelled (2026-12-29)
+
+Issue #2108 closed as not planned. Unclear timing already shows as unknown, and no current user decision depends on finer attribution or faster cleanup. The two task-close-out race findings and the cold-resume lane registration case are dropped, not fixed.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

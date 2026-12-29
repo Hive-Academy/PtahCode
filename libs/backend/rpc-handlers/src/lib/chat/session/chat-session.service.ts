@@ -99,6 +99,10 @@ import {
   type IFileSystemProvider,
   type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
+import {
+  MEMORY_CONTRACT_TOKENS,
+  type IBotSessionAssociation,
+} from '@ptah-extension/memory-contracts';
 import { readHandoffWorkStatus } from '../../handlers/session-handoff-rpc.handlers';
 import type { ChatSessionDriverLock } from './session-driver-lock-coordinator.interface';
 import type {
@@ -121,6 +125,7 @@ import type {
   ChatResumeParams,
   ChatResumeResult,
   CliSessionReference,
+  EffortLevel,
   McpHttpServerOverride,
   PermissionLevel,
   QueuedFollowUpSnapshot,
@@ -137,6 +142,7 @@ import {
   resolveNativeSessionProvider,
   hasConsistentPiSessionPair,
   selectHistoryPage,
+  providerRuntimeFor,
 } from '@ptah-extension/shared';
 
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
@@ -174,7 +180,15 @@ import {
   OUTPUT_STYLE_TOKENS,
   type OutputStyleSessionActivationService,
 } from '@ptah-extension/output-styles';
-import { applyLiveTurnSettings } from './live-turn-settings';
+import {
+  applyLiveTurnSettings,
+  LIVE_TURN_SETTINGS_TIMEOUT_MS,
+} from './live-turn-settings';
+import {
+  extractBotErrorCode,
+  mapBotSessionError,
+  type BotSessionLaunchFailure,
+} from './bot-session-error';
 import { piRequestedModel } from '../provider-session-host/provider-session-open-request';
 import type {
   SessionMcpStatusRecord,
@@ -200,6 +214,8 @@ import type {
  */
 interface AutoResumePreflight extends MainSessionAccountSelection {
   preparationProviderId?: string;
+  botId?: string;
+  permissionLevel?: PermissionLevel;
   clientMessageId?: ChatContinueParams['clientMessageId'];
   systemPrompt?: ChatContinueParams['systemPrompt'];
   sessionId: SessionId;
@@ -290,9 +306,52 @@ export interface ChildLaunchRoute {
 
 type ChildCheck = (route?: ChildLaunchRoute) => void;
 
+class BotPreDispatchCancelledError extends RpcUserError {
+  constructor(message: string) {
+    super(message, 'SESSION_ENDED');
+    this.name = 'BotPreDispatchCancelledError';
+  }
+}
+
+/** Input of {@link ChatSessionService.startBotSession} (Bots phase 2b). */
+export interface BotSessionStartParams extends MainSessionAccountSelection {
+  readonly botId: string;
+  readonly tabId: string;
+  readonly workspacePath: string;
+  readonly prompt: string;
+  readonly systemPrompt: string;
+  readonly model: string;
+  readonly effort?: EffortLevel;
+  readonly name?: string;
+  readonly clientMessageId?: string;
+  readonly permissionLevel?: PermissionLevel;
+  readonly isCancelled?: () => boolean;
+}
+
+/** Input of {@link ChatSessionService.continueBotSession} (Bots phase 2b). */
+export interface BotSessionContinueParams extends MainSessionAccountSelection {
+  readonly botId: string;
+  readonly sessionId: SessionId;
+  readonly tabId: string;
+  readonly workspacePath: string;
+  readonly prompt: string;
+  readonly systemPrompt: string;
+  readonly model: string;
+  readonly effort?: EffortLevel;
+  readonly clientMessageId?: string;
+  readonly permissionLevel?: PermissionLevel;
+  readonly noTools?: boolean;
+  readonly isCancelled?: () => boolean;
+}
+
+export type BotSessionLaunchResult =
+  { readonly success: true } | BotSessionLaunchFailure;
+
 /** What {@link ChatSessionService.launchSdkSession} needs from its callers. */
 interface SdkSessionLaunch {
   readonly userTypedSlash?: true;
+  readonly botId?: string;
+  readonly isCancelled?: () => boolean;
   readonly checkBeforeDispatch?: ChildCheck;
   readonly spaceSnapshotAtDispatch?: () => void;
   readonly piConsent?: { model: string; stamp: string };
@@ -554,6 +613,12 @@ export class ChatSessionService {
   private get userIntents(): Map<IntentKey, Set<UserIntent>> {
     return (this.userIntentMap ??= new Map());
   }
+
+  // Bot sessions whose live query was resumed with `noTools: true` (rollover summary),
+  // plus the owning session token (or null when the adapter lacks token APIs).
+  private readonly summaryOnlyBotSessions = new Set<string>();
+  private readonly summaryOnlyBotTokens: Record<string, string | null> =
+    Object.create(null);
 
   // Starts are keyed by tab until the SDK resolves its session UUID.
   private sessionRoles?: Map<string, ChatSessionRole | 'unsupported'>;
@@ -848,6 +913,10 @@ export class ChatSessionService {
     >,
     @inject(PLATFORM_TOKENS.SPACE_STATE_SERVICE, { isOptional: true })
     private readonly spaceState?: SpaceStateService,
+    @inject(MEMORY_CONTRACT_TOKENS.BOT_SESSION_ASSOCIATION, {
+      isOptional: true,
+    })
+    private readonly botSessionAssociation?: IBotSessionAssociation,
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
@@ -856,6 +925,23 @@ export class ChatSessionService {
         if (!tabId) return;
         this.userLanePins?.bind(tabId, realSessionId);
         this.spaceState?.bindAlias(realSessionId, tabId);
+        if (this.botSessionAssociation) {
+          try {
+            if (this.botSessionAssociation.get(tabId)) {
+              this.botSessionAssociation.rekey(tabId, realSessionId);
+            }
+          } catch (error: unknown) {
+            // degradation-audit: reported — provenance read or rekey failure during ID resolution must not interrupt role transfer and lineage cleanup
+            this.logger.warn(
+              '[ChatSessionService] Failed to rekey bot session association',
+              {
+                tabId,
+                realSessionId,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
+          }
+        }
         for (const source of [tabId, previousSessionId]) {
           if (!source || source === realSessionId) continue;
           const role = this.appliedRoles.get(source);
@@ -1119,6 +1205,8 @@ export class ChatSessionService {
         if (cause === 'tab-close' || cause === 'workspace-close')
           this.userLanePins?.clear(sessionId);
         this.pendingLineage.delete(sessionId);
+        this.summaryOnlyBotSessions?.delete(sessionId);
+        delete this.summaryOnlyBotTokens?.[sessionId];
         // Before ID resolution SessionControl emits the tab ID as sessionId.
         const tabId =
           this.handoffLifecycle?.find(sessionId as SessionId)?.tabId ??
@@ -2423,6 +2511,597 @@ export class ChatSessionService {
   }
 
   /**
+   * Launch a top-level bot session through {@link launchSdkSession}, enforcing
+   * `claude-sdk`, registering memory provenance before `startChatSession`, and
+   * mapping policy/runtime/memory ownership failures to structured bot RPC errors.
+   */
+  async startBotSession(
+    params: BotSessionStartParams,
+  ): Promise<BotSessionLaunchResult> {
+    const { workspacePath } = params;
+    if (
+      !workspacePath ||
+      !isAuthorizedWorkspace(workspacePath, this.workspaceProvider)
+    ) {
+      return {
+        success: false,
+        errorCode: 'UNAUTHORIZED_WORKSPACE',
+        error: 'Access denied: workspace path is not an open folder.',
+        confirmedNotDelivered: true,
+      };
+    }
+    const unsafeStart = this.rejectIfUnsafeWorkspace(
+      workspacePath,
+      'bots:start',
+    );
+    if (unsafeStart) {
+      return {
+        success: false,
+        errorCode: 'UNAUTHORIZED_WORKSPACE',
+        error: unsafeStart.error,
+        confirmedNotDelivered: true,
+      };
+    }
+    try {
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session start was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
+      const preparationProviderId =
+        this.activeProvider?.resolveActiveAuthForPath(workspacePath).providerId;
+      if (
+        preparationProviderId &&
+        providerRuntimeFor(preparationProviderId) !== 'claude-sdk'
+      ) {
+        return {
+          success: false,
+          errorCode: 'BOT_RUNTIME_UNSUPPORTED',
+          error: `Bot sessions require the claude-sdk runtime, but workspace provider '${preparationProviderId}' uses '${providerRuntimeFor(preparationProviderId)}'.`,
+          confirmedNotDelivered: true,
+        };
+      }
+      const accountSelection = await this.gateAccount({
+        workspacePath,
+        accountSelection: params.accountSelection,
+      });
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session start was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
+      let mcpServerRunning = this.sdkContext.isMcpServerRunning();
+      if (mcpServerRunning) {
+        const registration =
+          await this.codeExecutionMcp.ensureRegisteredForSubagents();
+        if (!registration.registered) {
+          mcpServerRunning = false;
+          this.logger.warn(
+            '[ptah.main] bots:start - Ptah MCP server not ready, starting session without MCP',
+            { reason: registration.reason },
+          );
+        }
+      }
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session start was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
+      await this.launchSdkSession({
+        logLabel: 'bots:start',
+        expectedRuntime: 'claude-sdk',
+        preparationProviderId,
+        botId: params.botId,
+        ...(params.isCancelled ? { isCancelled: params.isCancelled } : {}),
+        tabId: params.tabId,
+        workspaceId: workspacePath,
+        projectPath: workspacePath,
+        prompt: params.prompt,
+        ...(params.clientMessageId
+          ? { clientMessageId: params.clientMessageId }
+          : {}),
+        ...(params.name ? { name: params.name } : {}),
+        options: {
+          model: params.model,
+          ...(params.effort ? { effort: params.effort } : {}),
+          systemPrompt: params.systemPrompt,
+        },
+        mcpServerRunning,
+        mcpServersOverride: undefined,
+        ...(params.permissionLevel
+          ? { permissionLevel: params.permissionLevel }
+          : {}),
+        surfaceMode: undefined,
+        accountSelection,
+      });
+      return { success: true };
+    } catch (error: unknown) {
+      const failure = mapBotSessionError({
+        error,
+        accountFailure: mainSessionAccountFailure(error),
+        nativeFailure: this.nativeFailure(error),
+        logger: this.logger,
+      });
+      return error instanceof BotPreDispatchCancelledError
+        ? { ...failure, confirmedNotDelivered: true }
+        : failure;
+    }
+  }
+
+  /**
+   * Continue or resume a top-level bot session through {@link autoResumeIfInactive}
+   * and `sendMessageToSession`, enforcing `claude-sdk`, `botId` provenance, and
+   * structured bot error mapping.
+   */
+  async continueBotSession(
+    params: BotSessionContinueParams,
+  ): Promise<BotSessionLaunchResult> {
+    const { workspacePath, sessionId, tabId } = params;
+    if (
+      !workspacePath ||
+      !isAuthorizedWorkspace(workspacePath, this.workspaceProvider)
+    ) {
+      return {
+        success: false,
+        errorCode: 'UNAUTHORIZED_WORKSPACE',
+        error: 'Access denied: workspace path is not an open folder.',
+        confirmedNotDelivered: true,
+      };
+    }
+    const unsafeStart = this.rejectIfUnsafeWorkspace(
+      workspacePath,
+      'bots:message',
+    );
+    if (unsafeStart) {
+      return {
+        success: false,
+        errorCode: 'UNAUTHORIZED_WORKSPACE',
+        error: unsafeStart.error,
+        confirmedNotDelivered: true,
+      };
+    }
+    let driveAttempt: string | undefined;
+    try {
+      const provenance = this.botSessionAssociation?.get(sessionId);
+      if (
+        provenance &&
+        (provenance.state !== 'active' || provenance.botId !== params.botId)
+      ) {
+        return {
+          success: false,
+          errorCode: 'BOT_POLICY_UNAVAILABLE',
+          error: 'Bot session memory provenance does not match this bot.',
+          confirmedNotDelivered: true,
+        };
+      }
+      driveAttempt = await this.driverLock.beginDrive(sessionId, tabId);
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session continuation was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
+      const preparationProviderId =
+        this.activeProvider?.resolveActiveAuthForPath(workspacePath).providerId;
+      if (
+        preparationProviderId &&
+        providerRuntimeFor(preparationProviderId) !== 'claude-sdk'
+      ) {
+        return {
+          success: false,
+          errorCode: 'BOT_RUNTIME_UNSUPPORTED',
+          error: `Bot sessions require the claude-sdk runtime, but workspace provider '${preparationProviderId}' uses '${providerRuntimeFor(preparationProviderId)}'.`,
+          confirmedNotDelivered: true,
+        };
+      }
+      await this.gateAccount({
+        sessionId,
+        accountSelection: params.accountSelection,
+      });
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session continuation was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
+      let mcpRegisteredForSubagents = true;
+      if (this.sdkContext.isMcpServerRunning()) {
+        const registration =
+          await this.codeExecutionMcp.ensureRegisteredForSubagents();
+        mcpRegisteredForSubagents = registration.registered;
+      }
+      if (params.isCancelled?.()) {
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session continuation was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
+      let live = this.hasLiveSessionStream(sessionId, tabId);
+      if (
+        live &&
+        !params.noTools &&
+        this.summaryOnlyBotSessions.has(sessionId)
+      ) {
+        const summaryOnlyToken = this.summaryOnlyBotTokens[sessionId] ?? null;
+        const currentToken =
+          typeof this.sdkAdapter.getSessionToken === 'function'
+            ? this.sdkAdapter.getSessionToken(sessionId)
+            : null;
+        if (
+          summaryOnlyToken === null ||
+          currentToken === null ||
+          summaryOnlyToken === currentToken
+        ) {
+          await this.sdkAdapter.interruptSession(sessionId, 'config-reinit');
+          if (
+            !this.summaryOnlyBotSessions.has(sessionId) ||
+            (this.summaryOnlyBotTokens[sessionId] ?? null) === summaryOnlyToken
+          ) {
+            this.summaryOnlyBotSessions.delete(sessionId);
+            delete this.summaryOnlyBotTokens[sessionId];
+          }
+          live = false;
+        } else {
+          this.summaryOnlyBotSessions.delete(sessionId);
+          delete this.summaryOnlyBotTokens[sessionId];
+        }
+        if (params.isCancelled?.()) {
+          return {
+            success: false,
+            errorCode: 'SESSION_ENDED',
+            error: 'Bot session continuation was cancelled.',
+            confirmedNotDelivered: true,
+          };
+        }
+      }
+      let createdNewRecord = false;
+      let resumedSessionToken: string | null = null;
+      if (!live) {
+        const resumeResult = await this.autoResumeIfInactive(
+          sessionId,
+          tabId,
+          params.prompt,
+          {
+            sessionId,
+            tabId,
+            workspacePath,
+            preparationProviderId,
+            botId: params.botId,
+            systemPrompt: params.systemPrompt,
+            model: params.model,
+            effort: params.effort,
+            permissionLevel: params.permissionLevel,
+            clientMessageId: params.clientMessageId,
+            accountSelection: params.accountSelection,
+          },
+          mcpRegisteredForSubagents,
+          {
+            deliversFollowUp: false,
+            ...(params.isCancelled ? { botCancelled: params.isCancelled } : {}),
+          },
+        );
+        if ('error' in resumeResult) {
+          const errorCode =
+            resumeResult.error.errorCode ??
+            (resumeResult.error.cancelled ? 'SESSION_ENDED' : undefined);
+          return {
+            success: false,
+            error:
+              resumeResult.error.error ??
+              (resumeResult.error.cancelled
+                ? 'Bot session continuation was cancelled.'
+                : 'Failed to resume bot session.'),
+            ...(errorCode ? { errorCode } : {}),
+            confirmedNotDelivered: true,
+          };
+        }
+        createdNewRecord =
+          resumeResult.justResumed &&
+          resumeResult.reusedExistingStream !== true;
+        resumedSessionToken = createdNewRecord
+          ? (resumeResult.resumedSessionToken ?? null)
+          : null;
+        if (createdNewRecord && !params.isCancelled?.()) {
+          const currentToken =
+            typeof this.sdkAdapter.getSessionToken === 'function'
+              ? this.sdkAdapter.getSessionToken(sessionId)
+              : null;
+          const tokenMatchesCurrent =
+            resumedSessionToken === null ||
+            currentToken === null ||
+            currentToken === resumedSessionToken;
+          if (tokenMatchesCurrent) {
+            if (params.noTools) {
+              this.summaryOnlyBotSessions.add(sessionId);
+              this.summaryOnlyBotTokens[sessionId] = resumedSessionToken;
+            } else {
+              this.summaryOnlyBotSessions.delete(sessionId);
+              delete this.summaryOnlyBotTokens[sessionId];
+            }
+          }
+        }
+      } else {
+        try {
+          await this.applyBotLiveTurnSettings(sessionId, {
+            model: params.model,
+            effort: params.effort,
+          });
+        } catch (settingsError: unknown) {
+          // degradation-audit: reported — failed model/effort apply on live bot session fails closed pre-dispatch
+          this.logger.warn(
+            '[RPC] continueBotSession - could not apply model/effort to live bot session',
+            {
+              sessionId,
+              model: params.model,
+              effort: params.effort,
+              error:
+                settingsError instanceof Error
+                  ? settingsError.message
+                  : String(settingsError),
+            },
+          );
+          await this.driverLock.abandonDrive(sessionId, driveAttempt);
+          const failure = mapBotSessionError({
+            error: settingsError,
+            accountFailure: mainSessionAccountFailure(settingsError),
+            nativeFailure: this.nativeFailure(settingsError),
+            logger: this.logger,
+          });
+          return { ...failure, confirmedNotDelivered: true };
+        }
+        if (params.permissionLevel) {
+          if (typeof this.sdkAdapter.setSessionPermissionLevel !== 'function') {
+            const currentLevel = this.getLiveSessionPermissionLevel(sessionId);
+            if (currentLevel !== params.permissionLevel) {
+              this.logger.warn(
+                '[RPC] continueBotSession - cannot verify or apply permission level on live bot session without setter',
+                {
+                  sessionId,
+                  permissionLevel: params.permissionLevel,
+                  currentLevel,
+                },
+              );
+              await this.driverLock.abandonDrive(sessionId, driveAttempt);
+              return {
+                success: false,
+                errorCode: 'BOT_POLICY_UNAVAILABLE',
+                error: 'Cannot apply bot permission level to live session.',
+                confirmedNotDelivered: true,
+              };
+            }
+          } else {
+            try {
+              await this.sdkAdapter.setSessionPermissionLevel(
+                sessionId,
+                params.permissionLevel,
+              );
+            } catch (permError: unknown) {
+              // degradation-audit: reported — failed permission reset on live bot session fails closed pre-dispatch
+              this.logger.warn(
+                '[RPC] continueBotSession - could not apply permission level to live bot session',
+                {
+                  sessionId,
+                  permissionLevel: params.permissionLevel,
+                  error:
+                    permError instanceof Error
+                      ? permError.message
+                      : String(permError),
+                },
+              );
+              await this.driverLock.abandonDrive(sessionId, driveAttempt);
+              const failure = mapBotSessionError({
+                error: permError,
+                accountFailure: mainSessionAccountFailure(permError),
+                nativeFailure: this.nativeFailure(permError),
+                logger: this.logger,
+              });
+              return { ...failure, confirmedNotDelivered: true };
+            }
+          }
+        }
+      }
+      if (params.isCancelled?.()) {
+        if (createdNewRecord) {
+          if (
+            this.summaryOnlyBotSessions.has(sessionId) &&
+            (this.summaryOnlyBotTokens[sessionId] ?? null) ===
+              resumedSessionToken
+          ) {
+            this.summaryOnlyBotSessions.delete(sessionId);
+            delete this.summaryOnlyBotTokens[sessionId];
+          }
+          await this.teardownCancelledBotResume(sessionId, resumedSessionToken);
+        }
+        return {
+          success: false,
+          errorCode: 'SESSION_ENDED',
+          error: 'Bot session continuation was cancelled.',
+          confirmedNotDelivered: true,
+        };
+      }
+      try {
+        await this.sdkAdapter.sendMessageToSession(sessionId, params.prompt, {
+          ...(this.sdkAdapter.activateSessionTab ? { tabId } : {}),
+          ...(params.clientMessageId
+            ? { clientMessageId: params.clientMessageId }
+            : {}),
+          ...(params.isCancelled
+            ? {
+                checkBeforeDispatch: () => {
+                  if (params.isCancelled?.()) {
+                    throw new BotPreDispatchCancelledError(
+                      'Bot session continuation was cancelled.',
+                    );
+                  }
+                },
+              }
+            : {}),
+          admission: 'require-idle',
+        });
+      } catch (sendError: unknown) {
+        if (
+          createdNewRecord &&
+          (params.isCancelled?.() ||
+            sendError instanceof BotPreDispatchCancelledError)
+        ) {
+          if (
+            this.summaryOnlyBotSessions.has(sessionId) &&
+            (this.summaryOnlyBotTokens[sessionId] ?? null) ===
+              resumedSessionToken
+          ) {
+            this.summaryOnlyBotSessions.delete(sessionId);
+            delete this.summaryOnlyBotTokens[sessionId];
+          }
+          await this.teardownCancelledBotResume(sessionId, resumedSessionToken);
+        }
+        throw sendError;
+      }
+      return { success: true };
+    } catch (error: unknown) {
+      await this.driverLock.abandonDrive(sessionId, driveAttempt);
+      const failure = mapBotSessionError({
+        error,
+        accountFailure: mainSessionAccountFailure(error),
+        nativeFailure: this.nativeFailure(error),
+        logger: this.logger,
+      });
+      return error instanceof BotPreDispatchCancelledError ||
+        error instanceof SessionAdmissionRefusedError
+        ? { ...failure, confirmedNotDelivered: true }
+        : failure;
+    } finally {
+      await this.driverLock.settleDrive(sessionId, driveAttempt);
+    }
+  }
+
+  private async applyBotLiveTurnSettings(
+    sessionId: SessionId,
+    settings: { readonly model?: string; readonly effort?: EffortLevel },
+  ): Promise<void> {
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const withDeadline = (
+      what: 'model' | 'effort',
+      call: () => Promise<void>,
+    ): Promise<void> => {
+      const timeoutError = Object.assign(
+        new Error(
+          `Timed out applying ${what} to live bot session after ${LIVE_TURN_SETTINGS_TIMEOUT_MS}ms.`,
+        ),
+        { code: 'BOT_POLICY_UNAVAILABLE' as const },
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(timeoutError),
+          LIVE_TURN_SETTINGS_TIMEOUT_MS,
+        );
+        timer.unref?.();
+        timers.add(timer);
+      });
+      // `Promise.resolve().then(call)`: a synchronous throw of the setter
+      // becomes a rejection inside the race, so the deadline is observed and
+      // its timer is cleared by `finally`.
+      return Promise.race([Promise.resolve().then(call), deadline]).finally(
+        () => {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timers.delete(timer);
+          }
+        },
+      );
+    };
+
+    const jobs: Promise<void>[] = [];
+    if (
+      settings.model &&
+      typeof this.sdkAdapter.setSessionModel === 'function'
+    ) {
+      const model = settings.model;
+      jobs.push(
+        withDeadline('model', () =>
+          this.sdkAdapter.setSessionModel(sessionId, model),
+        ),
+      );
+    }
+    if (
+      settings.effort &&
+      typeof this.sdkAdapter.setSessionEffort === 'function'
+    ) {
+      const effort = settings.effort;
+      jobs.push(
+        withDeadline('effort', () =>
+          this.sdkAdapter.setSessionEffort(sessionId, effort),
+        ),
+      );
+    }
+    if (jobs.length === 0) return;
+    try {
+      await Promise.all(jobs);
+    } finally {
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    }
+  }
+
+  private getLiveSessionPermissionLevel(
+    sessionId: SessionId,
+  ): string | undefined {
+    const adapterWithGetter = this.sdkAdapter as {
+      getPermissionLevel?: (id: string) => string | undefined;
+    };
+    if (typeof adapterWithGetter.getPermissionLevel === 'function') {
+      return adapterWithGetter.getPermissionLevel(sessionId);
+    }
+    return typeof this.handoffLifecycle?.find === 'function'
+      ? this.handoffLifecycle.find(sessionId)?.permissionLevel
+      : undefined;
+  }
+
+  private async teardownCancelledBotResume(
+    sessionId: SessionId,
+    resumedSessionToken: string | null,
+  ): Promise<void> {
+    const hasTokenApi =
+      typeof this.sdkAdapter.getSessionToken === 'function' &&
+      typeof this.sdkAdapter.endSessionIfTokenMatches === 'function';
+    if (hasTokenApi) {
+      if (resumedSessionToken !== null) {
+        await this.sdkAdapter.endSessionIfTokenMatches(
+          sessionId,
+          resumedSessionToken,
+          'parent-stop',
+        );
+      }
+      return;
+    }
+    if (
+      resumedSessionToken !== null &&
+      typeof this.sdkAdapter.getSessionToken === 'function' &&
+      this.sdkAdapter.getSessionToken(sessionId) !== resumedSessionToken
+    ) {
+      return;
+    }
+    await this.sdkAdapter.interruptSession(sessionId, 'parent-stop');
+  }
+
+  /**
    * The path checks every agent-started session passes before any launch
    * work: the root (prompts, provider profile and output style resolve for
    * it) and the cwd must be inside an open folder, and the cwd must be safe.
@@ -2569,6 +3248,7 @@ export class ChatSessionService {
             ...(input.ptahUiFence !== undefined
               ? { ptahUiFence: input.ptahUiFence }
               : {}),
+            ...(input.botId ? { botId: input.botId } : {}),
           };
           // Resolves the runtime, model and isolated per-workspace provider
           // profile; a provider mismatch throws AuthRequiredError, which each
@@ -2579,6 +3259,12 @@ export class ChatSessionService {
             currentModel,
             modelIsStored,
           );
+          if (input.botId && execution.runtime !== 'claude-sdk') {
+            throw new RpcUserError(
+              `Bot sessions require the claude-sdk runtime, but workspace resolved '${execution.runtime}'.`,
+              'BOT_RUNTIME_UNSUPPORTED',
+            );
+          }
           if (
             input.expectedRuntime &&
             input.expectedRuntime !== execution.runtime
@@ -2683,10 +3369,17 @@ export class ChatSessionService {
       const startConfig: AgentSessionStartConfig = {
         ...config,
         ...(consent && { [PI_CHILD_SAVED_ONLY]: true }),
-        ...((checkBeforeDispatch || input.spaceSnapshotAtDispatch) && {
+        ...((checkBeforeDispatch ||
+          input.spaceSnapshotAtDispatch ||
+          input.isCancelled) && {
           checkBeforeDispatch: (
             payload?: Parameters<typeof checkNative>[0],
           ) => {
+            if (input.isCancelled?.()) {
+              throw new BotPreDispatchCancelledError(
+                'Bot session start was cancelled.',
+              );
+            }
             checkBeforeDispatch?.(payload);
             input.spaceSnapshotAtDispatch?.();
           },
@@ -2743,7 +3436,25 @@ export class ChatSessionService {
         pluginConfigAncestorRoots: undefined,
       };
       const startChecked = (launch: AgentSessionStartConfig) => {
+        if (input.isCancelled?.()) {
+          throw new BotPreDispatchCancelledError(
+            'Bot session start was cancelled.',
+          );
+        }
         if (checkBeforeDispatch) checkPrepared();
+        if (input.botId) {
+          if (!this.botSessionAssociation) {
+            throw new RpcUserError(
+              'Bot session memory association is unavailable.',
+              'BOT_POLICY_UNAVAILABLE',
+            );
+          }
+          this.botSessionAssociation.registerRoot({
+            sessionId: tabId,
+            botId: input.botId,
+            workspaceRoot: workspaceId,
+          });
+        }
         return this.sdkAdapter.startChatSession(launch);
       };
       const dispatch = () => {
@@ -2793,6 +3504,30 @@ export class ChatSessionService {
         } catch {
           this.logger.warn(
             '[RPC] Model substitution notice failed; continuing session stream',
+          );
+        }
+      }
+      if (input.botId !== undefined || input.isCancelled !== undefined) {
+        const createdSessionToken =
+          (stream as typeof stream & { readonly createdSessionToken?: string })
+            .createdSessionToken ?? null;
+        const cancelledBeforeAttach = input.isCancelled?.() === true;
+        const ownershipLost =
+          input.botId !== undefined &&
+          createdSessionToken !== null &&
+          typeof this.sdkAdapter.getSessionToken === 'function' &&
+          this.sdkAdapter.getSessionToken(tabId as SessionId) !==
+            createdSessionToken;
+        if (cancelledBeforeAttach || ownershipLost) {
+          await this.teardownCancelledBotResume(
+            tabId as SessionId,
+            createdSessionToken,
+          );
+          throw new RpcUserError(
+            cancelledBeforeAttach
+              ? 'Bot session start was cancelled.'
+              : 'Bot session start was replaced before stream attachment.',
+            'SESSION_ENDED',
           );
         }
       }
@@ -4071,6 +4806,8 @@ export class ChatSessionService {
           continue;
         this.recoveryRoles?.delete(id);
         this.appliedRoles.delete(id);
+        this.summaryOnlyBotSessions.delete(id);
+        delete this.summaryOnlyBotTokens[id];
       }
       this.followUpQueue?.clearTabBinding(params.tabId, params.sessionId);
       for (const run of this.continuationRecoveryTabs.get(params.tabId) ?? []) {
@@ -4951,12 +5688,18 @@ export class ChatSessionService {
     options: {
       deliversFollowUp: boolean;
       parentDeliveryCancelled?: () => boolean;
+      botCancelled?: () => boolean;
       beforeNativeDispatch?: () => void;
       spaceSnapshotAtDispatch?: () => void;
       onNativeAccepted?: () => void;
     } = { deliversFollowUp: false },
   ): Promise<
-    | { justResumed: boolean; promptDelivered?: boolean }
+    | {
+        justResumed: boolean;
+        promptDelivered?: boolean;
+        resumedSessionToken?: string | null;
+        reusedExistingStream?: boolean;
+      }
     | { error: ChatContinueResult }
   > {
     const pi = params.preparationProviderId === 'ptah-pi';
@@ -5184,6 +5927,12 @@ export class ChatSessionService {
         workspacePath,
         true,
       );
+      if (params.botId && execution.runtime !== 'claude-sdk') {
+        throw new RpcUserError(
+          `Bot sessions require the claude-sdk runtime, but workspace resolved '${execution.runtime}'.`,
+          'BOT_RUNTIME_UNSUPPORTED',
+        );
+      }
       if (
         options.parentDeliveryCancelled &&
         execution.runtime !== 'claude-sdk'
@@ -5198,16 +5947,32 @@ export class ChatSessionService {
         };
       }
       const mainChat =
+        !params.botId &&
         !knownSessionChild &&
         !params.surfaceMode &&
         params.mcpToolProfile !== 'apps';
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
+        ...(params.botId ? { botId: params.botId } : {}),
+        ...(params.permissionLevel
+          ? { permissionLevel: params.permissionLevel }
+          : {}),
         ...(knownSessionChild ? { knownSessionChild: true } : {}),
         ...(execution.runtime === 'claude-sdk'
           ? {
               model: execution.model,
               providerProfile: execution.providerProfile,
+              ...(params.botId !== undefined && options.botCancelled
+                ? {
+                    checkBeforeDispatch: () => {
+                      if (options.botCancelled?.()) {
+                        throw new BotPreDispatchCancelledError(
+                          'Bot session continuation was cancelled.',
+                        );
+                      }
+                    },
+                  }
+                : {}),
               ...(mainChat && enhancedPromptsContent?.trim()
                 ? { preset: 'enhanced' as const }
                 : {}),
@@ -5255,8 +6020,13 @@ export class ChatSessionService {
       if (nativeId) this.followUpQueue?.commitAdmission(sessionId, nativeId);
       let nativeSucceeded = false;
       let stream: Awaited<ReturnType<IAgentAdapter['resumeSession']>>;
+      let resumedSessionToken: string | null = null;
+      let reusedExistingStream = false;
       const wasActive = this.sdkAdapter.isSessionActive(sessionId);
-      if (options.parentDeliveryCancelled?.()) {
+      if (
+        options.parentDeliveryCancelled?.() ||
+        (params.botId !== undefined && options.botCancelled?.())
+      ) {
         return {
           error: {
             success: false,
@@ -5275,6 +6045,16 @@ export class ChatSessionService {
             ? { ...resumeConfig, pluginConfigAncestorRoots: undefined }
             : resumeConfig,
         );
+        if (params.botId !== undefined) {
+          const streamMeta = stream as typeof stream & {
+            readonly createdSessionToken?: string;
+            readonly reusedExistingStream?: true;
+          };
+          reusedExistingStream = streamMeta.reusedExistingStream === true;
+          resumedSessionToken = reusedExistingStream
+            ? null
+            : (streamMeta.createdSessionToken ?? null);
+        }
         if (execution.runtime !== 'claude-sdk') options.onNativeAccepted?.();
         this.recordQueryRole(
           sessionId,
@@ -5319,6 +6099,39 @@ export class ChatSessionService {
           );
         }
       }
+      // Check cancellation and record ownership strictly for bot resumes
+      // before attaching the stream to the broadcaster, so a cancelled or
+      // replaced bot resume cannot hijack the session's stream maps or end a
+      // replacement query on exit. Ordinary parent-delivery recovery relies
+      // on the pre-launch check above and the cross-session intent check in
+      // `activateOfflineParent` so opening the parent's own history does not
+      // tear down its recovered query.
+      if (params.botId !== undefined) {
+        const cancelledBeforeAttach = options.botCancelled?.() === true;
+        const ownershipLost =
+          !reusedExistingStream &&
+          resumedSessionToken !== null &&
+          typeof this.sdkAdapter.getSessionToken === 'function' &&
+          this.sdkAdapter.getSessionToken(sessionId) !== resumedSessionToken;
+        if (cancelledBeforeAttach || ownershipLost) {
+          if (!reusedExistingStream) {
+            await this.teardownCancelledBotResume(
+              sessionId,
+              resumedSessionToken,
+            );
+          }
+          return {
+            error: {
+              success: false,
+              sessionId,
+              cancelled: true,
+              ...(!filesDelivered
+                ? { attachmentsNeverAdmitted: true as const }
+                : {}),
+            },
+          };
+        }
+      }
       // Not awaited: the renderer's chat:continue timeout is shorter than a
       // turn. A turn that ends before the reply is answered `settled` below.
       this.streamBroadcaster.streamEventsToWebview(
@@ -5331,7 +6144,12 @@ export class ChatSessionService {
         await this.upgradeLegacyLineage(sessionId, lineage.roots);
       this.logger.info(`[RPC] Session ${sessionId} resumed successfully`);
       // A native resume starts the follow-up turn even for an empty prompt.
-      return { justResumed: true, promptDelivered: filesDelivered };
+      return {
+        justResumed: true,
+        promptDelivered: filesDelivered,
+        ...(resumedSessionToken !== null ? { resumedSessionToken } : {}),
+        ...(reusedExistingStream ? { reusedExistingStream: true } : {}),
+      };
     } catch (resumeError) {
       const neverAdmitted = !filesDelivered
         ? { attachmentsNeverAdmitted: true as const }
@@ -5352,6 +6170,9 @@ export class ChatSessionService {
         resumeError instanceof Error
           ? resumeError.message
           : String(resumeError);
+      const botErrorCode = params.botId
+        ? extractBotErrorCode(resumeError)
+        : undefined;
       this.logger.warn('[RPC] chat:continue - resumeSession failed', {
         sessionId,
         error: message,
@@ -5362,6 +6183,7 @@ export class ChatSessionService {
           sessionId: sessionId as SessionId,
           error: message,
           ...this.authErrorFields(resumeError),
+          ...(botErrorCode ? { errorCode: botErrorCode } : {}),
           ...neverAdmitted,
         },
       };
