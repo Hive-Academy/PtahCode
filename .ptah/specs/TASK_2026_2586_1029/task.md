@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2586_1029
-status: in_review
+status: done
 type: DEVOPS
 title: Prepare release v2.1.5 readiness (PR 1969)
 depends_on: []

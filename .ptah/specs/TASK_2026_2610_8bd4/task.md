@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2610_8bd4
-status: in_review
+status: done
 type: DOCUMENTATION
 title: Write the v2.1.5 final docs and dry-run plan
 depends_on: []

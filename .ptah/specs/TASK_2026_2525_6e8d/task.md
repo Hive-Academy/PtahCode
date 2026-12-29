@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2525_6e8d
-status: in_review
+status: done
 type: REFACTORING
 title: Make TaskWriterService the only publisher of task folders
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2563_a2c6
-status: in_review
+status: done
 type: BUGFIX
 title: Adapt background CPU and memory use to the user machine
 depends_on: []

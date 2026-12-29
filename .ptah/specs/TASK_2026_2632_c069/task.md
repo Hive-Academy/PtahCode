@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2632_c069
-status: in_review
+status: done
 type: DEVOPS
 title: >-
   Speed up CI: fix Nx cache persistence, seed cache from main, purge skip/fixme

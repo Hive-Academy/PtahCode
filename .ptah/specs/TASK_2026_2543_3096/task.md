@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2543_3096
-status: in_review
+status: done
 type: FEATURE
 title: 'Browser Track A: persistent real-Chrome profile with controls'
 depends_on: []
@@ -11,8 +11,7 @@ description: >-
   main-process policy controls (origin lists, no-widen, credential refusal,
   fail-closed audit, kill switch).
 estimate: L
-relates_to:
-  - TASK_2026_2536_70d8
+relates_to: []
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

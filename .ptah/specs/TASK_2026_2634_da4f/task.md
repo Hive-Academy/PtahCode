@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2634_da4f
-status: in_review
+status: done
 type: BUGFIX
 title: Close carry-over review gaps in the tab guard and the prompt cut
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2605_b921
-status: in_review
+status: done
 type: FEATURE
 title: Make canvas running-session cap a user setting
 depends_on: []

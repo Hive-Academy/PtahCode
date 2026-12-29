@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2546_0a2b
-status: in_review
+status: done
 type: FEATURE
 title: Make lane routing unskippable at the spawn gate
 depends_on: []

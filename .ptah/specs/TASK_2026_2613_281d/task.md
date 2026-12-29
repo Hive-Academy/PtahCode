@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2613_281d
-status: in_review
+status: done
 type: BUGFIX
 title: Fix four v2.1.5 follow-up defects
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2518_516f
-status: in_review
+status: done
 type: BUGFIX
 title: Fix remote access confirmed-device slot race
 depends_on: []

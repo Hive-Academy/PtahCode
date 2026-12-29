@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2532_d5b3
-status: in_review
+status: done
 type: FEATURE
 title: Return a Task Doctor repair proposal when close-out refuses a carrier
 depends_on: []

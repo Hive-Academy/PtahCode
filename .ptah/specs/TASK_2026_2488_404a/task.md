@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2488_404a
-status: in_review
+status: done
 type: BUGFIX
 title: Stop console errors from deleted worktrees and stale sessions
 depends_on: []

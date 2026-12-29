@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_635_5ea5
-status: backlog
+status: in_progress
 type: BUGFIX
 title: "Memory reliability: no lost observations, no crashes, no main-thread hangs"
 depends_on: []
