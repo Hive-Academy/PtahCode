@@ -411,11 +411,21 @@ describe('SigmaRenderer', () => {
       return { renderer, container, sigma, camera };
     };
 
-    it('forces a resize when the device pixel ratio changes at the same CSS size (display scale, monitor move)', () => {
+    it('forces a canvas resize, without a re-fit, when the device pixel ratio changes at the same CSS size', () => {
       const listeners: Array<() => void> = [];
       const removed: Array<() => void> = [];
       const queries: string[] = [];
       const origMatchMedia = globalThis.matchMedia;
+      const origRatio = Object.getOwnPropertyDescriptor(
+        window,
+        'devicePixelRatio',
+      );
+      const setRatio = (value: number) =>
+        Object.defineProperty(window, 'devicePixelRatio', {
+          value,
+          configurable: true,
+        });
+      setRatio(1);
       globalThis.matchMedia = jest.fn((query: string) => {
         queries.push(query);
         return {
@@ -424,23 +434,36 @@ describe('SigmaRenderer', () => {
         };
       }) as unknown as typeof matchMedia;
       try {
-        const { renderer, sigma } = mountAt(1549, 849);
-        expect(queries).toEqual([
-          `(resolution: ${window.devicePixelRatio}dppx)`,
-        ]);
+        const { renderer, sigma, camera } = mountAt(1549, 849);
+        expect(queries).toEqual(['(resolution: 1dppx)']);
         sigma.resize.mockClear();
+        sigma.refresh.mockClear();
+        camera.setState.mockClear();
 
+        setRatio(1.5);
         listeners[0]();
 
         expect(sigma.resize).toHaveBeenCalledWith(true);
-        // The query for the new ratio is armed again, the old one released.
+        expect(sigma.refresh).toHaveBeenCalled();
+        expect(camera.setState).not.toHaveBeenCalled();
+        // The old query is released, one for the new ratio is armed.
         expect(removed).toContain(listeners[0]);
+        expect(queries).toEqual([
+          '(resolution: 1dppx)',
+          '(resolution: 1.5dppx)',
+        ]);
         expect(listeners).toHaveLength(2);
 
         renderer.destroy();
         expect(removed).toContain(listeners[1]);
+        sigma.resize.mockClear();
+        listeners[1]();
+        expect(sigma.resize).not.toHaveBeenCalled();
       } finally {
         globalThis.matchMedia = origMatchMedia;
+        if (origRatio)
+          Object.defineProperty(window, 'devicePixelRatio', origRatio);
+        else Reflect.deleteProperty(window, 'devicePixelRatio');
       }
     });
 
@@ -661,12 +684,15 @@ describe('SigmaRenderer', () => {
         ) as (typeof sigmaMockInstances)[0];
         const camera = sigma.getCamera() as Camera;
         renderer.setModel(makeModel());
+        // The first layout needs no fit and no extra full refresh.
+        expect(camera.setState).not.toHaveBeenCalled();
+        expect(sigma.refresh).not.toHaveBeenCalled();
         camera.setState.mockClear();
         camera.animate.mockClear();
 
         renderer.relayout();
 
-        // Instant, not animated, and after the 80 FA2 iterations.
+        // Instant, not animated. The first layout made no fit (see above).
         expect(camera.setState).toHaveBeenCalledTimes(1);
         expect(camera.animate).not.toHaveBeenCalled();
         renderer.destroy();

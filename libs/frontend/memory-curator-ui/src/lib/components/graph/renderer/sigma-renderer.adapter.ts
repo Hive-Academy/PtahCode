@@ -617,7 +617,12 @@ class SigmaRenderer implements GraphRendererPort {
     const query = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
     const onChange = (): void => {
       this.watchPixelRatio();
-      this.performResize(true);
+      // Only the canvas size: the CSS size and so the framing did not change,
+      // and a pan to a node must stay.
+      if (this.destroyed || !this.sigma) return;
+      this.sigma.resize(true);
+      this.sigma.refresh();
+      this.emit('viewportChange', undefined);
     };
     query.addEventListener('change', onChange);
     this.stopWatchingPixelRatio = () =>
