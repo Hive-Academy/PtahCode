@@ -1124,6 +1124,79 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
     expect(await failingStore.list(workspaceA)).toEqual([]);
   });
 
+  it('removes the accepted draft first and ignores a failing older record on accept', async () => {
+    const first = await store.saveWithReplaced(
+      makeSaveInput({
+        skillId: 'accept-slot',
+        name: 'Accept Slot',
+        workspaceRoot: workspaceA,
+        content: '# v1\n',
+      }),
+    );
+    const failingStore = new SkillDraftStore({
+      draftsDir,
+      logger,
+      unlink: async (targetPath) => {
+        if (String(targetPath).endsWith(`${first.draft.draftId}.json`)) {
+          throw Object.assign(new Error('EBUSY: resource busy'), {
+            code: 'EBUSY',
+          });
+        }
+        return fsUnlink(targetPath);
+      },
+    });
+    const second = await failingStore.saveWithReplaced(
+      makeSaveInput({
+        skillId: 'accept-slot',
+        name: 'Accept Slot',
+        workspaceRoot: workspaceA,
+        content: '# v2\n',
+      }),
+    );
+
+    const removed = await failingStore.acceptExclusive(
+      second.draft.draftId,
+      async (_loaded, discardDraft) => discardDraft(),
+    );
+
+    expect(removed).toBe(true);
+    expect(
+      existsSync(path.join(draftsDir, `${second.draft.draftId}.json`)),
+    ).toBe(false);
+  });
+
+  it('orders a stored createdAt without milliseconds by time', async () => {
+    mkdirSync(draftsDir, { recursive: true });
+    const first = await store.saveWithReplaced(
+      makeSaveInput({
+        skillId: 'order-slot',
+        name: 'Order Slot',
+        workspaceRoot: workspaceA,
+        content: '# v1\n',
+      }),
+    );
+    const file = path.join(draftsDir, `${first.draft.draftId}.json`);
+    const record = JSON.parse(readFileSync(file, 'utf8')) as SkillDraftRecord;
+    record.createdAt = '2999-01-01T00:00:00Z';
+    writeFileSync(file, JSON.stringify(record), 'utf8');
+
+    const second = await store.saveWithReplaced(
+      makeSaveInput({
+        skillId: 'order-slot',
+        name: 'Order Slot',
+        workspaceRoot: workspaceA,
+        content: '# v2\n',
+      }),
+    );
+
+    expect(Date.parse(second.draft.createdAt)).toBeGreaterThan(
+      Date.parse('2999-01-01T00:00:00Z'),
+    );
+    expect(
+      (await store.list(workspaceA)).map((draft) => draft.draftId),
+    ).toEqual([second.draft.draftId]);
+  });
+
   it('removes older same-slot records on discard and accept while never removing newer ones', async () => {
     mkdirSync(draftsDir, { recursive: true });
     const skillId = 'cleanup-slot';

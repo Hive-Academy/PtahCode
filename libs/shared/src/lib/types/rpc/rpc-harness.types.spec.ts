@@ -592,10 +592,11 @@ describe('Skill draft RPC error codes', () => {
       'SKILL_DRAFT_WORKSPACE_MISMATCH',
       'SKILL_EXISTS',
       'SKILL_DESTINATION_UNSAFE',
+      'SKILL_DRAFT_DISCARD_FAILED',
     ];
     for (const code of codes) {
       expect(parseRpcUserErrorCode(code)).toBe(code);
     }
-    expect(new Set(codes).size).toBe(5);
+    expect(new Set(codes).size).toBe(6);
   });
 });

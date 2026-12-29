@@ -3589,6 +3589,57 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
       });
     });
 
+    it('harness:skill-draft-discard turns a failed delete into a fixed message without a path', async () => {
+      await withTempPtahHome(
+        'ptah-rpc-discard-fail-',
+        async ({ wsDir, draftsDir, store }) => {
+          const draft = await store.save({
+            skillId: 'delta',
+            name: 'Delta',
+            description: 'desc',
+            allowedTools: [],
+            scope: 'workspace',
+            workspaceRoot: wsDir,
+            destinationPath: join(
+              wsDir,
+              '.ptah',
+              'plugins',
+              'ptah-harness-delta',
+              'skills',
+              'delta',
+              'SKILL.md',
+            ),
+            pluginId: 'ptah-harness-delta',
+            content: '# delta',
+            sessionId: 'sess-1',
+          });
+          // A folder in place of the file makes the delete fail with a path in the error.
+          const draftFile = join(draftsDir, `${draft.draftId}.json`);
+          rmSync(draftFile);
+          mkdirSync(draftFile);
+
+          const suite = buildSuite([wsDir]);
+          suite.handlers.register();
+
+          const error = await getHandler(
+            suite.rpc,
+            'harness:skill-draft-discard',
+          )({ draftId: draft.draftId }).catch((e: unknown) => e);
+
+          expect(error).toBeInstanceOf(RpcUserError);
+          expect(error).toMatchObject({
+            errorCode: 'SKILL_DRAFT_DISCARD_FAILED',
+          });
+          expect((error as Error).message).not.toContain(draftsDir);
+          expect((error as Error).message).not.toContain(draft.draftId);
+          expect(suite.logger.warn).toHaveBeenCalledWith(
+            '[harness] Skill draft discard failed.',
+            expect.objectContaining({ draftId: draft.draftId }),
+          );
+        },
+      );
+    });
+
     it('harness:skill-draft-accept refuses missing draft, hash mismatch, and existing skill without overwriting', async () => {
       await withTempPtahHome(
         'ptah-rpc-accept-err-',

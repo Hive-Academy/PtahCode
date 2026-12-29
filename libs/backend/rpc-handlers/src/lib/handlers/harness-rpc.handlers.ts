@@ -1051,7 +1051,21 @@ export class HarnessRpcHandlers {
       async (params) => {
         this.assertNotRemoteSkillDraftCaller();
         const { draftId } = HarnessSkillDraftDiscardParamsSchema.parse(params);
-        const discarded = await this.skillDraftStore.discard(draftId);
+        let discarded: boolean;
+        try {
+          discarded = await this.skillDraftStore.discard(draftId);
+        } catch (error: unknown) {
+          // The store error names a file in the drafts folder; the user gets
+          // fixed text and the log keeps the detail.
+          this.logger.warn('[harness] Skill draft discard failed.', {
+            draftId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          throw new RpcUserError(
+            'Ptah could not remove this draft. Close any program that uses the Ptah skill drafts folder, then try again.',
+            'SKILL_DRAFT_DISCARD_FAILED',
+          );
+        }
         if (discarded) {
           this.broadcastSkillDraftsChanged(draftId);
         }

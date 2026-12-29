@@ -154,6 +154,8 @@ export const RPC_USER_ERROR_CODES = [
   'SKILL_EXISTS',
   /** Refused writing the skill because the folder is a link, outside the plugins root, or has an invalid id. */
   'SKILL_DESTINATION_UNSAFE',
+  /** A skill draft could not be removed from the drafts folder; the draft stays and the user can try again. */
+  'SKILL_DRAFT_DISCARD_FAILED',
 ] as const;
 
 export type RpcUserErrorCode = (typeof RPC_USER_ERROR_CODES)[number];

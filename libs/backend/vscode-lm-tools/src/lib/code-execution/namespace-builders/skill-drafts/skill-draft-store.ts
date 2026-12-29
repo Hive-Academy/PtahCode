@@ -739,7 +739,8 @@ function nextCreatedAt(superseded: readonly SkillDraftRecord[]): string {
   let ms = Date.now();
   for (const older of superseded) {
     const olderMs = Date.parse(older.createdAt);
-    if (Number.isFinite(olderMs) && olderMs >= ms) {
+    // Stay inside the Date range: toISOString throws beyond it.
+    if (Number.isFinite(olderMs) && olderMs >= ms && olderMs < 8.64e15) {
       ms = olderMs + 1;
     }
   }
@@ -750,7 +751,14 @@ function compareDraftsNewestFirst(
   a: SkillDraftRecord,
   b: SkillDraftRecord,
 ): number {
-  if (a.createdAt !== b.createdAt) {
+  const aMs = Date.parse(a.createdAt);
+  const bMs = Date.parse(b.createdAt);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    // Compare as times, so a stored value without milliseconds orders right.
+    if (aMs !== bMs) {
+      return aMs > bMs ? -1 : 1;
+    }
+  } else if (a.createdAt !== b.createdAt) {
     return a.createdAt > b.createdAt ? -1 : 1;
   }
   return a.draftId.localeCompare(b.draftId);
@@ -1028,8 +1036,10 @@ export class SkillDraftStore {
     const draftsDir = this.getDraftsDir();
     return withDraftsDirLock(draftsDir, async () => {
       const draft = await this.readValidDraft(draftId);
+      // After an accept the skill exists, so the target goes first and older
+      // records are cleaned up on a best-effort basis.
       return fn(draft, () =>
-        this.discardWithOlderSameSlotUnlocked(draftId, draft),
+        this.discardWithOlderSameSlotUnlocked(draftId, draft, false),
       );
     });
   }
@@ -1068,6 +1078,7 @@ export class SkillDraftStore {
   private async discardWithOlderSameSlotUnlocked(
     draftId: string,
     knownTarget?: SkillDraftRecord | null,
+    strict = true,
   ): Promise<boolean> {
     if (!SAFE_DRAFT_ID_RE.test(draftId)) {
       return false;
@@ -1080,19 +1091,28 @@ export class SkillDraftStore {
     if (!target) {
       return this.discardFileUnlocked(draftId);
     }
-    // Retire the older records of the slot first. If one cannot be removed the
-    // error is returned and the target stays, so a hidden older version never
-    // comes back after a discard that reported success.
     const targetSlotKey = skillDraftSlotKey(target);
     const remaining = await this.readAllDrafts();
-    for (const other of remaining) {
-      if (
-        other.draftId !== target.draftId &&
-        skillDraftSlotKey(other) === targetSlotKey &&
-        compareDraftsNewestFirst(target, other) < 0
-      ) {
-        await this.discardFileUnlocked(other.draftId);
+    const olderIds = remaining
+      .filter(
+        (other) =>
+          other.draftId !== target.draftId &&
+          skillDraftSlotKey(other) === targetSlotKey &&
+          compareDraftsNewestFirst(target, other) < 0,
+      )
+      .map((other) => other.draftId);
+    if (!strict) {
+      const removed = await this.discardFileUnlocked(draftId);
+      for (const olderId of olderIds) {
+        await this.discardBestEffortUnlocked(olderId, 'superseded');
       }
+      return removed;
+    }
+    // Retire the older records of the slot first. If one cannot be removed the
+    // error propagates and the target stays, so a hidden older version never
+    // comes back after a discard that reported success.
+    for (const olderId of olderIds) {
+      await this.discardFileUnlocked(olderId);
     }
     return this.discardFileUnlocked(draftId);
   }
