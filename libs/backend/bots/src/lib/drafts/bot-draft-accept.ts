@@ -31,6 +31,7 @@ import type {
 } from './bot-draft-ports';
 
 const STALE_ACCEPT_CLAIM_MS = 5 * 60 * 1000;
+const DEFAULT_EXTERNAL_CALL_TIMEOUT_MS = 15_000;
 
 class AsyncMutex {
   private tail: Promise<void> = Promise.resolve();
@@ -57,6 +58,8 @@ export interface BotDraftAcceptDependencies {
   now: () => number;
   newId: () => string;
   logger?: { warn(message: string, meta?: unknown): void };
+  /** Longest wait for a read of the catalog, bots or settings. Default 15 s. */
+  externalCallTimeoutMs?: number;
 }
 
 /** Coordinates serialized draft acceptance, confirmation checks, claims, and recovery. */
@@ -64,6 +67,35 @@ export class BotDraftAcceptCoordinator {
   private readonly acceptMutex = new AsyncMutex();
 
   constructor(private readonly deps: BotDraftAcceptDependencies) {}
+
+  /**
+   * Bounds one read so a hung catalog, lane probe or setting read cannot hold
+   * the accept lock for every later accept. Never use it for a bot write: a
+   * write that is still running must not look like a failure.
+   */
+  private bounded<T>(work: Promise<T>): Promise<T> {
+    const limit =
+      this.deps.externalCallTimeoutMs ?? DEFAULT_EXTERNAL_CALL_TIMEOUT_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new BotDraftError('CATALOG_UNAVAILABLE')),
+        limit,
+      );
+    });
+    return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  private get boundedDesktopControl(): BotDraftDesktopControlPort {
+    return {
+      isAgentDesktopControlActive: () =>
+        this.bounded(
+          Promise.resolve(
+            this.deps.desktopControl.isAgentDesktopControlActive(),
+          ),
+        ),
+    };
+  }
 
   /** Runs an accept request exclusively under the process-local mutex. */
   accept(
@@ -95,8 +127,10 @@ export class BotDraftAcceptCoordinator {
       return { ...storedResult, replayed: true };
     }
 
-    await assertDesktopControlInactive(this.deps.desktopControl);
-    await lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now);
+    await assertDesktopControlInactive(this.boundedDesktopControl);
+    await this.bounded(
+      lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now),
+    );
     if (row.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
     if (row.status !== 'pending-review')
       throw new BotDraftError('DRAFT_NOT_PENDING');
@@ -139,14 +173,18 @@ export class BotDraftAcceptCoordinator {
       definition.scope === 'workspace' && row.workspaceRoot !== null
         ? { kind: 'workspace', workspaceRoot: row.workspaceRoot }
         : { kind: 'user' };
-    await verifyAcceptCatalog(this.deps.bots, targetScope, definition);
+    await this.bounded(
+      verifyAcceptCatalog(this.deps.bots, targetScope, definition),
+    );
     this.assertWorkspaceOpenForAccept(definition, row.workspaceRoot, viewer);
 
-    const duplicate = await checkBotDuplicateName(
-      this.deps.bots,
-      normalizeBotName(definition.name),
-      row.workspaceRoot,
-      row.targetBotId,
+    const duplicate = await this.bounded(
+      checkBotDuplicateName(
+        this.deps.bots,
+        normalizeBotName(definition.name),
+        row.workspaceRoot,
+        row.targetBotId,
+      ),
     );
     if (!duplicate.available) {
       throw new BotDraftError('DUPLICATE_NAME', undefined, { field: 'name' });
@@ -207,7 +245,7 @@ export class BotDraftAcceptCoordinator {
   ): Promise<BotRecord | null> {
     if (row.operation !== 'update') return null;
     const targetBot = row.targetBotId
-      ? await this.deps.bots.get(row.targetBotId)
+      ? await this.bounded(this.deps.bots.get(row.targetBotId))
       : null;
     if (!targetBot || targetBot.archivedAt !== null) {
       runDraftRepo(() =>
@@ -276,7 +314,7 @@ export class BotDraftAcceptCoordinator {
     // Stale-claim recovery finishes the row from the bot that was written.
     let botWritten = false;
     try {
-      await assertDesktopControlInactive(this.deps.desktopControl);
+      await assertDesktopControlInactive(this.boundedDesktopControl);
       let result: BotDraftAcceptResult;
       if (parsed.operation === 'create') {
         const created = await this.deps.bots.create({
@@ -376,14 +414,16 @@ export class BotDraftAcceptCoordinator {
     // A create leaves a bot with the draft as its origin. An update leaves no
     // origin, so a target whose revision moved past the draft base counts as
     // the saved update (any later change needs a new draft either way).
-    let existingBot = await this.deps.bots.findByOriginDraft(stale.draftId);
+    let existingBot = await this.bounded(
+      this.deps.bots.findByOriginDraft(stale.draftId),
+    );
     if (
       !existingBot &&
       stale.operation === 'update' &&
       stale.targetBotId !== null &&
       stale.baseRevision !== null
     ) {
-      const target = await this.deps.bots.get(stale.targetBotId);
+      const target = await this.bounded(this.deps.bots.get(stale.targetBotId));
       if (target && target.revision > stale.baseRevision) existingBot = target;
     }
     if (existingBot) {

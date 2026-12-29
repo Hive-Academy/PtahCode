@@ -577,4 +577,77 @@ describe('BotDraftAcceptCoordinator', () => {
       expect(repo.get(brokenId)?.status).toBe('accepting');
     });
   });
+
+  it('gives up on a catalog read that never answers, so the next accept can run', async () => {
+    const repo = new FakeRepo();
+    const bots = new FakeBots();
+    const coordinator = new BotDraftAcceptCoordinator({
+      repository: repo,
+      bots,
+      desktopControl: { isAgentDesktopControlActive: async () => false },
+      now: () => 1_000_000,
+      newId: () => 'claim-1',
+      externalCallTimeoutMs: 20,
+    });
+    const proposed = BotDraftInputSchema.parse({
+      name: 'Slow Catalog',
+      whyBot: 'Why',
+      instructions: 'Do work',
+    });
+    const draftId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000006';
+    const proposedHash = computeBotDraftHash({
+      operation: 'create',
+      targetBotId: null,
+      baseRevision: null,
+      workspaceRoot: WS_A,
+      rationale: null,
+      proposed,
+    });
+    repo.insert(
+      buildInitialDraftRow({
+        draftId,
+        sessionId: 's1',
+        rootSessionId: 's1',
+        sessionKind: 'top-level',
+        sessionTitle: null,
+        workspaceRoot: WS_A,
+        surface: 'chat',
+        operation: 'create',
+        targetBotId: null,
+        baseRevision: null,
+        clientKey: null,
+        normalizedName: 'slow catalog',
+        proposed,
+        proposedHash,
+        rationale: null,
+        hints: [],
+        suggested: {},
+        now: 1_000_000,
+      }),
+    );
+    const params = {
+      operation: 'create' as const,
+      draftId,
+      draftRevision: 1,
+      proposedHash,
+      instructionsShown: true as const,
+      confirmations: {},
+      definition: proposed,
+      enableAfterCreate: false,
+    };
+
+    const originalCatalog = bots.catalog.bind(bots);
+    bots.catalog = () => new Promise(() => undefined);
+    await expect(
+      coordinator.accept(params, { workspaceRoots: [WS_A] }),
+    ).rejects.toMatchObject({ code: 'CATALOG_UNAVAILABLE' });
+    expect(bots.createCalls).toBe(0);
+    expect(repo.get(draftId)?.status).toBe('pending-review');
+
+    bots.catalog = originalCatalog;
+    const created = await coordinator.accept(params, {
+      workspaceRoots: [WS_A],
+    });
+    expect(created.status).toBe('created');
+  });
 });

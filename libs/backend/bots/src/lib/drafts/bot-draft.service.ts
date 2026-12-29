@@ -244,7 +244,20 @@ export class BotDraftService {
         },
       );
     }
-    const { cleaned, hints } = this.sanitizeFullDraft(mergedRaw);
+    // Strip hidden characters only from the fields the agent changed (the
+    // rationale always counts as changed). A saved value the agent did not
+    // name stays as the user saved it, and its hints are not the agent's.
+    const changedFields = BotDraftFieldNameSchema.options.filter((field) =>
+      Object.hasOwn(args.changes, field),
+    );
+    const touched = new Set<BotDraftFieldName>([...changedFields, 'whyBot']);
+    const swept = sanitizeAndInspectBotDraft(mergedRaw);
+    const restored: Record<string, unknown> = { ...swept.cleaned };
+    for (const field of BotDraftFieldNameSchema.options) {
+      if (!touched.has(field)) restored[field] = mergedRaw[field as never];
+    }
+    const cleaned = parseDraftSchema(BotDraftInputSchema, restored);
+    const hints = swept.hints.filter((hint) => touched.has(hint.field));
     const now = this.now();
     runDraftRepo(() => this.deps.repository.expireDue(now));
     this.limits.enforceProposalRateLimit(caller.rootSessionId, now);
@@ -253,9 +266,6 @@ export class BotDraftService {
       target.scope.kind === 'workspace'
         ? target.scope.workspaceRoot
         : caller.workspaceRoot;
-    const changedFields = BotDraftFieldNameSchema.options.filter((field) =>
-      Object.hasOwn(args.changes, field),
-    );
     const result = await this.saveOrUpdateProposal({
       caller,
       operation: 'update',

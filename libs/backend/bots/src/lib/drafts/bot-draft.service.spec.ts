@@ -239,7 +239,13 @@ class InMemoryBotsPort implements BotDraftBotsPort {
   catalogStatus: 'available' | 'partial' | 'unavailable' = 'available';
   catalogThrows = false;
   installedSkills = new Set<string>(['pr-checklist', 'ts-lint']);
-  availableTools = new Set<string>(['read_file', 'grep', 'run_command']);
+  availableTools = new Set<string>([
+    'read_file',
+    'grep',
+    'run_command',
+    'bash',
+    'write_file',
+  ]);
   unavailableRuntime = false;
   createInputs: Array<{
     definition: BotEditable;
@@ -926,6 +932,75 @@ describe('BotDraftService', () => {
       await expectDraftError(
         service.renew({ draftId: first.draftId }, viewer),
         'DRAFT_EXPIRED',
+      );
+    });
+
+    it('strips hidden characters only from the fields an update changes', async () => {
+      const { service, bots, caller, viewer } = createHarness(10_000);
+      const targetId = makeUuid(51);
+      bots.bots.set(
+        targetId,
+        makeBotRecord(targetId, { revision: 2, name: 'Per\u200Csian Bot' }),
+      );
+
+      const upd = await service.proposeUpdate(
+        {
+          botId: targetId,
+          expectedRevision: 2,
+          changes: { instructions: 'Check\u200B the diff' },
+          rationale: 'Tighten checks',
+        },
+        caller,
+      );
+      const view = await service.view(upd.draftId, viewer);
+
+      // The saved name keeps its joiner. The changed field is cleaned.
+      expect(view.proposed.name).toBe('Per\u200Csian Bot');
+      expect(view.proposed.instructions).toBe('Check the diff');
+      expect(view.hints.map((hint) => hint.field)).toEqual(['instructions']);
+    });
+
+    it('shows unknown tool ids on the draft and refuses to create with an unknown allowed tool', async () => {
+      const { service, caller, viewer } = createHarness(10_000);
+      const res = await service.propose(
+        {
+          draft: {
+            name: 'Tool Bot',
+            whyBot: 'Why',
+            instructions: 'Do',
+            toolRequirements: {
+              allow: ['read_file', 'made_up_tool'],
+              deny: [],
+            },
+          },
+        },
+        caller,
+      );
+      expect(res.diagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'TOOL_UNRESOLVED',
+            field: 'toolRequirements',
+          }),
+        ]),
+      );
+      const view = await service.view(res.draftId, viewer);
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: res.draftId,
+            draftRevision: view.draftRevision,
+            proposedHash: view.proposedHash,
+            instructionsShown: true,
+            confirmations: { toolWidening: true },
+            definition: view.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'INVALID_PARAMS',
+        'toolRequirements',
       );
     });
 

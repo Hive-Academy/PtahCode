@@ -348,6 +348,7 @@ export async function collectBotCatalogDiagnostics(
   skillIds: readonly string[],
   runtime: BotRuntime,
   severity: 'warning' | 'error',
+  toolRequirements?: BotDraftInput['toolRequirements'],
 ): Promise<BotDraftToolDiagnostic[]> {
   let catalog;
   try {
@@ -388,6 +389,22 @@ export async function collectBotCatalogDiagnostics(
       severity,
     });
   }
+  // A tool id the catalog does not know is shown, not silently accepted. When
+  // the catalog is only partial, a missing id may be a gap in the catalog.
+  const toolIds = [
+    ...(toolRequirements?.allow ?? []),
+    ...(toolRequirements?.deny ?? []),
+  ];
+  for (const toolId of new Set(toolIds)) {
+    if (!catalog.toolIds.includes(toolId)) {
+      diagnostics.push({
+        code: 'TOOL_UNRESOLVED',
+        message: `Tool ${toolId} is unavailable.`,
+        field: 'toolRequirements',
+        severity,
+      });
+    }
+  }
   return diagnostics;
 }
 
@@ -425,6 +442,7 @@ export async function collectProposalDiagnostics(
       proposed.skills,
       proposed.runtime,
       severity,
+      proposed.toolRequirements,
     )),
   );
   return diagnostics;
@@ -459,6 +477,16 @@ export async function verifyAcceptCatalog(
         field: 'runtime',
       },
     );
+  }
+  // Create may not allow a tool that the catalog cannot confirm.
+  for (const toolId of definition.toolRequirements.allow) {
+    if (!catalog.toolIds.includes(toolId)) {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        `Tool ${toolId} is unavailable.`,
+        { field: 'toolRequirements' },
+      );
+    }
   }
 }
 
