@@ -682,6 +682,34 @@ describe('OverviewTabComponent', () => {
       query('connection-used-by-error')?.querySelector('button')?.click();
       expect(retry).toHaveBeenCalledTimes(1);
     });
+
+    it('partial remote usage shows known consumers, partial label, and avoids claiming Not used yet', () => {
+      render({
+        usageComplete: true,
+        usagePartial: true,
+        usedBy: [MAIN, CURATOR],
+      });
+      expect(query('connection-used-by-loading')).toBeNull();
+      expect(query('connection-used-by-count')?.textContent?.trim()).toBe(
+        '2 known routes',
+      );
+      expect(query('connection-used-by-partial')?.textContent).toContain(
+        'Partial usage: Enhancement is not shown on a remote client.',
+      );
+      const rows = Array.from(element.querySelectorAll('[data-used-by]'));
+      expect(rows.map((row) => row.getAttribute('data-used-by'))).toEqual([
+        'main-agent',
+        'memory-curator',
+      ]);
+
+      render({ usageComplete: true, usagePartial: true, usedBy: [] });
+      expect(query('connection-used-by-empty')?.textContent).toContain(
+        'No known active routes',
+      );
+      expect(query('connection-used-by-empty')?.textContent).toContain(
+        'Enhancement is not shown on a remote client.',
+      );
+    });
   });
 
   it('names the badge after the consumer', () => {
@@ -750,6 +778,8 @@ describe('OverviewTabComponent', () => {
     expect(chips[0].getAttribute('aria-label')).toBe(
       'Enhancement follows the main agent. Open it in Background Model Roles',
     );
+    expect(chips[0].classList.contains('compact:min-h-11')).toBe(true);
+    expect(chips[0].classList.contains('compact:min-w-11')).toBe(true);
     chips[0].click();
     expect(requestSettingsTab).toHaveBeenCalledWith({
       tab: 'providers',

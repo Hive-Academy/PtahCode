@@ -96,7 +96,10 @@ describe('OrchestrationSettingsComponent', () => {
       providers: [
         { provide: ProvidersSettingsStateService, useValue: state },
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: VSCodeService, useValue: { isElectron } },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true, isElectron },
+        },
       ],
     })
       .overrideComponent(OrchestrationSettingsComponent, {
@@ -108,11 +111,7 @@ describe('OrchestrationSettingsComponent', () => {
           ],
         },
         add: {
-          imports: [
-            SubagentCacheTtlStub,
-            SessionBudgetStub,
-            AdvancedGroupStub,
-          ],
+          imports: [SubagentCacheTtlStub, SessionBudgetStub, AdvancedGroupStub],
         },
       })
       .compileComponents();
@@ -399,5 +398,24 @@ describe('OrchestrationSettingsComponent', () => {
     expect(
       element.querySelector('[data-testid="providers-commit-feedback"]'),
     ).toBeNull();
+  });
+
+  it('reads no stored setting on a paired phone and says where the values are', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'settings:set');
+    await render();
+    const band = fixture.debugElement.query(
+      By.directive(PtahInstrumentBandComponent),
+    ).componentInstance as PtahInstrumentBandComponent;
+
+    expect(call).not.toHaveBeenCalled();
+    expect(band.loading()).toBe(false);
+    expect(band.segments()).toEqual([
+      expect.objectContaining({ id: 'prompt-cache', value: '1 hour' }),
+      ...['session-budget', 'routing', 'close-rotation', 'limits'].map((id) =>
+        expect.objectContaining({ id, value: 'Desktop only', tone: 'idle' }),
+      ),
+    ]);
   });
 });

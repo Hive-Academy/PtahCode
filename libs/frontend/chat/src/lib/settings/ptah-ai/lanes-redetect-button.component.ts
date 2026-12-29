@@ -27,6 +27,7 @@ const DETECT_FAILED =
   host: { class: 'inline-flex shrink-0' },
   template: `
     <button
+      class="compact:!min-h-11 compact:!min-w-11"
       type="button"
       ptahIconButton
       size="xs"

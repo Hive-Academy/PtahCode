@@ -129,7 +129,8 @@ async function closeWizard(page: Page): Promise<void> {
     .locator('[data-testid="wizard-cancel"]')
     .click({ timeout: 5000 })
     .catch(() => undefined);
-  const discardConfirm = page.getByRole('dialog', { name: 'Discard this setup?' })
+  const discardConfirm = page
+    .getByRole('dialog', { name: 'Discard this setup?' })
     .locator('[data-testid="wizard-discard-confirm"]');
   // A synchronous `.count()` right after the click races Angular's own
   // re-render: when a draft is present the dialog opens asynchronously,
@@ -318,7 +319,9 @@ const providersAuth: readonly ReachabilityEntry[] = [
     status: 'present',
     reach: async (page) => {
       const step = await openBlankWizard(page);
-      await visibleEnabled(step.locator('[data-provider="openrouter"] input[type="radio"]'));
+      await visibleEnabled(
+        step.locator('[data-provider="openrouter"] input[type="radio"]'),
+      );
       await closeWizard(page);
     },
   },
@@ -1059,8 +1062,12 @@ const other: readonly ReachabilityEntry[] = [
       await advancedTab(page);
       const section = page.locator('[data-testid="data-section"]');
       await expect(section).toContainText('Import & export');
-      await visibleEnabled(section.getByRole('button', { name: 'Export settings' }));
-      await visibleEnabled(section.getByRole('button', { name: 'Import settings' }));
+      await visibleEnabled(
+        section.getByRole('button', { name: 'Export settings' }),
+      );
+      await visibleEnabled(
+        section.getByRole('button', { name: 'Import settings' }),
+      );
     },
   },
   {
@@ -1232,7 +1239,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
           await panel.locator('[data-testid="advanced-check"]').click();
           await expect(
             page.locator('[data-testid="settings-toast-message"]'),
-          ).toContainText('Endpoint verified');
+          ).toContainText('the models path is not tested');
           await save.click();
           await expectCall(page, before, 'provider:updateCustomEntry', {
             id: 'sovereigneg',
@@ -1370,8 +1377,12 @@ const regressedUx: readonly ReachabilityEntry[] = [
       await expect(step.locator('[data-provider]')).not.toHaveCount(0);
       const search = step.locator('[data-testid="wizard-provider-search"]');
       await search.fill('no-such-provider');
-      await expect(step.locator('[data-testid="wizard-provider-no-match"]')).toContainText('No providers match');
-      await step.getByRole('button', { name: 'Clear search', exact: true }).click();
+      await expect(
+        step.locator('[data-testid="wizard-provider-no-match"]'),
+      ).toContainText('No providers match');
+      await step
+        .getByRole('button', { name: 'Clear search', exact: true })
+        .click();
       await expect(search).toBeFocused();
       await expect(step.locator('[data-provider]')).not.toHaveCount(0);
       await closeWizard(page);
@@ -1533,7 +1544,10 @@ const regressedUx: readonly ReachabilityEntry[] = [
     status: 'restored',
     reach: (page) =>
       withAuthStatus(page, { hasApiKey: true }, async () => {
-        const tab = await credentialsOf(page, CONNECTION_DISPLAY_NAMES.anthropic);
+        const tab = await credentialsOf(
+          page,
+          CONNECTION_DISPLAY_NAMES.anthropic,
+        );
         await expect(
           tab.locator('[data-testid="credentials-key-mask"]'),
         ).toBeVisible();
@@ -1547,7 +1561,10 @@ const regressedUx: readonly ReachabilityEntry[] = [
     status: 'restored',
     reach: async (page) => {
       try {
-        const cli = await credentialsOf(page, CONNECTION_DISPLAY_NAMES['claude-cli']);
+        const cli = await credentialsOf(
+          page,
+          CONNECTION_DISPLAY_NAMES['claude-cli'],
+        );
         await expect(
           cli.locator('[data-testid="credentials-cli"]'),
         ).toContainText('npm install -g @anthropic-ai/claude-code');
@@ -1555,7 +1572,10 @@ const regressedUx: readonly ReachabilityEntry[] = [
           cli.locator('[data-testid="credentials-copy-login"]'),
         );
         await closeConnectionDrawer(page);
-        const codex = await credentialsOf(page, CONNECTION_DISPLAY_NAMES['openai-codex']);
+        const codex = await credentialsOf(
+          page,
+          CONNECTION_DISPLAY_NAMES['openai-codex'],
+        );
         await expect(
           codex.locator('[data-testid="credentials-codex-copy"]'),
         ).toContainText('Codex CLI sign-in');
@@ -1653,7 +1673,9 @@ const regressedUx: readonly ReachabilityEntry[] = [
         'connection-overview',
         async (panel) => {
           await expect(
-            card(page, CONNECTION_DISPLAY_NAMES['openai-codex']).locator('[data-testid="used-by-count"]'),
+            card(page, CONNECTION_DISPLAY_NAMES['openai-codex']).locator(
+              '[data-testid="used-by-count"]',
+            ),
           ).toHaveText('Used by 2');
           await expect(
             panel.locator('[data-used-by="codex-cli"]'),

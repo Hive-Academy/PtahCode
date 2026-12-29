@@ -22,18 +22,38 @@ import {
   viewChild,
 } from '@angular/core';
 import { LucideAngularModule, Check, Star, Cpu } from 'lucide-angular';
-import { LlmProviderStateService } from '@ptah-extension/core';
+import { LlmProviderStateService, VSCodeService } from '@ptah-extension/core';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
-import { PtahButtonDirective, PtahRichSelectComponent, PtahBadgeDirective, PtahFieldComponent, PtahFormSectionComponent, PtahSkeletonComponent } from '@ptah-extension/ui';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
+import {
+  PtahButtonDirective,
+  PtahRichSelectComponent,
+  PtahBadgeDirective,
+  PtahFieldComponent,
+  PtahFormSectionComponent,
+  PtahSkeletonComponent,
+} from '@ptah-extension/ui';
 
-export const COULD_NOT_SAVE_LM_MODEL = 'Could not save the VS Code language model.';
-export const COULD_NOT_SET_DEFAULT_PROVIDER = 'Could not set the default provider.';
+export const COULD_NOT_SAVE_LM_MODEL =
+  'Could not save the VS Code language model.';
+export const COULD_NOT_SET_DEFAULT_PROVIDER =
+  'Could not set the default provider.';
 
 @Component({
   selector: 'ptah-vscode-lm-config',
   standalone: true,
-  imports: [SettingsBusyDisabledDirective, LucideAngularModule, PtahButtonDirective, PtahRichSelectComponent, PtahBadgeDirective, PtahFieldComponent, PtahFormSectionComponent, PtahSkeletonComponent],
+  imports: [
+    SettingsBusyDisabledDirective,
+    DesktopOnlyNoticeComponent,
+    LucideAngularModule,
+    PtahButtonDirective,
+    PtahRichSelectComponent,
+    PtahBadgeDirective,
+    PtahFieldComponent,
+    PtahFormSectionComponent,
+    PtahSkeletonComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -50,58 +70,86 @@ export const COULD_NOT_SET_DEFAULT_PROVIDER = 'Could not set the default provide
         data-glass-surface="content"
       >
         <!-- Provider header row -->
-        <div class="flex items-center justify-between gap-[var(--ptah-gap-field)] mb-[var(--ptah-gap-controls)]">
-          <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]">
+        <div
+          class="flex items-center justify-between gap-[var(--ptah-gap-field)] mb-[var(--ptah-gap-controls)]"
+        >
+          <div
+            class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]"
+          >
             <h2 id="vscode-lm-heading" class="sr-only">
               {{ provider.displayName }}
             </h2>
             @if (provider.provider === llmState.defaultProvider()) {
               <span
-                ptahBadge appearance="outline" size="xs" class="text-base-content"
+                ptahBadge
+                appearance="outline"
+                size="xs"
+                class="text-base-content"
                 aria-label="Default provider"
               >
-                <lucide-angular [img]="StarIcon" class="w-3 h-3 text-primary shrink-0" aria-hidden="true" />
+                <lucide-angular
+                  [img]="StarIcon"
+                  class="w-3 h-3 text-primary shrink-0"
+                  aria-hidden="true"
+                />
                 Default
               </span>
             }
             <span
-              ptahBadge appearance="outline" size="xs" class="text-base-content"
+              ptahBadge
+              appearance="outline"
+              size="xs"
+              class="text-base-content"
               aria-label="Provider configured"
             >
-              <lucide-angular [img]="CheckIcon" class="w-3 h-3 text-success shrink-0" aria-hidden="true" />
+              <lucide-angular
+                [img]="CheckIcon"
+                class="w-3 h-3 text-success shrink-0"
+                aria-hidden="true"
+              />
               Configured
             </span>
           </div>
 
           <!-- Set as Default button (A36) -->
           @if (provider.provider !== llmState.defaultProvider()) {
-            <button
-              type="button"
-              ptahButton size="xs"
-              (click)="onSetDefault()"
-              [busy]="saving()"
-              aria-label="Set VS Code LM as default provider"
-              data-testid="vscode-lm-set-default"
-            >
-              Set as Default
-            </button>
+            @if (canSetDefault()) {
+              <button
+                type="button"
+                ptahButton
+                size="xs"
+                (click)="onSetDefault()"
+                [busy]="saving()"
+                aria-label="Set VS Code LM as default provider"
+                data-testid="vscode-lm-set-default"
+              >
+                Set as Default
+              </button>
+            } @else {
+              <ptah-desktop-only-notice
+                text="Set the default provider in the desktop app."
+                data-testid="vscode-lm-desktop-only"
+              />
+            }
           }
         </div>
 
         <!-- Model selection dropdown (A34) -->
-        <div class="flex items-center gap-[var(--ptah-gap-controls)] mt-[var(--ptah-gap-label)] min-w-0">
+        <div
+          class="flex items-center gap-[var(--ptah-gap-controls)] mt-[var(--ptah-gap-label)] min-w-0"
+        >
           @if (vsCodeModels().length > 0) {
             <ptah-field label="Model" class="min-w-0 flex-1">
-            <ptah-select
-              triggerId="vscode-lm-model"
-              [options]="modelOptions()"
-              [value]="currentModelId()"
-              (valueChange)="onVsCodeModelSelect($event ?? '')"
-              [disabled]="saving() || savingModel()"
-              label="VS Code LM model"
-              aria-label="VS Code LM model"
-              data-testid="vscode-lm-model-select"
-            />
+              <ptah-select
+                triggerId="vscode-lm-model"
+                [options]="modelOptions()"
+                [value]="currentModelId()"
+                (valueChange)="onVsCodeModelSelect($event ?? '')"
+                [disabled]="saving() || savingModel()"
+                label="VS Code LM model"
+                aria-label="VS Code LM model"
+                data-testid="vscode-lm-model-select"
+              />
             </ptah-field>
             @if (savingModel()) {
               <ptah-skeleton shape="lines" [lines]="1" />
@@ -122,17 +170,21 @@ export const COULD_NOT_SET_DEFAULT_PROVIDER = 'Could not set the default provide
 
         <!-- Capabilities (A35) -->
         @if (provider.capabilities.length > 0) {
-          <div class="flex flex-wrap gap-[var(--ptah-gap-label)] mt-[var(--ptah-gap-controls)]">
+          <div
+            class="flex flex-wrap gap-[var(--ptah-gap-label)] mt-[var(--ptah-gap-controls)]"
+          >
             @for (cap of provider.capabilities; track cap) {
               <span
-                ptahBadge appearance="outline" size="xs" class="text-base-content"
+                ptahBadge
+                appearance="outline"
+                size="xs"
+                class="text-base-content"
               >
                 {{ formatCapability(cap) }}
               </span>
             }
           </div>
         }
-
       </ptah-form-section>
     }
   `,
@@ -141,6 +193,11 @@ export class VscodeLmConfigComponent implements OnInit {
   private readonly modelSelect = viewChild(PtahRichSelectComponent);
   readonly llmState = inject(LlmProviderStateService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
+
+  private readonly vscode = inject(VSCodeService);
+  protected readonly canSetDefault = computed(() =>
+    this.vscode.isAvailableRemotely('llm:setDefaultProvider'),
+  );
 
   /** Emitted when the VS Code LM model selection changes (so parent can refresh agent detection, A37) */
   readonly modelChanged = output<void>();
@@ -176,14 +233,23 @@ export class VscodeLmConfigComponent implements OnInit {
   });
 
   /** Currently active model id: the in-flight write, else a confirmed write, else provider.defaultModel. */
-  readonly currentModelId = computed(() =>
-    this.selectedModel() ?? this.confirmedModel() ?? this.vscodeLmProvider()?.defaultModel ?? '',
+  readonly currentModelId = computed(
+    () =>
+      this.selectedModel() ??
+      this.confirmedModel() ??
+      this.vscodeLmProvider()?.defaultModel ??
+      '',
   );
 
   /** Available VS Code LM models */
   readonly vsCodeModels = this.llmState.vsCodeModels;
 
-  readonly modelOptions = computed(() => this.vsCodeModels().map((model) => ({ value: model.id, label: model.displayName })));
+  readonly modelOptions = computed(() =>
+    this.vsCodeModels().map((model) => ({
+      value: model.id,
+      label: model.displayName,
+    })),
+  );
 
   async ngOnInit(): Promise<void> {
     await this.llmState.loadProviderStatus();
@@ -222,13 +288,16 @@ export class VscodeLmConfigComponent implements OnInit {
    * which leaves the provider list (and its old `defaultModel`) untouched: the written model is then kept as
    * the confirmed value until a later refresh replaces the list (N5).
    */
-  private async writeModel(modelId: string): Promise<{ ok: true } | { ok: false; message: string }> {
+  private async writeModel(
+    modelId: string,
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
     const providersBefore = this.llmState.providers();
     try {
       if (!(await this.llmState.setDefaultModel('vscode-lm', modelId))) {
         return { ok: false, message: COULD_NOT_SAVE_LM_MODEL };
       }
-      if (this.llmState.providers() === providersBefore) this.confirmedModel.set(modelId);
+      if (this.llmState.providers() === providersBefore)
+        this.confirmedModel.set(modelId);
       this.modelChanged.emit();
       return { ok: true };
     } catch {
@@ -237,7 +306,7 @@ export class VscodeLmConfigComponent implements OnInit {
   }
 
   async onSetDefault(): Promise<void> {
-    if (this.saving()) {
+    if (this.saving() || !this.canSetDefault()) {
       return;
     }
 
@@ -259,7 +328,8 @@ export class VscodeLmConfigComponent implements OnInit {
       undo: previousDefault
         ? async () => {
             try {
-              const success = await this.llmState.setDefaultProvider(previousDefault);
+              const success =
+                await this.llmState.setDefaultProvider(previousDefault);
               if (success) {
                 return { ok: true };
               }

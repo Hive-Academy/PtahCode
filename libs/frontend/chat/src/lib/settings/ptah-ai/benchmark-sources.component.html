@@ -21,25 +21,32 @@
       aria-label="Benchmark JSON file"
       (change)="selectFile(fileInput.files?.[0])"
     />
-    <button
-      id="benchmark-import"
-      type="button"
-      ptahButton
-      size="sm"
-      [variant]="preview() ? 'secondary' : 'primary'"
-      [disabled]="!ready() || count() >= limit"
-      [attr.aria-describedby]="count() >= limit ? 'benchmark-cap-note' : null"
-      [ptahBusyDisabled]="locked()"
-      (click)="choose(fileInput)"
-    >
-      <lucide-angular [img]="icons.Upload" aria-hidden="true" /> Import JSON
-    </button>
+    @if (canChange()) {
+      <button
+        id="benchmark-import"
+        type="button"
+        ptahButton
+        size="sm"
+        [variant]="preview() ? 'secondary' : 'primary'"
+        [disabled]="!ready() || count() >= limit"
+        [attr.aria-describedby]="count() >= limit ? 'benchmark-cap-note' : null"
+        [ptahBusyDisabled]="locked()"
+        (click)="choose(fileInput)"
+      >
+        <lucide-angular [img]="icons.Upload" aria-hidden="true" /> Import JSON
+      </button>
+    }
   </header>
   <p class="sr-only" role="status">{{ live() }}</p>
   @if (reading()) {
     <p class="muted" role="status">Checking benchmark file…</p>
   }
-  @if (!ready()) {
+  @if (!canChange()) {
+    <ptah-desktop-only-notice
+      text="See and change benchmark sources in the desktop app."
+      data-testid="benchmark-sources-desktop-only"
+    />
+  } @else if (!ready()) {
     @if (loading()) {
       <ptah-skeleton shape="lines" />
       <p class="muted" role="status">Loading benchmark sources…</p>

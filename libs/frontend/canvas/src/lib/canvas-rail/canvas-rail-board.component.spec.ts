@@ -4099,7 +4099,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       }
     });
 
-    it('opens sessions in the compact drawer and keeps the inline rail at medium and expanded widths', () => {
+    it('opens sessions in the drawer below expanded and keeps the inline rail at expanded width', () => {
       const prevMatchMedia = window.matchMedia;
       const fake = createFakeMatchMedia('compact');
       Object.defineProperty(window, 'matchMedia', {
@@ -4122,7 +4122,7 @@ describe('CanvasRailBoardComponent rendering', () => {
         document.body.appendChild(opener);
         const openerFocusSpy = jest.spyOn(opener, 'focus');
 
-        // Only compact has a drawer opener in the shell.
+        // Compact and medium have a drawer opener in the shell.
         expect(
           fixture.nativeElement.querySelector('ptah-canvas-rail'),
         ).toBeNull();
@@ -4149,12 +4149,13 @@ describe('CanvasRailBoardComponent rendering', () => {
         expect(navDrawer.isOpen()).toBe(false);
         expect(openerFocusSpy).toHaveBeenCalled();
 
+        // Medium keeps the rail in the drawer, so the chat gets the full width.
         fake.setBreakpoint('medium');
         fixture.detectChanges();
         expect(
           fixture.nativeElement.querySelector('ptah-canvas-rail'),
-        ).not.toBeNull();
-        expect(navDrawer.sessionListPortal()).toBeNull();
+        ).toBeNull();
+        expect(navDrawer.sessionListPortal()).not.toBeNull();
 
         fake.setBreakpoint('expanded');
         fixture.detectChanges();
@@ -4232,7 +4233,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       }
     });
 
-    it('hides the empty-board Sessions tab in compact and restores it at medium', () => {
+    it('hides the empty-board Sessions tab below expanded and restores it at expanded', () => {
       const prevMatchMedia = window.matchMedia;
       const fake = createFakeMatchMedia('compact');
       Object.defineProperty(window, 'matchMedia', {
@@ -4250,7 +4251,7 @@ describe('CanvasRailBoardComponent rendering', () => {
         fixture.detectChanges();
         expect(
           fixture.nativeElement.querySelector('[data-sessions-tab]'),
-        ).not.toBeNull();
+        ).toBeNull();
 
         fake.setBreakpoint('expanded');
         fixture.detectChanges();
