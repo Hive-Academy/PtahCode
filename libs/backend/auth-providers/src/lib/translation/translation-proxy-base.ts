@@ -89,6 +89,14 @@ export interface TranslationProxyConfig {
   responsesPath?: string;
   /** Native providers retain their versioned base when this suffix is appended. */
   messagesPath?: string;
+  /**
+   * Opt-in Chat Completions streaming hardening for local/custom
+   * OpenAI-compatible upstreams: tool-call arguments are validated before the
+   * SDK sees them, and every stream end (including an upstream error or an
+   * abrupt close) emits `message_delta` + `message_stop`. Unset keeps the
+   * legacy behavior byte-for-byte.
+   */
+  hardenToolCallStreaming?: boolean;
 }
 
 // Native providers can add fields and block types without a translator release.
@@ -855,8 +863,25 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       isRetry,
       timing,
       apiLabel: 'API',
-      onStreamingSuccess: (proxyRes, clientRes, model, reqId) =>
-        this.handleStreamingResponse(proxyRes, clientRes, model, reqId),
+      // The hardened handler writes its own message_delta/message_stop on an
+      // upstream failure, so the shared lifecycle must not destroy `res` first.
+      streamingOwnsUpstreamFailure:
+        this.config.hardenToolCallStreaming === true,
+      onStreamingSuccess: (
+        proxyRes,
+        clientRes,
+        model,
+        reqId,
+        _onUsage,
+        onTranslationError,
+      ) =>
+        this.handleStreamingResponse(
+          proxyRes,
+          clientRes,
+          model,
+          reqId,
+          onTranslationError,
+        ),
       onNonStreamingSuccess: (proxyRes, clientRes, model, reqId) =>
         this.handleNonStreamingResponse(proxyRes, clientRes, model, reqId),
       retryFn: (retry) =>
@@ -1643,16 +1668,76 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     res: http.ServerResponse,
     model: string,
     requestId: string,
-  ): void {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-      'Transfer-Encoding': 'chunked',
+    onTranslationError?: () => void,
+  ): void | Promise<void> {
+    const hardened = this.config.hardenToolCallStreaming === true;
+    let headersCommitted = false;
+    const commitHeaders = (): void => {
+      if (headersCommitted) return;
+      headersCommitted = true;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'Transfer-Encoding': 'chunked',
+      });
+    };
+    // Hardened streams commit the 200 only with the first client-visible
+    // event, so an upstream that fails before sending anything is reported
+    // as an error rather than as an empty successful turn.
+    if (!hardened) {
+      commitHeaders();
+    }
+    const translator = new OpenAIResponseTranslator(model, requestId, {
+      hardenToolCalls: hardened,
     });
-
-    const translator = new OpenAIResponseTranslator(model, requestId);
     let buffer = '';
+    const canWrite = (): boolean => !res.destroyed && !res.writableEnded;
+    const writeEvent = (event: string): void => {
+      if (hardened) {
+        if (!canWrite()) return;
+        commitHeaders();
+      }
+      res.write(event);
+    };
+    // Hardened only: the caller (`forwardToApi`, with
+    // `streamingOwnsUpstreamFailure`) waits on this promise, so every way the
+    // upstream can stop (end, error, premature close) must settle it after
+    // the terminal events are written.
+    let settleHardened: (() => void) | undefined;
+    const hardenedDone = hardened
+      ? new Promise<void>((resolve) => {
+          settleHardened = resolve;
+        })
+      : undefined;
+    /**
+     * @param abnormal - The upstream errored or closed early: open tool calls
+     *   are reported as failed, never emitted as executable `tool_use`.
+     */
+    const closeHardened = (abnormal: boolean): void => {
+      if (abnormal && !headersCommitted) {
+        if (canWrite()) {
+          sendErrorResponse(
+            res,
+            502,
+            'api_error',
+            `${this.config.name} API connection closed before any response was streamed`,
+          );
+        }
+        // The client got an error, so the shared timing must not record success.
+        onTranslationError?.();
+        settleHardened?.();
+        return;
+      }
+      for (const event of translator.finalize({ abnormal })) {
+        writeEvent(event);
+      }
+      if (canWrite()) {
+        commitHeaders();
+        res.end();
+      }
+      settleHardened?.();
+    };
 
     proxyRes.setEncoding('utf8');
 
@@ -1671,7 +1756,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
         if (data === '[DONE]') {
           const finalEvents = translator.finalize();
           for (const event of finalEvents) {
-            res.write(event);
+            writeEvent(event);
           }
           continue;
         }
@@ -1679,7 +1764,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
           const openaiChunk = JSON.parse(data);
           const anthropicEvents = translator.translateChunk(openaiChunk);
           for (const event of anthropicEvents) {
-            res.write(event);
+            writeEvent(event);
           }
         } catch {
           this.logger.warn(
@@ -1695,6 +1780,31 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     });
 
     proxyRes.on('end', () => {
+      if (hardened) {
+        const trimmed = buffer.trim();
+        if (trimmed.startsWith('data: ') && trimmed.slice(6) !== '[DONE]') {
+          try {
+            const openaiChunk = JSON.parse(trimmed.slice(6));
+            for (const event of translator.translateChunk(openaiChunk)) {
+              writeEvent(event);
+            }
+          } catch {
+            // degradation-audit: optional-capability - a garbled trailing
+            // fragment is skipped so the stream still reaches finalize().
+            this.logger.warn(
+              `${this.logPrefix} [${requestId}] Failed to parse trailing SSE chunk: ${trimmed.substring(
+                0,
+                100,
+              )}`,
+            );
+          }
+        }
+        closeHardened(false);
+        this.logger.debug(
+          `${this.logPrefix} [${requestId}] Streaming response complete`,
+        );
+        return;
+      }
       if (buffer.trim()) {
         const trimmed = buffer.trim();
         if (trimmed.startsWith('data: ') && trimmed.slice(6) !== '[DONE]') {
@@ -1716,8 +1826,23 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       this.logger.error(
         `${this.logPrefix} [${requestId}] Stream error: ${err.message}`,
       );
+      if (hardened) {
+        closeHardened(true);
+        return;
+      }
       res.end();
     });
+
+    if (hardened) {
+      proxyRes.on('close', () => {
+        if (proxyRes.complete) return;
+        this.logger.warn(
+          `${this.logPrefix} [${requestId}] Upstream stream closed before completion`,
+        );
+        closeHardened(true);
+      });
+    }
+    return hardenedDone;
   }
 
   /**

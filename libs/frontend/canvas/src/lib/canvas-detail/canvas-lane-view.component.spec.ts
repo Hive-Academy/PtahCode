@@ -340,6 +340,26 @@ describe('CanvasLaneViewComponent', () => {
     expect(composerSlot?.hasAttribute('sessionComposer')).toBe(true);
     expect(composerSlot?.parentElement).toBe(layout);
     expect(scroller?.contains(input)).toBe(false);
+    expect(scroller?.classList.contains('compact:min-w-0')).toBe(true);
+    expect(scroller?.classList.contains('flex-1')).toBe(true);
+    expect(composerSlot?.classList.contains('compact:w-full')).toBe(true);
+    expect(
+      composerSlot?.classList.contains(
+        'compact:pb-[env(safe-area-inset-bottom,0px)]',
+      ),
+    ).toBe(true);
+    expect(
+      composerSlot?.classList.contains(
+        'compact:[&_textarea]:!max-h-[clamp(60px,20dvh,96px)]',
+      ),
+    ).toBe(true);
+    for (const utility of [
+      'compact:[&_.ptah-composer-toolbar]:flex-wrap',
+      'compact:[&_.ptah-composer-toolbar-end]:ml-auto',
+      "compact:[&_[role='group']]:h-auto",
+    ]) {
+      expect(composerSlot?.classList.contains(utility)).toBe(true);
+    }
     expect(input?.classList.contains('mx-auto')).toBe(true);
     expect(input?.classList.contains('w-[calc(100cqw-1.5rem)]')).toBe(true);
     expect(input?.classList.contains('sticky')).toBe(false);
@@ -713,6 +733,50 @@ describe('CanvasLaneViewComponent', () => {
     subagents.set(new Map([['task-tool', { ...sub, progress: 1 }]]));
     fixture.detectChanges();
     expect(findTabByIdAcrossWorkspaces).not.toHaveBeenCalled();
+  });
+
+  describe('back() focus target', () => {
+    async function backTo(markup: string): Promise<HTMLElement> {
+      const fixture = TestBed.createComponent(CanvasLaneViewComponent);
+      fixture.componentRef.setInput('tabId', 'tab');
+      fixture.componentRef.setInput('sessionId', 'owner');
+      fixture.componentRef.setInput('laneKey', 'orchestrator');
+      fixture.detectChanges();
+      const transcript = fixture.nativeElement.querySelector(
+        'ptah-canvas-detail-transcript',
+      ) as HTMLElement;
+      // The real transcript host is focusable (`tabindex="-1"`); this spec renders a stub.
+      transcript.tabIndex = -1;
+      transcript.innerHTML = markup;
+      fixture.componentInstance.back();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return document.activeElement as HTMLElement;
+    }
+
+    it('focuses the chat box of a plain transcript', async () => {
+      const focused = await backTo('<textarea id="chat"></textarea>');
+      expect(focused.id).toBe('chat');
+    });
+
+    it('skips the fields of the project page and focuses the chat box', async () => {
+      const focused = await backTo(
+        '<ptah-project-page-host>' +
+          '<ptah-project-page><textarea id="answer"></textarea>' +
+          '<div contenteditable="true" id="edit"></div></ptah-project-page>' +
+          '<ptah-session-embed><textarea id="chat"></textarea></ptah-session-embed>' +
+          '</ptah-project-page-host>',
+      );
+      expect(focused.id).toBe('chat');
+    });
+
+    it('focuses the transcript itself when only page fields exist', async () => {
+      const focused = await backTo(
+        '<ptah-project-page-host><ptah-project-page><textarea id="answer"></textarea></ptah-project-page></ptah-project-page-host>',
+      );
+      expect(focused.id).not.toBe('answer');
+      expect(focused.tagName.toLowerCase()).toBe('ptah-canvas-detail-transcript');
+    });
   });
 
   it('opens the store-backed lane and returns to the orchestrator on Escape', () => {

@@ -161,6 +161,39 @@ describe('SpriteCache voice halo', () => {
     expect(cache.getVoiceHalo(request)).not.toBe(first);
     expect(createCanvas).toHaveBeenCalledTimes(3);
   });
+
+  it('releases bodies, halos, and voice halos on dispose while prune keeps the active voice halo', () => {
+    const { cache } = fixture();
+    const req = request();
+    const departed = {
+      ...req,
+      node: { ...req.node, id: 'departed', state: 'completed' as const },
+    };
+    const voiceRequest = {
+      theme: 'dark' as const,
+      paletteName: 'stone',
+      palette: { lit: '#fff', mid: '#aaa', dark: '#333', rim: '#fdc' },
+      dpr: 1,
+    };
+    const body = cache.get(req);
+    const departedBody = cache.get(departed);
+    const halo = cache.getHalo(req);
+    const voiceHalo = cache.getVoiceHalo(voiceRequest);
+    cache.prune(new Set([req.node.id]));
+    expect([departedBody.width, departedBody.height]).toEqual([0, 0]);
+    expect(body.width).toBeGreaterThan(0);
+    expect(halo.width).toBeGreaterThan(0);
+    expect(voiceHalo.width).toBeGreaterThan(0);
+    expect(voiceHalo.height).toBeGreaterThan(0);
+    expect(cache.getVoiceHalo(voiceRequest)).toBe(voiceHalo);
+    cache.dispose();
+    expect([body.width, body.height]).toEqual([0, 0]);
+    expect([halo.width, halo.height]).toEqual([0, 0]);
+    expect([voiceHalo.width, voiceHalo.height]).toEqual([0, 0]);
+    const rebuilt = cache.getVoiceHalo(voiceRequest);
+    expect(rebuilt).not.toBe(voiceHalo);
+    expect(rebuilt.width).toBeGreaterThan(0);
+  });
 });
 
 function request(): SpriteRequest {

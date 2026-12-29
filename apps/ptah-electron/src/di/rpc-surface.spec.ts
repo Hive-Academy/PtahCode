@@ -34,16 +34,20 @@ import {
  */
 
 import {
+  AuthRpcHandlers,
+  PI_SETTINGS_PORT,
+  runWithRpcSource,
   deriveRpcSurface,
   resolveRpcHandlerPlan,
   RPC_HANDLER_MANIFEST,
 } from '@ptah-extension/rpc-handlers';
 
 import { createElectronRpcHostProfile } from '../rpc-host-profile';
+import { KNOWLEDGE_COMPOSED } from './knowledge-composed';
 
 describe('Electron RPC surface', () => {
   const container = {
-    isRegistered: jest.fn(() => false),
+    isRegistered: jest.fn((token: unknown) => token === KNOWLEDGE_COMPOSED),
     resolve: jest.fn(),
   } as unknown as Parameters<typeof createElectronRpcHostProfile>[0];
   const logger = {
@@ -64,9 +68,29 @@ describe('Electron RPC surface', () => {
     expect(surface.excluded).toEqual([]);
   });
 
+  it('turns knowledge off for the run when it was not composed', () => {
+    const failed = {
+      isRegistered: jest.fn(() => false),
+      resolve: jest.fn(),
+    } as unknown as Parameters<typeof createElectronRpcHostProfile>[0];
+    const failedSurface = deriveRpcSurface(
+      createElectronRpcHostProfile(failed, logger),
+    );
+    expect(
+      failedSurface.registered.some((m) => m.startsWith('knowledge:')),
+    ).toBe(false);
+    expect(surface.registered.some((m) => m.startsWith('knowledge:'))).toBe(
+      true,
+    );
+  });
+
   it('serves the routing evidence RPC on Electron', () => {
     expect(surface.registered).toContain('agent:getRoutingEvidence');
-    expect(EXPECTED_RESOLVABLE_TOKENS.some(([name]) => name === 'ROUTING_EVIDENCE_SERVICE')).toBe(true);
+    expect(
+      EXPECTED_RESOLVABLE_TOKENS.some(
+        ([name]) => name === 'ROUTING_EVIDENCE_SERVICE',
+      ),
+    ).toBe(true);
   });
 
   it('serves bound guidance and generation recovery methods', () => {
@@ -148,8 +172,8 @@ describe('Electron RPC surface', () => {
   });
 
   it.each([false, true])(
-    'registers the Machines handler and reporter through Electron DI (packaged=%s)',
-    (isPackaged) => {
+    'registers the Machines and Pi settings handlers through Electron DI (packaged=%s)',
+    async (isPackaged) => {
       const scoped = rootContainer.createChildContainer();
       const resourcesPath = '/opt/Ptah resources/resources';
       const originalResourcesPath = Object.getOwnPropertyDescriptor(
@@ -228,6 +252,59 @@ describe('Electron RPC surface', () => {
                 'apps/ptah-electron/src/activation/ssh-host-key-candidate.cjs',
               ),
         });
+        const pi = resolveRpcHandlerPlan(profile).find(
+          ({ key }) => key === 'host.piSettings',
+        );
+        if (!pi) throw new Error('Missing Pi settings handler');
+        registerMethod.mockClear();
+        scoped.resolve(pi.ctor).register();
+        expect(registerMethod).toHaveBeenCalledTimes(1);
+        const [[method, invokeSettings]] = registerMethod.mock.calls;
+        expect(method).toBe('provider:piSettings');
+        const read = () => invokeSettings({ action: 'read' });
+        await expect(
+          runWithRpcSource({ kind: 'desktop' }, read),
+        ).resolves.toMatchObject({
+          status: 'unavailable',
+          consent: false,
+        });
+        const settings = jest.fn().mockResolvedValue({ status: 'ready' });
+        scoped.register(PI_SETTINGS_PORT, { useValue: settings });
+        await expect(read()).rejects.toThrow('desktop window');
+        await expect(
+          runWithRpcSource(
+            { kind: 'remote', deviceId: 'device', clientId: 'client' },
+            read,
+          ),
+        ).rejects.toThrow('desktop window');
+        expect(settings).not.toHaveBeenCalled();
+        await expect(
+          runWithRpcSource({ kind: 'desktop' }, read),
+        ).resolves.toEqual({ status: 'ready' });
+        const invalidate = jest.fn();
+        scoped.register(AuthRpcHandlers, {
+          useValue: {
+            invalidateAuthStatusCache: invalidate,
+          } as unknown as AuthRpcHandlers,
+        });
+        const run = (action: string) =>
+          runWithRpcSource({ kind: 'desktop' }, () =>
+            invokeSettings({ action }),
+          );
+        await run('read');
+        await run('models');
+        expect(invalidate).not.toHaveBeenCalled();
+        await run('save');
+        await run('withdraw');
+        expect(invalidate).toHaveBeenCalledTimes(2);
+        settings.mockRejectedValueOnce(new Error('reply lost'));
+        await expect(run('save')).rejects.toThrow('reply lost');
+        expect(invalidate).toHaveBeenCalledTimes(3);
+        settings.mockRejectedValueOnce(new Error('invalid request'));
+        await expect(
+          runWithRpcSource({ kind: 'desktop' }, () => invokeSettings(null)),
+        ).rejects.toThrow('invalid request');
+        expect(invalidate).toHaveBeenCalledTimes(3);
         expect(on).not.toHaveBeenCalled();
         expect(handle).not.toHaveBeenCalled();
       } finally {
@@ -306,6 +383,23 @@ describe('Electron RPC surface', () => {
         'displayWindow:action',
       ]),
     );
+  });
+
+  it('serves exactly the Space connection and runtime methods', () => {
+    expect(
+      surface.registered.filter((method) => method.startsWith('space:')).sort(),
+    ).toEqual([
+      'space:appRequest',
+      'space:bindSession',
+      'space:close',
+      'space:list',
+      'space:listConnections',
+      'space:navigateResult',
+      'space:open',
+      'space:removeConnection',
+      'space:reportState',
+      'space:saveConnection',
+    ]);
   });
 
   it('serves exactly the six Git window methods', () => {

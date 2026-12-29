@@ -610,6 +610,28 @@ describe('AuthRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('auth:getAuthStatus', () => {
+    it('round-trips the key revision independently of the subscription home', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      const status = () => call(h, 'auth:getAuthStatus');
+      expect(await status()).toMatchObject({
+        nativeApiKeyStatus: { 'codex-api': { status: 'missing', revision: 0 } },
+      });
+      expect(await call(h, 'auth:setApiKey', {
+        provider: 'codex', apiKey: 'fake-codex-key', expectedKeyRevision: 0,
+      })).toEqual({ success: true });
+      expect(await status()).toMatchObject({
+        nativeApiKeyStatus: { 'codex-api': { status: 'saved', revision: 1 } },
+      });
+      expect(await call(h, 'auth:deleteStoredKey', {
+        providerId: 'codex', expectedKeyRevision: 1,
+      })).toEqual({ success: true });
+      expect(await status()).toMatchObject({
+        nativeApiKeyStatus: { 'codex-api': { status: 'missing', revision: 2 } },
+        codexHome: { revision: 1 },
+      });
+    });
+
     it.each([undefined, 'openai-codex', 'codex-api'])(
       'projects the host revision for %s',
       async (providerId) => {

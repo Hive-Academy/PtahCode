@@ -378,12 +378,12 @@ describe('SurfaceRouterService', () => {
     async (id) => {
       const service = createService();
 
-      await expect(service.navigateToSurface(id)).resolves.toBe('navigated');
+      await expect(service.navigateToSurface(id, id === 'space' ? ['sample:open'] : [])).resolves.toBe('navigated');
 
       expect(service.currentSurface()).toBe(id);
       // Thoth's bare root redirects to its default tab, as in production.
       expect(TestBed.inject(Router).url).toBe(
-        id === 'thoth' ? '/thoth/memory' : `/${id}`,
+        id === 'thoth' ? '/thoth/memory' : id === 'space' ? '/spaces/sample:open' : `/${id}`,
       );
     },
   );

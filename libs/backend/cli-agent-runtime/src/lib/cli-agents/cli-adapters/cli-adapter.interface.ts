@@ -140,6 +140,8 @@ export interface ClaudeCliAdapterContract extends Omit<
 
 export interface ClaudeCliCommandOptions extends CliCommandOptions {
   readonly parentSessionId?: string;
+  /** The lane was started by a child session below yolo; it gets the child table. */
+  readonly limitedByChild?: boolean;
   /** Selection only: never an environment bag or a caller-certified route. */
   readonly accountAdmission?: import('@ptah-extension/auth-providers-tokens').ClaudeAccountAdmissionRequest;
   /** Images of a cold resume's first turn (`SpawnAgentRequest.turnImages`). */
@@ -561,4 +563,6 @@ export interface CliAdapter {
  */
 export interface CodexAdapterFactory {
   create(): CliAdapter;
+  /** Optional until the host can bind a dedicated API-key lane. */
+  createApi?(): CliAdapter;
 }

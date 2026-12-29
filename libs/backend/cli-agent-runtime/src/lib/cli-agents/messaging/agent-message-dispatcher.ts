@@ -413,7 +413,8 @@ export function classifyAttemptFailure(
   }
   if (error instanceof LaneAccountResumeError)
     return { reason: 'account_refused', patch: { state: 'failed', reason: 'account_refused', ...undo } };
-  if (error instanceof LaneResumeError && (error.code === 'blocked-command' || error.code === 'turn-input-refused'))
+  if (error instanceof LaneResumeError && (error.code === 'blocked-command' ||
+      error.code === 'turn-input-refused' || error.code === 'attachment-unavailable'))
     return { reason: 'turn-input-unsupported',
       patch: { state: 'failed', reason: 'turn-input-unsupported', lastError: error.message.slice(0, 200), ...undo } };
   if (error instanceof LaneResumeError && error.code === 'turn-settings-refused')

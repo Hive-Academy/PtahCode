@@ -129,6 +129,7 @@ export class ContextStageRunner {
     check();
     return { attemptRoot: paths.root, baseSha, incrementalScope: scope,
       coverage: [!incrementalDiff && diff?.truncated ? 'diff-truncated' : 'diff-complete', ...(diff ? [] : ['diff-full-unavailable']),
+      ...(context.truncatedSymbols.length ? ['callers-truncated'] : []),
       `dependencies:${dependency.status}`, ...checks.map((check) => `${check.name}:${check.status}`)],
       promptInput: { headSha: claim.headSha, title: text?.title ?? '', body: text?.body ?? '', diff: reviewPatch, comments: '', fileContent: JSON.stringify(context.callers),
         deterministicEvidence: JSON.stringify({ context, checks, incrementalScope: scope, sourceChecksum: source.checksum }),

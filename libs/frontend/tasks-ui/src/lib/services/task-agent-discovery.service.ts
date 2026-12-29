@@ -18,6 +18,7 @@ const ORCHESTRATOR_TARGET: TaskAgentTarget = {
  */
 const CLI_DISPLAY_NAMES: Readonly<Record<CliType | 'claude', string>> = {
   codex: 'Codex',
+  'codex-api': 'Codex (API)',
   copilot: 'Copilot',
   cursor: 'Cursor',
   antigravity: 'Antigravity',

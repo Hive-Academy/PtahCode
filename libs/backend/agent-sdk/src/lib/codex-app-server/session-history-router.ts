@@ -14,6 +14,7 @@ import {
   projectCodexCarryOverTranscript,
   type CodexCarryOverTail,
 } from './codex-carry-over-projector';
+import { projectProviderSessionCarryOverTranscript } from './provider-session-carry-over-projector';
 
 /** Turn and page caps of one bounded native carry-over read. */
 export type NativeCarryOverBound = Parameters<CodexHistoryReader['readHistoryTail']>[2];
@@ -139,7 +140,9 @@ export class SessionHistoryRouter {
   /**
    * The bounded transcript a provider carry-over renders. A Claude session
    * reads its JSONL tail. A native session reads its newest root turns through
-   * the host port's `readHistoryTail`, never the full `readHistory`.
+   * the host port's `readHistoryTail`, never the full `readHistory`. A provider
+   * session replays through its host port, which has no tail read: `tailBytes`
+   * then bounds the characters of prose kept from that replay.
    */
   async readCarryOverTranscript(
     sessionId: string,
@@ -149,8 +152,21 @@ export class SessionHistoryRouter {
     const session = await this.nativeSession(sessionId, workspacePath);
     if (!session)
       return this.getLegacy().readCarryOverTranscript(sessionId, workspacePath, options);
-    // Provider sessions have no bounded tail read yet; refuse before any read.
-    if (!options.nativeBound || session.kind === 'provider-session')
+    if (session.kind === 'provider-session') {
+      const { events } = await this.providerSessionHistory(
+        sessionId,
+        options.signal,
+      );
+      try {
+        return projectProviderSessionCarryOverTranscript(
+          events,
+          options.tailBytes,
+        );
+      } catch (error: unknown) {
+        throw new SessionHistoryRouteError('nativeReadFailed', error);
+      }
+    }
+    if (!options.nativeBound)
       throw new SessionHistoryRouteError('nativePortUnavailable');
     const tail = await this.nativeHistoryTail(
       session.metadata,

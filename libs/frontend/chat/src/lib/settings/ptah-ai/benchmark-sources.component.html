@@ -1,0 +1,388 @@
+<section
+  class="ptah-card benchmark-sources"
+  data-glass-surface="content"
+  aria-labelledby="benchmark-sources-heading"
+  data-testid="benchmark-sources"
+  [attr.aria-busy]="busy() || null"
+>
+  <header class="section-heading">
+    <div>
+      <h2 id="benchmark-sources-heading">Benchmark sources</h2>
+      <p class="muted">
+        Offline priors combined with local outcomes. Weights apply across
+        enabled sources.
+      </p>
+    </div>
+    <input
+      #fileInput
+      type="file"
+      hidden
+      accept=".json,application/json"
+      aria-label="Benchmark JSON file"
+      (change)="selectFile(fileInput.files?.[0])"
+    />
+    <button
+      id="benchmark-import"
+      type="button"
+      ptahButton
+      size="sm"
+      [variant]="preview() ? 'secondary' : 'primary'"
+      [disabled]="!ready() || count() >= limit"
+      [attr.aria-describedby]="count() >= limit ? 'benchmark-cap-note' : null"
+      [ptahBusyDisabled]="locked()"
+      (click)="choose(fileInput)"
+    >
+      <lucide-angular [img]="icons.Upload" aria-hidden="true" /> Import JSON
+    </button>
+  </header>
+  <p class="sr-only" role="status">{{ live() }}</p>
+  @if (reading()) {
+    <p class="muted" role="status">Checking benchmark file…</p>
+  }
+  @if (!ready()) {
+    @if (loading()) {
+      <ptah-skeleton shape="lines" />
+      <p class="muted" role="status">Loading benchmark sources…</p>
+    } @else {
+      <ptah-alert tone="error" [compact]="true" live="assertive">
+        Benchmark sources could not be read.
+        <button
+          alertAction
+          ptahButton
+          variant="ghost"
+          size="sm"
+          type="button"
+          (click)="reload()"
+        >
+          Retry
+        </button>
+      </ptah-alert>
+    }
+  } @else {
+    @if (unconfirmed()) {
+      <ptah-alert tone="warning" [compact]="true" live="off">
+        Could not confirm whether benchmark sources were saved. The list below
+        may be out of date.
+        <button
+          alertAction
+          ptahButton
+          variant="ghost"
+          size="sm"
+          type="button"
+          [busy]="loading()"
+          (click)="reload()"
+        >
+          Reload sources
+        </button>
+      </ptah-alert>
+    }
+    @if (override()) {
+      <ptah-alert tone="warning" [compact]="true"
+        >A local capability-seed.json override is active. It replaces Ptah's
+        packaged priors. Imported sources only fill gaps.</ptah-alert
+      >
+    }
+    @if (errors().length) {
+      <ptah-alert
+        tone="error"
+        [compact]="true"
+        live="assertive"
+        (keydown.escape)="dismiss()"
+      >
+        <h3 id="benchmark-preview" tabindex="-1">
+          Could not import file. Fix these issues and try again.
+        </h3>
+        <ul class="list-disc import-error-list">
+          @for (message of errors(); track $index) {
+            <li>{{ message }}</li>
+          }
+        </ul>
+        <div class="actions">
+          <button
+            ptahButton
+            variant="ghost"
+            size="sm"
+            type="button"
+            [ptahBusyDisabled]="locked()"
+            (click)="retry(fileInput)"
+          >
+            Choose another file
+          </button>
+          <button
+            ptahButton
+            variant="ghost"
+            size="sm"
+            type="button"
+            [ptahBusyDisabled]="busy()"
+            (click)="dismiss()"
+          >
+            Dismiss
+          </button>
+        </div>
+      </ptah-alert>
+    } @else if (preview(); as info) {
+      <section
+        class="ptah-card preview-panel"
+        data-variant="inset"
+        data-glass-surface="tile"
+        aria-labelledby="benchmark-preview"
+        (keydown.escape)="dismiss()"
+      >
+        <header class="section-heading">
+          <div class="actions">
+            <h3 id="benchmark-preview" tabindex="-1">Import preview</h3>
+            <span ptahBadge size="xs" tone="info">{{
+              info.target
+                ? 'Replaces: ' + info.target.document.name
+                : 'New source'
+            }}</span>
+          </div>
+          <button
+            ptahIconButton
+            variant="ghost"
+            size="sm"
+            type="button"
+            label="Close import preview"
+            [ptahBusyDisabled]="busy()"
+            (click)="dismiss()"
+          >
+            <lucide-angular [img]="icons.X" aria-hidden="true" />
+          </button>
+        </header>
+        <dl class="detail-list">
+          <dt>Source name</dt>
+          <dd>{{ info.document.name }}</dd>
+          <dt>Rows</dt>
+          <dd>{{ info.document.rows.length }}</dd>
+          <dt>Boards</dt>
+          <dd>{{ info.boards || 'None' }}</dd>
+          <dt>Models</dt>
+          <dd>{{ info.models }}</dd>
+          <dt>Task coverage</dt>
+          <dd>{{ info.tasks || 'None' }}</dd>
+          <dt>As-of range</dt>
+          <dd>{{ info.range }}</dd>
+          <dt>Registry size</dt>
+          <dd>{{ info.used }} KiB of {{ maxKiB }} KiB</dd>
+        </dl>
+        @if (info.target) {
+          <p class="muted">
+            Keeps this source's current enabled state and weight.
+          </p>
+        }
+        <p class="muted">
+          Stored locally in settings only. No live file link, cloud sync,
+          export, or network fetch. Reimport to update. Confirm you have rights
+          to use this data.
+        </p>
+        <div class="actions justify-end">
+          <button
+            ptahButton
+            variant="ghost"
+            size="sm"
+            type="button"
+            [ptahBusyDisabled]="busy()"
+            (click)="dismiss()"
+          >
+            Cancel
+          </button>
+          <button
+            ptahButton
+            variant="primary"
+            size="sm"
+            type="button"
+            [ptahBusyDisabled]="locked()"
+            [busy]="applying()"
+            (click)="apply()"
+          >
+            {{ info.target ? 'Replace source' : 'Add source' }}
+          </button>
+        </div>
+      </section>
+    }
+
+    <ul aria-label="Benchmark sources">
+      @for (row of rows(); track row.entry.id) {
+        @let entry = row.entry;
+        <li class="source-row">
+          <div class="source-main">
+            <input
+              #toggleInput
+              ptahToggle
+              size="sm"
+              type="checkbox"
+              [id]="'toggle-' + entry.id"
+              [attr.aria-label]="'Enable ' + row.name + ' benchmark source'"
+              [attr.aria-describedby]="'benchmark-meta-' + entry.id"
+              [checked]="entry.enabled"
+              [ptahBusyDisabled]="locked()"
+              (change)="toggle(entry, toggleInput)"
+            />
+            <div class="source-info">
+              <div class="actions">
+                <strong [class.text-base-content-muted]="!entry.enabled">{{
+                  row.name
+                }}</strong>
+                <span
+                  ptahBadge
+                  size="xs"
+                  [tone]="entry.kind === 'packaged' ? 'accent' : 'neutral'"
+                  >{{ entry.kind === 'packaged' ? 'Packaged' : 'Local' }}</span
+                >
+                @if (entry.enabled) {
+                  <span ptahBadge size="xs">{{ row.share }}% share</span>
+                } @else {
+                  <span ptahBadge size="xs" appearance="outline">Disabled</span>
+                }
+                @if (row.summary; as summary) {
+                  @if (summary.stale) {
+                    <span ptahBadge size="xs" tone="warn">Stale</span>
+                  }
+                  @if (summary.unmatchedCount) {
+                    <span ptahBadge size="xs" tone="warn"
+                      >Unmatched: {{ summary.unmatchedCount }}</span
+                    >
+                  }
+                } @else if (!row.loading) {
+                  <span ptahBadge size="xs" appearance="outline"
+                    >Status unavailable</span
+                  >
+                }
+              </div>
+              <p class="muted source-meta" [id]="'benchmark-meta-' + entry.id">
+                @if (row.size !== null) {
+                  {{ row.size }} {{ row.size === 1 ? 'row' : 'rows' }}
+                  @if (!row.size && entry.kind === 'packaged') {
+                    · Neutral priors until local evidence or an import is added
+                  } @else {
+                    @if (row.local; as local) {
+                      · {{ local.boardCount }}
+                      {{ local.boardCount === 1 ? 'board' : 'boards' }}
+                    }
+                    · {{ row.models }}
+                    {{ row.models === 1 ? 'model' : 'models' }}
+                    @if (row.tasks) {
+                      · {{ row.tasks }}
+                    }
+                    @if (row.size) {
+                      · As of {{ row.range }}
+                    }
+                  }
+                }
+                @if (!row.summary && entry.kind === 'packaged') {
+                  {{
+                    row.loading
+                      ? 'Loading coverage…'
+                      : 'Host did not report source coverage.'
+                  }}
+                }
+              </p>
+            </div>
+          </div>
+          <div
+            class="actions source-controls"
+            [class.local-controls]="entry.kind === 'local'"
+          >
+            @let error = invalid().has(entry.id);
+            <div class="weight-control">
+              <label class="weight-field" [for]="'benchmark-weight-' + entry.id"
+                >Weight
+                <input
+                  #weight
+                  ptahInput
+                  type="number"
+                  size="sm"
+                  tone="mono"
+                  step="any"
+                  class="weight-input"
+                  [id]="'benchmark-weight-' + entry.id"
+                  [label]="'Weight for ' + row.name"
+                  [attr.min]="min"
+                  [attr.max]="max"
+                  [value]="entry.weight"
+                  [invalid]="error"
+                  [attr.aria-describedby]="
+                    error ? 'weight-error-' + entry.id : null
+                  "
+                  [ptahBusyDisabled]="locked()"
+                  [readOnly]="locked()"
+                  (blur)="commitWeight(entry, weight)"
+                  (keydown.enter)="commitWeight(entry, weight)"
+                  (keydown.escape)="resetWeight(entry, weight)"
+                />
+              </label>
+              @if (error) {
+                <p
+                  class="text-xs text-state-err"
+                  role="alert"
+                  [id]="'weight-error-' + entry.id"
+                >
+                  Enter a weight from {{ min }} to {{ max }}.
+                </p>
+              }
+            </div>
+            @if (entry.kind === 'local' && confirmId() !== entry.id) {
+              <button
+                ptahButton
+                variant="ghost"
+                size="sm"
+                type="button"
+                [id]="'reimport-' + entry.id"
+                [attr.aria-label]="'Reimport ' + row.name"
+                [ptahBusyDisabled]="locked()"
+                (click)="choose(fileInput, entry)"
+              >
+                <lucide-angular [img]="icons.RefreshCw" aria-hidden="true" />
+                Reimport
+              </button>
+              <button
+                ptahButton
+                variant="ghost"
+                tone="muted-danger"
+                size="sm"
+                type="button"
+                [id]="'remove-' + entry.id"
+                [attr.aria-label]="'Remove ' + row.name"
+                [ptahBusyDisabled]="locked()"
+                (click)="confirmId.set(entry.id)"
+              >
+                <lucide-angular [img]="icons.Trash2" aria-hidden="true" />
+                Remove
+              </button>
+            }
+          </div>
+          @if (entry.kind === 'local' && confirmId() === entry.id) {
+            <ptah-inline-confirm
+              class="[&>span]:w-full [&>span]:justify-center [&>span>span]:basis-[var(--prompt-basis)] [&>span>span]:text-center"
+              tone="danger"
+              buttonSize="sm"
+              [message]="'Remove ' + row.name + '?'"
+              confirmLabel="Remove"
+              [busy]="locked()"
+              (confirm)="remove(entry)"
+              (cancelled)="cancelRemove(entry.id)"
+            />
+          }
+        </li>
+      }
+    </ul>
+    @if (!count()) {
+      <p class="muted">
+        No local sources imported yet. Import a JSON snapshot to combine your
+        own benchmark data with Ptah's priors.
+      </p>
+    }
+    @if (!total()) {
+      <ptah-alert tone="info" [compact]="true"
+        >All sources are disabled. Routing uses neutral priors and measured
+        local outcomes.</ptah-alert
+      >
+    }
+    <p class="muted" id="benchmark-cap-note">
+      {{ count() }} of {{ limit }} local sources
+      @if (count() >= limit) {
+        (limit reached). Remove a local source or reimport an existing one.
+      }
+    </p>
+  }
+</section>

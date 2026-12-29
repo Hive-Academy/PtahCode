@@ -56,7 +56,7 @@ export function outcomeFiguresFrom(
     }
     if (
       verdict === 'unverified' ||
-      ((byModelEffort || verdict === 'failed') && isExcludedFromRates(summary.failureClass))
+      ((byModelEffort || verdict !== 'delivered') && isExcludedFromRates(summary.failureClass))
     ) {
       continue;
     }

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2332_5b4f
-status: done
+status: in_progress
 type: FEATURE
 title: Raise Ptah MCP tool adoption in chat agents and CLI lanes
 depends_on: []

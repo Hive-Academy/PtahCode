@@ -147,6 +147,10 @@ export interface TrackedAgent {
    * quota and never sets `failureKind`.
    */
   rateLimitMatched?: boolean;
+  /** Provider transport failure matched in the current turn. */
+  infrastructureMatched?: boolean;
+  /** Bounded raw adapter stdout for the current turn, excluding host output. */
+  turnAdapterStdoutTail?: string;
   /**
    * Index into `accumulatedSegments` where the current turn's segments begin:
    * 0 at spawn, the segment count when a continuation starts. Keeps an

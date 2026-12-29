@@ -8,7 +8,7 @@
  *     loadAuthStatus
  *   - handleSessionIdResolved: direct tabId routing
  *   - handleSessionIdResolved: falls back to streaming/draft active tab
- *   - handleSessionIdResolved: warns when no tab found
+ *   - handleSessionIdResolved: logs at debug when no tab found
  *   - handleChatError: clears compaction state first
  *   - handleChatError: tabId routing wins
  *   - handleChatError: sessionId fallback when tabId absent
@@ -34,6 +34,7 @@ import {
   ProviderCarryOverService,
   type CarryOverClaim,
 } from '../provider-carry-over.service';
+import { UsageLimitNoticeStore } from '../usage-limit-notice.store';
 import type { TabState, StreamingState } from '@ptah-extension/chat-types';
 import { SessionId } from '@ptah-extension/shared';
 
@@ -96,6 +97,7 @@ describe('ChatLifecycleService', () => {
   let completeBindingMock: jest.Mock;
   let onChatErrorMock: jest.Mock;
   let warn: jest.SpyInstance;
+  let debug: jest.SpyInstance;
   let error: jest.SpyInstance;
   beforeEach(() => {
     tabs = [makeTab()];
@@ -185,6 +187,7 @@ describe('ChatLifecycleService', () => {
     completeBindingMock = jest.fn();
     onChatErrorMock = jest.fn();
     warn = jest.spyOn(console, 'warn').mockImplementation();
+    debug = jest.spyOn(console, 'debug').mockImplementation();
     error = jest.spyOn(console, 'error').mockImplementation();
 
     const tabManagerMock = {
@@ -265,6 +268,7 @@ describe('ChatLifecycleService', () => {
 
   afterEach(() => {
     warn.mockRestore();
+    debug.mockRestore();
     error.mockRestore();
     TestBed.resetTestingModule();
   });
@@ -346,13 +350,14 @@ describe('ChatLifecycleService', () => {
         realSessionId: 'foreign-uuid',
       });
       expect(attachSessionMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] No tab found for session ID resolution:',
         { tabId: 'missing', realSessionId: 'foreign-uuid' },
       );
     });
 
-    it('warns when no tab matches and active tab is not streaming/draft', () => {
+    it('logs at debug when no tab matches and active tab is not streaming/draft', () => {
       tabs = [
         makeTab({ id: 'tab-2', status: 'loaded', claudeSessionId: null }),
       ];
@@ -360,7 +365,8 @@ describe('ChatLifecycleService', () => {
         tabId: 'missing',
         realSessionId: 'real-uuid',
       });
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] No tab found for session ID resolution:',
         { tabId: 'missing', realSessionId: 'real-uuid' },
       );
@@ -511,6 +517,18 @@ describe('ChatLifecycleService', () => {
       expect(setStatusMock).not.toHaveBeenCalled();
       expect(tabs[0].status).toBe('streaming');
       expect(tabs[0].streamingState?.currentMessageId).toBe('msg-1');
+    });
+
+    it('records a usage limit for the tab the error names', () => {
+      const limits = TestBed.inject(UsageLimitNoticeStore);
+      tabs = [makeTab({ claudeSessionId: SESS_1 })];
+      service.handleChatError({ tabId: 'tab-1', error: 'boom' });
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).toBeNull();
+      service.handleChatError({
+        tabId: 'tab-1',
+        error: 'Quota exceeded for this account.',
+      });
+      expect(limits.noticeKey(tabs[0], 'claude-cli')).not.toBeNull();
     });
 
     it('refreshes sidebar after error reset', () => {

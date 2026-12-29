@@ -1,0 +1,1161 @@
+{
+ "1898": {
+  "title": "fix(review-core,electron): keep a lane's work at its deadline",
+  "branch": "fix/review-lane-window",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1709"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1709": "OPEN"
+  },
+  "lineOverlap": [
+   33,
+   227
+  ],
+  "agent": {
+   "pr": 1898,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "review-lane.runner.ts:79,171,180 still uses fixed REVIEW_LANE_WINDOW_MS = 480_000; no review-lane-window.ts or REVIEW_LANE_WINDOW_DEFAULT_MINUTES"
+   ],
+   "conflictNote": "review-lane.runner.ts, review-stop-cause.ts, review-lane-gateway.ts (+spec), lens-stage.runner.spec.ts, review-runs.store.ts",
+   "note": "Fixed 8-minute lane window still discards a lens's work at its deadline."
+  },
+  "proposal": "decide"
+ },
+ "1897": {
+  "title": "feat(marketplace): import MCP servers from other CLIs",
+  "branch": "feat/marketplace-mcp-import",
+  "updated": "2026-12-19",
+  "ahead": 3,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 3,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2495_1503"
+  ],
+  "issues": [
+   "1500",
+   "1503"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1503": "OPEN"
+  },
+  "lineOverlap": [
+   132,
+   2532
+  ],
+  "agent": {
+   "pr": 1897,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "no mcp-directory/import/ dir, no mcp-import service/store/rpc handler or types in main"
+   ],
+   "conflictNote": "",
+   "note": "MCP import from other CLIs not in main."
+  },
+  "proposal": "finish"
+ },
+ "1896": {
+  "title": "feat(electron,chat): make Sentry error reporting opt-in",
+  "branch": "feat/sentry-opt-in",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1695"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1695": "OPEN"
+  },
+  "lineOverlap": [
+   31,
+   266
+  ],
+  "agent": {
+   "pr": 1896,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "no 'sentry.enabled' key anywhere; apps/ptah-electron/src/activation/bootstrap.ts:458-472 initializes Sentry whenever a DSN is set; no error-reporting.ts"
+   ],
+   "conflictNote": "platform-core file-settings-keys.ts, shared advanced-settings.types.ts",
+   "note": "Sentry still runs without user opt-in."
+  },
+  "proposal": "decide"
+ },
+ "1895": {
+  "title": "fix(setup-wizard): clear sticky header on focus in Choose skills",
+  "branch": "fix/choose-skills-focus-clearance",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1628"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1628": "OPEN"
+  },
+  "lineOverlap": [
+   7,
+   65
+  ],
+  "agent": {
+   "pr": 1895,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "stack-skill-table.component.ts unchanged since merge base; no reserveStickyHeaderClearance (only position: sticky at line 113)"
+   ],
+   "conflictNote": "",
+   "note": "Sticky header focus clearance not in main."
+  },
+  "proposal": "finish"
+ },
+ "1894": {
+  "title": "fix(auth-providers): scope Antigravity CLI to the effective home",
+  "branch": "fix/antigravity-credential-scope",
+  "updated": "2026-12-19",
+  "ahead": 2,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 2,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2444_0645"
+  ],
+  "issues": [
+   "1795"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1795": "OPEN"
+  },
+  "lineOverlap": [
+   12,
+   201
+  ],
+  "agent": {
+   "pr": 1894,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "no libs/backend/auth-providers/src/lib/quota/antigravity-home.ts; antigravity-cli-usage.source.ts and provider-owner.resolver.ts untouched since merge base"
+   ],
+   "conflictNote": "",
+   "note": "Antigravity CLI env/home scoping not in main."
+  },
+  "proposal": "finish"
+ },
+ "1890": {
+  "title": "fix(tasks-ui,rpc-handlers,shared): tasks visual review follow-ups",
+  "branch": "fix/tasks-visual-followups",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2434",
+   "TASK_2026_2447_d531",
+   "TASK_2026_2490_1771"
+  ],
+  "issues": [
+   "1732",
+   "1750",
+   "1763",
+   "1764",
+   "1771"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1732": "CLOSED",
+   "1771": "OPEN"
+  },
+  "lineOverlap": [
+   24,
+   125
+  ],
+  "agent": {
+   "pr": 1890,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "task-worktree-badges.component.ts has no linkedWorktreeKeys; session-organization-rpc.handlers.ts has no worktreePath on task links; task-card.component.ts:100,1342 still uses SIBLING_START_DISABLED_REASON; task-detail-header.component.ts:107 still max-w-56"
+   ],
+   "conflictNote": "task-detail-header.component.spec.ts (spec only)",
+   "note": "D1/D2/D3/D5 follow-ups not in main; #1771 still open."
+  },
+  "proposal": "decide"
+ },
+ "1889": {
+  "title": "feat(usage-analytics): store historical per-model price rates",
+  "branch": "feat/usage-price-history",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2491_1782"
+  ],
+  "issues": [
+   "1732",
+   "1782"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1732": "CLOSED",
+   "1782": "OPEN"
+  },
+  "lineOverlap": [
+   27,
+   495
+  ],
+  "agent": {
+   "pr": 1889,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "no appliedModelRate/rate_micro_usd_per_mtok in libs or apps; session-store-migrations.ts:347 version 16 is S0016_first_call_metrics, colliding with the PR's S0016_usage_model_rates"
+   ],
+   "conflictNote": "session-stats-repository.ts, session-store-migrations.ts, workspace-usage-queries.ts, session-usage-sink.interface.ts, provider-session-usage-capture.ts, provider-limit-card.view-model.ts, shared index.ts",
+   "note": "Historical per-model rates not stored; PR migration S0016 clashes with main's S0016."
+  },
+  "proposal": "decide"
+ },
+ "1886": {
+  "title": "ci(ci): open a PR into release/* instead of pushing",
+  "branch": "ci/sync-release-branch-pr",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1662",
+   "1665",
+   "1667",
+   "1668"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1665": "OPEN",
+   "1668": "OPEN"
+  },
+  "lineOverlap": [
+   64,
+   211
+  ],
+  "agent": {
+   "pr": 1886,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    ".github/workflows/sync-release-branch.yml:127,181,221 still git push directly to the release branch; file unchanged since merge base"
+   ],
+   "conflictNote": "",
+   "note": "Workflow still pushes into release/* instead of opening a PR."
+  },
+  "proposal": "finish"
+ },
+ "1884": {
+  "title": "fix(chat): align TASK card metric values when a label wraps",
+  "branch": "fix/task-card-metrics-baseline",
+  "updated": "2026-12-16",
+  "ahead": 2,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 2,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2489_1790"
+  ],
+  "issues": [
+   "1790"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1790": "OPEN"
+  },
+  "lineOverlap": [
+   0,
+   172
+  ],
+  "agent": {
+   "pr": 1884,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "inspector-task-section.component.ts:1644-1650 .task-stat has no grid/flex bottom-align rules; no task-card-metrics.shot.ts"
+   ],
+   "conflictNote": "",
+   "note": "Stat value alignment fix not in main (visual effect not re-verified)."
+  },
+  "proposal": "finish"
+ },
+ "1882": {
+  "title": "ci(store): pin Store submission id in REST submission flow",
+  "branch": "ci/store-submission-id",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1677",
+   "1678"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1678": "OPEN"
+  },
+  "lineOverlap": [
+   11,
+   933
+  ],
+  "agent": {
+   "pr": 1882,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    ".github/workflows/publish-electron.yml:1069-1070 still calls msstore CLI; no scripts/store-submission.js"
+   ],
+   "conflictNote": "",
+   "note": "Store job still uses msstore CLI, not the pinned-id REST flow."
+  },
+  "proposal": "finish"
+ },
+ "1880": {
+  "title": "fix(cron-scheduler): fail stopped runs and keep their tool trace",
+  "branch": "fix/scheduled-run-success",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2487_1687"
+  ],
+  "issues": [
+   "1687"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1687": "OPEN"
+  },
+  "lineOverlap": [
+   56,
+   541
+  ],
+  "agent": {
+   "pr": 1880,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "no tool-trace.ts, no 0098_cron_run_tool_trace migration; cron-scheduler job-runner.ts untouched since merge base (migrations now at 0104)"
+   ],
+   "conflictNote": "persistence-sqlite migrations/index.ts (migration number 0098 now taken)",
+   "note": "Refused-tool-call runs are still recorded as success; PR migration number needs renumbering."
+  },
+  "proposal": "decide"
+ },
+ "1878": {
+  "title": "fix(review-core): exclude .ptah workflow artifacts from review input",
+  "branch": "fix/review-ptah-artifacts",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2486_1707"
+  ],
+  "issues": [
+   "1707"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1707": "OPEN"
+  },
+  "lineOverlap": [
+   24,
+   229
+  ],
+  "agent": {
+   "pr": 1878,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "no workflow-artifact-filter.ts; no workflowArtifactExcludes in review-contracts or review-core"
+   ],
+   "conflictNote": "review-orchestrator.service.ts (+spec), stages/context-stage.runner.ts",
+   "note": "Review input still includes .ptah workflow artifacts."
+  },
+  "proposal": "finish"
+ },
+ "1877": {
+  "title": "fix(agent-generation): reject quota failures in Setup analysis",
+  "branch": "fix/setup-quota-analysis",
+  "updated": "2026-12-19",
+  "ahead": 2,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 2,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1598"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1598": "OPEN"
+  },
+  "lineOverlap": [
+   89,
+   383
+  ],
+  "agent": {
+   "pr": 1877,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "multi-phase-analysis.service.ts has no commits since merge base; no QUOTA_ASSISTANT_ERRORS or PROVIDER_LIMIT_TEXT"
+   ],
+   "conflictNote": "",
+   "note": "Setup analysis quota-failure classification not in main."
+  },
+  "proposal": "finish"
+ },
+ "1876": {
+  "title": "ci(scripts,ci): record webview per-chunk bundle size table",
+  "branch": "ci/webview-bundle-size-table",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1811",
+   "1817"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1817": "OPEN"
+  },
+  "lineOverlap": [
+   1,
+   270
+  ],
+  "agent": {
+   "pr": 1876,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "no scripts/bundle-size-table.cjs; no report:bundle-size in package.json or .github/workflows/ci.yml"
+   ],
+   "conflictNote": "",
+   "note": "Per-chunk bundle size table step and script absent from main."
+  },
+  "proposal": "finish"
+ },
+ "1875": {
+  "title": "fix(cli-agent-runtime,auth-providers): own Claude lanes by account",
+  "branch": "fix/claude-lane-quota-owner",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1613"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1613": "OPEN"
+  },
+  "lineOverlap": [
+   44,
+   195
+  ],
+  "agent": {
+   "pr": 1875,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "no accountIdentity/resolveClaudeCliOwner in libs/backend; claude-ambient-login-status.ts and provider-owner.resolver.ts untouched since merge base"
+   ],
+   "conflictNote": "lane-limit-lookup.service.spec.ts (spec only)",
+   "note": "Claude CLI lane owner by account identity not present in main."
+  },
+  "proposal": "decide"
+ },
+ "1874": {
+  "title": "fix(skill-synthesis): defer a cancelled fallback until merge evidence",
+  "branch": "fix/harvest-cancelled-verdict",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1637"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1637": "OPEN"
+  },
+  "lineOverlap": [
+   4,
+   63
+  ],
+  "agent": {
+   "pr": 1874,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "spec-harvester.service.ts:561-576 still reconciles cancelled-without-merge as failed; no 'cancelled-awaiting-merge' reason in libs/backend/skill-synthesis/src"
+   ],
+   "conflictNote": "spec-harvester.service.ts and its spec (main added grade/scan commits since)",
+   "note": "Cancelled-without-merge fallback verdict is still applied immediately, so a later merge cannot correct it."
+  },
+  "proposal": "finish"
+ },
+ "1872": {
+  "title": "fix(agent-sdk): let a pinned one-shot decide its own readiness",
+  "branch": "fix/pinned-cron-health",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2482_1596"
+  ],
+  "issues": [
+   "1596"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1596": "OPEN"
+  },
+  "lineOverlap": [
+   9,
+   39
+  ],
+  "agent": {
+   "pr": 1872,
+   "inMain": "partly",
+   "stillValid": true,
+   "evidence": [
+    "commit 7ac6321372 (isolate setup queries from main Codex auth health)",
+    "libs/backend/agent-sdk/src/lib/helpers/sdk-query-runner.service.ts:694-704 (exempts only the Codex-native-runtime error for one-shots with auth)"
+   ],
+   "conflictNote": "",
+   "note": "The issue's exact Codex-main case is bypassed in main; the PR widens the exemption to any main-selection error verdict, which is not in main."
+  },
+  "proposal": "decide"
+ },
+ "1871": {
+  "title": "fix(harness-sync): resolve the nearest workspace marker",
+  "branch": "fix/harness-workspace-root",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2481_1572"
+  ],
+  "issues": [
+   "1572"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1572": "OPEN"
+  },
+  "lineOverlap": [
+   2,
+   39
+  ],
+  "agent": {
+   "pr": 1871,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/backend/harness-sync/src/lib/workspace/workspace-root.ts (still loops WORKSPACE_ROOT_MARKERS with findAncestorWith, '.ptah' wins over nearer '.git')"
+   ],
+   "conflictNote": "",
+   "note": "Root resolution still prefers a farther .ptah over a nearer .git."
+  },
+  "proposal": "finish"
+ },
+ "1870": {
+  "title": "fix(setup-wizard): stop persisting and previewing hidden skill keys",
+  "branch": "fix/setup-wizard-followups",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1624",
+   "1636"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1636": "OPEN"
+  },
+  "lineOverlap": [
+   51,
+   114
+  ],
+  "agent": {
+   "pr": 1870,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/frontend/onboarding/src (no pooledSelectionKeys / persistedSelectionKeys in HEAD)"
+   ],
+   "conflictNote": "",
+   "note": "Hidden retained skill keys are still persisted and sent to the consent preview."
+  },
+  "proposal": "finish"
+ },
+ "1869": {
+  "title": "fix(cli-agent-runtime): name the tool on an output-schema mismatch",
+  "branch": "fix/mcp-gateway-structured-content",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1594"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1594": "OPEN"
+  },
+  "lineOverlap": [
+   23,
+   105
+  ],
+  "agent": {
+   "pr": 1869,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/backend/cli-agent-runtime/src/lib/mcp-directory/gateway (no missingStructuredContentErrorText)"
+   ],
+   "conflictNote": "",
+   "note": "Output-schema mismatch error still does not name the tool or connector."
+  },
+  "proposal": "finish"
+ },
+ "1864": {
+  "title": "fix(codex-runtime): settle Codex child turns on the adapter bus",
+  "branch": "fix/codex-child-status",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1593"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1593": "OPEN"
+  },
+  "lineOverlap": [
+   23,
+   136
+  ],
+  "agent": {
+   "pr": 1864,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-turn-stream.ts (no turnLifecycle/emitTurnEnded)",
+    "libs/backend/agent-sdk/src/lib/helpers/stop-hook-handler.ts:115 (only Claude Stop hook emits turn-ended)",
+    "libs/backend/cli-agent-runtime/src/lib/session-children/session-spawner.service.ts:696 (subscribes to adapter bus)"
+   ],
+   "conflictNote": "",
+   "note": "Native Codex turns never emit turn-ended on the adapter bus, so child turns are not settled."
+  },
+  "proposal": "finish"
+ },
+ "1861": {
+  "title": "fix(git-ui,core): reconcile overlapping git observations per root",
+  "branch": "fix/git-status-reconcile",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2475_1617"
+  ],
+  "issues": [
+   "1602",
+   "1611",
+   "1617"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1602": "CLOSED",
+   "1617": "OPEN"
+  },
+  "lineOverlap": [
+   20,
+   55
+  ],
+  "agent": {
+   "pr": 1861,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/frontend/core/src/lib/services/notification.service.ts:93-98 (presentation change keeps old clock, no transientDuration reset for git)",
+    "PR #1611 (earlier git status timeout work, merged)"
+   ],
+   "conflictNote": "",
+   "note": "Replaced Git warning still inherits the old display clock; the git-ui part is a spec-only addition."
+  },
+  "proposal": "finish"
+ },
+ "1860": {
+  "title": "fix(rpc-handlers): namespace user-intent keys by session and tab",
+  "branch": "fix/user-intent-keys",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1634"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1634": "OPEN"
+  },
+  "lineOverlap": [
+   22,
+   97
+  ],
+  "agent": {
+   "pr": 1860,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts:2804,3542,4724,4751 (beginUserIntent/hasUserIntent still take raw key arrays; no IntentKey namespace)"
+   ],
+   "conflictNote": "chat-session.service.ts and chat-session-parent-delivery-activation.spec.ts (heavily edited in main)",
+   "note": "User-intent, gate and recovery maps are still keyed by raw session/tab ids in one namespace."
+  },
+  "proposal": "finish"
+ },
+ "1857": {
+  "title": "test(chat): cover chat:tab-closed end record, delegation and recovery",
+  "branch": "test/tab-closed-coverage",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2474_1631"
+  ],
+  "issues": [
+   "1577",
+   "1630",
+   "1631"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1577": "CLOSED",
+   "1631": "OPEN"
+  },
+  "lineOverlap": [
+   20,
+   47
+  ],
+  "agent": {
+   "pr": 1857,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/backend/rpc-handlers/src/lib/chat/streaming/chat-stream-broadcaster.service.spec.ts:1573 (only the earlier #1577 noteTabClosed cases)",
+    "none of the PR's five new test titles exist in HEAD specs"
+   ],
+   "conflictNote": "three rpc-handlers spec files (chat-session-parent-delivery-activation, chat-session.follow-up-queue, chat-stream-broadcaster.service) were edited in main",
+   "note": "Test-only PR; its added coverage cases are not in main (baseline #1577 tests exist), coverage gap in #1631 remains."
+  },
+  "proposal": "finish"
+ },
+ "1856": {
+  "title": "fix(cron-scheduler): derive nextFire from the schedule on every read",
+  "branch": "fix/cron-next-fire",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2473_1595"
+  ],
+  "issues": [
+   "1595"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1595": "OPEN"
+  },
+  "lineOverlap": [
+   1,
+   73
+  ],
+  "agent": {
+   "pr": 1856,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/backend/cron-scheduler/src/lib/cron-job.service.ts:393 (nextRunAt: job.nextRunAt, stored snapshot)",
+    "libs/backend/cron-scheduler/src/lib/cron-scheduler.ts (no nextFireFor)"
+   ],
+   "conflictNote": "",
+   "note": "List/get still return the stored nextRunAt, which can be in the past."
+  },
+  "proposal": "finish"
+ },
+ "1855": {
+  "title": "fix(agent-sdk): log the child env on the Claude route line",
+  "branch": "fix/agent-sdk-route-log",
+  "updated": "2026-12-19",
+  "ahead": 2,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 2,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1763",
+   "1766"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1766": "OPEN"
+  },
+  "lineOverlap": [
+   45,
+   118
+  ],
+  "agent": {
+   "pr": 1855,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/backend/agent-sdk/src/lib/helpers/sdk-query-options-builder.ts:2237 (env: effectiveAuthEnv; no childEnv)",
+    "libs/backend/agent-sdk/src/lib/helpers/claude-route-summary.ts (no ClaudeRouteEnv/envValue)"
+   ],
+   "conflictNote": "",
+   "note": "Route log still describes the auth view, not the composed child env."
+  },
+  "proposal": "finish"
+ },
+ "1854": {
+  "title": "fix(di-lint,hooks): make the pre-push DI gate match CI",
+  "branch": "fix/pre-push-di-lint",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2471_1722"
+  ],
+  "issues": [
+   "1722"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1722": "OPEN"
+  },
+  "lineOverlap": [
+   0,
+   67
+  ],
+  "agent": {
+   "pr": 1854,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    ".husky/pre-push (plain 'npx nx run di-lint:lint', no --skip-nx-cache)",
+    "tools/di-lint/check-injects.ts (no git ls-files filter)"
+   ],
+   "conflictNote": "",
+   "note": "Pre-push DI gate still uses the Nx cache and a raw filesystem glob, so it can differ from CI."
+  },
+  "proposal": "finish"
+ },
+ "1853": {
+  "title": "fix(chat): read live composer draft before child-tab close check",
+  "branch": "fix/composer-draft-flush",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1775",
+   "1779"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1779": "OPEN"
+  },
+  "lineOverlap": [
+   19,
+   89
+  ],
+  "agent": {
+   "pr": 1853,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/frontend/chat/src/lib/services/child-tab-close-blocker.service.ts:18 (still this.drafts.get(tabId), no live-composer read)"
+   ],
+   "conflictNote": "child-tab-close-blocker.service.ts (+ its spec): main changed it (commit 8134de7329 added tab-safety checks)",
+   "note": "Close check still reads the stored draft, not the live composer value, so a same-frame keystroke is missed."
+  },
+  "proposal": "finish"
+ },
+ "1851": {
+  "title": "fix(chat-ui): keep configured account cards for mixed lane groups",
+  "branch": "fix/plan-limits-mixed-lane-groups",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [],
+  "issues": [
+   "1803",
+   "1807"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1807": "CLOSED"
+  },
+  "lineOverlap": [
+   5,
+   24
+  ],
+  "agent": {
+   "pr": 1851,
+   "inMain": "yes",
+   "stillValid": false,
+   "evidence": [
+    "commit 52f615a81b",
+    "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/stats-limit-view-model.ts:126,180 (represented.add(ownerKey) only in the single-owner path)",
+    "issue #1807 CLOSED"
+   ],
+   "conflictNote": "",
+   "note": "Main already marks only single-owner groups as represented, which is exactly the PR's fix; issue is closed."
+  },
+  "proposal": "close"
+ },
+ "1850": {
+  "title": "fix(chat): align CLI agents table missing-key label with providers",
+  "branch": "fix/cli-agents-needs-key-wording",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": true,
+  "ghMergeable": "CONFLICTING",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2464_8bf0"
+  ],
+  "issues": [
+   "1811",
+   "1816"
+  ],
+  "inMain": false,
+  "appliesClean": false,
+  "issueStates": {
+   "1816": "OPEN"
+  },
+  "lineOverlap": [
+   0,
+   13
+  ],
+  "agent": {
+   "pr": 1850,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/frontend/chat/src/lib/settings/ptah-ai/cli-matrix-rows.ts:340-343 (NEEDS_KEY label 'Needs API key')",
+    "libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.ts:127,568 ('Needs key')"
+   ],
+   "conflictNote": "cli-matrix-rows.ts: main renamed CURSOR_NEEDS_KEY to NEEDS_KEY and reworded the doc comment",
+   "note": "CLI table still says 'Needs API key' while the providers surface says 'Needs key'; PR needs a rebase onto the renamed constant."
+  },
+  "proposal": "finish"
+ },
+ "1849": {
+  "title": "fix(core): drop unreachable key-state label fallbacks (#1815)",
+  "branch": "fix/provider-key-state-fallbacks",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2464_8bf0"
+  ],
+  "issues": [
+   "1811",
+   "1815"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1815": "OPEN"
+  },
+  "lineOverlap": [
+   3,
+   19
+  ],
+  "agent": {
+   "pr": 1849,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/frontend/core/src/lib/services/connection-credential-labels.ts:48-58,102 (CODEX_API_KEY_SUBTITLES and none/unreadable fallbacks still present)"
+   ],
+   "conflictNote": "",
+   "note": "Unreachable key-state subtitle fallbacks are still in main."
+  },
+  "proposal": "finish"
+ },
+ "1848": {
+  "title": "fix(bots): match legacy workspace-root casing on Windows",
+  "branch": "fix/bot-workspace-root-casing",
+  "updated": "2026-12-16",
+  "ahead": 1,
+  "conflict": false,
+  "ghMergeable": "MERGEABLE",
+  "cherryPlus": 1,
+  "cherryMinus": 0,
+  "tasks": [
+   "TASK_2026_2465_1635"
+  ],
+  "issues": [
+   "1635"
+  ],
+  "inMain": false,
+  "appliesClean": true,
+  "issueStates": {
+   "1635": "OPEN"
+  },
+  "lineOverlap": [
+   19,
+   93
+  ],
+  "agent": {
+   "pr": 1848,
+   "inMain": "no",
+   "stillValid": true,
+   "evidence": [
+    "libs/backend/persistence-sqlite/src/lib/bots/sqlite-bot-repository.ts:125,136,337,373 (exact 'workspace_root IS ?' compare, no sameRoot)"
+   ],
+   "conflictNote": "",
+   "note": "HEAD still compares bot workspace_root exactly in SQL, so legacy casing on Windows does not match."
+  },
+  "proposal": "finish"
+ }
+}

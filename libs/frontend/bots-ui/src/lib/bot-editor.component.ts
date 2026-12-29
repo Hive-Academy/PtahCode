@@ -63,6 +63,24 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
       fieldset[disabled] {
         opacity: 0.75;
       }
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        article {
+          min-width: 0;
+          padding-bottom: env(safe-area-inset-bottom);
+        }
+        ptah-bot-save-bar {
+          position: static !important;
+        }
+        :host ::ng-deep ptah-bot-save-bar ptah-form-actions {
+          position: static !important;
+        }
+        :host ::ng-deep ptah-bot-identity-runtime-section section,
+        :host ::ng-deep ptah-bot-skills-tools-section section,
+        :host ::ng-deep ptah-bot-memory-approval-section section {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
     `,
   ],
   template: `@if (store.draft(); as draft) {
@@ -143,7 +161,7 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
                   role="menuitem"
                   ptahButton
                   variant="ghost"
-                  [disabled]="ordinaryBlocked()"
+                  [disabled]="ordinaryBlocked() || editLocked()"
                   (click)="closeMenu(); focusName()"
                 >
                   Rename
@@ -213,9 +231,11 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
       @if (!store.conflict() && store.error(); as error) {
         <div role="alert" class="border border-error rounded-lg p-4 my-4">
           <h3>Could not complete the action</h3>
-          <p>{{ error.message }}</p>
-          <p>Your changes are still here.</p>
-          @if (!archived() && !store.conflict()) {
+          <p>{{ errorText(error.message) }}</p>
+          @if (!editLocked()) {
+            <p>Your changes are still here.</p>
+          }
+          @if (!archived() && !store.conflict() && !editLocked()) {
             <button
               type="button"
               ptahButton
@@ -231,6 +251,7 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
         [conflict]="store.conflict()"
         [isOpen]="comparing()"
         [busy]="store.readonly()"
+        [canSave]="!editLocked()"
         (compare)="comparing.set(true)"
         (closed)="comparing.set(false)"
         (editMine)="editMine()"
@@ -252,7 +273,12 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
           />
           <ptah-bot-memory-approval-section />
         </fieldset>
-        @if (!archived()) {
+        @if (editLocked() && !archived()) {
+          <p role="note" class="text-sm">
+            You cannot edit this bot here. Edit it on the host computer.
+          </p>
+        }
+        @if (!archived() && !editLocked()) {
           <ptah-bot-save-bar
             [state]="displayState()"
             [isNew]="isNew()"
@@ -321,9 +347,20 @@ export class BotEditorComponent {
   protected readonly ordinaryBlocked = computed(
     () => this.store.readonly() || this.store.blockedReason() !== null,
   );
+  /** Create and update are host-only; a remote client edits nothing. */
+  protected readonly editLocked = computed(() =>
+    this.isNew() ? !this.store.canCreate() : !this.store.canUpdate(),
+  );
+  /** The fallback error text promises kept changes; a client that cannot save has none to keep. */
+  protected errorText(message: string): string {
+    return this.editLocked()
+      ? message.replace(' Your changes are still here.', '')
+      : message;
+  }
   protected readonly fieldsBlocked = computed(
     () =>
       this.store.readonly() ||
+      this.editLocked() ||
       (this.store.blockedReason() !== null &&
         !(this.store.blockedReason() === 'conflict' && this.editingConflict())),
   );
@@ -457,7 +494,7 @@ export class BotEditorComponent {
     afterNextRender(() => this.focusName(), { injector: this.injector });
   }
   public resubmit(): void {
-    if (this.store.readonly()) return;
+    if (this.store.readonly() || this.editLocked()) return;
     this.attempted.set(true);
     if (this.invalidCount()) {
       this.editMine();

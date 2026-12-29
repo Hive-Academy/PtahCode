@@ -7,6 +7,7 @@ import {
   type ComponentFixture,
 } from '@angular/core/testing';
 import {
+  AppStateManager,
   ClaudeRpcService,
   ProvidersSettingsStateService,
   RpcResult,
@@ -379,5 +380,68 @@ describe('VoiceConfigComponent', () => {
     byTestId('voice-provider-btn-stt').querySelector<HTMLButtonElement>('button[role=combobox]')?.click();
     fixture.detectChanges();
     expect(byTestId('voice-provider-option-stt-elevenlabs').closest('[role=option]')?.getAttribute('aria-disabled')).not.toBe('true');
+  });
+
+  describe('hands-free wait control', () => {
+    function appStateStub(sendWaitMs: number) {
+      const commandCenterSendWaitMs = signal(sendWaitMs);
+      return {
+        commandCenterSendWaitMs,
+        setCommandCenterSendWaitMs: jest.fn((ms: number) => {
+          commandCenterSendWaitMs.set(ms);
+          return true;
+        }),
+      };
+    }
+
+    async function renderWithAppState(
+      appState: ReturnType<typeof appStateStub>,
+    ): Promise<void> {
+      TestBed.configureTestingModule({
+        imports: [VoiceConfigComponent],
+        providers: [
+          { provide: ClaudeRpcService, useValue: { call } },
+          { provide: ProvidersSettingsStateService, useValue: { commit: signal({ status: 'idle' }) } },
+          { provide: VSCodeService, useValue: { isElectron: true, config: signal({}) } },
+          { provide: AppStateManager, useValue: appState },
+          SettingsSaveFeedbackService,
+          SearchVoiceSummaryStore,
+        ],
+        deferBlockBehavior: DeferBlockBehavior.Manual,
+      });
+      fixture = TestBed.createComponent(VoiceConfigComponent);
+      component = fixture.componentInstance;
+      element = fixture.nativeElement as HTMLElement;
+      feedback = TestBed.inject(SettingsSaveFeedbackService);
+      fixture.detectChanges();
+      await settle();
+    }
+
+    it('defaults to showing the real send wait of 4 s', async () => {
+      await renderWithAppState(appStateStub(4000));
+      const slider = byTestId<HTMLInputElement>('settings-hands-free-wait');
+      expect(slider.min).toBe('2');
+      expect(slider.max).toBe('8');
+      expect(slider.value).toBe('4');
+      expect(element.textContent).toContain('4 s');
+    });
+
+    it('shows the literal persisted send wait, not a derived sum', async () => {
+      await renderWithAppState(appStateStub(6000));
+      const slider = byTestId<HTMLInputElement>('settings-hands-free-wait');
+      expect(slider.value).toBe('6');
+      expect(element.textContent).toContain('6 s');
+    });
+
+    it('saves the whole send wait on release, through the save-feedback pattern', async () => {
+      const appState = appStateStub(4000);
+      await renderWithAppState(appState);
+      const slider = byTestId<HTMLInputElement>('settings-hands-free-wait');
+      slider.valueAsNumber = 8;
+      slider.dispatchEvent(new Event('change'));
+      await settle();
+      expect(appState.setCommandCenterSendWaitMs).toHaveBeenCalledWith(8000);
+      expect(slider.value).toBe('8');
+    });
   });
 });

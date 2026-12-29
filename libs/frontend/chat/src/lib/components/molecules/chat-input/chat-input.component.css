@@ -25,7 +25,24 @@
   }
 }
 
+/* The voice stage shrinks and drops its detail text; it never wraps (design-spec §3.8). */
+@container ptah-composer (max-width: 639px) {
+  :host ::ng-deep .ptah-voice-stage {
+    --ptah-orb-size: 56px;
+  }
+  :host ::ng-deep .ptah-voice-stage-detail,
+  :host ::ng-deep .ptah-voice-stage .output-label {
+    display: none;
+  }
+}
+
 @container ptah-composer (max-width: 400px) {
+  :host ::ng-deep .ptah-voice-stage {
+    --ptah-orb-size: 44px;
+  }
+  :host ::ng-deep .ptah-voice-stage-caption .caption-strip {
+    display: none;
+  }
   :host ::ng-deep .ptah-composer-label {
     display: none;
   }
@@ -40,6 +57,56 @@
   }
   .ptah-composer-toolbar-end {
     margin-left: auto;
+  }
+}
+
+/*
+ * The folded bar holds playback, MCP, peer send and Stop in one 320px row.
+ * Below 400px the MCP chip keeps its dot and count, and the word "MCP" stays
+ * for screen readers only. The controls group may also shrink: the chip then
+ * clips its count (at its 44px touch minimum) instead of pushing Stop out of
+ * the card. With ten connected servers and two that need action the chip reads
+ * "10/12", and the full chip pushed Stop past the card edge at 320px. A count
+ * such as "100/102" must clip the same way.
+ */
+@container ptah-composer (max-width: 400px) {
+  :host
+    ::ng-deep
+    [data-testid='composer-compact-status-controls']
+    .ptah-mcp-chip-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  /* The popover host and its trigger wrapper are inline-block: let both shrink,
+     or they keep the width of the full count and overlap the next control. */
+  :host
+    ::ng-deep
+    [data-testid='composer-compact-status-controls']
+    ptah-native-popover {
+    min-width: 0;
+  }
+  :host
+    ::ng-deep
+    [data-testid='composer-compact-status-controls']
+    ptah-native-popover
+    .popover-trigger {
+    display: block;
+    min-width: 0;
+  }
+  :host
+    ::ng-deep
+    [data-testid='composer-compact-status-controls']
+    ptah-mcp-status-chip
+    button {
+    max-width: 100%;
+    overflow: hidden;
   }
 }
 

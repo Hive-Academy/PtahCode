@@ -40,7 +40,10 @@ function asLogger(mock: MockLogger): Logger {
   return mock as unknown as Logger;
 }
 
-function makeService(delivered = true, hostAttention?: { resolve(key: string, generation: number): void }): {
+function makeService(
+  delivered: boolean | Error = true,
+  hostAttention?: { resolve(key: string, generation: number): void },
+): {
   service: AskUserQuestionService;
   logger: MockLogger;
   sent: SentMessage[];
@@ -57,6 +60,7 @@ function makeService(delivered = true, hostAttention?: { resolve(key: string, ge
         payload: Record<string, unknown>,
       ) => {
         sent.push({ viewType, type, payload });
+        if (delivered instanceof Error) throw delivered;
         return delivered;
       },
     ),
@@ -82,32 +86,58 @@ describe('AskUserQuestionService host attention resolution', () => {
     try {
       const hostAttention = { resolve: jest.fn() };
       const { service, sent } = makeService(true, hostAttention);
-      const pending = service.handleAskUserQuestion(makeAskInput(), 'tool-timeout');
-      const request = sent.find((message) => message.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST)?.payload;
+      const pending = service.handleAskUserQuestion(
+        makeAskInput(),
+        'tool-timeout',
+      );
+      const request = sent.find(
+        (message) => message.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
+      )?.payload;
       expect(request).toBeDefined();
       await jest.advanceTimersByTimeAsync(ASK_USER_QUESTION_IDLE_TIMEOUT_MS);
       await pending;
       expect(hostAttention.resolve).toHaveBeenCalledTimes(1);
-      expect(hostAttention.resolve).toHaveBeenCalledWith(`question:${request!['id']}`, request!['timestamp']);
+      expect(hostAttention.resolve).toHaveBeenCalledWith(
+        `question:${request!['id']}`,
+        request!['timestamp'],
+      );
     } finally {
       jest.useRealTimers();
     }
   });
-  it.each(['answered', 'aborted', 'withdrawn'] as const)('resolves a %s question once', async (settlement) => {
-    const hostAttention = { resolve: jest.fn() };
-    const { service, sent } = makeService(true, hostAttention);
-    const controller = new AbortController();
-    const pending = service.handleAskUserQuestion(makeAskInput(), 'tool-attention', asSessionId('11111111-2222-4333-8444-555555555555'), controller.signal);
-    await flushMicrotasks();
-    const request = sent.find((message) => message.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST)?.payload;
-    expect(request).toBeDefined();
-    if (settlement === 'answered') service.handleQuestionResponse({ id: request!['id'] as string, answers: { 'Pick a strategy?': 'A' } });
-    if (settlement === 'aborted') controller.abort();
-    if (settlement === 'withdrawn') service.cleanupBySession('11111111-2222-4333-8444-555555555555');
-    await pending;
-    expect(hostAttention.resolve).toHaveBeenCalledTimes(1);
-    expect(hostAttention.resolve).toHaveBeenCalledWith(`question:${request!['id']}`, request!['timestamp']);
-  });
+  it.each(['answered', 'aborted', 'withdrawn'] as const)(
+    'resolves a %s question once',
+    async (settlement) => {
+      const hostAttention = { resolve: jest.fn() };
+      const { service, sent } = makeService(true, hostAttention);
+      const controller = new AbortController();
+      const pending = service.handleAskUserQuestion(
+        makeAskInput(),
+        'tool-attention',
+        asSessionId('11111111-2222-4333-8444-555555555555'),
+        controller.signal,
+      );
+      await flushMicrotasks();
+      const request = sent.find(
+        (message) => message.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
+      )?.payload;
+      expect(request).toBeDefined();
+      if (settlement === 'answered')
+        service.handleQuestionResponse({
+          id: request!['id'] as string,
+          answers: { 'Pick a strategy?': 'A' },
+        });
+      if (settlement === 'aborted') controller.abort();
+      if (settlement === 'withdrawn')
+        service.cleanupBySession('11111111-2222-4333-8444-555555555555');
+      await pending;
+      expect(hostAttention.resolve).toHaveBeenCalledTimes(1);
+      expect(hostAttention.resolve).toHaveBeenCalledWith(
+        `question:${request!['id']}`,
+        request!['timestamp'],
+      );
+    },
+  );
 });
 
 function makeAskInput() {
@@ -700,5 +730,80 @@ describe('AskUserQuestionService - undelivered request (TASK_2026_263)', () => {
 
     ac.abort();
     await pending;
+  });
+});
+
+describe('Pi questions requiring a user answer', () => {
+  const ask = (service: AskUserQuestionService, signal: AbortSignal) =>
+    service.handleAskUserQuestion(
+      makeAskInput(),
+      'tool',
+      asSessionId('chat'),
+      signal,
+      asTabId('tab'),
+      undefined,
+      undefined,
+      { requireUserAnswer: true },
+    );
+
+  it.each([false, new Error('unavailable')])(
+    'denies undelivered questions',
+    async (delivery) => {
+      const { service } = makeService(delivery);
+      await expect(ask(service, new AbortController().signal)).resolves.toEqual(
+        {
+          behavior: 'deny',
+          message: 'Question could not be delivered to the chat',
+        },
+      );
+      expect(service.pendingCount).toBe(0);
+    },
+  );
+  it('sends nothing after abort and dismisses just the cancelled request without an answer', async () => {
+    const { service, sent } = makeService();
+    await expect(ask(service, AbortSignal.abort())).resolves.toMatchObject({
+      behavior: 'deny',
+    });
+    expect(sent).toHaveLength(0);
+    const other = new AbortController();
+    const first = ask(service, other.signal);
+    const controller = new AbortController();
+    const second = ask(service, controller.signal);
+    const id = String(sent[1].payload['id']);
+    controller.abort();
+    await expect(second).resolves.toMatchObject({ behavior: 'deny' });
+    expect(sent.at(-1)).toMatchObject({
+      type: MESSAGE_TYPES.ASK_USER_QUESTION_AUTO_RESOLVED,
+      payload: { id, sessionId: 'chat', tabId: 'tab' },
+    });
+    expect(sent.at(-1)?.payload).not.toHaveProperty('answers');
+    expect(
+      service.handleQuestionResponse({ id, answers: { late: 'answer' } }),
+    ).toBe(false);
+    expect(service.pendingCount).toBe(1);
+    other.abort();
+    await first;
+  });
+  it('continues waiting past the idle timeout and returns only the actual response', async () => {
+    jest.useFakeTimers();
+    try {
+      const { service, sent } = makeService();
+      const pending = ask(service, new AbortController().signal);
+      await jest.advanceTimersByTimeAsync(
+        2 * ASK_USER_QUESTION_IDLE_TIMEOUT_MS,
+      );
+      expect(service.pendingCount).toBe(1);
+      const answers = { choice: 'selected' };
+      service.handleQuestionResponse({
+        id: String(sent[0].payload['id']),
+        answers,
+      });
+      await expect(pending).resolves.toMatchObject({
+        behavior: 'allow',
+        updatedInput: { answers },
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

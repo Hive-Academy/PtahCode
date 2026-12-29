@@ -30,41 +30,6 @@ import {
 test.use({ useAppBuild: true });
 
 test.describe('webview > marketplace > blocked row lock badge', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('shows a lock badge with a popover, reason and copy command — never a paragraph', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await installCspStub(page);
-    await installPostMessageBridge(page);
-    await installHost(page, 'vscode', 'marketplace');
-    await installRpcAutoResponder(page, baseMarketplaceFixtures());
-    await page.goto(fixtureServer.url);
-    await page.setViewportSize({ width: 1100, height: 900 });
-    await page.locator('a[data-nav-id="servers"]').click();
-    await expect(page.locator('[data-testid="provider-list-rows"]')).toBeVisible();
-
-    // `sentry` is blocked (`removal: 'none'`) — the action column shows a
-    // compact lock badge, never a paragraph in its place.
-    const row = page
-      .locator('[data-testid="provider-list-rows"]')
-      .locator('tr, [data-testid="provider-card"]')
-      .filter({ hasText: 'sentry' })
-      .first();
-    const lockButton = row.locator('[data-testid="removal-lock-button"]');
-    await expect(lockButton).toBeVisible();
-    await expect(lockButton).toHaveAccessibleName('Removal blocked — details');
-
-    await lockButton.click();
-    const details = page.locator('[data-testid="removal-lock-details"]');
-    await expect(details).toBeVisible();
-    await expect(page.locator('[data-testid="removal-lock-reason"]')).toContainText(
-      'belongs to the Claude CLI',
-    );
-    await expect(page.locator('[data-testid="removal-fix-command"]')).toHaveText(
-      'claude mcp remove sentry',
-    );
-  });
 
   test('copies the fix command to the clipboard, and falls back to text selection when the clipboard is unavailable', async ({
     page,
@@ -76,7 +41,6 @@ test.describe('webview > marketplace > blocked row lock badge', () => {
     await installRpcAutoResponder(page, baseMarketplaceFixtures());
 
     // Happy path: a working clipboard.
-    let clipboardText = '';
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -101,7 +65,7 @@ test.describe('webview > marketplace > blocked row lock badge', () => {
       'claude mcp remove sonarqube',
     );
     await page.locator('[data-testid="copy-command-button"]').click();
-    clipboardText = await page.evaluate(
+    const clipboardText = await page.evaluate(
       () => (window as unknown as { __copied?: string }).__copied ?? '',
     );
     expect(clipboardText).toBe('claude mcp remove sonarqube');

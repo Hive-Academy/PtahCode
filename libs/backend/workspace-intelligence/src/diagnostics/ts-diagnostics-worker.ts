@@ -7,7 +7,7 @@
  * of seconds. In Electron that loop is the MAIN process — the same one driving
  * `BrowserWindow` and every Claude SDK subprocess pipe — so a single
  * `ptah_get_diagnostics` call freezes the app and back-pressures every agent
- * (TASK_2026_323 blocker B3). The only fix available is a different thread.
+ * (TASK_2026_323 blocker B3). Electron forks a utility process; Node hosts use threads.
  *
  * **At most one live worker per lane, shared across compilers.** Runs for
  * the same compiler share its worker message queue. A different compiler
@@ -130,13 +130,37 @@ interface PendingRun {
   timer: NodeJS.Timeout;
 }
 
-/** One live thread plus everything outstanding on it. */
+export interface DiagnosticsTransport {
+  postMessage(message: unknown): void;
+  on(event: 'message', listener: (message: unknown) => void): void;
+  on(event: 'error', listener: (error: Error) => void): void;
+  on(event: 'exit', listener: (code: number) => void): void;
+  terminate(): Promise<unknown>;
+  ref?(): void;
+  unref?(): void;
+}
+
+export type DiagnosticsSpawner = (
+  tsModulePath: string,
+  memoryLimitMb: number,
+) => DiagnosticsTransport;
+
+function threadSpawner(source: string): DiagnosticsSpawner {
+  return (tsModulePath, maxOldGenerationSizeMb) =>
+    new Worker(source, {
+      eval: true,
+      workerData: { tsModulePath },
+      resourceLimits: { maxOldGenerationSizeMb },
+    });
+}
+
+/** One live worker plus everything outstanding on it. */
 interface WorkerEntry {
   /** Registration key in `workers`: the compiler and the lane together. */
   readonly key: string;
   readonly lane: TsDiagnosticsLane;
   termination?: Promise<void>;
-  readonly worker: Worker;
+  readonly worker: DiagnosticsTransport;
   readonly pending: Map<number, PendingRun>;
   idleTimer: NodeJS.Timeout | null;
 }
@@ -148,7 +172,7 @@ interface QueuedRun {
   readonly timer: NodeJS.Timeout;
 }
 
-// 2816 MB total leaves room under the 4 GB cage shared with the main isolate.
+// Keep the combined budget bounded even on hosts sharing one V8 cage.
 const UNSCOPED_MAX_OLD_GENERATION_MB = 1792;
 const SCOPED_MAX_OLD_GENERATION_MB = 1024;
 
@@ -168,6 +192,7 @@ const IDLE_TERMINATE_MS = 60_000;
 const RUN_TIMEOUT_MS = 300_000;
 
 export class TsDiagnosticsWorker {
+  private spawn: DiagnosticsSpawner;
   private readonly workers = new Map<string, WorkerEntry>();
   private readonly terminations = new Set<Promise<void>>();
   private readonly queues = new Map<TsDiagnosticsLane, QueuedRun[]>();
@@ -183,9 +208,14 @@ export class TsDiagnosticsWorker {
    *   start real threads that hold their lane for a known time — the only way
    *   to prove one run does not queue behind another; hosts never pass it.
    */
-  constructor(
-    private readonly workerSource: string = TS_DIAGNOSTICS_WORKER_SOURCE,
-  ) {}
+  constructor(workerSource: string = TS_DIAGNOSTICS_WORKER_SOURCE) {
+    this.spawn = threadSpawner(workerSource);
+  }
+
+  /** Host composition installs the spawner before the first request. */
+  setSpawner(spawn: DiagnosticsSpawner): void {
+    this.spawn = spawn;
+  }
 
   /**
    * Permission to run later, taken when a request STARTS. `null` while a
@@ -312,13 +342,17 @@ export class TsDiagnosticsWorker {
 
       entry.pending.set(id, { resolve, reject, timer });
       this.cancelIdleTimer(entry);
-      entry.worker.ref();
-      entry.worker.postMessage({
-        id,
-        configPaths: [...request.configPaths],
-        normRoot: request.normRoot,
-        platform: request.platform,
-      });
+      entry.worker.ref?.();
+      try {
+        entry.worker.postMessage({
+          id,
+          configPaths: [...request.configPaths],
+          normRoot: request.normRoot,
+          platform: request.platform,
+        });
+      } catch (error) {
+        void this.failWorker(entry, toError(error));
+      }
     });
   }
 
@@ -361,12 +395,8 @@ export class TsDiagnosticsWorker {
     const existing = this.workers.get(key);
     if (existing) return existing;
 
-    const worker = new Worker(this.workerSource, {
-      eval: true,
-      workerData: { tsModulePath },
-      resourceLimits: { maxOldGenerationSizeMb: memoryLimit(lane) },
-    });
-    worker.unref();
+    const worker = this.spawn(tsModulePath, memoryLimit(lane));
+    worker.unref?.();
 
     const entry: WorkerEntry = {
       key,
@@ -491,7 +521,7 @@ export class TsDiagnosticsWorker {
     if (entry.pending.size > 0) return;
     if (this.workers.get(entry.key) !== entry) return;
 
-    entry.worker.unref();
+    entry.worker.unref?.();
     this.drain(entry.lane);
     if (this.workers.get(entry.key) !== entry) return;
     // The drain can post a queued run to this worker: it is busy again.

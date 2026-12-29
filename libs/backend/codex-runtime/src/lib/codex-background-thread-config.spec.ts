@@ -4,7 +4,7 @@ import {
   type CodexBackgroundToolPolicy,
   type CodexExecutionProfileInput,
 } from './codex-execution-profile';
-import { buildCodexThreadConfig } from './codex-mcp-config';
+import { buildCodexThreadConfig, mergeCodexApiProviderConfig } from './codex-mcp-config';
 import { codexRequestSchemas } from './codex-protocol-methods';
 
 const profileInput = {
@@ -56,6 +56,21 @@ function backgroundProfile(toolPolicy: CodexBackgroundToolPolicy, attachPtah: bo
 }
 
 describe('buildCodexBackgroundThreadConfig', () => {
+  it.each(['default', 'none'] as const)('preserves %s feature and MCP restrictions', (policy) => {
+    const consumer = buildCodexThreadConfig(backgroundProfile(policy, true), secrets);
+    const { config } = mergeCodexApiProviderConfig(consumer, {
+      id: 'ptah-api', envKey: 'PTAH_CODEX_API_KEY', baseUrl: 'https://api.openai.com/v1',
+    });
+    expect(config['features']).toEqual({
+      plugins: false, apps: false,
+      ...(policy === 'none' && { shell_tool: false, unified_exec: false, apply_patch_freeform: false }),
+    });
+    expect(config['mcp_servers']).toBe(consumer['mcp_servers']);
+    expect(config['mcp_servers']).toMatchObject({
+      ptah: policy === 'none' ? { enabled: false } : ptahOverride,
+    });
+  });
+
   it('builds an ephemeral workspace-write thread with only the scoped Ptah override', () => {
     const profile = backgroundProfile('default', true);
     const thread = buildCodexBackgroundThreadConfig(profile, secrets);
