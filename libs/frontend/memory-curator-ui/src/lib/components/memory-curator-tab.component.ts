@@ -28,6 +28,7 @@ import {
   AppStateManager,
   LoggingService,
   VSCodeService,
+  injectWallClock,
 } from '@ptah-extension/core';
 import { WorkspaceIndexingService } from '@ptah-extension/workspace-indexing';
 import {
@@ -152,20 +153,35 @@ export const PURGE_JUNK_FAILED_MESSAGE =
           >
             Details
           </button>
-          <ptah-memory-stats-strip
-            class="hidden [@container(min-width:600px)]:block [@container(max-width:899px)]:basis-full [@container(max-width:899px)]:h-8"
-            [counts]="statCounts()"
-            [lastCuratedLabel]="lastCuratedAtLabel()"
-          />
+          @if (statsUnavailable()) {
+            <p
+              class="hidden text-sm text-base-content-muted [@container(min-width:600px)]:block [@container(max-width:899px)]:basis-full [@container(max-width:899px)]:h-8"
+              data-testid="memory-stats-unavailable"
+            >
+              Statistics unavailable
+            </p>
+          } @else {
+            <ptah-memory-stats-strip
+              class="hidden [@container(min-width:600px)]:block [@container(max-width:899px)]:basis-full [@container(max-width:899px)]:h-8"
+              [counts]="statCounts()"
+              [lastCuratedLabel]="lastCuratedAtLabel()"
+            />
+          }
           @if (statsOpen()) {
             <div
               id="memory-stats-disclosure"
               class="basis-full [@container(min-width:600px)]:hidden"
             >
-              <ptah-memory-stats-strip
-                [counts]="statCounts()"
-                [lastCuratedLabel]="lastCuratedAtLabel()"
-              />
+              @if (statsUnavailable()) {
+                <p class="text-sm text-base-content-muted">
+                  Statistics unavailable
+                </p>
+              } @else {
+                <ptah-memory-stats-strip
+                  [counts]="statCounts()"
+                  [lastCuratedLabel]="lastCuratedAtLabel()"
+                />
+              }
             </div>
           }
         </header>
@@ -310,6 +326,7 @@ export class MemoryCuratorTabComponent implements OnInit {
   public readonly pausedChange = output<boolean>();
 
   protected readonly statsOpen = signal(false);
+  private readonly now = injectWallClock('coarse');
 
   protected readonly indexingUiState = this.indexingService.uiState;
   protected readonly indexingBusy = computed(() => {
@@ -357,6 +374,10 @@ export class MemoryCuratorTabComponent implements OnInit {
   protected readonly filteredEntries = this.state.filteredEntries;
   protected readonly loading = this.state.loading;
   protected readonly error = this.state.error;
+  /** No partial counts and no "never" in the header after a failed stats read. */
+  protected readonly statsUnavailable = computed(
+    () => this.state.stats() === null && this.statsReadFailed(),
+  );
   protected readonly statCounts = computed(() => {
     const remote = this.state.stats();
     if (remote) {
@@ -379,7 +400,8 @@ export class MemoryCuratorTabComponent implements OnInit {
   protected readonly lastCuratedAtLabel = computed(() => {
     const ts = this.state.stats()?.lastCuratedAt ?? null;
     if (ts === null) return 'never';
-    return formatRelative(ts, Date.now()) || 'never';
+    // The coarse clock can be up to 30 s behind a run that just finished.
+    return formatRelative(ts, Math.max(this.now(), ts)) || 'never';
   });
 
   protected readonly viewTabs = computed<readonly MemoryViewTab[]>(() => {
@@ -608,14 +630,14 @@ export class MemoryCuratorTabComponent implements OnInit {
     if (range === null) {
       return { text: 'All time', shortText: 'All time' };
     }
-    const text = formatTimelineRange(range.fromMs, range.toMs);
+    const text = formatTimelineRange(this.now(), range.fromMs, range.toMs);
     return { text, shortText: text };
   }
 
   private codeIndexMeta(): MemoryViewTabMeta | undefined {
     const ui = this.indexingUiState();
     const stats = this.state.stats();
-    const statsFailed = stats === null && this.statsReadFailed();
+    const statsFailed = this.statsUnavailable();
     const symbolCount =
       stats?.codeIndex ??
       (ui.kind === 'code-only-no-memory' ? ui.codeSymbolCount : null);
@@ -750,7 +772,20 @@ function formatIsoDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-function formatTimelineRange(fromMs?: number, toMs?: number): string {
+/** The date inputs give UTC midnight of the calendar date that the user picks. */
+function isToday(ms: number, nowMs: number): boolean {
+  const now = new Date(nowMs);
+  return (
+    formatIsoDate(ms) ===
+    formatIsoDate(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()))
+  );
+}
+
+function formatTimelineRange(
+  nowMs: number,
+  fromMs?: number,
+  toMs?: number,
+): string {
   if (
     fromMs !== undefined &&
     toMs !== undefined &&
@@ -759,7 +794,7 @@ function formatTimelineRange(fromMs?: number, toMs?: number): string {
     toMs >= fromMs
   ) {
     const days = Math.round((toMs - fromMs) / DAY_MS) + 1;
-    if (days === 7 || days === 30 || days === 91) {
+    if (isToday(toMs, nowMs) && (days === 7 || days === 30 || days === 91)) {
       return `Last ${days} days`;
     }
     return `${formatIsoDate(fromMs)} – ${formatIsoDate(toMs)}`;

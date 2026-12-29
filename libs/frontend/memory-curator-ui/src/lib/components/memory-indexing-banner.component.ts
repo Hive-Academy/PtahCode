@@ -212,7 +212,8 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
               aria-hidden="true"
             ></span>
             <span class="min-w-0 flex-1 font-medium text-error">
-              Code indexing failed. Details are in Health.
+              Code indexing failed. Details are in Code index → Advanced
+              indexing.
             </span>
             <button
               type="button"

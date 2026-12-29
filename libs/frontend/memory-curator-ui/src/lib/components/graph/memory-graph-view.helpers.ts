@@ -180,6 +180,23 @@ export const GRAPH_VIEW_STYLES = `
       }
     `;
 
+/** Smallest gap (px) between a floating overlay and the edges of the pane. */
+const PANE_MARGIN = 12;
+
+/** Move an overlay inside the pane. One that does not fit starts at the margin. */
+export function clampToPane(
+  position: { readonly x: number; readonly y: number },
+  size: { readonly width: number; readonly height: number },
+  pane: { readonly width: number; readonly height: number },
+): { readonly x: number; readonly y: number } {
+  const clamp = (value: number, length: number, available: number): number =>
+    Math.max(PANE_MARGIN, Math.min(value, available - length - PANE_MARGIN));
+  return {
+    x: clamp(position.x, size.width, pane.width),
+    y: clamp(position.y, size.height, pane.height),
+  };
+}
+
 export function connectedMemories(
   selected: readonly MemoryGraphNodeWire[],
   nodes: readonly MemoryGraphNodeWire[],

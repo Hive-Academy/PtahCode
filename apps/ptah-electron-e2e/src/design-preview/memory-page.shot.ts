@@ -974,7 +974,7 @@ interface RunResult {
   firstDrawMs: number;
   /** Time until the Sigma canvas exists (the renderer is mounted). */
   canvasMs: number;
-  /** Time until the minimap has dots (positions reached the minimap). */
+  /** Time until the minimap has dots, -1 when it is hidden at this width. */
   minimapMs: number;
   meanFrameMs: number;
   p95FrameMs: number;
@@ -1019,7 +1019,12 @@ async function measureGraph(page: Page, cdp: CDPSession): Promise<RunResult> {
         const dots = host?.querySelectorAll(minimapDots).length ?? 0;
         if (canvas && canvasMs < 0) canvasMs = performance.now() - t0;
         if (dots > 0 && minimapMs < 0) minimapMs = performance.now() - t0;
-        if (canvas && dots > 0) break;
+        // The canvas announces the loaded graph at every width; the minimap is
+        // hidden in a narrow frame, so its dots cannot decide readiness.
+        const loaded = host
+          ?.querySelector('[data-testid="memory-graph-live"]')
+          ?.textContent?.includes('Graph loaded');
+        if (canvas && loaded) break;
         if (performance.now() - t0 > 30_000) {
           timedOut = true;
           break;
@@ -1028,6 +1033,8 @@ async function measureGraph(page: Page, cdp: CDPSession): Promise<RunResult> {
       await raf();
       await raf();
       const firstDrawMs = performance.now() - t0;
+      if (minimapMs < 0 && document.querySelector(minimapDots))
+        minimapMs = firstDrawMs;
       const box = canvas?.getBoundingClientRect();
       const stamps: number[] = [];
       const start = performance.now();
@@ -1145,7 +1152,7 @@ async function measurePerf(
     runsPerSize: PERF_RUNS,
     frameSampleMs: FRAME_SAMPLE_MS,
     method:
-      'Reload; open Memory with an empty graph; switch to List; mock N nodes; click Graph in the page; first draw = Sigma canvas present and minimap dots present, then 2 rAFs; frames = rAF intervals over 3 s after first draw; heap = CDP HeapProfiler.collectGarbage then Runtime.getHeapUsage.usedSize.',
+      'Reload; open Memory with an empty graph; switch to List; mock N nodes; click Graph in the page; first draw = Sigma canvas present and graph announced as loaded, then 2 rAFs; medians exclude timed-out runs; frames = rAF intervals over 3 s after first draw; heap = CDP HeapProfiler.collectGarbage then Runtime.getHeapUsage.usedSize.',
     sizes: {} as Record<string, unknown>,
   };
   for (const size of PERF_SIZES) {
@@ -1171,18 +1178,26 @@ async function measurePerf(
       await settled(page);
       runs.push(await measureGraph(page, cdp));
     }
+    const completed = runs.filter((r) => !r.timedOut);
+    const withMinimap = completed.filter((r) => r.minimapMs >= 0);
+    /** Null when no run gives the value. */
+    const medianOf = (
+      pick: (run: RunResult) => number,
+      from: readonly RunResult[] = completed,
+    ): number | null => (from.length ? round(median(from.map(pick))) : null);
     (perf['sizes'] as Record<string, unknown>)[String(size)] = {
       nodes: graph.nodes.length,
       edges: graph.edges.length,
       canvas: `${runs[0].canvasWidth}x${runs[0].canvasHeight}`,
+      timedOutRuns: runs.length - completed.length,
       median: {
-        firstDrawMs: round(median(runs.map((r) => r.firstDrawMs))),
-        canvasMs: round(median(runs.map((r) => r.canvasMs))),
-        minimapMs: round(median(runs.map((r) => r.minimapMs))),
-        meanFrameMs: round(median(runs.map((r) => r.meanFrameMs))),
-        p95FrameMs: round(median(runs.map((r) => r.p95FrameMs))),
-        maxFrameMs: round(median(runs.map((r) => r.maxFrameMs))),
-        heapUsedMB: round(median(runs.map((r) => r.heapUsedMB))),
+        firstDrawMs: medianOf((r) => r.firstDrawMs),
+        canvasMs: medianOf((r) => r.canvasMs),
+        minimapMs: medianOf((r) => r.minimapMs, withMinimap),
+        meanFrameMs: medianOf((r) => r.meanFrameMs),
+        p95FrameMs: medianOf((r) => r.p95FrameMs),
+        maxFrameMs: medianOf((r) => r.maxFrameMs),
+        heapUsedMB: medianOf((r) => r.heapUsedMB),
       },
       runs: runs.map((r) => ({
         ...r,

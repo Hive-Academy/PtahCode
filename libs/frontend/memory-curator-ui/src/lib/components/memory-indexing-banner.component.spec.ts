@@ -129,7 +129,7 @@ describe('MemoryIndexingBannerComponent', () => {
 
     const banner = root.querySelector('[data-testid="memory-banner-error"]');
     expect(banner?.textContent).toContain(
-      'Code indexing failed. Details are in Health.',
+      'Code indexing failed. Details are in Code index → Advanced indexing.',
     );
     expect(banner?.textContent).not.toContain('SQLITE_BUSY');
     const btn = banner?.querySelector('button') as HTMLButtonElement;

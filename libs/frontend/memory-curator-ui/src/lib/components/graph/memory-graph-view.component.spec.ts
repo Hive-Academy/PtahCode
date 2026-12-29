@@ -681,7 +681,60 @@ describe('MemoryGraphViewComponent', () => {
     ).toEqual({ rightInset: expect.any(Number) });
   });
 
-  it('maintains a Connected link back-stack (max depth 20) and restores the previous inspector page and link focus on close', async () => {
+  const pressEscapeInInspector = (): void => {
+    find('memory-inspector')?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  };
+
+  it.each([
+    {
+      control: 'the X button',
+      phone: false,
+      multi: false,
+      selector:
+        '[data-testid="memory-inspector"] button[aria-label="Close inspector"]',
+    },
+    {
+      control: 'the phone scrim',
+      phone: true,
+      multi: false,
+      selector: '.graph-scrim',
+    },
+    {
+      control: 'Clear selection',
+      phone: false,
+      multi: true,
+      selector: 'ptah-memory-graph-selection-bar button:last-of-type',
+    },
+  ])(
+    'dismisses the inspector at once with $control after a followed link',
+    async ({ phone, multi, selector }) => {
+      if (phone) fixture.componentInstance['frameWidth'].set(390);
+      state.select('a');
+      await flush();
+      (
+        root.querySelector(
+          '[data-testid="memory-inspector"] button[data-node-id="b"]',
+        ) as HTMLButtonElement
+      ).click();
+      await flush();
+      expect(state.selectedIds()).toEqual(['b']);
+      if (multi) state.selectedIds.set(['a', 'b']);
+      await flush();
+
+      (root.querySelector(selector) as HTMLElement).click();
+      await flush();
+      expect(state.selectedIds()).toEqual([]);
+      expect(find('memory-inspector')).toBeNull();
+    },
+  );
+
+  it('maintains a Connected link back-stack (max depth 20) and restores the previous inspector page and link focus on Escape', async () => {
     state.result.set({
       ...result,
       nodes: [node('a'), node('b'), node('c')],
@@ -720,12 +773,8 @@ describe('MemoryGraphViewComponent', () => {
     await flush();
     expect(state.selectedIds()).toEqual(['c']);
 
-    // Close c -> restores b and focuses the link to c
-    (
-      root.querySelector(
-        '[data-testid="memory-inspector"] button[aria-label="Close inspector"]',
-      ) as HTMLButtonElement
-    ).click();
+    // Escape from c -> restores b and focuses the link to c
+    pressEscapeInInspector();
     await flush();
     expect(state.selectedIds()).toEqual(['b']);
     expect(document.activeElement).toBe(
@@ -734,12 +783,8 @@ describe('MemoryGraphViewComponent', () => {
       ),
     );
 
-    // Close b -> restores a and focuses the link to b
-    (
-      root.querySelector(
-        '[data-testid="memory-inspector"] button[aria-label="Close inspector"]',
-      ) as HTMLButtonElement
-    ).click();
+    // Escape from b -> restores a and focuses the link to b
+    pressEscapeInInspector();
     await flush();
     expect(state.selectedIds()).toEqual(['a']);
     expect(document.activeElement).toBe(
@@ -748,12 +793,8 @@ describe('MemoryGraphViewComponent', () => {
       ),
     );
 
-    // Close a -> clears selection and returns focus to canvas
-    (
-      root.querySelector(
-        '[data-testid="memory-inspector"] button[aria-label="Close inspector"]',
-      ) as HTMLButtonElement
-    ).click();
+    // Escape from a -> clears selection and returns focus to canvas
+    pressEscapeInInspector();
     await flush();
     expect(find('memory-inspector')).toBeNull();
     expect(document.activeElement).toBe(canvasHost);
@@ -790,21 +831,13 @@ describe('MemoryGraphViewComponent', () => {
     expect(state.selectedIds()).toEqual(['n22']);
 
     for (let i = 0; i < 20; i++) {
-      (
-        root.querySelector(
-          '[data-testid="memory-inspector"] button[aria-label="Close inspector"]',
-        ) as HTMLButtonElement
-      ).click();
+      pressEscapeInInspector();
       await flush();
     }
     expect(state.selectedIds()).toEqual(['n2']);
 
-    // 21st close exits inspector since oldest 2 entries were evicted
-    (
-      root.querySelector(
-        '[data-testid="memory-inspector"] button[aria-label="Close inspector"]',
-      ) as HTMLButtonElement
-    ).click();
+    // 21st Escape exits inspector since oldest 2 entries were evicted
+    pressEscapeInInspector();
     await flush();
     expect(find('memory-inspector')).toBeNull();
   });

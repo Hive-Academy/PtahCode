@@ -29,7 +29,11 @@ import {
   GRAPH_HEADING_FOCUS_STYLE,
   GRAPH_MODE_PILL_STYLE,
 } from './memory-graph-view.helpers';
-import type { GraphViewOptions, MemoryGraphFilters } from './model/graph.types';
+import type {
+  CreatedPreset,
+  GraphViewOptions,
+  MemoryGraphFilters,
+} from './model/graph.types';
 import {
   TimeBrushComponent,
   type TimeBrushRange,
@@ -37,8 +41,6 @@ import {
 
 const DAY_MS = 86_400_000;
 const ALL_SESSIONS_SENTINEL = 'all';
-
-type CreatedPreset = '7d' | '30d' | '91d' | 'all' | 'custom';
 
 @Component({
   selector: 'ptah-memory-graph-filter-rail',
@@ -503,15 +505,15 @@ export class GraphFilterRailComponent {
   protected readonly semanticReason =
     'Semantic links are unavailable while vector search is off.';
 
-  private readonly _createdPreset = signal<CreatedPreset | null>(null);
   protected readonly createdPopoverOpen = signal(false);
 
   protected readonly createdSelection = computed<CreatedPreset>(() => {
     const f = this.state.filters();
     if (f.createdFrom === null && f.createdTo === null) {
-      return this._createdPreset() === 'custom' ? 'custom' : 'all';
+      // Custom has no range yet while the user draws the first one.
+      return this.createdPopoverOpen() ? 'custom' : 'all';
     }
-    return this._createdPreset() ?? 'custom';
+    return f.createdPreset ?? 'custom';
   });
 
   protected readonly tiers: readonly {
@@ -668,13 +670,13 @@ export class GraphFilterRailComponent {
   }
   protected onCreatedPreset(value: CreatedPreset | null): void {
     if (!value) return;
-    this._createdPreset.set(value);
     if (value === 'all') {
       this.createdPopoverOpen.set(false);
       this.state.patchFilters({ createdFrom: null, createdTo: null });
       return;
     }
     if (value === 'custom') {
+      this.state.patchFilters({ createdPreset: value });
       this.createdPopoverOpen.set(true);
       return;
     }
@@ -683,13 +685,15 @@ export class GraphFilterRailComponent {
     this.state.patchFilters({
       createdFrom: Date.now() - days * DAY_MS,
       createdTo: null,
+      createdPreset: value,
     });
   }
   protected onCustomRange(range: TimeBrushRange): void {
-    this._createdPreset.set(
-      range.from === null && range.to === null ? 'all' : 'custom',
-    );
-    this.state.patchFilters({ createdFrom: range.from, createdTo: range.to });
+    this.state.patchFilters({
+      createdFrom: range.from,
+      createdTo: range.to,
+      createdPreset: 'custom',
+    });
   }
   protected onColor(value: GraphViewOptions['colorBy'] | null): void {
     if (value) this.state.patchView({ colorBy: value });
@@ -706,7 +710,6 @@ export class GraphFilterRailComponent {
     });
   }
   protected resetAll(): void {
-    this._createdPreset.set(null);
     this.createdPopoverOpen.set(false);
     this.state.resetFilters();
   }

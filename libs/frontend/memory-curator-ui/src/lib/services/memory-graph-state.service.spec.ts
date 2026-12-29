@@ -142,6 +142,17 @@ describe('MemoryGraphStateService', () => {
     service.setFiltersOpen(true);
     expect(service.filtersOpen()).toBe(true);
   });
+  it('resetFilters() forgets the Created preset together with its range', () => {
+    service.patchFilters({
+      createdFrom: 1,
+      createdTo: 2,
+      createdPreset: 'custom',
+    });
+    service.resetFilters();
+    expect(service.filters().createdPreset).toBeUndefined();
+    expect(service.filters().createdFrom).toBeNull();
+  });
+
   it('skips duplicate RPC in showUpToMax when already at max', async () => {
     await service.refresh();
     await service.showUpToMax();
