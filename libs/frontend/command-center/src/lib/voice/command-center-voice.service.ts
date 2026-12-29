@@ -14,6 +14,7 @@ import {
   type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
 import { ChatStore, CloudSpeechConsentService } from '@ptah-extension/chat';
+import type { StreamingState } from '@ptah-extension/chat-types';
 import {
   needsFullApprovalCard,
   needsFullApprovalText,
@@ -33,6 +34,7 @@ import {
 import { CommandCenterStore } from '../model/command-center.store';
 import {
   type DraftSource,
+  OpeningLedger,
   replyExcerpt,
   type SubmitDraftResult,
   summarizeVoiceProviders,
@@ -118,6 +120,8 @@ export class CommandCenterVoiceService {
     graceEligible: boolean;
   }[] = [];
   private deliveredPulseSeq = 0;
+  /** Opening blocks already handled per tab, so no block is spoken twice. */
+  private readonly openings = new OpeningLedger();
   /** Tabs with a send RPC in flight, so a fast terminal pulse cannot steal the arm. */
   private readonly pendingSendTabs = new Set<string>();
   /**
@@ -153,6 +157,14 @@ export class CommandCenterVoiceService {
           graceEligible: false,
         });
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
+        // Work that was already running when the turn was armed is not this
+        // turn's opening (a backend-started turn gets none).
+        const tab = this.tabs.tabs().find((entry) => entry.id === tabId);
+        this.openings.skipCurrent(
+          tabId,
+          tab?.streamingState,
+          tab?.status === 'streaming',
+        );
       },
       onCaptureOpened: (justActivated) => {
         // Baselined synchronously, in the same call stack as activation, not
@@ -361,6 +373,8 @@ export class CommandCenterVoiceService {
       this.deliveredPulseSeq = candidate.seq;
       this.armedTurns.shift();
       this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
+      const heard = this.openings.spokenFor(tabId);
+      this.openings.clear(tabId);
       if (candidate.classification === 'success') {
         const source = this.replySource(candidate);
         // A cut recap is unreadable aloud (mid-sentence or mid-word): caption
@@ -371,7 +385,9 @@ export class CommandCenterVoiceService {
         if (source.truncated && excerpt && this.voice.speaksReplies) {
           this.voice.showReplyCaption(excerpt);
           this.voice.onTurnBoundary(source.text, turnToken, false);
-        } else this.voice.onTurnBoundary(source.text, turnToken);
+        } else if (heard.length)
+          this.voice.onTurnBoundary(source.text, turnToken, true, heard);
+        else this.voice.onTurnBoundary(source.text, turnToken);
       } else
         this.voice.abandonTurn(
           turnToken,
@@ -382,6 +398,17 @@ export class CommandCenterVoiceService {
             : 'failed',
         );
       this.stoppedTabId = null;
+    });
+    // The opening block is spoken once the work has started, while the tools still run.
+    effect(() => {
+      const tabId = this.store.markedTabId();
+      // Tracked only to re-run once the send of the turn has armed it.
+      this.voiceTurnToken();
+      if (!tabId) return;
+      const tab = this.tabs.tabs().find((entry) => entry.id === tabId);
+      const state = tab?.streamingState;
+      const streaming = tab?.status === 'streaming';
+      untracked(() => this.speakOpenings(tabId, state, streaming));
     });
     effect(() => {
       this.voiceTurnToken();
@@ -434,6 +461,7 @@ export class CommandCenterVoiceService {
           return;
         this.armedTurns.shift();
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
+        this.openings.clear(armed.tabId);
         this.voice.abandonTurn(armed.token, 'timed-out');
       }, 12_000);
     });
@@ -719,7 +747,30 @@ export class CommandCenterVoiceService {
     return this.ending;
   }
 
+  /**
+   * Speaks the opening blocks of the turn that the voice awaits. Only a turn
+   * the user started has a token while it streams; a backend-started turn is
+   * armed at its end and gets no opening.
+   */
+  private speakOpenings(
+    tabId: string,
+    state: StreamingState | null | undefined,
+    streaming: boolean,
+  ): void {
+    const armed = this.armedTurns[0];
+    if (!this.active() || !armed || armed.tabId !== tabId) return;
+    const pending = this.openings.pending(tabId, state, streaming);
+    if (!pending) return;
+    // One speech attempt for all openings of the message, so Skip cuts them together.
+    // A stopped, superseded or muted turn drops its opening; it is never spoken late.
+    if (this.stoppedTabId !== tabId && this.voice.speaksReplies)
+      this.voice.speakOpening(pending.blocks.join(' '), armed.token);
+    for (const block of pending.blocks)
+      this.openings.record(tabId, pending.messageId, block);
+  }
+
   private clearArmedTurns(): void {
+    this.openings.clearAll();
     this.clearGraceTimer();
     this.armedTurns.length = 0;
     this.voiceTurnToken.set(null);

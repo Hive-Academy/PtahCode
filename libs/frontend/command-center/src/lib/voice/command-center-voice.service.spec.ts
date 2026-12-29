@@ -449,6 +449,135 @@ describe('CommandCenterVoiceService', () => {
     expect(service.stopAvailable()).toBe(true);
   });
 
+  describe('opening block before the work (answer first)', () => {
+    const OPENING = '<!-- spoken: I will check the build. -->';
+    const BOTH = `${OPENING}\nChecking.\n<!-- spoken: The build passed. -->\nDone.`;
+    const streamOf = (withTool: boolean, opening = OPENING) => ({
+      currentMessageId: 'm1',
+      eventsByMessage: new Map([
+        [
+          'm1',
+          [
+            {
+              id: 'e0',
+              eventType: 'text_delta',
+              timestamp: 1,
+              messageId: 'm1',
+              blockIndex: 0,
+              delta: opening,
+            },
+            ...(withTool
+              ? [
+                  {
+                    id: 'e1',
+                    eventType: 'tool_start',
+                    timestamp: 2,
+                    messageId: 'm1',
+                    toolCallId: 't1',
+                    toolName: 'Bash',
+                    isTaskTool: false,
+                  },
+                ]
+              : []),
+          ],
+        ],
+      ]),
+    });
+    const spokenTexts = (rpc: { call: jest.Mock }): string[] =>
+      rpc.call.mock.calls
+        .filter(([method]) => method === 'voice:synthesize')
+        .map(([, params]) => (params as { text: string }).text);
+    const flushTurn = async () => {
+      TestBed.tick();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      TestBed.tick();
+    };
+
+    it('speaks the opening of a turn the user started while it works, then only the closing block', async () => {
+      const { rpc, tabs, pulses, service, tabId, port } = await start();
+      await service.sendCommand('Check the build.');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(true) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
+      // The reply is not finished: the voice still waits for the turn.
+      expect(port.presence()?.state).not.toBeNull();
+      expect(service.voice['awaitingBoundary']).toBe(true);
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: BOTH,
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([
+        'I will check the build.',
+        'The build passed.',
+      ]);
+      expect(service.voice['awaitingBoundary']).toBe(false);
+    });
+
+    it('speaks no opening before a tool call starts', async () => {
+      const { rpc, tabs, service, tabId } = await start();
+      await service.sendCommand('Check the build.');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(false) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+    });
+
+    it('gives a backend-started turn no opening and speaks its result at the end', async () => {
+      const { rpc, tabs, pulses, tabId } = await start();
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(true) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: BOTH,
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['The build passed.']);
+    });
+
+    it('drops the opening of a turn that Stop work ended', async () => {
+      const { rpc, tabs, service, tabId } = await start();
+      await service.sendCommand('Check the build.');
+      await service.stopWork();
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(true) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+    });
+  });
+
   it("keeps the user's own two replies after a same-tab peer reply is misattributed and dropped, and leaves a clean state after (TASK_2026_2553_03d0 pulse misattribution)", async () => {
     const { rpc, pulses, service, tabId } = await start();
     const tick = async () => {

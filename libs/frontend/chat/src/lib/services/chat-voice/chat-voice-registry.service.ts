@@ -17,6 +17,7 @@ import {
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   type DraftSource,
+  OpeningLedger,
   replyExcerpt,
   type SubmitDraftResult,
   summarizeVoiceProviders,
@@ -26,6 +27,7 @@ import {
   voiceReplySource,
 } from '@ptah-extension/live-voice';
 import { stripSpokenBlock } from '@ptah-extension/shared';
+import type { StreamingState } from '@ptah-extension/chat-types';
 import { ChatStore } from '../chat.store';
 import { fileForSend, imageForSend } from '../composer-attachments.service';
 import {
@@ -77,6 +79,8 @@ export class ChatVoiceRegistry {
   private readonly composers = new Map<string, ChatVoiceComposer[]>();
   /** Tabs whose lost words no composer has reported yet. */
   private readonly lostWords = new Set<string>();
+  /** Opening blocks already handled per tab; it outlives a session so no block repeats. */
+  private readonly openings = new OpeningLedger();
   private startRequest = 0;
   /** Turned on again while its last send still ran; the microphone opens after it. */
   private readonly startAfterSend = signal<ChatVoiceSession | null>(null);
@@ -110,6 +114,7 @@ export class ChatVoiceRegistry {
   public constructor() {
     if (!this.available) return;
     const offClosed = this.tabs.onTabClosed(({ tabId }) => {
+      this.openings.clear(tabId);
       const session = this.sessionFor(tabId);
       if (session) void this.end(session, 'tab-closed');
     });
@@ -176,6 +181,15 @@ export class ChatVoiceRegistry {
       const pulse = this.tabs.lastTerminalPulseByTab().get(session.tabId);
       if (!pulse || pulse.seq <= session.deliveredPulseSeq) return;
       untracked(() => this.speak(session, pulse));
+    });
+    // The opening block is spoken once the work has started, while the tools still run.
+    effect(() => {
+      const session = this.current();
+      if (!session) return;
+      const tab = this.tabs.findTabByIdAcrossWorkspaces(session.tabId)?.tab;
+      const state = tab?.streamingState;
+      const streaming = tab?.status === 'streaming';
+      untracked(() => this.speakOpenings(session, state, streaming));
     });
     // A turn that leaves background work running has its reply complete now;
     // the terminal pulse comes only when that work ends.
@@ -297,6 +311,14 @@ export class ChatVoiceRegistry {
     if (provider) session.store.setProvider(provider);
     if (this._muted() && !session.store.muted())
       session.loop.toggleOutputMute();
+    // What the tab has already written was not heard live: it is never spoken late.
+    const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    this.openings.skipCurrent(
+      tabId,
+      tab?.streamingState,
+      tab?.status === 'streaming',
+    );
+    session.openingsBaselined = true;
     this.current.set(session);
     // The microphone cannot open while the last send of this draft still runs.
     if (session.store.micState() === 'sending')
@@ -321,7 +343,10 @@ export class ChatVoiceRegistry {
   /** The user stops the turn of this tab: its end is then not a failure to report. */
   public markStopped(tabId: string | null, stopped: boolean): void {
     const session = this.activeFor(tabId);
-    if (session) session.stopped = stopped;
+    if (!session) return;
+    session.stopped = stopped;
+    // An opening that still plays must not talk on after Stop.
+    if (stopped) session.loop.silenceSpeech();
   }
 
   /** A new user message makes older speech stale. */
@@ -584,7 +609,10 @@ export class ChatVoiceRegistry {
       return;
     session.handledReplyId = replyId;
     const reason = tab.lastTerminalReason;
-    if (session.stopped || (reason && reason !== 'completed')) return;
+    if (session.stopped || (reason && reason !== 'completed')) {
+      this.openings.clear(tabId);
+      return;
+    }
     const { text } = voiceReplySource(
       {
         tabId,
@@ -597,7 +625,33 @@ export class ChatVoiceRegistry {
     if (!text) return;
     this.countSpokenBlock(session, text);
     const token = session.armFinishedTurn(session.deliveredPulseSeq);
-    if (token !== null) loop.onTurnBoundary(text, token);
+    if (token !== null)
+      loop.onTurnBoundary(text, token, true, this.openings.spokenFor(tabId));
+    this.openings.clear(tabId);
+  }
+
+  /** Speaks the opening blocks of the running turn that nobody has heard yet. */
+  private speakOpenings(
+    session: ChatVoiceSession,
+    state: StreamingState | null | undefined,
+    streaming: boolean,
+  ): void {
+    const { tabId, loop } = session;
+    // Before the microphone is open, and for a turn already at work when voice
+    // began, nobody heard the opening live: it is never spoken late.
+    if (!session.openingsBaselined || !session.store.voiceActive()) {
+      session.openingsBaselined = true;
+      this.openings.skipCurrent(tabId, state, streaming);
+      return;
+    }
+    const pending = this.openings.pending(tabId, state, streaming);
+    if (!pending) return;
+    // One speech attempt for all openings of the message, so Skip cuts them together.
+    // Stopped, muted or without synthesis the opening is dropped, never spoken late.
+    if (!session.stopped && loop.speaksReplies)
+      loop.speakOpening(pending.blocks.join(' '));
+    for (const block of pending.blocks)
+      this.openings.record(tabId, pending.messageId, block);
   }
 
   private countSpokenBlock(session: ChatVoiceSession, reply: string): void {
@@ -629,6 +683,7 @@ export class ChatVoiceRegistry {
         pulse.terminalReason === 'aborted_streaming' ||
         pulse.terminalReason === 'aborted_tools';
       session.stopped = false;
+      this.openings.clear(session.tabId);
       loop.abandonTurn(token, stopped ? 'aborted' : 'failed');
       return;
     }
@@ -641,7 +696,13 @@ export class ChatVoiceRegistry {
     // A recap cut to its length limit can end inside a word: show it, do not speak it.
     const excerpt = reply.truncated ? replyExcerpt(reply.text) : '';
     if (excerpt && loop.speaksReplies) loop.showReplyCaption(excerpt);
-    loop.onTurnBoundary(reply.text, token, !excerpt);
+    loop.onTurnBoundary(
+      reply.text,
+      token,
+      !excerpt,
+      this.openings.spokenFor(session.tabId),
+    );
+    this.openings.clear(session.tabId);
   }
 
   private publishPresence(): void {
