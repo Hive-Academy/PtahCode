@@ -379,7 +379,7 @@ export class DecisionModelRowComponent implements OnInit {
       return;
     }
     // While a save runs the cell is only aria-disabled (it keeps focus): the click is refused here (D3).
-    if (this.busy()) return;
+    if (this.busy() || this.disabled()) return;
     this.draft.set(decisionDraftFrom(this.status()?.selection ?? null));
     this.apiKey.set('');
     this.fitEditor();
