@@ -18,6 +18,7 @@ import {
   ClaudeRpcService,
   VSCodeService,
 } from '@ptah-extension/core';
+import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
 import { CaptureError } from '@ptah-extension/live-voice';
 import { ChatStore } from '../chat.store';
 import { ComposerDraftStore } from '../composer-draft.store';
@@ -57,8 +58,22 @@ function setup(options: { isElectron?: boolean } = {}) {
   const confirm = jest.spyOn(dialogs, 'confirm').mockResolvedValue(true);
   const setCurrentView = jest.fn();
   const folder = { forTab: jest.fn((): string | null => null) };
+  // The chat layer holds back the state of a tab nobody sees; this is its queue.
+  const queuedRevision = signal(0);
+  const queuedStates = new Map<string, unknown>();
+  const queued = (tabId: string, state: unknown) => {
+    queuedStates.set(tabId, state);
+    queuedRevision.update((revision) => revision + 1);
+  };
   TestBed.configureTestingModule({
     providers: [
+      {
+        provide: QUEUED_STREAMING_STATE,
+        useValue: {
+          queuedRevision,
+          queuedState: (tabId: string) => queuedStates.get(tabId),
+        },
+      },
       { provide: TabManagerService, useValue: tabs },
       { provide: ChatStore, useValue: chat },
       { provide: ClaudeRpcService, useValue: rpc },
@@ -84,6 +99,7 @@ function setup(options: { isElectron?: boolean } = {}) {
       .map((args) => (args as unknown as [string, { text: string }])[1].text);
   return {
     registry,
+    queued,
     owner,
     drafts,
     rpc,
@@ -483,6 +499,314 @@ describe('ChatVoiceRegistry', () => {
       await harness.registry.turnOn('a', () => '');
       await flush();
       expect(harness.spoken()).toEqual([]);
+    });
+  });
+
+  describe('opening block before the work (answer first)', () => {
+    type Item = { text: string } | { tool: string };
+    /** The live stream of message m1: text deltas and tool starts in order. */
+    const streamOf = (items: Item[], id = 'm1') => ({
+      currentMessageId: id,
+      eventsByMessage: new Map([
+        [
+          id,
+          items.map((item, index) =>
+            'text' in item
+              ? {
+                  id: `e${index}`,
+                  eventType: 'text_delta',
+                  timestamp: index,
+                  messageId: id,
+                  blockIndex: 0,
+                  delta: item.text,
+                }
+              : {
+                  id: `e${index}`,
+                  eventType: 'tool_start',
+                  timestamp: index,
+                  messageId: id,
+                  toolCallId: item.tool,
+                  toolName: 'Bash',
+                  isTaskTool: false,
+                },
+          ),
+        ],
+      ]),
+    });
+    const stream = (
+      harness: ReturnType<typeof setup>,
+      items: Item[],
+      id = 'm1',
+    ) =>
+      harness.tabs.tabs.set([
+        {
+          id: 'a',
+          status: 'streaming',
+          claudeSessionId: 'sa',
+          streamingState: streamOf(items, id),
+        },
+      ]);
+    const finalReply = (content: string) => ({
+      id: 'm1',
+      role: 'assistant',
+      streamingState: {
+        type: 'message',
+        children: [{ type: 'text', content }],
+      },
+    });
+    const finish = async (
+      harness: ReturnType<typeof setup>,
+      content: string,
+      extra: Record<string, unknown> = {},
+    ) => {
+      harness.tabs.tabs.set([
+        {
+          id: 'a',
+          status: 'loaded',
+          claudeSessionId: 'sa',
+          messages: [finalReply(content)],
+        },
+      ]);
+      harness.tabs.finishTurn('a', 'recap', {
+        sessionId: 'sa' as never,
+        finalAssistantMessageId: 'm1',
+        ...extra,
+      });
+      await flush();
+    };
+    const OPENING = '<!-- spoken: I will check the build. -->';
+    const BOTH = `${OPENING}\nChecking.\n<!-- spoken: The build passed. -->\nDone.`;
+
+    it('speaks the opening when the work starts and the closing block once at the end', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [{ text: OPENING }]);
+      await flush();
+      // Complete, but no tool has started: nothing yet.
+      expect(harness.spoken()).toEqual([]);
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      expect(harness.spoken()).toEqual(['I will check the build.']);
+      stream(harness, [{ text: OPENING }, { tool: 't1' }, { text: 'more' }]);
+      await flush();
+      expect(harness.spoken()).toHaveLength(1);
+      await finish(harness, BOTH);
+      expect(harness.spoken()).toEqual([
+        'I will check the build.',
+        'The build passed.',
+      ]);
+    });
+
+    it('speaks a reply without tools only at the end, as before', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [{ text: '<!-- spoken: The answer is four. --> Four.' }]);
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+      await finish(harness, '<!-- spoken: The answer is four. --> Four.');
+      expect(harness.spoken()).toEqual(['The answer is four.']);
+    });
+
+    it('never speaks an unclosed opening', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [
+        { text: '<!-- spoken: I will check and' },
+        { tool: 't1' },
+      ]);
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+    });
+
+    it('never speaks a block that was completed after the work started', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [
+        { text: '<!-- spoken: I will check' },
+        { tool: 't1' },
+        { text: ' the build. -->' },
+      ]);
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+    });
+
+    it('speaks an opening once however often the stream updates', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      const items: Item[] = [{ text: OPENING }, { tool: 't1' }];
+      for (let i = 0; i < 4; i++) {
+        stream(harness, [...items]);
+        items.push({ text: `more ${i}` });
+        await flush();
+      }
+      expect(harness.spoken()).toEqual(['I will check the build.']);
+    });
+
+    it('silences a playing opening when the user stops the turn', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      const loop = harness.registry.activeFor('a')?.loop;
+      expect(loop?.['playback'].hasPending).toBe(true);
+      harness.registry.markStopped('a', true);
+      expect(loop?.['playback'].hasPending).toBe(false);
+    });
+
+    it('does not speak the opening of a turn that was already at work when voice began', async () => {
+      const harness = setup();
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+      await finish(harness, BOTH);
+      expect(harness.spoken()).toEqual(['The build passed.']);
+    });
+
+    it('does not speak an opening written before voice began, when the tool starts later', async () => {
+      const harness = setup();
+      stream(harness, [{ text: OPENING }]);
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+      await finish(harness, BOTH);
+      expect(harness.spoken()).toEqual(['The build passed.']);
+    });
+
+    it('speaks an opening written after voice began, when the tool starts later', async () => {
+      const harness = setup();
+      stream(harness, [{ text: '<!-- spoken: Earlier note. -->' }]);
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      stream(harness, [
+        { text: '<!-- spoken: Earlier note. -->' },
+        { text: OPENING },
+        { tool: 't1' },
+      ]);
+      await flush();
+      expect(harness.spoken()).toEqual(['I will check the build.']);
+    });
+
+    it('speaks the opening from the held-back state of a tab nobody sees', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      harness.tabs.tabs.set([
+        { id: 'a', status: 'streaming', claudeSessionId: 'sa' },
+      ]);
+      await flush();
+      harness.queued('a', streamOf([{ text: OPENING }, { tool: 't1' }]));
+      await flush();
+      expect(harness.spoken()).toEqual(['I will check the build.']);
+    });
+
+    it('speaks the opening of the next turn after voice was off during the previous one', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      await harness.registry.turnOff();
+      harness.tabs.tabs.set([
+        { id: 'a', status: 'loaded', claudeSessionId: 'sa', messages: [] },
+      ]);
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      stream(harness, [{ text: OPENING }, { tool: 't1' }], 'm2');
+      await flush();
+      expect(harness.spoken()).toEqual([
+        'I will check the build.',
+        'I will check the build.',
+      ]);
+    });
+
+    it('speaks all openings of a message in one call and records each block', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      const loop = harness.registry.activeFor('a')?.loop;
+      if (!loop) throw new Error('live voice is off');
+      const speakOpening = jest.spyOn(loop, 'speakOpening');
+      stream(harness, [
+        { text: '<!-- spoken: First plan. --> <!-- spoken: Second plan. -->' },
+        { tool: 't1' },
+      ]);
+      await flush();
+      expect(speakOpening).toHaveBeenCalledTimes(1);
+      expect(speakOpening).toHaveBeenCalledWith('First plan. Second plan.');
+      expect(harness.spoken().join(' ')).toBe('First plan. Second plan.');
+    });
+
+    it('does not repeat the opening for a new session of the same tab', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      expect(harness.spoken()).toHaveLength(1);
+      await harness.registry.turnOff();
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      expect(harness.spoken()).toHaveLength(1);
+      await finish(harness, BOTH);
+      expect(harness.spoken()).toEqual([
+        'I will check the build.',
+        'The build passed.',
+      ]);
+    });
+
+    it('speaks nothing for a restored transcript', async () => {
+      const harness = setup();
+      harness.tabs.tabs.set([
+        {
+          id: 'a',
+          status: 'loaded',
+          claudeSessionId: 'sa',
+          messages: [finalReply(BOTH)],
+          streamingState: streamOf([{ text: OPENING }, { tool: 't1' }]),
+        },
+      ]);
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+    });
+
+    it('speaks no opening for a stopped turn', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      harness.registry.markStopped('a', true);
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+    });
+
+    it('drops the opening while muted and speaks only the closing block', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      harness.registry.toggleMute();
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      harness.registry.toggleMute();
+      await finish(harness, BOTH);
+      expect(harness.spoken()).toEqual(['The build passed.']);
+    });
+
+    it('says the failure after an opening, without the closing block', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      await finish(harness, OPENING, {
+        classification: 'failed',
+        terminalReason: 'error',
+      });
+      expect(harness.spoken()[0]).toBe('I will check the build.');
+      expect(harness.spoken().join(' ')).toContain('could not finish');
+    });
+
+    it('speaks only the result when the opening was never heard', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      await finish(harness, BOTH);
+      expect(harness.spoken()).toEqual(['The build passed.']);
     });
   });
 

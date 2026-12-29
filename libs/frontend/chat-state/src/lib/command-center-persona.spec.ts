@@ -25,7 +25,7 @@ describe('commandCenterPersonaFor', () => {
       COMMAND_CENTER_PERSONA + '\n\n' + COMMAND_CENTER_ORCHESTRATOR_RULES,
     );
     expect(persona).toContain(
-      'Open with the required spoken block; its first sentence gives the answer or what happens next.',
+      'Open with the first spoken block; its first sentence gives the answer or what happens next.',
     );
     expect(persona).toContain(
       'A read-back before a costly delegation is a sentence inside that same block; then proceed without waiting for a yes.',
@@ -74,8 +74,13 @@ describe('commandCenterPersonaFor', () => {
       COMMAND_CENTER_PERSONA.endsWith(`\n\n${COMMAND_CENTER_SPOKEN_FORMAT}`),
     ).toBe(true);
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('<!-- spoken: ... -->');
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('1-2 natural sentences');
     expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
-      '1-4 short, natural sentences',
+      'before your first tool call',
+    );
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('one more block');
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
+      'If no tools are needed, write one block only',
     );
     expect(COMMAND_CENTER_PERSONA).toContain('COMMAND_CENTER_STATUS_CONTEXT');
     expect(Buffer.byteLength(COMMAND_CENTER_PERSONA)).toBeLessThanOrEqual(
