@@ -66,3 +66,12 @@ deltas; openings written before a session or arm are skipped; ledger settles, is
 close and caches its blocks (no rescans); Command Center skips work already running at arm time;
 a failed opening is not retryable after its turn ended; stopped turns record dropped openings.
 No renderer template, style or component changed: no Electron visual check needed.
+
+## Follow-ups (bot round 4, not fixed in this pull request)
+- Background workspace: the chat opening effect does not track `backgroundTabsRevision`, and a
+  background stream mutates its state in place, so an opening is not spoken early while voice
+  stays on a tab of another workspace. The closing block is still spoken at the turn end. Fix
+  needs a shallow state copy in the streaming handler's background route (shared streaming core).
+- A spoken marker quoted in inline code, a blockquote or prose later in a reply can win as the
+  last block when no opening was heard. A fix needs one shared rule for what counts as an
+  authored block in `spokenBlocks`, `liveOpenings` and `replyExcerpt`.

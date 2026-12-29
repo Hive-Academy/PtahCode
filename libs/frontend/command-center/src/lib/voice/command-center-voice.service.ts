@@ -697,6 +697,7 @@ export class CommandCenterVoiceService {
         tabId,
         this.queued?.queuedState(tabId) ?? tab?.streamingState,
         tab?.status === 'streaming',
+        { wholeMessage: true },
       );
     }
     if (tabId) this.pendingSendTabs.add(tabId);
