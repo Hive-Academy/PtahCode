@@ -132,6 +132,8 @@ function hasExtraKeys(
     }
     return false;
   } catch {
+    // degradation-audit: optional-capability - keys that cannot be listed
+    // count as extra keys, so the input stays masked.
     return true;
   }
 }

@@ -520,3 +520,32 @@ describe('redactDesktopToolInput', () => {
     }
   });
 });
+
+describe('redactDesktopToolInput with keys that cannot be listed', () => {
+  const unlistable = (
+    target: Record<string, unknown>,
+  ): Record<string, unknown> =>
+    new Proxy(target, {
+      ownKeys() {
+        throw new Error('keys unavailable');
+      },
+    });
+
+  it('marks a press_keys input as having extra keys', () => {
+    expect(
+      redactDesktopToolInput(
+        'ptah_desktop_press_keys',
+        unlistable({ keys: ['Enter'] }),
+      ),
+    ).toEqual({ keys: ['Enter'], redacted: DESKTOP_REDACTED_TEXT });
+  });
+
+  it('keeps a type_text input masked', () => {
+    const out = redactDesktopToolInput(
+      'ptah_desktop_type_text',
+      unlistable({ text: 'E2E-INVENTED-VALUE' }),
+    );
+    expect(JSON.stringify(out)).not.toContain('E2E-INVENTED-VALUE');
+    expect(out).toMatchObject({ redacted: DESKTOP_REDACTED_TEXT });
+  });
+});
