@@ -83,6 +83,11 @@
     protocol: 'ptah.remote.reloadOnce.protocol.v1',
     tooBig: 'ptah.remote.reloadOnce.tooBig.v1',
   };
+  /** Per-tab flag: the last close was the desktop app quitting (close 4410, reason 'quit'). */
+  const HOST_QUIT_FLAG = 'ptah.remote.hostQuit.v1';
+  const HOST_QUIT_REASON = 'quit';
+  const RESTARTED_PAIR_REASON = 'restarted';
+  const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]', '::1'];
   const BACKOFF_START_MS = 1000;
   const BACKOFF_MAX_MS = 30000;
   const MAX_FAILED_UPGRADES_WITH_SESSION = 5;
@@ -121,6 +126,12 @@
       title: 'Cannot reach Ptah on the desktop',
       body: 'Ptah did not answer for 10 minutes. Check that your computer is on, Ptah is open, and Tailscale is connected on both devices.',
       action: 'retry',
+    },
+    restarting: {
+      title: 'Ptah on your computer is closed or restarting',
+      body: 'Reconnecting automatically. Actions that were in progress may have failed.',
+      action: null,
+      busy: true,
     },
     disabled: {
       title: 'Remote access is off on the desktop',
@@ -206,6 +217,27 @@
     try {
       window.sessionStorage.setItem(key, '1');
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearTabFlag(key) {
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // Storage unavailable: the flag cannot be set either.
+    }
+  }
+
+  /** True after the desktop app quit, in this page or before a reload of this tab. */
+  function hostQuitSeen() {
+    return hostQuit || readTabFlag(HOST_QUIT_FLAG);
+  }
+
+  function isLoopbackOrigin() {
+    try {
+      return LOOPBACK_HOSTNAMES.indexOf(window.location.hostname) !== -1;
     } catch {
       return false;
     }
@@ -394,6 +426,8 @@
   let stoppedByOutage = false;
   let wakeWindowDeadline = null;
   let wakeAttemptUsed = false;
+  /** The desktop app announced a quit and has not authenticated this page since. */
+  let hostQuit = false;
   let retryTimer = null;
   let retryDueAt = null;
   let reloadTimer = null;
@@ -664,6 +698,8 @@
     cancelSessionCheck();
     clearTimers();
     resetRetryState();
+    hostQuit = false;
+    clearTabFlag(HOST_QUIT_FLAG);
     if (modulesStarted && moduleLoadFailed) {
       reloadPage();
       return;
@@ -777,6 +813,12 @@
       return;
     }
     if (current === attemptedToken) deleteToken();
+    if (exact === 'revoked' && isLoopbackOrigin() && hostQuitSeen()) {
+      // The desktop app restarted: it signs out the device paired on this computer. Say so
+      // calmly, not as a security event.
+      goToPair(RESTARTED_PAIR_REASON);
+      return;
+    }
     showOverlay(
       exact === 'revoked'
         ? 'revoked'
@@ -829,6 +871,13 @@
         scheduleReconnect();
         return;
       case REMOTE_CLOSE.DISABLED:
+        if (reason === HOST_QUIT_REASON) {
+          // The desktop app is closing or restarting: reconnect like an outage.
+          hostQuit = true;
+          setTabFlag(HOST_QUIT_FLAG);
+          scheduleReconnect();
+          return;
+        }
         stop('disabled');
         return;
       case REMOTE_CLOSE.TOO_MANY:
@@ -1442,6 +1491,7 @@
    * @param noAction hide the action (O8 while the automatic reload runs)
    */
   function showOverlay(stateId, reason, meta, noAction) {
+    if (stateId === 'reconnecting' && hostQuit) stateId = 'restarting';
     const def = STATES[stateId];
     if (!def || !document.body) return;
     if (!overlay) overlay = buildOverlay();
