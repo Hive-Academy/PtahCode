@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import {
   LoggingService,
+  VSCodeService,
   ProvidersSettingsStateService,
   type ProvidersConnection,
   type ProvidersCustomEntry,
@@ -26,6 +27,7 @@ import { runDrawerWrite, type DrawerWriteOutcome } from './drawer-write';
 import { SettingsBusyDisabledDirective } from '../../feedback/busy-disabled.directive';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { commitToast } from '../../feedback/settings-commit-toast';
+import { DesktopOnlyNoticeComponent } from '../../shared';
 import {
   PtahButtonDirective,
   PtahFieldComponent,
@@ -56,8 +58,7 @@ const PROBE_FAILURE_COPY: Readonly<Record<string, string>> = {
   'quota-exhausted': 'This account has no available quota for the check.',
   'model-unavailable': 'The model used for the check is not available here.',
   cancelled: 'Check cancelled.',
-  'no-stored-credential':
-    'No key saved. Add one on the Credentials tab.',
+  'no-stored-credential': 'No key saved. Add one on the Credentials tab.',
   'stored-credential-mismatch':
     'The saved key can only be checked against the saved address. Enter the key to check the new one.',
   unclassified: 'The check failed. Retry.',
@@ -65,14 +66,27 @@ const PROBE_FAILURE_COPY: Readonly<Record<string, string>> = {
 
 let PROBE_COUNTER = 0;
 
-function probeResultText(result: AuthVerifyDraftConnectionResult): string {
+function probeResultText(
+  result: AuthVerifyDraftConnectionResult,
+  options: {
+    readonly modelsPathChanged: boolean;
+    readonly canPersist: boolean;
+  },
+): string {
   const latency =
     result.latencyMs !== null && result.latencyMs !== undefined
       ? ` (${result.latencyMs}ms)`
       : '';
-  return result.outcome === 'verified'
-    ? `Endpoint verified${latency}. Save it to apply.`
-    : `Check failed${latency}: ${PROBE_FAILURE_COPY[result.reason ?? 'unclassified'] ?? PROBE_FAILURE_COPY['unclassified']} Nothing was saved.`;
+  if (result.outcome !== 'verified') {
+    return `Check failed${latency}: ${PROBE_FAILURE_COPY[result.reason ?? 'unclassified'] ?? PROBE_FAILURE_COPY['unclassified']} Nothing was saved.`;
+  }
+  const checked = options.modelsPathChanged
+    ? `Connection verified${latency}; the models path is not tested.`
+    : `Endpoint verified${latency}.`;
+  const nextStep = options.canPersist
+    ? 'Save it to apply.'
+    : 'Saving changes requires the desktop app.';
+  return `${checked} ${nextStep}`;
 }
 
 /** Parses the two price fields: both empty clears the pricing; otherwise both must be numbers ≥ 0. */
@@ -113,6 +127,7 @@ export function parsePricing(
   selector: 'ptah-connection-advanced-tab',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     PtahFieldGridDirective,
     SettingsBusyDisabledDirective,
     PtahButtonDirective,
@@ -123,6 +138,10 @@ export function parsePricing(
   templateUrl: './advanced-tab.component.html',
 })
 export class AdvancedTabComponent {
+  private readonly vscode = inject(VSCodeService);
+  protected readonly canPersist = computed(() =>
+    this.vscode.isAvailableRemotely('auth:saveSettings'),
+  );
   private readonly state = inject(ProvidersSettingsStateService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly logger = inject(LoggingService);
@@ -174,9 +193,13 @@ export class AdvancedTabComponent {
   protected readonly baseUrlChanged = computed(
     () => this.baseUrl().trim() !== (this.entry()?.baseUrl ?? ''),
   );
-  private readonly modelsEndpointChanged = computed(
+  protected readonly modelsEndpointChanged = computed(
     () => this.modelsEndpoint().trim() !== (this.entry()?.modelsEndpoint ?? ''),
   );
+  protected readonly checkLabel = computed(() => {
+    if (this.probeState() === 'checking') return 'Checking…';
+    return this.modelsEndpointChanged() ? 'Check connection' : 'Check endpoint';
+  });
   protected readonly baseUrlError = computed(() =>
     this.baseUrlChanged() && !validateProviderBaseUrl(this.baseUrl().trim()).ok
       ? 'Enter an http:// or https:// URL.'
@@ -210,6 +233,7 @@ export class AdvancedTabComponent {
   protected readonly canSaveEndpoint = computed(
     () =>
       !this.busy() &&
+      this.canPersist() &&
       this.probeState() === 'verified' &&
       this.probeResult()?.probeId === this.probeId &&
       (this.baseUrlChanged() || this.modelsEndpointChanged()),
@@ -219,11 +243,18 @@ export class AdvancedTabComponent {
     const result = this.probeResult();
     switch (this.probeState()) {
       case 'checking':
-        return 'Checking the endpoint…';
+        return 'Checking the connection…';
       case 'idle':
-        return 'A changed base URL or models endpoint is saved only after a passing check.';
+        return this.canPersist()
+          ? 'A changed base URL or models endpoint is saved only after a passing check.'
+          : 'You can check the base connection here; saving changes requires the desktop app.';
       default:
-        return result ? probeResultText(result) : '';
+        return result
+          ? probeResultText(result, {
+              modelsPathChanged: this.modelsEndpointChanged(),
+              canPersist: this.canPersist(),
+            })
+          : '';
     }
   });
   protected readonly probeDot = computed(
@@ -286,7 +317,10 @@ export class AdvancedTabComponent {
     const verified = result.outcome === 'verified';
     this.probeState.set(verified ? 'verified' : 'failed');
     this.feedback.announce(
-      probeResultText(result),
+      probeResultText(result, {
+        modelsPathChanged: this.modelsEndpointChanged(),
+        canPersist: this.canPersist(),
+      }),
       verified ? 'status' : 'alert',
     );
   }
@@ -364,7 +398,7 @@ export class AdvancedTabComponent {
     run: Parameters<typeof runDrawerWrite>[1],
     onSaved: () => void,
   ): Promise<void> {
-    if (this.busy()) return;
+    if (!this.canPersist() || this.busy()) return;
     const id = this.connectionId();
     await runDrawerWrite(this.state, run, (outcome) => {
       if (this.connectionId() !== id) return;
@@ -381,11 +415,10 @@ export class AdvancedTabComponent {
     if (probeId && this.probeState() === 'checking')
       // degradation-audit: reported - logged at debug here; the probe is already
       // settled locally and its late result is discarded by probeId.
-      void this.cancelDraftVerification()({ probeId }).catch(
-        (error: unknown) =>
-          this.logger.debug('AdvancedTab', 'Draft probe cancel failed', {
-            errorName: error instanceof Error ? error.name : typeof error,
-          }),
+      void this.cancelDraftVerification()({ probeId }).catch((error: unknown) =>
+        this.logger.debug('AdvancedTab', 'Draft probe cancel failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        }),
       );
     this.probeId = null;
     this.probeState.set('idle');

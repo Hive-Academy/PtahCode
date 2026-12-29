@@ -37,8 +37,8 @@ const FOCUS =
  * The matrix's `CELL` classes (`cli-orchestration-matrix.component.ts`), so the cell reads like the Model cell, plus
  * `min-h-6 py-0.5` so the trigger keeps a 24 px target (WCAG 2.5.8).
  */
-const CELL = `link link-hover inline-flex min-h-6 max-w-[13rem] items-center gap-1 rounded px-1 py-0.5 text-left font-mono text-xs text-base-content no-underline hover:bg-base-200 disabled:cursor-not-allowed ${FOCUS}`;
-const ITEM = `flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-base-300 ${FOCUS}`;
+const CELL = `link link-hover inline-flex compact:min-h-11 min-h-6 max-w-[13rem] items-center gap-1 rounded px-1 py-0.5 text-left font-mono text-xs text-base-content no-underline hover:bg-base-200 disabled:cursor-not-allowed ${FOCUS}`;
+const ITEM = `flex compact:min-h-11 min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-base-300 ${FOCUS}`;
 
 let nextId = 0;
 
@@ -84,7 +84,7 @@ let nextId = 0;
             trigger
             type="button"
             [class]="cell"
-            [ptahBusyDisabled]="saving()"
+            [ptahBusyDisabled]="saving() || !canSelect()"
             aria-haspopup="menu"
             [attr.aria-expanded]="open()"
             [attr.aria-label]="'Claude account: ' + m.selectedText + '. Change'"
@@ -169,7 +169,11 @@ let nextId = 0;
 })
 export class ClaudeLaneAccountCellComponent {
   /** Accounts are Electron only (D34), the same gate as `providers-settings.component.ts`. */
-  private readonly available = inject(VSCodeService).isElectron;
+  private readonly vscode = inject(VSCodeService);
+  private readonly available = this.vscode.isElectron;
+  protected readonly canSelect = computed(() =>
+    this.vscode.isAvailableRemotely('provider:setAccountSelection'),
+  );
   private readonly accounts = this.available
     ? inject(ProviderAccountsStateService)
     : null;
@@ -217,7 +221,7 @@ export class ClaudeLaneAccountCellComponent {
   }
 
   protected toggle(): void {
-    if (this.saving()) return;
+    if (this.saving() || !this.canSelect()) return;
     this.open.update((open) => !open);
   }
 
@@ -262,7 +266,7 @@ export class ClaudeLaneAccountCellComponent {
   /** Commits an enabled item other than the stored value; anything else does nothing (P6-5). */
   protected choose(option: AccountSelectorOption): void {
     const model = this.model();
-    if (!model || this.saving() || option.disabled) return;
+    if (!model || this.saving() || option.disabled || !this.canSelect()) return;
     if (option.value === model.value) return;
     const choice = accountChoiceOf(option.value);
     if (!choice) return;
