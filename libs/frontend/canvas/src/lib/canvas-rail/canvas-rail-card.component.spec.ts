@@ -2234,7 +2234,7 @@ describe('CanvasRailCardComponent', () => {
       /:host ::ng-deep ptah-compact-rail-card \.rc-action[\s\S]*?min-width:\s*44px;[\s\S]*?min-height:\s*44px;/,
     );
     expect(source).toMatch(
-      /\[placement\]="\s*breakpoints\?\.isCompact\(\)\s*\?\s*'bottom-end'\s*:\s*'right-start'\s*"/,
+      /\[placement\]="\s*breakpoints\?\.isBelowExpanded\(\)\s*\?\s*'bottom-end'\s*:\s*'right-start'\s*"/,
     );
   });
 
