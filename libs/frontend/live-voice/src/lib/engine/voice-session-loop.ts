@@ -21,6 +21,7 @@ import {
   DEFAULT_HANDS_FREE_PRESET,
   SNAPSHOT_PAUSE_DELAY_MS,
   snapshotAllowed,
+  snapshotProviderAllowed,
   waitForClass,
   type HandsFreePreset,
 } from './turn-end';
@@ -1664,7 +1665,7 @@ export class VoiceSessionLoop {
         async () => {
           const answer = await this.port.beforeSendClip(scope);
           if (typeof answer === 'string') return answer;
-          return answer.providerId === 'local'
+          return snapshotProviderAllowed(answer.providerId)
             ? {
                 providerId: answer.providerId,
                 valid: () => answer.valid() && scope.valid(),

@@ -626,6 +626,9 @@ describe('VoiceConfigComponent', () => {
       expect(group.closest('ptah-setting-row')?.textContent).toContain(
         'How long Ptah waits after you stop talking.',
       );
+      expect(group.closest('ptah-setting-row')?.textContent).toContain(
+        'a cloud speech service gets more requests.',
+      );
       expect(speedRadio('fast').getAttribute('aria-checked')).toBe('false');
       expect(speedRadio('fast').tabIndex).toBe(-1);
       expect(speedRadio('normal').getAttribute('aria-checked')).toBe('true');

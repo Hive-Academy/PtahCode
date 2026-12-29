@@ -1,5 +1,8 @@
 import { endsInOpenClause } from './open-clause';
-import type { VoiceProviderReadiness } from '../state/voice-state.types';
+import type {
+  VoiceProviderDirection,
+  VoiceProviderReadiness,
+} from '../state/voice-state.types';
 
 /** Semantic completion class of a hands-free voice draft. */
 export type TurnEndClass = 'open' | 'question' | 'statement' | 'none';
@@ -16,7 +19,7 @@ export interface TurnEndWaits {
 
 export const DEFAULT_HANDS_FREE_PRESET: HandsFreePreset = 'normal';
 
-/** Delay after pause onset before taking a local STT snapshot. */
+/** Delay after pause onset before taking an STT snapshot. */
 export const SNAPSHOT_PAUSE_DELAY_MS = 350;
 
 /**
@@ -166,11 +169,24 @@ export function presetFromSendWaitMs(sendWaitMs: number): HandsFreePreset {
 }
 
 /**
- * Single gate controlling whether pause-time snapshot transcription runs.
- * Local STT only for now; cloud providers keep the clip-at-endpoint path.
+ * The one switch for pause-time snapshot transcription with a cloud
+ * speech-to-text service (D52). `true` takes early snapshots for every
+ * service, so a cloud service gets more transcription requests. `false`
+ * limits snapshots to local STT; cloud then keeps the clip-at-endpoint path.
  */
+export const CLOUD_STT_SNAPSHOTS = true as boolean;
+
+/** Whether a snapshot may go to this speech-to-text service. */
+export function snapshotProviderAllowed(
+  providerId: VoiceProviderDirection['providerId'] | null | undefined,
+): boolean {
+  if (!providerId) return false;
+  return providerId === 'local' || CLOUD_STT_SNAPSHOTS;
+}
+
+/** Single gate controlling whether pause-time snapshot transcription runs. */
 export function snapshotAllowed(
   provider: VoiceProviderReadiness | null | undefined,
 ): boolean {
-  return provider?.stt?.providerId === 'local';
+  return snapshotProviderAllowed(provider?.stt?.providerId);
 }

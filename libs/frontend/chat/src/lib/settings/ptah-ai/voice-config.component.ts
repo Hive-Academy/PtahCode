@@ -282,7 +282,7 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
               #speedRow
               label="Hands-free speed"
               density="compact"
-              hint="How long Ptah waits after you stop talking."
+              hint="How long Ptah waits after you stop talking. Ptah reads your words during short pauses, so a cloud speech service gets more requests."
             >
               <div
                 role="radiogroup"

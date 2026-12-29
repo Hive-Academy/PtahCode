@@ -1,6 +1,6 @@
 /**
  * Fake-timer timeline specs driving the real EnergyVad and VoiceSessionLoop
- * across local snapshot STT and cloud clip STT, class waits, pause/resume,
+ * across local and cloud snapshot STT, class waits, pause/resume,
  * failure fallback, exit/cancelDraft cleanup, and tap/PTT invariance.
  */
 import { VoiceSessionLoop, type SubmitDraftResult } from './voice-session-loop';
@@ -20,7 +20,7 @@ interface Run {
   sends: { at: number; text: string }[];
   plays: number[];
   stops: number[];
-  sttCalls: { at: number; audioBase64?: string }[];
+  sttCalls: { at: number; audioBase64?: string; expectedProviderId?: string }[];
   snapshotCalls: number[];
 }
 
@@ -89,46 +89,55 @@ function makeRun(opts: {
     : opts.transcripts;
 
   const rpc = {
-    call: jest.fn((method: string, params: { audioBase64?: string }) => {
-      if (method === 'voice:transcribe') {
-        const audioBase64 = params.audioBase64 ?? '';
-        const idx = sttCalls.length;
-        sttCalls.push({ at: Date.now(), audioBase64 });
-        const next =
-          typeof transcripts === 'function'
-            ? transcripts(audioBase64, idx)
-            : (transcripts.shift() ?? '');
-        return new Promise((resolve) =>
-          setTimeout(() => {
-            if (typeof next === 'object' && next.fail) {
-              resolve({ success: false, error: 'stt failed' });
-            } else {
-              resolve({
-                success: true,
-                data: { ok: true, transcript: next },
-              });
-            }
-          }, opts.sttMs),
-        );
-      }
-      if (method === 'voice:synthesize') {
-        return new Promise((resolve) =>
-          setTimeout(
-            () =>
-              resolve({
-                success: true,
-                data: {
-                  ok: true,
-                  audioBase64: btoa('x'),
-                  mimeType: 'audio/mpeg',
-                },
-              }),
-            opts.ttsMs ?? 100,
-          ),
-        );
-      }
-      return Promise.resolve({ success: false });
-    }),
+    call: jest.fn(
+      (
+        method: string,
+        params: { audioBase64?: string; expectedProviderId?: string },
+      ) => {
+        if (method === 'voice:transcribe') {
+          const audioBase64 = params.audioBase64 ?? '';
+          const idx = sttCalls.length;
+          sttCalls.push({
+            at: Date.now(),
+            audioBase64,
+            expectedProviderId: params.expectedProviderId,
+          });
+          const next =
+            typeof transcripts === 'function'
+              ? transcripts(audioBase64, idx)
+              : (transcripts.shift() ?? '');
+          return new Promise((resolve) =>
+            setTimeout(() => {
+              if (typeof next === 'object' && next.fail) {
+                resolve({ success: false, error: 'stt failed' });
+              } else {
+                resolve({
+                  success: true,
+                  data: { ok: true, transcript: next },
+                });
+              }
+            }, opts.sttMs),
+          );
+        }
+        if (method === 'voice:synthesize') {
+          return new Promise((resolve) =>
+            setTimeout(
+              () =>
+                resolve({
+                  success: true,
+                  data: {
+                    ok: true,
+                    audioBase64: btoa('x'),
+                    mimeType: 'audio/mpeg',
+                  },
+                }),
+              opts.ttsMs ?? 100,
+            ),
+          );
+        }
+        return Promise.resolve({ success: false });
+      },
+    ),
   };
 
   const loop = new VoiceSessionLoop(
@@ -356,35 +365,35 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
     );
   });
 
-  describe('cloud STT keeps clip-at-endpoint path with no snapshot calls', () => {
+  describe('cloud STT takes the same early snapshot as local STT (D52)', () => {
     it.each([
       {
         kind: 'question',
         transcript: 'Is the build passing?',
-        expectedFromPauseMs: 1400, // 1000 ms endpoint + 400 ms STT
+        expectedWaitMs: 700,
       },
       {
         kind: 'statement',
         transcript: 'Check the build status.',
-        expectedFromPauseMs: 1400,
+        expectedWaitMs: 900,
       },
       {
         kind: 'none',
         transcript: 'ابعت الرسالة دلوقتي',
-        expectedFromPauseMs: 1400,
+        expectedWaitMs: 1400,
       },
       {
         kind: 'open clause holds up to max',
         transcript: 'أنا شايف إن الـ',
-        expectedFromPauseMs: 2500,
+        expectedWaitMs: 2500,
       },
     ])(
-      'cloud $kind sends without taking a snapshot',
-      async ({ transcript, expectedFromPauseMs }) => {
+      'cloud $kind sends at pause+$expectedWaitMs ms from one snapshot',
+      async ({ transcript, expectedWaitMs }) => {
         const run = makeRun({
           provider: 'elevenlabs',
           preset: 'normal',
-          sttMs: 400,
+          sttMs: 120,
           transcripts: [transcript],
         });
         await run.loop.start();
@@ -393,13 +402,13 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
         const pausedAt = Date.now();
         await frames(run, 4000, 0);
 
-        expect(PcmCapture.prototype.snapshot).not.toHaveBeenCalled();
+        expect(PcmCapture.prototype.snapshot).toHaveBeenCalledTimes(1);
         expect(run.sttCalls).toHaveLength(1);
-        expect(run.sttCalls[0].at - pausedAt).toBe(1000);
-        expect(PcmCapture.prototype.endUtterance).toHaveBeenCalledTimes(1);
+        expect(run.sttCalls[0].at - pausedAt).toBe(350);
+        expect(run.sttCalls[0].expectedProviderId).toBe('elevenlabs');
         expect(run.sends).toHaveLength(1);
         expect(run.sends[0].text).toBe(transcript);
-        expect(run.sends[0].at - pausedAt).toBe(expectedFromPauseMs);
+        expect(run.sends[0].at - pausedAt).toBe(expectedWaitMs);
         await run.loop.exit();
       },
     );
@@ -773,12 +782,12 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
       await run.loop.exit();
     });
 
-    it('never sends a snapshot when local provider state is stale and consent answers cloud', async () => {
+    it('sends the snapshot to the service that consent approves when cached state is stale', async () => {
       const run = makeRun({
         provider: 'local',
         preset: 'normal',
         sttMs: 100,
-        transcripts: ['Cloud clip only.'],
+        transcripts: ['Cloud snapshot.'],
         beforeSendClip: async (scope) => ({
           providerId: 'elevenlabs',
           valid: () => scope.valid(),
@@ -788,19 +797,16 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
       await frames(run, 200, 0);
       await frames(run, 600, 0.1);
       const pausedAt = Date.now();
-      await frames(run, 500, 0);
-      expect(run.loop['utteranceOpen']).toBe(true);
+      await frames(run, 2000, 0);
+
+      // The snapshot at +350 ms goes out fenced to the approved service, never the stale one.
       expect(run.store.toast()).toBeNull();
-      expect(run.sttCalls).toHaveLength(0);
-
-      await frames(run, 1500, 0);
-
-      // Snapshot at +350 ms was blocked before RPC because consent returned elevenlabs;
-      // only the full clip at VAD end (+1000 ms) was sent.
       expect(run.sttCalls).toHaveLength(1);
-      expect(run.sttCalls[0].at - pausedAt).toBe(1000);
+      expect(run.sttCalls[0].at - pausedAt).toBe(350);
+      expect(run.sttCalls[0].expectedProviderId).toBe('elevenlabs');
       expect(run.sends).toHaveLength(1);
-      expect(run.sends[0].text).toBe('Cloud clip only.');
+      expect(run.sends[0].text).toBe('Cloud snapshot.');
+      expect(run.sends[0].at - pausedAt).toBe(900);
       await run.loop.exit();
     });
 

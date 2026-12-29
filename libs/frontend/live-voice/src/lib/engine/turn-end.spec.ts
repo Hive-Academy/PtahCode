@@ -4,6 +4,8 @@ import {
   HANDS_FREE_PRESET_WAITS,
   presetFromSendWaitMs,
   snapshotAllowed,
+  snapshotProviderAllowed,
+  CLOUD_STT_SNAPSHOTS,
   waitForClass,
   type TurnEndClass,
 } from './turn-end';
@@ -181,7 +183,7 @@ describe('waitForClass and preset helpers', () => {
     expect(presetFromSendWaitMs(Number.NaN)).toBe('normal');
   });
 
-  it('enables snapshot transcription only for local STT providers', () => {
+  it('enables snapshot transcription for local and cloud STT providers (D52)', () => {
     const local: VoiceProviderReadiness = {
       transcription: true,
       synthesis: true,
@@ -205,7 +207,11 @@ describe('waitForClass and preset helpers', () => {
       },
     };
     expect(snapshotAllowed(local)).toBe(true);
-    expect(snapshotAllowed(cloud)).toBe(false);
+    expect(CLOUD_STT_SNAPSHOTS).toBe(true);
+    expect(snapshotAllowed(cloud)).toBe(true);
+    expect(snapshotProviderAllowed('elevenlabs')).toBe(true);
+    expect(snapshotProviderAllowed('local')).toBe(true);
+    expect(snapshotProviderAllowed(undefined)).toBe(false);
     expect(snapshotAllowed({ transcription: false, synthesis: false })).toBe(
       false,
     );

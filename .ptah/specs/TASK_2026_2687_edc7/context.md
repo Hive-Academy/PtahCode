@@ -19,7 +19,7 @@ arrives before then is merged too. The #2195 branch itself is never edited.
 
 - D1: the release core is the wait by class, the retry of the consent read, and no permanent
   mute after one failed read.
-- D2: snapshot transcription runs for LOCAL speech-to-text only, until the user answers Q1
+- D2 (replaced by D52): snapshot transcription ran for LOCAL speech-to-text only, until the user answered Q1
   (cost). Cloud providers keep the path without snapshots (about 1.8 s). The gate is one
   function, so a later "yes" is a one-line change.
 - D3: the default preset is Normal.
@@ -28,6 +28,10 @@ arrives before then is merged too. The #2195 branch itself is never edited.
 - D5: words shorter than 250 ms are in 1a only if the filter change lets no noise through.
   Otherwise they move to 1b. Coordinator default: move them to 1b.
 
+- D52 (user, 2026-12-29, replaces D2): early snapshots run for every speech-to-text service,
+  cloud included. `snapshotAllowed` stays the one switch. The settings help text says that a
+  cloud service gets more requests. The snapshot still uses only an approved provider through
+  the consent path.
 - D6 (coordinator, after code review finding 4): a first word marks a question without "?"
   only for wh-words: English what how why where who which; Arabic هل ليه لماذا ازاي إزاي
   كيف امتى إمتى متى فين أين اين مين ايه إيه ماذا كام. The Arabic "من" (also "from" or
@@ -71,11 +75,11 @@ this.
 - In hands-free, the Command Center endpoint becomes 1000 ms, the existing minimum, so the path
   without snapshots sends at about pause + 1.0 s + STT.
 
-### Snapshot transcription (local STT only; `pcm-capture.ts`, loop)
+### Snapshot transcription (every STT service since D52; `pcm-capture.ts`, loop)
 
 - `PcmCapture.snapshot()` encodes the open utterance's chunks without clearing them. Split the
   WAV encoding out of `finishClip`; the worklet does not change.
-- 350 ms after `pause`, if `snapshotAllowed()` is true (local STT provider only; one function),
+- 350 ms after `pause`, if `snapshotAllowed()` is true (every STT service while `CLOUD_STT_SNAPSHOTS` is true; one switch),
   transcribe a snapshot through the same consent path as a clip.
 - If `resume` comes first, the snapshot result is dropped when it arrives: a late result after
   speech started again must not enter the draft. A newer snapshot supersedes an older one.
