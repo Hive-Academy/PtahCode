@@ -3724,6 +3724,11 @@ END OF ANUBIS DESIGN SYSTEM
 :root[data-glass='on'] :focus-visible { outline: 2px solid var(--glass-focus); outline-offset: 2px; }
 /* dark glass: the ring is bounded by a dark halo (fills the 2px gap and 1px beyond the ring) so it holds 3:1 even over the brightest backdrop colour */
 :root[data-glass='on'][data-glass-mode='dark'] :focus-visible { box-shadow: 0 0 0 5px oklch(var(--b1) / 0.9); }
+/* daisyUI draws the toggle knob and the checked radio dot with inset box-shadows; the halo above would erase them,
+   so these keep daisyUI's own shadows and add the halo after them. */
+:root[data-glass='on'][data-glass-mode='dark'] .toggle:focus-visible { box-shadow: var(--handleoffsetcalculator) 0 0 2px var(--tglbg) inset, 0 0 0 2px var(--tglbg) inset, var(--togglehandleborder), 0 0 0 5px oklch(var(--b1) / 0.9); }
+:root[data-glass='on'][data-glass-mode='dark'] .toggle:indeterminate:focus-visible { box-shadow: calc(var(--handleoffset) / 2) 0 0 2px var(--tglbg) inset, calc(var(--handleoffset) / -2) 0 0 2px var(--tglbg) inset, 0 0 0 2px var(--tglbg) inset, 0 0 0 5px oklch(var(--b1) / 0.9); }
+:root[data-glass='on'][data-glass-mode='dark'] :is(.radio:checked, .radio[aria-checked='true']):focus-visible { box-shadow: 0 0 0 4px var(--fallback-b1, oklch(var(--b1) / 1)) inset, 0 0 0 4px var(--fallback-b1, oklch(var(--b1) / 1)) inset, 0 0 0 5px oklch(var(--b1) / 0.9); }
 /* Opt-in for elements whose own outline colour (a Tailwind utility or a component rule)
    would otherwise beat the glass focus ink above. */
 :root[data-glass='on'] [data-glass-focus]:focus-visible { outline-color: var(--glass-focus); }

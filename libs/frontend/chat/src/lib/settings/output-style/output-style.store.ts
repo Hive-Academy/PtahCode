@@ -37,6 +37,7 @@
 
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { ClaudeRpcService } from '@ptah-extension/core';
+import { VISUAL_REPORTS_STYLE_NAME } from '@ptah-extension/shared';
 import type {
   ActivationDecision,
   ActiveOutputStyleState,
@@ -78,12 +79,7 @@ const PARITY_FAILED =
  * fixed sentence; nothing here guesses the operation from host text (D15).
  */
 export type OutputStyleFailedOperation =
-  | 'list'
-  | 'activate'
-  | 'save'
-  | 'delete'
-  | 'open'
-  | 'copy';
+  'list' | 'activate' | 'save' | 'delete' | 'open' | 'copy' | 'visualReports';
 
 function parityWarningText(error: OutputStyleOperationError): string {
   if (error.code === 'SETTINGS_MALFORMED') {
@@ -126,6 +122,35 @@ export class OutputStyleStore {
    * rendering a phantom healthy style.
    */
   readonly activeMissing = computed(() => this.active()?.missing === true);
+
+  /**
+   * The stored "Visual reports" switch. It is kept as stored while the switch is
+   * blocked, so it shows again once another style is selected.
+   */
+  readonly visualReportsEnabled = signal(false);
+
+  /**
+   * True once the latest refresh's list reply has set `visualReportsEnabled` and `active`. Each
+   * refresh sets it false first, because the selection may have changed elsewhere since the last
+   * read; until the reply arrives the switch accepts no write. A failed list leaves it false.
+   */
+  readonly visualReportsReady = signal(false);
+
+  /** Numbers each `refresh()`. Only the latest one applies its replies. */
+  private refreshSeq = 0;
+
+  /**
+   * `setVisualReports()` calls started, and those still waiting for the host. A refresh does not
+   * apply its switch value when a write was in flight at its start or started during it: that
+   * write's own result is newer and wins.
+   */
+  private visualReportsWrites = 0;
+  private visualReportsWritesInFlight = 0;
+
+  /** The "Visual Reports" style carries the same rules, so the switch adds nothing while it is selected. */
+  readonly visualReportsBlocked = computed(
+    () => this.activeName() === VISUAL_REPORTS_STYLE_NAME,
+  );
 
   /**
    * E4 — two tiers hold the same `name`. Discovery states this via `shadowed`
@@ -171,6 +196,10 @@ export class OutputStyleStore {
 
   /** `outputStyle:list` + `outputStyle:diagnose`, in parallel. */
   async refresh(): Promise<void> {
+    const seq = ++this.refreshSeq;
+    const writesAtStart = this.visualReportsWrites;
+    const writeInFlightAtStart = this.visualReportsWritesInFlight > 0;
+    this.visualReportsReady.set(false);
     this.loading.set(true);
     this.failedOperation.set(null);
     try {
@@ -179,10 +208,22 @@ export class OutputStyleStore {
         this.rpc.call('outputStyle:diagnose', {}),
       ]);
 
+      // A newer refresh started meanwhile and owns every list field and the ready flag.
+      if (seq !== this.refreshSeq) return;
+
       if (list.isSuccess()) {
         this.styles.set([...list.data.styles]);
         this.invalid.set([...list.data.invalid]);
         this.active.set(list.data.active);
+        const writeOwnsValue =
+          writeInFlightAtStart || writesAtStart !== this.visualReportsWrites;
+        if (!writeOwnsValue) {
+          // A host without the switch sends no field: read that as off (fail closed).
+          this.visualReportsEnabled.set(
+            list.data.visualReports?.enabled === true,
+          );
+        }
+        this.visualReportsReady.set(true);
       } else {
         this.failedOperation.set('list');
       }
@@ -191,7 +232,7 @@ export class OutputStyleStore {
         this.decision.set(diagnose.data.decision);
       }
     } finally {
-      this.loading.set(false);
+      if (seq === this.refreshSeq) this.loading.set(false);
     }
   }
 
@@ -235,6 +276,58 @@ export class OutputStyleStore {
     } finally {
       this.saving.set(false);
     }
+  }
+
+  /**
+   * Persist the global "Visual reports" switch. Optimistic, like `activate()`.
+   * The stored value the host reports wins, on success and on a refusal. A
+   * failure without a host value (transport failure, rejected call) shows the
+   * previous value, then re-reads the host, because a refresh that overlapped
+   * the write skipped its value. Does nothing while a refresh is pending or
+   * failed, or while the switch is blocked.
+   */
+  async setVisualReports(enabled: boolean): Promise<boolean> {
+    if (!this.visualReportsReady() || this.visualReportsBlocked()) return false;
+
+    const previous = this.visualReportsEnabled();
+    let hostValue: boolean | undefined;
+    this.visualReportsWrites += 1;
+    this.visualReportsWritesInFlight += 1;
+    this.visualReportsEnabled.set(enabled);
+    this.saving.set(true);
+    this.failedOperation.set(null);
+
+    try {
+      const result = await this.rpc.call('outputStyle:setVisualReports', {
+        enabled,
+      });
+
+      if (result.isSuccess()) {
+        if (result.data.success) {
+          this.visualReportsEnabled.set(result.data.enabled);
+          return true;
+        }
+        // A refusal reports the value that is stored now.
+        if (typeof result.data.enabled === 'boolean') {
+          hostValue = result.data.enabled;
+        }
+      }
+    } catch {
+      // `call()` resolves failures as Results (rule 2). A rejection is not expected, but it must
+      // not leave the switch showing a value that was never stored.
+    } finally {
+      this.visualReportsWritesInFlight -= 1;
+      this.saving.set(false);
+    }
+
+    this.visualReportsEnabled.set(hostValue ?? previous);
+    if (hostValue === undefined) {
+      await this.refresh();
+      // A failed re-read reports the list; otherwise the switch error stays.
+      if (this.failedOperation() === 'list') return false;
+    }
+    this.failedOperation.set('visualReports');
+    return false;
   }
 
   /**

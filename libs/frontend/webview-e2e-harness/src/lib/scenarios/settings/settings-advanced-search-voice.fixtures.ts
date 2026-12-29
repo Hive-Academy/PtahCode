@@ -16,8 +16,13 @@ import type { RecordedCall } from './settings.fixtures';
 
 type Json = Record<string, unknown>;
 
+// Mirrors `VISUAL_REPORTS_STYLE_NAME` in `libs/shared/src/lib/types/rpc/rpc-output-style.types.ts`. A value
+// import of `@ptah-extension/shared` breaks this harness's `e2e` target (see `settings-reachability.table.ts`).
+const VISUAL_REPORTS_STYLE_NAME = 'Visual Reports';
+
 /** A tiny silent WAV (header only) so the TTS preview has real audio bytes to decode. */
-const SILENT_WAV_BASE64 = 'UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+const SILENT_WAV_BASE64 =
+  'UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 
 /** The ElevenLabs draft key the `voice:testConnection` fixture rejects (category `auth`). */
 export const INVALID_VOICE_KEY = 'invalid-voice-key-e2e';
@@ -25,18 +30,50 @@ export const INVALID_VOICE_KEY = 'invalid-voice-key-e2e';
 /** Raw host text every failure fixture carries: the UI must never show it (F1 / no host text). */
 export const HOST_DETAIL = 'host detail';
 
-const BUILTIN = { keepCodingInstructions: true, editable: false, deletable: false, immutableReason: 'Built-in styles cannot be edited' };
+const BUILTIN = {
+  keepCodingInstructions: true,
+  editable: false,
+  deletable: false,
+  immutableReason: 'Built-in styles cannot be edited',
+};
 
 export const OUTPUT_STYLES = [
-  { name: 'Explanatory', tier: 'builtin', description: 'Explains implementation choices as it works', ...BUILTIN },
-  { name: 'Learning', tier: 'builtin', description: 'Pauses to let you write small pieces yourself', ...BUILTIN },
-  { name: 'concise-reviewer', tier: 'user', description: 'Terse answers, review-first', keepCodingInstructions: true,
-    editable: true, deletable: true, fileName: 'concise-reviewer.md', relativePath: '~/.claude/output-styles/concise-reviewer.md' },
-  { name: 'team-house-style', tier: 'project', description: 'Team conventions for PR summaries', keepCodingInstructions: false,
-    editable: true, deletable: true, fileName: 'team-house-style.md', relativePath: '.claude/output-styles/team-house-style.md' },
+  {
+    name: 'Explanatory',
+    tier: 'builtin',
+    description: 'Explains implementation choices as it works',
+    ...BUILTIN,
+  },
+  {
+    name: 'Learning',
+    tier: 'builtin',
+    description: 'Pauses to let you write small pieces yourself',
+    ...BUILTIN,
+  },
+  {
+    name: 'concise-reviewer',
+    tier: 'user',
+    description: 'Terse answers, review-first',
+    keepCodingInstructions: true,
+    editable: true,
+    deletable: true,
+    fileName: 'concise-reviewer.md',
+    relativePath: '~/.claude/output-styles/concise-reviewer.md',
+  },
+  {
+    name: 'team-house-style',
+    tier: 'project',
+    description: 'Team conventions for PR summaries',
+    keepCodingInstructions: false,
+    editable: true,
+    deletable: true,
+    fileName: 'team-house-style.md',
+    relativePath: '.claude/output-styles/team-house-style.md',
+  },
 ] as const;
 
-const STYLE_BODY = 'Answer in at most three short paragraphs.\nLead with the risk, then the fix.\n';
+const STYLE_BODY =
+  'Answer in at most three short paragraphs.\nLead with the risk, then the fix.\n';
 
 const ELEVENLABS_VOICES = [
   { id: 'EXAVITQu4vr4xnSDxMaL', label: 'Sarah', category: 'premade' },
@@ -52,12 +89,32 @@ const LOCAL_VOICES = [
 
 export interface AsvState {
   prompt: { enabled: boolean; hasGeneratedPrompt: boolean };
-  outputStyles: { active: { name: string | null; tier: string | null; missing: boolean }; invalid: Json[]; decision: Json };
+  outputStyles: {
+    active: { name: string | null; tier: string | null; missing: boolean };
+    invalid: Json[];
+    decision: Json;
+  };
+  /** The stored "Visual reports" switch. Off by default, as in the product. */
+  visualReports: { enabled: boolean };
   webSearch: { providers: string[]; maxResults: number; keys: Set<string> };
   voice: {
-    stt: string; tts: string; unavailable: Record<string, string>;
-    local: { whisperModel: string; modelSource: string; sttDownloaded: boolean; ttsDownloaded: boolean; ttsVoice: string };
-    elevenlabs: { apiKeyConfigured: boolean; voiceId: string; ttsModelId: string; outputFormat: string; sttModelId: string };
+    stt: string;
+    tts: string;
+    unavailable: Record<string, string>;
+    local: {
+      whisperModel: string;
+      modelSource: string;
+      sttDownloaded: boolean;
+      ttsDownloaded: boolean;
+      ttsVoice: string;
+    };
+    elevenlabs: {
+      apiKeyConfigured: boolean;
+      voiceId: string;
+      ttsModelId: string;
+      outputFormat: string;
+      sttModelId: string;
+    };
   };
   goVet: { state: 'on' | 'off' | 'stale'; staleReason?: string };
   llm: { defaultProvider: string; defaultModel: string };
@@ -74,12 +131,30 @@ export function createAsvState(): AsvState {
       // 'flag', not 'inject': 'inject' shows the fallback-injection banner.
       decision: { path: 'flag', styleName: 'concise-reviewer' },
     },
-    webSearch: { providers: ['tavily', 'exa'], maxResults: 5, keys: new Set(['tavily', 'exa']) },
+    visualReports: { enabled: false },
+    webSearch: {
+      providers: ['tavily', 'exa'],
+      maxResults: 5,
+      keys: new Set(['tavily', 'exa']),
+    },
     voice: {
-      stt: 'local', tts: 'elevenlabs', unavailable: {},
-      local: { whisperModel: 'base.en', modelSource: 'curated', sttDownloaded: true, ttsDownloaded: true, ttsVoice: 'af_heart' },
-      elevenlabs: { apiKeyConfigured: true, voiceId: 'EXAVITQu4vr4xnSDxMaL', ttsModelId: 'eleven_multilingual_v2',
-        outputFormat: 'mp3_44100_128', sttModelId: 'scribe_v1' },
+      stt: 'local',
+      tts: 'elevenlabs',
+      unavailable: {},
+      local: {
+        whisperModel: 'base.en',
+        modelSource: 'curated',
+        sttDownloaded: true,
+        ttsDownloaded: true,
+        ttsVoice: 'af_heart',
+      },
+      elevenlabs: {
+        apiKeyConfigured: true,
+        voiceId: 'EXAVITQu4vr4xnSDxMaL',
+        ttsModelId: 'eleven_multilingual_v2',
+        outputFormat: 'mp3_44100_128',
+        sttModelId: 'scribe_v1',
+      },
     },
     goVet: { state: 'off' },
     llm: { defaultProvider: 'vscode-lm', defaultModel: 'copilot-gpt-4o' },
@@ -89,114 +164,264 @@ export function createAsvState(): AsvState {
 
 /** Writes and probes a D15 scene may fail. Reads stay plain answers. */
 const FAILABLE = new Set([
-  'config:effort-set', 'agent:setConfig', 'enhancedPrompts:setEnabled', 'outputStyle:activate', 'webSearch:setConfig',
-  'webSearch:setApiKey', 'webSearch:deleteApiKey', 'voice:setConfig', 'voice:setTtsConfig', 'voice:setProviderConfig',
-  'voice:setApiKey', 'voice:listVoices', 'diagnostics:go-vet-consent-set', 'llm:setDefaultModel',
+  'config:effort-set',
+  'agent:setConfig',
+  'enhancedPrompts:setEnabled',
+  'outputStyle:activate',
+  'outputStyle:setVisualReports',
+  'webSearch:setConfig',
+  'webSearch:setApiKey',
+  'webSearch:deleteApiKey',
+  'voice:setConfig',
+  'voice:setTtsConfig',
+  'voice:setProviderConfig',
+  'voice:setApiKey',
+  'voice:listVoices',
+  'diagnostics:go-vet-consent-set',
+  'llm:setDefaultModel',
 ]);
+
+/**
+ * `configure` for the Blocked "Visual reports" scene (`throughAsvVariant`): the "Visual Reports" style is
+ * selected and the stored switch is on. The switch shows off and disabled, with its reason; selecting
+ * another style shows it on again.
+ */
+export function visualReportsBlocked(state: AsvState): void {
+  state.visualReports.enabled = true;
+  state.outputStyles.active = {
+    name: VISUAL_REPORTS_STYLE_NAME,
+    tier: 'user',
+    missing: false,
+  };
+  state.outputStyles.decision = {
+    path: 'flag',
+    styleName: VISUAL_REPORTS_STYLE_NAME,
+  };
+}
 
 const owners = new WeakMap<object, AsvState>();
 
 /** The state {@link withAdvancedSearchVoice} registered for `owner` (the boot's fixture state). */
 export function asvStateFor(owner: object): AsvState {
   const state = owners.get(owner);
-  if (!state) throw new Error('asvStateFor: withAdvancedSearchVoice() was never called for this boot.');
+  if (!state)
+    throw new Error(
+      'asvStateFor: withAdvancedSearchVoice() was never called for this boot.',
+    );
   return state;
 }
 
 function voiceProviders(state: AsvState): Json[] {
   return [
-    { id: 'local', label: 'Local (Whisper / Kokoro)', kind: 'local', requiresDownload: true, requiresApiKey: false },
-    { id: 'elevenlabs', label: 'ElevenLabs', kind: 'cloud', requiresDownload: false, requiresApiKey: true },
+    {
+      id: 'local',
+      label: 'Local (Whisper / Kokoro)',
+      kind: 'local',
+      requiresDownload: true,
+      requiresApiKey: false,
+    },
+    {
+      id: 'elevenlabs',
+      label: 'ElevenLabs',
+      kind: 'cloud',
+      requiresDownload: false,
+      requiresApiKey: true,
+    },
   ].map((provider) => {
     const reason = state.voice.unavailable[provider.id];
-    return { ...provider, supports: { stt: true, tts: true }, available: !reason, ...(reason ? { unavailableReason: reason } : {}) };
+    return {
+      ...provider,
+      supports: { stt: true, tts: true },
+      available: !reason,
+      ...(reason ? { unavailableReason: reason } : {}),
+    };
   });
 }
 
 function goVetAnswer(state: AsvState): Json {
   return {
-    supported: true, workspace: { root: 'C:\\ptah-e2e-ws-a' }, state: state.goVet.state,
-    ...(state.goVet.staleReason ? { staleReason: state.goVet.staleReason } : {}),
-    goBinary: 'C:\\Program Files\\Go\\bin\\go.exe', confirmToken: 'e2e-token-1',
+    supported: true,
+    workspace: { root: 'C:\\ptah-e2e-ws-a' },
+    state: state.goVet.state,
+    ...(state.goVet.staleReason
+      ? { staleReason: state.goVet.staleReason }
+      : {}),
+    goBinary: 'C:\\Program Files\\Go\\bin\\go.exe',
+    confirmToken: 'e2e-token-1',
   };
 }
 
 /** Reads of the two tabs: every answer comes from `state`. */
-function readFixtures(state: AsvState): Record<string, (params: unknown) => unknown> {
+function readFixtures(
+  state: AsvState,
+): Record<string, (params: unknown) => unknown> {
   return {
     'enhancedPrompts:getStatus': () => ({
-      ...state.prompt, generatedAt: state.prompt.hasGeneratedPrompt ? '2026-09-28T14:12:00.000Z' : null,
-      detectedStack: state.prompt.hasGeneratedPrompt ? {
-        languages: ['TypeScript'], frameworks: ['Angular', 'NestJS'], buildTools: ['Nx', 'esbuild'],
-        testingFrameworks: ['Jest', 'Playwright'], additionalTools: ['ESLint'], projectType: 'Nx monorepo',
-        configFiles: ['nx.json', 'tsconfig.base.json'],
-      } : null,
+      ...state.prompt,
+      generatedAt: state.prompt.hasGeneratedPrompt
+        ? '2026-09-28T14:12:00.000Z'
+        : null,
+      detectedStack: state.prompt.hasGeneratedPrompt
+        ? {
+            languages: ['TypeScript'],
+            frameworks: ['Angular', 'NestJS'],
+            buildTools: ['Nx', 'esbuild'],
+            testingFrameworks: ['Jest', 'Playwright'],
+            additionalTools: ['ESLint'],
+            projectType: 'Nx monorepo',
+            configFiles: ['nx.json', 'tsconfig.base.json'],
+          }
+        : null,
       cacheValid: true,
     }),
     'enhancedPrompts:getPromptContent': () => ({
-      content: '# Project context\n\nThis is an Nx monorepo (Angular + NestJS).\n\n## Conventions\n- Signals for state\n- OnPush everywhere\n',
+      content:
+        '# Project context\n\nThis is an Nx monorepo (Angular + NestJS).\n\n## Conventions\n- Signals for state\n- OnPush everywhere\n',
     }),
-    'outputStyle:list': () => ({ styles: [...OUTPUT_STYLES], invalid: [...state.outputStyles.invalid], active: { ...state.outputStyles.active } }),
+    'outputStyle:list': () => ({
+      styles: [...OUTPUT_STYLES],
+      invalid: [...state.outputStyles.invalid],
+      active: { ...state.outputStyles.active },
+      visualReports: { ...state.visualReports },
+    }),
     'outputStyle:diagnose': () => ({
-      decision: state.outputStyles.decision, visibleTiers: ['builtin', 'user', 'project'],
-      activeName: state.outputStyles.active.name, activeMissing: state.outputStyles.active.missing,
+      decision: state.outputStyles.decision,
+      visibleTiers: ['builtin', 'user', 'project'],
+      activeName: state.outputStyles.active.name,
+      activeMissing: state.outputStyles.active.missing,
     }),
     'outputStyle:get': (params) => {
       const name = (params as { name?: string } | null)?.name;
-      const style = OUTPUT_STYLES.find((candidate) => candidate.name === name) ?? OUTPUT_STYLES[2];
-      return { style: { ...style, body: STYLE_BODY, mtime: 1727000000000, byteLength: STYLE_BODY.length } };
+      const style =
+        OUTPUT_STYLES.find((candidate) => candidate.name === name) ??
+        OUTPUT_STYLES[2];
+      return {
+        style: {
+          ...style,
+          body: STYLE_BODY,
+          mtime: 1727000000000,
+          byteLength: STYLE_BODY.length,
+        },
+      };
     },
-    'webSearch:getConfig': () => ({ providers: [...state.webSearch.providers], maxResults: state.webSearch.maxResults }),
-    'webSearch:getApiKeyStatus': (params) => ({ configured: state.webSearch.keys.has((params as { provider?: string } | null)?.provider ?? '') }),
-    'voice:listProviders': () => ({ ok: true, providers: voiceProviders(state), active: { stt: state.voice.stt, tts: state.voice.tts } }),
+    'webSearch:getConfig': () => ({
+      providers: [...state.webSearch.providers],
+      maxResults: state.webSearch.maxResults,
+    }),
+    'webSearch:getApiKeyStatus': (params) => ({
+      configured: state.webSearch.keys.has(
+        (params as { provider?: string } | null)?.provider ?? '',
+      ),
+    }),
+    'voice:listProviders': () => ({
+      ok: true,
+      providers: voiceProviders(state),
+      active: { stt: state.voice.stt, tts: state.voice.tts },
+    }),
     'voice:getProviderConfig': () => ({
       ok: true,
-      config: { sttProvider: state.voice.stt, ttsProvider: state.voice.tts, local: { ...state.voice.local }, elevenlabs: { ...state.voice.elevenlabs } },
+      config: {
+        sttProvider: state.voice.stt,
+        ttsProvider: state.voice.tts,
+        local: { ...state.voice.local },
+        elevenlabs: { ...state.voice.elevenlabs },
+      },
     }),
     'voice:getTtsConfig': () => ({
-      ok: true, config: { voice: state.voice.local.ttsVoice, downloaded: state.voice.local.ttsDownloaded, modelSource: 'curated' },
+      ok: true,
+      config: {
+        voice: state.voice.local.ttsVoice,
+        downloaded: state.voice.local.ttsDownloaded,
+        modelSource: 'curated',
+      },
     }),
     'voice:listVoices': (params) => ({
-      ok: true, voices: (params as { providerId?: string } | null)?.providerId === 'elevenlabs' ? ELEVENLABS_VOICES : LOCAL_VOICES,
+      ok: true,
+      voices:
+        (params as { providerId?: string } | null)?.providerId === 'elevenlabs'
+          ? ELEVENLABS_VOICES
+          : LOCAL_VOICES,
     }),
     // `workspace` must be non-null or the toggle is disabled; the card stays hidden until this answers.
     'diagnostics:go-vet-consent-get': () => goVetAnswer(state),
     'llm:getProviderStatus': () => ({
-      providers: [{ provider: 'vscode-lm', displayName: 'VS Code Language Model', isConfigured: true,
-        defaultModel: state.llm.defaultModel, capabilities: ['streaming', 'tool-use'] }],
+      providers: [
+        {
+          provider: 'vscode-lm',
+          displayName: 'VS Code Language Model',
+          isConfigured: true,
+          defaultModel: state.llm.defaultModel,
+          capabilities: ['streaming', 'tool-use'],
+        },
+      ],
       defaultProvider: state.llm.defaultProvider,
     }),
-    'llm:listProviderModels': () => ({ models: [
-      { id: 'copilot-gpt-4o', displayName: 'GitHub Copilot GPT-4o' },
-      { id: 'copilot-claude-sonnet', displayName: 'GitHub Copilot Claude Sonnet' },
-    ] }),
+    'llm:listProviderModels': () => ({
+      models: [
+        { id: 'copilot-gpt-4o', displayName: 'GitHub Copilot GPT-4o' },
+        {
+          id: 'copilot-claude-sonnet',
+          displayName: 'GitHub Copilot Claude Sonnet',
+        },
+      ],
+    }),
   };
 }
 
 /** Writes and probes of the two tabs: each records its call and updates `state`. */
-function writeFixtures(state: AsvState, calls: RecordedCall[]): Record<string, (params: unknown) => unknown> {
-  const write = (method: string, apply: (params: Json) => unknown) => (params: unknown) => {
-    calls.push({ method, params });
-    return apply((params ?? {}) as Json);
-  };
+function writeFixtures(
+  state: AsvState,
+  calls: RecordedCall[],
+): Record<string, (params: unknown) => unknown> {
+  const write =
+    (method: string, apply: (params: Json) => unknown) => (params: unknown) => {
+      calls.push({ method, params });
+      return apply((params ?? {}) as Json);
+    };
   return {
     'enhancedPrompts:setEnabled': write('enhancedPrompts:setEnabled', (p) => {
       state.prompt.enabled = p['enabled'] === true;
       return { success: true };
     }),
-    'enhancedPrompts:regenerate': write('enhancedPrompts:regenerate', () => ({ success: true })),
-    'enhancedPrompts:download': write('enhancedPrompts:download', () => ({ success: true })),
+    'enhancedPrompts:regenerate': write('enhancedPrompts:regenerate', () => ({
+      success: true,
+    })),
+    'enhancedPrompts:download': write('enhancedPrompts:download', () => ({
+      success: true,
+    })),
     'outputStyle:activate': write('outputStyle:activate', (p) => {
       const name = (p['name'] as string | null) ?? null;
       const style = OUTPUT_STYLES.find((candidate) => candidate.name === name);
-      state.outputStyles.active = { name: style ? name : null, tier: style?.tier ?? null, missing: false };
-      return { success: true, decision: style ? { path: 'flag', styleName: name } : { path: 'none' } };
+      state.outputStyles.active = {
+        name: style ? name : null,
+        tier: style?.tier ?? null,
+        missing: false,
+      };
+      return {
+        success: true,
+        decision: style ? { path: 'flag', styleName: name } : { path: 'none' },
+      };
     }),
-    'outputStyle:save': write('outputStyle:save', () => ({ success: true, path: '~/.claude/output-styles/e2e.md' })),
-    'outputStyle:delete': write('outputStyle:delete', () => ({ success: true, clearedActive: false })),
+    'outputStyle:setVisualReports': write(
+      'outputStyle:setVisualReports',
+      (p) => {
+        state.visualReports.enabled = p['enabled'] === true;
+        return { success: true, enabled: state.visualReports.enabled };
+      },
+    ),
+    'outputStyle:save': write('outputStyle:save', () => ({
+      success: true,
+      path: '~/.claude/output-styles/e2e.md',
+    })),
+    'outputStyle:delete': write('outputStyle:delete', () => ({
+      success: true,
+      clearedActive: false,
+    })),
     'webSearch:setConfig': write('webSearch:setConfig', (p) => {
-      if (Array.isArray(p['providers'])) state.webSearch.providers = [...(p['providers'] as string[])];
-      if (typeof p['maxResults'] === 'number') state.webSearch.maxResults = p['maxResults'];
+      if (Array.isArray(p['providers']))
+        state.webSearch.providers = [...(p['providers'] as string[])];
+      if (typeof p['maxResults'] === 'number')
+        state.webSearch.maxResults = p['maxResults'];
       return { success: true };
     }),
     'webSearch:setApiKey': write('webSearch:setApiKey', (p) => {
@@ -209,21 +434,29 @@ function writeFixtures(state: AsvState, calls: RecordedCall[]): Record<string, (
     }),
     'webSearch:test': write('webSearch:test', () => ({
       success: true,
-      results: state.webSearch.providers.filter((id) => state.webSearch.keys.has(id)).map((provider) => ({ provider, success: true })),
+      results: state.webSearch.providers
+        .filter((id) => state.webSearch.keys.has(id))
+        .map((provider) => ({ provider, success: true })),
     })),
     'voice:setProviderConfig': write('voice:setProviderConfig', (p) => {
-      if (typeof p['sttProvider'] === 'string') state.voice.stt = p['sttProvider'];
-      if (typeof p['ttsProvider'] === 'string') state.voice.tts = p['ttsProvider'];
-      if (p['elevenlabs']) Object.assign(state.voice.elevenlabs, p['elevenlabs']);
+      if (typeof p['sttProvider'] === 'string')
+        state.voice.stt = p['sttProvider'];
+      if (typeof p['ttsProvider'] === 'string')
+        state.voice.tts = p['ttsProvider'];
+      if (p['elevenlabs'])
+        Object.assign(state.voice.elevenlabs, p['elevenlabs']);
       return { ok: true };
     }),
     'voice:setConfig': write('voice:setConfig', (p) => {
-      if (typeof p['whisperModel'] === 'string') state.voice.local.whisperModel = p['whisperModel'];
-      if (typeof p['modelSource'] === 'string') state.voice.local.modelSource = p['modelSource'];
+      if (typeof p['whisperModel'] === 'string')
+        state.voice.local.whisperModel = p['whisperModel'];
+      if (typeof p['modelSource'] === 'string')
+        state.voice.local.modelSource = p['modelSource'];
       return { ok: true };
     }),
     'voice:setTtsConfig': write('voice:setTtsConfig', (p) => {
-      if (typeof p['voice'] === 'string') state.voice.local.ttsVoice = p['voice'];
+      if (typeof p['voice'] === 'string')
+        state.voice.local.ttsVoice = p['voice'];
       return { ok: true };
     }),
     'voice:downloadModel': write('voice:downloadModel', () => {
@@ -234,18 +467,32 @@ function writeFixtures(state: AsvState, calls: RecordedCall[]): Record<string, (
       state.voice.local.ttsDownloaded = true;
       return { ok: true };
     }),
-    'voice:synthesize': write('voice:synthesize', () => ({ ok: true, audioBase64: SILENT_WAV_BASE64, mimeType: 'audio/wav' })),
-    'voice:testConnection': write('voice:testConnection', (p) => p['apiKey'] === INVALID_VOICE_KEY
-      ? { ok: false, category: 'auth', error: HOST_DETAIL }
-      : { ok: true }),
+    'voice:synthesize': write('voice:synthesize', () => ({
+      ok: true,
+      audioBase64: SILENT_WAV_BASE64,
+      mimeType: 'audio/wav',
+    })),
+    'voice:testConnection': write('voice:testConnection', (p) =>
+      p['apiKey'] === INVALID_VOICE_KEY
+        ? { ok: false, category: 'auth', error: HOST_DETAIL }
+        : { ok: true },
+    ),
     'voice:setApiKey': write('voice:setApiKey', (p) => {
-      state.voice.elevenlabs.apiKeyConfigured = String(p['apiKey'] ?? '') !== '';
+      state.voice.elevenlabs.apiKeyConfigured =
+        String(p['apiKey'] ?? '') !== '';
       return { ok: true };
     }),
-    'diagnostics:go-vet-consent-set': write('diagnostics:go-vet-consent-set', (p) => {
-      state.goVet = { state: p['enabled'] === true ? 'on' : 'off' };
-      return { success: true, state: state.goVet.state, goBinary: 'C:\\Program Files\\Go\\bin\\go.exe' };
-    }),
+    'diagnostics:go-vet-consent-set': write(
+      'diagnostics:go-vet-consent-set',
+      (p) => {
+        state.goVet = { state: p['enabled'] === true ? 'on' : 'off' };
+        return {
+          success: true,
+          state: state.goVet.state,
+          goBinary: 'C:\\Program Files\\Go\\bin\\go.exe',
+        };
+      },
+    ),
     'llm:setDefaultModel': write('llm:setDefaultModel', (p) => {
       state.llm.defaultModel = String(p['model'] ?? '');
       return { success: true };
@@ -271,7 +518,11 @@ export function withAdvancedSearchVoice(
   const state = createAsvState();
   configure?.(state);
   owners.set(owner, state);
-  const merged: Record<string, unknown> = { ...fixtures, ...readFixtures(state), ...writeFixtures(state, owner.calls) };
+  const merged: Record<string, unknown> = {
+    ...fixtures,
+    ...readFixtures(state),
+    ...writeFixtures(state, owner.calls),
+  };
   for (const method of FAILABLE) {
     const answer = merged[method];
     merged[method] = (params: unknown) => {
@@ -281,7 +532,9 @@ export function withAdvancedSearchVoice(
         owner.calls.push({ method, params });
         return failure;
       }
-      return typeof answer === 'function' ? (answer as (p: unknown) => unknown)(params) : answer;
+      return typeof answer === 'function'
+        ? (answer as (p: unknown) => unknown)(params)
+        : answer;
     };
   }
   return merged;
