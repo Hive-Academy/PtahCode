@@ -916,6 +916,27 @@ describe('MemoryGraphCanvasComponent', () => {
       expect(focused()).toEqual(['c']);
     });
 
+    it('drops the pending pan when the user takes the camera', async () => {
+      const fixture = await create();
+      fixture.componentInstance.panToNode('c');
+      (fixture.nativeElement as HTMLElement).dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true }),
+      );
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      expect(focused()).toEqual([]);
+    });
+
+    it('drops a pending pan for a memory that never arrives', async () => {
+      const fixture = await create();
+      fixture.componentInstance.panToNode('zzz');
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      fake.emit('layoutState', { running: false });
+      fixture.componentInstance.panToNode('c');
+      expect(focused()).toEqual(['c']);
+    });
+
     it('drops the pending pan when another memory is panned to', async () => {
       const fixture = await create();
       fixture.componentInstance.panToNode('c');

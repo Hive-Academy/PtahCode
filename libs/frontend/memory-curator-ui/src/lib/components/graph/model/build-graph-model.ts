@@ -24,7 +24,7 @@ export interface GraphGrouping {
   readonly openGroupId: string | null;
 }
 
-/** Bubble radius in graph units: a bubble of one memory is as large as a normal node. */
+/** Bubble size: grows with the square root of the memories; the cap keeps bubbles apart. */
 const BUBBLE_BASE_SIZE = 4;
 const BUBBLE_MAX_SIZE = 22;
 

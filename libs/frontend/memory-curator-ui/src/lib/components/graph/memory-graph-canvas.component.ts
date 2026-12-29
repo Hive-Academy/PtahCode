@@ -82,6 +82,8 @@ function capitalizeWord(value: string): string {
     '[attr.aria-label]': 'ariaLabel()',
     'aria-describedby': 'memory-graph-keyboard-help',
     '(keydown)': 'onKeydown($event)',
+    '(wheel)': 'dropPendingPan()',
+    '(pointerdown)': 'dropPendingPan()',
   },
   template: `
     <div #rendererHost class="absolute inset-0 z-0"></div>
@@ -376,16 +378,21 @@ export class MemoryGraphCanvasComponent {
     });
     effect(() => {
       const openId = this.openGroupId();
-      const bubble = untracked(() => this.model().nodes).find(
-        (node) => node.groupId === openId && !node.bubble,
-      );
-      const label = bubble?.cluster;
-      if (openId === this.lastOpenGroupId) return;
-      const wasOpen =
-        this.lastOpenGroupId !== undefined && this.lastOpenGroupId !== null;
-      this.lastOpenGroupId = openId;
-      if (openId && label) this.announcement.set(`Opened group ${label}`);
-      else if (!openId && wasOpen) this.announcement.set('Group closed');
+      const nodes = this.model().nodes;
+      untracked(() => {
+        if (openId === this.lastOpenGroupId) return;
+        if (openId) {
+          // The members arrive with the model: without a name, try again on the next model.
+          const label = nodes.find(
+            (node) => node.groupId === openId && !node.bubble,
+          )?.cluster;
+          if (!label) return;
+          this.announcement.set(`Opened group ${label}`);
+        } else if (this.lastOpenGroupId) {
+          this.announcement.set('Group closed');
+        }
+        this.lastOpenGroupId = openId;
+      });
     });
     effect(() => {
       const renderer = this.port();
@@ -433,10 +440,19 @@ export class MemoryGraphCanvasComponent {
     this.port()?.focus(id, options);
   }
 
+  /** The user takes the camera: a pan that waited for the layout must not take it back. */
+  protected dropPendingPan(): void {
+    this.pendingPan = null;
+  }
+
   private flushPendingPan(): void {
     const pending = this.pendingPan;
     if (!pending || this.layoutRunning || this.settingModel) return;
-    if (!this.model().nodes.some((node) => node.id === pending.id)) return;
+    if (!this.model().nodes.some((node) => node.id === pending.id)) {
+      // The layout is over and the memory is not here: no later model should pan to it.
+      this.pendingPan = null;
+      return;
+    }
     this.pendingPan = null;
     this.port()?.focus(pending.id, pending.options);
   }
