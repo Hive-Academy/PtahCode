@@ -72,4 +72,45 @@ describe('GraphLegendComponent', () => {
         ?.getAttribute('aria-expanded'),
     ).toBe('false');
   });
+
+  it('lists the groups with their colors, except when the colors already are the groups', () => {
+    const fixture = TestBed.createComponent(GraphLegendComponent);
+    fixture.componentRef.setInput('colorBy', 'kind');
+    fixture.componentRef.setInput('colors', []);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const rows = () =>
+      root.querySelectorAll<HTMLElement>(
+        '[data-testid="memory-graph-legend-group"]',
+      );
+    expect(rows()).toHaveLength(0);
+    expect(root.textContent).not.toContain('Groups:');
+
+    fixture.componentRef.setInput('groups', [
+      {
+        id: 'g1',
+        label: 'Garden',
+        count: 2,
+        nodeIds: ['a', 'b'],
+        other: false,
+      },
+      { id: 'other', label: 'Other', count: 1, nodeIds: ['c'], other: true },
+    ]);
+    fixture.componentRef.setInput(
+      'groupPalette',
+      Array.from({ length: 8 }, (_, i) => `rgb(${i}, 0, 0)`),
+    );
+    fixture.detectChanges();
+    expect([...rows()].map((row) => row.textContent?.trim())).toEqual([
+      'Garden',
+      'Other',
+    ]);
+    expect(rows()[1].querySelector('span')?.style.borderColor).toBe(
+      'rgb(7, 0, 0)',
+    );
+
+    fixture.componentRef.setInput('colorBy', 'cluster');
+    fixture.detectChanges();
+    expect(rows()).toHaveLength(0);
+  });
 });

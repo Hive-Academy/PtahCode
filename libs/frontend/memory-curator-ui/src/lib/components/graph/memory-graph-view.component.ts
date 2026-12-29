@@ -232,6 +232,20 @@ export class MemoryGraphViewComponent {
       this.grouping(),
     ),
   );
+  /** Marker words and group name of the memory in the inspector (the first one selected). */
+  protected readonly inspectorMarkers = computed(() => {
+    const first = this.state.selectedNodes()[0];
+    return first ? (this.state.markers().byNode.get(first.id) ?? []) : [];
+  });
+  protected readonly inspectorGroupName = computed(() => {
+    const first = this.state.selectedNodes()[0];
+    const assignment = this.state.groupAssignment();
+    if (!first || !assignment) return null;
+    const groupId = assignment.byNode.get(first.id);
+    return (
+      assignment.groups.find((group) => group.id === groupId)?.label ?? null
+    );
+  });
   protected readonly highlightIds = computed(() =>
     this.state.searchQuery().trim() ? this.state.matchIds() : null,
   );
@@ -496,6 +510,14 @@ export class MemoryGraphViewComponent {
     id: string;
     additive: boolean;
   }): void {
+    const bubble = this.model().nodes.find(
+      (node) => node.id === selection.id,
+    )?.bubble;
+    if (bubble) {
+      // A bubble stands for a whole group: a click opens the group.
+      this.state.openGroup(bubble.groupId);
+      return;
+    }
     const wasOpen = this.inspectorOpen();
     this.inspectorHistory = [];
     this.restoreLinkFocus.set(null);
@@ -516,6 +538,9 @@ export class MemoryGraphViewComponent {
   }
 
   protected onCanvasNodeEnter(id: string): void {
+    // Enter on a bubble opened its group in `onCanvasNodeSelect`; there is no memory to inspect.
+    if (this.model().nodes.some((node) => node.id === id && node.bubble))
+      return;
     this.inspectorHistory = [];
     this.restoreLinkFocus.set(null);
     this.inspectorOpener = { kind: 'canvas', nodeId: id };

@@ -6,9 +6,11 @@ import type { GraphModel, RenderEdge, RenderNode } from '../model/graph.types';
 import {
   edgeAppearance,
   nodeAppearance,
+  sameDistances,
   sameIds,
   type GraphAppearanceState,
 } from './graph-appearance';
+import { GroupHullLayer } from './group-hull-layer';
 import type {
   GraphFocusOptions,
   GraphRendererEvents,
@@ -48,6 +50,17 @@ function edgeColor(edge: RenderEdge): string {
   return `rgba(${rgb}, ${alpha})`;
 }
 
+/**
+ * Edge thickness. An edge between bubbles stands for `count` links and grows
+ * by one unit each time the count doubles, up to a cap.
+ */
+function edgeSize(edge: RenderEdge): number {
+  return edge.count === undefined
+    ? Math.max(0.5, edge.weight * 2)
+    : Math.min(MAX_COUNTED_EDGE_SIZE, 1 + Math.log2(Math.max(1, edge.count)));
+}
+
+const MAX_COUNTED_EDGE_SIZE = 6;
 /** Pointer travel (px) after which a press on the canvas counts as a drag. */
 const DRAG_THRESHOLD_PX = 4;
 /** Minimum time between two layout progress events while ForceAtlas2 runs. */
@@ -72,13 +85,19 @@ class SigmaRenderer implements GraphRendererPort {
   private readonly sigmaCleanup: Array<() => void> = [];
   private appearance: GraphAppearanceState = {
     selected: new Set<string>(),
+    focus: null,
     highlighted: null,
+    markers: null,
     labelsVisible: false,
   };
   private frozen = false;
   private reducedMotion = false;
   private destroyed = false;
   private hasModel = false;
+  private layoutKey: string | null = null;
+  private container: HTMLElement | null = null;
+  /** Exists only while the model has groups. */
+  private hulls: GroupHullLayer | null = null;
   private cachedPositions: ReadonlyMap<string, Point> | null = null;
   /** Set only by a user gesture: wheel, drag, pinch or the zoom controls. */
   private userMovedCamera = false;
@@ -99,14 +118,21 @@ class SigmaRenderer implements GraphRendererPort {
   ): void {
     if (this.destroyed || this.sigma) return;
     this.reducedMotion = options.reducedMotion;
+    this.container = container;
     container.dataset['renderer'] = SIGMA_ADAPTER_MARKER;
     const sigma = new Sigma(this.graph, container, {
       // Labels stay on: the reducer gives a label only to the selected and
       // hovered nodes unless "Show labels" is on, so no settings toggle (and
       // no extra full refresh) is needed when the selection changes.
       settings: { allowInvalidContainer: true, renderLabels: true },
-      nodeReducer: (key, data, _attributes, state) =>
-        nodeAppearance(key, data, this.appearance, state.isHovered),
+      nodeReducer: (key, data, attributes, state) =>
+        nodeAppearance(
+          key,
+          data,
+          this.appearance,
+          state.isHovered,
+          attributes['bubble'] === true,
+        ),
       edgeReducer: (key, data) => {
         const [source, target] = this.graph.extremities(key);
         return edgeAppearance(source, target, data, this.appearance);
@@ -145,6 +171,7 @@ class SigmaRenderer implements GraphRendererPort {
     // pan to a node, a gesture), so it only reports the new viewport.
     const viewportChange = () => this.emit('viewportChange', undefined);
     const afterRender = () => {
+      this.hulls?.draw();
       if (!this.layout?.isRunning()) return;
       const now = performance.now();
       if (now - this.lastLayoutProgressAt < LAYOUT_PROGRESS_INTERVAL_MS) return;
@@ -233,7 +260,16 @@ class SigmaRenderer implements GraphRendererPort {
     if (this.destroyed) return;
     const incomingNodes = new Set(model.nodes.map((node) => node.id));
     const incomingEdges = new Set(model.edges.map((edge) => edge.id));
-    let topologyChanged = !this.hasModel;
+    const reseed = this.hasModel && model.layoutKey !== this.layoutKey;
+    this.layoutKey = model.layoutKey;
+    if (reseed) {
+      // A restarted worker can still deliver a step from the old positions,
+      // which would undo the seeds, so the next layout gets a new worker.
+      this.stopLayout();
+      this.layout?.kill();
+      this.layout = null;
+    }
+    let topologyChanged = !this.hasModel || reseed;
     for (const id of this.graph.edges()) {
       if (!incomingEdges.has(id)) {
         this.graph.dropEdge(id);
@@ -248,7 +284,7 @@ class SigmaRenderer implements GraphRendererPort {
     }
     for (const node of model.nodes) {
       if (!this.graph.hasNode(node.id)) topologyChanged = true;
-      this.upsertNode(node);
+      this.upsertNode(node, reseed);
     }
     for (const edge of model.edges) {
       if (!incomingNodes.has(edge.source) || !incomingNodes.has(edge.target))
@@ -264,6 +300,7 @@ class SigmaRenderer implements GraphRendererPort {
     }
     this.hasModel = true;
     this.cachedPositions = null;
+    this.updateHulls(model);
     // No explicit refresh: Sigma listens to the graph events of the upserts
     // above and schedules one render for the next frame.
     if (topologyChanged) {
@@ -273,18 +310,38 @@ class SigmaRenderer implements GraphRendererPort {
     this.emit('viewportChange', undefined);
   }
 
-  private upsertNode(node: RenderNode): void {
-    const point = this.graph.hasNode(node.id)
-      ? {
-          x: this.graph.getNodeAttribute(node.id, 'x') as number,
-          y: this.graph.getNodeAttribute(node.id, 'y') as number,
-        }
-      : startPosition(node.id);
+  private updateHulls(model: GraphModel): void {
+    if (model.groups.length === 0) {
+      this.hulls?.destroy();
+      this.hulls = null;
+      return;
+    }
+    if (!this.sigma || !this.container) return;
+    this.hulls ??= new GroupHullLayer(this.container, this.sigma, this.graph);
+    this.hulls.setGroups(model.groups);
+  }
+
+  /** Where the node goes, or null to keep the position the layout has found. */
+  private nextPosition(node: RenderNode, reseed: boolean): Point | null {
+    const exists = this.graph.hasNode(node.id);
+    if (exists && !reseed) return null;
+    if (node.seed) return { x: node.seed.x, y: node.seed.y };
+    // Without a layout run to follow, the hashed ring would only lose the
+    // picture that the user froze.
+    return exists && this.frozen ? null : startPosition(node.id);
+  }
+
+  private upsertNode(node: RenderNode, reseed: boolean): void {
+    const point = this.nextPosition(node, reseed) ?? {
+      x: this.graph.getNodeAttribute(node.id, 'x') as number,
+      y: this.graph.getNodeAttribute(node.id, 'y') as number,
+    };
     const attributes = {
       ...point,
       size: node.size,
       color: node.color,
       label: node.label,
+      bubble: node.bubble !== undefined,
     };
     if (this.graph.hasNode(node.id))
       this.graph.replaceNodeAttributes(node.id, attributes);
@@ -295,7 +352,7 @@ class SigmaRenderer implements GraphRendererPort {
     const base = {
       source: edge.source,
       target: edge.target,
-      size: Math.max(0.5, edge.weight * 2),
+      size: edgeSize(edge),
       color: edgeColor(edge),
     };
     if (
@@ -325,6 +382,16 @@ class SigmaRenderer implements GraphRendererPort {
   public setHighlight(ids: ReadonlySet<string> | null): void {
     if (sameIds(ids, this.appearance.highlighted)) return;
     this.appearance = { ...this.appearance, highlighted: ids };
+    this.requestRefresh();
+  }
+  public setFocus(distances: ReadonlyMap<string, number> | null): void {
+    if (sameDistances(distances, this.appearance.focus)) return;
+    this.appearance = { ...this.appearance, focus: distances };
+    this.requestRefresh();
+  }
+  public setMarkers(ids: ReadonlySet<string> | null): void {
+    if (sameIds(ids, this.appearance.markers)) return;
+    this.appearance = { ...this.appearance, markers: ids };
     this.requestRefresh();
   }
   public setLabelsVisible(on: boolean): void {
@@ -670,6 +737,9 @@ class SigmaRenderer implements GraphRendererPort {
     this.stopWatchingPixelRatio = null;
     for (const cleanup of this.sigmaCleanup) cleanup();
     this.sigmaCleanup.length = 0;
+    this.hulls?.destroy();
+    this.hulls = null;
+    this.container = null;
     this.sigma?.kill();
     this.sigma = null;
     this.cachedPositions = null;

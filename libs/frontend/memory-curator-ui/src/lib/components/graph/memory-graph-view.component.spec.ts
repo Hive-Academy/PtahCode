@@ -69,6 +69,23 @@ class MockGraphState {
   public readonly groupsPending = signal(false);
   public readonly groupsFailed = signal(false);
   public readonly openGroupId = signal<string | null>(null);
+  public readonly focusSteps = signal<0 | 1 | 2 | 3>(0);
+  public readonly focusDistances = signal<ReadonlyMap<string, number> | null>(
+    null,
+  );
+  public readonly markers = signal({
+    byNode: new Map<string, readonly string[]>(),
+    counts: { 'near-duplicate': 0, isolated: 0, old: 0 },
+  });
+  public readonly activeMarkers = signal<ReadonlySet<string>>(new Set());
+  public readonly markerRingIds = signal<ReadonlySet<string> | null>(null);
+  public readonly openGroup = jest.fn((id: string | null) =>
+    this.openGroupId.set(id),
+  );
+  public readonly setFocusSteps = jest.fn((steps: 0 | 1 | 2 | 3) =>
+    this.focusSteps.set(steps),
+  );
+  public readonly toggleMarker = jest.fn();
   public readonly edgeCounts = computed(() => ({
     semantic: 0,
     subject: this.edges().length,
@@ -283,6 +300,40 @@ describe('MemoryGraphViewComponent', () => {
     await flush();
     renderer.emit('nodeClick', { id: 'a', additive: false });
     expect(state.select).toHaveBeenCalledWith('a', false);
+  });
+  it('opens the group of a bubble instead of selecting it', async () => {
+    state.groupAssignment.set({
+      key: 'kind',
+      loaded: 2,
+      groups: [
+        {
+          id: 'fact',
+          label: 'Fact',
+          count: 2,
+          nodeIds: ['a', 'b'],
+          other: false,
+        },
+      ],
+      byNode: new Map([
+        ['a', 'fact'],
+        ['b', 'fact'],
+      ]),
+    });
+    state.view.update((view) => ({
+      ...view,
+      groupBy: 'kind',
+      collapse: true,
+    }));
+    fixture.detectChanges();
+    await flush();
+    const bubbleId = fixture.debugElement
+      .query(By.directive(MemoryGraphCanvasComponent))
+      .componentInstance.model()
+      .nodes.find((item: { bubble?: unknown }) => item.bubble)?.id;
+    expect(bubbleId).toBeDefined();
+    renderer.emit('nodeClick', { id: bubbleId, additive: false });
+    expect(state.openGroup).toHaveBeenCalledWith('fact');
+    expect(state.select).not.toHaveBeenCalled();
   });
   it('clears selection from canvas', () => {
     state.select('a');

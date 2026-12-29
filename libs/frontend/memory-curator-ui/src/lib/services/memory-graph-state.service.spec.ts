@@ -298,6 +298,18 @@ describe('MemoryGraphStateService', () => {
     expect(service.selectedIds()).toEqual(['a']);
     expect(service.nodes().map((item) => item.id)).toEqual(['a']);
   });
+  it('opens the group of a selected memory in the collapsed view', async () => {
+    await service.refresh();
+    service.patchView({ groupBy: 'kind', collapse: true });
+    expect(service.openGroupId()).toBeNull();
+    service.select('a');
+    const groupId = service.groupAssignment()?.byNode.get('a');
+    expect(groupId).toBeDefined();
+    expect(service.openGroupId()).toBe(groupId);
+    service.patchView({ collapse: false });
+    service.select('b');
+    expect(service.openGroupId()).toBeNull();
+  });
   it('deselects one id and clears selection when the workspace changes', async () => {
     await service.refresh();
     service.select('a');

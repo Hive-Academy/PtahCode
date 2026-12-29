@@ -796,4 +796,85 @@ describe('MemoryGraphCanvasComponent', () => {
     const styledHost = styledFixture.nativeElement as HTMLElement;
     expect(getComputedStyle(styledHost).outlineOffset).toBe('-3px');
   });
+  it('passes focus and marker ids to the renderer', async () => {
+    const fixture = await create();
+    const distances = new Map([
+      ['a', 0],
+      ['b', 1],
+    ]);
+    const markers = new Set(['b']);
+    fixture.componentRef.setInput('focusDistances', distances);
+    fixture.componentRef.setInput('markerIds', markers);
+    fixture.detectChanges();
+    const last = (method: string) =>
+      fake.calls.filter((call) => call.method === method).at(-1)?.args[0];
+    expect(last('setFocus')).toBe(distances);
+    expect(last('setMarkers')).toBe(markers);
+    fixture.componentRef.setInput('focusDistances', null);
+    fixture.detectChanges();
+    expect(last('setFocus')).toBeNull();
+  });
+
+  it('reads the focus count once, after a pause', async () => {
+    jest.useFakeTimers();
+    try {
+      const fixture = await create();
+      fixture.componentRef.setInput(
+        'focusDistances',
+        new Map([
+          ['a', 0],
+          ['b', 2],
+        ]),
+      );
+      fixture.detectChanges();
+      const live = (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="memory-graph-live"]',
+      );
+      expect(live?.textContent).not.toContain('within');
+      jest.advanceTimersByTime(600);
+      fixture.detectChanges();
+      expect(live?.textContent).toContain('1 memory within 2 steps');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('closes the open group with Escape when nothing is selected', async () => {
+    const fixture = await create();
+    const closed = jest.fn();
+    fixture.componentInstance.groupClose.subscribe(closed);
+    const host = fixture.nativeElement as HTMLElement;
+    const press = () =>
+      host.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    press();
+    expect(closed).not.toHaveBeenCalled();
+    fixture.componentRef.setInput('openGroupId', 'g1');
+    fixture.detectChanges();
+    press();
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('describes a bubble as a group that Enter opens', async () => {
+    const bubble = {
+      ...model.nodes[0],
+      id: 'bubble:g1',
+      cluster: 'Billing',
+      bubble: { groupId: 'g1', count: 5 },
+    };
+    const fixture = TestBed.createComponent(MemoryGraphCanvasComponent);
+    fixture.componentRef.setInput('model', { ...model, nodes: [bubble] });
+    fixture.detectChanges();
+    await settle();
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
+    ).toContain('Billing, group of 5 memories. Press Enter to open it.');
+  });
 });

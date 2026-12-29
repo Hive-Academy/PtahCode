@@ -234,7 +234,9 @@ export class MemoryGraphStateService {
       !this._topicFailed() &&
       this.groupAssignment() === null,
   );
-  public readonly groupsFailed = this._topicFailed.asReadonly();
+  public readonly groupsFailed = computed(
+    () => this._view().groupBy === 'topic' && this._topicFailed(),
+  );
   public readonly openGroupId = this._openGroupId.asReadonly();
 
   public readonly focusSteps = this._focusSteps.asReadonly();
@@ -455,9 +457,17 @@ export class MemoryGraphStateService {
     this._searchQuery.set(query);
   }
   public select(id: string, additive = false): void {
+    this.openGroupOf(id);
     this._selectedIds.update((ids) =>
       additive ? (ids.includes(id) ? ids : [...ids, id]) : [id],
     );
+  }
+  /** In the collapsed view a memory is visible only while its group is open. */
+  private openGroupOf(id: string): void {
+    if (!this._view().collapse) return;
+    const groupId = this.groupAssignment()?.byNode.get(id);
+    if (groupId && groupId !== this._openGroupId())
+      this._openGroupId.set(groupId);
   }
   public clearSelection(): void {
     this._selectedIds.set([]);

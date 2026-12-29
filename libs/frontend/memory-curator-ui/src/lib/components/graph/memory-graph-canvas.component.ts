@@ -29,6 +29,7 @@ import {
   orderNodesBySubject,
   type GraphDirection,
 } from './model/keyboard-nav';
+import type { NodeGroup } from './grouping/group.types';
 import type {
   GraphModel,
   GraphViewOptions,
@@ -55,6 +56,8 @@ import {
 const TOOLTIP_OFFSET_Y = 18;
 /** Docked inspector width cap, as in `.graph-inspector` (GRAPH_VIEW_STYLES). */
 const INSPECTOR_WIDTH_REM = 20;
+/** Wait before the live region reads a focus count, so a quick change reads once. */
+const FOCUS_ANNOUNCE_DELAY_MS = 500;
 
 function capitalizeWord(value: string): string {
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
@@ -120,6 +123,8 @@ function capitalizeWord(value: string): string {
           [colorBy]="colorMode()"
           [colors]="legendColors()"
           [edgeColors]="edgeColors()"
+          [groups]="groups()"
+          [groupPalette]="groupPalette()"
         />
       </div>
     }
@@ -178,6 +183,18 @@ export class MemoryGraphCanvasComponent {
   public readonly model = input.required<GraphModel>();
   public readonly selectedIds = input<readonly string[]>([]);
   public readonly highlightIds = input<ReadonlySet<string> | null>(null);
+  /** Steps from the selected memory; null draws no focus. */
+  public readonly focusDistances = input<ReadonlyMap<string, number> | null>(
+    null,
+  );
+  /** Memories that carry a marker the user turned on. */
+  public readonly markerIds = input<ReadonlySet<string> | null>(null);
+  /** The groups for the legend rows; empty without groups. */
+  public readonly groups = input<readonly NodeGroup[]>([]);
+  /** Colors of the group slots, from the theme. */
+  public readonly groupPalette = input<readonly string[]>([]);
+  /** Id of the open group in the collapsed view, or null. */
+  public readonly openGroupId = input<string | null>(null);
   public readonly frozen = input(false);
   public readonly showLabels = input(false);
   public readonly edges = input<readonly MemoryGraphEdgeWire[]>([]);
@@ -190,6 +207,8 @@ export class MemoryGraphCanvasComponent {
   public readonly nodeSelect = output<{ id: string; additive: boolean }>();
   public readonly nodeEnter = output<string>();
   public readonly selectionClear = output<void>();
+  /** Escape with nothing selected while a group is open. */
+  public readonly groupClose = output<void>();
   public readonly rendererError = output<string>();
 
   protected readonly PlusIcon = Plus;
@@ -226,6 +245,14 @@ export class MemoryGraphCanvasComponent {
     if (!hover) return null;
     const node = this.model().nodes.find((item) => item.id === hover.id);
     if (!node) return null;
+    if (node.bubble) {
+      const { count } = node.bubble;
+      return {
+        label: `${node.cluster}: ${count} ${count === 1 ? 'memory' : 'memories'}. Click to open.`,
+        x: Math.max(12, Math.round((hover.x ?? 12) + 12)),
+        y: Math.max(12, Math.round((hover.y ?? 0) + TOOLTIP_OFFSET_Y)),
+      };
+    }
     const subject = node.wire.subject || 'Untitled memory';
     const base = `${subject} — ${capitalizeWord(node.wire.kind)} · ${capitalizeWord(node.wire.tier)}`;
     const group = this.activeGroupLabel(node);
@@ -249,6 +276,8 @@ export class MemoryGraphCanvasComponent {
     () => {
       const colors = new Map<string, string>();
       for (const node of this.model().nodes) {
+        // A bubble has a synthetic wire; its color belongs to a group, not to a kind or tier.
+        if (node.bubble && this.colorBy() !== 'cluster') continue;
         const label =
           this.colorBy() === 'kind'
             ? node.wire.kind
@@ -308,6 +337,27 @@ export class MemoryGraphCanvasComponent {
       const renderer = this.port();
       const ids = this.highlightIds();
       if (renderer) untracked(() => renderer.setHighlight(ids));
+    });
+    effect(() => {
+      const renderer = this.port();
+      const distances = this.focusDistances();
+      if (renderer) untracked(() => renderer.setFocus(distances));
+    });
+    effect((onCleanup) => {
+      const distances = this.focusDistances();
+      if (!distances) return;
+      const timer = setTimeout(() => {
+        const count = Math.max(0, distances.size - 1);
+        this.announcement.set(
+          `${count} ${count === 1 ? 'memory' : 'memories'} within ${this.focusReach(distances)} ${this.focusReach(distances) === 1 ? 'step' : 'steps'} of the selected one`,
+        );
+      }, FOCUS_ANNOUNCE_DELAY_MS);
+      onCleanup(() => clearTimeout(timer));
+    });
+    effect(() => {
+      const renderer = this.port();
+      const ids = this.markerIds();
+      if (renderer) untracked(() => renderer.setMarkers(ids));
     });
     effect(() => {
       const renderer = this.port();
@@ -504,8 +554,11 @@ export class MemoryGraphCanvasComponent {
         if (next) this.focusNode(next, true);
       }
     } else if (event.key === 'Escape') {
-      if (this.selectedIds().length === 0) return;
-      this.selectionClear.emit();
+      if (this.selectedIds().length > 0) {
+        this.selectionClear.emit();
+      } else if (this.openGroupId()) {
+        this.groupClose.emit();
+      } else return;
       event.stopPropagation();
     } else if (event.key === '+' || event.key === '=') this.zoom(1);
     else if (event.key === '-') this.zoom(-1);
@@ -520,12 +573,27 @@ export class MemoryGraphCanvasComponent {
     this.port()?.focus(id, this.focusOptions());
     const node = this.model().nodes.find((item) => item.id === id);
     if (!node) return;
+    if (node.bubble) {
+      const { count } = node.bubble;
+      this.announcement.set(
+        `${node.cluster}, group of ${count} ${count === 1 ? 'memory' : 'memories'}. Press Enter to open it.`,
+      );
+      return;
+    }
     const count = this.model().edges.filter(
       (edge) => edge.source === id || edge.target === id,
     ).length;
     const base = `${node.wire.subject || 'Untitled'}, ${node.wire.kind}, ${node.wire.tier}, ${count} links`;
     const group = this.activeGroupLabel(node);
     this.announcement.set(group ? `${base}, ${group}` : base);
+  }
+
+  /** The largest distance in a focus map: the steps the user asked for, or fewer. */
+  private focusReach(distances: ReadonlyMap<string, number>): number {
+    let reach = 1;
+    for (const distance of distances.values())
+      reach = Math.max(reach, distance);
+    return reach;
   }
 
   private activeGroupLabel(node: RenderNode): string | null {

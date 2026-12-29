@@ -9,6 +9,7 @@ const sigmaMockInstances: Array<{
   getCamera: jest.Mock;
   getDimensions: jest.Mock;
   graphToViewport: jest.Mock;
+  scaleSize: jest.Mock;
 }> = [];
 
 const fa2LayoutStart = jest.fn();
@@ -39,6 +40,7 @@ jest.mock('sigma', () => ({
       getCamera: jest.fn(() => camera),
       getDimensions: jest.fn(() => ({ width: 800, height: 600 })),
       graphToViewport: jest.fn(() => ({ x: 100, y: 100 })),
+      scaleSize: jest.fn((size: number) => size),
       graphToFramedGraph: jest.fn((p: { x: number; y: number }) => p),
       viewportToGraph: jest.fn((p: { x: number; y: number }) => p),
       // 800 x 600 viewport onto the framed unit square.
@@ -72,7 +74,7 @@ jest.mock('graphology-layout-forceatlas2/worker', () => ({
 
 import Sigma from 'sigma';
 import type { GraphModel } from '../model/graph.types';
-import { SELECTED_NODE_SCALE } from './graph-appearance';
+import { MARKER_RING_COLOR, SELECTED_NODE_SCALE } from './graph-appearance';
 import { createSigmaRenderer } from './sigma-renderer.adapter';
 
 type Reducers = {
@@ -197,6 +199,8 @@ const makeModel = (color = '#e4b94a'): GraphModel => ({
     },
   ],
   clusters: ['c1'],
+  groups: [],
+  layoutKey: 'none',
 });
 
 describe('SigmaRenderer', () => {
@@ -886,5 +890,253 @@ describe('SigmaRenderer', () => {
       fa2LayoutIsRunning.mockReturnValue(false);
       renderer.destroy();
     }
+  });
+
+  describe('grouping', () => {
+    const seeded = (layoutKey: string, offset = 0): GraphModel => {
+      const model = makeModel();
+      return {
+        ...model,
+        layoutKey,
+        nodes: model.nodes.map((node, index) => ({
+          ...node,
+          seed: { x: offset + index, y: offset - index },
+        })),
+      };
+    };
+    const grouped = (): GraphModel => ({
+      ...seeded('topic'),
+      groups: [
+        {
+          id: 'g1',
+          label: 'A topic name that is much too long for a chip',
+          count: 2,
+          slot: 0,
+          color: '#e57373',
+          other: false,
+          nodeIds: ['a', 'b', 'not-loaded'],
+        },
+      ],
+    });
+    const mount = (reducedMotion = false) => {
+      const container = document.createElement('div');
+      const renderer = createSigmaRenderer();
+      renderer.mount(container, { reducedMotion });
+      return { container, renderer, sigma: sigmaMockInstances[0] };
+    };
+
+    it('starts new nodes from their seed', () => {
+      const { renderer } = mount();
+      renderer.setModel(seeded('topic', 5));
+      expect(renderer.positions().get('b')).toEqual({ x: 6, y: 4 });
+      renderer.destroy();
+    });
+
+    it('seeds again and restarts the layout with a new worker only when the layout key changes', () => {
+      const { renderer } = mount();
+      renderer.setModel(seeded('none'));
+      fa2LayoutStart.mockClear();
+      fa2LayoutKill.mockClear();
+
+      renderer.setModel(seeded('none', 50));
+      expect(renderer.positions().get('a')).toEqual({ x: 0, y: 0 });
+      expect(fa2LayoutStart).not.toHaveBeenCalled();
+
+      renderer.setModel(seeded('topic', 50));
+      expect(renderer.positions().get('a')).toEqual({ x: 50, y: 50 });
+      expect(fa2LayoutKill).toHaveBeenCalledTimes(1);
+      expect(fa2LayoutStart).toHaveBeenCalledTimes(1);
+      renderer.destroy();
+    });
+
+    it('falls back to the hashed start position, but keeps a frozen picture', () => {
+      const { renderer } = mount();
+      renderer.setModel(makeModel());
+      const hashed = renderer.positions().get('a');
+      renderer.setModel(seeded('topic', 50));
+      renderer.setModel(makeModel());
+      expect(renderer.positions().get('a')).toEqual(hashed);
+
+      renderer.setModel(seeded('topic', 50));
+      renderer.setFrozen(true);
+      fa2LayoutStart.mockClear();
+      renderer.setModel(makeModel());
+      expect(renderer.positions().get('a')).toEqual({ x: 50, y: 50 });
+      expect(fa2LayoutStart).not.toHaveBeenCalled();
+      renderer.destroy();
+    });
+
+    it('fits the camera at the end of a layout that a new key started', () => {
+      jest.useFakeTimers();
+      try {
+        const { renderer, sigma } = mount();
+        renderer.setModel(seeded('none'));
+        jest.advanceTimersByTime(5000);
+        const camera = sigma.getCamera() as { animate: jest.Mock };
+        camera.animate.mockClear();
+        renderer.setModel(seeded('topic'));
+        expect(camera.animate).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(5000);
+        expect(camera.animate).toHaveBeenCalledTimes(1);
+        renderer.destroy();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('applies focus and markers in the reducers, and refreshes only on a change', async () => {
+      const { renderer, sigma } = mount();
+      renderer.setModel(makeModel());
+      const { nodeReducer, edgeReducer } = reducersOf();
+      const beta = { label: 'Beta', size: 6, color: '#e4b94a' };
+      sigma.refresh.mockClear();
+      renderer.setFocus(new Map([['a', 0]]));
+      renderer.setMarkers(new Set(['b']));
+      await Promise.resolve();
+      expect(sigma.refresh).toHaveBeenCalledTimes(1);
+      expect(nodeReducer('b', beta, {}, { isHovered: false })['color']).toBe(
+        '#56616d',
+      );
+      expect(edgeReducer('semantic:a:b', { color: '#69b3ec' }).color).toBe(
+        'rgba(86, 97, 109, 0.12)',
+      );
+      renderer.setFocus(new Map([['a', 0]]));
+      renderer.setMarkers(new Set(['b']));
+      await Promise.resolve();
+      expect(sigma.refresh).toHaveBeenCalledTimes(1);
+      renderer.setFocus(null);
+      expect(nodeReducer('b', beta, {}, { isHovered: false })).toMatchObject({
+        color: '#e4b94a',
+        backdropBorderColor: MARKER_RING_COLOR,
+      });
+      renderer.destroy();
+    });
+
+    it('labels a bubble with labels off and grows a counted edge up to a cap', () => {
+      const { renderer } = mount();
+      const model = makeModel();
+      const withCount = (count: number): GraphModel => ({
+        ...model,
+        nodes: model.nodes.map((node) => ({
+          ...node,
+          bubble: { groupId: 'g1', count: 4 },
+        })),
+        edges: [{ ...model.edges[0], count }],
+      });
+      const graph = (Sigma as unknown as jest.Mock).mock.calls.at(-1)?.[0] as {
+        getNodeAttributes(id: string): Record<string, unknown>;
+        getEdgeAttribute(id: string, name: string): number;
+      };
+      const sizes = [1, 8, 5000].map((count) => {
+        renderer.setModel(withCount(count));
+        return graph.getEdgeAttribute('semantic:a:b', 'size');
+      });
+      expect(sizes).toEqual([1, 4, 6]);
+      expect(
+        reducersOf().nodeReducer(
+          'a',
+          { label: 'Alpha', size: 6, color: '#e4b94a' },
+          graph.getNodeAttributes('a'),
+          { isHovered: false },
+        ),
+      ).toMatchObject({ label: 'Alpha', labelVisibility: 'visible' });
+      renderer.destroy();
+    });
+
+    describe('hulls', () => {
+      const layers = (container: HTMLElement) =>
+        [...container.querySelectorAll<HTMLCanvasElement>('canvas')].map(
+          (canvas) => canvas.dataset['layer'],
+        );
+      const contexts: Array<Record<string, jest.Mock>> = [];
+      let getContext: jest.SpyInstance;
+      beforeEach(() => {
+        contexts.length = 0;
+        getContext = jest
+          .spyOn(HTMLCanvasElement.prototype, 'getContext')
+          .mockImplementation(function (this: HTMLCanvasElement) {
+            const methods = [
+              'arc',
+              'beginPath',
+              'clearRect',
+              'closePath',
+              'fill',
+              'fillText',
+              'roundRect',
+              'setTransform',
+              'stroke',
+            ];
+            const context = {
+              ...Object.fromEntries(methods.map((name) => [name, jest.fn()])),
+              measureText: jest.fn((text: string) => ({
+                width: text.length * 6,
+              })),
+              canvas: this,
+            };
+            contexts.push(context as unknown as Record<string, jest.Mock>);
+            return context as never;
+          });
+      });
+      afterEach(() => getContext.mockRestore());
+
+      it('adds no canvas and no draw work without groups', () => {
+        const { container, renderer, sigma } = mount();
+        renderer.setModel(makeModel());
+        sigmaHandler(sigma, 'afterRender')();
+        expect(layers(container)).toEqual([]);
+        expect(getContext).not.toHaveBeenCalled();
+        expect(sigma.graphToViewport).not.toHaveBeenCalled();
+        renderer.destroy();
+      });
+
+      it('draws a padded hull and a short name after each render, at the pixel ratio', () => {
+        const { container, renderer, sigma } = mount();
+        renderer.setModel(grouped());
+        expect(layers(container)).toEqual(['group-hulls', 'group-chips']);
+        sigma.graphToViewport.mockImplementation(
+          ({ x, y }: { x: number; y: number }) => ({
+            x: 400 + x * 100,
+            y: 300 - y * 100,
+          }),
+        );
+        const ratio = Object.getOwnPropertyDescriptor(
+          window,
+          'devicePixelRatio',
+        );
+        Object.defineProperty(window, 'devicePixelRatio', {
+          value: 2,
+          configurable: true,
+        });
+        try {
+          sigmaHandler(sigma, 'afterRender')();
+        } finally {
+          if (ratio) Object.defineProperty(window, 'devicePixelRatio', ratio);
+          else Reflect.deleteProperty(window, 'devicePixelRatio');
+        }
+        const [hull, chip] = contexts;
+        // Nodes a (0, 0) and b (1, -1): a capsule, 14 px plus the node size.
+        expect(hull['arc'].mock.calls.map((call) => call.slice(0, 3))).toEqual([
+          [400, 300, 20],
+          [500, 400, 20],
+        ]);
+        expect(hull['setTransform']).toHaveBeenCalledWith(2, 0, 0, 2, 0, 0);
+        const canvas = container.querySelector('canvas');
+        expect([canvas?.width, canvas?.height]).toEqual([1600, 1200]);
+        expect(canvas?.style.pointerEvents).toBe('none');
+        const name = chip['fillText'].mock.calls[0][0] as string;
+        expect([...name].length).toBeLessThanOrEqual(24);
+        expect(name.startsWith('A topic name')).toBe(true);
+        renderer.destroy();
+        expect(layers(container)).toEqual([]);
+      });
+
+      it('removes the hulls when the next model has no groups', () => {
+        const { container, renderer } = mount();
+        renderer.setModel(grouped());
+        renderer.setModel({ ...grouped(), groups: [] });
+        expect(layers(container)).toEqual([]);
+        renderer.destroy();
+      });
+    });
   });
 });
