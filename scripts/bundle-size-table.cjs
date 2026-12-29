@@ -14,8 +14,10 @@
  * logs do not contain it. This script is the deterministic record instead: the
  * same stats file produces the same table on every OS. It is NOT a gate -- the
  * Angular budgets in `apps/ptah-extension-webview/project.json` remain the
- * only size limit -- and it exits 0 unless the stats file is missing or
- * malformed.
+ * only size limit. It NEVER fails the caller: a missing or malformed stats
+ * file, bad arguments or an unwritable summary file print a warning and the
+ * process still exits 0, so this informational step can neither fail CI nor
+ * hide the eager-closure gate that runs after it.
  *
  * Usage:
  *   node scripts/bundle-size-table.cjs [stats.json] [--summary-file <md>]
@@ -85,20 +87,40 @@ function compareChunks(a, b) {
   return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
 }
 
+/** True when `file` resolves to a path inside `baseDir`. */
+function isInside(baseDir, file) {
+  const relative = path.relative(baseDir, path.join(baseDir, file));
+  return (
+    relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
+  );
+}
+
 /**
  * One row per output in the stats, source maps excluded, sorted largest
  * first. `baseDir` is the folder the output names are relative to
- * (`browser/` beside the stats file); without it, or for a file that is
- * missing or not a text asset, `gzipBytes` is null.
+ * (`browser/` beside the stats file); without it, for a file that is
+ * missing or not a text asset, or for a stats key that escapes `baseDir`,
+ * `gzipBytes` is null. Stats that are not an object with an `outputs` object
+ * yield no rows.
  */
 function collectChunks(stats, options = {}) {
   const { baseDir } = options;
+  const outputs =
+    stats &&
+    typeof stats === 'object' &&
+    stats.outputs &&
+    typeof stats.outputs === 'object' &&
+    !Array.isArray(stats.outputs)
+      ? stats.outputs
+      : {};
   const rows = [];
-  for (const [file, output] of Object.entries(stats.outputs ?? {})) {
+  for (const [file, output] of Object.entries(outputs)) {
     if (file.endsWith('.map')) continue;
     const bytes = typeof output?.bytes === 'number' ? output.bytes : 0;
     const gzipBytes =
-      baseDir && isTextAsset(file) ? gzipSize(path.join(baseDir, file)) : null;
+      baseDir && isTextAsset(file) && isInside(baseDir, file)
+        ? gzipSize(path.join(baseDir, file))
+        : null;
     rows.push({ file, bytes, gzipBytes });
   }
   return rows.sort(compareChunks);
@@ -156,7 +178,11 @@ function renderTextTable(rows) {
 /** GFM table version of {@link renderTextTable}, for $GITHUB_STEP_SUMMARY. */
 function renderMarkdownTable(rows) {
   const total = totalOf(rows);
-  const escape = (name) => name.replaceAll('|', '\\|');
+  // The name sits in a backtick code span inside a table row: a backtick,
+  // newline or angle bracket would break out of it (a fork PR controls chunk
+  // names), so those become `?` and the pipe is escaped.
+  const escape = (name) =>
+    name.replace(/[`|\r\n<>]/g, (char) => (char === '|' ? '\\|' : '?'));
   const gzip = (value) => (value === null ? '-' : formatBytes(value));
   return [
     '| Chunk | Raw bytes | Raw | Gzip |',
@@ -239,24 +265,45 @@ function readStats(statsPath) {
   }
 }
 
+/**
+ * Prints the table and appends the Markdown summary. Never throws and never
+ * touches `process.exitCode`: every failure becomes a warning, because this
+ * step is informational and must not fail CI (see the file header).
+ */
 function main(argv) {
-  const args = parseArgs(argv);
-  if (args.help) {
-    console.log(USAGE);
-    return;
+  try {
+    const args = parseArgs(argv);
+    if (args.help) {
+      console.log(USAGE);
+      return;
+    }
+    const statsPath = path.resolve(args.statsPath);
+    const rows = collectChunks(readStats(statsPath), {
+      baseDir: path.join(path.dirname(statsPath), 'browser'),
+    });
+    console.log(`[bundle-size-table] ${rows.length} chunks from ${statsPath}`);
+    console.log(renderTextTable(rows));
+    if (args.summaryFile) {
+      // Separate try/catch: a summary write failure must not discard the
+      // console table that was already printed.
+      try {
+        appendSummary(args.summaryFile, renderSummaryMarkdown(rows, statsPath));
+        console.log(
+          `[bundle-size-table] Markdown summary appended to ${args.summaryFile}`,
+        );
+      } catch (error) {
+        console.warn(
+          `[bundle-size-table] could not write the summary: ${messageOf(error)}`,
+        );
+      }
+    }
+  } catch (error) {
+    console.warn(`[bundle-size-table] skipped: ${messageOf(error)}`);
   }
-  const statsPath = path.resolve(args.statsPath);
-  const rows = collectChunks(readStats(statsPath), {
-    baseDir: path.join(path.dirname(statsPath), 'browser'),
-  });
-  console.log(`[bundle-size-table] ${rows.length} chunks from ${statsPath}`);
-  console.log(renderTextTable(rows));
-  if (args.summaryFile) {
-    appendSummary(args.summaryFile, renderSummaryMarkdown(rows, statsPath));
-    console.log(
-      `[bundle-size-table] Markdown summary appended to ${args.summaryFile}`,
-    );
-  }
+}
+
+function messageOf(error) {
+  return error && error.message ? error.message : String(error);
 }
 
 module.exports = {
@@ -274,10 +321,8 @@ module.exports = {
 };
 
 if (require.main === module) {
-  try {
-    main(process.argv.slice(2));
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
-  }
+  // Informational tool: main() already swallows its own failures, and the
+  // exit code is pinned to 0 so nothing here can fail the caller.
+  main(process.argv.slice(2));
+  process.exitCode = 0;
 }

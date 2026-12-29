@@ -32,8 +32,11 @@ whether it is cheap to reverse.
 
 ## 3. Record only; no size gate or threshold
 
-- **Decision**: the script always exits 0 unless the stats file is missing or
-  malformed. No budget is added to CI.
+- **Decision**: the script never fails the caller. A missing or malformed stats
+  file, bad arguments or an unwritable summary file print a warning and the
+  exit code stays 0; the CI step also has `continue-on-error: true` and
+  `|| true`, so it can neither fail the job nor skip the eager-closure gate
+  that follows it. No budget is added to CI.
 - **Options**: fail the build on a threshold; compare against the base branch.
 - **Evidence**: issue #1817 asks to record, not to gate, and the Angular
   budgets in `apps/ptah-extension-webview/project.json:63-74` (`initial` warns

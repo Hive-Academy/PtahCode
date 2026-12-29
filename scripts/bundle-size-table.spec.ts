@@ -43,6 +43,7 @@ interface BundleSizeTable {
   readStats(statsPath: string): {
     outputs?: Record<string, { bytes?: number }>;
   };
+  main(argv: string[]): void;
 }
 
 const table = require('./bundle-size-table.cjs') as BundleSizeTable;
@@ -113,6 +114,29 @@ describe('bundle-size-table', () => {
         'chunk-b.js',
       ]);
       expect(rows.every((row) => row.gzipBytes === null)).toBe(true);
+    });
+
+    it('tolerates stats that are not an object with an outputs object', () => {
+      for (const stats of [null, 42, 'text', [], { outputs: 'text' }, {}]) {
+        expect(table.collectChunks(stats as never)).toEqual([]);
+      }
+    });
+
+    it('does not read a file outside the browser folder for gzip', () => {
+      const root = makeStatsDir();
+      try {
+        const rows = table.collectChunks(
+          { outputs: { '../browser-stats.json.js': { bytes: 5 } } },
+          { baseDir: path.join(root, 'browser') },
+        );
+        writeFile(root, 'browser-stats.json.js', 'outside');
+
+        expect(rows).toEqual([
+          { file: '../browser-stats.json.js', bytes: 5, gzipBytes: null },
+        ]);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     });
 
     it('computes gzip only for text assets present beside the stats', () => {
@@ -205,6 +229,20 @@ describe('bundle-size-table', () => {
     });
   });
 
+  describe('renderMarkdownTable escaping', () => {
+    it('keeps a chunk name with a backtick, newline or bracket in its row', () => {
+      const lines = table
+        .renderMarkdownTable([
+          { file: 'a`b\nc<d>|e.js', bytes: 1, gzipBytes: null },
+        ])
+        .split('\n');
+
+      // header, separator, one row, total: the newline did not add a line.
+      expect(lines).toHaveLength(4);
+      expect(lines[2]).toContain('`a?b?c?d?\\|e.js`');
+    });
+  });
+
   describe('renderSummaryMarkdown', () => {
     it('names the stats file and embeds the table', () => {
       const output = table.renderSummaryMarkdown(
@@ -278,6 +316,132 @@ describe('bundle-size-table', () => {
       expect(() =>
         table.readStats(path.join(os.tmpdir(), 'no-such-browser-stats.json')),
       ).toThrow(/Run the production webview build first/);
+    });
+  });
+
+  describe('main never fails the caller', () => {
+    let savedExitCode: typeof process.exitCode;
+    let log: jest.SpyInstance;
+    let warn: jest.SpyInstance;
+
+    beforeEach(() => {
+      savedExitCode = process.exitCode;
+      process.exitCode = undefined;
+      log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      log.mockRestore();
+      warn.mockRestore();
+      process.exitCode = savedExitCode;
+    });
+
+    function expectNoFailure(): void {
+      expect(process.exitCode === undefined || process.exitCode === 0).toBe(
+        true,
+      );
+    }
+
+    it('warns instead of throwing when the stats file is missing', () => {
+      const missing = path.join(os.tmpdir(), 'no-such-browser-stats.json');
+
+      expect(() => table.main([missing])).not.toThrow();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('skipped'));
+      expectNoFailure();
+    });
+
+    it('warns instead of throwing when the stats file is not JSON', () => {
+      const root = makeTempDir();
+      try {
+        const stats = writeFile(root, 'browser-stats.json', '{ not json');
+
+        expect(() => table.main([stats])).not.toThrow();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('skipped'));
+        expectNoFailure();
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it.each(['null', '42', '"text"', '[]'])(
+      'prints an empty table for valid non-object JSON %s',
+      (json) => {
+        const root = makeTempDir();
+        try {
+          const stats = writeFile(root, 'browser-stats.json', json);
+
+          expect(() => table.main([stats])).not.toThrow();
+          expect(log).toHaveBeenCalledWith(expect.stringContaining('0 chunks'));
+          expectNoFailure();
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it('keeps the console table when the summary path is unwritable', () => {
+      const root = makeStatsDir();
+      try {
+        // A directory cannot be appended to as a file.
+        const summaryDir = path.join(root, 'summary-dir');
+        fs.mkdirSync(summaryDir);
+
+        expect(() =>
+          table.main([
+            path.join(root, 'browser-stats.json'),
+            '--summary-file',
+            summaryDir,
+          ]),
+        ).not.toThrow();
+        expect(
+          log.mock.calls.some((call) => String(call[0]).includes('TOTAL')),
+        ).toBe(true);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('could not write the summary'),
+        );
+        expectNoFailure();
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('writes the summary on the happy path', () => {
+      const root = makeStatsDir();
+      try {
+        const summary = path.join(root, 'out', 'summary.md');
+
+        table.main([
+          path.join(root, 'browser-stats.json'),
+          '--summary-file',
+          summary,
+        ]);
+
+        expect(fs.readFileSync(summary, 'utf8')).toContain(
+          '### Webview bundle size',
+        );
+        expect(warn).not.toHaveBeenCalled();
+        expectNoFailure();
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it.each([
+      [['--summary-file']],
+      [['--summary-file', '']],
+      [['--bogus']],
+      [['a.json', 'b.json']],
+    ])('warns instead of throwing on bad args %j', (argv) => {
+      expect(() => table.main(argv)).not.toThrow();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('skipped'));
+      expectNoFailure();
+    });
+
+    it('prints usage for --help without touching the exit code', () => {
+      expect(() => table.main(['--help'])).not.toThrow();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('Usage:'));
+      expectNoFailure();
     });
   });
 });

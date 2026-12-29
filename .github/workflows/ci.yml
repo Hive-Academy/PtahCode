@@ -190,10 +190,14 @@ jobs:
       # Markdown table to the job summary. Not a gate: the Angular budgets in
       # apps/ptah-extension-webview/project.json remain the only size limit.
       # Kept BEFORE the eager-closure gate so a failing gate still leaves the
-      # sizes recorded.
+      # sizes recorded. Informational only: it must never fail the job or
+      # skip the gate below, so the script always exits 0 and both
+      # `continue-on-error` and `|| true` cover any failure outside it (npm,
+      # node start-up).
       - name: Record webview bundle size table
         if: hashFiles('dist/apps/ptah-extension-webview/browser-stats.json') != ''
-        run: npm run report:bundle-size -- --summary-file "$GITHUB_STEP_SUMMARY"
+        continue-on-error: true
+        run: npm run report:bundle-size -- --summary-file "$GITHUB_STEP_SUMMARY" || true
 
       - name: Enforce eager-closure bundle gate
         if: hashFiles('dist/apps/ptah-extension-webview/browser-stats.json') != ''
