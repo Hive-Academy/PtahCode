@@ -1,6 +1,13 @@
 import { injectable, inject } from 'tsyringe';
 import type { Logger } from '../logging/logger';
 import { TOKENS } from '../di/tokens';
+import {
+  ALLOWED_SPAN_NAMES,
+  buildRestrictedInitOptions,
+  sanitizeEnvelope,
+  sanitizeSpanAttributes,
+  sanitizeTags,
+} from './sentry-event-barrier';
 
 export interface SentryInitOptions {
   dsn: string;
@@ -18,6 +25,17 @@ export interface SentryErrorContext {
   extra?: Record<string, unknown>;
 }
 
+/**
+ * Removes the global trace propagator, with the same effect as
+ * propagation.disable() in API 1.x and without adding a runtime dependency.
+ */
+function removeTracePropagator(): void {
+  const registry = (
+    globalThis as unknown as Record<symbol, { propagation?: unknown }>
+  )[Symbol.for('opentelemetry.js.api.1')];
+  if (registry) delete registry.propagation;
+}
+
 @injectable()
 export class SentryService {
   private initialized = false;
@@ -31,23 +49,53 @@ export class SentryService {
 
     const Sentry = require('@sentry/node') as typeof import('@sentry/node');
     const tracesSampleRate = this.resolveTracesSampleRate(options);
-    Sentry.init({
-      dsn: options.dsn,
-      environment: options.environment,
-      release: `ptah-extension@${options.release}`,
-      tracesSampleRate,
-      initialScope: {
-        tags: {
-          platform: options.platform,
-          extensionVersion: options.extensionVersion,
+    let client: ReturnType<typeof Sentry.getClient>;
+    try {
+      Sentry.init({
+        ...buildRestrictedInitOptions(Sentry),
+        dsn: options.dsn,
+        environment: options.environment,
+        release: `ptah-extension@${options.release}`,
+        tracesSampleRate,
+        initialScope: {
+          tags: {
+            platform: options.platform,
+            extensionVersion: options.extensionVersion,
+          },
         },
-      },
-    });
-    this.initialized = true;
-    this.logger.info('[Sentry] Initialized', {
-      environment: options.environment,
-      tracesSampleRate,
-    });
+      });
+      client = Sentry.getClient();
+      if (!client) throw new Error('Initialization did not create a client');
+      client.on('beforeEnvelope', sanitizeEnvelope);
+      removeTracePropagator();
+      Sentry.getCurrentScope().setPropagationContext(
+        new Sentry.Scope().getPropagationContext(),
+      );
+      this.logger.info('[Sentry] Initialized', {
+        environment: options.environment,
+        tracesSampleRate,
+      });
+      this.initialized = true;
+    } catch {
+      this.initialized = false;
+      try {
+        removeTracePropagator();
+      } catch {
+        // Continue disabling the client when the registry cannot be changed.
+      }
+      try {
+        client ??= Sentry.getClient();
+        if (client) client.getOptions().enabled = false;
+      } catch {
+        // Continue closing even when client options are unavailable.
+      }
+      try {
+        void Sentry.close(0).catch(() => undefined);
+      } catch {
+        // Closing may also fail when SDK initialization is incomplete.
+      }
+      this.logger.warn('[Sentry] Initialization did not complete');
+    }
   }
 
   private resolveTracesSampleRate(options: SentryInitOptions): number {
@@ -69,13 +117,20 @@ export class SentryService {
     attributes: Record<string, string | number | boolean>,
     fn: () => T,
   ): T {
-    if (!this.initialized || process.env['NODE_ENV'] === 'test') {
+    if (
+      !this.initialized ||
+      process.env['NODE_ENV'] === 'test' ||
+      !ALLOWED_SPAN_NAMES.has(name)
+    ) {
       return fn();
     }
     const Sentry = require('@sentry/node') as typeof import('@sentry/node');
+    const safeAttributes = sanitizeSpanAttributes(attributes);
     const op =
-      typeof attributes['op'] === 'string' ? attributes['op'] : 'function';
-    return Sentry.startSpan({ name, op, attributes }, fn);
+      typeof safeAttributes['op'] === 'string'
+        ? safeAttributes['op']
+        : 'function';
+    return Sentry.startSpan({ name, op, attributes: safeAttributes }, fn);
   }
 
   captureException(error: Error, context?: SentryErrorContext): void {
@@ -84,16 +139,12 @@ export class SentryService {
     const Sentry = require('@sentry/node') as typeof import('@sentry/node');
     Sentry.withScope((scope) => {
       if (context) {
-        scope.setTag('errorSource', context.errorSource);
-        if (context.workspaceHash) {
-          scope.setTag('workspaceHash', context.workspaceHash);
-        }
-        if (context.activeProvider) {
-          scope.setTag('activeProvider', context.activeProvider);
-        }
-        if (context.extra) {
-          scope.setExtras(context.extra);
-        }
+        const tags = sanitizeTags({
+          errorSource: context.errorSource,
+          activeProvider: context.activeProvider,
+        });
+        for (const [key, value] of Object.entries(tags))
+          scope.setTag(key, value);
       }
       Sentry.captureException(error);
     });
@@ -110,14 +161,11 @@ export class SentryService {
   }
 
   addBreadcrumb(
-    category: string,
-    message: string,
-    data?: Record<string, unknown>,
+    _category: string,
+    _message: string,
+    _data?: Record<string, unknown>,
   ): void {
-    if (!this.initialized) return;
-
-    const Sentry = require('@sentry/node') as typeof import('@sentry/node');
-    Sentry.addBreadcrumb({ category, message, data });
+    // Breadcrumb content is not included in error reports.
   }
 
   async flush(timeoutMs = 2000): Promise<void> {

@@ -161,6 +161,12 @@ describe('SentryService noise filter (beforeSend logic)', () => {
 });
 
 const sentryInitMock = jest.fn();
+const sentrySetPropagationMock = jest.fn();
+const sentryClientMock = jest.fn(() => ({
+  on: jest.fn(),
+  getOptions: jest.fn(() => ({ enabled: true })),
+}));
+const sentryCloseMock = jest.fn((_timeout: number) => Promise.resolve(true));
 const sentryStartSpanMock = jest.fn(
   (_opts: unknown, fn: (...args: unknown[]) => unknown) => fn(),
 );
@@ -169,6 +175,21 @@ jest.mock(
   '@sentry/node',
   () => ({
     init: (...args: unknown[]) => sentryInitMock(...args),
+    getClient: () => sentryClientMock(),
+    close: (timeout: number) => sentryCloseMock(timeout),
+    getCurrentScope: () => ({
+      setPropagationContext: sentrySetPropagationMock,
+    }),
+    Scope: class {
+      getPropagationContext() {
+        return { traceId: 'a'.repeat(32) };
+      }
+    },
+    inboundFiltersIntegration: () => ({ name: 'InboundFilters' }),
+    functionToStringIntegration: () => ({ name: 'FunctionToString' }),
+    linkedErrorsIntegration: () => ({ name: 'LinkedErrors' }),
+    onUncaughtExceptionIntegration: () => ({ name: 'OnUncaughtException' }),
+    onUnhandledRejectionIntegration: () => ({ name: 'OnUnhandledRejection' }),
     startSpan: (opts: unknown, fn: (...args: unknown[]) => unknown) =>
       sentryStartSpanMock(opts, fn),
   }),
@@ -200,6 +221,8 @@ describe('SentryService — tracing', () => {
 
   beforeEach(() => {
     sentryInitMock.mockClear();
+    sentryCloseMock.mockClear();
+    sentrySetPropagationMock.mockReset();
     sentryStartSpanMock.mockClear();
     delete process.env['NODE_ENV'];
     delete process.env['SENTRY_TRACES_SAMPLE_RATE'];
@@ -211,6 +234,93 @@ describe('SentryService — tracing', () => {
     if (originalSampleRate === undefined)
       delete process.env['SENTRY_TRACES_SAMPLE_RATE'];
     else process.env['SENTRY_TRACES_SAMPLE_RATE'] = originalSampleRate;
+  });
+
+  it('leaves initialization disabled when no client is available', () => {
+    sentryClientMock.mockReturnValueOnce(
+      undefined as unknown as ReturnType<typeof sentryClientMock>,
+    );
+    const logger = makeServiceLogger();
+    const svc = new SentryService(logger);
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    expect(svc.isInitialized()).toBe(false);
+    expect(sentryCloseMock).toHaveBeenCalledWith(0);
+    expect(logger.warn).toHaveBeenCalled();
+  });
+
+  it('closes the client when a post-init step throws', async () => {
+    const on = jest.fn();
+    const options = { enabled: true };
+    sentryClientMock.mockReturnValueOnce({
+      on,
+      getOptions: jest.fn(() => options),
+    });
+    sentrySetPropagationMock.mockImplementationOnce(() => {
+      throw new Error('MARKER_POST_INIT');
+    });
+    let enabledAtClose: boolean | undefined;
+    sentryCloseMock.mockImplementationOnce(() => {
+      enabledAtClose = options.enabled;
+      return Promise.reject(new Error('MARKER_CLOSE'));
+    });
+    const logger = makeServiceLogger();
+    const svc = new SentryService(logger);
+    expect(() =>
+      svc.initialize({ ...baseOptions, environment: 'production' }),
+    ).not.toThrow();
+    expect(options.enabled).toBe(false);
+    expect(enabledAtClose).toBe(false);
+    expect(on).toHaveBeenCalledWith('beforeEnvelope', expect.any(Function));
+    expect(on.mock.invocationCallOrder[0]).toBeLessThan(
+      sentrySetPropagationMock.mock.invocationCallOrder[0],
+    );
+    expect(svc.isInitialized()).toBe(false);
+    expect(sentryCloseMock).toHaveBeenCalledWith(0);
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[Sentry] Initialization did not complete',
+    );
+    await Promise.resolve();
+  });
+
+  it('still closes when client options cannot be read', () => {
+    sentryClientMock.mockReturnValueOnce({
+      on: jest.fn(() => {
+        throw new Error('MARKER_HOOK');
+      }),
+      getOptions: jest.fn(() => {
+        throw new Error('MARKER_OPTIONS');
+      }),
+    });
+    const svc = new SentryService(makeServiceLogger());
+    expect(() =>
+      svc.initialize({ ...baseOptions, environment: 'production' }),
+    ).not.toThrow();
+    expect(svc.isInitialized()).toBe(false);
+    expect(sentryCloseMock).toHaveBeenCalledWith(0);
+  });
+
+  it('removes the trace propagator when the envelope hook cannot be attached', () => {
+    const key = Symbol.for('opentelemetry.js.api.1');
+    const globals = globalThis as unknown as Record<symbol, unknown>;
+    const previous = globals[key];
+    const registry: { propagation?: unknown } = { propagation: {} };
+    globals[key] = registry;
+    try {
+      sentryClientMock.mockReturnValueOnce({
+        on: jest.fn(() => {
+          throw new Error('MARKER_HOOK');
+        }),
+        getOptions: jest.fn(() => ({ enabled: true })),
+      });
+      const svc = new SentryService(makeServiceLogger());
+      svc.initialize({ ...baseOptions, environment: 'production' });
+      expect(svc.isInitialized()).toBe(false);
+      expect('propagation' in registry).toBe(false);
+      expect(sentryCloseMock).toHaveBeenCalledWith(0);
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
   });
 
   it('passes an explicit tracesSampleRate to Sentry.init', () => {
