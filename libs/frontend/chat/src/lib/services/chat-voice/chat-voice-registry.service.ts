@@ -14,6 +14,7 @@ import {
   VoiceOwnerService,
   type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
+import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   type DraftSource,
@@ -62,6 +63,9 @@ const INFO_TOAST_MS = 4000;
 @Injectable({ providedIn: 'root' })
 export class ChatVoiceRegistry {
   private readonly tabs = inject(TabManagerService);
+  private readonly queued = inject(QUEUED_STREAMING_STATE, {
+    optional: true,
+  });
   private readonly chat = inject(ChatStore);
   private readonly rpc = inject(ClaudeRpcService);
   private readonly voiceOwner = inject(VoiceOwnerService);
@@ -186,8 +190,12 @@ export class ChatVoiceRegistry {
     effect(() => {
       const session = this.current();
       if (!session) return;
+      // A tab nobody sees (another tab or surface, a hidden window) has its
+      // state held back by the chat layer; the queued one is the newest.
+      this.queued?.queuedRevision();
       const tab = this.tabs.findTabByIdAcrossWorkspaces(session.tabId)?.tab;
-      const state = tab?.streamingState;
+      const state =
+        this.queued?.queuedState(session.tabId) ?? tab?.streamingState;
       const streaming = tab?.status === 'streaming';
       untracked(() => this.speakOpenings(session, state, streaming));
     });
@@ -315,7 +323,7 @@ export class ChatVoiceRegistry {
     const tab = this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
     this.openings.skipCurrent(
       tabId,
-      tab?.streamingState,
+      this.queued?.queuedState(tabId) ?? tab?.streamingState,
       tab?.status === 'streaming',
     );
     session.openingsBaselined = true;

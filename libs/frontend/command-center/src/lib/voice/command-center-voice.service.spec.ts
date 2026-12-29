@@ -525,6 +525,22 @@ describe('CommandCenterVoiceService', () => {
       expect(service.voice['awaitingBoundary']).toBe(false);
     });
 
+    it('speaks the opening from the held-back state while the page is not the chat surface', async () => {
+      const { rpc, tabs, service, tabId, queued } = await start();
+      await service.sendCommand('Check the build.');
+      // The tab's own state stays empty: the chat layer holds the updates back.
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+      queued(tabId, streamOf(true));
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
+    });
+
     it('speaks no opening before a tool call starts', async () => {
       const { rpc, tabs, service, tabId } = await start();
       await service.sendCommand('Check the build.');

@@ -1,6 +1,10 @@
 import type { StreamingState } from '@ptah-extension/chat-types';
 import { spokenBlocks } from '../engine/spoken-text';
 
+type MessageEvents = NonNullable<
+  ReturnType<StreamingState['eventsByMessage']['get']>
+>;
+
 /** The spoken blocks a message wrote before its first tool call. */
 export interface LiveOpenings {
   readonly messageId: string;
@@ -27,8 +31,16 @@ export function liveOpenings(
     (event) => !event.parentToolUseId && event.eventType === 'tool_start',
   );
   if (toolAt < 0) return null;
+  const blocks = spokenBlocks(writtenText(events.slice(0, toolAt)), {
+    fencedFallback: false,
+  });
+  return blocks.length ? { messageId, blocks } : null;
+}
+
+/** The text a message wrote at root level, in block order. */
+function writtenText(events: MessageEvents): string {
   const text = new Map<number, string>();
-  for (const event of events.slice(0, toolAt)) {
+  for (const event of events) {
     if (event.parentToolUseId || event.eventType !== 'text_delta') continue;
     // A complete or replayed block replaces the streamed deltas of that block.
     const replaces = event.source === 'complete' || event.source === 'history';
@@ -37,12 +49,21 @@ export function liveOpenings(
       (replaces ? '' : (text.get(event.blockIndex) ?? '')) + event.delta,
     );
   }
-  const written = [...text.entries()]
+  return [...text.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, content]) => content)
     .join('\n\n');
-  const blocks = spokenBlocks(written, { fencedFallback: false });
-  return blocks.length ? { messageId, blocks } : null;
+}
+
+/**
+ * How many spoken blocks the message has begun, a still open one included. A
+ * guess that errs high is safe: a block counted here is never spoken late.
+ */
+function startedBlocks(events: MessageEvents): number {
+  const written = writtenText(events);
+  const open =
+    written.lastIndexOf('<!-- spoken:') > written.lastIndexOf('-->') ? 1 : 0;
+  return spokenBlocks(written, { fencedFallback: false }).length + open;
 }
 
 /** True when a user message began after `messageId`: what follows is a new turn. */
@@ -63,7 +84,13 @@ function userMessageFollows(state: StreamingState, messageId: string): boolean {
 interface LedgerEntry {
   readonly messageId: string;
   /** The opening blocks of the message, fixed once its first tool call started. */
-  readonly blocks: readonly string[];
+  blocks: readonly string[];
+  /**
+   * Set while the first tool call has not started yet: blocks written before
+   * voice was heard (`skip` of them) are never spoken when the tool starts.
+   */
+  scanning: boolean;
+  skip: number;
   /** Opening blocks that were spoken, or dropped because voice could not speak them. */
   readonly spoken: string[];
   /** The stream of this turn ended; a new message id is then a new turn. */
@@ -94,14 +121,31 @@ export class OpeningLedger {
     state: StreamingState | null | undefined,
     streaming: boolean,
   ): LiveOpenings | null {
-    const entry = this.entries.get(tabId);
+    let entry = this.entries.get(tabId);
     if (!streaming) {
       if (entry) entry.settled = true;
       return null;
     }
     const messageId = state?.currentMessageId;
     if (!messageId) return null;
-    if (entry && entry.messageId === messageId) return this.rest(entry);
+    // A message that never started its work (only a baseline) is not the
+    // turn's first work: the next message of the turn can still open it.
+    if (entry?.scanning && entry.messageId !== messageId) {
+      this.entries.delete(tabId);
+      entry = undefined;
+    }
+    if (entry && entry.messageId === messageId) {
+      if (entry.scanning) {
+        if (!this.toolMayHaveStarted(tabId, state, messageId)) return null;
+        // What was written before the baseline counts as handled, so the
+        // closing text can match the blocks that were heard as its prefix.
+        const found = liveOpenings(state)?.blocks ?? [];
+        entry.blocks = found;
+        entry.spoken.push(...found.slice(0, entry.skip));
+        entry.scanning = false;
+      }
+      return this.rest(entry);
+    }
     // Later messages of one running turn never open again; a new turn does.
     if (entry && !entry.settled && !userMessageFollows(state, entry.messageId))
       return null;
@@ -114,6 +158,8 @@ export class OpeningLedger {
       blocks: found?.blocks ?? [],
       spoken: [],
       settled: false,
+      scanning: false,
+      skip: 0,
     };
     this.entries.set(tabId, created);
     return this.rest(created);
@@ -140,9 +186,27 @@ export class OpeningLedger {
     if (entry && entry.messageId !== state?.currentMessageId)
       this.entries.delete(tabId);
     const pending = this.pending(tabId, state, streaming);
-    if (!pending) return;
-    for (const block of pending.blocks)
-      this.record(tabId, pending.messageId, block);
+    if (pending) {
+      for (const block of pending.blocks)
+        this.record(tabId, pending.messageId, block);
+      return;
+    }
+    // No tool call yet: what is written now was not heard either, so it is
+    // never spoken when the first tool call starts.
+    const messageId = state?.currentMessageId;
+    const events = messageId ? state?.eventsByMessage.get(messageId) : null;
+    if (!streaming || !messageId || !events) return;
+    const current = this.entries.get(tabId);
+    if (current && !(current.messageId === messageId && current.scanning))
+      return;
+    this.entries.set(tabId, {
+      messageId,
+      blocks: [],
+      spoken: [],
+      settled: false,
+      scanning: true,
+      skip: startedBlocks(events),
+    });
   }
 
   /** The blocks handled for the turn of `tabId`, in order. */

@@ -21,6 +21,7 @@ import {
   SessionManager,
   StreamingHandlerService,
   AgentMonitorStore,
+  QUEUED_STREAMING_STATE,
   type MonitoredAgent,
 } from '@ptah-extension/chat-streaming';
 import { CommandCenterPageComponent } from '../components/command-center-page.component';
@@ -184,10 +185,24 @@ export function createHarness(
     persistedChildren: [],
     agents: [],
   });
+  // The chat layer holds back the state of a tab on another surface; this is its queue.
+  const queuedRevision = signal(0);
+  const queuedStates = new Map<string, unknown>();
+  const queued = (tabId: string, state: unknown) => {
+    queuedStates.set(tabId, state);
+    queuedRevision.update((revision) => revision + 1);
+  };
   TestBed.configureTestingModule({
     imports: [CommandCenterPageComponent],
     providers: [
       CommandCenterSendLockService,
+      {
+        provide: QUEUED_STREAMING_STATE,
+        useValue: {
+          queuedRevision,
+          queuedState: (tabId: string) => queuedStates.get(tabId),
+        },
+      },
       ...(options.realProjectionSource
         ? []
         : [
@@ -265,6 +280,7 @@ export function createHarness(
     records,
     monitor,
     pulses,
+    queued,
   };
 }
 

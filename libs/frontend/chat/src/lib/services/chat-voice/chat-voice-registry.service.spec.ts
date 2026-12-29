@@ -18,6 +18,7 @@ import {
   ClaudeRpcService,
   VSCodeService,
 } from '@ptah-extension/core';
+import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
 import { CaptureError } from '@ptah-extension/live-voice';
 import { ChatStore } from '../chat.store';
 import { ComposerDraftStore } from '../composer-draft.store';
@@ -57,8 +58,22 @@ function setup(options: { isElectron?: boolean } = {}) {
   const confirm = jest.spyOn(dialogs, 'confirm').mockResolvedValue(true);
   const setCurrentView = jest.fn();
   const folder = { forTab: jest.fn((): string | null => null) };
+  // The chat layer holds back the state of a tab nobody sees; this is its queue.
+  const queuedRevision = signal(0);
+  const queuedStates = new Map<string, unknown>();
+  const queued = (tabId: string, state: unknown) => {
+    queuedStates.set(tabId, state);
+    queuedRevision.update((revision) => revision + 1);
+  };
   TestBed.configureTestingModule({
     providers: [
+      {
+        provide: QUEUED_STREAMING_STATE,
+        useValue: {
+          queuedRevision,
+          queuedState: (tabId: string) => queuedStates.get(tabId),
+        },
+      },
       { provide: TabManagerService, useValue: tabs },
       { provide: ChatStore, useValue: chat },
       { provide: ClaudeRpcService, useValue: rpc },
@@ -84,6 +99,7 @@ function setup(options: { isElectron?: boolean } = {}) {
       .map((args) => (args as unknown as [string, { text: string }])[1].text);
   return {
     registry,
+    queued,
     owner,
     drafts,
     rpc,
@@ -645,6 +661,44 @@ describe('ChatVoiceRegistry', () => {
       expect(harness.spoken()).toEqual([]);
       await finish(harness, BOTH);
       expect(harness.spoken()).toEqual(['The build passed.']);
+    });
+
+    it('does not speak an opening written before voice began, when the tool starts later', async () => {
+      const harness = setup();
+      stream(harness, [{ text: OPENING }]);
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+      await finish(harness, BOTH);
+      expect(harness.spoken()).toEqual(['The build passed.']);
+    });
+
+    it('speaks an opening written after voice began, when the tool starts later', async () => {
+      const harness = setup();
+      stream(harness, [{ text: '<!-- spoken: Earlier note. -->' }]);
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      stream(harness, [
+        { text: '<!-- spoken: Earlier note. -->' },
+        { text: OPENING },
+        { tool: 't1' },
+      ]);
+      await flush();
+      expect(harness.spoken()).toEqual(['I will check the build.']);
+    });
+
+    it('speaks the opening from the held-back state of a tab nobody sees', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      harness.tabs.tabs.set([
+        { id: 'a', status: 'streaming', claudeSessionId: 'sa' },
+      ]);
+      await flush();
+      harness.queued('a', streamOf([{ text: OPENING }, { tool: 't1' }]));
+      await flush();
+      expect(harness.spoken()).toEqual(['I will check the build.']);
     });
 
     it('speaks the opening of the next turn after voice was off during the previous one', async () => {

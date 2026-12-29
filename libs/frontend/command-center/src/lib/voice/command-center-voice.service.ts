@@ -13,6 +13,7 @@ import {
   type TerminalTurnPulse,
   type VoiceReleaseReason,
 } from '@ptah-extension/chat-state';
+import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
 import { ChatStore, CloudSpeechConsentService } from '@ptah-extension/chat';
 import type { StreamingState } from '@ptah-extension/chat-types';
 import {
@@ -57,6 +58,9 @@ import { trackWorkspaceBinding } from '../components/command-center-workspace-bi
 export class CommandCenterVoiceService {
   private readonly store = inject(CommandCenterStore);
   private readonly tabs = inject(TabManagerService);
+  private readonly queued = inject(QUEUED_STREAMING_STATE, {
+    optional: true,
+  });
   private readonly coordinator = inject(CommandCenterSessionCoordinator);
   private readonly workspaceBinding = trackWorkspaceBinding(
     this.tabs,
@@ -162,7 +166,7 @@ export class CommandCenterVoiceService {
         const tab = this.tabs.tabs().find((entry) => entry.id === tabId);
         this.openings.skipCurrent(
           tabId,
-          tab?.streamingState,
+          this.queued?.queuedState(tabId) ?? tab?.streamingState,
           tab?.status === 'streaming',
         );
       },
@@ -405,8 +409,11 @@ export class CommandCenterVoiceService {
       // Tracked only to re-run once the send of the turn has armed it.
       this.voiceTurnToken();
       if (!tabId) return;
+      // The page of the Command Center is not the chat surface, so the chat
+      // layer holds back the tab's state there; the queued one is the newest.
+      this.queued?.queuedRevision();
       const tab = this.tabs.tabs().find((entry) => entry.id === tabId);
-      const state = tab?.streamingState;
+      const state = this.queued?.queuedState(tabId) ?? tab?.streamingState;
       const streaming = tab?.status === 'streaming';
       untracked(() => this.speakOpenings(tabId, state, streaming));
     });

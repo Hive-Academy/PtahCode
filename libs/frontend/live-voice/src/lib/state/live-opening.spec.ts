@@ -259,6 +259,92 @@ describe('OpeningLedger', () => {
     expect(fresh.pending('tab', kept, true)?.blocks).toEqual(['Plan.']);
   });
 
+  it('never speaks an opening written before the baseline, when the tool starts later', () => {
+    const ledger = new OpeningLedger();
+    const text = '<!-- spoken: I will check the build. -->';
+    ledger.skipCurrent('a', stateOf([{ text }]), true);
+    expect(ledger.pending('a', stateOf([{ text }]), true)).toBeNull();
+    expect(
+      ledger.pending('a', stateOf([{ text }, { tool: 't1' }]), true),
+    ).toBeNull();
+  });
+
+  it('records the blocks written before the baseline as handled, so the closing text matches', () => {
+    const ledger = new OpeningLedger();
+    const first = '<!-- spoken: Earlier note. -->';
+    ledger.skipCurrent('a', stateOf([{ text: first }]), true);
+    const later = stateOf([{ text: first }, { tool: 't1' }]);
+    expect(ledger.pending('a', later, true)).toBeNull();
+    expect(ledger.spokenFor('a')).toEqual(['Earlier note.']);
+  });
+
+  it('lets a later message of the turn open when the first one never started work', () => {
+    const ledger = new OpeningLedger();
+    const text = '<!-- spoken: I will check the build. -->';
+    ledger.skipCurrent('a', stateOf([{ text: 'Thinking.' }]), true);
+    const next = stateOf([{ text }, { tool: 't1' }], 'm2');
+    expect(ledger.pending('a', next, true)?.blocks).toEqual([
+      'I will check the build.',
+    ]);
+  });
+
+  it('counts a block that is still open at the baseline as heard', () => {
+    const ledger = new OpeningLedger();
+    ledger.skipCurrent(
+      'a',
+      stateOf([{ text: '<!-- spoken: I will check ' }]),
+      true,
+    );
+    const later = stateOf([
+      { text: '<!-- spoken: I will check ' },
+      { text: 'the build. -->' },
+      { tool: 't1' },
+    ]);
+    expect(ledger.pending('a', later, true)).toBeNull();
+  });
+
+  it('speaks a block that is written after the baseline, when the tool starts later', () => {
+    const ledger = new OpeningLedger();
+    const first = '<!-- spoken: Earlier note. -->';
+    ledger.skipCurrent('a', stateOf([{ text: first }]), true);
+    const later = stateOf([
+      { text: first },
+      { text: '<!-- spoken: I will check the build. -->', block: 1 },
+      { tool: 't1' },
+    ]);
+    expect(ledger.pending('a', later, true)?.blocks).toEqual([
+      'I will check the build.',
+    ]);
+  });
+
+  it('moves the baseline along while voice is off and the text grows', () => {
+    const ledger = new OpeningLedger();
+    const first = '<!-- spoken: Earlier note. -->';
+    ledger.skipCurrent('a', stateOf([{ text: first }]), true);
+    const second = stateOf([
+      { text: first },
+      { text: '<!-- spoken: A second note. -->', block: 1 },
+    ]);
+    ledger.skipCurrent('a', second, true);
+    const done = stateOf([
+      { text: first },
+      { text: '<!-- spoken: A second note. -->', block: 1 },
+      { tool: 't1' },
+    ]);
+    expect(ledger.pending('a', done, true)).toBeNull();
+  });
+
+  it('gives a baseline that settles with the stream no opening for the next turn', () => {
+    const ledger = new OpeningLedger();
+    const text = '<!-- spoken: I will check the build. -->';
+    ledger.skipCurrent('a', stateOf([{ text }]), true);
+    ledger.pending('a', null, false);
+    const next = stateOf([{ text }, { tool: 't1' }], 'm2');
+    expect(ledger.pending('a', next, true)?.blocks).toEqual([
+      'I will check the build.',
+    ]);
+  });
+
   it('forgets a turn when it ends or is abandoned', () => {
     const ledger = new OpeningLedger();
     open(ledger);
