@@ -1214,4 +1214,22 @@ describe('ChatVoiceRegistry', () => {
       expect(sent[0][1]).toMatchObject({ expectedProviderId: 'elevenlabs' });
     });
   });
+
+  describe('tap mode legacy VAD thresholds (B5 fix)', () => {
+    it('does not start a 100 ms click in chat live voice (tap mode)', async () => {
+      const { registry } = setup();
+      await registry.turnOn('a', () => '');
+      const session = registry.activeFor('a');
+      if (!session) throw new Error('Live voice is off.');
+      const loop = session.loop as unknown as {
+        onFrame(samples: Float32Array, timeMs: number): void;
+        speechDetected: boolean;
+      };
+      const loud = new Float32Array(128).fill(0.1);
+      for (let t = 0; t <= 100; t += 20) {
+        loop.onFrame(loud, t);
+      }
+      expect(loop.speechDetected).toBe(false);
+    });
+  });
 });

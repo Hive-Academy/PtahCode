@@ -72,6 +72,7 @@ function makeRun(opts: {
   transcripts: TranscriptSpec;
   beforeSendClip?: VoiceSessionLoop['port']['beforeSendClip'];
   isStillOwner?: () => boolean;
+  isIndependentSpeech?: VoiceSessionLoop['port']['isIndependentSpeech'];
   onStartSpeech?: () => void;
   audioFactory?: VoiceSessionLoop['port']['audioFactory'];
   onSubmit?: () => void;
@@ -157,6 +158,7 @@ function makeRun(opts: {
         valid: () => scope.valid(),
       }),
       isStillOwner: opts.isStillOwner ?? (() => true),
+      isIndependentSpeech: opts.isIndependentSpeech,
       holdSends: () => undefined,
       releaseSends: () => undefined,
       endpointMs: opts.endpointMs ?? 1000,
@@ -922,6 +924,355 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
       expect(customPlays).toHaveLength(2);
       expect(firstAudioAt).toBeLessThan(turnEndAt);
       expect(run.loop.getLatencyMarks()).toHaveLength(1);
+      await run.loop.exit();
+    });
+  });
+
+  describe('short words and drop notices (B5)', () => {
+    it.each(['no', 'لا'])(
+      'transcribes and sends a 120 ms idle word %j',
+      async (word) => {
+        const run = makeRun({
+          provider: 'local',
+          preset: 'normal',
+          sttMs: 100,
+          transcripts: [word],
+        });
+        await run.loop.start();
+        await frames(run, 200, 0);
+        await frames(run, 120, 0.1);
+        await frames(run, 2500, 0);
+
+        expect(run.sttCalls).toHaveLength(1);
+        expect(run.sends).toHaveLength(1);
+        expect(run.sends[0].text).toBe(word);
+        expect(run.store.toast()).toBeNull();
+        await run.loop.exit();
+      },
+    );
+
+    it.each(['stop', 'وقف'])(
+      'stops playback within 0.3 s and transcribes short barge-in word %j',
+      async (word) => {
+        const run = makeRun({
+          provider: 'local',
+          preset: 'normal',
+          sttMs: 100,
+          ttsMs: 50,
+          transcripts: [word],
+        });
+        await run.loop.start();
+        run.loop['speakStatus'](
+          'The build finished and all tests passed. Second sentence.',
+          'reply',
+        );
+        await frames(run, 200, 0);
+        expect(run.plays.length).toBeGreaterThanOrEqual(1);
+
+        const speechStartAt = Date.now();
+        await frames(run, 160, 0.1);
+        expect(run.stops.length).toBeGreaterThanOrEqual(1);
+        expect(run.stops[0] - speechStartAt).toBeLessThan(300);
+
+        await frames(run, 2500, 0);
+        expect(run.loop['playback'].hasPending).toBe(false);
+        expect(run.sttCalls).toHaveLength(1);
+        expect(run.sends).toHaveLength(1);
+        expect(run.sends[0].text).toBe(word);
+        await run.loop.exit();
+      },
+    );
+
+    it('port contract: does not cut playback when isIndependentSpeech rejects onset and shows a notice', async () => {
+      const run = makeRun({
+        provider: 'local',
+        preset: 'normal',
+        sttMs: 100,
+        ttsMs: 50,
+        isIndependentSpeech: () => false,
+        transcripts: ['never called'],
+      });
+      await run.loop.start();
+      run.loop['speakStatus'](
+        'The build finished and all tests passed. Second sentence.',
+        'reply',
+      );
+      await frames(run, 200, 0);
+      expect(run.plays.length).toBeGreaterThanOrEqual(1);
+
+      await frames(run, 160, 0.1);
+      await frames(run, 1500, 0);
+
+      expect(run.stops).toHaveLength(0);
+      expect(run.loop['playback'].hasPending).toBe(true);
+      expect(run.sttCalls).toHaveLength(0);
+      expect(run.sends).toHaveLength(0);
+      expect(run.store.toast()).toEqual(
+        expect.objectContaining({ tone: 'info' }),
+      );
+      await run.loop.exit();
+    });
+
+    it.each([
+      {
+        label: '1-word English',
+        spoken: 'The build finished and all tests passed. Next step.',
+        echo: 'passed',
+      },
+      {
+        label: '2-word English',
+        spoken: 'The build finished and all tests passed. Next step.',
+        echo: 'tests passed',
+      },
+      {
+        label: '3-word English',
+        spoken: 'The build passed. Next step.',
+        echo: 'the build passed',
+      },
+      {
+        label: '1-word Arabic',
+        spoken: 'اكتمل البناء والاختبارات نجحت. الخطوة التالية.',
+        echo: 'الاختبارات',
+      },
+      {
+        label: '2-word Arabic with diacritics and alef',
+        spoken: 'اكتمل البناء والاختبارات نجحت. الخطوة التالية.',
+        echo: 'الإختبارات نَجَحَتْ',
+      },
+    ])(
+      'resumes playback without cutting and shows a notice on a transcript-matched short echo clip ($label)',
+      async ({ spoken, echo }) => {
+        const run = makeRun({
+          provider: 'local',
+          preset: 'normal',
+          sttMs: 100,
+          ttsMs: 50,
+          transcripts: [echo],
+        });
+        await run.loop.start();
+        run.loop['speakStatus'](spoken, 'reply');
+        await frames(run, 200, 0);
+        const playsBefore = run.plays.length;
+        expect(playsBefore).toBeGreaterThanOrEqual(1);
+        const invalidate = jest.spyOn(run.loop['playback'], 'invalidate');
+
+        await frames(run, 160, 0.1);
+        await frames(run, 1500, 0);
+
+        expect(run.sttCalls).toHaveLength(1);
+        expect(run.sends).toHaveLength(0);
+        expect(invalidate).not.toHaveBeenCalled();
+        expect(run.plays.length).toBeGreaterThan(playsBefore);
+        expect(run.loop['playback'].hasPending).toBe(true);
+        expect(run.store.toast()).toEqual(
+          expect.objectContaining({ tone: 'info' }),
+        );
+        await run.loop.exit();
+      },
+    );
+
+    it('drops a click or burst under 100 ms with no STT call and no notice', async () => {
+      const run = makeRun({
+        provider: 'local',
+        preset: 'normal',
+        sttMs: 100,
+        transcripts: ['never called'],
+      });
+      await run.loop.start();
+      await frames(run, 200, 0);
+      await frames(run, 80, 0.1);
+      await frames(run, 2000, 0);
+
+      expect(run.sttCalls).toHaveLength(0);
+      expect(run.sends).toHaveLength(0);
+      expect(run.store.toast()).toBeNull();
+      await run.loop.exit();
+    });
+
+    it('shows a notice when a speech-level clip is dropped as noise after passing VAD start', async () => {
+      const run = makeRun({
+        provider: 'local',
+        preset: 'normal',
+        sttMs: 100,
+        transcripts: ['[music]'],
+      });
+      await run.loop.start();
+      await frames(run, 200, 0);
+      await frames(run, 160, 0.1);
+      await frames(run, 2000, 0);
+
+      expect(run.sttCalls).toHaveLength(1);
+      expect(run.sends).toHaveLength(0);
+      expect(run.store.toast()).toEqual(
+        expect.objectContaining({ tone: 'info' }),
+      );
+      await run.loop.exit();
+    });
+
+    it.each(['Thank you.', 'thanks', 'you', 'bye', 'شكراً', 'شكرا لكم'])(
+      'drops short (<250 ms) idle hallucination %j with notice and no send',
+      async (hallucination) => {
+        const run = makeRun({
+          provider: 'local',
+          preset: 'normal',
+          sttMs: 100,
+          transcripts: [hallucination],
+        });
+        await run.loop.start();
+        await frames(run, 200, 0);
+        await frames(run, 120, 0.1);
+        await frames(run, 2000, 0);
+
+        expect(run.sttCalls).toHaveLength(1);
+        expect(run.sends).toHaveLength(0);
+        expect(run.store.toast()).toEqual(
+          expect.objectContaining({ tone: 'info' }),
+        );
+        await run.loop.exit();
+      },
+    );
+
+    it.each(['Thank you.', 'thanks', 'شكراً'])(
+      'drops short (<250 ms) over-playback hallucination %j without cutting playback',
+      async (hallucination) => {
+        const run = makeRun({
+          provider: 'local',
+          preset: 'normal',
+          sttMs: 100,
+          ttsMs: 50,
+          transcripts: [hallucination],
+        });
+        await run.loop.start();
+        run.loop['speakStatus'](
+          'The build finished and all tests passed. Second sentence.',
+          'reply',
+        );
+        await frames(run, 200, 0);
+        const playsBefore = run.plays.length;
+        expect(playsBefore).toBeGreaterThanOrEqual(1);
+        const invalidate = jest.spyOn(run.loop['playback'], 'invalidate');
+
+        await frames(run, 160, 0.1);
+        await frames(run, 1500, 0);
+
+        expect(run.sttCalls).toHaveLength(1);
+        expect(run.sends).toHaveLength(0);
+        expect(invalidate).not.toHaveBeenCalled();
+        expect(run.plays.length).toBeGreaterThan(playsBefore);
+        expect(run.loop['playback'].hasPending).toBe(true);
+        expect(run.store.toast()).toEqual(
+          expect.objectContaining({ tone: 'info' }),
+        );
+        await run.loop.exit();
+      },
+    );
+
+    it.each([
+      'no',
+      'yes',
+      'stop',
+      'wait',
+      'ok',
+      'لا',
+      'نعم',
+      'وقف',
+      'استنى',
+      'خلاص',
+    ])(
+      'keeps short (<250 ms) idle one-word answer %j and sends it',
+      async (answer) => {
+        const run = makeRun({
+          provider: 'local',
+          preset: 'normal',
+          sttMs: 100,
+          transcripts: [answer],
+        });
+        await run.loop.start();
+        await frames(run, 200, 0);
+        await frames(run, 120, 0.1);
+        await frames(run, 2500, 0);
+
+        expect(run.sttCalls).toHaveLength(1);
+        expect(run.sends).toHaveLength(1);
+        expect(run.sends[0].text).toBe(answer);
+        await run.loop.exit();
+      },
+    );
+
+    it('keeps "Thank you." when the utterance is >= 250 ms', async () => {
+      const run = makeRun({
+        provider: 'local',
+        preset: 'normal',
+        sttMs: 100,
+        transcripts: ['Thank you.'],
+      });
+      await run.loop.start();
+      await frames(run, 200, 0);
+      await frames(run, 300, 0.1);
+      await frames(run, 2500, 0);
+
+      expect(run.sttCalls).toHaveLength(1);
+      expect(run.sends).toHaveLength(1);
+      expect(run.sends[0].text).toBe('Thank you.');
+      await run.loop.exit();
+    });
+
+    it('keeps push-to-talk legacy thresholds: 100 ms click shows "Hold to talk." without sending', async () => {
+      const run = makeRun({
+        mode: 'ptt',
+        provider: 'local',
+        preset: 'normal',
+        sttMs: 100,
+        transcripts: ['never called'],
+      });
+      expect(await run.loop.startPtt()).toBe(true);
+      await frames(run, 120, 0.1);
+      const released = run.loop.releasePtt();
+      await jest.advanceTimersByTimeAsync(200);
+      await released;
+
+      expect(run.sttCalls).toHaveLength(0);
+      expect(run.sends).toHaveLength(0);
+      expect(run.store.toast()?.message).toBe('Hold to talk.');
+      await run.loop.exit();
+    });
+
+    it('keeps push-to-talk legacy minUtteranceMs (250 ms): 140 ms utterance is discarded by VAD', async () => {
+      const run = makeRun({
+        mode: 'ptt',
+        provider: 'local',
+        preset: 'normal',
+        sttMs: 100,
+        transcripts: ['never called'],
+      });
+      expect(await run.loop.startPtt()).toBe(true);
+      await frames(run, 140, 0.1);
+      await frames(run, 1500, 0);
+      await run.loop.releasePtt();
+
+      expect(run.sttCalls).toHaveLength(0);
+      expect(run.sends).toHaveLength(0);
+      await run.loop.exit();
+    });
+
+    it('keeps tap mode legacy thresholds: 100 ms click does not start and 140 ms burst discards (<250 ms)', async () => {
+      const run = makeRun({
+        mode: 'tap',
+        provider: 'local',
+        preset: 'normal',
+        sttMs: 100,
+        transcripts: ['never called'],
+      });
+      await run.loop.start();
+      await frames(run, 120, 0.1);
+      await frames(run, 1500, 0);
+      expect(run.loop['speechDetected']).toBe(false);
+      expect(run.sttCalls).toHaveLength(0);
+
+      await frames(run, 140, 0.1);
+      await frames(run, 1500, 0);
+      expect(run.sttCalls).toHaveLength(0);
+      expect(run.store.toast()).toBeNull();
       await run.loop.exit();
     });
   });

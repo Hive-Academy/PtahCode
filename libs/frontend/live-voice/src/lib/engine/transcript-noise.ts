@@ -187,19 +187,95 @@ function removeAdjacentRepetition(text: string): string {
   return kept.join(' ');
 }
 
+export interface FilterTranscriptOptions {
+  /** True for very short (<250 ms) hands-free clips, where STT cough/thud hallucinations are dropped. */
+  readonly shortClip?: boolean;
+}
+
+/**
+ * Exact normalized phrases Whisper/STT commonly hallucinates on short (<250 ms)
+ * non-speech bursts (coughs, keyboard thuds). Kept disjoint from short user answers
+ * ("no", "yes", "stop", "wait", "ok", "لا", "نعم", "وقف", "استنى", "خلاص").
+ */
+const SHORT_CLIP_HALLUCINATIONS = new Set([
+  'thank you',
+  'thank you very much',
+  'thank you so much',
+  'thank you for watching',
+  'thanks',
+  'thanks for watching',
+  'you',
+  'bye',
+  'bye bye',
+  'goodbye',
+  'see you',
+  'see you later',
+  'subtitles',
+  'captions',
+  'please subscribe',
+  'like and subscribe',
+  'subscribe',
+  'the end',
+  'all rights reserved',
+  'شكرا',
+  'شكرا لك',
+  'شكرا لكم',
+  'شكرا جزيلا',
+  'شكرا للمشاهدة',
+  'شكرا على المشاهدة',
+  'اشكرك',
+  'اشكركم',
+  'مع السلامة',
+  'الى اللقاء',
+  'ترجمة',
+  'الترجمة',
+  'اشتركوا في القناة',
+  'لا تنسوا الاشتراك',
+]);
+
+// "عفوا" stays out of the list: it is also a real one-word reply ("pardon?").
+const SUBTITLE_ATTRIBUTION =
+  /^(?:(?:subtitles?|captions?|translated|transcribed)\s+by\b|ترجمة\s+\S+)/u;
+
+function normalizeForHallucination(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\p{Mn}\u0640]/gu, '')
+    .replace(/[أإآٱ]/gu, 'ا')
+    .replace(/[\p{P}\p{S}]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function isShortClipHallucination(text: string): boolean {
+  const normalized = normalizeForHallucination(text);
+  if (!normalized) return false;
+  return (
+    SHORT_CLIP_HALLUCINATIONS.has(normalized) ||
+    SUBTITLE_ATTRIBUTION.test(normalized)
+  );
+}
+
 /**
  * Removes audio-event tags (`[music]`, `[outro jingle]`, `(laughs)`), standalone filler
  * (`um`, `uh`, Arabic stretched vowels), a repeated phrase, and corrects known recognizer
- * mishearings via the glossary. Returns `''` when nothing meaningful remains, so the caller
- * can discard the clip before any caption, draft insertion or send.
+ * mishearings via the glossary. For very short (<250 ms) clips (`options.shortClip`),
+ * exact normalized Whisper hallucination phrases are also dropped. Returns `''` when
+ * nothing meaningful remains, so the caller can discard the clip before any caption,
+ * draft insertion or send.
  */
-export function filterTranscriptNoise(text: string): string {
+export function filterTranscriptNoise(
+  text: string,
+  options: FilterTranscriptOptions = {},
+): string {
   const cleaned = removeAdjacentRepetition(
     removeFillers(removeAudioEventTags(applyGlossary(text))),
   )
     .replace(LEADING_SEPARATORS, '')
     .replace(TRAILING_SEPARATORS, '');
-  return MEANINGFUL.test(cleaned) ? cleaned : '';
+  if (!MEANINGFUL.test(cleaned)) return '';
+  if (options.shortClip && isShortClipHallucination(cleaned)) return '';
+  return cleaned;
 }
 
 /**

@@ -15,15 +15,25 @@ export interface VadPauseTransition {
 }
 
 /** Onset confirmation time while the agent is not speaking; see `EnergyVadOptions.speechStartMs`. */
-export const DEFAULT_SPEECH_START_MS = 120;
+export const DEFAULT_SPEECH_START_MS = 100;
 /**
  * Onset confirmation time while the agent is speaking; see
  * `EnergyVadOptions.playbackStartMs`. Also used outside this file
  * (voice-session-loop.ts) to size the echo-detection window around a
  * captured clip: do not copy this number elsewhere (TASK_2026_2553_03d0
  * CodeRabbit #1961 finding 1 follow-up).
+ *
+ * Floor: during active playback, utterances shorter than 140 ms never emit
+ * `'start'` — an intentional guard against brief speaker echo spikes.
  */
-export const DEFAULT_PLAYBACK_START_MS = 300;
+export const DEFAULT_PLAYBACK_START_MS = 140;
+/** Default minimum voiced duration for an utterance; shorter clips are discarded. */
+export const DEFAULT_MIN_UTTERANCE_MS = 120;
+
+/** Legacy thresholds preserved for tap and push-to-talk modes (scope gate). */
+export const LEGACY_SPEECH_START_MS = 120;
+export const LEGACY_PLAYBACK_START_MS = 300;
+export const LEGACY_MIN_UTTERANCE_MS = 250;
 
 export interface EnergyVadOptions {
   speechThreshold?: number;
@@ -44,6 +54,7 @@ export class EnergyVad {
   private pausedSince: number | null = null;
   private pauseDirty = false;
   private pendingPauseTransition: VadPauseTransition | null = null;
+  private lastUtteranceMsValue: number | null = null;
   private lastTime = -Infinity;
 
   public constructor(options: EnergyVadOptions = {}) {
@@ -54,7 +65,7 @@ export class EnergyVad {
       playbackStartMs: options.playbackStartMs ?? DEFAULT_PLAYBACK_START_MS,
       silenceHangoverMs:
         options.silenceHangoverMs ?? DEFAULT_COMMAND_ENDPOINT_MS,
-      minUtteranceMs: options.minUtteranceMs ?? 250,
+      minUtteranceMs: options.minUtteranceMs ?? DEFAULT_MIN_UTTERANCE_MS,
     };
   }
 
@@ -65,6 +76,21 @@ export class EnergyVad {
   /** Applies a new endpoint to the next utterance end; an utterance in progress keeps counting. */
   public setSilenceHangoverMs(ms: number): void {
     this.options.silenceHangoverMs = clampCommandEndpointMs(ms);
+  }
+
+  /** Switches onset and minimum-utterance thresholds (e.g. between hands-free and tap/PTT). */
+  public setThresholds(
+    thresholds: Pick<
+      EnergyVadOptions,
+      'speechStartMs' | 'playbackStartMs' | 'minUtteranceMs'
+    >,
+  ): void {
+    if (thresholds.speechStartMs !== undefined)
+      this.options.speechStartMs = thresholds.speechStartMs;
+    if (thresholds.playbackStartMs !== undefined)
+      this.options.playbackStartMs = thresholds.playbackStartMs;
+    if (thresholds.minUtteranceMs !== undefined)
+      this.options.minUtteranceMs = thresholds.minUtteranceMs;
   }
 
   /** Loud audio has begun (initially or after a pause), but not for long enough to confirm yet. */
@@ -92,8 +118,21 @@ export class EnergyVad {
     return this.speechSince;
   }
 
+  public get speechStartMs(): number {
+    return this.options.speechStartMs;
+  }
+
+  public get playbackStartMs(): number {
+    return this.options.playbackStartMs;
+  }
+
   public get minUtteranceMs(): number {
     return this.options.minUtteranceMs;
+  }
+
+  /** Voiced duration (ms) of the last completed or discarded utterance, or null before any ends. */
+  public get lastUtteranceMs(): number | null {
+    return this.lastUtteranceMsValue;
   }
 
   /** Returns and clears any `pause` or `resume` produced by the last `processFrame`. */
@@ -111,6 +150,7 @@ export class EnergyVad {
     this.pausedSince = null;
     this.pauseDirty = false;
     this.pendingPauseTransition = null;
+    this.lastUtteranceMsValue = null;
     this.lastTime = -Infinity;
   }
 
@@ -148,6 +188,7 @@ export class EnergyVad {
         this.speechSince = this.aboveSince;
         this.pausedSince = null;
         this.pauseDirty = false;
+        this.lastUtteranceMsValue = null;
         return 'start';
       }
       if (this.pausedSince !== null) {
@@ -164,6 +205,8 @@ export class EnergyVad {
       }
       return null;
     }
+    // Floor: falling below noiseFloor resets onset immediately (unlike mid-band dips
+    // up to dipAllowance), so a short word dipping below noiseFloor restarts onset.
     if (rms < this.options.noiseFloor) {
       this.aboveSince = null;
       this.dipSince = null;
@@ -176,8 +219,9 @@ export class EnergyVad {
       this.speechSince !== null &&
       timeMs - this.belowSince >= this.options.silenceHangoverMs
     ) {
-      const valid =
-        this.belowSince - this.speechSince >= this.options.minUtteranceMs;
+      const durationMs = this.belowSince - this.speechSince;
+      this.lastUtteranceMsValue = durationMs;
+      const valid = durationMs >= this.options.minUtteranceMs;
       this.aboveSince = null;
       this.dipSince = null;
       this.speechSince = null;

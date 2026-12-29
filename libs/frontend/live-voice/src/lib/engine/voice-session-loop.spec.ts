@@ -6350,4 +6350,174 @@ describe('VoiceSessionLoop', () => {
       expect(synthesizedTexts(h)).toEqual(['Reply to C.']);
     });
   });
+
+  describe('dropped-clip notices (B5)', () => {
+    it('shows an info notice when a VAD-started hands-free clip is discarded as too short', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.frame('start');
+      h.frame('discard');
+      expect(h.store.toast()).toEqual(
+        expect.objectContaining({ tone: 'info' }),
+      );
+    });
+
+    it('shows an info notice when a VAD-started hands-free clip settles as noise or echo', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+
+      h.frame('start');
+      endUtteranceClip = clip('echo');
+      h.frame('end');
+      await h.transcribe('echo', 'build finished and all tests');
+      expect(h.store.toast()).toEqual(
+        expect.objectContaining({ tone: 'info' }),
+      );
+      expect(h.loop['playback'].hasPending).toBe(true);
+    });
+
+    it('does not overwrite an active error toast with a dropped-clip info notice', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.store.setToast({ message: 'Existing error.', tone: 'error' });
+      h.frame('start');
+      h.frame('discard');
+      expect(h.store.toast()).toEqual({
+        message: 'Existing error.',
+        tone: 'error',
+      });
+    });
+
+    it('keeps tap end-phrase submission silent of dropped-clip notices', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.frame('start');
+      endUtteranceClip = clip('first');
+      h.frame('end');
+      await h.transcribe('first', 'Check the build');
+
+      h.frame('start');
+      endUtteranceClip = clip('cue');
+      h.frame('end');
+      await h.transcribe('cue', 'خلاص');
+      expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
+      expect(h.store.toast()).toBeNull();
+    });
+
+    it('does not overwrite an active Undo toast with a dropped-clip info notice', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.editDraft('Draft to keep on undo');
+      h.loop.cancelDraft();
+      expect(h.store.toast()).toEqual({
+        message: 'Draft discarded.',
+        tone: 'info',
+        action: 'undo',
+      });
+
+      h.frame('start');
+      h.frame('discard');
+      expect(h.store.toast()).toEqual({
+        message: 'Draft discarded.',
+        tone: 'info',
+        action: 'undo',
+      });
+    });
+
+    it.each([
+      {
+        label: '1-word English',
+        spoken: 'The build finished and all tests passed.',
+        echo: 'passed',
+      },
+      {
+        label: '2-word English',
+        spoken: 'The build finished and all tests passed.',
+        echo: 'tests passed',
+      },
+      {
+        label: '1-word Arabic',
+        spoken: 'اكتمل البناء والاختبارات نجحت.',
+        echo: 'الاختبارات',
+      },
+      {
+        label: '2-word Arabic with diacritics and alef',
+        spoken: 'اكتمل البناء والاختبارات نجحت.',
+        echo: 'الإختبارات نَجَحَتْ',
+      },
+    ])(
+      'drops 1-2 word echo over playback ($label) without cancelling playback',
+      async ({ spoken, echo }) => {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        await speakReply(h, spoken);
+        await flush();
+
+        h.frame('start');
+        endUtteranceClip = clip('echo');
+        h.frame('end');
+        await h.transcribe('echo', echo);
+        expect(h.submitDraft).not.toHaveBeenCalled();
+        expect(h.loop['playback'].hasPending).toBe(true);
+        expect(h.store.toast()).toEqual(
+          expect.objectContaining({ tone: 'info' }),
+        );
+      },
+    );
+
+    it('shows a drop notice when autoFinishCheck sends an earlier draft after an empty snapshot', async () => {
+      jest.useFakeTimers({ now: 100_000 });
+      timersFaked = true;
+      try {
+        jest
+          .spyOn(PcmCapture.prototype, 'snapshot')
+          .mockReturnValue(clip('snap'));
+        const h = createHarness('hands-free', { continueWindowMs: 5000 });
+        h.store.setProvider({
+          transcription: true,
+          synthesis: true,
+          stt: {
+            providerId: 'local',
+            providerLabel: 'Local',
+            modelLabel: 'model',
+            ready: true,
+            status: 'Ready',
+          },
+          tts: {
+            providerId: 'local',
+            providerLabel: 'Local',
+            modelLabel: 'voice',
+            ready: true,
+            status: 'Ready',
+          },
+        });
+        await h.loop.start();
+        h.frame('start');
+        endUtteranceClip = clip('first');
+        h.frame('end');
+        await h.transcribe('first', 'Check the logs');
+        expect(h.submitDraft).not.toHaveBeenCalled();
+
+        h.frame('start');
+        h.loop['pauseStartedAt'] = 1000;
+        h.loop['startSnapshot'](1000);
+        const snap = h.loop['activeSnapshot'];
+        expect(snap).not.toBeNull();
+        await h.transcribe('snap', '[music]');
+        await snap?.promise;
+
+        await jest.advanceTimersByTimeAsync(2000);
+        await flush();
+        expect(h.submitDraft).toHaveBeenCalledWith('Check the logs', 'voice');
+        expect(h.store.toast()).toEqual(
+          expect.objectContaining({ tone: 'info' }),
+        );
+      } finally {
+        timersFaked = false;
+        jest.useRealTimers();
+      }
+    });
+  });
 });

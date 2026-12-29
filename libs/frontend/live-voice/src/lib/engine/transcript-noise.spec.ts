@@ -230,3 +230,100 @@ describe('filterTranscriptNoise real words (PtahReview 4813966800)', () => {
     expect(filterTranscriptNoise(input)).toBe(expected);
   });
 });
+
+describe('filterTranscriptNoise short one-word answers (B5)', () => {
+  it.each([
+    ['no', 'no'],
+    ['yes', 'yes'],
+    ['stop', 'stop'],
+    ['wait', 'wait'],
+    ['ok', 'ok'],
+    ['OK!', 'OK!'],
+    ['No.', 'No.'],
+    ['لا', 'لا'],
+    ['نعم', 'نعم'],
+    ['وقف', 'وقف'],
+    ['استنى', 'استنى'],
+    ['خلاص', 'خلاص'],
+    ['لا؟', 'لا؟'],
+    ['وقف!', 'وقف!'],
+    ['خلاص.', 'خلاص.'],
+    ['um, no', 'no'],
+    ['آآآ، لا', 'لا'],
+    ['no لا', 'no لا'],
+    ['stop وقف', 'stop وقف'],
+    ['wait استنى', 'wait استنى'],
+    ['ok خلاص', 'ok خلاص'],
+  ])('keeps short answer %j as %j', (input, expected) => {
+    expect(filterTranscriptNoise(input)).toBe(expected);
+  });
+});
+
+describe('filterTranscriptNoise short-clip hallucinations (B5 fix)', () => {
+  it.each([
+    'thank you',
+    'Thank you.',
+    'THANKS!',
+    'you',
+    'You?',
+    'bye',
+    'Bye.',
+    'thank you for watching',
+    'thanks for watching',
+    'subtitles',
+    'Subtitles by Amara.org',
+    'شكرا',
+    'شكراً',
+    'شُكْرًا!',
+    'شكرا لكم',
+    'شكراً لكم.',
+    'أشكرك',
+    'إلى اللقاء',
+    'الترجمة',
+  ])('drops known hallucination %j on a short (<250 ms) clip', (input) => {
+    expect(filterTranscriptNoise(input, { shortClip: true })).toBe('');
+  });
+
+  it.each(['ترجمة نانسي قنقر', 'ترجمة نانسي'])(
+    'drops the Arabic subtitle credit %j on a short (<250 ms) clip',
+    (input) => {
+      expect(filterTranscriptNoise(input, { shortClip: true })).toBe('');
+    },
+  );
+
+  it.each(['عفوا', 'عفوا؟'])(
+    'keeps the one-word reply %j even on a short (<250 ms) clip',
+    (input) => {
+      expect(filterTranscriptNoise(input, { shortClip: true })).toBe(input);
+    },
+  );
+
+  it.each(['Thank you.', 'thanks', 'you', 'bye', 'شكرا', 'شكرا لكم'])(
+    'keeps %j on a normal (>=250 ms) clip',
+    (input) => {
+      expect(filterTranscriptNoise(input, { shortClip: false })).toBe(input);
+      expect(filterTranscriptNoise(input)).toBe(input);
+    },
+  );
+
+  it.each([
+    'no',
+    'No.',
+    'yes',
+    'stop',
+    'wait',
+    'ok',
+    'لا',
+    'لا!',
+    'نعم',
+    'وقف',
+    'وقف؟',
+    'استنى',
+    'خلاص',
+  ])(
+    'keeps short one-word answer %j even on a short (<250 ms) clip',
+    (input) => {
+      expect(filterTranscriptNoise(input, { shortClip: true })).toBe(input);
+    },
+  );
+});

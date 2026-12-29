@@ -11,9 +11,13 @@ import {
   type DraftSource,
 } from '../model/narration-draft';
 import {
+  DEFAULT_MIN_UTTERANCE_MS,
   DEFAULT_PLAYBACK_START_MS,
   DEFAULT_SPEECH_START_MS,
   EnergyVad,
+  LEGACY_MIN_UTTERANCE_MS,
+  LEGACY_PLAYBACK_START_MS,
+  LEGACY_SPEECH_START_MS,
 } from './vad';
 import { endsInOpenClause } from './open-clause';
 import {
@@ -140,12 +144,15 @@ const USER_CAPTION_LINGER_MS = 800;
 const FINAL_CLIP_TIMEOUT_MS = 1500;
 const UNDO_WINDOW_MS = 6000;
 const PTT_MIN_HOLD_MS = 250;
+/** Hands-free clips shorter than the legacy 250 ms bar drop known STT cough/thud hallucinations. */
+const SHORT_CLIP_HALLUCINATION_MAX_MS = LEGACY_MIN_UTTERANCE_MS;
 
 interface OverGroupInfo {
   readonly group: SpeechGroup | null;
   readonly spokenFrom: number;
   readonly clipStart: number;
   readonly clipEnd: number;
+  readonly voicedMs?: number;
 }
 
 interface ProcessedTranscript {
@@ -153,6 +160,7 @@ interface ProcessedTranscript {
   readonly text: string;
   readonly openClause: boolean;
   readonly done: boolean;
+  readonly droppedReason?: 'noise' | 'echo';
 }
 
 type SnapshotOutcome =
@@ -258,6 +266,10 @@ export class VoiceSessionLoop {
   private captureEpoch = 0;
   private starting: Promise<boolean> | null = null;
   private utteranceOpen = false;
+  /** True when the current/closing utterance began via VAD start (speech-level energy). */
+  private utteranceHadVadStart = false;
+  /** Clips that passed VAD start and may trigger a drop notice if discarded post-STT. */
+  private readonly vadStartedClips = new WeakSet<PcmClip>();
   /** VAD ended an utterance whose clip the worklet has not returned yet. */
   private clipPending = false;
   private speechDetected = false;
@@ -363,6 +375,8 @@ export class VoiceSessionLoop {
   private onsetDeferredSince: number | null = null;
   /** The speech the utterance now captured began over; `undefined` when the agent was silent. */
   private utteranceOverGroup: SpeechGroup | null | undefined = undefined;
+  /** Voiced duration (ms) of the latest VAD-ended utterance, passed to the clip's transcript check. */
+  private utteranceClipVoicedMs: number | undefined = undefined;
   /** The group of the sentence that played last. */
   private lastSpokenGroup: SpeechGroup | null = null;
   private readonly clipOverGroup = new WeakMap<PcmClip, OverGroupInfo>();
@@ -388,6 +402,7 @@ export class VoiceSessionLoop {
       this.vad.setSilenceHangoverMs(port.endpointMs);
     if (port.handsFreePreset !== undefined)
       this.handsFreePreset = port.handsFreePreset;
+    this.syncVadForMode();
     this.playback = new TtsPlaybackQueue(
       (text, sentence, scope) => this.synthesize(text, sentence, scope),
       port.audioFactory ?? browserAudioFactory,
@@ -1690,8 +1705,11 @@ export class VoiceSessionLoop {
       this.firstReplyAfterStart = true;
     }
     this.port.holdSends();
+    this.syncVadForMode();
     this.vad.reset();
     this.utteranceOpen = false;
+    this.utteranceHadVadStart = false;
+    this.utteranceClipVoicedMs = undefined;
     this.speechDetected = false;
     const mode = this.port.state.micMode();
     this.port.state.setMicState(
@@ -1779,6 +1797,8 @@ export class VoiceSessionLoop {
     this.invalidatePauseAndSnapshot();
     this.lastPauseStartedAt = null;
     this.utteranceOverGroup = undefined;
+    this.utteranceHadVadStart = false;
+    this.utteranceClipVoicedMs = undefined;
     this.vad.reset();
     if (!capture) return Promise.resolve();
     this.port.releaseSends();
@@ -1787,9 +1807,27 @@ export class VoiceSessionLoop {
     return capture.stop().catch(() => undefined);
   }
 
+  private syncVadForMode(): void {
+    const handsFree = this.port.state.micMode() === 'hands-free';
+    this.vad.setThresholds(
+      handsFree
+        ? {
+            speechStartMs: DEFAULT_SPEECH_START_MS,
+            playbackStartMs: DEFAULT_PLAYBACK_START_MS,
+            minUtteranceMs: DEFAULT_MIN_UTTERANCE_MS,
+          }
+        : {
+            speechStartMs: LEGACY_SPEECH_START_MS,
+            playbackStartMs: LEGACY_PLAYBACK_START_MS,
+            minUtteranceMs: LEGACY_MIN_UTTERANCE_MS,
+          },
+    );
+  }
+
   private onFrame(samples: Float32Array, timeMs: number): void {
     const capture = this.capture;
     if (!capture) return;
+    this.syncVadForMode();
     const playing = this.playback.isPlaying;
     let energy = 0;
     for (const sample of samples) energy += sample * sample;
@@ -1815,6 +1853,9 @@ export class VoiceSessionLoop {
     if (transition === 'start') {
       if (playing && !(this.port.isIndependentSpeech?.(samples) ?? true)) {
         this.vad.reset();
+        if (this.port.state.micMode() === 'hands-free') {
+          this.notifyDroppedClip('echo');
+        }
         return;
       }
       // More speech inside the continue window joins the draft: nothing is sent yet.
@@ -1832,13 +1873,15 @@ export class VoiceSessionLoop {
       // right now (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
       this.utteranceClipStart =
         this.now() -
-        (playing ? DEFAULT_PLAYBACK_START_MS : DEFAULT_SPEECH_START_MS) -
+        (playing ? this.vad.playbackStartMs : this.vad.speechStartMs) -
         CAPTURE_PRE_ROLL_MS;
       this.onsetDeferredSince = null;
       this.utteranceOverGroup =
         playing || this.playback.hasPending ? this.lastSpokenGroup : undefined;
+      this.utteranceClipVoicedMs = undefined;
       capture.beginUtterance();
       this.utteranceOpen = true;
+      this.utteranceHadVadStart = true;
       this.speechDetected = true;
       if (tap) this.port.state.setMicState('narrating');
       this.updateCaptureHold();
@@ -1850,6 +1893,7 @@ export class VoiceSessionLoop {
       this.utteranceOpen = false;
       this.captureEndedAt = this.now();
       this.utteranceClipEnd = this.captureEndedAt;
+      this.utteranceClipVoicedMs = this.vad.lastUtteranceMs ?? undefined;
       this.clipPending = true;
       capture.endUtterance();
       if (tap) this.port.state.setMicState('narration-paused');
@@ -1857,9 +1901,14 @@ export class VoiceSessionLoop {
     } else if (transition === 'discard') {
       if (!this.utteranceOpen) return;
       this.utteranceOpen = false;
+      this.utteranceHadVadStart = false;
+      this.utteranceClipVoicedMs = undefined;
       this.invalidatePauseAndSnapshot();
       capture.discardUtterance();
       this.updateCaptureHold();
+      if (this.port.state.micMode() === 'hands-free') {
+        this.notifyDroppedClip('short');
+      }
       // A cough inside the continue window must not leave the draft unsent.
       this.rearmAutoFinish();
     } else if (
@@ -1890,10 +1939,13 @@ export class VoiceSessionLoop {
   private onCaptureClip(clip: PcmClip | null, epoch: number): void {
     const waiter = this.finalClipWaiter;
     this.finalClipWaiter = null;
+    const hadVadStart = this.utteranceHadVadStart;
+    this.utteranceHadVadStart = false;
     if (epoch === this.captureEpoch) {
       this.clipPending = false;
     }
     if (clip && epoch === this.captureEpoch) {
+      if (hadVadStart) this.vadStartedClips.add(clip);
       if (
         this.activeSnapshot &&
         !this.activeSnapshot.cancelled &&
@@ -1903,6 +1955,8 @@ export class VoiceSessionLoop {
         this.adoptedSnapshots.set(clip, this.activeSnapshot);
         this.activeSnapshot = null;
       }
+      const voicedMs = this.utteranceClipVoicedMs;
+      this.utteranceClipVoicedMs = undefined;
       // Recorded even with no group (the agent silent at onset): a sentence
       // can still end right before onset and its tail reach the clip
       // (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
@@ -1911,6 +1965,7 @@ export class VoiceSessionLoop {
         spokenFrom: this.utteranceSpokenFrom,
         clipStart: this.utteranceClipStart,
         clipEnd: this.utteranceClipEnd,
+        voicedMs,
       });
       this.utteranceOverGroup = undefined;
       void this.onClip(clip);
@@ -1973,11 +2028,15 @@ export class VoiceSessionLoop {
       return;
     const clip = this.capture.snapshot();
     if (!clip) return;
+    const speechStart = this.vad.speechStartedAt;
+    const voicedMs =
+      speechStart !== null ? Math.max(0, pauseAt - speechStart) : undefined;
     const over: OverGroupInfo = {
       group: this.utteranceOverGroup ?? null,
       spokenFrom: this.utteranceSpokenFrom,
       clipStart: this.utteranceClipStart,
       clipEnd: this.now(),
+      voicedMs,
     };
     this.clipOverGroup.set(clip, over);
     if (this.activeSnapshot) this.activeSnapshot.cancelled = true;
@@ -2263,8 +2322,14 @@ export class VoiceSessionLoop {
         this.draft.settleClip(slot, { state: 'text', text: result.text });
         this.showCaption('user', result.text);
         this.publishDraft();
+      } else if (
+        this.utteranceHadVadStart &&
+        this.port.state.micMode() === 'hands-free'
+      ) {
+        this.notifyDroppedClip(result.droppedReason ?? 'noise');
       }
       this.utteranceOpen = false;
+      this.utteranceHadVadStart = false;
       this.utteranceOverGroup = undefined;
       this.captureEndedAt = this.now();
       this.capture?.discardUtterance();
@@ -2452,8 +2517,9 @@ export class VoiceSessionLoop {
     this.clipOverGroup.delete(clip);
     const processed =
       adoptedProcessed ?? this.processTranscript(transcript as string, over);
-    const { text, rawTranscript, openClause, done } = processed;
+    const { text, rawTranscript, openClause, done, droppedReason } = processed;
     this.retainedClips.delete(slotKey(slot));
+    const vadStarted = this.vadStartedClips.delete(clip);
     if (text) {
       this.lastClipOpenClause = openClause;
       this.slotRawText.set(slotKey(slot), rawTranscript);
@@ -2462,7 +2528,17 @@ export class VoiceSessionLoop {
       if (!fromRetry) this.nonRetrySettledSeq++;
     } else {
       this.slotRawText.delete(slotKey(slot));
-      this.draft.removeClip(slot);
+      const removed = this.draft.removeClip(slot);
+      if (
+        removed &&
+        !done &&
+        vadStarted &&
+        this.active &&
+        this.exits === exits &&
+        this.port.state.micMode() === 'hands-free'
+      ) {
+        this.notifyDroppedClip(droppedReason ?? 'noise');
+      }
     }
     this.publishDraft();
     this.updateCaptureHold();
@@ -2510,15 +2586,43 @@ export class VoiceSessionLoop {
     }
   }
 
+  private notifyDroppedClip(reason: 'short' | 'noise' | 'echo'): void {
+    const current = this.port.state.toast();
+    if (current && (current.tone === 'error' || current.action !== undefined))
+      return;
+    const message =
+      reason === 'short'
+        ? 'Clip was too short and was ignored.'
+        : reason === 'echo'
+          ? 'Ignored audio matching playback.'
+          : 'No speech heard; clip was ignored.';
+    this.port.state.setToast({ message, tone: 'info' });
+  }
+
   private processTranscript(
     rawTranscript: string,
     over: OverGroupInfo | undefined,
   ): ProcessedTranscript {
-    let text = filterTranscriptNoise(rawTranscript.trim());
+    const trimmed = rawTranscript.trim();
+    const shortClip =
+      this.port.state.micMode() === 'hands-free' &&
+      over?.voicedMs !== undefined &&
+      over.voicedMs < SHORT_CLIP_HALLUCINATION_MAX_MS;
+    let text = filterTranscriptNoise(trimmed, { shortClip });
+    if (!text) {
+      return {
+        rawTranscript: trimmed,
+        text: '',
+        openClause: false,
+        done: false,
+        droppedReason: 'noise',
+      };
+    }
     // The cleanup removes a trailing comma or joiner dash, so read the tail before it.
-    const openClause = text !== '' && endsInOpenClause(rawTranscript);
+    const openClause = endsInOpenClause(rawTranscript);
     const overGroup = over?.group;
-    if (text && over !== undefined && overGroup !== undefined) {
+    let droppedReason: 'noise' | 'echo' | undefined;
+    if (over !== undefined && overGroup !== undefined) {
       // The user spoke over the agent. The agent's own voice heard again is dropped;
       // real words cancel that speech for good, instead of resuming the same sentence.
       // A reply that began while the clip was transcribed is not the one spoken over.
@@ -2532,18 +2636,33 @@ export class VoiceSessionLoop {
       // lower bound below, where the pad covers a sentence's own acoustic
       // tail still audible briefly after its "ended" event fires
       // (CodeRabbit #1961 finding 1 follow-up #2, #4).
-      const spokenOver = this.recentSpoken
-        .filter(
-          (entry) =>
-            entry.startedAt <= over.clipEnd &&
-            (entry.seq >= over.spokenFrom ||
-              (overGroup !== null && sameGroup(entry.group, overGroup)) ||
-              entry.endedAt === undefined ||
-              entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS),
-        )
-        .map((entry) => entry.text);
-      if (isEchoOfSpeech(text, spokenOver)) text = '';
-      else if (
+      const inWindow = this.recentSpoken.filter(
+        (entry) =>
+          entry.startedAt <= over.clipEnd &&
+          (entry.seq >= over.spokenFrom ||
+            (overGroup !== null && sameGroup(entry.group, overGroup)) ||
+            entry.endedAt === undefined ||
+            entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS),
+      );
+      const spokenOver = inWindow.map((entry) => entry.text);
+      const activeSpokenOver =
+        overGroup !== null
+          ? inWindow
+              .filter(
+                (entry) =>
+                  entry.endedAt === undefined ||
+                  entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS,
+              )
+              .map((entry) => entry.text)
+          : [];
+      if (
+        isEchoOfSpeech(text, spokenOver) ||
+        (overGroup !== null &&
+          isEchoOfSpeech(text, activeSpokenOver, { overPlayback: true }))
+      ) {
+        text = '';
+        droppedReason = 'echo';
+      } else if (
         overGroup !== null &&
         sameGroup(overGroup, this.lastSpokenGroup)
       ) {
@@ -2559,9 +2678,15 @@ export class VoiceSessionLoop {
       }
     }
     let done = false;
-    if (this.port.state.micMode() === 'tap')
+    if (text && this.port.state.micMode() === 'tap')
       ({ text, done } = splitNarrationEndPhrase(text));
-    return { rawTranscript: rawTranscript.trim(), text, openClause, done };
+    return {
+      rawTranscript: rawTranscript.trim(),
+      text,
+      openClause,
+      done,
+      droppedReason,
+    };
   }
 
   /** The user refused to send speech: what the microphone still hears has nowhere to go. */
@@ -2809,6 +2934,7 @@ export class VoiceSessionLoop {
     if (this.utteranceOpen && this.capture) {
       this.capture.discardUtterance();
       this.utteranceOpen = false;
+      this.utteranceHadVadStart = false;
       this.vad.reset();
     }
     this.pttPressedAt = null;
@@ -2946,6 +3072,7 @@ export class VoiceSessionLoop {
     this.slotRawText.clear();
     this.publishDraft();
     this.port.state.setMicMode(mode);
+    this.syncVadForMode();
     this.settleMic('idle');
     return true;
   }
