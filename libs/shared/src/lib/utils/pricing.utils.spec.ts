@@ -10,7 +10,7 @@ import {
   appliedModelRate,
   appliedModelRateSchema,
   costMicroUsdFromRate,
-  rateFromProvenance,
+  providerSessionUsagePrice,
   subscriptionUsagePrice,
   registerModelContextWindows,
   getDiscoveredContextWindow,
@@ -50,7 +50,9 @@ describe('pricing aliases for provider session model ids', () => {
   afterEach(() => resetPricingMapForTesting());
 
   it('prices the Grok build alias and ACP model from the same catalog entry', () => {
-    registerProviderPricing({ 'grok-4.5': { inputCostPerToken: 0.01, outputCostPerToken: 0.02 } });
+    registerProviderPricing({
+      'grok-4.5': { inputCostPerToken: 0.01, outputCostPerToken: 0.02 },
+    });
     const tokens = { input: 10, output: 2 };
     const price = subscriptionUsagePrice('grok', 'grok-4.5-build', tokens);
     expect(price.totalCost).toBe(0.14);
@@ -58,9 +60,15 @@ describe('pricing aliases for provider session model ids', () => {
   });
 
   it('resolves display names to their exact Claude rates', () => {
-    expect(findModelPricing('antigravity/Opus 5.5 (medium)')).toEqual(findModelPricing('claude-opus-5-5'));
-    expect(findExactModelPricing('Sonnet 5.5')?.modelIdUsed).toBe('claude-sonnet-5-5');
-    expect(findExactModelPricing('Sonnet 5')?.modelIdUsed).toBe('claude-sonnet-5');
+    expect(findModelPricing('antigravity/Opus 5.5 (medium)')).toEqual(
+      findModelPricing('claude-opus-5-5'),
+    );
+    expect(findExactModelPricing('Sonnet 5.5')?.modelIdUsed).toBe(
+      'claude-sonnet-5-5',
+    );
+    expect(findExactModelPricing('Sonnet 5')?.modelIdUsed).toBe(
+      'claude-sonnet-5',
+    );
   });
 
   it.each([
@@ -73,13 +81,22 @@ describe('pricing aliases for provider session model ids', () => {
   });
 
   it('prices a Claude id with parenthetical effort from its base rate', () => {
-    expect(findExactModelPricing('claude-sonnet-4-5 (medium)')?.modelIdUsed).toBe('claude-sonnet-4-5');
+    expect(
+      findExactModelPricing('claude-sonnet-4-5 (medium)')?.modelIdUsed,
+    ).toBe('claude-sonnet-4-5');
   });
 
   it('keeps Haiku 5.5 conditional after display-name normalization', () => {
-    expect(findModelPricing('Haiku 5.5')?.inputCostPerToken).toBeCloseTo(0.1e-6, 12);
-    expect(findModelPricing('Haiku 5.5 (high)', 100_000)?.inputCostPerToken).toBeCloseTo(0.1e-6, 12);
-    expect(findModelPricing('Haiku 5.5', 100_001)?.inputCostPerToken).toBeCloseTo(0.5e-6, 12);
+    expect(findModelPricing('Haiku 5.5')?.inputCostPerToken).toBeCloseTo(
+      0.1e-6,
+      12,
+    );
+    expect(
+      findModelPricing('Haiku 5.5 (high)', 100_000)?.inputCostPerToken,
+    ).toBeCloseTo(0.1e-6, 12);
+    expect(
+      findModelPricing('Haiku 5.5', 100_001)?.inputCostPerToken,
+    ).toBeCloseTo(0.5e-6, 12);
   });
 
   it('looks up prefixed Gemini and Kimi catalog keys, preserving an exact effort rate', () => {
@@ -93,10 +110,14 @@ describe('pricing aliases for provider session model ids', () => {
     });
     expect(findModelPricing('gemini-4-hydrogen-high')).toEqual(highRate);
     expect(findModelPricing('gemini-4-hydrogen-low')).toEqual(rate);
-    expect(findExactModelPricing('kimi-code/kimi-k2.5')?.modelIdUsed).toBe('moonshotai/kimi-k2.5');
+    expect(findExactModelPricing('kimi-code/kimi-k2.5')?.modelIdUsed).toBe(
+      'moonshotai/kimi-k2.5',
+    );
     expect(findModelPricing('kimi-for-coding')).toEqual(rate);
     expect(findModelPricing('kimi-k2.5 (high)')).toEqual(rate);
-    expect(findModelPricing('gemini-4-neon')?.catalogSource).toBe('https://openrouter.ai/api/v1/models');
+    expect(findModelPricing('gemini-4-neon')?.catalogSource).toBe(
+      'https://openrouter.ai/api/v1/models',
+    );
   });
 });
 
@@ -315,8 +336,10 @@ describe('pricing.utils', () => {
       );
     });
 
-  it('selects the claude-haiku-5-5 base tier when context is missing', () => {
-    expect(findModelPricing('claude-haiku-5-5')?.inputCostPerToken).toBeCloseTo(0.1e-6, 12);
+    it('selects the claude-haiku-5-5 base tier when context is missing', () => {
+      expect(
+        findModelPricing('claude-haiku-5-5')?.inputCostPerToken,
+      ).toBeCloseTo(0.1e-6, 12);
       expect(findModelPricing('claude-haiku-5-5', 1000)).toMatchObject({
         inputCostPerToken: 0.1e-6,
       });
@@ -449,16 +472,30 @@ describe('pricing.utils', () => {
       // Snapshots keep needing their own entry on the exact path.
       expect(findExactModelPricing('claude-opus-5-5-20260101')).toBeNull();
 
-      const tokens = { input: 1000, output: 500, cacheHit: 2000, cacheCreation: 400 };
-      const options = { billingMode: 'api-key' as const, cacheSemantics: 'disjoint' as const };
+      const tokens = {
+        input: 1000,
+        output: 500,
+        cacheHit: 2000,
+        cacheCreation: 400,
+      };
+      const options = {
+        billingMode: 'api-key' as const,
+        cacheSemantics: 'disjoint' as const,
+      };
       // 1000*4e-6 + 500*20e-6 + 2000*0.2e-6 + 400*5e-6
       expect(
         calculateExactMessageCost('claude-opus-5-5', tokens, options).totalCost,
       ).toBeCloseTo(0.0164, 6);
-      expect(calculateMessageCost('claude-opus-5-5', tokens)).toBeCloseTo(0.0164, 6);
+      expect(calculateMessageCost('claude-opus-5-5', tokens)).toBeCloseTo(
+        0.0164,
+        6,
+      );
       expect(
         calculateExactMessageCost('claude-opus-5-5[1m]', tokens, options),
-      ).toMatchObject({ totalCost: null, costUnavailableReason: 'rate-missing' });
+      ).toMatchObject({
+        totalCost: null,
+        costUnavailableReason: 'rate-missing',
+      });
     });
 
     it('prices a dashed [1m] id at its dotted tagged entry before the base', () => {
@@ -469,9 +506,13 @@ describe('pricing.utils', () => {
       });
       expect(findModelPricing('claude-opus-5-5[1m]')).toEqual(OTHER);
       const tokens = { input: 1000, output: 0, cacheHit: 0, cacheCreation: 0 };
-      const options = { billingMode: 'api-key' as const, cacheSemantics: 'disjoint' as const };
+      const options = {
+        billingMode: 'api-key' as const,
+        cacheSemantics: 'disjoint' as const,
+      };
       expect(
-        calculateExactMessageCost('claude-opus-5-5[1m]', tokens, options).totalCost,
+        calculateExactMessageCost('claude-opus-5-5[1m]', tokens, options)
+          .totalCost,
       ).not.toBeNull();
       // The base id still resolves to the base entry.
       expect(findModelPricing('claude-opus-5-5')).toEqual(OPUS_55);
@@ -698,12 +739,16 @@ describe('pricing.utils', () => {
     it('uses only an exact model key and records its provenance', () => {
       updatePricingMap({ 'gpt-fixture-codex': rates });
       expect(findExactModelPricing('gpt-fixture-codex')).toEqual({
-        modelIdUsed: 'gpt-fixture-codex', pricing: rates,
+        modelIdUsed: 'gpt-fixture-codex',
+        pricing: rates,
       });
-      expect(calculateExactMessageCost(
-        'gpt-fixture-codex', { input: 1000, output: 500 },
-        { billingMode: 'api-key' },
-      )).toEqual({
+      expect(
+        calculateExactMessageCost(
+          'gpt-fixture-codex',
+          { input: 1000, output: 500 },
+          { billingMode: 'api-key' },
+        ),
+      ).toEqual({
         totalCost: 0.006,
         costBasis: 'estimated',
         pricingCoverage: 'full',
@@ -712,6 +757,14 @@ describe('pricing.utils', () => {
           catalogSource: 'fixture-catalog',
           catalogVersion: 'fixture-1',
           effectiveDate: '2026-01-01',
+        },
+        appliedRate: {
+          inputMicroUsdPerMtok: 2_000_000,
+          outputMicroUsdPerMtok: 8_000_000,
+          cacheReadMicroUsdPerMtok: 500_000,
+          cacheCreationMicroUsdPerMtok: 3_000_000,
+          source: 'openrouter',
+          version: 'fixture-1',
         },
       });
     });
@@ -722,25 +775,31 @@ describe('pricing.utils', () => {
         'claude-fixture': rates,
         'gpt-fixture': rates,
       });
-      expect(
-        findExactModelPricing('claude-fixture[1m]')?.modelIdUsed,
-      ).toBe('claude-fixture[1m]');
+      expect(findExactModelPricing('claude-fixture[1m]')?.modelIdUsed).toBe(
+        'claude-fixture[1m]',
+      );
       updatePricingMap({ 'claude-second': rates });
+      expect(findExactModelPricing('claude-second[1m]')?.modelIdUsed).toBe(
+        'claude-second',
+      );
       expect(
-        findExactModelPricing('claude-second[1m]')?.modelIdUsed,
-      ).toBe('claude-second');
-      expect(calculateExactMessageCost(
-        'claude-second[1m]', { input: 100, output: 50 },
-        { billingMode: 'api-key' },
-      )).toMatchObject({
+        calculateExactMessageCost(
+          'claude-second[1m]',
+          { input: 100, output: 50 },
+          { billingMode: 'api-key' },
+        ),
+      ).toMatchObject({
         totalCost: null,
         costBasis: 'unknown',
         pricingCoverage: 'none',
       });
-      expect(calculateExactMessageCost(
-        'claude-fixture[1m]', { input: 100, output: 50 },
-        { billingMode: 'api-key' },
-      ).totalCost).toBe(0.0008);
+      expect(
+        calculateExactMessageCost(
+          'claude-fixture[1m]',
+          { input: 100, output: 50 },
+          { billingMode: 'api-key' },
+        ).totalCost,
+      ).toBe(0.0008);
       expect(findExactModelPricing('gpt-fixture[1m]')).toBeNull();
       expect(findExactModelPricing('gpt-fixture-codex')).toBeNull();
       expect(findExactModelPricing('gpt-fixture-2026-01-01')).toBeNull();
@@ -762,11 +821,14 @@ describe('pricing.utils', () => {
 
     it('makes an unknown model unavailable with no pricing coverage, naming the missing rate', () => {
       const result = calculateExactMessageCost(
-        'gpt-unknown-codex', { input: 1000, output: 500 },
+        'gpt-unknown-codex',
+        { input: 1000, output: 500 },
         { billingMode: 'api-key' },
       );
       expect(result).toEqual({
-        totalCost: null, costBasis: 'unknown', pricingCoverage: 'none',
+        totalCost: null,
+        costBasis: 'unknown',
+        pricingCoverage: 'none',
         costUnavailableReason: 'rate-missing',
       });
     });
@@ -774,75 +836,107 @@ describe('pricing.utils', () => {
     it('labels each null cost with one narrow cause, never a guess', () => {
       updatePricingMap({ 'cause-fixture': rates });
       // A model with usage but no rate available to Ptah: "not priced".
-      expect(calculateExactMessageCost(
-        'gpt-future-unpriced', { input: 1000, output: 500 },
-        { billingMode: 'subscription' },
-      ).costUnavailableReason).toBe('rate-missing');
+      expect(
+        calculateExactMessageCost(
+          'gpt-future-unpriced',
+          { input: 1000, output: 500 },
+          { billingMode: 'subscription' },
+        ).costUnavailableReason,
+      ).toBe('rate-missing');
       // A terminal without model or usage evidence must not imply a missing rate.
       for (const modelId of ['', 'gpt-future-unpriced']) {
-        expect(calculateExactMessageCost(
-          modelId, { input: 0, output: 0 },
-          { billingMode: 'subscription', usageObserved: false },
-        )).toMatchObject({
+        expect(
+          calculateExactMessageCost(
+            modelId,
+            { input: 0, output: 0 },
+            { billingMode: 'subscription', usageObserved: false },
+          ),
+        ).toMatchObject({
           totalCost: null,
           costUnavailableReason: 'usage-incomplete',
         });
       }
-      expect(calculateExactMessageCost(
-        '', { input: 100, output: 50 },
-        { billingMode: 'subscription', usageObserved: true },
-      ).costUnavailableReason).toBe('usage-incomplete');
+      expect(
+        calculateExactMessageCost(
+          '',
+          { input: 100, output: 50 },
+          { billingMode: 'subscription', usageObserved: true },
+        ).costUnavailableReason,
+      ).toBe('usage-incomplete');
       // An unresolved billing mode is not "not priced".
-      expect(calculateExactMessageCost(
-        'cause-fixture', { input: 1000, output: 500 },
-        { billingMode: 'unknown' },
-      ).costUnavailableReason).toBe('billing-unknown');
+      expect(
+        calculateExactMessageCost(
+          'cause-fixture',
+          { input: 1000, output: 500 },
+          { billingMode: 'unknown' },
+        ).costUnavailableReason,
+      ).toBe('billing-unknown');
       // Unusable usage counts are not "not priced".
-      expect(calculateExactMessageCost(
-        'cause-fixture', { input: -1, output: 500 },
-        { billingMode: 'subscription' },
-      ).costUnavailableReason).toBe('usage-incomplete');
+      expect(
+        calculateExactMessageCost(
+          'cause-fixture',
+          { input: -1, output: 500 },
+          { billingMode: 'subscription' },
+        ).costUnavailableReason,
+      ).toBe('usage-incomplete');
       // Ambiguous cache semantics are not "not priced".
-      expect(calculateExactMessageCost(
-        'cause-fixture', { input: 100, output: 50, cacheHit: 10 },
-        { billingMode: 'subscription' },
-      ).costUnavailableReason).toBe('usage-incomplete');
+      expect(
+        calculateExactMessageCost(
+          'cause-fixture',
+          { input: 100, output: 50, cacheHit: 10 },
+          { billingMode: 'subscription' },
+        ).costUnavailableReason,
+      ).toBe('usage-incomplete');
       // A priced result carries no reason at all.
-      expect(calculateExactMessageCost(
-        'cause-fixture', { input: 100, output: 50 },
-        { billingMode: 'subscription' },
-      ).costUnavailableReason).toBeUndefined();
+      expect(
+        calculateExactMessageCost(
+          'cause-fixture',
+          { input: 100, output: 50 },
+          { billingMode: 'subscription' },
+        ).costUnavailableReason,
+      ).toBeUndefined();
     });
 
     it('rejects missing used cache rates with partial coverage', () => {
-      updatePricingMap({ 'partial-cache': {
-        inputCostPerToken: 2e-6, outputCostPerToken: 8e-6,
-      } });
+      updatePricingMap({
+        'partial-cache': {
+          inputCostPerToken: 2e-6,
+          outputCostPerToken: 8e-6,
+        },
+      });
       for (const tokens of [
         { input: 100, output: 50, cacheHit: 10 },
         { input: 100, output: 50, cacheCreation: 10 },
       ]) {
-        expect(calculateExactMessageCost(
-          'partial-cache', tokens,
-          { billingMode: 'api-key', cacheSemantics: 'disjoint' },
-        )).toMatchObject({
+        expect(
+          calculateExactMessageCost('partial-cache', tokens, {
+            billingMode: 'api-key',
+            cacheSemantics: 'disjoint',
+          }),
+        ).toMatchObject({
           totalCost: null,
           costBasis: 'unknown',
           pricingCoverage: 'partial',
         });
       }
-      expect(calculateExactMessageCost(
-        'partial-cache', { input: 100, output: 50, cacheHit: 0 },
-        { billingMode: 'api-key' },
-      ).totalCost).toBe(0.0006);
+      expect(
+        calculateExactMessageCost(
+          'partial-cache',
+          { input: 100, output: 50, cacheHit: 0 },
+          { billingMode: 'api-key' },
+        ).totalCost,
+      ).toBe(0.0006);
     });
 
     it('rejects ambiguous cache semantics even when every rate exists', () => {
       updatePricingMap({ 'ambiguous-cache': rates });
-      expect(calculateExactMessageCost(
-        'ambiguous-cache', { input: 100, output: 50, cacheCreation: 10 },
-        { billingMode: 'subscription' },
-      )).toMatchObject({
+      expect(
+        calculateExactMessageCost(
+          'ambiguous-cache',
+          { input: 100, output: 50, cacheCreation: 10 },
+          { billingMode: 'subscription' },
+        ),
+      ).toMatchObject({
         totalCost: null,
         costBasis: 'unknown',
         pricingCoverage: 'partial',
@@ -853,10 +947,13 @@ describe('pricing.utils', () => {
       updatePricingMap({
         'invalid-rate': { ...rates, outputCostPerToken: NaN },
       });
-      expect(calculateExactMessageCost(
-        'invalid-rate', { input: 100, output: 50 },
-        { billingMode: 'api-key' },
-      )).toMatchObject({ totalCost: null, pricingCoverage: 'partial' });
+      expect(
+        calculateExactMessageCost(
+          'invalid-rate',
+          { input: 100, output: 50 },
+          { billingMode: 'api-key' },
+        ),
+      ).toMatchObject({ totalCost: null, pricingCoverage: 'partial' });
       for (const invalidRate of [0, -1, Infinity, -Infinity]) {
         updatePricingMap({
           'placeholder-rate': {
@@ -864,37 +961,49 @@ describe('pricing.utils', () => {
             outputCostPerToken: invalidRate,
           },
         });
-        expect(calculateExactMessageCost(
-          'placeholder-rate', { input: 100, output: 50 },
-          { billingMode: 'subscription' },
-        )).toMatchObject({
+        expect(
+          calculateExactMessageCost(
+            'placeholder-rate',
+            { input: 100, output: 50 },
+            { billingMode: 'subscription' },
+          ),
+        ).toMatchObject({
           totalCost: null,
           costBasis: 'unknown',
           pricingCoverage: 'none',
         });
       }
-      expect(calculateExactMessageCost(
-        'gpt-4o', { input: 100, output: 50 },
-        { billingMode: 'unknown' },
-      )).toMatchObject({
-        totalCost: null, costBasis: 'unknown', pricingCoverage: 'none',
+      expect(
+        calculateExactMessageCost(
+          'gpt-4o',
+          { input: 100, output: 50 },
+          { billingMode: 'unknown' },
+        ),
+      ).toMatchObject({
+        totalCost: null,
+        costBasis: 'unknown',
+        pricingCoverage: 'none',
       });
     });
 
     it('distinguishes missing usage from an observed zero-token turn', () => {
       updatePricingMap({ 'observed-zero': rates });
       const tokens = { input: 0, output: 0 };
-      expect(calculateExactMessageCost(
-        'observed-zero', tokens, { billingMode: 'api-key' },
-      )).toMatchObject({
+      expect(
+        calculateExactMessageCost('observed-zero', tokens, {
+          billingMode: 'api-key',
+        }),
+      ).toMatchObject({
         totalCost: null,
         costBasis: 'unknown',
         pricingCoverage: 'none',
       });
-      expect(calculateExactMessageCost(
-        'observed-zero', tokens,
-        { billingMode: 'api-key', usageObserved: true },
-      )).toMatchObject({
+      expect(
+        calculateExactMessageCost('observed-zero', tokens, {
+          billingMode: 'api-key',
+          usageObserved: true,
+        }),
+      ).toMatchObject({
         totalCost: 0,
         costBasis: 'estimated',
         pricingCoverage: 'full',
@@ -908,10 +1017,13 @@ describe('pricing.utils', () => {
           outputCostPerToken: 8e-6,
         },
       });
-      expect(calculateExactMessageCost(
-        'hydrated-rate', { input: 100, output: 50 },
-        { billingMode: 'api-key' },
-      ).priceProvenance).toEqual({
+      expect(
+        calculateExactMessageCost(
+          'hydrated-rate',
+          { input: 100, output: 50 },
+          { billingMode: 'api-key' },
+        ).priceProvenance,
+      ).toEqual({
         modelIdUsed: 'hydrated-rate',
         catalogSource: null,
         catalogVersion: null,
@@ -922,31 +1034,36 @@ describe('pricing.utils', () => {
     it('labels subscription value and API-key estimate', () => {
       updatePricingMap({ 'priced-model': rates });
       const tokens = { input: 100, output: 50 };
-      const subscription = calculateExactMessageCost(
-        'priced-model', tokens, { billingMode: 'subscription' },
-      );
-      const apiKey = calculateExactMessageCost(
-        'priced-model', tokens, { billingMode: 'api-key' },
-      );
+      const subscription = calculateExactMessageCost('priced-model', tokens, {
+        billingMode: 'subscription',
+      });
+      const apiKey = calculateExactMessageCost('priced-model', tokens, {
+        billingMode: 'api-key',
+      });
       expect(subscription).toMatchObject({
-        totalCost: 0.0006, costBasis: 'covered-by-subscription',
+        totalCost: 0.0006,
+        costBasis: 'covered-by-subscription',
         pricingCoverage: 'full',
       });
       expect(apiKey).toMatchObject({
-        totalCost: subscription.totalCost, costBasis: 'estimated',
+        totalCost: subscription.totalCost,
+        costBasis: 'estimated',
       });
     });
 
     it('prices four disjoint classes once with reasoning inside output', () => {
       updatePricingMap({ 'four-classes': rates });
       const native = {
-        input: 100, output: 50, cacheHit: 20, cacheCreation: 10,
+        input: 100,
+        output: 50,
+        cacheHit: 20,
+        cacheCreation: 10,
         reasoningOutputTokens: 30,
       };
-      const result = calculateExactMessageCost(
-        'four-classes', native,
-        { billingMode: 'api-key', cacheSemantics: 'disjoint' },
-      );
+      const result = calculateExactMessageCost('four-classes', native, {
+        billingMode: 'api-key',
+        cacheSemantics: 'disjoint',
+      });
       // 100*2 + 50*8 + 20*0.5 + 10*3 = 640 microdollars.
       expect(result.totalCost).toBe(0.00064);
       expect(result.pricingCoverage).toBe('full');
@@ -954,16 +1071,21 @@ describe('pricing.utils', () => {
 
     it('keeps optional fields absent on an existing Claude snapshot', () => {
       const legacy: SessionStatsEntry = {
-        sessionId: 'claude-session', model: 'claude-model', totalCost: null,
+        sessionId: 'claude-session',
+        model: 'claude-model',
+        totalCost: null,
         tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
-        messageCount: 0, status: 'ok',
+        messageCount: 0,
+        status: 'ok',
       };
       expect(legacy.costBasis).toBeUndefined();
       expect(legacy.priceProvenance).toBeUndefined();
       expect(legacy.pricingCoverage).toBeUndefined();
       const result: ResultStatsPayload = {
-        sessionId: SessionId.create(), turnCost: null,
-        tokens: { input: 0, output: 0 }, duration: 0,
+        sessionId: SessionId.create(),
+        turnCost: null,
+        tokens: { input: 0, output: 0 },
+        duration: 0,
         sessionStats: legacy,
       };
       expect(result.costBasis).toBeUndefined();
@@ -973,17 +1095,25 @@ describe('pricing.utils', () => {
 
     it('carries optional provenance through the live snapshot envelope', () => {
       const snapshot: SessionStatsEntry = {
-        sessionId: 'priced-session', model: 'priced-model', totalCost: 0.0006,
+        sessionId: 'priced-session',
+        model: 'priced-model',
+        totalCost: 0.0006,
         tokens: { input: 100, output: 50, cacheRead: 0, cacheCreation: 0 },
-        messageCount: 1, status: 'ok', revision: 1,
-        costBasis: 'estimated', pricingCoverage: 'full',
-        priceProvenance: [{
-          modelIdUsed: 'priced-model',
-          catalogSource: 'fixture-catalog',
-        }],
+        messageCount: 1,
+        status: 'ok',
+        revision: 1,
+        costBasis: 'estimated',
+        pricingCoverage: 'full',
+        priceProvenance: [
+          {
+            modelIdUsed: 'priced-model',
+            catalogSource: 'fixture-catalog',
+          },
+        ],
       };
       const parsed = parseSessionStatsLivePayload({
-        sessionId: 'priced-session', sessionStats: snapshot,
+        sessionId: 'priced-session',
+        sessionStats: snapshot,
       });
       expect(parsed?.sessionStats.costBasis).toBe('estimated');
       expect(parsed?.sessionStats.pricingCoverage).toBe('full');
@@ -1050,16 +1180,14 @@ describe('pricing.utils', () => {
         cacheHit: 100_000,
         cacheCreation: 50_000,
       };
-      const subscription = calculateExactMessageCost(
-        'gpt-6.1-sol',
-        tokens,
-        { billingMode: 'subscription', cacheSemantics: 'disjoint' },
-      );
-      const apiKey = calculateExactMessageCost(
-        'gpt-6.1-sol',
-        tokens,
-        { billingMode: 'api-key', cacheSemantics: 'disjoint' },
-      );
+      const subscription = calculateExactMessageCost('gpt-6.1-sol', tokens, {
+        billingMode: 'subscription',
+        cacheSemantics: 'disjoint',
+      });
+      const apiKey = calculateExactMessageCost('gpt-6.1-sol', tokens, {
+        billingMode: 'api-key',
+        cacheSemantics: 'disjoint',
+      });
       // A ChatGPT-plan session shows the published-rate value as a
       // subscription-covered estimate, never as an actual charge.
       expect(subscription.totalCost).toBe(apiKey.totalCost);
@@ -1500,7 +1628,9 @@ describe('pricing.utils', () => {
       expect(anthropic).toHaveLength(16);
       for (const [id, rate] of anthropic) {
         expect(rate.catalogVersion).toBe(
-          id === 'claude-opus-5' || id === 'claude-sonnet-5' ? '2026-12-04' : '2026-11-18',
+          id === 'claude-opus-5' || id === 'claude-sonnet-5'
+            ? '2026-12-04'
+            : '2026-11-18',
         );
       }
       expect(DEFAULT_MODEL_PRICING['claude-haiku-5-5']).toBeUndefined();
@@ -1691,43 +1821,82 @@ describe('calculateMessageCost parity with the agent-usage tool (M)', () => {
   });
 });
 
-
 describe('native Anthropic valuation', () => {
   it('isolates official rates from hydrated third-party catalogs', () => {
-    updatePricingMap({ 'claude-sonnet-5-5': { inputCostPerToken: 9, outputCostPerToken: 9 } });
-    expect(calculateExactMessageCost('claude-sonnet-5-5', { input: 1_000_000, output: 0 },
-      { billingMode: 'api-key', pricingProvider: 'anthropic' }).totalCost).toBe(2);
+    updatePricingMap({
+      'claude-sonnet-5-5': { inputCostPerToken: 9, outputCostPerToken: 9 },
+    });
+    expect(
+      calculateExactMessageCost(
+        'claude-sonnet-5-5',
+        { input: 1_000_000, output: 0 },
+        { billingMode: 'api-key', pricingProvider: 'anthropic' },
+      ).totalCost,
+    ).toBe(2);
     resetPricingMapForTesting();
   });
   it('keeps provider-reported zero authoritative even without usable usage', () => {
-    expect(calculateExactMessageCost('unknown', { input: -1, output: 0 },
-      { billingMode: 'api-key', providerReportedCost: 0 })).toMatchObject({ totalCost: 0, costBasis: 'reported' });
+    expect(
+      calculateExactMessageCost(
+        'unknown',
+        { input: -1, output: 0 },
+        { billingMode: 'api-key', providerReportedCost: 0 },
+      ),
+    ).toMatchObject({ totalCost: 0, costBasis: 'reported' });
   });
   it('preserves subscription cost basis when provider cost is present', () => {
     const tokens = { input: 1_000_000, output: 0 };
-    const result = calculateExactMessageCost('claude-sonnet-5-5', tokens,
-      { billingMode: 'subscription', providerReportedCost: 123 });
-    expect(result).toEqual(calculateExactMessageCost('claude-sonnet-5-5', tokens, { billingMode: 'subscription' }));
-    expect(result).toMatchObject({ costBasis: 'covered-by-subscription', pricingCoverage: 'full', totalCost: 2 });
+    const result = calculateExactMessageCost('claude-sonnet-5-5', tokens, {
+      billingMode: 'subscription',
+      providerReportedCost: 123,
+    });
+    expect(result).toEqual(
+      calculateExactMessageCost('claude-sonnet-5-5', tokens, {
+        billingMode: 'subscription',
+      }),
+    );
+    expect(result).toMatchObject({
+      costBasis: 'covered-by-subscription',
+      pricingCoverage: 'full',
+      totalCost: 2,
+    });
   });
   it('preserves unknown billing when provider cost is present', () => {
-    expect(calculateExactMessageCost('claude-sonnet-5-5', { input: 1, output: 1 },
-      { billingMode: 'unknown', providerReportedCost: 123 })).toMatchObject({ totalCost: null,
-        costBasis: 'unknown', pricingCoverage: 'none', costUnavailableReason: 'billing-unknown' });
+    expect(
+      calculateExactMessageCost(
+        'claude-sonnet-5-5',
+        { input: 1, output: 1 },
+        { billingMode: 'unknown', providerReportedCost: 123 },
+      ),
+    ).toMatchObject({
+      totalCost: null,
+      costBasis: 'unknown',
+      pricingCoverage: 'none',
+      costUnavailableReason: 'billing-unknown',
+    });
   });
   it('estimates native Haiku at the base tier when context is unknown', () => {
-    expect(calculateExactMessageCost('claude-haiku-5-5', { input: 1000, output: 0 },
-      { billingMode: 'api-key', pricingProvider: 'anthropic' }))
-      .toMatchObject({ totalCost: 0.0001, costBasis: 'estimated' });
+    expect(
+      calculateExactMessageCost(
+        'claude-haiku-5-5',
+        { input: 1000, output: 0 },
+        { billingMode: 'api-key', pricingProvider: 'anthropic' },
+      ),
+    ).toMatchObject({ totalCost: 0.0001, costBasis: 'estimated' });
   });
 });
 
 describe('Codex API-key pricing (issue #1583)', () => {
   const tokens = { input: 1000, output: 500 };
-  const apiKey = { billingMode: 'api-key' as const, cacheSemantics: 'disjoint' as const };
+  const apiKey = {
+    billingMode: 'api-key' as const,
+    cacheSemantics: 'disjoint' as const,
+  };
 
   it('leaves an unknown Codex model unpriced on an API key, never a zero cost', () => {
-    expect(calculateExactMessageCost('gpt-future-unpriced', tokens, apiKey)).toEqual({
+    expect(
+      calculateExactMessageCost('gpt-future-unpriced', tokens, apiKey),
+    ).toEqual({
       totalCost: null,
       costBasis: 'unknown',
       pricingCoverage: 'none',
@@ -1764,33 +1933,96 @@ describe('applied model rates (issue #1782)', () => {
       version: 'v1',
     });
     // Absent rates stay null (unknown), never zero.
-    expect(appliedModelRate({ inputCostPerToken: 3e-6, outputCostPerToken: 15e-6 }, 'bundled'))
-      .toMatchObject({ cacheReadMicroUsdPerMtok: null, cacheCreationMicroUsdPerMtok: null, version: null });
+    expect(
+      appliedModelRate(
+        { inputCostPerToken: 3e-6, outputCostPerToken: 15e-6 },
+        'bundled',
+      ),
+    ).toMatchObject({
+      cacheReadMicroUsdPerMtok: null,
+      cacheCreationMicroUsdPerMtok: null,
+      version: null,
+    });
     expect(appliedModelRate(null, 'bundled')).toBeNull();
   });
 
-  it('resolves a price provenance to the catalog entry it names', () => {
+  it('returns the applied rate directly from calculateExactMessageCost', () => {
     registerProviderPricing({ 'claude-test-rate': rate });
-    expect(rateFromProvenance({ modelIdUsed: 'claude-test-rate', catalogVersion: 'v1' }))
-      .toMatchObject({ inputMicroUsdPerMtok: 3_000_000, source: 'openrouter', version: 'v1' });
-    expect(rateFromProvenance(undefined)).toBeNull();
+    expect(
+      calculateExactMessageCost(
+        'claude-test-rate',
+        { input: 100, output: 10 },
+        { billingMode: 'api-key', cacheSemantics: 'disjoint' },
+      ).appliedRate,
+    ).toMatchObject({
+      inputMicroUsdPerMtok: 3_000_000,
+      outputMicroUsdPerMtok: 15_000_000,
+      source: 'openrouter',
+      version: 'v1',
+    });
+
+    const low = providerSessionUsagePrice(
+      'antigravity',
+      'claude-haiku-5-5',
+      { input: 100_000, output: 10 },
+      'subscription',
+    );
+    expect(low.appliedRate).toMatchObject({
+      inputMicroUsdPerMtok: 100_000,
+      outputMicroUsdPerMtok: 500_000,
+      source: 'bundled',
+    });
+
+    const high = providerSessionUsagePrice(
+      'antigravity',
+      'claude-haiku-5-5',
+      { input: 100_001, output: 10 },
+      'subscription',
+    );
+    expect(high.appliedRate).toMatchObject({
+      inputMicroUsdPerMtok: 500_000,
+      outputMicroUsdPerMtok: 2_500_000,
+      source: 'bundled',
+    });
+
+    expect(
+      calculateExactMessageCost(
+        'claude-test-rate',
+        { input: 100, output: 10 },
+        { billingMode: 'api-key', providerReportedCost: 0.01 },
+      ).appliedRate,
+    ).toBeUndefined();
   });
 
   it('recomputes cost from the stored rate', () => {
     const stored = appliedModelRate(rate, 'bundled');
     if (stored === null) throw new Error('expected a stored rate');
     // 1000 input at $3/M + 100 output at $15/M + 500 cache reads at $0.30/M.
-    expect(costMicroUsdFromRate(stored, { input: 1000, output: 100, cacheHit: 500 })).toBe(4_650);
+    expect(
+      costMicroUsdFromRate(stored, { input: 1000, output: 100, cacheHit: 500 }),
+    ).toBe(4_650);
   });
 
   it('returns null unless every used bucket has a rate', () => {
-    const stored = appliedModelRate({ inputCostPerToken: 1e-6, outputCostPerToken: 2e-6 }, 'bundled');
+    const stored = appliedModelRate(
+      { inputCostPerToken: 1e-6, outputCostPerToken: 2e-6 },
+      'bundled',
+    );
     if (stored === null) throw new Error('expected a stored rate');
     expect(costMicroUsdFromRate(stored, { input: 10, output: 10 })).toBe(30);
     // A cache read with no stored read rate is unknown, not free.
-    expect(costMicroUsdFromRate(stored, { input: 10, output: 10, cacheHit: 5 })).toBeNull();
+    expect(
+      costMicroUsdFromRate(stored, { input: 10, output: 10, cacheHit: 5 }),
+    ).toBeNull();
     // The one-hour cache-write subset has no stored rate at all.
-    expect(costMicroUsdFromRate(stored, { input: 10, output: 10, cacheCreation: 5, cacheCreation1h: 5 })).toBeNull();
+    expect(
+      costMicroUsdFromRate(stored, {
+        input: 10,
+        output: 10,
+        cacheCreation: 5,
+        cacheCreation1h: 5,
+      }),
+    ).toBeNull();
   });
 
   it('validates the stored shape at the boundary', () => {
@@ -1803,9 +2035,20 @@ describe('applied model rates (issue #1782)', () => {
       version: null,
     };
     expect(appliedModelRateSchema.safeParse(valid).success).toBe(true);
-    expect(appliedModelRateSchema.safeParse({ ...valid, inputMicroUsdPerMtok: 1.5 }).success).toBe(false);
-    expect(appliedModelRateSchema.safeParse({ ...valid, inputMicroUsdPerMtok: -1 }).success).toBe(false);
-    expect(appliedModelRateSchema.safeParse({ ...valid, source: 'provider' }).success).toBe(false);
-    expect(appliedModelRateSchema.safeParse({ ...valid, extra: 1 }).success).toBe(false);
+    expect(
+      appliedModelRateSchema.safeParse({ ...valid, inputMicroUsdPerMtok: 1.5 })
+        .success,
+    ).toBe(false);
+    expect(
+      appliedModelRateSchema.safeParse({ ...valid, inputMicroUsdPerMtok: -1 })
+        .success,
+    ).toBe(false);
+    expect(
+      appliedModelRateSchema.safeParse({ ...valid, source: 'provider' })
+        .success,
+    ).toBe(false);
+    expect(
+      appliedModelRateSchema.safeParse({ ...valid, extra: 1 }).success,
+    ).toBe(false);
   });
 });

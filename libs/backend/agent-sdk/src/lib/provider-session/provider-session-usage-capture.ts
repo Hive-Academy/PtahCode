@@ -11,7 +11,6 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SessionStatsEntry } from '@ptah-extension/shared';
 import type { ProviderUsage } from '@ptah-extension/provider-session-contracts';
-import { rateFromProvenance } from '@ptah-extension/shared';
 import {
   parseSessionUsageContribution,
   usdToMicroUsd,
@@ -104,7 +103,7 @@ export function providerSessionUsageContribution(
         costAuthority,
         costBasis,
         // The rate this turn was priced with, kept with the row (issue #1782).
-        rate: rateFromProvenance(turnPrice.priceProvenance),
+        rate: turnPrice.appliedRate ?? null,
       },
     ],
     totalCostMicroUsd: knownCostMicroUsd,

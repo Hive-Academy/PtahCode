@@ -7,7 +7,6 @@ import {
   MAX_OUTCOME_EFFORT_LENGTH,
   laneFamilyOf,
   normalizeWorkspaceRoot,
-  rateFromProvenance,
   SessionId,
 } from '@ptah-extension/shared';
 import type {
@@ -464,14 +463,7 @@ export function recordLaneUsageOutcome(
               costAuthority,
               ...(agy && { costBasis }),
               // The rate this row was priced with, kept with the row (issue #1782).
-              ...(price?.priceProvenance
-                ? {
-                    rate: rateFromProvenance(
-                      price.priceProvenance,
-                      usage?.contextTokens,
-                    ),
-                  }
-                : {}),
+              ...(price?.appliedRate ? { rate: price.appliedRate } : {}),
             },
           ],
       totalCostMicroUsd: knownCostMicroUsd,

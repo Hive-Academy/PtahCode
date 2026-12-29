@@ -973,12 +973,14 @@ export class SessionStatsRepository {
          cost_basis=CASE WHEN excluded.known_cost_micro_usd IS NULL
            THEN COALESCE(session_usage_turns.cost_basis, excluded.cost_basis) ELSE excluded.cost_basis END,
          source=excluded.source,
-        pricing_version=excluded.pricing_version,
-        input_rate_micro_usd_per_mtok=COALESCE(excluded.input_rate_micro_usd_per_mtok,session_usage_turns.input_rate_micro_usd_per_mtok),
-        output_rate_micro_usd_per_mtok=COALESCE(excluded.output_rate_micro_usd_per_mtok,session_usage_turns.output_rate_micro_usd_per_mtok),
-        cache_read_rate_micro_usd_per_mtok=COALESCE(excluded.cache_read_rate_micro_usd_per_mtok,session_usage_turns.cache_read_rate_micro_usd_per_mtok),
-        cache_creation_rate_micro_usd_per_mtok=COALESCE(excluded.cache_creation_rate_micro_usd_per_mtok,session_usage_turns.cache_creation_rate_micro_usd_per_mtok),
-        pricing_source=COALESCE(excluded.pricing_source,session_usage_turns.pricing_source),
+        pricing_version=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.pricing_version
+          WHEN session_usage_turns.pricing_source IS NOT NULL THEN session_usage_turns.pricing_version
+          ELSE excluded.pricing_version END,
+        input_rate_micro_usd_per_mtok=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.input_rate_micro_usd_per_mtok ELSE session_usage_turns.input_rate_micro_usd_per_mtok END,
+        output_rate_micro_usd_per_mtok=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.output_rate_micro_usd_per_mtok ELSE session_usage_turns.output_rate_micro_usd_per_mtok END,
+        cache_read_rate_micro_usd_per_mtok=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.cache_read_rate_micro_usd_per_mtok ELSE session_usage_turns.cache_read_rate_micro_usd_per_mtok END,
+        cache_creation_rate_micro_usd_per_mtok=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.cache_creation_rate_micro_usd_per_mtok ELSE session_usage_turns.cache_creation_rate_micro_usd_per_mtok END,
+        pricing_source=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.pricing_source ELSE session_usage_turns.pricing_source END,
         revision=excluded.revision,
         workspace_key=excluded.workspace_key, host=excluded.host,
         native_thread_id=excluded.native_thread_id, repository_id=excluded.repository_id,

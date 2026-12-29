@@ -974,7 +974,7 @@ describe('provider-limit-card.view-model', () => {
         inputMicroUsdPerMtok: 3_000_000,
         outputMicroUsdPerMtok: 15_000_000,
         cacheReadMicroUsdPerMtok: 300_000,
-        cacheCreationMicroUsdPerMtok: 3_750_000,
+        cacheCreationMicroUsdPerMtok: 1_875_000,
         source: 'openrouter' as const,
         version: 'or-1',
       };
@@ -1008,12 +1008,12 @@ describe('provider-limit-card.view-model', () => {
         key: 'rates:claude-sonnet-5-5',
         term: 'Pricing · claude-sonnet-5-5',
         value:
-          'In $3/M · Out $15/M · Cache read $0.3/M · Cache write $3.75/M · openrouter or-1',
+          'In $3/M · Out $15/M · Cache read $0.3/M · Cache write $1.875/M · openrouter or-1',
       });
       // Unknown buckets are left out, never shown as $0.
       expect(
         vm.details.find((item) => item.key === 'rates:gpt-6-sol')?.value,
-      ).toBe('Out $15/M · Cache read $0.3/M · Cache write $3.75/M');
+      ).toBe('Out $15/M · Cache read $0.3/M · Cache write $1.875/M');
       expect(vm.details.some((item) => item.key === 'rates')).toBe(false);
     });
 

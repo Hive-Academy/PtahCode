@@ -235,6 +235,83 @@ describe('SessionStatsRepository', () => {
     }
   });
 
+  it('updates rate columns, pricing_source, and pricing_version as one unit on conflict', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const readRow = () =>
+        store.raw
+          .prepare(
+            `SELECT input_rate_micro_usd_per_mtok, output_rate_micro_usd_per_mtok,
+              cache_read_rate_micro_usd_per_mtok, cache_creation_rate_micro_usd_per_mtok,
+              pricing_source, pricing_version
+             FROM session_usage_turns WHERE event_key = 'upsert-unit'`,
+          )
+          .get();
+
+      await repository.recordUsage({
+        ...contribution,
+        modelId: 'model-a',
+        eventKey: 'upsert-unit',
+        pricingVersion: 'v1',
+        rate: {
+          inputMicroUsdPerMtok: 3_000_000,
+          outputMicroUsdPerMtok: 15_000_000,
+          cacheReadMicroUsdPerMtok: 300_000,
+          cacheCreationMicroUsdPerMtok: 3_750_000,
+          source: 'bundled',
+          version: 'v1',
+        },
+      });
+
+      // A later revision with no rate preserves the earlier rate and its version.
+      await repository.recordUsage({
+        ...contribution,
+        modelId: 'model-a',
+        eventKey: 'upsert-unit',
+        revision: 2,
+        pricingVersion: null,
+        rate: null,
+      });
+      expect(readRow()).toEqual({
+        input_rate_micro_usd_per_mtok: 3_000_000,
+        output_rate_micro_usd_per_mtok: 15_000_000,
+        cache_read_rate_micro_usd_per_mtok: 300_000,
+        cache_creation_rate_micro_usd_per_mtok: 3_750_000,
+        pricing_source: 'bundled',
+        pricing_version: 'v1',
+      });
+
+      // A later revision with a new rate replaces all rate columns as one unit
+      // instead of keeping old nullable buckets from the prior card.
+      await repository.recordUsage({
+        ...contribution,
+        modelId: 'model-a',
+        eventKey: 'upsert-unit',
+        revision: 3,
+        pricingVersion: 'v2',
+        rate: {
+          inputMicroUsdPerMtok: 2_000_000,
+          outputMicroUsdPerMtok: 10_000_000,
+          cacheReadMicroUsdPerMtok: null,
+          cacheCreationMicroUsdPerMtok: null,
+          source: 'openrouter',
+          version: 'v2',
+        },
+      });
+      expect(readRow()).toEqual({
+        input_rate_micro_usd_per_mtok: 2_000_000,
+        output_rate_micro_usd_per_mtok: 10_000_000,
+        cache_read_rate_micro_usd_per_mtok: null,
+        cache_creation_rate_micro_usd_per_mtok: null,
+        pricing_source: 'openrouter',
+        pricing_version: 'v2',
+      });
+    } finally {
+      store.close();
+    }
+  });
+
   it('exposes a stored rate to the analytics valuation and keeps old rows rate-less', async () => {
     const store = openTestStore();
     try {

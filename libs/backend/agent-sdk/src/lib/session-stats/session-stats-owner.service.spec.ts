@@ -15,7 +15,11 @@
 
 import 'reflect-metadata';
 
-import type { ModelPricing } from '@ptah-extension/shared';
+import {
+  registerProviderPricing,
+  resetPricingMapForTesting,
+  type ModelPricing,
+} from '@ptah-extension/shared';
 import {
   SessionStatsOwnerService,
   resolveRunBase,
@@ -64,7 +68,12 @@ function run(
 
 function saved(
   total: number | null,
-  models: Record<string, Partial<Record<'input' | 'output' | 'cacheRead' | 'cacheCreation', number>> & { costUSD?: number | null }>,
+  models: Record<
+    string,
+    Partial<
+      Record<'input' | 'output' | 'cacheRead' | 'cacheCreation', number>
+    > & { costUSD?: number | null }
+  >,
 ): SavedCostState {
   return {
     totalCostUSD: total,
@@ -134,7 +143,9 @@ function loaders(p: SessionStatsPrefix | null): RunPreparationLoaders {
 }
 
 /** Prefix cost 10 whose transcript saved a running total of 10. */
-const SAVED_10 = saved(10, { [MODEL]: { input: 100, output: 10, cacheRead: 50 } });
+const SAVED_10 = saved(10, {
+  [MODEL]: { input: 100, output: 10, cacheRead: 50 },
+});
 
 describe('resolveRunBase', () => {
   it('restored when the first result covers every saved model in every class', () => {
@@ -190,10 +201,15 @@ describe('subtractRunBase', () => {
   });
 
   it('reported: unknown dollars on either side stay unknown', () => {
-    const unknownSaved: SavedCostState = { ...SAVED_10, hasUnknownModelCost: true };
+    const unknownSaved: SavedCostState = {
+      ...SAVED_10,
+      hasUnknownModelCost: true,
+    };
     expect(
-      subtractRunBase(run(13, [{ input: 130, output: 13, cacheRead: 50 }]), unknownSaved)
-        .totalCost,
+      subtractRunBase(
+        run(13, [{ input: 130, output: 13, cacheRead: 50 }]),
+        unknownSaved,
+      ).totalCost,
     ).toBeNull();
   });
 
@@ -206,7 +222,15 @@ describe('subtractRunBase', () => {
     const own = subtractRunBase(
       run(
         999,
-        [{ input: 130, output: 13, cacheRead: 150, costUSD: 999, pricing: rate }],
+        [
+          {
+            input: 130,
+            output: 13,
+            cacheRead: 150,
+            costUSD: 999,
+            pricing: rate,
+          },
+        ],
         { unreported: true },
       ),
       SAVED_10,
@@ -224,38 +248,93 @@ describe('subtractRunBase', () => {
 
 describe('SessionStatsOwnerService', () => {
   it('bounds a captured turn without a provisional estimate', () => {
-    const contributions: Array<{ coverageStartMs?: number | null; coverageEndMs?: number | null }> = [];
-    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
+    const contributions: Array<{
+      coverageStartMs?: number | null;
+      coverageEndMs?: number | null;
+    }> = [];
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push(value);
+      },
+    });
     const { generation } = owner.startNew(SESSION);
     owner.beginRun(SESSION, generation, 'run-bound', null);
     owner.replaceRun(SESSION, generation, 'run-bound', run(1));
     expect(contributions).toHaveLength(1);
     expect(contributions[0]?.coverageStartMs).not.toBeNull();
-    expect(contributions[0]?.coverageStartMs).toBeLessThanOrEqual(contributions[0]?.coverageEndMs ?? -1);
+    expect(contributions[0]?.coverageStartMs).toBeLessThanOrEqual(
+      contributions[0]?.coverageEndMs ?? -1,
+    );
   });
 
   it('retains the latest measured checkpoint when a turn aborts', () => {
-    const contributions: Array<{ missingReason?: string | null; models: readonly { inputTokens: number | null }[] }> = [];
-    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
+    const contributions: Array<{
+      missingReason?: string | null;
+      models: readonly { inputTokens: number | null }[];
+    }> = [];
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push(value);
+      },
+    });
     const { generation } = owner.startNew(SESSION);
-    owner.beginRun(SESSION, generation, 'run-aborted', null, { providerId: 'openrouter' });
-    owner.publishLive(SESSION, generation, 'run-aborted', [{ model: MODEL, inputTokens: 1, outputTokens: 10, cacheRead: 0, cacheCreation: 0, costUSD: 1 }]);
-    owner.publishLive(SESSION, generation, 'run-aborted', [{ model: MODEL, inputTokens: 2, outputTokens: 10, cacheRead: 0, cacheCreation: 0, costUSD: 1 }]);
+    owner.beginRun(SESSION, generation, 'run-aborted', null, {
+      providerId: 'openrouter',
+    });
+    owner.publishLive(SESSION, generation, 'run-aborted', [
+      {
+        model: MODEL,
+        inputTokens: 1,
+        outputTokens: 10,
+        cacheRead: 0,
+        cacheCreation: 0,
+        costUSD: 1,
+      },
+    ]);
+    owner.publishLive(SESSION, generation, 'run-aborted', [
+      {
+        model: MODEL,
+        inputTokens: 2,
+        outputTokens: 10,
+        cacheRead: 0,
+        cacheCreation: 0,
+        costUSD: 1,
+      },
+    ]);
     expect(contributions).toHaveLength(1);
     owner.markRunIncomplete(SESSION, generation, 'run-aborted');
-    expect(contributions.at(-1)).toMatchObject({ missingReason: 'aborted-before-result',
-      source: 'estimated', billable: false, providerId: 'openrouter', models: [{ inputTokens: 2 }] });
+    expect(contributions.at(-1)).toMatchObject({
+      missingReason: 'aborted-before-result',
+      source: 'estimated',
+      billable: false,
+      providerId: 'openrouter',
+      models: [{ inputTokens: 2 }],
+    });
   });
 
   it('forwards run dimensions for an SDK phase and defaults ordinary runs to session', () => {
-    const contributions: Array<{ phaseKind?: string | null; executorType?: string | null }> = [];
-    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
+    const contributions: Array<{
+      phaseKind?: string | null;
+      executorType?: string | null;
+    }> = [];
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push(value);
+      },
+    });
     const { generation } = owner.startNew(SESSION);
-    owner.beginRun(SESSION, generation, 'phase-run', null,
-      { phaseKind: 'implement', executorType: 'sdk-subagent' });
+    owner.beginRun(SESSION, generation, 'phase-run', null, {
+      phaseKind: 'implement',
+      executorType: 'sdk-subagent',
+    });
     owner.replaceRun(SESSION, generation, 'phase-run', run(1, [{ input: 10 }]));
     owner.beginRun(SESSION, generation, 'ordinary-run', null);
-    owner.replaceRun(SESSION, generation, 'ordinary-run', run(1, [{ input: 10 }]));
+    owner.replaceRun(
+      SESSION,
+      generation,
+      'ordinary-run',
+      run(1, [{ input: 10 }]),
+    );
     expect(contributions).toMatchObject([
       { phaseKind: 'implement', executorType: 'sdk-subagent' },
       { executorType: 'session' },
@@ -264,26 +343,63 @@ describe('SessionStatsOwnerService', () => {
   });
   it('sends an absolute run snapshot when accepted cumulative cost decreases', () => {
     const contributions: unknown[] = [];
-    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push(value);
+      },
+    });
     const { generation } = owner.startNew(SESSION);
     owner.beginRun(SESSION, generation, 'run-reprice', null);
-    const first = run(2, [{ input: 10, output: 0, costUSD: 2,
-      pricing: { inputCostPerToken: 0.2, outputCostPerToken: 0 } }], { unreported: true });
-    const repriced = run(1, [{ input: 20, output: 0, costUSD: 1,
-      pricing: { inputCostPerToken: 0.05, outputCostPerToken: 0 } }], { unreported: true });
-    expect(owner.replaceRun(SESSION, generation, 'run-reprice', first).outcome).toBe('accepted');
-    expect(owner.replaceRun(SESSION, generation, 'run-reprice', repriced)).toMatchObject({
-      outcome: 'accepted', runCostDecreased: true, turnCost: null,
+    const first = run(
+      2,
+      [
+        {
+          input: 10,
+          output: 0,
+          costUSD: 2,
+          pricing: { inputCostPerToken: 0.2, outputCostPerToken: 0 },
+        },
+      ],
+      { unreported: true },
+    );
+    const repriced = run(
+      1,
+      [
+        {
+          input: 20,
+          output: 0,
+          costUSD: 1,
+          pricing: { inputCostPerToken: 0.05, outputCostPerToken: 0 },
+        },
+      ],
+      { unreported: true },
+    );
+    expect(
+      owner.replaceRun(SESSION, generation, 'run-reprice', first).outcome,
+    ).toBe('accepted');
+    expect(
+      owner.replaceRun(SESSION, generation, 'run-reprice', repriced),
+    ).toMatchObject({
+      outcome: 'accepted',
+      runCostDecreased: true,
+      turnCost: null,
     });
     expect(contributions).toMatchObject([
       { totalCostMicroUsd: 2_000_000 },
-      { runCostSnapshot: true, totalCostMicroUsd: 1_000_000,
-        models: [{ inputTokens: 10, knownCostMicroUsd: 1_000_000 }] },
+      {
+        runCostSnapshot: true,
+        totalCostMicroUsd: 1_000_000,
+        models: [{ inputTokens: 10, knownCostMicroUsd: 1_000_000 }],
+      },
     ]);
   });
   it('keeps the applied rate on each accepted model row (issue #1782)', () => {
     const contributions: unknown[] = [];
-    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push(value);
+      },
+    });
     const { generation } = owner.startNew(SESSION);
     owner.beginRun(SESSION, generation, 'run-rate', null);
     const rate: ModelPricing = {
@@ -293,45 +409,148 @@ describe('SessionStatsOwnerService', () => {
       cacheCreationCostPerToken: 3.75e-6,
       catalogVersion: 'v1',
     };
-    owner.replaceRun(SESSION, generation, 'run-rate',
-      run(2, [{ model: 'zz-rated', input: 10, costUSD: 2, pricing: rate }], { unreported: true }));
-    expect(contributions).toMatchObject([{
-      pricingVersion: 'v1',
-      models: [{
-        modelId: 'zz-rated',
-        rate: {
-          inputMicroUsdPerMtok: 3_000_000,
-          outputMicroUsdPerMtok: 15_000_000,
-          cacheReadMicroUsdPerMtok: 300_000,
-          cacheCreationMicroUsdPerMtok: 3_750_000,
-          source: 'bundled',
-          version: 'v1',
+    owner.replaceRun(
+      SESSION,
+      generation,
+      'run-rate',
+      run(2, [{ model: 'zz-rated', input: 10, costUSD: 2, pricing: rate }], {
+        unreported: true,
+      }),
+    );
+    expect(contributions).toMatchObject([
+      {
+        pricingVersion: 'v1',
+        models: [
+          {
+            modelId: 'zz-rated',
+            rate: {
+              inputMicroUsdPerMtok: 3_000_000,
+              outputMicroUsdPerMtok: 15_000_000,
+              cacheReadMicroUsdPerMtok: 300_000,
+              cacheCreationMicroUsdPerMtok: 3_750_000,
+              source: 'bundled',
+              version: 'v1',
+            },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('labels a dated, prefixed, or mixed-case runtime-priced model as openrouter', () => {
+    registerProviderPricing({
+      'claude-sonnet-4-6': {
+        inputCostPerToken: 3e-6,
+        outputCostPerToken: 15e-6,
+        catalogVersion: 'or-2',
+      },
+    });
+    try {
+      const contributions: unknown[] = [];
+      const owner = new SessionStatsOwnerService({
+        recordUsage: (value) => {
+          contributions.push(value);
         },
-      }],
-    }]);
+      });
+      const { generation } = owner.startNew(SESSION);
+      owner.beginRun(SESSION, generation, 'run-runtime-alias', null);
+      owner.replaceRun(
+        SESSION,
+        generation,
+        'run-runtime-alias',
+        run(
+          2,
+          [
+            {
+              model: 'anthropic/Claude-Sonnet-4-6-20251101',
+              input: 10,
+              costUSD: 2,
+              pricing: {
+                inputCostPerToken: 3e-6,
+                outputCostPerToken: 15e-6,
+                catalogVersion: 'or-2',
+              },
+            },
+          ],
+          { unreported: true },
+        ),
+      );
+      expect(contributions).toMatchObject([
+        {
+          models: [
+            {
+              modelId: 'anthropic/Claude-Sonnet-4-6-20251101',
+              rate: {
+                inputMicroUsdPerMtok: 3_000_000,
+                outputMicroUsdPerMtok: 15_000_000,
+                source: 'openrouter',
+                version: 'or-2',
+              },
+            },
+          ],
+        },
+      ]);
+    } finally {
+      resetPricingMapForTesting();
+    }
   });
 
   it('attributes accepted usage to the effective provider', () => {
     const contributions: unknown[] = [];
-    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push(value);
+      },
+    });
     const { generation } = owner.startNew(SESSION);
-    owner.beginRun(SESSION, generation, 'run-provider', null, { providerId: 'openrouter' });
-    owner.replaceRun(SESSION, generation, 'run-provider', run(1, [{ input: 10 }]));
-    expect(contributions).toMatchObject([{ providerId: 'openrouter', totalCostMicroUsd: 1000000 }]);
-
+    owner.beginRun(SESSION, generation, 'run-provider', null, {
+      providerId: 'openrouter',
+    });
+    owner.replaceRun(
+      SESSION,
+      generation,
+      'run-provider',
+      run(1, [{ input: 10 }]),
+    );
+    expect(contributions).toMatchObject([
+      { providerId: 'openrouter', totalCostMicroUsd: 1000000 },
+    ]);
   });
 
   it('copies the run billing mode and owner onto each accepted turn (issue #1583)', () => {
     const contributions: Array<Record<string, unknown>> = [];
-    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push({ ...value }); } });
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push({ ...value });
+      },
+    });
     const { generation } = owner.startNew(SESSION);
-    owner.beginRun(SESSION, generation, 'run-api-key', null,
-      { providerId: 'anthropic', billingMode: 'api-key', ownerKey: 'anthropic#credential:abc' });
-    owner.replaceRun(SESSION, generation, 'run-api-key', run(1, [{ input: 10 }]));
-    owner.beginRun(SESSION, generation, 'run-subscription', null, { billingMode: 'subscription' });
-    owner.replaceRun(SESSION, generation, 'run-subscription', run(1, [{ input: 10 }]));
+    owner.beginRun(SESSION, generation, 'run-api-key', null, {
+      providerId: 'anthropic',
+      billingMode: 'api-key',
+      ownerKey: 'anthropic#credential:abc',
+    });
+    owner.replaceRun(
+      SESSION,
+      generation,
+      'run-api-key',
+      run(1, [{ input: 10 }]),
+    );
+    owner.beginRun(SESSION, generation, 'run-subscription', null, {
+      billingMode: 'subscription',
+    });
+    owner.replaceRun(
+      SESSION,
+      generation,
+      'run-subscription',
+      run(1, [{ input: 10 }]),
+    );
     expect(contributions).toMatchObject([
-      { billingMode: 'api-key', ownerKey: 'anthropic#credential:abc', providerId: 'anthropic' },
+      {
+        billingMode: 'api-key',
+        ownerKey: 'anthropic#credential:abc',
+        providerId: 'anthropic',
+      },
       { billingMode: 'subscription' },
     ]);
     expect(contributions[1]).not.toHaveProperty('ownerKey');
@@ -339,7 +558,11 @@ describe('SessionStatsOwnerService', () => {
 
   it('keeps the contribution shape unchanged for a run without billing metadata', () => {
     const contributions: Array<Record<string, unknown>> = [];
-    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push({ ...value }); } });
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push({ ...value });
+      },
+    });
     const { generation } = owner.startNew(SESSION);
     owner.beginRun(SESSION, generation, 'run-plain', null);
     owner.replaceRun(SESSION, generation, 'run-plain', run(1, [{ input: 10 }]));
@@ -350,20 +573,46 @@ describe('SessionStatsOwnerService', () => {
 
   it('does not capture an accepted zero-only result', () => {
     const contributions: unknown[] = [];
-    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
+    const owner = new SessionStatsOwnerService({
+      recordUsage: (value) => {
+        contributions.push(value);
+      },
+    });
     const { generation } = owner.startNew(SESSION);
     owner.beginRun(SESSION, generation, 'run-zero', null);
-    const zero = run(0, [{ input: 0, output: 0, cacheRead: 0, cacheCreation: 0 }]);
-    expect(owner.replaceRun(SESSION, generation, 'run-zero', zero).outcome).toBe('accepted');
+    const zero = run(0, [
+      { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
+    ]);
+    expect(
+      owner.replaceRun(SESSION, generation, 'run-zero', zero).outcome,
+    ).toBe('accepted');
     expect(contributions).toHaveLength(0);
   });
 
   it('keeps accepted results flowing when the usage sink fails', () => {
-    const owner = new SessionStatsOwnerService({ recordUsage: () => { throw new Error('disk unavailable'); } });
+    const owner = new SessionStatsOwnerService({
+      recordUsage: () => {
+        throw new Error('disk unavailable');
+      },
+    });
     const { generation } = owner.startNew(SESSION);
     owner.beginRun(SESSION, generation, 'run-sink-failure', null);
-    expect(owner.replaceRun(SESSION, generation, 'run-sink-failure', run(1, [{ input: 10 }])).outcome).toBe('accepted');
-    expect(owner.replaceRun(SESSION, generation, 'run-sink-failure', run(2, [{ input: 20 }])).outcome).toBe('accepted');
+    expect(
+      owner.replaceRun(
+        SESSION,
+        generation,
+        'run-sink-failure',
+        run(1, [{ input: 10 }]),
+      ).outcome,
+    ).toBe('accepted');
+    expect(
+      owner.replaceRun(
+        SESSION,
+        generation,
+        'run-sink-failure',
+        run(2, [{ input: 20 }]),
+      ).outcome,
+    ).toBe('accepted');
     expect(owner.snapshot(SESSION)?.tokens.input).toBe(20);
   });
 
@@ -425,7 +674,10 @@ describe('SessionStatsOwnerService', () => {
       const first = run(1, [{ input: 10 }]);
       const last = run(2, [{ input: 20 }]);
 
-      expect(owner.replaceRun(SESSION, prep.generation, 'run-1', first).snapshot?.turnCount).toBe(5);
+      expect(
+        owner.replaceRun(SESSION, prep.generation, 'run-1', first).snapshot
+          ?.turnCount,
+      ).toBe(5);
       const ignored = owner.replaceRun(
         SESSION,
         prep.generation,
@@ -434,9 +686,17 @@ describe('SessionStatsOwnerService', () => {
       );
       expect(ignored.outcome).toBe('ignored-error');
       expect(ignored.snapshot?.turnCount).toBe(6);
-      expect(owner.replaceRun(SESSION, prep.generation, 'run-1', last).snapshot?.turnCount).toBe(7);
+      expect(
+        owner.replaceRun(SESSION, prep.generation, 'run-1', last).snapshot
+          ?.turnCount,
+      ).toBe(7);
 
-      const duplicate = owner.replaceRun(SESSION, prep.generation, 'run-1', last);
+      const duplicate = owner.replaceRun(
+        SESSION,
+        prep.generation,
+        'run-1',
+        last,
+      );
       expect(duplicate.outcome).toBe('duplicate');
       expect(duplicate.snapshot?.turnCount).toBe(7);
     });
@@ -446,26 +706,45 @@ describe('SessionStatsOwnerService', () => {
       ['rejected-non-monotonic', run(0, [{ input: 0 }])],
     ])('counts a %s result as a prompt', async (outcome, rejected) => {
       const { owner, prep } = await resumedRun(prefix(0, { turnCount: 4 }));
-      owner.replaceRun(SESSION, prep.generation, 'run-1', run(1, [{ input: 10 }]));
+      owner.replaceRun(
+        SESSION,
+        prep.generation,
+        'run-1',
+        run(1, [{ input: 10 }]),
+      );
 
-      const result = owner.replaceRun(SESSION, prep.generation, 'run-1', rejected);
+      const result = owner.replaceRun(
+        SESSION,
+        prep.generation,
+        'run-1',
+        rejected,
+      );
       expect(result.outcome).toBe(outcome);
       expect(result.snapshot?.turnCount).toBe(6);
       expect(result.snapshot?.totalCost).toBe(1);
     });
 
     it('does not count a duplicate result twice', async () => {
-      const { owner, prep, offer } = await resumedRun(prefix(0, { turnCount: 4 }));
+      const { owner, prep, offer } = await resumedRun(
+        prefix(0, { turnCount: 4 }),
+      );
       offer(run(1, [{ input: 10 }]));
       const second = run(2, [{ input: 20 }]);
       offer(second);
-      const duplicate = owner.replaceRun(SESSION, prep.generation, 'run-1', second);
+      const duplicate = owner.replaceRun(
+        SESSION,
+        prep.generation,
+        'run-1',
+        second,
+      );
       expect(duplicate.outcome).toBe('duplicate');
       expect(duplicate.snapshot?.turnCount).toBe(6);
     });
 
     it('keeps an in-flight live estimate out of the completed turn count', async () => {
-      const { owner, prep, offer } = await resumedRun(prefix(0, { turnCount: 4 }));
+      const { owner, prep, offer } = await resumedRun(
+        prefix(0, { turnCount: 4 }),
+      );
       offer(run(1, [{ input: 10 }]));
       offer(run(2, [{ input: 20 }]));
       const live = owner.publishLive(
@@ -481,7 +760,11 @@ describe('SessionStatsOwnerService', () => {
 
     it('omits turn count after an unattributed result, including live estimates', async () => {
       const { owner, prep } = await resumedRun(prefix(0, { turnCount: 4 }));
-      const incomplete = owner.markRunIncomplete(SESSION, prep.generation, 'run-1');
+      const incomplete = owner.markRunIncomplete(
+        SESSION,
+        prep.generation,
+        'run-1',
+      );
       expect(incomplete).not.toBeNull();
       expect('turnCount' in (incomplete ?? {})).toBe(false);
       const live = owner.publishLive(
@@ -496,7 +779,9 @@ describe('SessionStatsOwnerService', () => {
     });
 
     it('retains the unattributed completed turn when a later result restores coverage', async () => {
-      const { owner, prep, offer } = await resumedRun(prefix(0, { turnCount: 4 }));
+      const { owner, prep, offer } = await resumedRun(
+        prefix(0, { turnCount: 4 }),
+      );
       offer(run(1, [{ input: 10 }]));
       owner.markRunIncomplete(SESSION, prep.generation, 'run-1');
       expect(offer(run(3, [{ input: 30 }]))?.turnCount).toBe(7);
@@ -510,7 +795,9 @@ describe('SessionStatsOwnerService', () => {
     });
 
     it('restored: prefix 10, cost-state 10, R1 13 -> 13, then 15 -> 15', async () => {
-      const { offer } = await resumedRun(prefix(10, { savedCostState: SAVED_10 }));
+      const { offer } = await resumedRun(
+        prefix(10, { savedCostState: SAVED_10 }),
+      );
       expect(
         offer(run(13, [{ input: 130, output: 13, cacheRead: 50 }]))?.totalCost,
       ).toBe(13);
@@ -520,7 +807,9 @@ describe('SessionStatsOwnerService', () => {
     });
 
     it('reset: prefix 10, cost-state 10, R1 3 -> 13', async () => {
-      const { offer } = await resumedRun(prefix(10, { savedCostState: SAVED_10 }));
+      const { offer } = await resumedRun(
+        prefix(10, { savedCostState: SAVED_10 }),
+      );
       expect(offer(run(3, [{ input: 30, output: 3 }]))?.totalCost).toBe(13);
     });
 
@@ -534,9 +823,11 @@ describe('SessionStatsOwnerService', () => {
     it('snapshot is null while the prefix read is pending, then publishes the prefix', async () => {
       const owner = new SessionStatsOwnerService();
       let finish: (p: SessionStatsPrefix | null) => void = () => undefined;
-      const pendingPrefix = new Promise<SessionStatsPrefix | null>((resolve) => {
-        finish = resolve;
-      });
+      const pendingPrefix = new Promise<SessionStatsPrefix | null>(
+        (resolve) => {
+          finish = resolve;
+        },
+      );
       const preparing = owner.prepareRun(SESSION, {
         loadPrefix: () => pendingPrefix,
         loadSavedCostState: async () => null,
@@ -562,7 +853,9 @@ describe('SessionStatsOwnerService', () => {
     });
 
     it('restored with a model new in R1 still subtracts the saved state', async () => {
-      const { offer } = await resumedRun(prefix(10, { savedCostState: SAVED_10 }));
+      const { offer } = await resumedRun(
+        prefix(10, { savedCostState: SAVED_10 }),
+      );
       const snapshot = offer(
         run(14, [
           { input: 130, output: 13, cacheRead: 50, costUSD: 13 },
@@ -573,7 +866,9 @@ describe('SessionStatsOwnerService', () => {
     });
 
     it('R1 below the cost-state in one class only is a reset', async () => {
-      const { offer } = await resumedRun(prefix(10, { savedCostState: SAVED_10 }));
+      const { offer } = await resumedRun(
+        prefix(10, { savedCostState: SAVED_10 }),
+      );
       expect(
         offer(run(13, [{ input: 130, output: 13, cacheRead: 49 }]))?.totalCost,
       ).toBe(23);
@@ -1422,7 +1717,10 @@ describe('SessionStatsOwnerService.replaceRun turnCost (TASK_2026_575)', () => {
   // duplicates. A mid-run rate drop must never freeze the snapshot: the run's
   // total is priced at the rate card in force at its latest accepted result.
   describe('a mid-run rate drop on an unreported run never freezes the snapshot', () => {
-    const R1: ModelPricing = { inputCostPerToken: 0.01, outputCostPerToken: 0.1 };
+    const R1: ModelPricing = {
+      inputCostPerToken: 0.01,
+      outputCostPerToken: 0.1,
+    };
     const R2: ModelPricing = {
       inputCostPerToken: 0.005,
       outputCostPerToken: 0.05,
@@ -1500,7 +1798,11 @@ describe('SessionStatsOwnerService.replaceRun turnCost (TASK_2026_575)', () => {
       const first = offer(unreported(R1, 200, 20)); // $4
       const cheaper = offer(unreported(R2, 200, 20)); // same tokens, $2
       const dearer = offer(
-        unreported({ inputCostPerToken: 0.02, outputCostPerToken: 0.2 }, 200, 20),
+        unreported(
+          { inputCostPerToken: 0.02, outputCostPerToken: 0.2 },
+          200,
+          20,
+        ),
       ); // same tokens, $8
 
       for (const repriced of [cheaper, dearer]) {
@@ -1616,7 +1918,11 @@ describe('SessionStatsOwnerService live estimate (TASK_2026_626)', () => {
   }
 
   describe('cache projection', () => {
-    const estimate = { ttl: '1h' as const, lastRequestAt: 100, expiresAt: 3_600_100 };
+    const estimate = {
+      ttl: '1h' as const,
+      lastRequestAt: 100,
+      expiresAt: 3_600_100,
+    };
 
     it('retains TTL separately and advances revision only on visible changes', () => {
       const { owner, gen } = liveOwner();
@@ -1626,9 +1932,13 @@ describe('SessionStatsOwnerService live estimate (TASK_2026_626)', () => {
       expect(owner.setCacheEstimate(SESSION, 'run-1', null, '1h')).toBe(false);
       expect(owner.getCacheTtl(SESSION, 'run-1')).toBe('1h');
       expect(owner.snapshot(SESSION)).toBe(before);
-      expect(owner.setCacheEstimate(SESSION, 'run-1', estimate, '1h')).toBe(true);
+      expect(owner.setCacheEstimate(SESSION, 'run-1', estimate, '1h')).toBe(
+        true,
+      );
       expect(owner.snapshot(SESSION)?.cache).toEqual(estimate);
-      expect(owner.setCacheEstimate(SESSION, 'run-1', estimate, '5m')).toBe(false);
+      expect(owner.setCacheEstimate(SESSION, 'run-1', estimate, '5m')).toBe(
+        false,
+      );
       expect(owner.getCacheTtl(SESSION, 'run-1')).toBe('5m');
       expect(owner.setIdleCompactAt(SESSION, 'run-1', 500)).toBe(true);
       expect(owner.snapshot(SESSION)?.cache?.idleCompactAt).toBe(500);
@@ -1642,10 +1952,14 @@ describe('SessionStatsOwnerService live estimate (TASK_2026_626)', () => {
 
     it('fences unknown and replaced runs while preserving state across rekey', () => {
       const { owner, gen } = liveOwner();
-      expect(owner.setCacheEstimate(SESSION, 'missing', estimate, '1h')).toBe(false);
+      expect(owner.setCacheEstimate(SESSION, 'missing', estimate, '1h')).toBe(
+        false,
+      );
       expect(owner.getCacheTtl(SESSION, 'missing')).toBeNull();
       owner.rebind(SESSION, 'rekeyed', gen);
-      expect(owner.setCacheEstimate('rekeyed', 'run-1', estimate, '1h')).toBe(true);
+      expect(owner.setCacheEstimate('rekeyed', 'run-1', estimate, '1h')).toBe(
+        true,
+      );
       expect(owner.snapshot('rekeyed')?.cache).toEqual(estimate);
       owner.startNew('rekeyed');
       expect(owner.setIdleCompactAt('rekeyed', 'run-1', 500)).toBe(false);
@@ -1657,13 +1971,20 @@ describe('SessionStatsOwnerService live estimate (TASK_2026_626)', () => {
       const owner = new SessionStatsOwnerService();
       let finishRead: ((value: SessionStatsPrefix) => void) | undefined;
       const preparation = owner.prepareRun(SESSION, {
-        loadPrefix: () => new Promise<SessionStatsPrefix>((resolve) => { finishRead = resolve; }),
+        loadPrefix: () =>
+          new Promise<SessionStatsPrefix>((resolve) => {
+            finishRead = resolve;
+          }),
         loadSavedCostState: async () => null,
       });
       const generation = owner.leaseOf(SESSION)?.generation;
       expect(generation).toBeDefined();
-      expect(owner.beginRun(SESSION, generation ?? -1, 'run-1', null)).toBe(true);
-      expect(owner.setCacheEstimate(SESSION, 'run-1', estimate, '1h')).toBe(true);
+      expect(owner.beginRun(SESSION, generation ?? -1, 'run-1', null)).toBe(
+        true,
+      );
+      expect(owner.setCacheEstimate(SESSION, 'run-1', estimate, '1h')).toBe(
+        true,
+      );
       expect(owner.snapshot(SESSION)).toBeNull();
       finishRead?.(prefix(1));
       await preparation;
@@ -1693,7 +2014,9 @@ describe('SessionStatsOwnerService live estimate (TASK_2026_626)', () => {
 
       expect(lease && owner.release(lease)).toBe(true);
       expect(watcher.released[0]?.cache).toEqual(estimate);
-      expect(watcher.released[0]?.revision).toBeGreaterThan(before?.revision ?? Infinity);
+      expect(watcher.released[0]?.revision).toBeGreaterThan(
+        before?.revision ?? Infinity,
+      );
     });
   });
 
@@ -1741,7 +2064,12 @@ describe('SessionStatsOwnerService live estimate (TASK_2026_626)', () => {
   it('a later cumulative result replaces the estimate instead of adding to it', () => {
     const { owner, gen } = liveOwner();
     owner.replaceRun(SESSION, gen, 'run-1', run(10, [{ input: 100 }]));
-    owner.publishLive(SESSION, gen, 'run-1', estimate([{ input: 50, costUSD: 5 }]));
+    owner.publishLive(
+      SESSION,
+      gen,
+      'run-1',
+      estimate([{ input: 50, costUSD: 5 }]),
+    );
     owner.clearProvisional(SESSION, gen, 'run-1');
     const second = owner.replaceRun(
       SESSION,
@@ -1792,8 +2120,10 @@ describe('SessionStatsOwnerService live estimate (TASK_2026_626)', () => {
         return r.snapshot;
       };
       let returned: Snapshot = null;
-      if (exit === 'accepted') returned = offer(run(15, [{ input: 150 }]), exit);
-      if (exit === 'duplicate') returned = offer(run(10, [{ input: 100 }]), exit);
+      if (exit === 'accepted')
+        returned = offer(run(15, [{ input: 150 }]), exit);
+      if (exit === 'duplicate')
+        returned = offer(run(10, [{ input: 100 }]), exit);
       if (exit === 'rejected-non-monotonic') {
         returned = offer(run(5, [{ input: 50 }]), exit);
       }
@@ -1845,7 +2175,10 @@ describe('SessionStatsOwnerService live estimate (TASK_2026_626)', () => {
       SESSION,
       gen,
       'run-1',
-      estimate([{ input: 7, costUSD: 1 }, { model: OTHER_MODEL, output: -1 }]),
+      estimate([
+        { input: 7, costUSD: 1 },
+        { model: OTHER_MODEL, output: -1 },
+      ]),
     );
 
     expect(live?.provisional).toBe(true);

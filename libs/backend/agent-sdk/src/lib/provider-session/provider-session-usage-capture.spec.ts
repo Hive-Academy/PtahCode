@@ -160,26 +160,21 @@ it('keeps the rate that priced the turn on its row (issue #1782)', () => {
     },
   });
   try {
+    const ledger = new ProviderSessionUsageLedger(
+      'session',
+      'subscription',
+      false,
+      {
+        profile: 'antigravity',
+      },
+    );
+    const usage = { inputTokens: 100, outputTokens: 10 };
     const event = providerSessionUsageContribution({
       sessionId: 'session',
       providerId: 'antigravity',
       model: 'zz-capture-rate',
-      usage: { inputTokens: 100, outputTokens: 10 },
-      recorded: {
-        runId: 'run',
-        runTurn: 1,
-        revision: 1,
-        billingMode: 'subscription',
-        turnPrice: {
-          totalCost: 0.0003,
-          costBasis: 'covered-by-subscription',
-          pricingCoverage: 'full',
-          priceProvenance: {
-            modelIdUsed: 'zz-capture-rate',
-            catalogVersion: 'v9',
-          },
-        },
-      },
+      usage,
+      recorded: ledger.record('zz-capture-rate', usage, 1, undefined),
       startedAtMs: 10,
       endedAtMs: 20,
     });
@@ -202,6 +197,55 @@ it('keeps the rate that priced the turn on its row (issue #1782)', () => {
     resetPricingMapForTesting();
   }
 });
+
+it.each([
+  {
+    inputTokens: 100_000,
+    expectedCostMicroUsd: 10_000,
+    inputRate: 100_000,
+    outputRate: 500_000,
+  },
+  {
+    inputTokens: 100_001,
+    expectedCostMicroUsd: 50_000,
+    inputRate: 500_000,
+    outputRate: 2_500_000,
+  },
+])(
+  'stores the Haiku 5.5 tier applied at $inputTokens input tokens with no contextTokens',
+  ({ inputTokens, expectedCostMicroUsd, inputRate, outputRate }) => {
+    const ledger = new ProviderSessionUsageLedger(
+      'session',
+      'subscription',
+      false,
+      {
+        profile: 'antigravity',
+      },
+    );
+    const usage = { inputTokens, outputTokens: 0 };
+    const event = providerSessionUsageContribution({
+      sessionId: 'session',
+      providerId: 'antigravity',
+      model: 'claude-haiku-5-5',
+      usage,
+      recorded: ledger.record('claude-haiku-5-5', usage, 1, undefined),
+      startedAtMs: 10,
+      endedAtMs: 20,
+    });
+    expect(event).toMatchObject({
+      models: [
+        {
+          knownCostMicroUsd: expectedCostMicroUsd,
+          rate: {
+            inputMicroUsdPerMtok: inputRate,
+            outputMicroUsdPerMtok: outputRate,
+            source: 'bundled',
+          },
+        },
+      ],
+    });
+  },
+);
 
 it('persists explicit Gemini basis, launch owner and replay identity through the sink boundary', () => {
   const target = sink(async () => totals);

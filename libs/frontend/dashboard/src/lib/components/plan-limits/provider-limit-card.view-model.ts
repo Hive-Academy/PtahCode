@@ -739,7 +739,7 @@ function apiSpendCard(
 function formatRateUsd(microUsdPerMtok: number): string {
   const usd = microUsdPerMtok / 1_000_000;
   if (usd === 0) return '$0';
-  if (usd >= 1) return `$${usd.toFixed(2).replace(/\.?0+$/, '')}`;
+  if (usd >= 1) return `$${usd.toFixed(4).replace(/\.?0+$/, '')}`;
   return `$${Number(usd.toPrecision(3))}`;
 }
 
