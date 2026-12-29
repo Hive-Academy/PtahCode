@@ -588,7 +588,7 @@ describe('SessionStreamPump & SessionLifecycleManager — bot send admission (R1
           tabId: TAB,
           realSessionId: null,
           botRunId: ACTIVE_RUN_ID,
-          previousEndPending: false,
+          previousEndRetirementId: null,
           turnInFlight: true,
         },
       ]);
@@ -646,10 +646,10 @@ describe('SessionStreamPump & SessionLifecycleManager — bot send admission (R1
       });
       await h.iterator.next();
 
-      expect(dispatches.map((d) => d.previousEndPending)).toEqual([
-        false,
-        true,
-        false,
+      expect(dispatches.map((d) => d.previousEndRetirementId)).toEqual([
+        null,
+        'msg-a',
+        null,
       ]);
       h.abortController.abort();
       await h.iterator.next();
