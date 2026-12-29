@@ -309,10 +309,6 @@ describe('TaskCardComponent', () => {
       expect(
         host.querySelector('[data-testid="task-card-status"]')?.textContent,
       ).toContain('Backlog');
-      // The badge host adds no empty flex row (no gap) when no copy is linked.
-      const badgeHost = host.querySelector('ptah-task-worktree-badges');
-      expect(badgeHost?.classList.contains('empty:hidden')).toBe(true);
-      expect(badgeHost?.childElementCount).toBe(0);
       expect(host.querySelector('[data-testid="task-card-stats"]')).toBeNull();
 
       const text = host.textContent ?? '';
@@ -1903,6 +1899,10 @@ describe('TaskCardComponent — sibling worktree markers', () => {
 
     expect(query(host, 'task-card-sibling-copies')).toBeNull();
     expect(query(host, 'task-card-worktree-row')).toBeNull();
+    // The badge host adds no empty flex row (no gap) when no copy is linked.
+    const badgeHost = host.querySelector('ptah-task-worktree-badges');
+    expect(badgeHost?.classList.contains('empty:hidden')).toBe(true);
+    expect(badgeHost?.childElementCount).toBe(0);
   });
 
   it('visual review 4: open-root Start controls carry no title attribute at all', () => {
