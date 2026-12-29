@@ -324,12 +324,23 @@ function childEnv() {
  * developer's real one. The Jest cache keeps its real location.
  */
 export function specEnv(env, home, jestCacheDir) {
-  return {
+  const isolated = {
     ...env,
     HOME: home,
     USERPROFILE: home,
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
     PTAH_JEST_CACHE_DIR: env.PTAH_JEST_CACHE_DIR ?? jestCacheDir,
   };
+  // Unset, these default to folders under the temporary HOME.
+  for (const name of [
+    'XDG_CONFIG_HOME',
+    'XDG_DATA_HOME',
+    'XDG_STATE_HOME',
+    'XDG_CACHE_HOME',
+  ])
+    delete isolated[name];
+  return isolated;
 }
 
 /** Seconds one command may run before preflight stops it and fails the guard. */
@@ -437,7 +448,15 @@ async function runAll(guards) {
   mkdirSync(LOG_DIR, { recursive: true });
   const env = childEnv();
   const home = mkdtempSync(path.join(os.tmpdir(), 'ptah-preflight-home-'));
-  const removeHome = () => rmSync(home, { recursive: true, force: true });
+  // A child that still writes must not fail a passing run; a folder left
+  // behind under the temp directory is harmless.
+  const removeHome = () => {
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      console.warn(`preflight: could not remove ${home}: ${error.message}`);
+    }
+  };
   const specsEnv = specEnv(env, home, cacheRoot(process.env));
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
     process.once(signal, () => {

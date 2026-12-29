@@ -1,6 +1,7 @@
 // node --test scripts/preflight.test.mjs
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 
@@ -112,10 +113,18 @@ test('--only and --skip-specs select guards', () => {
 });
 
 test('spec guards get a fresh home folder and keep the Jest cache', () => {
-  const env = { HOME: '/real', USERPROFILE: 'C:\\real', PATH: '/bin' };
+  const env = {
+    HOME: '/real',
+    USERPROFILE: 'C:\\real',
+    XDG_CONFIG_HOME: '/real/.config',
+    XDG_CACHE_HOME: '/real/.cache',
+    PATH: '/bin',
+  };
   assert.deepEqual(specEnv(env, '/tmp/h', '/real/.cache/ptah-jest'), {
     HOME: '/tmp/h',
     USERPROFILE: '/tmp/h',
+    APPDATA: path.join('/tmp/h', 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join('/tmp/h', 'AppData', 'Local'),
     PATH: '/bin',
     PTAH_JEST_CACHE_DIR: '/real/.cache/ptah-jest',
   });
