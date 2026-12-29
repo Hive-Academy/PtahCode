@@ -54,8 +54,13 @@ describe('SessionBudgetSettingsComponent', () => {
   ): T | null => host().querySelector<T>(`[data-testid="${id}"]`);
   const field = (key: Key): HTMLInputElement =>
     byTestId<HTMLInputElement>(`session-budget-${key}`) as HTMLInputElement;
-  const rich = (key: string) => fixture.debugElement.query(By.css(`[data-testid="session-budget-${key}"]`)).componentInstance as PtahRichSelectComponent<string>;
-  const choose = (key: string, value: string) => fixture.debugElement.query(By.css(`[data-testid="session-budget-${key}"]`)).triggerEventHandler('valueChange', value);
+  const rich = (key: string) =>
+    fixture.debugElement.query(By.css(`[data-testid="session-budget-${key}"]`))
+      .componentInstance as PtahRichSelectComponent<string>;
+  const choose = (key: string, value: string) =>
+    fixture.debugElement
+      .query(By.css(`[data-testid="session-budget-${key}"]`))
+      .triggerEventHandler('valueChange', value);
   const writes = (): Array<{ key: string; value: unknown }> =>
     mockRpcCall.mock.calls
       .filter((call) => call[1] === 'settings:set')
@@ -143,7 +148,10 @@ describe('SessionBudgetSettingsComponent', () => {
     TestBed.configureTestingModule({
       imports: [SessionBudgetSettingsComponent],
       providers: [
-        { provide: VSCodeService, useValue: {} },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true },
+        },
         { provide: TabManagerService, useValue: tabManager },
         {
           provide: ProvidersSettingsStateService,
@@ -193,24 +201,16 @@ describe('SessionBudgetSettingsComponent', () => {
     expect(
       byTestId('session-budget-token-measure-resolved')?.textContent,
     ).toContain('Weighted session tokens');
-    expect(host().textContent).toContain(
-      'Weighted discounts cache reads',
-    );
-    expect(host().textContent).toContain(
-      'raw counts all tokens',
-    );
-    expect(host().textContent).toContain(
-      'context at least half full',
-    );
+    expect(host().textContent).toContain('Weighted discounts cache reads');
+    expect(host().textContent).toContain('raw counts all tokens');
+    expect(host().textContent).toContain('context at least half full');
   });
 
   it('keeps weighted for a stored budget with no stored measure', async () => {
     delete stored['sessionBudget.tokenMeasure'];
     stored['sessionBudget.tokens'] = 30_000_000;
     await create();
-    expect(
-      rich('token-measure').value(),
-    ).toBe('weighted');
+    expect(rich('token-measure').value()).toBe('weighted');
     expect(byTestId('session-budget-token-measure-recommendation')).toBeNull();
   });
 
@@ -218,9 +218,7 @@ describe('SessionBudgetSettingsComponent', () => {
     stored['sessionBudget.tokenMeasure'] = 'raw';
     stored['sessionBudget.tokens'] = 30_000_000;
     await create();
-    expect(
-      rich('token-measure').value(),
-    ).toBe('raw');
+    expect(rich('token-measure').value()).toBe('raw');
     expect(
       byTestId('session-budget-token-measure-resolved')?.textContent,
     ).toContain('Raw session tokens');
@@ -322,18 +320,43 @@ describe('SessionBudgetSettingsComponent', () => {
       const row = field(setting.key).closest('ptah-field');
       // Token and cost help only repeats the label; every other field keeps its full help in the popover.
       const longHelp = setting.key !== 'tokens' && setting.key !== 'usd';
-      expect(row?.querySelector(`button[aria-label="More about ${setting.label}"]`) !== null).toBe(longHelp);
+      expect(
+        row?.querySelector(
+          `button[aria-label="More about ${setting.label}"]`,
+        ) !== null,
+      ).toBe(longHelp);
       if (longHelp) {
-        const info = row?.querySelector<HTMLElement>('.sr-only[id^="ptah-field-info-"]');
+        const info = row?.querySelector<HTMLElement>(
+          '.sr-only[id^="ptah-field-info-"]',
+        );
         expect(info?.textContent).toBe(setting.help);
-        expect(field(setting.key).getAttribute('aria-describedby')?.split(' ')).toContain(info?.id);
-        row?.querySelector<HTMLButtonElement>(`button[aria-label="More about ${setting.label}"]`)?.click();
+        expect(
+          field(setting.key).getAttribute('aria-describedby')?.split(' '),
+        ).toContain(info?.id);
+        row
+          ?.querySelector<HTMLButtonElement>(
+            `button[aria-label="More about ${setting.label}"]`,
+          )
+          ?.click();
         fixture.detectChanges();
-        expect(TestBed.inject(OverlayContainer).getContainerElement().querySelector('.ptah-field__info-panel')?.textContent?.trim()).toBe(setting.help);
-        row?.querySelector<HTMLButtonElement>(`button[aria-label="More about ${setting.label}"]`)?.click();
+        expect(
+          TestBed.inject(OverlayContainer)
+            .getContainerElement()
+            .querySelector('.ptah-field__info-panel')
+            ?.textContent?.trim(),
+        ).toBe(setting.help);
+        row
+          ?.querySelector<HTMLButtonElement>(
+            `button[aria-label="More about ${setting.label}"]`,
+          )
+          ?.click();
         fixture.detectChanges();
       }
-      expect(row?.querySelector('.ptah-field__message')?.textContent?.trim()).toBe(`Range: ${SESSION_BUDGET_SETTINGS[setting.key].min.toLocaleString('en-US')} to ${SESSION_BUDGET_SETTINGS[setting.key].max.toLocaleString('en-US')}.`);
+      expect(
+        row?.querySelector('.ptah-field__message')?.textContent?.trim(),
+      ).toBe(
+        `Range: ${SESSION_BUDGET_SETTINGS[setting.key].min.toLocaleString('en-US')} to ${SESSION_BUDGET_SETTINGS[setting.key].max.toLocaleString('en-US')}.`,
+      );
       const suffix = row?.querySelector('[ptahFieldTrailing]');
       expect(suffix?.classList.contains('shrink-0')).toBe(true);
       expect(suffix?.getAttribute('aria-hidden')).toBe('true');
@@ -341,10 +364,16 @@ describe('SessionBudgetSettingsComponent', () => {
     for (const key of ['unit', 'token-measure']) {
       const row = byTestId(`session-budget-${key}`)?.closest('ptah-field');
       expect(row?.querySelector('.ptah-field__info')).toBeNull();
-      expect(row?.querySelector('.ptah-field__message')?.textContent?.trim()).toBe(
-        key === 'unit' ? 'Tokens or priced cost.' : 'Weighted discounts cache reads.',
+      expect(
+        row?.querySelector('.ptah-field__message')?.textContent?.trim(),
+      ).toBe(
+        key === 'unit'
+          ? 'Tokens or priced cost.'
+          : 'Weighted discounts cache reads.',
       );
-      const help = row?.querySelector<HTMLElement>(`#session-budget-${key}-help`);
+      const help = row?.querySelector<HTMLElement>(
+        `#session-budget-${key}-help`,
+      );
       expect(help).not.toBeNull();
     }
   });
@@ -377,9 +406,7 @@ describe('SessionBudgetSettingsComponent', () => {
       expect(field('tightenPercent').value).toBe('50');
       expect(field('handoffPercent').value).toBe('80');
       expect(field('tightenWindowTokens').value).toBe('200000');
-      expect(rich('unit').value()).toBe(
-        'tokens',
-      );
+      expect(rich('unit').value()).toBe('tokens');
       expect(field('enabled').checked).toBe(true);
       expect(field('enabled').className).toContain('toggle-sm');
       expect(writes()).toEqual([]);
@@ -617,7 +644,9 @@ describe('SessionBudgetSettingsComponent', () => {
               ?.split(' ')
               .find((id) => id.startsWith('ptah-field-info-')),
         )?.textContent,
-      ).toBe('Defaults to 200,000 tokens at the Tighten stage. Clear the field to keep Tighten advisory only.');
+      ).toBe(
+        'Defaults to 200,000 tokens at the Tighten stage. Clear the field to keep Tighten advisory only.',
+      );
       await enter('tightenWindowTokens', '');
       expect(writes()).toEqual([
         { key: 'sessionBudget.tightenWindowTokens', value: null },
@@ -741,7 +770,7 @@ describe('SessionBudgetSettingsComponent', () => {
       expect(
         byTestId('settings-section-session-budget')?.textContent,
       ).toContain(
-      'Requests one handoff per session at the Handoff stage. It arrives at the next turn, even while lanes run.',
+        'Requests one handoff per session at the Handoff stage. It arrives at the next turn, even while lanes run.',
       );
       box.checked = false;
       box.dispatchEvent(new Event('change'));
@@ -783,10 +812,36 @@ describe('SessionBudgetSettingsComponent', () => {
   });
   it('describes the focused budget triggers with their help', async () => {
     await create();
-    const description = (id: string) => (host().querySelector(`#${id}`)?.getAttribute('aria-describedby') ?? '')
-      .split(' ').map((value) => host().querySelector(`[id="${value}"]`)?.textContent).join(' ');
-    expect(description('session-budget-unit')).toContain('Tokens or priced cost.');
-    expect(description('session-budget-token-measure')).toContain('Weighted discounts cache reads.');
+    const description = (id: string) =>
+      (host().querySelector(`#${id}`)?.getAttribute('aria-describedby') ?? '')
+        .split(' ')
+        .map((value) => host().querySelector(`[id="${value}"]`)?.textContent)
+        .join(' ');
+    expect(description('session-budget-unit')).toContain(
+      'Tokens or priced cost.',
+    );
+    expect(description('session-budget-token-measure')).toContain(
+      'Weighted discounts cache reads.',
+    );
   });
 
+  it('shows one notice on a paired phone and sends no read', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'settings:set');
+    await create();
+
+    expect(mockRpcCall).not.toHaveBeenCalled();
+    expect(
+      host().querySelectorAll('[data-testid="session-budget-desktop-only"]'),
+    ).toHaveLength(1);
+    expect(host().querySelector('input, ptah-select, ptah-alert')).toBeNull();
+    expect(host().textContent).not.toContain('Retry');
+  });
+
+  it('shows no notice on the desktop', async () => {
+    await create();
+    expect(byTestId('session-budget-desktop-only')).toBeNull();
+    expect(field('tokens').disabled).toBe(false);
+  });
 });
