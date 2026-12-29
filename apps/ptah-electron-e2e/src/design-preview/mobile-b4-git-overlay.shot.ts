@@ -127,35 +127,53 @@ test('medium Git overlay: keyboard open, focus trap, one Escape, focus returns',
     const dialog = page.getByRole('dialog', { name: 'Git' });
     await expect(dialog).toBeVisible();
     await expect(gitButton).toHaveAttribute('aria-expanded', 'true');
+    // The dock loads after the drawer opens: wait for a control inside it.
+    await expect(
+      dialog
+        .locator('[data-testid="medium-git-dock-slot"]')
+        .locator('button')
+        .first(),
+    ).toBeVisible();
     await settled(page);
     await page.screenshot({
       ...png,
       path: join(OUT, `${PREFIX}-git-medium-${theme}.png`),
     });
 
-    // Focus starts inside the dialog and a run of Tab and Shift+Tab stays there.
-    const insideDialog = (): Promise<boolean> =>
+    // Focus is inside this exact dialog, and Tab and Shift+Tab wrap at both ends.
+    const inDialog = (): Promise<boolean> =>
+      dialog.evaluate((el) => el.contains(el.ownerDocument.activeElement));
+    const activeKey = (): Promise<string> =>
       page.evaluate(() => {
-        const active = document.activeElement;
-        return !!active?.closest('dialog, [role="dialog"]');
+        const active = document.activeElement as HTMLElement | null;
+        if (!active) return 'none';
+        const all = Array.from(document.querySelectorAll('*'));
+        return `${active.getAttribute('data-testid') ?? active.getAttribute('aria-label') ?? active.tagName}#${all.indexOf(active)}`;
       });
-    await expect.poll(insideDialog).toBe(true);
-    const visited: string[] = [];
-    for (let i = 0; i < 14; i += 1) {
-      await page.keyboard.press(i < 10 ? 'Tab' : 'Shift+Tab');
-      expect(await insideDialog()).toBe(true);
-      visited.push(
-        await page.evaluate(() => {
-          const active = document.activeElement as HTMLElement | null;
-          return (
-            active?.getAttribute('data-testid') ??
-            active?.getAttribute('aria-label') ??
-            active?.tagName ??
-            'none'
-          );
-        }),
-      );
+    await expect.poll(inDialog).toBe(true);
+    const start = await activeKey();
+    // Walk forward until the sequence repeats; every stop stays inside the dialog.
+    const stops: string[] = [start];
+    for (let i = 0; i < 40; i += 1) {
+      await page.keyboard.press('Tab');
+      expect(await inDialog()).toBe(true);
+      const key = await activeKey();
+      if (key === stops[0]) break;
+      stops.push(key);
     }
+    expect(stops.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(stops).size).toBe(stops.length);
+    // Tab from the last stop wrapped to the first (the loop above ended there).
+    expect(await activeKey()).toBe(stops[0]);
+    // Shift+Tab from the first stop wraps to the last, then walks back one.
+    await page.keyboard.press('Shift+Tab');
+    expect(await inDialog()).toBe(true);
+    expect(await activeKey()).toBe(stops[stops.length - 1]);
+    if (stops.length > 2) {
+      await page.keyboard.press('Shift+Tab');
+      expect(await activeKey()).toBe(stops[stops.length - 2]);
+    }
+    const visited = stops;
 
     // One Escape closes the drawer and the focus returns to the Git button.
     await page.keyboard.press('Escape');
