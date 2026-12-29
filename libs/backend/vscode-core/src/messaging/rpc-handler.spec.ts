@@ -186,7 +186,7 @@ describe('RpcHandler.handleMessage — RpcUserError handling', () => {
     );
     expect(logger.error).toHaveBeenCalledWith(
       'RpcHandler: Method "session:list" failed',
-      { correlationId },
+      { correlationId, errorName: 'TypeError' },
     );
     expect(
       JSON.stringify([

@@ -1037,11 +1037,12 @@ describe('harness tools', () => {
 
   it('forwards the scope to createSkill and rejects an unknown one', async () => {
     const createSkill = jest.fn(async () => ({
+      status: 'pending-review',
+      draftId: 'draft-1',
       skillId: 'house-style',
-      skillPath:
-        '/ws/.ptah/plugins/ptah-harness-house-style/skills/house-style/SKILL.md',
       scope: 'workspace',
-      pluginId: 'ptah-harness-house-style',
+      destination: 'this workspace',
+      message: 'Skill draft saved.',
     }));
     const deps = harnessDeps({ createSkill });
 
@@ -1072,6 +1073,25 @@ describe('harness tools', () => {
     );
     expect(isError).toBe(true);
     expect(createSkill).toHaveBeenCalledTimes(1);
+
+    await callTool(
+      'ptah_harness_create_skill',
+      {
+        name: 'Safe Skill',
+        description: 'd',
+        content: 'c',
+        proposedBy: { kind: 'user', sessionId: 'spoofed' },
+        sessionId: 'spoofed',
+      },
+      deps,
+    );
+    expect(createSkill).toHaveBeenLastCalledWith(
+      'Safe Skill',
+      'd',
+      'c',
+      undefined,
+      undefined,
+    );
   });
 
   it('forwards the scope to installMcpServer', async () => {

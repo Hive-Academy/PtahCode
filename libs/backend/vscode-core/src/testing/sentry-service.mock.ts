@@ -1,9 +1,9 @@
 /**
  * Mock factory for {@link SentryService} (vscode-core).
  *
- * Every method is a `jest.fn()` no-op. `isInitialized` defaults to `false`
- * so specs don't accidentally pretend Sentry is live. Override via the
- * `overrides.initialized` flag or by calling `.mockReturnValue()` directly.
+ * Every method is a `jest.fn()` no-op. `isInitialized` defaults to `false`,
+ * as in the production class. Override via the `overrides.initialized` flag
+ * or by calling `.mockReturnValue()` directly.
  *
  * Production source: `libs/backend/vscode-core/src/services/sentry.service.ts`
  */

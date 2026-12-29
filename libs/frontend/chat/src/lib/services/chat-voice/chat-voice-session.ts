@@ -31,6 +31,8 @@ export class ChatVoiceSession {
   public cancelledText = '';
   /** The user asked to stop the running turn. */
   public stopped = false;
+  /** The openings that were already written when this session began are never spoken. */
+  public openingsBaselined = false;
   /** The turn ended, but its background work still runs. */
   waitsForBackground = false;
   /** The turn the loop awaits; a chat turn is armed only when its reply is complete. */

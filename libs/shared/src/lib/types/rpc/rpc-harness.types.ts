@@ -293,6 +293,55 @@ export interface HarnessCreateSkillResponse {
   skillPath: string;
 }
 
+export type HarnessSkillDraftScope = 'workspace' | 'user';
+
+export interface HarnessSkillDraftView {
+  draftId: string;
+  skillId: string;
+  name: string;
+  description: string;
+  scope: HarnessSkillDraftScope;
+  workspaceRoot: string | null;
+  workspaceName: string | null;
+  destinationPath: string;
+  allowedTools: string[];
+  content: string;
+  contentHash: string;
+  hiddenCharacters: Array<{ codePoint: string; count: number }>;
+  proposedBy: { kind: 'agent'; sessionId: string | null };
+  createdAt: string;
+  conflict: 'none' | 'exists' | 'exists-other-scope';
+}
+
+/** harness:skill-drafts-list — List pending agent-proposed skill drafts */
+export type HarnessSkillDraftListParams = Record<string, never>;
+export interface HarnessSkillDraftListResponse {
+  drafts: HarnessSkillDraftView[];
+}
+
+/** harness:skill-draft-accept — Accept and install a pending agent-proposed skill draft */
+export interface HarnessSkillDraftAcceptParams {
+  draftId: string;
+  contentHash: string;
+}
+export interface HarnessSkillDraftAcceptResponse {
+  skillId: string;
+  skillPath: string;
+  scope: HarnessSkillDraftScope;
+  projection?: {
+    ok: boolean;
+    message?: string;
+  };
+}
+
+/** harness:skill-draft-discard — Discard a pending agent-proposed skill draft */
+export interface HarnessSkillDraftDiscardParams {
+  draftId: string;
+}
+export interface HarnessSkillDraftDiscardResponse {
+  discarded: boolean;
+}
+
 /** harness:discover-mcp — Discover available MCP servers */
 export type HarnessDiscoverMcpParams = Record<string, never>;
 export interface HarnessDiscoverMcpResponse {
