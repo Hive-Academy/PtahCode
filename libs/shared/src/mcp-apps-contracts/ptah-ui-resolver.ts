@@ -158,6 +158,10 @@ function scalarValue(
       const source = snapshot === null ? null : snapshot.tests;
       if (source === null || source.kind !== 'available')
         return source?.kind ?? 'unavailable';
+      // The host only sees the test commands that it detects, so with no
+      // detected run it cannot say that no tests ran, and "0" would read as
+      // a result. Every tests scalar says "not detected" then.
+      if (source.runs.length === 0) return 'not detected';
       switch (binding.field) {
         case 'total':
           return source.summary.total;
@@ -464,7 +468,7 @@ function emptyMessage(
     case 'diff':
       return 'No files changed this turn';
     case 'tests':
-      return 'No tests ran this turn';
+      return 'No test run detected this turn';
     case 'agents':
       return scope === 'session'
         ? 'No agents in this session'

@@ -436,10 +436,15 @@ export function usedByBadge(entry: UsedBy): string {
             class="rounded border border-dashed border-base-300 bg-base-200/50 p-4 text-center"
             data-testid="connection-used-by-empty"
           >
-            <p class="text-xs font-semibold text-base-content">Not used yet</p>
+            <p class="text-xs font-semibold text-base-content">
+              {{ usagePartial() ? 'No known active routes' : 'Not used yet' }}
+            </p>
             <p class="mt-0.5 text-xs text-base-content-muted">
-              No active agents or lanes are currently routed through this
-              provider.
+              {{
+                usagePartial()
+                  ? 'No shown agents or lanes are routed through this provider. Enhancement is not shown on a remote client.'
+                  : 'No active agents or lanes are currently routed through this provider.'
+              }}
             </p>
           </div>
         } @else {
@@ -460,7 +465,7 @@ export function usedByBadge(entry: UsedBy): string {
                 @if (entry.followsMain) {
                   <button
                     type="button"
-                    class="link link-hover inline-flex shrink-0 items-center gap-1 text-xs text-base-content"
+                    class="link link-hover inline-flex shrink-0 items-center gap-1 text-xs text-base-content compact:min-h-11 compact:min-w-11"
                     [attr.aria-label]="
                       entry.label +
                       ' follows the main agent. Open it in Background Model Roles'
@@ -485,6 +490,14 @@ export function usedByBadge(entry: UsedBy): string {
               </li>
             }
           </ul>
+          @if (usagePartial()) {
+            <p
+              class="text-xs text-base-content-muted"
+              data-testid="connection-used-by-partial"
+            >
+              Partial usage: Enhancement is not shown on a remote client.
+            </p>
+          }
         }
       </section>
     </div>
@@ -526,6 +539,8 @@ export class OverviewTabComponent {
   readonly usedBy = input<readonly UsedBy[]>([]);
   /** `connectionUsage().complete`: only then may an empty list read "Not used yet". */
   readonly usageComplete = input(false);
+  /** True when an unavailable remote source (Enhancement) is not shown. */
+  readonly usagePartial = input(false);
   /** A usage source failed to load. */
   readonly usageError = input(false);
   readonly checkConnectionRequested = output<void>();
@@ -615,7 +630,7 @@ export class OverviewTabComponent {
   );
   protected readonly countLabel = computed(() => {
     const count = this.usedBy().length;
-    return `${count} active ${count === 1 ? 'route' : 'routes'}`;
+    return `${count} ${this.usagePartial() ? 'known' : 'active'} ${count === 1 ? 'route' : 'routes'}`;
   });
 
   protected detail(entry: UsedBy): string {

@@ -80,6 +80,7 @@ let nextFilterSelectId = 0;
       [isOpen]="isOpen()"
       placement="bottom-start"
       [panelRole]="null"
+      [focusPanelOnCompact]="false"
       (closed)="close()"
     >
       <button
