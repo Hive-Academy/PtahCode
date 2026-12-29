@@ -33,6 +33,7 @@ import {
   NEAR_LIMIT_PERCENT,
   normalizeWorkspaceRoot,
   type AgentId,
+  type AgentProcessInfo,
   type CliDetectionResult,
   type PlanLimitWindow,
   type SpawnAgentRequest,
@@ -46,6 +47,7 @@ import type {
   PtahAPI,
 } from '../types';
 import { AgentToolDispatcher } from '../mcp-stdio/agent-tool.dispatcher';
+import { attachLaneEvidence } from '../namespace-builders/agent-limit-evidence';
 import { spawnRouteContext } from './spawn-route-resolver';
 import type { AgentLimit } from './agent-limit.formatter';
 import { formatAgentList, formatAgentSpawn } from './mcp-response-formatter';
@@ -1675,6 +1677,37 @@ describe('Claude resume limit gate across transports', () => {
     installed: true,
     messagingMode: 'queue',
   };
+  const OWNER_A = {
+    providerId: 'anthropic',
+    identityKind: 'account' as const,
+    key: 'anthropic#account:a',
+    label: 'Account A',
+  };
+  const OWNER_B = {
+    providerId: 'anthropic',
+    identityKind: 'account' as const,
+    key: 'anthropic#account:b',
+    label: 'Account B',
+  };
+  const ROOM_WINDOW: PlanLimitWindow = {
+    ...NEAR_WINDOW,
+    used: { kind: 'percent', percent: 10 },
+    resetsAt: NOW + 4 * 60 * MIN,
+  };
+  /** A usage-limit stop of an ambient Claude lane with a parsed future reset. */
+  const STOP_ON_A: AgentProcessInfo = {
+    agentId: 'claude-old' as AgentId,
+    cli: 'claude',
+    task: 'earlier run',
+    workingDirectory: '.',
+    status: 'failed',
+    startedAt: new Date(NOW - 2 * 60 * MIN).toISOString(),
+    completedAt: new Date(NOW - 2 * 60 * MIN).toISOString(),
+    stopReason: 'usage-limit',
+    stopResetAt: NOW + 3 * 60 * MIN,
+    stopWindowKind: 'five_hour',
+    stopResetSource: 'error-derived',
+  };
   const NAMED_BINDING = {
     version: 1,
     provider: 'claude',
@@ -1689,13 +1722,21 @@ describe('Claude resume limit gate across transports', () => {
   function resumeHarness(options: {
     readonly storedProfileId?: string | null;
     readonly exhaustedOwners?: readonly (typeof AMBIENT_OWNER)[];
+    /** Owners the ledger confirms room for (a fresh, low-usage window). */
+    readonly roomOwners?: readonly (typeof AMBIENT_OWNER)[];
+    /** The login the lookup resolves for an unbound lane; default ambient. */
+    readonly currentOwner?: typeof AMBIENT_OWNER;
+    /** Agent records the local evidence reads stops from. */
+    readonly agentRecords?: readonly AgentProcessInfo[];
     readonly resumeRecord: NonNullable<AgentNamespace['resumeRecord']>;
   }): Harness {
     const lookup = new LaneLimitLookupService(
       quietLogger(),
       {
         resolveOwnerForLane: jest.fn(async (cli) =>
-          cli === 'claude' ? AMBIENT_OWNER : undefined,
+          cli === 'claude'
+            ? (options.currentOwner ?? AMBIENT_OWNER)
+            : undefined,
         ),
         ownerForPtahCliKey: jest.fn(async () => undefined),
         lastLaneOwner: jest.fn(() => undefined),
@@ -1705,6 +1746,18 @@ describe('Claude resume limit gate across transports', () => {
       >[2],
       {
         snapshotFor: jest.fn((key: string) => {
+          const room = (options.roomOwners ?? []).find(
+            (candidate) => candidate.key === key,
+          );
+          if (room) {
+            return {
+              owner: room,
+              status: 'available',
+              windowSetEstablished: true,
+              windows: [ROOM_WINDOW],
+              ownerEvidence: [],
+            };
+          }
           const owner = (options.exhaustedOwners ?? [AMBIENT_OWNER]).find(
             (candidate) => candidate.key === key,
           );
@@ -1736,8 +1789,24 @@ describe('Claude resume limit gate across transports', () => {
     const list = jest.fn<Promise<CliDetectionResult[]>, []>(async () => [
       CLAUDE_ROW,
     ]);
-    const limits = jest.fn(async (rows: readonly CliDetectionResult[]) =>
-      lookup.lookup(rows),
+    // Like the real namespace: local evidence only when the caller opts in.
+    const limits = jest.fn(
+      async (
+        rows: readonly CliDetectionResult[],
+        limitOptions?: { readonly includeLocalEvidence?: boolean },
+      ) => {
+        const results = await lookup.lookup(rows);
+        if (!limitOptions?.includeLocalEvidence) return results;
+        return attachLaneEvidence(
+          results,
+          {
+            getOutcomeReader: () => ({ recentOutcomes: async () => [] }),
+            listAgentRecords: () => options.agentRecords ?? [],
+            logger: {},
+          },
+          { now: NOW },
+        );
+      },
     );
     const agent: Pick<
       AgentNamespace,
@@ -1876,6 +1945,105 @@ describe('Claude resume limit gate across transports', () => {
         'agent_spawn refused: claude is at its plan limit',
       );
       expect(h.spawn).not.toHaveBeenCalled();
+    });
+
+    it('does not carry a stop on account A over to a resume on account B with room', async () => {
+      const h = resumeHarness({
+        currentOwner: OWNER_B,
+        exhaustedOwners: [OWNER_A],
+        roomOwners: [OWNER_B],
+        agentRecords: [STOP_ON_A],
+        resumeRecord: async () => ({
+          cli: 'claude',
+          quotaOwner: OWNER_A,
+          routeFacts: null,
+        }),
+      });
+
+      const res = await call(h, {
+        task: 'continue on b',
+        cli: 'claude',
+        pinReason: 'resume on b',
+        resume_session_id: 'sess-b',
+      });
+
+      expect(res.isError).toBe(false);
+      expect(h.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not carry a stop on account A over to a resume bound to a named account with room', async () => {
+      const h = resumeHarness({
+        exhaustedOwners: [OWNER_A],
+        roomOwners: [OWNER_B],
+        agentRecords: [STOP_ON_A],
+        resumeRecord: async () => ({
+          cli: 'claude',
+          quotaOwner: OWNER_B,
+          accountBinding: NAMED_BINDING,
+          accountBindingId: NAMED_BINDING.runId,
+          routeFacts: null,
+        }),
+      });
+
+      const res = await call(h, {
+        task: 'continue named',
+        cli: 'claude',
+        pinReason: 'resume named',
+        resume_session_id: 'sess-named-room',
+      });
+
+      expect(res.isError).toBe(false);
+      expect(h.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    it('still refuses a resume on account A after its own stop', async () => {
+      const h = resumeHarness({
+        currentOwner: OWNER_A,
+        exhaustedOwners: [OWNER_A],
+        roomOwners: [OWNER_B],
+        agentRecords: [STOP_ON_A],
+        resumeRecord: async () => ({
+          cli: 'claude',
+          quotaOwner: OWNER_A,
+          routeFacts: null,
+        }),
+      });
+
+      const res = await call(h, {
+        task: 'continue on a',
+        cli: 'claude',
+        pinReason: 'resume on a',
+        resume_session_id: 'sess-a',
+      });
+
+      expect(res.isError).toBe(true);
+      expect(res.text).toContain(
+        'agent_spawn refused: claude is at its plan limit',
+      );
+      expect(h.spawn).not.toHaveBeenCalled();
+    });
+
+    it('starts an unbound resume when the recorded owner is exhausted but the current login has room', async () => {
+      const h = resumeHarness({
+        currentOwner: OWNER_B,
+        exhaustedOwners: [OWNER_A],
+        roomOwners: [OWNER_B],
+        resumeRecord: async () => ({
+          cli: 'claude',
+          quotaOwner: OWNER_A,
+          routeFacts: null,
+        }),
+      });
+
+      const res = await call(h, {
+        task: 'continue after login change',
+        cli: 'claude',
+        pinReason: 'resume after login change',
+        resume_session_id: 'sess-recorded-full',
+      });
+
+      expect(res.isError).toBe(false);
+      expect(h.spawn).toHaveBeenCalledTimes(1);
     });
 
     it('fails open when resuming an unknown Claude session while the ambient account is at its limit', async () => {

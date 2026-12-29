@@ -44,8 +44,7 @@ export interface LaneEvidenceSources {
    * unlike a resolved empty list (an empty window).
    */
   readonly getOutcomeReader?: () =>
-    | Pick<LaneOutcomeReader, 'recentOutcomes'>
-    | undefined;
+    Pick<LaneOutcomeReader, 'recentOutcomes'> | undefined;
   /** Every agent record this process still holds (live and finished). */
   readonly listAgentRecords: () => readonly AgentProcessInfo[];
   /**
@@ -137,6 +136,23 @@ function inWorkspace(
   return recordKey === scopeKey || recordKey.startsWith(`${scopeKey}/`);
 }
 
+/**
+ * Whether the per-account ledger alone decides a Claude row's usage limits.
+ * A stop or an outcome row names no account, so on a row with a resolved
+ * owner or a named route it could belong to another account and would block
+ * this one until that other account resets. A row with neither keeps the
+ * lane-wide evidence.
+ */
+function ledgerDecidesUsageLimits(limit: AgentLimitWithEvidence): boolean {
+  const { row } = limit;
+  if (row.cli !== 'claude') return false;
+  return (
+    limit.owner !== undefined ||
+    ('claudeRoute' in row && row.claudeRoute !== undefined) ||
+    ('accountBinding' in row && row.accountBinding !== undefined)
+  );
+}
+
 /** The stops recorded for one lane, newest first. */
 function laneStops(
   records: readonly AgentProcessInfo[],
@@ -157,8 +173,12 @@ function laneStops(
       stopReason: info.stopReason,
       at,
       ...(info.stopResetAt !== undefined && { stopResetAt: info.stopResetAt }),
-      ...(info.stopWindowKind !== undefined && { stopWindowKind: info.stopWindowKind }),
-      ...(info.stopResetSource !== undefined && { stopResetSource: info.stopResetSource }),
+      ...(info.stopWindowKind !== undefined && {
+        stopWindowKind: info.stopWindowKind,
+      }),
+      ...(info.stopResetSource !== undefined && {
+        stopResetSource: info.stopResetSource,
+      }),
       ...(model !== undefined && { model }),
     });
   }
@@ -192,7 +212,10 @@ async function readOutcomes(
   const source = reader;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<typeof READ_TIMED_OUT>((resolve) => {
-    timer = setTimeout(() => resolve(READ_TIMED_OUT), LANE_EVIDENCE_READ_TIMEOUT_MS);
+    timer = setTimeout(
+      () => resolve(READ_TIMED_OUT),
+      LANE_EVIDENCE_READ_TIMEOUT_MS,
+    );
     // A pending evidence read never keeps the process alive.
     timer.unref?.();
   });
@@ -274,7 +297,9 @@ function laneEvidence(
   // verdict must still read only that model's pool (review finding 1).
   const scopedPool = modelPoolKeyForModel(
     providerId,
-    'model' in limit.row && typeof limit.row.model === 'string' ? limit.row.model : undefined,
+    'model' in limit.row && typeof limit.row.model === 'string'
+      ? limit.row.model
+      : undefined,
   );
   let lane: LaneLimitVerdict;
   let poolVerdicts: Record<string, LaneLimitVerdict> | undefined;
@@ -298,7 +323,9 @@ function laneEvidence(
   } else if (scopedPool !== undefined) {
     lane = deriveLaneLimitVerdict({
       engine: engineOf(limit, now),
-      outcomes: sorted.filter((o) => inPool(providerId, scopedPool, poolModel(o))),
+      outcomes: sorted.filter((o) =>
+        inPool(providerId, scopedPool, poolModel(o)),
+      ),
       stops: stops.filter((s) => inPool(providerId, scopedPool, s.model)),
       now,
       windowMs,
@@ -407,13 +434,23 @@ export async function attachLaneEvidence(
     limits.map(async (limit) => {
       const laneId = limit.row.ptahCliId ?? limit.row.cli;
       const outcomes = await readOutcomes(sources, laneId, now - windowMs);
+      // Usage-limit evidence is dropped for a Claude row whose account is
+      // known; the health evidence (other failures and stops) stays.
+      const ledgerOnly = ledgerDecidesUsageLimits(limit);
+      const laneOutcomes =
+        ledgerOnly && outcomes
+          ? outcomes.filter((row) => row.failureClass !== 'usage-limit')
+          : outcomes;
+      const stops = laneStops(records, limit.row, sources.workspaceRoot);
       const localEvidence: LaneLocalEvidence =
-        outcomes === undefined
+        laneOutcomes === undefined
           ? { unavailable: true }
           : laneEvidence(
               limit,
-              outcomes,
-              laneStops(records, limit.row, sources.workspaceRoot),
+              laneOutcomes,
+              ledgerOnly
+                ? stops.filter((stop) => stop.stopReason !== 'usage-limit')
+                : stops,
               now,
               windowMs,
             );
