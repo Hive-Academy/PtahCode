@@ -1,7 +1,7 @@
 # TASK_2026_2695_12f6: agent bot proposals and team builder bots
 
 Program: TASK_2026_2261_63e3, Phase 4 ("Designer output and controlled transition").
-Worktree: `.claude-worktrees/feat-agent-bot-proposals-c2f1cd9deee8`.
+Worktree: `.claude-worktrees/feat-bot-draft-proposals-ef2baa6a09d4`, branch `feat/bot-draft-proposals`.
 
 ## User request
 
@@ -67,3 +67,30 @@ utilize bots?"
   wiring must fail a test, not only hide the tools.
 - B5 to B7 start after the parent's message "#2084 is on main". Merge order: #2084, the skill
   drafts PR, then this PR. Commit locally after each batch.
+
+## 2026-12-29: split and wiring decisions (parent accepted)
+
+- Split. PR 1 is the backend and cannot be reached: contract, draft store, migration 0107, accept
+  path, draft RPC handlers, tool handlers and caller gate, session probe and lookup adapters, and
+  the Electron and CLI composition. The three tokens that list the `ptah_bot_*` tools
+  (`BOT_DRAFT_TOOLS_TOKEN`, `BOT_SESSION_PROBE_TOKEN`, `BOT_DRAFT_SESSION_LOOKUP_TOKEN`) stay
+  unbound, so no agent can create a draft. A test shows that a direct call of each of the five
+  tools is refused and writes no draft row, and that a row is written once the tokens are bound.
+  PR 2 is the review card, the client and push message, the bots page talk query, the docs page, and
+  `registerBotDraftToolBindings` in the Electron composition. The required test that the five
+  tools are listed in the real Electron composition belongs to PR 2.
+- Every draft decision is desktop only: `bots:draft-accept`, `-enable`, `-reject` and `-renew` are
+  HOST_ONLY in the remote registry, and the handler also refuses every source except a desktop
+  window (a remote client and an in-process call are refused). The CLI host registers the same
+  handlers and so refuses every decision.
+- Bot sessions cannot see the draft tools: the five names are in the host-denied list for bot
+  sessions, on top of the caller gate.
+- Hidden characters. The strip step stays (the hint says what was removed, and the hash covers the
+  cleaned text). The view lists the hidden characters that are still in the stored text
+  (`hiddenCharacters`). The card shows them with `revealHiddenCharacters`. The hash and the saved
+  bot always use the stored text; accept refuses text that carries a reveal marker the stored draft
+  does not have.
+- Names for the desktop grant guard (the later pull request adds a class for each): methods
+  `bots:draft-get`, `bots:draft-check-name`, `bots:draft-accept`, `bots:draft-reject`,
+  `bots:draft-renew`, `bots:draft-enable`; tools `ptah_bot_list`, `ptah_bot_get`,
+  `ptah_bot_propose`, `ptah_bot_propose_update`, `ptah_bot_draft_status`.
