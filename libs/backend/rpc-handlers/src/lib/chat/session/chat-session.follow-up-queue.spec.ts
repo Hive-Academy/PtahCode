@@ -214,6 +214,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     liveSessions,
   );
   const driverLock = createFakeDriverLockCoordinator();
+  const broadcasterNoteTabClosed = jest.fn();
 
   const service = new ChatSessionService(
     logger as never,
@@ -290,6 +291,7 @@ function makeHarness(opts: HarnessOptions = {}) {
       isStreaming: jest.fn((id: string) =>
         opts.provider ? id === TAB_ID : opts.streamAttached !== false,
       ),
+      noteTabClosed: broadcasterNoteTabClosed,
     } as never,
     {
       injectInterruptedAgentsContext: jest
@@ -352,6 +354,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     driverLock,
     bind,
     withdrawAll,
+    broadcasterNoteTabClosed,
     replaceRegistration: (tabId: string) => {
       registration = { tabId, realSessionId: SESSION_ID };
     },
@@ -1118,6 +1121,20 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
       await expect(
         h.service.noteTabClosed({ tabId: OTHER_TAB, sessionId: SESSION_ID }),
       ).resolves.toEqual({ success: true });
+    });
+
+    it('delegates the closed tab/session pair to the stream broadcaster', async () => {
+      const h = makeHarness();
+
+      await expect(
+        h.service.noteTabClosed({ tabId: OTHER_TAB, sessionId: SESSION_ID }),
+      ).resolves.toEqual({ success: true });
+
+      expect(h.broadcasterNoteTabClosed).toHaveBeenCalledTimes(1);
+      expect(h.broadcasterNoteTabClosed).toHaveBeenCalledWith(
+        OTHER_TAB,
+        SESSION_ID,
+      );
     });
   });
 

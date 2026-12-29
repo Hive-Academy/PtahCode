@@ -61,8 +61,9 @@ export interface BotLivenessReader {
   findLiveById(id: string): StoredBot | null;
 }
 /** Scope roots must already be canonicalized and authorized by the caller.
- * workspace_root is compared exactly: pass the stored/open-folder spelling,
- * including case and separators. The 20 MiB quota covers staged images only;
+ * workspace_root is compared exactly, except that Windows ignores case (the
+ * platform is case-insensitive): any casing of the stored spelling matches,
+ * but the separators must match. The 20 MiB quota covers staged images only;
  * claimed images are retained for immutable history without that quota.
  * list/get exclude tombstones; revisions returns [] for a deleted bot.
  * A later authorized retained-history read path is outside this port.
