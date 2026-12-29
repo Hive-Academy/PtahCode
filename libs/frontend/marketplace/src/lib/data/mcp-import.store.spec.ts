@@ -1,14 +1,238 @@
 /**
- * The pure selection bound of the MCP import section (issue #1503).
+ * The MCP import store (issue #1503): the workspace a scan belongs to, what
+ * stays on screen during a re-scan, per-server outcomes, and the pure
+ * selection bound.
  *
  * The import RPC accepts at most `MCP_IMPORT_MAX_SERVERS` ids, so the section
  * must never build a larger request. `addWithinLimit` is the one place that
  * decides, for both a single tick and "select all".
  */
 
-import { MCP_IMPORT_MAX_SERVERS } from '@ptah-extension/shared';
+import { TestBed } from '@angular/core/testing';
+import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
+import {
+  MCP_IMPORT_CALL_FAILURE_COPY,
+  MCP_IMPORT_ENTRY_FAILURE_COPY,
+  MCP_IMPORT_MAX_SERVERS,
+  type McpImportCandidate,
+  type McpImportScanResult,
+} from '@ptah-extension/shared';
 
-import { addWithinLimit } from './mcp-import.store';
+import { CapabilityTogglesStore } from './capability-toggles.store';
+import { MarketplaceInventoryStore } from './marketplace-inventory.store';
+import {
+  addWithinLimit,
+  MCP_IMPORT_SKIPPED_COPY,
+  McpImportStore,
+} from './mcp-import.store';
+
+interface RpcReply {
+  readonly success: boolean;
+  readonly data?: unknown;
+  readonly error?: string;
+}
+
+const row = (key: string): McpImportCandidate => ({
+  id: `claude:/tmp/.claude.json#${key}`,
+  serverKey: key,
+  provider: 'claude',
+  sourceId: 'claude:/tmp/.claude.json',
+  configPath: '/tmp/.claude.json',
+  transport: 'stdio',
+  config: { type: 'stdio', command: 'node' },
+  state: 'new',
+  duplicatesOf: [],
+  blockers: [],
+  selectable: true,
+});
+
+const scanOf = (...keys: string[]): McpImportScanResult => ({
+  sources: [
+    {
+      id: 'claude:/tmp/.claude.json',
+      provider: 'claude',
+      configPath: '/tmp/.claude.json',
+      status: 'ok',
+      serverCount: keys.length,
+    },
+  ],
+  servers: keys.map(row),
+  empty: false,
+});
+
+describe('McpImportStore', () => {
+  let store: McpImportStore;
+  let scope: WorkspaceScopeService;
+  /** Replies the test releases by hand, in call order. */
+  let pending: { method: string; reply: (value: RpcReply) => void }[];
+
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  };
+  const answer = async (method: string, value: RpcReply): Promise<void> => {
+    const index = pending.findIndex((call) => call.method === method);
+    expect(index).toBeGreaterThanOrEqual(0);
+    pending.splice(index, 1)[0].reply(value);
+    await flush();
+  };
+  const scanWith = async (result: McpImportScanResult): Promise<void> => {
+    void store.scan();
+    await answer('mcpDirectory:scanImportSources', {
+      success: true,
+      data: result,
+    });
+  };
+
+  beforeEach(() => {
+    pending = [];
+    TestBed.configureTestingModule({
+      providers: [
+        McpImportStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: {
+            call: (method: string) =>
+              new Promise<RpcReply>((reply) => pending.push({ method, reply })),
+          },
+        },
+        {
+          provide: MarketplaceInventoryStore,
+          useValue: { reload: () => Promise.resolve() },
+        },
+        { provide: CapabilityTogglesStore, useValue: { reload: jest.fn() } },
+      ],
+    });
+    scope = TestBed.inject(WorkspaceScopeService);
+    scope.switchTo('/work/a');
+    store = TestBed.inject(McpImportStore);
+  });
+
+  it('leaves loading when the workspace changes during a scan', async () => {
+    void store.scan();
+    expect(store.state()).toBe('loading');
+
+    scope.switchTo('/work/b');
+    await answer('mcpDirectory:scanImportSources', {
+      success: true,
+      data: scanOf('from-a'),
+    });
+
+    expect(store.state()).toBe('idle');
+    expect(store.candidates()).toEqual([]);
+
+    await scanWith(scanOf('from-b'));
+    expect(store.candidates().map((c) => c.serverKey)).toEqual(['from-b']);
+  });
+
+  it('ignores a stale answer while the new workspace scan runs', async () => {
+    void store.scan();
+    scope.switchTo('/work/b');
+    void store.scan();
+    await answer('mcpDirectory:scanImportSources', {
+      success: true,
+      data: scanOf('from-a'),
+    });
+    expect(store.state()).toBe('loading');
+
+    await answer('mcpDirectory:scanImportSources', {
+      success: true,
+      data: scanOf('from-b'),
+    });
+    expect(store.state()).toBe('ready');
+    expect(store.candidates().map((c) => c.serverKey)).toEqual(['from-b']);
+  });
+
+  it('drops a list scanned for another workspace', async () => {
+    await scanWith(scanOf('from-a'));
+    store.toggle(row('from-a').id);
+
+    scope.switchTo('/work/b');
+    TestBed.tick();
+
+    expect(store.state()).toBe('idle');
+    expect(store.candidates()).toEqual([]);
+    expect(store.selected().size).toBe(0);
+  });
+
+  it('keeps the list and the outcome when the re-scan after an import fails', async () => {
+    await scanWith(scanOf('acme'));
+    store.toggle(row('acme').id);
+    void store.importSelected('workspace');
+    await answer('mcpDirectory:importCliServers', {
+      success: true,
+      data: {
+        results: [
+          { id: row('acme').id, serverKey: 'acme', status: 'imported' },
+        ],
+        imported: 1,
+        updated: 0,
+        unchanged: 0,
+        failed: 0,
+      },
+    });
+
+    expect(store.state()).toBe('ready');
+    expect(store.refreshing()).toBe(true);
+    expect(store.candidates()).toHaveLength(1);
+    expect(store.outcome()?.imported).toBe(1);
+
+    await answer('mcpDirectory:scanImportSources', {
+      success: false,
+      error: 'RPC timeout: mcpDirectory:scanImportSources',
+    });
+    expect(store.state()).toBe('ready');
+    expect(store.refreshing()).toBe(false);
+    expect(store.importing()).toBe(false);
+    expect(store.candidates()).toHaveLength(1);
+    expect(store.outcome()?.imported).toBe(1);
+    expect(store.error()).toBe(MCP_IMPORT_CALL_FAILURE_COPY.scanFailed);
+  });
+
+  it('names each server that was not imported, whatever its status', async () => {
+    await scanWith(scanOf('broken', 'edited'));
+    store.selectAllVisible();
+    void store.importSelected('workspace');
+    await answer('mcpDirectory:importCliServers', {
+      success: true,
+      data: {
+        results: [
+          { id: row('broken').id, serverKey: '', status: 'failed' },
+          // Sent by a host newer than this list of statuses.
+          { id: row('edited').id, serverKey: '', status: 'changed' },
+        ],
+        imported: 0,
+        updated: 0,
+        unchanged: 0,
+        failed: 1,
+      },
+    });
+
+    expect(store.outcome()?.skipped).toBe(1);
+    expect(
+      store.outcome()?.issues.map(({ name, message }) => [name, message]),
+    ).toEqual([
+      ['broken', MCP_IMPORT_ENTRY_FAILURE_COPY],
+      ['edited', MCP_IMPORT_SKIPPED_COPY],
+    ]);
+    // The failure keeps its tick for a retry; the changed server does not.
+    expect([...store.selected()]).toEqual([row('broken').id]);
+  });
+
+  it('reports a failure without entries as a failed call and keeps the ticks', async () => {
+    await scanWith(scanOf('acme'));
+    store.toggle(row('acme').id);
+    void store.importSelected('workspace');
+    await answer('mcpDirectory:importCliServers', {
+      success: true,
+      data: { results: [], imported: 0, updated: 0, unchanged: 0, failed: 1 },
+    });
+
+    expect(store.error()).toBe(MCP_IMPORT_CALL_FAILURE_COPY.importFailed);
+    expect(store.outcome()).toBeNull();
+    expect(store.importing()).toBe(false);
+    expect(store.selected().size).toBe(1);
+  });
+});
 
 describe('addWithinLimit', () => {
   it('adds every id below the limit', () => {

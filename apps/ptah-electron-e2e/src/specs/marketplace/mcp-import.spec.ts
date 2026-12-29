@@ -1,120 +1,119 @@
-import { test, expect } from '../../support/fixtures';
-import type { McpImportScanResult } from '@ptah-extension/shared';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { attachAppLogsOnFailure } from '../../support/attach-app-logs';
+import { setTheme } from '../../support/axe';
+import { launchPtah } from '../../support/electron-launcher';
+import { expect, test as realTest } from '../../support/real-rpc-fixtures';
+import {
+  createIsolatedPtahHome,
+  type IsolatedPtahHome,
+} from '../../support/tray-home';
 
 /**
  * Marketplace → MCP servers → "Import from your CLIs" (issue #1503).
  *
- * Drives the real renderer against the fake RPC bridge: scan lists what the
- * mocked host found, a tick plus Import sends ids and a scope (never a
- * config), and the outcome line reports the result. Also the visual evidence
- * for the section: one screenshot per theme, idle and populated, written under
- * `.ptah/specs/TASK_2026_2495_1503/visual/` (git ignored).
+ * Nothing is mocked: the real host scans sample CLI config files and records
+ * the import, so the RPC contract and the masking are exercised end to end.
+ * Also the visual evidence for the section, in both themes, as test output.
+ *
+ * The app runs in a temporary home that this spec creates and passes itself.
+ * The scan reads home config files and the import writes `~/.ptah`, so neither
+ * may ever resolve to the home of the person who runs the suite.
  */
 
-const CLAUDE_PATH = 'C:\\Users\\me\\.claude.json';
-const CODEX_PATH = 'C:\\Users\\me\\.codex\\config.toml';
+const SECRET = 'SECRET_VALUE_123';
 
-const SCAN: McpImportScanResult = {
-  sources: [
-    {
-      id: `claude:${CLAUDE_PATH}`,
-      provider: 'claude',
-      configPath: CLAUDE_PATH,
-      status: 'ok',
-      serverCount: 2,
-    },
-    {
-      id: `codex:${CODEX_PATH}`,
-      provider: 'codex',
-      configPath: CODEX_PATH,
-      status: 'missing',
-      serverCount: 0,
-    },
-  ],
-  servers: [
-    {
-      id: `claude:${CLAUDE_PATH}#acme`,
-      serverKey: 'acme',
-      provider: 'claude',
-      sourceId: `claude:${CLAUDE_PATH}`,
-      configPath: CLAUDE_PATH,
-      transport: 'stdio',
-      config: { type: 'stdio', command: 'npx', args: ['-y', 'acme-mcp'] },
-      state: 'new',
-      duplicatesOf: [],
-      blockers: [],
-      selectable: true,
-    },
-    {
-      id: `claude:${CLAUDE_PATH}#docs`,
-      serverKey: 'docs',
-      provider: 'claude',
-      sourceId: `claude:${CLAUDE_PATH}`,
-      configPath: CLAUDE_PATH,
-      transport: 'http',
-      config: { type: 'http', url: 'https://docs.example.com/mcp' },
-      state: 'new',
-      duplicatesOf: ['docs'],
-      blockers: [],
-      selectable: true,
-    },
-    {
-      id: `claude:${CLAUDE_PATH}#needs-token`,
-      serverKey: 'needs-token',
-      provider: 'claude',
-      sourceId: `claude:${CLAUDE_PATH}`,
-      configPath: CLAUDE_PATH,
-      transport: 'http',
-      config: {
-        type: 'http',
-        url: 'https://token.example.com/mcp',
-        headers: { Authorization: '' },
+/** Sample servers. The commands name no real program, so nothing can start. */
+const CLAUDE_SERVERS = {
+  acme: { command: 'ptah-e2e-no-such-command', args: ['acme'] },
+  docs: { type: 'http', url: 'http://127.0.0.1:9/docs' },
+  'has-secret': {
+    command: 'ptah-e2e-no-such-command',
+    args: [`--token=${SECRET}`],
+    env: { ACME_TOKEN: SECRET },
+  },
+  'needs-token': {
+    type: 'http',
+    url: 'http://127.0.0.1:9/token',
+    headers: { Authorization: 'Bearer ${PTAH_E2E_MISSING_TOKEN}' },
+  },
+};
+
+const CODEX_CONFIG = `[mcp_servers.docs]
+url = "http://127.0.0.1:9/docs"
+`;
+
+const BOOT_TIMEOUT_MS = 120_000;
+
+function claudeConfigPath(home: string): string {
+  return path.join(home, '.claude.json');
+}
+
+function readClaudeServers(home: string): unknown {
+  const parsed = JSON.parse(
+    fs.readFileSync(claudeConfigPath(home), 'utf8'),
+  ) as { mcpServers?: unknown };
+  return parsed.mcpServers;
+}
+
+const test = realTest.extend<{ isolatedHome: IsolatedPtahHome }>({
+  // eslint-disable-next-line no-empty-pattern
+  isolatedHome: async ({}, use) => {
+    const isolated = createIsolatedPtahHome();
+    try {
+      fs.writeFileSync(
+        claudeConfigPath(isolated.home),
+        JSON.stringify({ mcpServers: CLAUDE_SERVERS }, null, 2),
+      );
+      const codexDir = path.join(isolated.home, '.codex');
+      fs.mkdirSync(codexDir);
+      fs.writeFileSync(path.join(codexDir, 'config.toml'), CODEX_CONFIG);
+      await use(isolated);
+    } finally {
+      isolated.cleanup();
+    }
+  },
+
+  electronApp: async ({ repo, isolatedHome }, use, testInfo) => {
+    const { home } = isolatedHome;
+    const app = await launchPtah({
+      args: [repo.root],
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        // Both relocate a CLI's config dir, so a value inherited from the
+        // shell would lead the scan back to a real one.
+        CLAUDE_CONFIG_DIR: home,
+        CODEX_HOME: path.join(home, '.codex'),
       },
-      state: 'new',
-      duplicatesOf: [],
-      blockers: [
-        {
-          code: 'unset-env',
-          message:
-            'Uses environment variables that are not set on this computer.',
-          variables: ['MISSING_TOKEN'],
-        },
-      ],
-      selectable: false,
-    },
-  ],
-  empty: false,
-};
-
-const IMPORT = {
-  results: [
-    {
-      id: `claude:${CLAUDE_PATH}#acme`,
-      serverKey: 'acme',
-      status: 'imported',
-    },
-  ],
-  imported: 1,
-  updated: 0,
-  unchanged: 0,
-  failed: 0,
-};
+      timeout: BOOT_TIMEOUT_MS,
+    });
+    try {
+      await use(app);
+    } finally {
+      await attachAppLogsOnFailure(app, testInfo);
+      await app.close().catch(() => undefined);
+    }
+  },
+});
 
 test.describe('Marketplace MCP import (issue #1503)', () => {
+  // A real first boot runs every migration before the test body starts.
+  test.setTimeout(240_000);
+
   test('scans, lists and imports servers from the CLIs', async ({
     ui,
+    isolatedHome,
   }, testInfo) => {
+    const { home } = isolatedHome;
     const page = ui.page;
-    await ui.mockRpc({
-      // The installed page's own reads, with valid shapes: the fake bridge
-      // answers `{}` for an unmocked method, and a store that reads
-      // `result.servers` of `{}` throws inside change detection.
-      'mcpDirectory:listInstalled': { servers: [] },
-      'mcpDirectory:listOAuthConnected': { servers: [] },
-      'capabilities:getState': { entries: [] },
-      'mcpDirectory:scanImportSources': SCAN,
-      'mcpDirectory:importCliServers': IMPORT,
-    });
+    // Keeps the first-run redirect away from the surface under test.
+    await page.evaluate(() =>
+      localStorage.setItem(
+        'ptah.onboarding.v1',
+        JSON.stringify({ shownAt: new Date().toISOString() }),
+      ),
+    );
 
     await ui.goto('marketplace');
     await page
@@ -122,64 +121,75 @@ test.describe('Marketplace MCP import (issue #1503)', () => {
       .click();
 
     const section = page.locator('[data-testid="mcp-import-section"]');
-    await expect(section).toBeVisible();
+    const capture = async (state: string): Promise<void> => {
+      for (const theme of ['light', 'dark'] as const) {
+        await setTheme(page, theme);
+        await section.screenshot({
+          path: testInfo.outputPath(`import-${state}-${theme}.png`),
+        });
+      }
+    };
 
     // Idle first: nothing is read before the user asks.
-    await expect(
-      section.locator('[data-testid="mcp-import-scan"]'),
-    ).toBeVisible();
-    await section.screenshot({
-      path: testInfo.outputPath('import-idle-ptah-glass.png'),
-    });
+    const scanButton = section.locator('[data-testid="mcp-import-scan"]');
+    await expect(scanButton).toBeVisible();
+    await capture('idle');
+    await scanButton.click();
 
-    await section.locator('[data-testid="mcp-import-scan"]').click();
-
-    const rows = section.locator('[data-testid="mcp-import-row"]');
-    await expect(rows).toHaveCount(3);
+    const claudeRow = (serverKey: string) =>
+      section.locator(
+        `[data-testid="mcp-import-row"][data-provider="claude"][data-server-key="${serverKey}"]`,
+      );
     await expect(
-      section.locator('[data-testid="mcp-import-transport"]'),
-    ).toHaveText(['Local command', 'HTTP', 'HTTP']);
+      claudeRow('acme').locator('[data-testid="mcp-import-transport"]'),
+    ).toHaveText('Local command');
     await expect(
-      section.locator('[data-testid="mcp-import-duplicate"]'),
+      claudeRow('acme').locator('[data-testid="mcp-import-origin"]'),
+    ).toContainText(claudeConfigPath(home));
+    await expect(
+      claudeRow('docs').locator('[data-testid="mcp-import-transport"]'),
+    ).toHaveText('HTTP');
+    await expect(
+      claudeRow('docs').locator('[data-testid="mcp-import-duplicate"]'),
     ).toContainText('Already in Ptah: docs');
+    await expect(claudeRow('has-secret')).toBeVisible();
+
+    // A blocked row says which variable is missing and cannot be ticked.
+    const blocked = claudeRow('needs-token');
     await expect(
-      section.locator('[data-testid="mcp-import-blocker"]'),
-    ).toContainText('not set on this computer');
-    // A blocked row cannot be ticked.
+      blocked.locator('[data-testid="mcp-import-blocker-row"]'),
+    ).toContainText('PTAH_E2E_MISSING_TOKEN');
     await expect(
-      rows
-        .filter({ hasText: 'needs-token' })
-        .locator('[data-testid="mcp-import-check"]'),
+      blocked.locator('[data-testid="mcp-import-check"]'),
     ).toBeDisabled();
 
-    await section.screenshot({
-      path: testInfo.outputPath('import-scanned-ptah-glass.png'),
-    });
+    // Every scanned file is inside the temporary home.
+    const scannedPaths = await section
+      .locator('[data-testid="mcp-import-source"] code')
+      .allTextContents();
+    expect(scannedPaths.length).toBeGreaterThan(0);
+    for (const scanned of scannedPaths) {
+      expect(scanned.trim().startsWith(home)).toBe(true);
+    }
+    expect(await section.innerHTML()).not.toContain(SECRET);
+    await capture('scanned');
 
-    // Tick the first row and import it into this workspace.
-    await rows
-      .filter({ hasText: 'acme' })
-      .locator('[data-testid="mcp-import-check"]')
-      .click();
+    await claudeRow('acme').locator('[data-testid="mcp-import-check"]').click();
     await section.locator('[data-testid="mcp-import-import"]').click();
     await expect(
       section.locator('[data-testid="mcp-import-outcome"]'),
     ).toHaveText('1 imported');
+    // The re-scan reports only what is new, so the imported row leaves.
+    await expect(claudeRow('acme')).toHaveCount(0);
+    await capture('imported');
 
-    // The params the host received: ids and a scope, never a config.
-    const calls = await ui.getObservedCalls('mcpDirectory:importCliServers');
-    expect(calls).toHaveLength(1);
-    expect(calls[0].params).toEqual({
-      ids: [`claude:${CLAUDE_PATH}#acme`],
-      scope: 'workspace',
-    });
-
-    // Second theme: repaint the same surface and capture it again.
-    await page.evaluate(() => {
-      document.documentElement.setAttribute('data-theme', 'anubis-light');
-    });
-    await section.screenshot({
-      path: testInfo.outputPath('import-scanned-anubis-light.png'),
-    });
+    // Recorded in Ptah's own file; the CLI's servers are as they were.
+    const recorded = fs.readFileSync(
+      path.join(home, '.ptah', 'mcp-installed.json'),
+      'utf8',
+    );
+    expect(recorded).toContain('acme');
+    expect(recorded).not.toContain(SECRET);
+    expect(readClaudeServers(home)).toEqual(CLAUDE_SERVERS);
   });
 });

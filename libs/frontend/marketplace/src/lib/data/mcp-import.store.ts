@@ -14,7 +14,9 @@
  * is still the same one. A scan of workspace A that lands after a switch to B
  * would otherwise list A's files under B, and an import would address ids B
  * never scanned. The generation, not the path, is the identity (the same folder
- * reopened is a new scope with new rows).
+ * reopened is a new scope with new rows). A workspace change also returns the
+ * store to `idle` and drops the list, because each row's state and duplicates
+ * were computed for the workspace that was scanned.
  *
  * ## What the list shows
  *
@@ -24,10 +26,11 @@
  * {@link McpImportStore.visible} is the one place that filter lives.
  */
 
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
 import {
   MCP_IMPORT_CALL_FAILURE_COPY,
+  MCP_IMPORT_ENTRY_FAILURE_COPY,
   MCP_IMPORT_MAX_SERVERS,
   type CapabilityScope,
   type McpImportCandidate,
@@ -39,8 +42,18 @@ import {
 import { CapabilityTogglesStore } from './capability-toggles.store';
 import { MarketplaceInventoryStore } from './marketplace-inventory.store';
 
-/** Load state of the scan. */
+/**
+ * Load state of the scan. `loading` is a scan with no list to show yet; a
+ * re-scan over a list stays `ready` and raises {@link McpImportStore.refreshing}.
+ */
 export type McpImportLoadState = 'idle' | 'loading' | 'ready' | 'error';
+
+/** One requested server that was not imported, and why. */
+export interface McpImportIssue {
+  readonly id: string;
+  readonly name: string;
+  readonly message: string;
+}
 
 /** One import outcome, as the section's status line reads it. */
 export interface McpImportOutcome {
@@ -48,7 +61,25 @@ export interface McpImportOutcome {
   readonly updated: number;
   readonly unchanged: number;
   readonly failed: number;
+  /** Entries with a status other than imported, updated, unchanged or failed. */
+  readonly skipped: number;
+  readonly issues: readonly McpImportIssue[];
 }
+
+/** The entry statuses after which the server is in Ptah. */
+const DONE_STATUSES: ReadonlySet<string> = new Set([
+  'imported',
+  'updated',
+  'unchanged',
+]);
+
+/**
+ * Copy for an entry the host skipped without a failure, such as a server whose
+ * file changed after the scan. Neutral, so it also fits a status this build
+ * does not know.
+ */
+export const MCP_IMPORT_SKIPPED_COPY =
+  'Changed since the scan. Scan again before you import it.';
 
 // eslint-disable-next-line @angular-eslint/use-injectable-provided-in -- provided by McpImportSectionComponent; see the class note.
 @Injectable()
@@ -61,6 +92,10 @@ export class McpImportStore {
   public readonly state = signal<McpImportLoadState>('idle');
   public readonly sources = signal<readonly McpImportSource[]>([]);
   public readonly candidates = signal<readonly McpImportCandidate[]>([]);
+  /** No CLI config file was found at all by the last scan. */
+  public readonly noFiles = signal(false);
+  /** A re-scan runs while the previous list stays on screen. */
+  public readonly refreshing = signal(false);
   /** Whole-call failure copy; never the host's exception text. */
   public readonly error = signal<string | null>(null);
   public readonly selected = signal<ReadonlySet<string>>(new Set());
@@ -75,6 +110,16 @@ export class McpImportStore {
    * so the section says so instead of sending a request that always fails.
    */
   public readonly selectionLimitReached = signal(false);
+
+  /** The workspace generation the current state belongs to. */
+  private stateGeneration = this.scope.generation();
+
+  public constructor() {
+    effect(() => {
+      this.scope.generation();
+      this.resetIfScopeChanged();
+    });
+  }
 
   /** Whether a folder is open, which a workspace-scoped import needs. */
   public readonly hasWorkspace = computed(
@@ -112,35 +157,67 @@ export class McpImportStore {
   /**
    * Read the CLIs' MCP configs.
    *
-   * Keeps the previous list while re-scanning, so the section does not blink;
-   * a failure replaces it with the fixed error copy.
+   * A re-scan keeps the previous list and the last import's outcome on screen,
+   * also when it fails: the failure is then shown next to them. Only a scan
+   * with no list to show uses the `loading` and `error` states.
    */
   public async scan(): Promise<void> {
+    this.resetIfScopeChanged();
+    if (this.state() === 'loading' || this.refreshing()) return;
     const generation = this.scope.generation();
-    this.state.set('loading');
+    const hasList = this.state() === 'ready';
+    if (hasList) this.refreshing.set(true);
+    else this.state.set('loading');
     this.error.set(null);
     const result = await this.rpc.call('mcpDirectory:scanImportSources', {});
-    if (this.scope.generation() !== generation) return;
-    if (!result.success || result.data === undefined) {
-      this.state.set('error');
-      this.candidates.set([]);
-      this.sources.set([]);
-      this.error.set(result.error ?? MCP_IMPORT_CALL_FAILURE_COPY.scanFailed);
+    if (this.scope.generation() !== generation) {
+      this.resetIfScopeChanged();
       return;
     }
-    this.applyScan(result.data);
+    this.refreshing.set(false);
+    const scan = result.success ? result.data : undefined;
+    // An error beside sources is a warning about Ptah's own records: the files
+    // were read, so their list still applies.
+    if (
+      scan === undefined ||
+      (scan.error !== undefined && scan.sources.length === 0)
+    ) {
+      this.state.set(hasList ? 'ready' : 'error');
+      this.error.set(MCP_IMPORT_CALL_FAILURE_COPY.scanFailed);
+      return;
+    }
+    this.applyScan(scan);
+  }
+
+  /**
+   * Back to `idle` when the workspace changed since the state was recorded.
+   * Called by the effect and by a scan that finds itself stale, whichever is
+   * first; `importing` is left to the import call that raised it.
+   */
+  private resetIfScopeChanged(): void {
+    const generation = this.scope.generation();
+    if (generation === this.stateGeneration) return;
+    this.stateGeneration = generation;
+    this.state.set('idle');
+    this.refreshing.set(false);
+    this.sources.set([]);
+    this.candidates.set([]);
+    this.noFiles.set(false);
+    this.error.set(null);
+    this.outcome.set(null);
+    this.showAll.set(false);
+    this.clearSelection();
   }
 
   private applyScan(result: McpImportScanResult): void {
     this.sources.set(result.sources);
     this.candidates.set(result.servers);
+    this.noFiles.set(result.empty);
     // Drop ticks of rows that are gone or no longer selectable.
     const selectable = new Set(
       result.servers.filter((row) => row.selectable).map((row) => row.id),
     );
-    this.selected.update(
-      (current) => new Set([...current].filter((id) => selectable.has(id))),
-    );
+    this.keepSelected((id) => selectable.has(id));
     this.state.set('ready');
     this.error.set(result.error ?? null);
   }
@@ -174,6 +251,15 @@ export class McpImportStore {
 
   public clearSelection(): void {
     this.selected.set(new Set());
+    this.selectionLimitReached.set(false);
+  }
+
+  /** Untick every row `keep` refuses; the limit notice goes with the room. */
+  private keepSelected(keep: (id: string) => boolean): void {
+    this.selected.update((current) => new Set([...current].filter(keep)));
+    if (this.selected().size < MCP_IMPORT_MAX_SERVERS) {
+      this.selectionLimitReached.set(false);
+    }
   }
 
   /**
@@ -186,7 +272,7 @@ export class McpImportStore {
    */
   public async importSelected(scope: CapabilityScope): Promise<void> {
     const ids = this.selectedRows().map((row) => row.id);
-    if (ids.length === 0 || this.importing()) return;
+    if (ids.length === 0 || this.importing() || this.refreshing()) return;
     const generation = this.scope.generation();
     this.importing.set(true);
     this.outcome.set(null);
@@ -197,10 +283,13 @@ export class McpImportStore {
         scope,
       });
       if (this.scope.generation() !== generation) return;
-      if (!result.success || result.data === undefined) {
-        this.error.set(
-          result.error ?? MCP_IMPORT_CALL_FAILURE_COPY.importFailed,
-        );
+      if (
+        !result.success ||
+        result.data === undefined ||
+        // The host reports a whole-call failure as counts without entries.
+        (result.data.failed > 0 && result.data.results.length === 0)
+      ) {
+        this.error.set(importFailureCopy(result.error));
         return;
       }
       this.applyImport(result.data);
@@ -216,21 +305,49 @@ export class McpImportStore {
   }
 
   private applyImport(result: McpImportServersResult): void {
+    const names = new Map(
+      this.candidates().map((row) => [row.id, row.serverKey]),
+    );
+    const notDone = result.results.filter(
+      (row) => !DONE_STATUSES.has(row.status),
+    );
     this.outcome.set({
       imported: result.imported,
       updated: result.updated,
       unchanged: result.unchanged,
       failed: result.failed,
+      skipped: notDone.filter((row) => row.status !== 'failed').length,
+      issues: notDone.map((row) => ({
+        id: row.id,
+        name: names.get(row.id) ?? row.serverKey,
+        message:
+          row.error ??
+          (row.status === 'failed'
+            ? MCP_IMPORT_ENTRY_FAILURE_COPY
+            : MCP_IMPORT_SKIPPED_COPY),
+      })),
     });
-    const done = new Set(
+    // Only a failure keeps its tick for a retry: a server that changed since
+    // the scan must be read again before the user ticks it.
+    const settled = new Set(
       result.results
         .filter((row) => row.status !== 'failed')
         .map((row) => row.id),
     );
-    this.selected.update(
-      (current) => new Set([...current].filter((id) => !done.has(id))),
-    );
+    this.keepSelected((id) => !settled.has(id));
   }
+}
+
+/**
+ * The host's copy when it is one of the fixed messages (no folder open, bad
+ * request), the general one otherwise: a transport error is not user copy.
+ */
+function importFailureCopy(error: string | undefined): string {
+  return (
+    Object.values(MCP_IMPORT_CALL_FAILURE_COPY).find(
+      (copy) => copy === error,
+    ) ?? MCP_IMPORT_CALL_FAILURE_COPY.importFailed
+  );
 }
 
 /**

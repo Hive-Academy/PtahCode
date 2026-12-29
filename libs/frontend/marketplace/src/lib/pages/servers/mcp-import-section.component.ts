@@ -5,6 +5,7 @@ import {
   inject,
   signal,
 } from '@angular/core';
+import { LucideAngularModule, TriangleAlert } from 'lucide-angular';
 import {
   PtahBadgeDirective,
   PtahButtonDirective,
@@ -12,6 +13,7 @@ import {
   PtahSkeletonComponent,
 } from '@ptah-extension/ui';
 import {
+  MCP_IMPORT_CALL_FAILURE_COPY,
   MCP_IMPORT_MAX_SERVERS,
   MCP_IMPORT_PROVIDER_LABELS,
   type CapabilityScope,
@@ -20,7 +22,10 @@ import {
   type McpImportSourceStatus,
 } from '@ptah-extension/shared';
 
-import { McpImportStore } from '../../data/mcp-import.store';
+import {
+  McpImportStore,
+  type McpImportOutcome,
+} from '../../data/mcp-import.store';
 
 /** The transport words the rows show. */
 const TRANSPORT_LABELS: Readonly<
@@ -60,6 +65,7 @@ const STATE_LABELS: Readonly<
   selector: 'ptah-mcp-import-section',
   standalone: true,
   imports: [
+    LucideAngularModule,
     PtahButtonDirective,
     PtahBadgeDirective,
     PtahCheckboxDirective,
@@ -95,10 +101,11 @@ const STATE_LABELS: Readonly<
             ptahButton
             size="xs"
             data-testid="mcp-import-rescan"
-            [disabled]="store.state() === 'loading' || store.importing()"
+            [busy]="store.refreshing()"
+            [disabled]="store.importing()"
             (click)="startScan()"
           >
-            Re-scan
+            {{ store.refreshing() ? 'Scanning…' : 'Re-scan' }}
           </button>
         }
       </div>
@@ -191,7 +198,7 @@ const STATE_LABELS: Readonly<
               class="text-xs text-base-content-muted"
               data-testid="mcp-import-empty"
             >
-              Nothing new to import.
+              {{ emptyText() }}
             </p>
           } @else {
             <ul
@@ -214,7 +221,7 @@ const STATE_LABELS: Readonly<
                       data-testid="mcp-import-check"
                       [checked]="store.selected().has(row.id)"
                       [disabled]="!row.selectable"
-                      (change)="store.toggle(row.id)"
+                      (change)="onToggle(row.id, $event)"
                     />
                     <span class="min-w-0 space-y-1">
                       <span class="flex flex-wrap items-center gap-1.5">
@@ -257,17 +264,24 @@ const STATE_LABELS: Readonly<
                       >
                       @for (blocker of row.blockers; track blocker.code) {
                         <span
-                          class="block text-[11px] text-warning"
+                          class="flex items-start gap-1.5 text-xs text-base-content"
                           data-testid="mcp-import-blocker-row"
                         >
-                          <span data-testid="mcp-import-blocker">{{
-                            blocker.message
-                          }}</span>
-                          @if (blocker.variables?.length) {
-                            <span data-testid="mcp-import-blocker-variables"
-                              >({{ blocker.variables?.join(', ') }})</span
-                            >
-                          }
+                          <lucide-angular
+                            [img]="WarningIcon"
+                            class="mt-px h-3.5 w-3.5 shrink-0 text-warning"
+                            aria-hidden="true"
+                          />
+                          <span class="min-w-0 break-words">
+                            <span data-testid="mcp-import-blocker">{{
+                              blocker.message
+                            }}</span>
+                            @if (blocker.variables?.length) {
+                              <span data-testid="mcp-import-blocker-variables">
+                                ({{ blocker.variables?.join(', ') }})</span
+                              >
+                            }
+                          </span>
                         </span>
                       }
                     </span>
@@ -277,114 +291,148 @@ const STATE_LABELS: Readonly<
             </ul>
           }
 
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              ptahButton
-              size="xs"
-              data-testid="mcp-import-select-all"
-              [disabled]="store.selectableVisible().length === 0"
-              (click)="store.selectAllVisible()"
-            >
-              Select all
-            </button>
-            <button
-              type="button"
-              ptahButton
-              size="xs"
-              data-testid="mcp-import-clear"
-              [disabled]="store.selected().size === 0"
-              (click)="store.clearSelection()"
-            >
-              Clear
-            </button>
-            @if (store.hiddenCount() > 0 || store.showAll()) {
+          @if (store.candidates().length > 0) {
+            <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 ptahButton
                 size="xs"
-                data-testid="mcp-import-show-all"
-                (click)="toggleShowAll()"
+                data-testid="mcp-import-select-all"
+                [disabled]="store.selectableVisible().length === 0"
+                (click)="store.selectAllVisible()"
               >
-                {{
-                  store.showAll()
-                    ? 'Hide already imported'
-                    : 'Show already imported (' + store.hiddenCount() + ')'
-                }}
+                Select all
               </button>
-            }
-          </div>
-          @if (store.selectionLimitReached()) {
-            <p
-              class="text-[11px] text-warning"
-              role="status"
-              data-testid="mcp-import-limit"
-            >
-              You can import up to {{ maxServers }} servers at a time.
-            </p>
-          }
-
-          <fieldset class="space-y-1.5" data-testid="mcp-import-scope">
-            <legend
-              class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
-            >
-              Import into
-            </legend>
-            <label class="flex cursor-pointer items-center gap-1.5 text-xs">
-              <input
-                type="radio"
-                name="mcp-import-scope"
-                value="workspace"
-                data-testid="mcp-import-scope-workspace"
-                [checked]="scope() === 'workspace'"
-                [disabled]="!store.hasWorkspace()"
-                (change)="scope.set('workspace')"
-              />
-              This workspace
-            </label>
-            <label class="flex cursor-pointer items-center gap-1.5 text-xs">
-              <input
-                type="radio"
-                name="mcp-import-scope"
-                value="global"
-                data-testid="mcp-import-scope-global"
-                [checked]="scope() === 'global'"
-                (change)="scope.set('global')"
-              />
-              All workspaces
-            </label>
-          </fieldset>
-
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              ptahButton
-              variant="primary"
-              size="sm"
-              data-testid="mcp-import-import"
-              [disabled]="!canImport()"
-              (click)="runImport()"
-            >
-              @if (store.importing()) {
-                <span
-                  class="loading loading-spinner loading-xs"
-                  aria-hidden="true"
-                ></span>
-                Importing…
-              } @else {
-                Import selected ({{ store.selected().size }})
+              <button
+                type="button"
+                ptahButton
+                size="xs"
+                data-testid="mcp-import-clear"
+                [disabled]="store.selected().size === 0"
+                (click)="store.clearSelection()"
+              >
+                Clear
+              </button>
+              @if (store.hiddenCount() > 0 || store.showAll()) {
+                <button
+                  type="button"
+                  ptahButton
+                  size="xs"
+                  data-testid="mcp-import-show-all"
+                  (click)="toggleShowAll()"
+                >
+                  {{
+                    store.showAll()
+                      ? 'Hide already imported'
+                      : 'Show already imported (' + store.hiddenCount() + ')'
+                  }}
+                </button>
               }
-            </button>
-            @if (store.outcome(); as outcome) {
+              <!-- Always in the DOM, so a screen reader announces the change. -->
               <p
                 class="text-xs text-base-content"
                 role="status"
+                data-testid="mcp-import-limit"
+              >
+                {{ limitText() }}
+              </p>
+            </div>
+
+            <fieldset class="space-y-1.5" data-testid="mcp-import-scope">
+              <legend
+                class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
+              >
+                Import into
+              </legend>
+              <label class="flex cursor-pointer items-center gap-1.5 text-xs">
+                <input
+                  type="radio"
+                  name="mcp-import-scope"
+                  value="workspace"
+                  class="radio radio-xs"
+                  [attr.aria-describedby]="
+                    store.hasWorkspace() ? null : 'mcp-import-scope-hint'
+                  "
+                  data-testid="mcp-import-scope-workspace"
+                  [checked]="scope() === 'workspace'"
+                  [disabled]="!store.hasWorkspace()"
+                  (change)="chosenScope.set('workspace')"
+                />
+                This workspace
+              </label>
+              <label class="flex cursor-pointer items-center gap-1.5 text-xs">
+                <input
+                  type="radio"
+                  name="mcp-import-scope"
+                  value="global"
+                  class="radio radio-xs"
+                  data-testid="mcp-import-scope-global"
+                  [checked]="scope() === 'global'"
+                  (change)="chosenScope.set('global')"
+                />
+                All workspaces
+              </label>
+              @if (!store.hasWorkspace()) {
+                <p
+                  id="mcp-import-scope-hint"
+                  class="text-xs text-base-content-muted"
+                  data-testid="mcp-import-scope-hint"
+                >
+                  {{ noWorkspaceText }}
+                </p>
+              }
+            </fieldset>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                ptahButton
+                variant="primary"
+                size="sm"
+                data-testid="mcp-import-import"
+                [busy]="store.importing()"
+                [disabled]="!store.importing() && !canImport()"
+                (click)="runImport()"
+              >
+                {{
+                  store.importing()
+                    ? 'Importing…'
+                    : 'Import selected (' + store.selected().size + ')'
+                }}
+              </button>
+            </div>
+          }
+
+          @if (store.outcome(); as outcome) {
+            <div class="space-y-1.5" role="status">
+              <p
+                class="text-xs text-base-content"
                 data-testid="mcp-import-outcome"
               >
                 {{ outcomeText(outcome) }}
               </p>
-            }
-          </div>
+              @if (outcome.issues.length > 0) {
+                <ul class="space-y-1" aria-label="Servers not imported">
+                  @for (issue of outcome.issues; track issue.id) {
+                    <li
+                      class="flex items-start gap-1.5 text-xs text-base-content"
+                      data-testid="mcp-import-issue"
+                    >
+                      <lucide-angular
+                        [img]="WarningIcon"
+                        class="mt-px h-3.5 w-3.5 shrink-0 text-warning"
+                        aria-hidden="true"
+                      />
+                      <span class="min-w-0 break-words"
+                        ><span class="font-medium">{{ issue.name }}</span
+                        >: {{ issue.message }}</span
+                      >
+                    </li>
+                  }
+                </ul>
+              }
+            </div>
+          }
 
           @if (store.error(); as message) {
             <p
@@ -402,16 +450,34 @@ const STATE_LABELS: Readonly<
 })
 export class McpImportSectionComponent {
   protected readonly store = inject(McpImportStore);
-  /** The import request limit, shown when a tick is refused. */
-  protected readonly maxServers = MCP_IMPORT_MAX_SERVERS;
-  /** Where an import goes; forced to global when no folder is open. */
-  protected readonly scope = signal<CapabilityScope>(
-    this.store.hasWorkspace() ? 'workspace' : 'global',
+  protected readonly WarningIcon = TriangleAlert;
+  protected readonly noWorkspaceText = MCP_IMPORT_CALL_FAILURE_COPY.noWorkspace;
+  /** What the user picked; {@link scope} is what an import uses. */
+  protected readonly chosenScope = signal<CapabilityScope>('workspace');
+  /** Where an import goes; forced to global while no folder is open. */
+  protected readonly scope = computed((): CapabilityScope =>
+    this.store.hasWorkspace() ? this.chosenScope() : 'global',
   );
+
+  protected readonly limitText = computed((): string =>
+    this.store.selectionLimitReached()
+      ? `You can import up to ${MCP_IMPORT_MAX_SERVERS} servers at a time. Import these first, or clear some.`
+      : '',
+  );
+
+  /** Why the list is empty: no file, no server in the files, or none new. */
+  protected readonly emptyText = computed((): string => {
+    if (this.store.noFiles()) return 'No MCP config files found for your CLIs.';
+    if (this.store.candidates().length === 0)
+      return 'No MCP servers found in the config files of your CLIs.';
+    return 'Nothing new to import.';
+  });
 
   protected readonly summary = computed((): string => {
     const rows = this.store.candidates();
-    const files = this.store.sources().filter((s) => s.status === 'ok').length;
+    const sources = this.store.sources();
+    const files = sources.filter((s) => s.status === 'ok').length;
+    const unreadable = sources.filter((s) => s.status === 'error').length;
     const counts = {
       total: rows.length,
       new: rows.filter((row) => row.state === 'new').length,
@@ -424,6 +490,10 @@ export class McpImportSectionComponent {
     if (counts.new > 0) parts.push(`${counts.new} new`);
     if (counts.changed > 0) parts.push(`${counts.changed} changed`);
     if (counts.imported > 0) parts.push(`${counts.imported} already imported`);
+    if (unreadable > 0)
+      parts.push(
+        `${unreadable} ${unreadable === 1 ? 'file' : 'files'} could not be read`,
+      );
     return parts.join(' · ');
   });
 
@@ -431,11 +501,23 @@ export class McpImportSectionComponent {
     (): boolean =>
       this.store.selected().size > 0 &&
       !this.store.importing() &&
-      (this.scope() === 'global' || this.store.hasWorkspace()),
+      !this.store.refreshing(),
   );
 
   protected startScan(): void {
     void this.store.scan();
+  }
+
+  /**
+   * Tick or untick a row. The browser flips the box before the store decides,
+   * and a refused tick changes no signal, so the binding would never write the
+   * box back: it is synced here.
+   */
+  protected onToggle(id: string, event: Event): void {
+    this.store.toggle(id);
+    if (event.target instanceof HTMLInputElement) {
+      event.target.checked = this.store.selected().has(id);
+    }
   }
 
   protected toggleShowAll(): void {
@@ -466,18 +548,14 @@ export class McpImportSectionComponent {
     return `${count} ${count === 1 ? 'server' : 'servers'}`;
   }
 
-  protected outcomeText(outcome: {
-    imported: number;
-    updated: number;
-    unchanged: number;
-    failed: number;
-  }): string {
+  protected outcomeText(outcome: McpImportOutcome): string {
     const parts: string[] = [];
     if (outcome.imported > 0) parts.push(`${outcome.imported} imported`);
     if (outcome.updated > 0) parts.push(`${outcome.updated} updated`);
     if (outcome.unchanged > 0)
       parts.push(`${outcome.unchanged} already in Ptah`);
     if (outcome.failed > 0) parts.push(`${outcome.failed} failed`);
+    if (outcome.skipped > 0) parts.push(`${outcome.skipped} not imported`);
     return parts.length === 0 ? 'Nothing changed.' : parts.join(' · ');
   }
 }
