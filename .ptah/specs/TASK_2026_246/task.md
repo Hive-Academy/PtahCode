@@ -1,14 +1,14 @@
 ---
 id: TASK_2026_246
-status: backlog
+status: cancelled
 type: REFACTORING
-title: >-
-  Humanize agent-generation: split its god files behind an unchanged facade
-updated: 2026-11-07T00:00:00.000Z
+title: 'Humanize agent-generation: split its god files behind an unchanged facade'
+updated: '2026-12-29T13:14:43.846Z'
 description: >-
   The compile gate is fixed (batch 0). Split the oversized services in
-  `libs/backend/agent-generation`, merge the two diverging `convertStreamEventToFlatEvent`
-  copies, and move direct `node:fs` use behind `IFileSystemProvider`.
+  `libs/backend/agent-generation`, merge the two diverging
+  `convertStreamEventToFlatEvent` copies, and move direct `node:fs` use behind
+  `IFileSystemProvider`.
 ---
 
 # Humanize agent-generation

@@ -1,12 +1,12 @@
 ---
-status: backlog
+status: cancelled
 type: refactoring
-title: >-
-  Tailwind 4 and daisyUI 5
+title: Tailwind 4 and daisyUI 5
 description: >-
-  Move the renderer and the landing page to Tailwind 4 and daisyUI 5. The main cost is five
-  hand-authored daisyUI themes and about 450 class occurrences that the codemod does not cover.
-updated: 2026-11-07T00:00:00.000Z
+  Move the renderer and the landing page to Tailwind 4 and daisyUI 5. The main
+  cost is five hand-authored daisyUI themes and about 450 class occurrences that
+  the codemod does not cover.
+updated: '2026-12-29T13:15:00.145Z'
 ---
 
 # Tailwind 4 and daisyUI 5

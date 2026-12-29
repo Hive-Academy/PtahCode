@@ -1,19 +1,19 @@
 ---
 id: TASK_2026_266
-status: backlog
+status: cancelled
 type: feature
-title: >-
-  Add a memory graph and a 2-D vector-space explorer to the Memory tab
+title: Add a memory graph and a 2-D vector-space explorer to the Memory tab
 description: >-
-  Add a derived concept/file graph and a 2-D embedding projection to the Memory tab. Build a
-  graph projection service in `memory-curator`, expose it under the `memory:` RPC prefix, and
-  add a Graph view and a vector-space view in `memory-curator-ui`.
+  Add a derived concept/file graph and a 2-D embedding projection to the Memory
+  tab. Build a graph projection service in `memory-curator`, expose it under the
+  `memory:` RPC prefix, and add a Graph view and a vector-space view in
+  `memory-curator-ui`.
 parent: TASK_2026_637_e30b
 labels:
   - P4
 depends_on:
   - TASK_2026_587_bffd
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-29T13:15:14.220Z'
 ---
 
 # Memory graph + vector-space explorer

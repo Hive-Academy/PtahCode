@@ -24,3 +24,9 @@ carried as a follow-up in `batches.md`.
    sane order (no lost assistant content, no ghost anchor); and the
    UI gate, if that is the guarantee.
 3. Fix only if a spec exposes a real misplacement.
+
+## Cancelled (2026-12-29)
+
+Issue #2127 closed as not planned. The boundary case is hypothetical; no fork or rewind has put live output in the wrong place through this path.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

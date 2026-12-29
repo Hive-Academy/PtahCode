@@ -2,14 +2,14 @@
 id: TASK_2026_577_cbfb
 status: backlog
 type: FEATURE
-title: Consolidate near-duplicate memories with a scheduled, reversible merge job
-depends_on:
-  - TASK_2026_572_07c4
+title: 'Consolidate near-duplicate memories with a scheduled, reversible merge job'
+depends_on: []
 created: '2026-09-30T13:53:38.000Z'
-updated: '2026-11-07T00:00:00.000Z'
+updated: '2026-12-29T13:52:23.333Z'
 description: >-
-  Merge runs only when a new memory is written, so existing memories are never combined. Add an
-  idle-gated job that clusters them, merges each cluster and quarantines the originals reversibly.
+  Merge runs only when a new memory is written, so existing memories are never
+  combined. Add an idle-gated job that clusters them, merges each cluster and
+  quarantines the originals reversibly.
 labels:
   - memory-curator
   - P2
@@ -53,6 +53,6 @@ criteria"). They are still current.
   no quarantine writer.
 - The reason selector accepts only `rule:<id>`:
   `libs/backend/rpc-handlers/src/lib/handlers/memory-rpc.schema.ts:119`.
-- Blocked by TASK_2026_572_07c4 (a UI to see and restore quarantined rows).
+- Blocked by TASK_2026_2645_4836 (the memory page, which is to let the user see and restore quarantined rows). That task is not on main yet, so it is not in depends_on; add it there when it lands.
 
 Full context, plan and discussion live in [./context.md](./context.md).
