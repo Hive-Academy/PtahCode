@@ -19,6 +19,7 @@ import {
 import { filter } from 'rxjs';
 import {
   ArrowLeft,
+  BookOpen,
   Brain,
   CalendarClock,
   LucideAngularModule,
@@ -32,12 +33,16 @@ import {
   AppStateManager,
   SurfaceRouterService,
   VSCodeService,
+  type ThothActiveTabId,
 } from '@ptah-extension/core';
 import {
   ThothStatusService,
   type ThothGatewayBadge,
 } from '@ptah-extension/dashboard';
-import { MemoryCuratorTabComponent } from '@ptah-extension/memory-curator-ui';
+import {
+  KnowledgePageComponent,
+  MemoryCuratorTabComponent,
+} from '@ptah-extension/memory-curator-ui';
 import { SkillSynthesisTabComponent } from '@ptah-extension/skill-synthesis-ui';
 import { CronSchedulerTabComponent } from '@ptah-extension/cron-scheduler-ui';
 import { MessagingGatewayTabComponent } from '@ptah-extension/messaging-gateway-ui';
@@ -47,19 +52,18 @@ import {
   PtahIconButtonDirective,
 } from '@ptah-extension/ui';
 
-/** Tab identifiers for the Thoth hub, in rail order. */
-export const THOTH_TAB_IDS = ['memory', 'skills', 'cron', 'gateway'] as const;
+import {
+  THOTH_TAB_IDS,
+  isKnowledgeTabView,
+  isMemoryTabView,
+  isThothTabId,
+  resolveThothDestination,
+  type KnowledgeTabView,
+  type MemoryTabView,
+} from '../thoth-destination';
+import { ThothViewMemoryService } from '../thoth-view-memory.service';
 
-/** Tab identifiers for the Thoth hub. */
-export type ThothActiveTabId = (typeof THOTH_TAB_IDS)[number];
-
-/** Whether `value` names a Thoth tab — the `/thoth/:tab` segment rule. */
-export function isThothTabId(value: unknown): value is ThothActiveTabId {
-  return (
-    typeof value === 'string' &&
-    (THOTH_TAB_IDS as readonly string[]).includes(value)
-  );
-}
+export { THOTH_TAB_IDS, isThothTabId, type ThothActiveTabId };
 
 /** The surface route id this shell is mounted under (`/thoth/:tab`). */
 const THOTH_SURFACE_PATH = 'thoth';
@@ -74,25 +78,26 @@ interface ThothTabSpec {
 
 /**
  * ThothShellComponent — the standalone Thoth page hosting the agentic
- * platform features (Memory, Skills, Schedules, Messaging). Renders a left
- * navigation rail on wide layouts that collapses to a horizontal strip on
- * narrow ones (VS Code sidebar).
+ * platform features (Memory, Knowledge, Skills, Schedules, Messaging). Renders
+ * a left navigation rail on wide layouts that collapses to a horizontal strip
+ * on narrow ones.
  *
- * The URL decides the tab: the shell is mounted by `THOTH_ROUTES` over a
- * component-less `:tab` child, and renders the tab body itself from that
- * param. That is why the template has no `<router-outlet>` — nothing below the
- * shell has a component to activate. The last settled tab is recorded per
- * workspace in {@link AppStateManager.thothActiveTab}, which `/thoth`'s
- * redirect reads.
+ * The URL decides both the tab and (for Memory/Knowledge) the sub-view: the
+ * shell is mounted by `THOTH_ROUTES` over component-less `:tab` / `:tab/:view`
+ * children, and passes `[view]` down to the active tab body.
  */
 @Component({
   selector: 'ptah-thoth-shell',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    class: 'block h-full min-h-0',
+  },
   imports: [
     CommonModule,
     LucideAngularModule,
     MemoryCuratorTabComponent,
+    KnowledgePageComponent,
     SkillSynthesisTabComponent,
     CronSchedulerTabComponent,
     MessagingGatewayTabComponent,
@@ -101,12 +106,15 @@ interface ThothTabSpec {
     PtahIconButtonDirective,
   ],
   template: `
-    <div class="flex h-full w-full flex-col bg-surface-0 lg:flex-row">
+    <div class="flex h-full min-h-0 w-full flex-col bg-surface-0 lg:flex-row">
       <aside
         class="surface-1 flex shrink-0 flex-col lg:w-64"
         data-testid="thoth-section-nav"
       >
-        <div class="flex items-center gap-[var(--ptah-gap-controls)] px-[var(--ptah-surface-pad)] pb-3 pt-4">
+        <div
+          class="flex items-center gap-[var(--ptah-gap-controls)] px-[var(--ptah-surface-pad)] pb-3 pt-4 max-sm:h-8 max-sm:py-0"
+          data-testid="thoth-shell-title-row"
+        >
           <button
             type="button"
             ptahIconButton
@@ -127,14 +135,19 @@ interface ThothTabSpec {
           />
           <div class="leading-tight">
             <h1 class="text-sm font-semibold text-base-content">Thoth</h1>
-            <p class="text-[11px] text-base-content-muted">Agentic platform</p>
+            <p
+              class="text-[length:var(--ptah-text-body-size)] leading-[var(--ptah-text-body-leading)] text-base-content-muted max-sm:hidden"
+              data-testid="thoth-shell-subtitle"
+            >
+              Agentic platform
+            </p>
           </div>
         </div>
 
         <nav
           role="tablist"
           aria-label="Thoth feature tabs"
-          class="flex gap-[var(--ptah-gap-controls)] overflow-x-auto px-[var(--ptah-surface-pad)] pb-3 lg:flex-col lg:overflow-visible lg:pb-4"
+          class="flex gap-[var(--ptah-gap-controls)] overflow-x-auto px-[var(--ptah-surface-pad)] pb-3 [mask-image:linear-gradient(90deg,#000_88%,transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:flex-col lg:overflow-visible lg:pb-4 lg:[mask-image:none] max-sm:h-12 max-sm:items-center max-sm:pb-0"
         >
           @for (tab of visibleTabs(); track tab.id) {
             @let status = pillars()[tab.id];
@@ -142,7 +155,7 @@ interface ThothTabSpec {
             <button
               type="button"
               role="tab"
-              class="flex min-w-[8.5rem] flex-col gap-[var(--ptah-gap-controls)] rounded-xl px-[var(--ptah-surface-pad)] py-[var(--ptah-space-3)] text-left transition-colors duration-150 lg:min-w-0"
+              class="flex min-w-[8.5rem] flex-col gap-[var(--ptah-gap-controls)] rounded-xl px-[var(--ptah-surface-pad)] py-[var(--ptah-space-3)] text-left transition-colors duration-150 lg:min-w-0 max-sm:h-11 max-sm:min-w-0 max-sm:shrink-0 max-sm:justify-center max-sm:px-3 max-sm:py-1"
               [class.surface-3]="isActive"
               [class.hover:bg-surface-2]="!isActive"
               [class.opacity-70]="!status.available"
@@ -163,7 +176,7 @@ interface ThothTabSpec {
                 />
                 <span
                   data-testid="thoth-tab-label"
-                  class="text-sm"
+                  class="text-sm whitespace-nowrap"
                   [class.font-medium]="isActive"
                   [class.text-base-content]="isActive"
                   [class.text-base-content-muted]="!isActive"
@@ -174,7 +187,7 @@ interface ThothTabSpec {
                     ptahBadge
                     tone="warn"
                     size="sm"
-                    class="ml-auto text-xs font-medium"
+                    class="ml-auto !text-[length:var(--ptah-text-body-size)] !leading-[var(--ptah-text-body-leading)] font-medium max-sm:hidden"
                     data-testid="thoth-tab-paused"
                     >Paused</span
                   >
@@ -182,21 +195,24 @@ interface ThothTabSpec {
               </div>
 
               @if (status.available) {
-                <div class="flex items-baseline gap-[var(--ptah-space-1)] pl-6">
+                <div
+                  class="flex items-baseline gap-[var(--ptah-space-1)] pl-6 max-sm:hidden"
+                >
                   <span
                     data-testid="dashboard-status-card-value"
-                    class="text-xl font-semibold leading-none"
-                    [class]="status.accent"
+                    class="text-xl font-semibold leading-none text-base-content"
                     >{{ status.value }}</span
                   >
                   @if (status.unit) {
-                    <span class="text-[11px] text-base-content-muted">{{
+                    <span class="text-sm text-base-content-muted">{{
                       status.unit
                     }}</span>
                   }
                 </div>
                 @if (tab.id === 'gateway' && status.platforms.length > 0) {
-                  <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)] pl-6">
+                  <div
+                    class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)] pl-6 max-sm:hidden"
+                  >
                     @for (
                       platform of status.platforms;
                       track platform.platform
@@ -214,14 +230,15 @@ interface ThothTabSpec {
                   </div>
                 } @else {
                   <span
-                    class="truncate pl-6 text-[11px] text-base-content-muted"
+                    class="truncate pl-6 text-sm text-base-content-muted max-sm:hidden"
                     >{{ status.desc }}</span
                   >
                 }
               } @else {
-                <span class="pl-6 text-[11px] text-base-content-muted">{{
-                  status.desc
-                }}</span>
+                <span
+                  class="pl-6 text-sm text-base-content-muted max-sm:hidden"
+                  >{{ status.desc }}</span
+                >
               }
             </button>
           }
@@ -229,21 +246,53 @@ interface ThothTabSpec {
       </aside>
 
       <section
-        class="flex-1 overflow-y-auto"
+        class="min-w-0 flex-1 overflow-y-auto"
+        [class.flex]="isFullHeightTab()"
+        [class.flex-col]="isFullHeightTab()"
+        [class.min-h-0]="isFullHeightTab()"
         data-testid="thoth-section-panel"
         role="tabpanel"
         [id]="'thoth-panel-' + activeTab()"
         [attr.aria-labelledby]="'thoth-tab-' + activeTab()"
       >
-        <div class="w-full" ptahMotionStage [motionIndex]="activeTabIndex()">
+        <div
+          class="w-full"
+          [class.flex]="isFullHeightTab()"
+          [class.flex-col]="isFullHeightTab()"
+          [class.flex-1]="isFullHeightTab()"
+          [class.min-h-0]="isFullHeightTab()"
+          ptahMotionStage
+          [motionIndex]="activeTabIndex()"
+        >
           @switch (activeTab()) {
             @case ('memory') {
               <div
-                class="ptah-motion-panel px-3 py-6 sm:px-4 lg:py-8"
+                class="ptah-motion-panel flex min-h-[34rem] flex-1 flex-col p-[var(--ptah-space-3)] max-sm:p-0"
                 [animate.enter]="hasSwitchedTabs() ? 'ptah-motion-enter' : ''"
                 animate.leave="ptah-motion-leave"
               >
-                <ptah-memory-curator-tab (pausedChange)="onPausedChange()" />
+                <ptah-memory-curator-tab
+                  [view]="memoryView()"
+                  [routed]="true"
+                  [syncRevision]="viewSyncRevision()"
+                  (viewChange)="onViewChange('memory', $event)"
+                  (pausedChange)="onPausedChange()"
+                />
+              </div>
+            }
+            @case ('knowledge') {
+              <div
+                class="ptah-motion-panel flex min-h-0 flex-1 flex-col p-[var(--ptah-space-3)] max-sm:p-2"
+                [animate.enter]="hasSwitchedTabs() ? 'ptah-motion-enter' : ''"
+                animate.leave="ptah-motion-leave"
+              >
+                <ptah-knowledge-page
+                  [view]="knowledgeView()"
+                  [routed]="true"
+                  [syncRevision]="viewSyncRevision()"
+                  (viewChange)="onViewChange('knowledge', $event)"
+                  (boardsStateChange)="onKnowledgeBoardsChange($event)"
+                />
               </div>
             }
             @case ('skills') {
@@ -286,34 +335,23 @@ export class ThothShellComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly surfaceRouter = inject(SurfaceRouterService);
+  private readonly viewMemory = inject(ThothViewMemoryService);
 
-  /**
-   * The `:tab` the Router last settled on below this shell, or `null` when the
-   * shell is not mounted over a `:tab` child.
-   *
-   * Seeded synchronously from the snapshot, because
-   * `SurfaceRouterService.remountActiveSurface` re-creates the shell on a
-   * workspace switch with no navigation, so no `NavigationEnd` follows it. A
-   * remount then moves it to the incoming workspace's remembered tab.
-   */
   private readonly routeTab = signal<ThothActiveTabId | null>(
     this.tabOfRoute(),
   );
+  private readonly routeView = signal<string | null>(this.viewOfRoute());
+
   public readonly hasSwitchedTabs = signal(false);
+  protected readonly viewSyncRevision = signal(0);
+  private viewNavigationSeq = 0;
 
   protected readonly RadioTowerIcon = RadioTower;
   protected readonly ArrowLeftIcon = ArrowLeft;
 
-  /**
-   * Per-pillar status tiles keyed by tab id, derived from
-   * {@link ThothStatusService}. Powers the live numbers in each sidebar tile.
-   */
   protected readonly pillars = this.thothStatus.pillars;
 
   public constructor() {
-    // The Memory / Skills switches can change outside this view (tray menu,
-    // a hand edit of ~/.ptah/settings.json) and nothing pushes that to the
-    // webview, so re-read the two pause flags whenever the window comes back.
     const doc = inject(DOCUMENT);
     const view = doc.defaultView;
     const reread = (): void => void this.thothStatus.refreshPaused();
@@ -327,30 +365,29 @@ export class ThothShellComponent implements OnInit {
       doc.removeEventListener('visibilitychange', onVisibility);
     });
 
-    // Tab memory is written at settle time only, never ahead of a navigation
-    // (TASK_2026_317 rule, as `MarketplaceShellComponent` does). A shell built
-    // with the Router idle is a remount for a workspace switch: the URL still
-    // names the OUTGOING workspace's tab. The incoming workspace's remembered
-    // tab wins, and the URL is replaced to match. Recording the seeded tab
-    // instead would overwrite the incoming workspace's memory with it.
-    // Constructed during a navigation instead, the NavigationEnd below records
-    // the tab.
     const seeded = this.routeTab();
     if (seeded !== null && this.router.currentNavigation() === null) {
-      const remembered = this.appState.thothActiveTab();
-      if (remembered !== seeded) {
-        this.routeTab.set(remembered);
+      const rememberedTab = this.appState.thothActiveTab();
+      const dest = resolveThothDestination(
+        { tab: rememberedTab },
+        {
+          isRemoteClient: this.vscodeService.isRemoteClient,
+          rememberedViews: this.viewMemory.viewsFor(
+            this.currentWorkspacePath(),
+          ),
+        },
+      );
+      if (dest.tab !== seeded || this.router.url !== dest.path) {
+        this.routeTab.set(dest.tab);
+        this.routeView.set(dest.view);
         void this.surfaceRouter.navigateToSurface(
           THOTH_SURFACE_PATH,
-          [remembered],
+          [...dest.commands],
           { replaceUrl: true },
         );
       }
     }
 
-    // Subscribed during construction, which happens while the Router is
-    // activating this shell, so the NavigationEnd of the very navigation that
-    // opened Thoth is recorded too.
     this.router.events
       .pipe(
         filter(
@@ -362,8 +399,23 @@ export class ThothShellComponent implements OnInit {
         if (!this.isThothUrl(event.urlAfterRedirects)) return;
         const tab = this.tabOfRoute();
         if (tab === null) return;
+        const rawView = this.viewOfRoute();
+        if (
+          tab === 'knowledge' &&
+          rawView === 'library' &&
+          this.vscodeService.isRemoteClient
+        ) {
+          void this.surfaceRouter.navigateToSurface(
+            THOTH_SURFACE_PATH,
+            ['knowledge', 'boards'],
+            { replaceUrl: true },
+          );
+          return;
+        }
         if (tab !== this.activeTab()) this.hasSwitchedTabs.set(true);
         this.routeTab.set(tab);
+        this.routeView.set(rawView);
+        this.recordViewFromRoute(tab, rawView);
         this.appState.setThothActiveTab(tab);
       });
   }
@@ -375,6 +427,15 @@ export class ThothShellComponent implements OnInit {
   /** A tab's master switch flipped: update the sidebar "Paused" badge. */
   protected onPausedChange(): void {
     void this.thothStatus.refreshPaused();
+  }
+
+  /** Sync the Knowledge sidebar tile when the Boards list reloads or errors. */
+  protected onKnowledgeBoardsChange(state: {
+    readonly count: number | null;
+    readonly error: boolean;
+    readonly workspaceRoot: string | null;
+  }): void {
+    this.thothStatus.updateKnowledgeBoards?.(state);
   }
 
   /** Badge tone for a gateway platform's connection state. */
@@ -394,14 +455,9 @@ export class ThothShellComponent implements OnInit {
     }
   }
 
-  /**
-   * All four tabs and their platform requirements. Memory and Skill-Synthesis
-   * depend on better-sqlite3 (native) + the embedder-worker, so they are
-   * Electron-only alongside Cron and Gateway. Each tab component owns its own
-   * desktop-only placeholder, mirroring the cron/gateway pattern.
-   */
   protected readonly tabs: readonly ThothTabSpec[] = [
     { id: 'memory', label: 'Memory', icon: Brain, electronOnly: true },
+    { id: 'knowledge', label: 'Knowledge', icon: BookOpen, electronOnly: true },
     { id: 'skills', label: 'Skills', icon: Sparkles, electronOnly: true },
     { id: 'cron', label: 'Schedules', icon: CalendarClock, electronOnly: true },
     {
@@ -412,62 +468,125 @@ export class ThothShellComponent implements OnInit {
     },
   ];
 
-  /** Whether the webview is running inside the Electron desktop app. */
   public readonly isElectron = computed(
     () => this.vscodeService.config()?.isElectron === true,
   );
 
-  /**
-   * Tabs visible in the current platform. Cron and Gateway tabs render in
-   * both VS Code and Electron, but show a placeholder when not on Electron.
-   * Keeping them visible (rather than hiding) preserves a stable tab order.
-   */
   public readonly visibleTabs = computed(() => this.tabs);
 
-  /**
-   * The tab on screen: the settled `:tab` param. Without a `:tab` child (the
-   * shell created outside `THOTH_ROUTES`) it falls back to the remembered tab
-   * in {@link AppStateManager.thothActiveTab}, which is also what `/thoth`
-   * redirects to.
-   */
   public readonly activeTab = computed<ThothActiveTabId>(
     () => this.routeTab() ?? this.appState.thothActiveTab(),
   );
 
-  /** Rail order supplies forward/back motion for the active child route. */
+  protected readonly isFullHeightTab = computed(
+    () => this.activeTab() === 'memory' || this.activeTab() === 'knowledge',
+  );
+
+  protected readonly memoryView = computed<MemoryTabView>(() => {
+    const dest = resolveThothDestination(
+      {
+        tab: 'memory',
+        view: this.activeTab() === 'memory' ? this.routeView() : null,
+      },
+      {
+        isRemoteClient: this.vscodeService.isRemoteClient,
+        rememberedViews: this.viewMemory.viewsFor(this.currentWorkspacePath()),
+      },
+    );
+    return isMemoryTabView(dest.view) ? dest.view : 'graph';
+  });
+
+  protected readonly knowledgeView = computed<KnowledgeTabView>(() => {
+    const dest = resolveThothDestination(
+      {
+        tab: 'knowledge',
+        view: this.activeTab() === 'knowledge' ? this.routeView() : null,
+      },
+      {
+        isRemoteClient: this.vscodeService.isRemoteClient,
+        rememberedViews: this.viewMemory.viewsFor(this.currentWorkspacePath()),
+      },
+    );
+    return isKnowledgeTabView(dest.view) ? dest.view : 'boards';
+  });
+
   protected readonly activeTabIndex = computed(() =>
     THOTH_TAB_IDS.indexOf(this.activeTab()),
   );
 
-  /**
-   * Navigate to a different tab and reload the sidebar tiles, so a count that
-   * changed while the user was on another tab is not left frozen. The tab on
-   * screen and its memory follow once the navigation settles. Re-clicking the
-   * active tab changes nothing and fetches nothing.
-   *
-   * The tab switch replaces the URL rather than pushing it (decision D6), so
-   * Back leaves Thoth instead of cycling through its tabs.
-   */
   public selectTab(tabId: ThothActiveTabId): void {
     if (tabId === this.activeTab()) return;
-    void this.surfaceRouter.navigateToSurface(THOTH_SURFACE_PATH, [tabId], {
-      replaceUrl: true,
-    });
+    const dest = resolveThothDestination(
+      { tab: tabId },
+      {
+        isRemoteClient: this.vscodeService.isRemoteClient,
+        rememberedViews: this.viewMemory.viewsFor(this.currentWorkspacePath()),
+      },
+    );
+    void this.surfaceRouter.navigateToSurface(
+      THOTH_SURFACE_PATH,
+      [...dest.commands],
+      { replaceUrl: true },
+    );
     void this.thothStatus.refresh();
   }
 
-  /** Leave Thoth and return to the chat view. */
+  protected async onViewChange(
+    tab: 'memory' | 'knowledge',
+    view: MemoryTabView | KnowledgeTabView,
+  ): Promise<void> {
+    const seq = ++this.viewNavigationSeq;
+    const dest = resolveThothDestination(
+      { tab, view },
+      { isRemoteClient: this.vscodeService.isRemoteClient },
+    );
+    const result = await this.surfaceRouter.navigateToSurface(
+      THOTH_SURFACE_PATH,
+      [...dest.commands],
+      { replaceUrl: true },
+    );
+    if (
+      seq === this.viewNavigationSeq &&
+      result !== 'navigated' &&
+      result !== 'already-there'
+    ) {
+      this.viewSyncRevision.update((n) => n + 1);
+    }
+  }
+
   public goBack(): void {
     this.appState.setCurrentView('chat');
   }
 
-  /** The valid `:tab` param of this shell's child route, if any. */
+  private currentWorkspacePath(): string | null {
+    return this.appState.workspaceInfo?.()?.path ?? null;
+  }
+
   private tabOfRoute(): ThothActiveTabId | null {
     const tab = this.route.snapshot.firstChild?.paramMap.get('tab');
     return isThothTabId(tab) ? tab : null;
   }
 
-  /** Whether a settled URL is under `/thoth`. */
+  private viewOfRoute(): string | null {
+    return this.route.snapshot.firstChild?.paramMap.get('view') ?? null;
+  }
+
+  private recordViewFromRoute(
+    tab: ThothActiveTabId,
+    view: string | null,
+  ): void {
+    const workspacePath = this.currentWorkspacePath();
+    if (tab === 'memory' && isMemoryTabView(view)) {
+      this.viewMemory.record(workspacePath, 'memory', view);
+    } else if (tab === 'knowledge' && isKnowledgeTabView(view)) {
+      this.viewMemory.record(workspacePath, 'knowledge', view);
+      const rememberedMemory = this.viewMemory.viewsFor(workspacePath).memory;
+      if (rememberedMemory === 'boards' || rememberedMemory === 'library') {
+        this.viewMemory.clearTab(workspacePath, 'memory');
+      }
+    }
+  }
+
   private isThothUrl(url: string): boolean {
     const segments =
       this.router.parseUrl(url).root.children[PRIMARY_OUTLET]?.segments;
