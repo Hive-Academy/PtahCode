@@ -18,7 +18,14 @@
  * Extracted from ChatStore refactoring.
  */
 
-import { DestroyRef, Injectable, effect, inject, signal } from '@angular/core';
+import {
+  DestroyRef,
+  Injectable,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import {
   ClaudeRpcService,
   RpcResult,
@@ -51,6 +58,7 @@ import {
   TabManagerService,
   TabSessionBinding,
   CommandCenterSendLockService,
+  QueuedFollowUpStore,
   commandCenterPersonaFor,
   commandCenterSessionRoleFor,
   type QueuedFollowUpRef,
@@ -67,6 +75,7 @@ import {
   BACKGROUND_WORK_TEXT,
   hasBackgroundWork,
 } from './chat-store/background-work';
+import { isTabBusyGenerating } from './chat-store/tab-busy';
 import { PromptDeliveryStore } from './prompt-delivery.store';
 import { UltracodeStateService } from './ultracode-state.service';
 import {
@@ -161,6 +170,8 @@ export class SessionFolderUnavailableStore {
   }
 }
 
+const SLASH_COMMAND = /^\/[a-zA-Z]/;
+
 /**
  * Whether `content` is the `/compact` slash command, parsed as the host does
  * (E43): a leading `/` and a letter, and the command name up to the first
@@ -169,7 +180,7 @@ export class SessionFolderUnavailableStore {
  */
 export function isCompactCommand(content: string): boolean {
   const text = content.trim();
-  if (!/^\/[a-zA-Z]/.test(text)) return false;
+  if (!SLASH_COMMAND.test(text)) return false;
   const end = text.indexOf(' ');
   return (end === -1 ? text.slice(1) : text.slice(1, end)) === 'compact';
 }
@@ -226,6 +237,49 @@ const CARRY_OVER_REFUSED: SendOutcome = {
   error: CARRY_OVER_BUSY_TEXT,
   keepDraft: true,
 };
+
+/**
+ * Dependency-free bridge slot registered by `FollowUpQueueService` so
+ * `MessageSenderService` routes held sends into the single queue owner without
+ * creating a circular module import.
+ */
+export interface FollowUpQueueBridge {
+  enqueue(
+    tabId: string,
+    content: string,
+    options?: SendMessageOptions & {
+      ownerToken?: string;
+      idleOnly?: boolean;
+      readonly commandCenterStatusContext?: string;
+    },
+    placement?: { readonly atHead?: boolean },
+  ): QueuedFollowUpRef | null;
+  draftHeld(
+    tabId: string,
+    options?: { readonly cancelled?: boolean; readonly error?: string },
+  ): void;
+  restoreCancelledDirectContinue?(
+    tabId: string,
+    content: string,
+    options?: SendMessageOptions & {
+      ownerToken?: string;
+      readonly commandCenterStatusContext?: string;
+    },
+  ): void;
+  isSendingCommand(tabId: string): boolean;
+  pump(tabId: string): void;
+}
+
+export type DirectContinueCancelReason = 'stop' | 'error';
+
+type DirectContinueFlight = {
+  cancelled?: DirectContinueCancelReason;
+};
+
+@Injectable({ providedIn: 'root' })
+export class FollowUpQueueBridgeSlot {
+  current: FollowUpQueueBridge | null = null;
+}
 
 /**
  * Text start and continue already show for a chat RPC failure code.
@@ -300,6 +354,25 @@ export class MessageSenderService {
   private readonly backgroundTasks = inject(BackgroundTaskStore);
   private readonly folderUnavailable = inject(SessionFolderUnavailableStore);
   private readonly pageHostAvailable = inject(PROJECT_PAGE_HOST_AVAILABLE);
+  private readonly followUpStore = inject(QueuedFollowUpStore);
+  private readonly followUpBridge = inject(FollowUpQueueBridgeSlot);
+  private readonly pendingStartRevision = signal(0);
+  /**
+   * Tracks tabs whose initial `chat:start` is in flight or has resolved before
+   * `claudeSessionId` bound, so concurrent/direct sends hold in
+   * `FollowUpQueueService` instead of starting a duplicate `chat:start`.
+   */
+  private readonly pendingInitialStarts = new Map<
+    string,
+    { inFlight: boolean; awaitingBind: boolean; sawStreaming: boolean }
+  >();
+  /** Active direct `runContinueConversation` flights per tab (with per-flight cancellation). */
+  private readonly inFlightDirectContinues = new Map<
+    string,
+    Set<DirectContinueFlight>
+  >();
+  /** Tabs currently between `beginStop` and `endStop` so new direct continues start cancelled. */
+  private readonly stoppingContinueTabs = new Set<string>();
 
   /** Grace-window expiry timers for timed-out starts, by tab. */
   private readonly startGraceTimers = new Map<
@@ -310,14 +383,31 @@ export class MessageSenderService {
 
   constructor() {
     const destroyRef = inject(DestroyRef);
-    const unsubscribe = this.tabManager.onTabClosed?.(({ tabId }) => {
-      this.clearStartPending(tabId);
-      this.folderUnavailable.clear(tabId);
+    const unsubscribe = this.tabManager.onTabClosed?.((event) => {
+      this.clearStartPending(event.tabId);
+      this.pendingInitialStarts.delete(event.tabId);
+      this.inFlightDirectContinues.delete(event.tabId);
+      this.stoppingContinueTabs.delete(event.tabId);
+      this.folderUnavailable.clear(event.tabId);
     });
     if (unsubscribe) destroyRef.onDestroy(unsubscribe);
+    effect(() => {
+      this.pendingStartRevision();
+      const tabIds = [...this.pendingInitialStarts.keys()];
+      if (tabIds.length === 0) return;
+      this.tabManager.tabs?.();
+      this.tabManager.backgroundTabsRevision?.();
+      this.tabManager.streamingTabIds?.();
+      untracked(() => {
+        for (const tabId of tabIds) this.reconcileInitialStart(tabId);
+      });
+    });
     destroyRef.onDestroy(() => {
       for (const timer of this.startGraceTimers.values()) clearTimeout(timer);
       this.startGraceTimers.clear();
+      this.pendingInitialStarts.clear();
+      this.inFlightDirectContinues.clear();
+      this.stoppingContinueTabs.clear();
       this.startAbandonedListeners.clear();
     });
   }
@@ -367,9 +457,13 @@ export class MessageSenderService {
       setTimeout(() => {
         this.clearStartPending(tabId);
         const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
-        if (!tab) return; // closed
+        if (!tab) {
+          this.pendingInitialStarts.delete(tabId);
+          return; // closed
+        }
         if (tab.claudeSessionId) {
           this.delivery.markAccepted(messageId); // admitted late
+          this.pendingInitialStarts.delete(tabId);
           return;
         }
         // The host never admitted the turn: undo the optimistic streaming
@@ -383,9 +477,139 @@ export class MessageSenderService {
           this.sessionManager.setStatus('loaded');
           this.sessionManager.failSession();
         }
-        for (const listener of this.startAbandonedListeners) listener(tabId);
+        this.pendingInitialStarts.delete(tabId);
+        this.abandonHeldStart(tabId, { error: 'Chat start timed out' });
+        this.notifyStartAbandoned(tabId);
       }, CHAT_ADMISSION_RPC_MARGIN_MS),
     );
+  }
+
+  private notifyStartAbandoned(tabId: string): void {
+    for (const listener of this.startAbandonedListeners) listener(tabId);
+  }
+
+  private bumpPendingStarts(): void {
+    this.pendingStartRevision.update((n) => n + 1);
+  }
+
+  private beginInitialStart(tabId: string): void {
+    const existing = this.pendingInitialStarts.get(tabId);
+    if (existing) {
+      existing.inFlight = true;
+      existing.awaitingBind = false;
+      existing.sawStreaming = false;
+    } else {
+      this.pendingInitialStarts.set(tabId, {
+        inFlight: true,
+        awaitingBind: false,
+        sawStreaming: false,
+      });
+    }
+    this.bumpPendingStarts();
+  }
+
+  private isInitialStartPending(tabId: string): boolean {
+    const state = this.pendingInitialStarts.get(tabId);
+    return !!state && (state.inFlight || state.awaitingBind);
+  }
+
+  private isTabBusyForInitialStart(tab: TabState): boolean {
+    const inActiveTabs =
+      this.tabManager.tabs?.().some((candidate) => candidate.id === tab.id) ??
+      true;
+    if (!inActiveTabs) {
+      return tab.status === 'streaming' || tab.status === 'resuming';
+    }
+    return isTabBusyGenerating({
+      status: tab.status,
+      streamingState: tab.streamingState,
+      isStreamingTab: this.tabManager.isTabStreaming?.(tab.id) ?? false,
+    });
+  }
+
+  private reconcileInitialStart(tabId: string): void {
+    const state = this.pendingInitialStarts.get(tabId);
+    if (!state) return;
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (!tab || tab.claudeSessionId) {
+      this.pendingInitialStarts.delete(tabId);
+      return;
+    }
+    if (
+      !state.inFlight &&
+      state.awaitingBind &&
+      !this.startingTabs.has(tabId) &&
+      state.sawStreaming &&
+      !this.isTabBusyForInitialStart(tab)
+    ) {
+      this.pendingInitialStarts.delete(tabId);
+      this.abandonHeldStart(tabId, { error: 'Failed to start chat' });
+      this.notifyStartAbandoned(tabId);
+    }
+  }
+
+  private abandonHeldStart(
+    tabId: string,
+    options?: { readonly cancelled?: boolean; readonly error?: string },
+  ): void {
+    if (
+      !this.isDirectContinueInFlight(tabId) &&
+      !this.followUpStore
+        .forTab(tabId)
+        .some((entry) => entry.phase === 'held' || entry.phase === 'submitting')
+    ) {
+      return;
+    }
+    this.followUpBridge.current?.draftHeld(tabId, options);
+  }
+
+  isDirectContinueInFlight(tabId: string): boolean {
+    return (this.inFlightDirectContinues.get(tabId)?.size ?? 0) > 0;
+  }
+
+  beginStopForTab(tabId: string): void {
+    this.stoppingContinueTabs.add(tabId);
+    this.cancelInFlightContinues(tabId, 'stop');
+  }
+
+  endStopForTab(tabId: string): void {
+    this.stoppingContinueTabs.delete(tabId);
+  }
+
+  cancelInFlightContinues(
+    tabId: string,
+    reason: DirectContinueCancelReason,
+  ): void {
+    const flights = this.inFlightDirectContinues.get(tabId);
+    if (!flights) return;
+    for (const flight of flights) {
+      flight.cancelled ??= reason;
+    }
+  }
+
+  private beginDirectContinue(
+    tabId: string,
+    flight: DirectContinueFlight,
+  ): void {
+    const flights = this.inFlightDirectContinues.get(tabId) ?? new Set();
+    flights.add(flight);
+    this.inFlightDirectContinues.set(tabId, flights);
+  }
+
+  private endDirectContinue(
+    tabId: string,
+    flight: DirectContinueFlight,
+    pump = true,
+  ): void {
+    const flights = this.inFlightDirectContinues.get(tabId);
+    if (!flights) return;
+    flights.delete(flight);
+    if (flights.size === 0) {
+      this.inFlightDirectContinues.delete(tabId);
+      if (pump) {
+        this.followUpBridge.current?.pump(tabId);
+      }
+    }
   }
 
   isStartPending(tabId: string): boolean {
@@ -396,6 +620,7 @@ export class MessageSenderService {
     ) {
       this.clearStartPending(tabId); // admitted late: no recovery needed
       this.delivery.markAccepted(pending.messageId);
+      this.pendingInitialStarts.delete(tabId);
       return false;
     }
     if (Date.now() < pending.until) return true;
@@ -847,7 +1072,9 @@ export class MessageSenderService {
     const targetTabId = options?.tabId;
     const sendingTabId = targetTabId ?? this.tabManager.activeTabId();
     if (sendingTabId && this.isStartPending(sendingTabId)) {
-      return { success: false, error: 'Chat is still starting' };
+      return options?.idleOnly
+        ? { success: false, turnInFlight: true }
+        : { success: false, error: 'Chat is still starting' };
     }
     const folderUnavailable = this.folderUnavailable.forTab(sendingTabId);
     if (folderUnavailable) {
@@ -869,12 +1096,96 @@ export class MessageSenderService {
       : this.tabManager.activeTab();
 
     const sessionId = targetTab?.claudeSessionId;
-    const hasExistingSession = targetTab && sessionId != null;
+    const hasExistingSession = Boolean(targetTab && sessionId != null);
+    const effectiveTabId = targetTab?.id ?? sendingTabId;
+
+    const isSendingCommand =
+      effectiveTabId != null &&
+      this.followUpStore
+        .forTab(effectiveTabId)
+        .some((entry) => entry.phase === 'submitting' && entry.isCommand) &&
+      (this.followUpBridge.current?.isSendingCommand(effectiveTabId) ?? false);
+
+    const isSlashCommand = SLASH_COMMAND.test(sanitized.trim());
+    const isTurnRunning =
+      targetTab?.status === 'streaming' ||
+      targetTab?.status === 'resuming' ||
+      (effectiveTabId != null &&
+        ((this.tabManager.isTabStreaming?.(effectiveTabId) ?? false) ||
+          this.isDirectContinueInFlight(effectiveTabId)));
+
+    const shouldHoldForPendingStart =
+      !hasExistingSession &&
+      effectiveTabId != null &&
+      this.isInitialStartPending(effectiveTabId);
+    const hasPendingFollowUps =
+      effectiveTabId != null &&
+      this.followUpStore.hasPendingForView(effectiveTabId, sessionId ?? null);
+    const shouldQueueRunningBoundTurn =
+      hasExistingSession &&
+      !isSlashCommand &&
+      !options?.idleOnly &&
+      isTurnRunning;
+
+    if (
+      options?.idleOnly &&
+      effectiveTabId != null &&
+      (shouldHoldForPendingStart || hasPendingFollowUps || isTurnRunning)
+    ) {
+      return { success: false, turnInFlight: true };
+    }
+
+    if (
+      effectiveTabId != null &&
+      !isSendingCommand &&
+      (shouldHoldForPendingStart ||
+        hasPendingFollowUps ||
+        shouldQueueRunningBoundTurn)
+    ) {
+      const bridge = this.followUpBridge.current;
+      if (bridge) {
+        return this.enqueueFollowUpSend(
+          effectiveTabId,
+          sanitized,
+          options,
+          bridge,
+        );
+      }
+      if (shouldHoldForPendingStart) {
+        return {
+          success: false,
+          error: 'Chat is still starting',
+          keepDraft: true,
+        };
+      }
+    }
 
     if (hasExistingSession && sessionId) {
       return this.continueConversation(sanitized, sessionId, options);
     }
     return this.startNewConversation(sanitized, options);
+  }
+
+  private enqueueFollowUpSend(
+    tabId: string,
+    content: string,
+    options:
+      | (SendMessageOptions & {
+          ownerToken?: string;
+          idleOnly?: boolean;
+          readonly commandCenterStatusContext?: string;
+        })
+      | undefined,
+    bridge: FollowUpQueueBridge,
+    placement?: { readonly atHead?: boolean },
+  ): SendOutcome {
+    if (options?.idleOnly) {
+      return { success: false, turnInFlight: true };
+    }
+    const queued = bridge.enqueue(tabId, content, options, placement);
+    return queued
+      ? { success: true, queued }
+      : { success: false, error: 'Invalid message content' };
   }
 
   /**
@@ -890,6 +1201,7 @@ export class MessageSenderService {
     content: string,
     options?: SendMessageOptions & {
       ownerToken?: string;
+      idleOnly?: boolean;
       readonly commandCenterStatusContext?: string;
     },
   ): Promise<SendOutcome> {
@@ -900,14 +1212,42 @@ export class MessageSenderService {
     const effort = options?.effort;
     let activeTabId = options?.tabId ?? this.tabManager.activeTabId();
     let consumedPreamble: string | null = null;
-    if (activeTabId && this.isStartPending(activeTabId))
-      return { success: false, error: 'Chat is still starting' };
+    if (activeTabId && this.isStartPending(activeTabId)) {
+      return options?.idleOnly
+        ? { success: false, turnInFlight: true }
+        : { success: false, error: 'Chat is still starting' };
+    }
+    if (activeTabId && this.isInitialStartPending(activeTabId)) {
+      if (options?.idleOnly) {
+        return { success: false, turnInFlight: true };
+      }
+      const bridge = this.followUpBridge.current;
+      if (bridge) {
+        return this.enqueueFollowUpSend(activeTabId, content, options, bridge);
+      }
+      return {
+        success: false,
+        error: 'Chat is still starting',
+        keepDraft: true,
+      };
+    }
+    let trackedTabId: string | null = activeTabId ?? null;
+    if (trackedTabId) {
+      this.beginInitialStart(trackedTabId);
+    }
     try {
       const ready = await this.waitForServices(5000);
       if (!ready) {
         console.error(
           '[MessageSender] startNewConversation: Services initialization timeout',
         );
+        if (trackedTabId) {
+          this.pendingInitialStarts.delete(trackedTabId);
+          this.abandonHeldStart(trackedTabId, {
+            error: 'Services initialization timeout',
+          });
+          this.notifyStartAbandoned(trackedTabId);
+        }
         return { success: false, error: 'Services initialization timeout' };
       }
 
@@ -915,6 +1255,13 @@ export class MessageSenderService {
         console.error(
           '[MessageSender] Services not available after initialization',
         );
+        if (trackedTabId) {
+          this.pendingInitialStarts.delete(trackedTabId);
+          this.abandonHeldStart(trackedTabId, {
+            error: 'Services not available',
+          });
+          this.notifyStartAbandoned(trackedTabId);
+        }
         return { success: false, error: 'Services not available' };
       }
       const workspacePath =
@@ -925,14 +1272,22 @@ export class MessageSenderService {
       if (!activeTabId) {
         activeTabId = this.tabManager.createTab();
         this.tabManager.switchTab(activeTabId);
+        trackedTabId = activeTabId;
+        this.beginInitialStart(trackedTabId);
       }
       // Workspace-aware for the same reason as `continueConversation` below
       // (TASK_2026_382 W4).
       const activeTab =
         this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab ??
         this.tabManager.activeTab();
-      if (this.isHeld(options))
+      if (this.isHeld(options)) {
+        this.pendingInitialStarts.delete(activeTabId);
+        this.abandonHeldStart(activeTabId, {
+          error: 'Message held by Command Center',
+        });
+        this.notifyStartAbandoned(activeTabId);
         return { success: false, error: 'Message held by Command Center' };
+      }
       const sessionId =
         this.headSessionForTab(activeTab?.id) ?? this.generateId();
       // Give THIS conversation a clean node-map slate — scoped to its own
@@ -948,6 +1303,8 @@ export class MessageSenderService {
           ? currentName
           : deriveSessionTitle(content) || currentName || 'New Chat';
       this.tabManager.applyNewConversationStreaming(activeTabId);
+      const initialStart = this.pendingInitialStarts.get(activeTabId);
+      if (initialStart) initialStart.sawStreaming = true;
       this.tabManager.markTabStreaming(activeTabId);
       this.sessionManager.setSessionId(sessionId); // Default to 'draft' state
       this.sessionManager.setStatus('streaming'); // Start streaming status so UI shows content
@@ -1026,6 +1383,7 @@ export class MessageSenderService {
       }
 
       if (result.error === 'RPC timeout: chat:start') {
+        this.pendingInitialStarts.delete(activeTabId);
         if (this.tabManager.findTabByIdAcrossWorkspaces(activeTabId))
           this.holdTimedOutStart(activeTabId, consumedPreamble, userMessage.id);
         return { success: false, error: 'Chat is still starting' };
@@ -1045,6 +1403,9 @@ export class MessageSenderService {
           activeTab?.lastTerminalReason ?? null,
         );
         this.sessionManager.setStatus('loaded');
+        this.pendingInitialStarts.delete(activeTabId);
+        this.abandonHeldStart(activeTabId, { cancelled: true });
+        this.notifyStartAbandoned(activeTabId);
         return { success: false, cancelled: true };
       }
       const authFailed = this.handleAuthRequired(result);
@@ -1074,11 +1435,14 @@ export class MessageSenderService {
             userMessage.id,
             activeTab?.status ?? null,
           );
-          return this.folderFailure(
-            activeTabId,
-            folderKey,
-            this.sendFailureMessage(result, SESSION_FOLDER_UNAVAILABLE_TEXT),
+          const message = this.sendFailureMessage(
+            result,
+            SESSION_FOLDER_UNAVAILABLE_TEXT,
           );
+          this.pendingInitialStarts.delete(activeTabId);
+          this.abandonHeldStart(activeTabId, { error: message });
+          this.notifyStartAbandoned(activeTabId);
+          return this.folderFailure(activeTabId, folderKey, message);
         }
         console.error(
           '[MessageSender] Failed to start chat:',
@@ -1093,16 +1457,43 @@ export class MessageSenderService {
         ) {
           this.tabManager.setLastTerminalReason(activeTabId, 'api_error');
         }
+        const errorMessage = this.sendFailureMessage(
+          result,
+          'Failed to start chat',
+        );
+        this.pendingInitialStarts.delete(activeTabId);
+        this.abandonHeldStart(activeTabId, { error: errorMessage });
+        this.notifyStartAbandoned(activeTabId);
         // Structural failure: transport succeeded but the backend rejected the
         // turn. Signal it so the Start-flow bridge does not treat it as a
         // started session (F-D2). Callers ignoring the return are unaffected.
         return {
           success: false,
-          error: this.sendFailureMessage(result, 'Failed to start chat'),
+          error: errorMessage,
         };
       }
       this.delivery.markAccepted(userMessage.id);
       this.folderUnavailable.clear(activeTabId, folderKey);
+      const boundSessionId =
+        this.tabManager.findTabByIdAcrossWorkspaces(activeTabId)?.tab
+          .claudeSessionId;
+      if (boundSessionId) {
+        this.pendingInitialStarts.delete(activeTabId);
+      } else if (result.data?.settled === true) {
+        this.pendingInitialStarts.delete(activeTabId);
+        this.abandonHeldStart(activeTabId, {
+          error: 'Chat session did not start',
+        });
+        this.notifyStartAbandoned(activeTabId);
+      } else {
+        const current = this.pendingInitialStarts.get(activeTabId);
+        this.pendingInitialStarts.set(activeTabId, {
+          inFlight: false,
+          awaitingBind: true,
+          sawStreaming: current?.sawStreaming ?? true,
+        });
+        this.bumpPendingStarts();
+      }
       return { success: true };
     } catch (error) {
       // degradation-audit: reported — log the failed start, restore tab state and return a failed send.
@@ -1121,6 +1512,11 @@ export class MessageSenderService {
         // downstream able to clear the optimistic streaming flag
         // (TASK_2026_360).
         this.tabManager.markTabIdle(activeTabId);
+        this.pendingInitialStarts.delete(activeTabId);
+        this.abandonHeldStart(activeTabId, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        this.notifyStartAbandoned(activeTabId);
       }
       this.sessionManager.setStatus('loaded');
       this.sessionManager.failSession();
@@ -1180,9 +1576,17 @@ export class MessageSenderService {
     readonly clientMessageId: string;
     readonly options?: SendMessageOptions & {
       readonly commandCenterStatusContext?: string;
+      readonly ownerToken?: string;
     };
   }): Promise<RpcResult<ChatContinueResult>> {
     const { content, sessionId, tabId, clientMessageId, options } = input;
+    if (this.isHeld({ tabId, ownerToken: options?.ownerToken })) {
+      return new RpcResult<ChatContinueResult>(
+        false,
+        undefined,
+        'Message held by Command Center',
+      );
+    }
     if (this.isMovingToNewChat(tabId)) {
       return new RpcResult<ChatContinueResult>(
         false,
@@ -1366,6 +1770,46 @@ export class MessageSenderService {
     }
     /** Set once the bubble + boundary are written, so every failure exit after it rolls back. */
     let sentPromptId: string | null = null;
+    let directContinueTracked = false;
+    const flight: DirectContinueFlight =
+      activeTabId && this.stoppingContinueTabs.has(activeTabId)
+        ? { cancelled: 'stop' }
+        : {};
+    const releaseDirectContinue = (pump = true): void => {
+      if (!directContinueTracked || !activeTabId) return;
+      directContinueTracked = false;
+      this.endDirectContinue(activeTabId, flight, pump);
+    };
+    const cancelledOutcome = (errorText?: string): SendOutcome => {
+      const bridge =
+        !options?.idleOnly && activeTabId
+          ? this.followUpBridge.current
+          : undefined;
+      const restored = Boolean(bridge?.restoreCancelledDirectContinue);
+      if (restored && activeTabId) {
+        bridge?.restoreCancelledDirectContinue?.(activeTabId, content, options);
+      }
+      const restoredFields = restored ? { draftAlreadyRestored: true } : {};
+      const draftFields = options?.idleOnly ? { keepDraft: true } : {};
+      if (flight.cancelled === 'stop') {
+        return {
+          success: false,
+          cancelled: true,
+          ...draftFields,
+          ...restoredFields,
+        };
+      }
+      return {
+        success: false,
+        error: errorText ?? 'Failed to continue chat',
+        ...draftFields,
+        ...restoredFields,
+      };
+    };
+    if (activeTabId) {
+      this.beginDirectContinue(activeTabId, flight);
+      directContinueTracked = true;
+    }
     try {
       const ready = await this.waitForServices(5000);
       if (!ready) {
@@ -1416,6 +1860,7 @@ export class MessageSenderService {
         );
 
         if (!validationResult.exists) {
+          if (flight.cancelled) return cancelledOutcome();
           if (options?.checkBudgetAdvisory)
             return { success: false, advisoryDeferred: true };
           // Before the detach: the switch still needs the old chat's session.
@@ -1430,6 +1875,7 @@ export class MessageSenderService {
             this.tabManager.detachSessionAndMarkLoaded(activeTabId);
           }
 
+          releaseDirectContinue(false);
           return this.startNewConversation(content, options);
         }
       }
@@ -1440,6 +1886,7 @@ export class MessageSenderService {
         console.warn(
           '[MessageSender] No active tab for continuing conversation — starting new',
         );
+        releaseDirectContinue(false);
         return this.startNewConversation(content, options);
       }
 
@@ -1490,6 +1937,7 @@ export class MessageSenderService {
         // A switch may have started during that check.
         if (this.isMovingToNewChat(activeTabId)) return CARRY_OVER_REFUSED;
       }
+      if (flight.cancelled) return cancelledOutcome();
       const folderKey = this.folderUnavailable.key(activeTabId);
       const previousTabStatus = activeTab?.status ?? null;
       this.sessionManager.setStatus('resuming');
@@ -1573,6 +2021,8 @@ export class MessageSenderService {
       const errorCode = result.data?.errorCode ?? result.errorCode;
       if (
         errorCode === 'TURN_IN_FLIGHT' ||
+        errorCode === 'CODEX_BUSY' ||
+        errorCode === 'PROVIDER_SESSION_BUSY' ||
         errorCode === 'HANDOFF_WORK_RUNNING'
       ) {
         this.withdrawRefusedPrompt(
@@ -1580,12 +2030,46 @@ export class MessageSenderService {
           userMessage.id,
           previousTabStatus,
         );
+        if (flight.cancelled) {
+          return cancelledOutcome(
+            this.sendFailureMessage(result, 'Failed to continue chat'),
+          );
+        }
         if (errorCode === 'HANDOFF_WORK_RUNNING') {
           return {
             success: false,
             errorCode,
             error: this.sendFailureMessage(result, 'Failed to continue chat'),
           };
+        }
+        const isSlashCommand = SLASH_COMMAND.test(content.trim());
+        const bridge = this.followUpBridge.current;
+        if (
+          !options?.idleOnly &&
+          !options?.checkBudgetAdvisory &&
+          !isSlashCommand &&
+          bridge
+        ) {
+          releaseDirectContinue(false);
+          return this.enqueueFollowUpSend(
+            activeTabId,
+            content,
+            options,
+            bridge,
+            { atHead: true },
+          );
+        }
+        if (!options?.idleOnly && isSlashCommand) {
+          return errorCode === 'TURN_IN_FLIGHT'
+            ? { success: false, turnInFlight: true }
+            : {
+                success: false,
+                errorCode,
+                error: this.sendFailureMessage(
+                  result,
+                  'Failed to continue chat',
+                ),
+              };
         }
         return { success: false, turnInFlight: true };
       }
@@ -1656,6 +2140,13 @@ export class MessageSenderService {
         this.tabManager.markLoaded(activeTabId);
         this.tabManager.markTabIdle(activeTabId);
         this.sessionManager.setStatus('loaded');
+        if (flight.cancelled === 'stop') {
+          return {
+            success: false,
+            cancelled: true,
+            ...(options?.idleOnly ? { keepDraft: true } : {}),
+          };
+        }
         return {
           success: false,
           error: this.sendFailureMessage(result, 'Failed to continue chat'),
@@ -1698,6 +2189,8 @@ export class MessageSenderService {
         success: false,
         error: error instanceof Error ? error.message : String(error),
       };
+    } finally {
+      releaseDirectContinue();
     }
   }
 

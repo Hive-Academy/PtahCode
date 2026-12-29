@@ -30,7 +30,10 @@ import {
   createEmptyStreamingState,
   type TabState,
 } from '@ptah-extension/chat-types';
-import type { ExecutionChatMessage } from '@ptah-extension/shared';
+import type {
+  ExecutionChatMessage,
+  InlineImageAttachment,
+} from '@ptah-extension/shared';
 import { ActionBannerService } from '../action-banner.service';
 import { ComposerRestoreService } from '../composer-restore.service';
 import { MessageSenderService } from '../message-sender.service';
@@ -2253,5 +2256,1096 @@ describe('FollowUpQueueService', () => {
     expect(store.forView('tab-1', S1).map((e) => e.content)).toEqual([
       'from before',
     ]);
+  });
+
+  describe('attachments, Command Center options, and background slash commands', () => {
+    it('preserves commandCenterStatusContext and workspacePath on submit and sendCommand', async () => {
+      submit.mockResolvedValueOnce({
+        success: true,
+        data: { success: true, queueState: 'admitted', enqueued: true },
+      });
+      service.enqueue('tab-1', 'Status update', {
+        workspacePath: '/repo',
+        commandCenterStatusContext: 'active lanes: 2',
+      } as Parameters<typeof service.enqueue>[2]);
+      await flush();
+      expect(submit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: 'Status update',
+          options: expect.objectContaining({
+            workspacePath: '/repo',
+            commandCenterStatusContext: 'active lanes: 2',
+          }),
+        }),
+      );
+
+      service.enqueue('tab-1', '/review', {
+        workspacePath: '/repo',
+        commandCenterStatusContext: 'active lanes: 2',
+      } as Parameters<typeof service.enqueue>[2]);
+      patchTab('tab-1', { status: 'loaded' });
+      await flush();
+      expect(send).toHaveBeenCalledWith('/review', {
+        tabId: 'tab-1',
+        workspacePath: '/repo',
+        commandCenterStatusContext: 'active lanes: 2',
+      });
+    });
+
+    it('restores attachments alongside text on draftHeld (e.g. chat:error before bind)', () => {
+      patchTab('tab-1', { claudeSessionId: undefined });
+      const uploadedImage = {
+        data: '',
+        mediaType: 'image/jpeg',
+        uploadId: 'up-1',
+      } as unknown as InlineImageAttachment;
+      service.enqueue('tab-1', 'check files', {
+        files: ['/repo/a.ts'],
+        images: [{ data: 'abc', mediaType: 'image/png' }, uploadedImage],
+      });
+
+      service.draftHeld('tab-1');
+
+      expect(restore.pendingFor('tab-1')).toBe('check files');
+      const attachments = restore.pendingAttachmentsFor('tab-1');
+      expect(attachments?.files.map((f) => f.path)).toEqual(['/repo/a.ts']);
+      expect(attachments?.images).toEqual([
+        expect.objectContaining({ data: 'abc', mediaType: 'image/png' }),
+        expect.objectContaining({ uploadId: 'up-1', mediaType: 'image/jpeg' }),
+      ]);
+    });
+
+    it('restores attachments alongside text on Stop for both backend-withdrawn and held items', async () => {
+      const queuedRef = service.enqueue('tab-1', 'queued msg', {
+        files: ['/repo/queued.ts'],
+        images: [{ data: 'qimg', mediaType: 'image/png' }],
+      });
+      if (!queuedRef) throw new Error('Expected queued ref');
+      await flush();
+      service.enqueue('tab-1', '/review', {
+        files: ['/repo/held.ts'],
+        images: [{ data: 'himg', mediaType: 'image/jpeg' }],
+      });
+
+      const heldTexts = service.takeHeldForStop('tab-1', S1);
+      service.beginStop(S1);
+      service.handleStateEvent({
+        sessionId: S1,
+        tabId: 'tab-1',
+        clientMessageId: queuedRef.clientMessageId,
+        state: 'withdrawn',
+      });
+      const pushed = service.endStop(S1);
+      service.restoreAfterStop('tab-1', pushed, heldTexts);
+
+      expect(restore.pendingFor('tab-1')).toBe('queued msg\n/review');
+      const attachments = restore.pendingAttachmentsFor('tab-1');
+      expect(attachments?.files.map((f) => f.path)).toEqual([
+        '/repo/queued.ts',
+        '/repo/held.ts',
+      ]);
+      expect(attachments?.images.map((i) => i.data)).toEqual(['qimg', 'himg']);
+    });
+
+    it('assigns distinct image ids across same-millisecond restores on Stop so removing one chip keeps the other', async () => {
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+      try {
+        const queuedRef = service.enqueue('tab-1', 'queued msg', {
+          images: [{ data: 'qimg', mediaType: 'image/png' }],
+        });
+        if (!queuedRef) throw new Error('Expected queued ref');
+        await flush();
+        service.enqueue('tab-1', '/review', {
+          images: [{ data: 'himg', mediaType: 'image/jpeg' }],
+        });
+
+        const heldTexts = service.takeHeldForStop('tab-1', S1);
+        service.beginStop(S1);
+        service.handleStateEvent({
+          sessionId: S1,
+          tabId: 'tab-1',
+          clientMessageId: queuedRef.clientMessageId,
+          state: 'withdrawn',
+        });
+        const pushed = service.endStop(S1);
+        service.restoreAfterStop('tab-1', pushed, heldTexts);
+
+        const merged = restore.mergeAttachments('tab-1', [], []);
+        expect(merged?.images).toHaveLength(2);
+        const [first, second] = merged?.images ?? [];
+        expect(first.id).not.toBe(second.id);
+
+        const afterRemovingFirst = (merged?.images ?? []).filter(
+          (image) => image.id !== first.id,
+        );
+        expect(afterRemovingFirst).toEqual([
+          expect.objectContaining({ id: second.id, data: 'himg' }),
+        ]);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('restores attachments alongside text on card withdraw for held and queued items', async () => {
+      patchTab('tab-1', { claudeSessionId: undefined });
+      const heldRef = service.enqueue('tab-1', 'held item', {
+        files: ['/repo/held-withdraw.ts'],
+        images: [{ data: 'hw', mediaType: 'image/png' }],
+      });
+      if (!heldRef) throw new Error('Expected held ref');
+      await expect(service.withdraw(heldRef, { restore: true })).resolves.toBe(
+        true,
+      );
+      expect(restore.consume('tab-1')).toBe('held item');
+      expect(
+        restore.consumeAttachments('tab-1')?.files.map((f) => f.path),
+      ).toEqual(['/repo/held-withdraw.ts']);
+
+      patchTab('tab-1', { claudeSessionId: S1 as TabState['claudeSessionId'] });
+      const queuedRef = service.enqueue('tab-1', 'queued item', {
+        files: ['/repo/queued-withdraw.ts'],
+      });
+      if (!queuedRef) throw new Error('Expected queued ref');
+      await flush();
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { withdrawn: true },
+      });
+      await expect(
+        service.withdraw(queuedRef, { restore: true }),
+      ).resolves.toBe(true);
+      expect(restore.pendingFor('tab-1')).toBe('queued item');
+      expect(
+        restore.pendingAttachmentsFor('tab-1')?.files.map((f) => f.path),
+      ).toEqual(['/repo/queued-withdraw.ts']);
+    });
+
+    it('restores attachments alongside text when a queued send fails', async () => {
+      submit.mockResolvedValueOnce({ success: false, error: 'boom' });
+      service.enqueue('tab-1', 'failed msg', {
+        files: ['/repo/fail.ts'],
+        images: [{ data: 'fimg', mediaType: 'image/png' }],
+      });
+      await flush();
+
+      expect(restore.pendingFor('tab-1')).toBe('failed msg');
+      const attachments = restore.pendingAttachmentsFor('tab-1');
+      expect(attachments?.files.map((f) => f.path)).toEqual(['/repo/fail.ts']);
+      expect(attachments?.images.map((i) => i.data)).toEqual(['fimg']);
+    });
+
+    it('runs a held slash command on a background tab when status is loaded even if streamingTabIds is stale', async () => {
+      background = [
+        makeTab({ id: 'bg-1' as TabState['id'], status: 'loaded' }),
+      ];
+      streamingTabIds.set(new Set(['bg-1']));
+      tiers.set('bg-1', 'hidden');
+
+      service.enqueue('bg-1', '/review');
+      await flush();
+
+      expect(send).toHaveBeenCalledWith('/review', { tabId: 'bg-1' });
+    });
+
+    it('bypasses the Command Center send lock when ownerToken matches and passes ownerToken and status context to submitQueuedFollowUp', async () => {
+      const lock = TestBed.inject(CommandCenterSendLockService);
+      lock.engage('tab-1', S1, 'cc-owner');
+      submit.mockResolvedValueOnce({
+        success: true,
+        data: { success: true, queueState: 'queued' },
+      });
+
+      const ref = service.enqueue('tab-1', 'Status update', {
+        ownerToken: 'cc-owner',
+        commandCenterStatusContext: 'active lanes: 2',
+        workspacePath: '/repo',
+      });
+      expect(ref).not.toBeNull();
+      await flush();
+
+      expect(submit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: 'Status update',
+          sessionId: S1,
+          tabId: 'tab-1',
+          clientMessageId: ref?.clientMessageId,
+          options: expect.objectContaining({
+            ownerToken: 'cc-owner',
+            commandCenterStatusContext: 'active lanes: 2',
+            workspacePath: '/repo',
+          }),
+        }),
+      );
+      expect(ref ? store.get(ref.clientMessageId)?.phase : null).toBe('queued');
+    });
+
+    it('allows Command Center owner entries V1, V2 to pass a held composer entry X while keeping FIFO and sending X after lock release (Decision D2)', async () => {
+      const lock = TestBed.inject(CommandCenterSendLockService);
+      lock.engage('tab-1', S1, 'cc-owner');
+
+      const composerRef = service.enqueue('tab-1', 'X from composer');
+      const v1Ref = service.enqueue('tab-1', 'V1 from command center', {
+        ownerToken: 'cc-owner',
+        commandCenterStatusContext: 'active lanes: 1',
+      });
+      const v2Ref = service.enqueue('tab-1', 'V2 from command center', {
+        ownerToken: 'cc-owner',
+        commandCenterStatusContext: 'active lanes: 2',
+      });
+      if (!composerRef || !v1Ref || !v2Ref)
+        throw new Error('Expected queued refs');
+      await flush();
+
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(submit.mock.calls[0][0]).toMatchObject({
+        clientMessageId: v1Ref.clientMessageId,
+        content: 'V1 from command center',
+        options: expect.objectContaining({
+          ownerToken: 'cc-owner',
+          commandCenterStatusContext: 'active lanes: 1',
+        }),
+      });
+      expect(submit.mock.calls[1][0]).toMatchObject({
+        clientMessageId: v2Ref.clientMessageId,
+        content: 'V2 from command center',
+        options: expect.objectContaining({
+          ownerToken: 'cc-owner',
+          commandCenterStatusContext: 'active lanes: 2',
+        }),
+      });
+      expect(store.get(composerRef.clientMessageId)?.phase).toBe('held');
+
+      // Simulate backend delivering V1 then V2 while X stays held.
+      service.handleStateEvent({
+        sessionId: S1,
+        tabId: 'tab-1',
+        clientMessageId: v1Ref.clientMessageId,
+        state: 'delivered',
+      });
+      service.handleStateEvent({
+        sessionId: S1,
+        tabId: 'tab-1',
+        clientMessageId: v2Ref.clientMessageId,
+        state: 'delivered',
+      });
+      expect(
+        store.forTab('tab-1').map((e) => [e.clientMessageId, e.phase]),
+      ).toEqual([[composerRef.clientMessageId, 'held']]);
+
+      lock.release('cc-owner');
+      await flush();
+
+      expect(submit).toHaveBeenCalledTimes(3);
+      expect(submit.mock.calls[2][0]).toMatchObject({
+        clientMessageId: composerRef.clientMessageId,
+        content: 'X from composer',
+      });
+    });
+
+    it('preserves FIFO among multiple held composer entries after lock release while owner entries pass', async () => {
+      const lock = TestBed.inject(CommandCenterSendLockService);
+      lock.engage('tab-1', S1, 'cc-owner');
+
+      const x1 = service.enqueue('tab-1', 'composer X1');
+      const v1 = service.enqueue('tab-1', 'owner V1', {
+        ownerToken: 'cc-owner',
+      });
+      const x2 = service.enqueue('tab-1', 'composer X2');
+      await flush();
+
+      expect(submit.mock.calls.map((c) => c[0].content)).toEqual(['owner V1']);
+
+      lock.release('cc-owner');
+      await flush();
+
+      expect(
+        submit.mock.calls.map((c) => [c[0].clientMessageId, c[0].content]),
+      ).toEqual([
+        [v1?.clientMessageId, 'owner V1'],
+        [x1?.clientMessageId, 'composer X1'],
+        [x2?.clientMessageId, 'composer X2'],
+      ]);
+    });
+
+    it('settles failed Command Center owner entries with failed without restoring them to ComposerRestoreService, while composer entries restore', async () => {
+      const ownerOutcomes: string[] = [];
+      const contextOnlyOutcomes: string[] = [];
+      const composerOutcomes: string[] = [];
+
+      submit
+        .mockResolvedValueOnce({ success: false, error: 'owner failed' })
+        .mockResolvedValueOnce({ success: false, error: 'context failed' })
+        .mockResolvedValueOnce({ success: false, error: 'composer failed' });
+
+      const ownerRef = service.enqueue('tab-1', 'owner failed msg', {
+        ownerToken: 'cc-owner',
+        files: ['/repo/owner.ts'],
+      });
+      if (!ownerRef) throw new Error('Expected ownerRef');
+      store.onSettled(ownerRef.clientMessageId, (o) => ownerOutcomes.push(o));
+      await flush();
+
+      const contextOnlyRef = service.enqueue('tab-1', 'context failed msg', {
+        commandCenterStatusContext: 'active lanes: 1',
+      });
+      if (!contextOnlyRef) throw new Error('Expected contextOnlyRef');
+      store.onSettled(contextOnlyRef.clientMessageId, (o) =>
+        contextOnlyOutcomes.push(o),
+      );
+      await flush();
+
+      expect(ownerOutcomes).toEqual(['failed']);
+      expect(contextOnlyOutcomes).toEqual(['failed']);
+      expect(restore.pendingFor('tab-1')).toBeNull();
+      expect(restore.pendingAttachmentsFor('tab-1')).toBeNull();
+      expect(showError).not.toHaveBeenCalled();
+
+      const composerRef = service.enqueue('tab-1', 'composer failed msg', {
+        files: ['/repo/composer.ts'],
+      });
+      if (!composerRef) throw new Error('Expected composerRef');
+      store.onSettled(composerRef.clientMessageId, (o) =>
+        composerOutcomes.push(o),
+      );
+      await flush();
+
+      expect(composerOutcomes).toEqual(['failed']);
+      expect(restore.pendingFor('tab-1')).toBe('composer failed msg');
+      expect(
+        restore.pendingAttachmentsFor('tab-1')?.files.map((f) => f.path),
+      ).toEqual(['/repo/composer.ts']);
+      expect(showError).toHaveBeenCalledWith(
+        expect.stringContaining('It is back in the composer.'),
+        'tab-1',
+      );
+    });
+
+    it('settles owner entry on failed state push without touching ComposerRestoreService', async () => {
+      const outcomes: string[] = [];
+      const ownerRef = service.enqueue('tab-1', 'owner queued msg', {
+        ownerToken: 'cc-owner',
+        commandCenterStatusContext: 'active lanes: 1',
+      });
+      if (!ownerRef) throw new Error('Expected ownerRef');
+      store.onSettled(ownerRef.clientMessageId, (o) => outcomes.push(o));
+      await flush();
+
+      service.handleStateEvent({
+        sessionId: S1,
+        tabId: 'tab-1',
+        clientMessageId: ownerRef.clientMessageId,
+        state: 'failed',
+        errorCode: 'SESSION_ENDED',
+      });
+
+      expect(outcomes).toEqual(['failed']);
+      expect(restore.pendingFor('tab-1')).toBeNull();
+      expect(showError).not.toHaveBeenCalled();
+    });
+
+    it('submits an entry enqueued with atHead ahead of existing held entries', async () => {
+      const lock = TestBed.inject(CommandCenterSendLockService);
+      lock.engage('tab-1', S1, 'cc-owner');
+
+      service.enqueue('tab-1', 'held B');
+      service.enqueue('tab-1', 'refused A', undefined, { atHead: true });
+      await flush();
+
+      expect(submit).not.toHaveBeenCalled();
+      lock.release('cc-owner');
+      await flush();
+
+      expect(submit.mock.calls.map((c) => c[0].content)).toEqual([
+        'refused A',
+        'held B',
+      ]);
+    });
+
+    it('logs draftHeld error detail only and shows fixed user text in the banner', () => {
+      patchTab('tab-1', { claudeSessionId: undefined });
+      service.enqueue('tab-1', 'held composer');
+      const ownerOutcomes: string[] = [];
+      const ownerRef = service.enqueue('tab-1', 'held owner', {
+        ownerToken: 'cc-owner',
+      });
+      if (!ownerRef) throw new Error('Expected ownerRef');
+      store.onSettled(ownerRef.clientMessageId, (o) => ownerOutcomes.push(o));
+
+      const rawError = 'ECONNREFUSED secret-host:443';
+      service.draftHeld('tab-1', { error: rawError });
+
+      expect(ownerOutcomes).toEqual(['failed']);
+      expect(restore.pendingFor('tab-1')).toBe('held composer');
+      expect(showError).toHaveBeenCalledWith(
+        'A queued message was not sent. It is back in the composer.',
+        'tab-1',
+      );
+      expect(showError.mock.calls[0][0]).not.toContain(rawError);
+      expect(logWarn).toHaveBeenCalledWith(
+        'FollowUpQueueService',
+        'held start abandoned',
+        expect.objectContaining({ tabId: 'tab-1', error: rawError }),
+      );
+    });
+
+    it.each(['CODEX_BUSY', 'PROVIDER_SESSION_BUSY', 'TURN_IN_FLIGHT'] as const)(
+      'keeps A held at head on %s refusal, blocks B, and delivers A then B after the turn ends',
+      async (errorCode) => {
+        jest.useFakeTimers();
+        try {
+          const lock = TestBed.inject(CommandCenterSendLockService);
+          lock.engage('tab-1', S1, 'cc-owner');
+          service.enqueue('tab-1', 'msg B');
+          const refA = service.enqueue('tab-1', 'msg A', undefined, {
+            atHead: true,
+          });
+          if (!refA) throw new Error('Expected refA');
+
+          submit.mockResolvedValueOnce({
+            success: true,
+            data: { success: false, errorCode, error: 'busy' },
+          });
+          lock.release('cc-owner');
+          await flush();
+
+          // A was refused busy on submit: A must remain held at head and B must not be sent.
+          expect(submit).toHaveBeenCalledTimes(1);
+          expect(submit.mock.calls[0][0].content).toBe('msg A');
+          expect(store.get(refA.clientMessageId)?.phase).toBe('held');
+          expect(restore.pendingFor('tab-1')).toBeNull();
+          expect(showError).not.toHaveBeenCalled();
+          expect(
+            store.forTab('tab-1').map((e) => [e.content, e.phase]),
+          ).toEqual([
+            ['msg B', 'held'],
+            ['msg A', 'held'],
+          ]);
+
+          // Even if another message C is enqueued while turn runs, A stays held and nothing bypasses it.
+          service.enqueue('tab-1', 'msg C');
+          await flush();
+          expect(submit).toHaveBeenCalledTimes(1);
+
+          // Turn ends: A retries at once, succeeds (admitted), then B, then C.
+          submit.mockResolvedValue({
+            success: true,
+            data: { success: true, queueState: 'admitted', enqueued: true },
+          });
+          patchTab('tab-1', { status: 'loaded' });
+          await flush();
+
+          expect(submit.mock.calls.map((c) => c[0].content)).toEqual([
+            'msg A',
+            'msg A',
+            'msg B',
+            'msg C',
+          ]);
+          expect(tab().messages.map((m) => m.rawContent)).toEqual([
+            'msg A',
+            'msg B',
+            'msg C',
+          ]);
+        } finally {
+          jest.useRealTimers();
+        }
+      },
+    );
+
+    it('waits for the turn end, not the backoff, while a busy-refused entry turn still runs', async () => {
+      jest.useFakeTimers();
+      try {
+        const lock = TestBed.inject(CommandCenterSendLockService);
+        lock.engage('tab-1', S1, 'cc-owner');
+        service.enqueue('tab-1', 'msg B');
+        const refA = service.enqueue('tab-1', 'msg A', undefined, {
+          atHead: true,
+        });
+        if (!refA) throw new Error('Expected refA');
+        const outcomesA: string[] = [];
+        store.onSettled(refA.clientMessageId, (o) => outcomesA.push(o));
+
+        submit.mockResolvedValueOnce({
+          success: true,
+          data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+        });
+        lock.release('cc-owner');
+        await flush();
+        expect(submit).toHaveBeenCalledTimes(1);
+
+        // A long turn: the backoff timers run out while the tab still runs.
+        await jest.advanceTimersByTimeAsync(10_000);
+        await flush();
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(outcomesA).toEqual([]);
+        expect(store.get(refA.clientMessageId)?.phase).toBe('held');
+        expect(showError).not.toHaveBeenCalled();
+
+        submit.mockResolvedValue({
+          success: true,
+          data: { success: true, queueState: 'admitted', enqueued: true },
+        });
+        patchTab('tab-1', { status: 'loaded' });
+        await flush();
+        expect(submit.mock.calls.map((c) => c[0].content)).toEqual([
+          'msg A',
+          'msg A',
+          'msg B',
+        ]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('retries busy-refused entry with bounded backoff and fails (settling owner entry failed) after exhausting retries', async () => {
+      jest.useFakeTimers();
+      try {
+        patchTab('tab-1', { status: 'loaded' });
+        const lock = TestBed.inject(CommandCenterSendLockService);
+        lock.engage('tab-1', S1, 'cc-owner');
+
+        const outcomesA: string[] = [];
+        const refB = service.enqueue('tab-1', 'composer B');
+        const refA = service.enqueue('tab-1', 'composer A', undefined, {
+          atHead: true,
+        });
+        if (!refA || !refB) throw new Error('Expected refs');
+        store.onSettled(refA.clientMessageId, (o) => outcomesA.push(o));
+
+        let bSubmitted = false;
+        submit.mockImplementation(async ({ content }: { content: string }) => {
+          if (content === 'composer A') {
+            return {
+              success: true,
+              data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+            };
+          }
+          bSubmitted = true;
+          return {
+            success: true,
+            data: { success: true, queueState: 'queued' },
+          };
+        });
+
+        lock.release('cc-owner');
+        await flush();
+
+        // Initial submit refused busy; A stays held, B is NOT sent.
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(bSubmitted).toBe(false);
+        expect(store.get(refA.clientMessageId)?.phase).toBe('held');
+        expect(outcomesA).toEqual([]);
+
+        // Advance through the 3 bounded backoff retries; B must not overtake A while retries remain.
+        await jest.advanceTimersByTimeAsync(250);
+        await flush();
+        expect(submit).toHaveBeenCalledTimes(2);
+        expect(bSubmitted).toBe(false);
+        expect(store.get(refA.clientMessageId)?.phase).toBe('held');
+
+        await jest.advanceTimersByTimeAsync(500);
+        await flush();
+        expect(submit).toHaveBeenCalledTimes(3);
+        expect(bSubmitted).toBe(false);
+        expect(store.get(refA.clientMessageId)?.phase).toBe('held');
+
+        await jest.advanceTimersByTimeAsync(1000);
+        await flush();
+        // After the 3rd retry (4th total attempt) is refused busy, A fails and B is submitted.
+        expect(submit).toHaveBeenCalledTimes(5);
+        expect(outcomesA).toEqual(['failed']);
+        expect(restore.pendingFor('tab-1')).toBe('composer A');
+        expect(showError).toHaveBeenCalledTimes(1);
+        expect(bSubmitted).toBe(true);
+        expect(store.get(refB.clientMessageId)?.phase).toBe('queued');
+
+        // Also verify an owner (Command Center) entry settles 'failed' without restoring composer.
+        restore.consume('tab-1');
+        showError.mockClear();
+        submit.mockResolvedValue({
+          success: true,
+          data: {
+            success: false,
+            errorCode: 'PROVIDER_SESSION_BUSY',
+            error: 'busy',
+          },
+        });
+        const ownerOutcomes: string[] = [];
+        const ownerRef = service.enqueue(
+          'tab-1',
+          'owner busy A',
+          { ownerToken: 'cc-owner', commandCenterStatusContext: 'active: 1' },
+          { atHead: true },
+        );
+        if (!ownerRef) throw new Error('Expected ownerRef');
+        store.onSettled(ownerRef.clientMessageId, (o) => ownerOutcomes.push(o));
+        await flush();
+
+        await jest.advanceTimersByTimeAsync(250);
+        await flush();
+        await jest.advanceTimersByTimeAsync(500);
+        await flush();
+        await jest.advanceTimersByTimeAsync(1000);
+        await flush();
+        expect(ownerOutcomes).toEqual(['failed']);
+        expect(restore.pendingFor('tab-1')).toBeNull();
+        expect(showError).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('withdraws and restores a submitting retry refused busy after Stop without resubmitting or sending B, and sends later messages normally', async () => {
+      jest.useFakeTimers();
+      try {
+        const lock = TestBed.inject(CommandCenterSendLockService);
+        lock.engage('tab-1', S1, 'cc-owner');
+        const refB = service.enqueue('tab-1', 'msg B');
+        const refA = service.enqueue(
+          'tab-1',
+          'msg A',
+          { files: ['a.md'] },
+          { atHead: true },
+        );
+        if (!refA || !refB) throw new Error('Expected refA and refB');
+        const outcomesA: string[] = [];
+        const outcomesB: string[] = [];
+        store.onSettled(refA.clientMessageId, (o) => outcomesA.push(o));
+        store.onSettled(refB.clientMessageId, (o) => outcomesB.push(o));
+
+        const retryReplyA = deferred<{
+          success: boolean;
+          data: { success: boolean; errorCode?: string; error?: string };
+        }>();
+        submit
+          .mockResolvedValueOnce({
+            success: true,
+            data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+          })
+          .mockReturnValueOnce(retryReplyA.promise);
+
+        lock.release('cc-owner');
+        await flush();
+        expect(submit).toHaveBeenCalledTimes(1);
+
+        // Turn ends so A's busy retry enters 'submitting' in flight.
+        patchTab('tab-1', { status: 'loaded' });
+        await flush();
+        expect(submit).toHaveBeenCalledTimes(2);
+        expect(store.get(refA.clientMessageId)?.phase).toBe('submitting');
+
+        // User triggers Stop while A's resubmit is in flight and B is held.
+        const heldTexts = service.takeHeldForStop('tab-1', S1);
+        service.beginStop(S1);
+        const pushed = service.endStop(S1);
+        service.restoreAfterStop('tab-1', pushed, heldTexts);
+        expect(outcomesB).toEqual(['withdrawn']);
+
+        // Refusal returns after Stop has ended: A must settle 'withdrawn', restore, and never retry or send B.
+        retryReplyA.resolve({
+          success: true,
+          data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+        });
+        await flush();
+        await jest.advanceTimersByTimeAsync(5_000);
+        await flush();
+
+        expect(outcomesA).toEqual(['withdrawn']);
+        expect(store.entries()).toEqual([]);
+        expect(submit).toHaveBeenCalledTimes(2);
+        expect(restore.consume('tab-1')).toBe('msg B\nmsg A');
+        expect(
+          restore.consumeAttachments('tab-1')?.files.map((f) => f.path),
+        ).toEqual(['a.md']);
+        expect(showError).not.toHaveBeenCalled();
+
+        // Owner entry in 'submitting' settles 'withdrawn' without restoring to composer.
+        const ownerReply = deferred<{
+          success: boolean;
+          data: { success: boolean; errorCode?: string; error?: string };
+        }>();
+        submit.mockReturnValueOnce(ownerReply.promise);
+        patchTab('tab-1', { status: 'streaming' });
+        const ownerRef = service.enqueue('tab-1', 'owner A', {
+          ownerToken: 'cc-owner',
+          commandCenterStatusContext: 'active: 1',
+        });
+        if (!ownerRef) throw new Error('Expected ownerRef');
+        const ownerOutcomes: string[] = [];
+        store.onSettled(ownerRef.clientMessageId, (o) => ownerOutcomes.push(o));
+        await flush();
+        expect(store.get(ownerRef.clientMessageId)?.phase).toBe('submitting');
+
+        const heldOwner = service.takeHeldForStop('tab-1', S1);
+        service.beginStop(S1);
+        service.endStop(S1);
+        service.restoreAfterStop('tab-1', [], heldOwner);
+        ownerReply.resolve({
+          success: true,
+          data: { success: false, errorCode: 'TURN_IN_FLIGHT', error: 'busy' },
+        });
+        await flush();
+
+        expect(ownerOutcomes).toEqual(['withdrawn']);
+        expect(restore.pendingFor('tab-1')).toBeNull();
+        expect(showError).not.toHaveBeenCalled();
+
+        // A send after Stop has ended works normally.
+        submit.mockResolvedValue(queuedReply);
+        const refC = service.enqueue('tab-1', 'msg C');
+        if (!refC) throw new Error('Expected refC');
+        await flush();
+        expect(submit).toHaveBeenCalledTimes(4);
+        expect(submit.mock.calls[3][0].content).toBe('msg C');
+        expect(store.get(refC.clientMessageId)?.phase).toBe('queued');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('fails and restores a submitting retry refused busy after chat:error (draftHeld) without resubmitting or sending B', async () => {
+      jest.useFakeTimers();
+      try {
+        const lock = TestBed.inject(CommandCenterSendLockService);
+        lock.engage('tab-1', S1, 'cc-owner');
+        const refB = service.enqueue('tab-1', 'msg B');
+        const refA = service.enqueue('tab-1', 'msg A', undefined, {
+          atHead: true,
+        });
+        if (!refA || !refB) throw new Error('Expected refA and refB');
+        const outcomesA: string[] = [];
+        const outcomesB: string[] = [];
+        store.onSettled(refA.clientMessageId, (o) => outcomesA.push(o));
+        store.onSettled(refB.clientMessageId, (o) => outcomesB.push(o));
+
+        const retryReplyA = deferred<{
+          success: boolean;
+          data: { success: boolean; errorCode?: string; error?: string };
+        }>();
+        submit
+          .mockResolvedValueOnce({
+            success: true,
+            data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+          })
+          .mockReturnValueOnce(retryReplyA.promise);
+
+        lock.release('cc-owner');
+        await flush();
+        patchTab('tab-1', { status: 'loaded' });
+        await flush();
+        expect(store.get(refA.clientMessageId)?.phase).toBe('submitting');
+
+        // chat:error triggers draftHeld while A is submitting and B is held.
+        service.draftHeld('tab-1');
+        expect(outcomesB).toEqual(['failed']);
+
+        retryReplyA.resolve({
+          success: true,
+          data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+        });
+        await flush();
+        await jest.advanceTimersByTimeAsync(5_000);
+        await flush();
+
+        expect(outcomesA).toEqual(['failed']);
+        expect(store.entries()).toEqual([]);
+        expect(submit).toHaveBeenCalledTimes(2);
+        expect(restore.consume('tab-1')).toBe('msg B\nmsg A');
+        expect(showError).not.toHaveBeenCalled();
+
+        // Owner entry in 'submitting' settles 'failed' without touching composer.
+        const ownerReply = deferred<{
+          success: boolean;
+          data: { success: boolean; errorCode?: string; error?: string };
+        }>();
+        submit.mockReturnValueOnce(ownerReply.promise);
+        patchTab('tab-1', { status: 'streaming' });
+        const ownerRef = service.enqueue('tab-1', 'owner A', {
+          ownerToken: 'cc-owner',
+        });
+        if (!ownerRef) throw new Error('Expected ownerRef');
+        const ownerOutcomes: string[] = [];
+        store.onSettled(ownerRef.clientMessageId, (o) => ownerOutcomes.push(o));
+        await flush();
+        service.draftHeld('tab-1');
+        ownerReply.resolve({
+          success: true,
+          data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+        });
+        await flush();
+
+        expect(ownerOutcomes).toEqual(['failed']);
+        expect(restore.pendingFor('tab-1')).toBeNull();
+        expect(showError).not.toHaveBeenCalled();
+
+        // A later send works normally.
+        submit.mockResolvedValue(queuedReply);
+        const refC = service.enqueue('tab-1', 'msg C');
+        if (!refC) throw new Error('Expected refC');
+        await flush();
+        expect(store.get(refC.clientMessageId)?.phase).toBe('queued');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('submits a message queued during Stop once endStop releases the tab after idle arrived earlier', async () => {
+      service.beginStop(S1);
+      const ref = service.enqueue('tab-1', 'after stop');
+      if (!ref) throw new Error('Expected ref');
+      await flush();
+      expect(submit).not.toHaveBeenCalled();
+
+      // Idle turn_state arrives before chat:abort returns (before endStop).
+      patchTab('tab-1', { status: 'loaded' });
+      await flush();
+      expect(submit).not.toHaveBeenCalled();
+      expect(store.get(ref.clientMessageId)?.phase).toBe('held');
+
+      const pushed = service.endStop(S1);
+      service.restoreAfterStop('tab-1', pushed, []);
+      await flush();
+
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientMessageId: ref.clientMessageId,
+          content: 'after stop',
+        }),
+      );
+      expect(store.get(ref.clientMessageId)?.phase).toBe('queued');
+    });
+
+    it('clears the cancel mark when a receipt-recheck entry settles so a reused retry id is not cancelled', async () => {
+      jest.useFakeTimers();
+      try {
+        submit
+          .mockResolvedValueOnce({
+            success: false,
+            error: 'RPC timeout: chat:continue',
+          })
+          .mockResolvedValueOnce({
+            success: true,
+            data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+          })
+          .mockResolvedValueOnce(queuedReply);
+        rpcCall.mockImplementation(
+          (_method: string, params: { abandonPending?: boolean }) =>
+            Promise.resolve({
+              success: true,
+              data: {
+                items: [],
+                receipt: params.abandonPending ? undefined : 'pending',
+              },
+            }),
+        );
+
+        const first = service.enqueue('tab-1', 'retry me');
+        if (!first) throw new Error('Expected first ref');
+        await flush();
+        expect(store.get(first.clientMessageId)?.phase).toBe('submitting');
+
+        // Stop marks the submitting entry while it awaits receipt rechecks; endStop releases the tab.
+        service.beginStop(S1);
+        service.endStop(S1);
+
+        for (const delay of [2000, 4000, 8000, 16000, 30000, 30000]) {
+          jest.advanceTimersByTime(delay);
+          await flush();
+        }
+        expect(restore.consume('tab-1')).toBe('retry me');
+
+        // Retrying reuses first.clientMessageId and must not inherit the stale cancel mark.
+        const retry = service.enqueue('tab-1', 'retry me');
+        if (!retry) throw new Error('Expected retry ref');
+        expect(retry.clientMessageId).toBe(first.clientMessageId);
+        const retryOutcomes: string[] = [];
+        store.onSettled(retry.clientMessageId, (o) => retryOutcomes.push(o));
+
+        await flush();
+        expect(retryOutcomes).toEqual([]);
+        expect(store.get(retry.clientMessageId)?.phase).toBe('held');
+        expect(restore.pendingFor('tab-1')).toBeNull();
+
+        patchTab('tab-1', { status: 'loaded' });
+        await flush();
+        expect(store.get(retry.clientMessageId)?.phase).toBe('queued');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('clears the cancel mark when a receipt-recheck entry is delivered', async () => {
+      jest.useFakeTimers();
+      try {
+        submit
+          .mockResolvedValueOnce({
+            success: false,
+            error: 'RPC timeout: chat:continue',
+          })
+          .mockResolvedValueOnce({
+            success: true,
+            data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+          });
+        let delivered = false;
+        rpcCall.mockImplementation(() =>
+          Promise.resolve({
+            success: true,
+            data: {
+              items: [],
+              receipt: delivered ? 'delivered' : 'pending',
+            },
+          }),
+        );
+
+        const first = service.enqueue('tab-1', 'confirm me');
+        if (!first) throw new Error('Expected first ref');
+        await flush();
+
+        service.draftHeld('tab-1');
+        delivered = true;
+        jest.advanceTimersByTime(2000);
+        await flush();
+
+        expect(
+          tab().messages.filter((m) => m.id === first.clientMessageId),
+        ).toHaveLength(1);
+        expect(restore.pendingFor('tab-1')).toBeNull();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('does not restore a timed-out send cancelled by Stop when abandonPending receipt lookup shows the backend accepted it', async () => {
+      const reply = deferred<{ success: boolean; error?: string }>();
+      submit.mockReturnValueOnce(reply.promise);
+      rpcCall.mockImplementation(
+        (_method: string, params: { abandonPending?: boolean }) =>
+          Promise.resolve({
+            success: true,
+            data: {
+              items: [],
+              receipt: params.abandonPending ? 'delivered' : 'pending',
+            },
+          }),
+      );
+
+      const ref = service.enqueue('tab-1', 'accepted on timeout');
+      if (!ref) throw new Error('Expected ref');
+      await flush();
+
+      service.beginStop(S1);
+      const pushed = service.endStop(S1);
+      service.restoreAfterStop('tab-1', pushed, []);
+
+      reply.resolve({ success: false, error: 'RPC timeout: chat:continue' });
+      await flush();
+
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:queued-list',
+        expect.objectContaining({ abandonPending: true }),
+      );
+      expect(restore.pendingFor('tab-1')).toBeNull();
+      expect(
+        tab().messages.filter((m) => m.id === ref.clientMessageId),
+      ).toHaveLength(1);
+    });
+
+    it('does not restore a timed-out send when error arrives during initial receipt lookup and abandonPending lookup shows queued', async () => {
+      const reply = deferred<{ success: boolean; error?: string }>();
+      const firstLookup = deferred<{
+        success: boolean;
+        data: { items: unknown[]; receipt: string };
+      }>();
+      submit.mockReturnValueOnce(reply.promise);
+      rpcCall.mockImplementation(
+        (_method: string, params: { abandonPending?: boolean }) =>
+          params.abandonPending
+            ? Promise.resolve({
+                success: true,
+                data: { items: [], receipt: 'queued' },
+              })
+            : firstLookup.promise,
+      );
+
+      const ref = service.enqueue('tab-1', 'queued on second lookup');
+      if (!ref) throw new Error('Expected ref');
+      await flush();
+
+      reply.resolve({ success: false, error: 'RPC timeout: chat:continue' });
+      await flush();
+
+      // chat:error arrives while the initial non-abandoning lookup is in flight.
+      service.draftHeld('tab-1');
+      firstLookup.resolve({
+        success: true,
+        data: { items: [], receipt: 'pending' },
+      });
+      await flush();
+
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:queued-list',
+        expect.objectContaining({ abandonPending: true }),
+      );
+      expect(restore.pendingFor('tab-1')).toBeNull();
+      expect(store.get(ref.clientMessageId)?.phase).toBe('queued');
+    });
+
+    it('restores a timed-out send cancelled by Stop or error once when abandonPending receipt is abandoned or unknown', async () => {
+      // Abandoned ('rejected' on abandonPending: true) after draftHeld.
+      const reply1 = deferred<{ success: boolean; error?: string }>();
+      submit.mockReturnValueOnce(reply1.promise);
+      rpcCall.mockImplementationOnce(
+        (_method: string, params: { abandonPending?: boolean }) =>
+          Promise.resolve({
+            success: true,
+            data: {
+              items: [],
+              receipt: params.abandonPending ? 'rejected' : 'pending',
+            },
+          }),
+      );
+      const ref1 = service.enqueue('tab-1', 'abandoned msg');
+      if (!ref1) throw new Error('Expected ref1');
+      await flush();
+      service.draftHeld('tab-1');
+      reply1.resolve({ success: false, error: 'RPC timeout: chat:continue' });
+      await flush();
+
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:queued-list',
+        expect.objectContaining({
+          clientMessageId: ref1.clientMessageId,
+          abandonPending: true,
+        }),
+      );
+      expect(restore.consume('tab-1')).toBe('abandoned msg');
+      expect(store.get(ref1.clientMessageId)).toBeNull();
+
+      // Unknown (receipt: undefined on abandonPending: true) after Stop.
+      const reply2 = deferred<{ success: boolean; error?: string }>();
+      submit.mockReturnValueOnce(reply2.promise);
+      rpcCall.mockResolvedValueOnce({
+        success: true,
+        data: { items: [], receipt: undefined },
+      });
+      const ref2 = service.enqueue('tab-1', 'unknown msg');
+      if (!ref2) throw new Error('Expected ref2');
+      await flush();
+      service.beginStop(S1);
+      const pushed = service.endStop(S1);
+      service.restoreAfterStop('tab-1', pushed, []);
+      reply2.resolve({ success: false, error: 'RPC timeout: chat:continue' });
+      await flush();
+
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:queued-list',
+        expect.objectContaining({
+          clientMessageId: ref2.clientMessageId,
+          abandonPending: true,
+        }),
+      );
+      expect(restore.consume('tab-1')).toBe('unknown msg');
+      expect(store.get(ref2.clientMessageId)).toBeNull();
+    });
   });
 });
