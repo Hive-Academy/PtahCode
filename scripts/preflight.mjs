@@ -11,7 +11,11 @@
 //
 // PTAH_PREFLIGHT_PARALLEL sets how many guards run at once (default 2).
 // PTAH_PREFLIGHT_TIMEOUT_SEC stops a command that runs longer (default 300).
-// The log of each guard is .ptah/tmp/preflight/<guard>.log.
+// The log of each guard is .ptah/tmp/preflight/<guard>.log, and a spec guard
+// writes its Jest JSON report next to it.
+//
+// A spec guard fails when a test did not run, except a test that skips itself
+// in a file of ALLOWED_SKIPS. Each such skip is printed with its file.
 //
 // The run takes one slot of the verify lock (scripts/verify.mjs) unless this
 // process tree already holds one. scripts/preflight.test.mjs fails when CI
@@ -131,6 +135,20 @@ export const WHOLE_TREE_SPECS = [
   'scripts/nav-benchmark/tasks.spec.ts',
 ];
 
+/**
+ * Spec files whose tests may skip themselves on a machine that lacks a
+ * capability: the most tests that may skip there, and what CI does with them.
+ * A new skip in such a file raises its count above `max`, so it fails too.
+ */
+export const ALLOWED_SKIPS = {
+  // Needs Node 23.5 or later (the permission model with --allow-worker) for
+  // the two real-process probe tests. CI uses Node 24.
+  'apps/ptah-electron/src/config/sandbox-runtime-packaging.spec.ts': {
+    max: 2,
+    ci: 'CI runs them when ptah-electron is affected',
+  },
+};
+
 /** The directory of the nearest Jest config above a spec, and that config. */
 function jestProject(spec) {
   let dir = path.posix.dirname(spec);
@@ -160,6 +178,72 @@ export function jestSummaryProblem(log, suites) {
   return null;
 }
 
+/**
+ * Checks the Jest JSON report of a spec guard: every file of `specs` ran, no
+ * test failed, and each test that did not run is a skip in an allow-listed
+ * file. `report` is the file content, or null when there is no file.
+ * Returns the problem (or null) and the allowed skips per file.
+ */
+export function jestRunResult(report, log, specs, allowed = ALLOWED_SKIPS) {
+  const fail = (problem) => ({ problem, skips: [] });
+  let json;
+  let files;
+  try {
+    json = JSON.parse(report);
+    files = json.testResults.map((result) => ({
+      file: path.relative(ROOT, result.name).split(path.sep).join('/'),
+      states: result.assertionResults.map((test) => test.status),
+    }));
+  } catch {
+    const text = jestSummaryProblem(log, specs.length);
+    return fail(
+      `no readable Jest JSON report${text ? `; ${text}` : ', so skipped tests cannot be checked'}`,
+    );
+  }
+  if (
+    json.numTotalTestSuites !== specs.length ||
+    files.length !== specs.length ||
+    !specs.every((spec) => files.some(({ file }) => file === spec))
+  )
+    return fail(
+      `expected ${specs.length} test suites, the report has ${files.length} of ${json.numTotalTestSuites}`,
+    );
+  if (
+    json.success !== true ||
+    json.numFailedTests !== 0 ||
+    json.numFailedTestSuites !== 0 ||
+    json.numRuntimeErrorTestSuites !== 0
+  )
+    return fail(
+      `${json.numFailedTests} failed tests and ${json.numFailedTestSuites} failed suites`,
+    );
+  const skips = [];
+  let notRun = 0;
+  for (const { file, states } of files) {
+    const count = states.filter((state) => state !== 'passed').length;
+    if (!count) continue;
+    notRun += count;
+    // A todo is not a test that skips itself for a missing capability.
+    if (states.includes('todo') || !Object.hasOwn(allowed, file))
+      return fail(`${count} skipped or todo tests in ${file}`);
+    if (count > allowed[file].max)
+      return fail(
+        `${count} skipped tests in ${file}, but ALLOWED_SKIPS allows ${allowed[file].max}`,
+      );
+    skips.push({ file, count });
+  }
+  if (notRun !== json.numPendingTests + json.numTodoTests)
+    return fail(
+      `the report counts ${json.numPendingTests} skipped and ${json.numTodoTests} todo tests, but names ${notRun}`,
+    );
+  return { problem: null, skips };
+}
+
+/** The line that preflight prints for the allowed skips of one file. */
+export function skipLine({ file, count }) {
+  return `${count} ${count === 1 ? 'test' : 'tests'} skipped on this machine in ${file}; ${ALLOWED_SKIPS[file]?.ci ?? 'not in ALLOWED_SKIPS'}`;
+}
+
 /** Null when Nx ran and passed exactly `tasks` tasks, else the problem. */
 export function nxSummaryProblem(log, tasks) {
   const match = [
@@ -178,24 +262,33 @@ function specGuards(specs) {
     project.specs.push(spec);
     projects.set(dir, project);
   }
-  return [...projects].map(([dir, project]) => ({
-    name: `specs:${path.posix.basename(dir)}`,
-    specs: true,
-    ciCommands: [],
-    verify: (log) => jestSummaryProblem(log, project.specs.length),
-    commands: [
-      [
-        'npx',
-        'jest',
-        '--config',
-        project.config,
-        '--runInBand',
-        '--coverage=false',
-        '--runTestsByPath',
-        ...project.specs,
+  return [...projects].map(([dir, project]) => {
+    const name = `specs:${path.posix.basename(dir)}`;
+    const report = path.join(LOG_DIR, `${name.replace(':', '-')}.json`);
+    return {
+      name,
+      specs: true,
+      ciCommands: [],
+      report,
+      specFiles: project.specs,
+      commands: [
+        [
+          'npx',
+          'jest',
+          '--config',
+          project.config,
+          '--runInBand',
+          '--coverage=false',
+          '--json',
+          // Relative to ROOT (the cwd): on Windows npx runs in a shell, so a
+          // space in an absolute checkout path would split this argument.
+          `--outputFile=${path.relative(ROOT, report)}`,
+          '--runTestsByPath',
+          ...project.specs,
+        ],
       ],
-    ],
-  }));
+    };
+  });
 }
 
 function mergeBase() {
@@ -453,6 +546,8 @@ async function runGuard(guard, env, timeoutSeconds) {
     const commands =
       typeof guard.commands === 'function' ? guard.commands() : guard.commands;
     for (const command of commands) {
+      // A report of an earlier run must never stand for this one.
+      if (guard.report) rmSync(guard.report, { force: true });
       writeSync(fd, `$ ${command.join(' ')}\n`);
       ok = await run(command, fd, env, timeoutSeconds);
       // Some whole-tree spec files also hold timing tests that can fail on a
@@ -464,6 +559,7 @@ async function runGuard(guard, env, timeoutSeconds) {
           fd,
           `\npreflight: retry after a failure\n$ ${command.join(' ')}\n`,
         );
+        if (guard.report) rmSync(guard.report, { force: true });
         ok = await run(command, fd, env, timeoutSeconds);
       }
       if (!ok) break;
@@ -474,7 +570,17 @@ async function runGuard(guard, env, timeoutSeconds) {
   } finally {
     closeSync(fd);
   }
-  const problem = ok && guard.verify?.(readFileSync(log, 'utf8'));
+  let problem = null;
+  let skips = [];
+  if (ok && guard.report) {
+    ({ problem, skips } = jestRunResult(
+      existsSync(guard.report) ? readFileSync(guard.report, 'utf8') : null,
+      readFileSync(log, 'utf8'),
+      guard.specFiles,
+    ));
+  } else if (ok) {
+    problem = guard.verify?.(readFileSync(log, 'utf8'));
+  }
   if (problem) {
     appendFileSync(
       log,
@@ -489,7 +595,8 @@ async function runGuard(guard, env, timeoutSeconds) {
       ? ', passed on retry: see the log'
       : '';
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${guard.name} (${seconds} s${note})`);
-  return { guard, ok, log };
+  for (const skip of skips) console.log(`     ${skipLine(skip)}`);
+  return { guard, ok, log, skips };
 }
 
 async function runAll(guards) {
@@ -541,9 +648,12 @@ async function runAll(guards) {
   console.log(
     `preflight: ${results.length - failed.length}/${results.length} guards passed in ${seconds} s`,
   );
+  // Again after the failure tails, so a skip is never lost above them.
+  const skips = results.flatMap((result) => result.skips);
+  for (const skip of skips) console.log(`preflight: ${skipLine(skip)}`);
   const total = formatTotal(process.env[STARTED_AT_ENV], start, Date.now());
   if (total) console.log(total);
-  return failed.length ? 1 : 0;
+  return { code: failed.length ? 1 : 0, skips };
 }
 
 // The first caller (the pre-push hook or `npm run preflight`) records its
@@ -606,22 +716,28 @@ async function runSelected({ hook, full, guards }) {
   const before = gitState();
   let selected = guards;
   const short = before.head.slice(0, 10);
-  if (hook && stampCovers(readStamp(), before, key)) {
+  const stamp = readStamp();
+  if (hook && stampCovers(stamp, before, key)) {
     selected = guards.filter((guard) => !guard.specs);
     console.log(
       `whole-tree specs: passed for ${short} in \`npm run preflight\`; not run again`,
     );
+    for (const skip of stamp.skips ?? [])
+      console.log(`preflight: ${skipLine(skip)}`);
   } else if (hook) {
     console.log(
       `whole-tree specs: no pass recorded for ${short}${before.clean ? '' : ' with this working tree'}, so they run now. ` +
         'Run `npm run preflight` before the push to keep the hook short.',
     );
   }
-  const code = await runAll(selected);
+  const { code, skips } = await runAll(selected);
   if (code === 0 && full && selected.some((guard) => guard.specs)) {
     const after = gitState();
     if (before.clean && after.clean && after.head === before.head)
-      writeFileSync(STAMP, `${JSON.stringify({ head: after.head, key })}\n`);
+      writeFileSync(
+        STAMP,
+        `${JSON.stringify({ head: after.head, key, skips })}\n`,
+      );
   }
   return code;
 }
@@ -647,6 +763,10 @@ async function main(argv) {
   if (!process.env[STARTED_AT_ENV])
     process.env[STARTED_AT_ENV] = String(Date.now());
   if (lockCovered()) return runSelected(selection);
+  console.log(
+    'preflight: takes a verify-lock slot. If it waits, let the other check finish ' +
+      '(see `node scripts/verify.mjs --status`). Set PTAH_SKIP_VERIFY_LOCK=1 only for a wedged lock.',
+  );
   const locked = spawnSync(
     process.execPath,
     [

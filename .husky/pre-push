@@ -14,6 +14,7 @@ if [ -z "${PTAH_PREFLIGHT_STARTED_AT:-}" ]; then
   export PTAH_PREFLIGHT_STARTED_AT
 fi
 if [ "${PTAH_SKIP_VERIFY_LOCK:-0}" != "1" ] && ! node scripts/verify.mjs --check-token; then
+  echo "Pre-push takes a verify-lock slot. If it waits, let the other check finish (see: node scripts/verify.mjs --status). Set PTAH_SKIP_VERIFY_LOCK=1 only for a wedged lock."
   exec node scripts/verify.mjs --exec --task "pre-push $(git rev-parse --abbrev-ref HEAD)" -- sh -e "$0" "$@"
 fi
 

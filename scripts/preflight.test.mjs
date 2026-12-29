@@ -3,17 +3,21 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
 import {
+  ALLOWED_SKIPS,
   GUARDS,
   WHOLE_TREE_SPECS,
   commandTimeoutSeconds,
   formatList,
   formatTotal,
+  jestRunResult,
   jestSummaryProblem,
   nxSummaryProblem,
   selectGuards,
+  skipLine,
   specEnv,
   specsKey,
   stampCovers,
@@ -85,6 +89,135 @@ test('the whole-tree specs exist, one time each', () => {
     [],
   );
   assert.equal(new Set(WHOLE_TREE_SPECS).size, WHOLE_TREE_SPECS.length);
+});
+
+test('each allowed-skip file is a whole-tree spec and exists', () => {
+  for (const file of Object.keys(ALLOWED_SKIPS)) {
+    assert.ok(WHOLE_TREE_SPECS.includes(file), file);
+    assert.ok(existsSync(new URL(file, root)), file);
+  }
+});
+
+// On Node 23.5 or later nothing skips, so only this test sees a new skip site.
+test('each allowed-skip file has as many skip sites as its maximum', () => {
+  for (const [file, { max, ci }] of Object.entries(ALLOWED_SKIPS)) {
+    const source = readFileSync(new URL(file, root), 'utf8');
+    // Also `x` forms, `.concurrent.skip`, and `.only` or `f` forms, which
+    // skip the rest.
+    const sites =
+      source.match(
+        /\b(?:[xf](?:it|test|describe)\s*\(|(?:it|test|describe)(?:\.concurrent)?\.(?:skip|only)\b)/g,
+      ) ?? [];
+    assert.equal(sites.length, max, file);
+    assert.ok(Number.isInteger(max) && max > 0 && ci, file);
+  }
+});
+
+const [ALLOWED] = Object.keys(ALLOWED_SKIPS);
+const OTHER = 'libs/a/other.spec.ts';
+
+/** A Jest --json report; `files` maps a spec to the status of each test. */
+function report(files, overrides = {}) {
+  const states = Object.values(files).flat();
+  const count = (state) => states.filter((s) => s === state).length;
+  return JSON.stringify({
+    success: count('failed') === 0,
+    numTotalTestSuites: Object.keys(files).length,
+    numFailedTestSuites: count('failed') ? 1 : 0,
+    numRuntimeErrorTestSuites: 0,
+    numFailedTests: count('failed'),
+    numPendingTests: count('pending'),
+    numTodoTests: count('todo'),
+    testResults: Object.entries(files).map(([file, tests]) => ({
+      name: fileURLToPath(new URL(file, root)),
+      assertionResults: tests.map((status) => ({ status })),
+    })),
+    ...overrides,
+  });
+}
+
+test('an allowed skip passes and gives a line with the count and file', () => {
+  const result = jestRunResult(
+    report({
+      [ALLOWED]: ['passed', 'pending', 'pending'],
+      [OTHER]: ['passed'],
+    }),
+    '',
+    [ALLOWED, OTHER],
+  );
+  assert.equal(result.problem, null);
+  assert.deepEqual(result.skips, [{ file: ALLOWED, count: 2 }]);
+  assert.equal(
+    skipLine(result.skips[0]),
+    `2 tests skipped on this machine in ${ALLOWED}; ${ALLOWED_SKIPS[ALLOWED].ci}`,
+  );
+});
+
+test('spec guards pass Jest a relative report path', () => {
+  for (const guard of GUARDS.filter((g) => g.specs)) {
+    const args = guard.commands[0].filter((a) => a.startsWith('--outputFile='));
+    assert.equal(args.length, 1, guard.name);
+    const file = args[0].slice('--outputFile='.length);
+    assert.ok(!path.isAbsolute(file), guard.name);
+    assert.equal(path.resolve(fileURLToPath(root), file), guard.report);
+  }
+});
+
+test('more skips than the maximum of the file are an error', () => {
+  const { max } = ALLOWED_SKIPS[ALLOWED];
+  const result = jestRunResult(
+    report({ [ALLOWED]: Array(max + 1).fill('pending') }),
+    '',
+    [ALLOWED],
+  );
+  assert.match(
+    result.problem,
+    new RegExp(`${max + 1} skipped tests in .*allows ${max}`),
+  );
+  assert.deepEqual(result.skips, []);
+});
+
+test('a skip outside the allow-list and a todo are errors', () => {
+  const specs = [ALLOWED, OTHER];
+  const problem = (files) => jestRunResult(report(files), '', specs).problem;
+  assert.match(
+    problem({ [ALLOWED]: ['passed'], [OTHER]: ['pending'] }),
+    /1 skipped or todo tests in libs\/a\/other\.spec\.ts/,
+  );
+  assert.match(
+    problem({ [ALLOWED]: ['todo'], [OTHER]: ['passed'] }),
+    /skipped or todo/,
+  );
+});
+
+test('a missing or unreadable JSON report is an error', () => {
+  const clean =
+    'Test Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\n';
+  for (const content of [null, '', '{', '{}'])
+    assert.match(
+      jestRunResult(content, clean, [OTHER]).problem,
+      /no readable Jest JSON report/,
+    );
+  assert.match(jestRunResult(null, '', [OTHER]).problem, /no summary/);
+});
+
+test('fewer suites or a failed test are errors', () => {
+  assert.match(
+    jestRunResult(report({ [ALLOWED]: ['passed'] }), '', [ALLOWED, OTHER])
+      .problem,
+    /expected 2 test suites/,
+  );
+  assert.match(
+    jestRunResult(report({ [ALLOWED]: ['failed', 'pending'] }), '', [ALLOWED])
+      .problem,
+    /1 failed tests/,
+  );
+  assert.match(
+    jestRunResult(report({ [OTHER]: ['passed'] }, { numPendingTests: 1 }), '', [
+      OTHER,
+    ]).problem,
+    /names 0/,
+  );
 });
 
 test('guard names are unique and --list prints them', () => {
