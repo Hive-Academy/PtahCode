@@ -38,6 +38,14 @@ export async function runBotHostRolloverSummary(
   ctx: BotHostSummaryContext,
   input: BotHostSummarizeInput,
 ): Promise<BotHostSummarizeResult> {
+  const runId = input.runId?.trim();
+  if (!runId) {
+    return {
+      ok: false,
+      code: 'BOT_POLICY_UNAVAILABLE',
+      reason: 'Rollover summary requires an admitted bot run.',
+    };
+  }
   if (
     input.config.policy.mode !== 'deny' ||
     input.config.policy.noTools !== true
@@ -131,11 +139,7 @@ export async function runBotHostRolloverSummary(
           return;
         }
         if (event.type === 'turn-settled') {
-          if (
-            input.runId !== undefined &&
-            event.runId !== undefined &&
-            event.runId !== input.runId
-          ) {
+          if (event.runId !== runId) {
             return;
           }
           if (event.outcome === 'completed') {
@@ -213,7 +217,8 @@ export async function runBotHostRolloverSummary(
       ...(parsedEffort.effort !== undefined
         ? { effort: parsedEffort.effort }
         : {}),
-      ...(input.runId ? { clientMessageId: input.runId } : {}),
+      clientMessageId: runId,
+      botRunId: runId,
       permissionLevel: 'ask',
       noTools: true,
       isCancelled: isSummaryCancelled,

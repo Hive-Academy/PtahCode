@@ -590,7 +590,16 @@ export class BotConversationService {
       if (link.state !== 'active') return;
       const run = this.deps.runRepository.activeOrLatestRun(link.id);
       if (!run || (run.state !== 'starting' && run.state !== 'running')) return;
-      if (event.runId !== undefined && event.runId !== run.id) return;
+      if (event.runId !== run.id) {
+        // Only the turn of the active run settles it. A turn without a run id
+        // was not started by this service.
+        this.deps.logger?.debug(
+          event.runId === undefined
+            ? 'Dropped a turn-settled event without a run id.'
+            : 'Dropped a turn-settled event for another run.',
+        );
+        return;
+      }
 
       const isStopping =
         this.pump.isStopping(run.id) ||
@@ -662,12 +671,9 @@ export class BotConversationService {
       }
       if (!settledTarget) return;
 
-      if (
-        event.outcome === 'completed' &&
-        !this.pump.isSteering(run.id) &&
-        !isStopping
-      ) {
-        const target = this.pump.getTarget(link.conversationId);
+      const steering = this.pump.isSteering(run.id);
+      const target = this.pump.getTarget(link.conversationId);
+      if (event.outcome === 'completed' && !steering && !isStopping) {
         if (target) {
           if (this.pump.isDispatching(run.id)) {
             this.pump.requestRerun(link.conversationId);
@@ -681,6 +687,9 @@ export class BotConversationService {
             });
           }
         }
+      }
+      if (target && !steering && !isStopping && state !== 'steered') {
+        this.endIdleSession(target, link.sessionId ?? event.sessionId);
       }
       return;
     }
@@ -716,6 +725,18 @@ export class BotConversationService {
         }),
       });
     }
+  }
+
+  /** Ends the live query once the conversation has nothing left to run. */
+  private endIdleSession(target: BotPumpTarget, sessionId: string): void {
+    void this.pump.endIdleSession(target, sessionId).catch((error: unknown) => {
+      // degradation-audit: reported — logged; the query stays live and the next run reuses it
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to end idle bot session',
+        error,
+      );
+    });
   }
 
   private reconcileMissedTurnSettle(
