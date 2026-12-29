@@ -763,6 +763,32 @@ describe('ThothStatusService', () => {
     expect(summary.gateway.available).toBe(true);
   });
 
+  it('settles a refresh whose Knowledge answer has no corpora list, so a reopen keeps a pushed gateway status', async () => {
+    vscode.config.set({ isElectron: true });
+
+    memoryRpc.listCorpora.mockResolvedValue({} as never);
+    cronRpc.list.mockResolvedValue({ jobs: [] });
+    gatewayRpc.status.mockResolvedValue({
+      enabled: true,
+      adapters: [{ platform: 'telegram', running: false }],
+    });
+    gatewayRpc.listBindings.mockResolvedValue({ bindings: [] });
+
+    const service = TestBed.inject(ThothStatusService);
+    await expect(service.refresh()).resolves.toBeUndefined();
+
+    expect(service.hasLoadedOnce()).toBe(true);
+    expect(service.summary().knowledge).toEqual({
+      available: false,
+      reason: 'error',
+    });
+    expect(service.summary().gateway.available).toBe(true);
+
+    gatewayRpc.status.mockClear();
+    await service.refreshIfNeeded();
+    expect(gatewayRpc.status).not.toHaveBeenCalled();
+  });
+
   describe('pause flags (sidebar "Paused" badge)', () => {
     function stubPillars(): void {
       memoryRpc.stats.mockResolvedValue({

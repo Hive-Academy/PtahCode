@@ -466,7 +466,8 @@ export class ThothStatusService implements MessageHandler {
 
     const basesResult =
       basesSettled.status === 'fulfilled' ? basesSettled.value : null;
-    const basesCount = basesResult ? basesResult.bases.length : null;
+    const bases = basesResult?.bases;
+    const basesCount = Array.isArray(bases) ? bases.length : null;
 
     if (this.boardsRevisionFor(workspaceKey) !== startBoardsRevision) {
       const current = this._knowledge();
@@ -483,6 +484,14 @@ export class ThothStatusService implements MessageHandler {
     if (corporaSettled.status === 'rejected') {
       this._knowledge.set({ available: false, reason: 'error' });
       this.setError('knowledge', corporaSettled.reason);
+      return;
+    }
+    // A malformed answer is a failed read of this tile, like a rejected one. It
+    // must not throw: a throw rejects refresh() before `hasLoadedOnce` is set,
+    // and the next open then reloads and overwrites a gateway push.
+    if (!Array.isArray(corporaSettled.value?.corpora)) {
+      this._knowledge.set({ available: false, reason: 'error' });
+      this.setError('knowledge', 'Could not read the boards list');
       return;
     }
 
