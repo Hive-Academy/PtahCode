@@ -19,8 +19,8 @@ import type { SqliteDatabase } from '../sqlite-connection.service';
 import { MIGRATIONS as ALL_MIGRATIONS } from './index';
 
 const VERSION_2_1_4 = 102;
-const VERSION_2_1_5 = 104;
-// The 2.1.5 bundle ends at 0104; later migrations are not part of this gate.
+const VERSION_2_1_5 = 105;
+// The 2.1.5 bundle ends at 0105; later migrations are not part of this gate.
 const MIGRATIONS = ALL_MIGRATIONS.filter((m) => m.version <= VERSION_2_1_5);
 
 let Database:
