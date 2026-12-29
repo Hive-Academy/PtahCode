@@ -84,12 +84,14 @@
  */
 import { injectable } from 'tsyringe';
 import type {
+  BackgroundTaskSnapshotEntry,
   SdkAssistantMessageError,
   SdkBackgroundTaskSummary,
   SdkSessionCronSummary,
   SdkTerminalReason,
   SessionTurnPhase,
   SessionTurnState,
+  TurnStallNotice,
   TurnStateEvent,
 } from '@ptah-extension/shared';
 import { generateEventId } from '../message-transform/message-transform-helpers';
@@ -107,6 +109,13 @@ export interface TurnStopSnapshot {
   readonly sessionCrons: readonly SdkSessionCronSummary[];
   readonly terminalReason: SdkTerminalReason | null;
   readonly lastAssistantMessage?: string | null;
+}
+
+/** Partial update to Antigravity generating activity while `phase === 'generating'`. */
+export interface GeneratingActivityPatch {
+  readonly backgroundWorking?: boolean;
+  readonly stallNotice?: TurnStallNotice | null;
+  readonly generatingTasks?: readonly BackgroundTaskSnapshotEntry[];
 }
 
 /** What the `StopFailure` hook reports; consumed at `settleTurn`. */
@@ -265,6 +274,19 @@ export function toTurnStateEvent(
     terminalReason: state.terminalReason,
     lastAssistantMessage: state.lastAssistantMessage ?? null,
     ...(state.error !== undefined ? { error: state.error } : {}),
+    ...(state.phase === 'generating'
+      ? {
+          ...(state.backgroundWorking !== undefined
+            ? { backgroundWorking: state.backgroundWorking }
+            : {}),
+          ...(state.stallNotice !== undefined
+            ? { stallNotice: state.stallNotice }
+            : {}),
+          ...(state.generatingTasks !== undefined
+            ? { generatingTasks: state.generatingTasks }
+            : {}),
+        }
+      : {}),
   };
 }
 
@@ -324,7 +346,23 @@ export class SessionTurnStateRegistry {
    * `REVISION_FLOOR_MAP_LIMIT` for the bound.
    */
   private readonly revisionFloors = new Map<string, number>();
+  /**
+   * Registry-wide sequence of real turn ends (`settleTurn`, `forceIdle`) and,
+   * per session id, the value at its last one. Kept across `clear` and moved by
+   * `rekey`, bounded like the revision floors. A level snapshot that re-commits
+   * a terminal phase does not advance it.
+   */
+  private turnEndCounter = 0;
+  private readonly turnEnds = new Map<string, number>();
   private readonly generatingListeners = new Set<() => void>();
+
+  /**
+   * Sequence of the last real turn end of `sessionId` (0 when none is known).
+   * Grows only when a turn ends, never when a snapshot re-commits a phase.
+   */
+  turnEndSequence(sessionId: string): number {
+    return this.turnEnds.get(sessionId) ?? 0;
+  }
 
   /**
    * Every record currently `generating`, with the time it entered that phase.
@@ -361,7 +399,12 @@ export class SessionTurnStateRegistry {
    * Snapshots are deliberately NOT cleared here: a slow consumer can pull the
    * turn's first `message_start` after the SDK already fired `Stop` for it.
    */
-  markGenerating(sessionId: string): SessionTurnState | null {
+  markGenerating(
+    sessionId: string,
+    options?: {
+      readonly generatingTasks?: readonly BackgroundTaskSnapshotEntry[];
+    },
+  ): SessionTurnState | null {
     const record = this.ensure(sessionId);
     if (record.generatingEmitted) {
       return null;
@@ -374,11 +417,50 @@ export class SessionTurnStateRegistry {
       backgroundTasks: record.state.backgroundTasks,
       sessionCrons: [],
       terminalReason: null,
+      ...(options?.generatingTasks !== undefined
+        ? { generatingTasks: [...options.generatingTasks] }
+        : {}),
     });
     // Idempotent: if a hook already opened this turn, keep its id.
     this.openTurn(sessionId);
     this.notifyGeneratingChange();
     return state;
+  }
+
+  /**
+   * Update Antigravity generating activity (`backgroundWorking`, `stallNotice`,
+   * `generatingTasks`) while `phase === 'generating'`. Preserves the original
+   * admitted `timestamp` and keeps SDK `backgroundTasks` empty.
+   */
+  updateGeneratingActivity(
+    sessionId: string,
+    patch: GeneratingActivityPatch,
+  ): SessionTurnState | null {
+    const record = this.records.get(sessionId);
+    if (!record || record.state.phase !== 'generating') {
+      return null;
+    }
+    this.storeRecord(sessionId, record);
+    const current = record.state;
+    const backgroundWorking =
+      patch.backgroundWorking !== undefined
+        ? patch.backgroundWorking
+        : current.backgroundWorking;
+    const stallNotice =
+      patch.stallNotice !== undefined ? patch.stallNotice : current.stallNotice;
+    const generatingTasks =
+      patch.generatingTasks !== undefined
+        ? [...patch.generatingTasks]
+        : current.generatingTasks;
+    return this.commit(sessionId, record, {
+      phase: 'generating',
+      backgroundTasks: current.backgroundTasks,
+      sessionCrons: current.sessionCrons,
+      terminalReason: null,
+      ...(backgroundWorking !== undefined ? { backgroundWorking } : {}),
+      ...(stallNotice !== undefined ? { stallNotice } : {}),
+      ...(generatingTasks !== undefined ? { generatingTasks } : {}),
+    });
   }
 
   /** `Stop` hook — snapshot only, no phase change. */
@@ -406,8 +488,10 @@ export class SessionTurnStateRegistry {
     const backgroundTasks =
       record.turnOpen && levelSnapshot?.turnId === record.openTurnId
         ? levelSnapshot.tasks
-        : stop?.backgroundTasks ??
-          (record.state.phase === 'generating' ? record.state.backgroundTasks : []);
+        : (stop?.backgroundTasks ??
+          (record.state.phase === 'generating'
+            ? record.state.backgroundTasks
+            : []));
     const sessionCrons = stop?.sessionCrons ?? [];
 
     const phase: SessionTurnPhase = failure
@@ -422,6 +506,7 @@ export class SessionTurnStateRegistry {
     record.failure = null;
     record.generatingEmitted = false;
     record.turnOpen = false;
+    this.noteTurnEnd(sessionId);
 
     const state = this.commit(sessionId, record, {
       phase,
@@ -454,8 +539,13 @@ export class SessionTurnStateRegistry {
     backgroundTasks: readonly SdkBackgroundTaskSummary[],
     options?: { levelSignal?: boolean },
   ): SessionTurnState | null {
-    const record = options?.levelSignal ? this.ensure(sessionId) : this.records.get(sessionId);
-    if (!record || (record.state.phase === 'generating' && !options?.levelSignal)) {
+    const record = options?.levelSignal
+      ? this.ensure(sessionId)
+      : this.records.get(sessionId);
+    if (
+      !record ||
+      (record.state.phase === 'generating' && !options?.levelSignal)
+    ) {
       return null;
     }
     this.storeRecord(sessionId, record);
@@ -493,6 +583,7 @@ export class SessionTurnStateRegistry {
     record.failure = null;
     record.generatingEmitted = false;
     record.turnOpen = false;
+    this.noteTurnEnd(sessionId);
     const state = this.commit(sessionId, record, {
       phase: 'idle',
       backgroundTasks: [],
@@ -597,6 +688,14 @@ export class SessionTurnStateRegistry {
     }
     if (baseline > 0) {
       this.noteFloor(realId, baseline);
+    }
+    const turnEnd = Math.max(
+      this.turnEnds.get(placeholderId) ?? 0,
+      this.turnEnds.get(realId) ?? 0,
+    );
+    this.turnEnds.delete(placeholderId);
+    if (turnEnd > 0) {
+      this.storeTurnEnd(realId, turnEnd);
     }
   }
 
@@ -703,8 +802,10 @@ export class SessionTurnStateRegistry {
       lastAssistantMessage: null,
       ...draft,
       revision: record.state.revision + 1,
-      timestamp: draft.phase === 'generating' && record.state.phase === 'generating'
-        ? record.state.timestamp : Date.now(),
+      timestamp:
+        draft.phase === 'generating' && record.state.phase === 'generating'
+          ? record.state.timestamp
+          : Date.now(),
     };
     record.state = next;
     this.noteFloor(sessionId, next.revision);
@@ -720,6 +821,21 @@ export class SessionTurnStateRegistry {
    * instead of the oldest session still in use; re-inserting an existing key
    * also shrinks the map first, so an update can never evict anything.
    */
+  private noteTurnEnd(sessionId: string): void {
+    this.turnEndCounter += 1;
+    this.storeTurnEnd(sessionId, this.turnEndCounter);
+  }
+
+  /** Same recency and bound as `noteFloor`. */
+  private storeTurnEnd(sessionId: string, sequence: number): void {
+    this.turnEnds.delete(sessionId);
+    if (this.turnEnds.size >= REVISION_FLOOR_MAP_LIMIT) {
+      const oldest = this.turnEnds.keys().next().value;
+      if (oldest !== undefined) this.turnEnds.delete(oldest);
+    }
+    this.turnEnds.set(sessionId, sequence);
+  }
+
   private noteFloor(sessionId: string, revision: number): void {
     const next = Math.max(revision, this.revisionFloors.get(sessionId) ?? 0);
     this.revisionFloors.delete(sessionId);

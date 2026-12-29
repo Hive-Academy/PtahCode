@@ -60,15 +60,20 @@ describe('PlanLimitRingRowComponent', () => {
     expect(el.contains(details)).toBe(false);
   });
 
-  it.each([true, false])('distinguishes exhaustion from a measured reading (measured = %s)', measured => {
+  it.each([true, false])('fills a confirmed hit like the bar (measured = %s)', measured => {
     const row = reading({
-      used: measured ? { kind: 'percent', percent: 32 } : undefined,
+      used: measured ? { kind: 'percent', percent: 60 } : undefined,
+      usedSource: measured ? 'estimated' : 'provider-api',
       exhaustion: { source: 'stream-event', observedAt: now, resetsAt: now + hour },
     });
     const { meter, el } = render(row);
-    expect(meter?.getAttribute('aria-valuenow')).toBe(measured ? '32' : '100');
-    expect(meter?.textContent?.trim()).toBe(measured ? '32%' : 'No reading');
-    expect(meter?.getAttribute('aria-valuetext')).toBe(measured ? '32% used, 68% left' : 'At limit');
+    expect(row.measuredPercent).toBe(measured ? 60 : null);
+    expect(row.percent).toBe(100);
+    expect(meter?.getAttribute('aria-valuenow')).toBe('100');
+    expect(meter?.textContent?.trim()).toBe('100%');
+    expect(meter?.getAttribute('aria-valuetext')).toBe('100% · At limit');
+    expect(meter?.getAttribute('aria-label')).not.toContain('60%');
+    expect(el.textContent).not.toContain('Estimated usage');
     expect(el.querySelector('[data-badge="at-limit"]')?.textContent).toContain('At limit');
   });
 
@@ -113,8 +118,8 @@ describe('PlanLimitRingRowComponent', () => {
   // PtahCode review: a confirmed exhaustion with no usage value can still
   // carry a stale `usedSource: 'estimated'` on the window (`row.stripes`
   // true), but there is nothing to call an estimate of — the ring must not
-  // show "Estimated usage" next to "No reading".
-  it('never calls a confirmed "No reading" exhaustion an estimate', () => {
+  // show "Estimated usage" next to the confirmed 100% fill.
+  it('never calls a confirmed exhaustion without a reading an estimate', () => {
     const row = reading({
       used: undefined,
       usedSource: 'estimated',
@@ -123,7 +128,7 @@ describe('PlanLimitRingRowComponent', () => {
     expect(row.stripes).toBe(true);
     expect(row.measuredPercent).toBeNull();
     const { el, meter } = render(row);
-    expect(meter?.textContent?.trim()).toBe('No reading');
+    expect(meter?.textContent?.trim()).toBe('100%');
     expect(el.textContent).not.toContain('Estimated usage');
     expect(meter?.getAttribute('aria-label')).not.toContain('Estimated reading.');
   });

@@ -63,6 +63,7 @@ import {
   laneModelDisplay,
 } from './lane-model-effort-cell.component';
 import { LanesTableStatusComponent } from './lanes-table-status.component';
+import { VSCodeService } from '@ptah-extension/core';
 import { LanesTableDeleteFocus } from './lanes-table-delete-focus';
 import type { CliProviderInfoKind } from './cli-provider-card-popovers.component';
 import { LanesTableDetailComponent } from './lanes-table-detail.component';
@@ -78,6 +79,8 @@ import {
 } from './lane-order-drag';
 
 export { splitModelId } from './lane-model-effort-cell.component';
+/** `data-focus-key` of a lane's row actions; a page that opened Settings returns the focus there. */
+export const laneFocusKey = (rowId: string): string => `cli-lane-${rowId}`;
 export type LaneTableRow = CliMatrixRow & {
   /**
    * Position in the try order; uninstalled agents have no position.
@@ -117,6 +120,15 @@ export type LaneTableRow = CliMatrixRow & {
   templateUrl: './lanes-table.component.html',
 })
 export class LanesTableComponent {
+  protected readonly vscode = inject(VSCodeService);
+  protected canChangeRow(row: LaneTableRow): boolean {
+    return (
+      this.canWrite() &&
+      this.vscode.isAvailableRemotely(
+        row.kind === 'instance' ? 'ptahCli:update' : 'agent:setConfig',
+      )
+    );
+  }
   protected readonly GripIcon = GripVertical;
   protected readonly UpIcon = ChevronUp;
   protected readonly DownIcon = ChevronDown;
@@ -266,14 +278,15 @@ export class LanesTableComponent {
   readonly delete = output<LaneTableRow>();
   /** The one Add of the Ptah CLI group: its header button, or the primary button of the empty group row. */
   readonly addRequested = output<'header' | 'empty'>();
-  readonly ptahDefaultSelected = output<
-    NonNullable<CliLaneDefaults['ptah-cli']>
-  >();
+  readonly ptahDefaultSelected =
+    output<NonNullable<CliLaneDefaults['ptah-cli']>>();
   readonly ptahDefaultResetRequested = output<void>();
   readonly signIn = output<LaneTableRow>();
   readonly retry = output<void>();
   readonly redetect = output<string>();
-  readonly codexSettings = output<void>();
+  /** Carries the focus key of the row that asked. */
+  readonly codexSettings = output<string>();
+  protected readonly laneFocusKey = laneFocusKey;
   readonly tiers = output<LaneTableRow>();
   readonly defaultSelected = output<{
     row: LaneTableRow;
@@ -403,7 +416,11 @@ export class LanesTableComponent {
     if (this.rowBusy(row)) return;
     this.drag.moveDown(index);
   }
-  protected orderDragStart(row: LaneTableRow, event: DragEvent, index: number): void {
+  protected orderDragStart(
+    row: LaneTableRow,
+    event: DragEvent,
+    index: number,
+  ): void {
     if (this.rowBusy(row)) {
       event.preventDefault();
       return;
@@ -429,7 +446,10 @@ export class LanesTableComponent {
                 `[data-testid="policy-order-${which}-${id}"]`,
               ),
             )
-            .find((button) => button && button.getAttribute('aria-disabled') !== 'true')
+            .find(
+              (button) =>
+                button && button.getAttribute('aria-disabled') !== 'true',
+            )
             ?.focus();
           setTimeout(() => this.orderFocusReturning.set(false));
         },
@@ -448,7 +468,7 @@ export class LanesTableComponent {
     if (
       (row.kind === 'system' && !row.installed) ||
       this.rowBusy(row) ||
-      !this.canWrite()
+      !this.canChangeRow(row)
     ) {
       control.checked = this.enabledShown(row);
       return;
@@ -458,6 +478,7 @@ export class LanesTableComponent {
   /** The Delete button in the detail footer that opened the inline confirm; Cancel returns focus to it. */
   private deleteOrigin: HTMLElement | null = null;
   protected requestDelete(row: LaneTableRow, event: Event): void {
+    if (!this.vscode.isAvailableRemotely('ptahCli:delete')) return;
     // `currentTarget` is the bound footer button; `target` is its SVG icon when the click lands on the icon.
     const origin =
       event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
@@ -466,11 +487,19 @@ export class LanesTableComponent {
     const trigger = this.element.nativeElement.querySelector<HTMLElement>(
       `tr[data-testid="${row.kind === 'system' ? 'cli-provider-card-' : 'cli-matrix-row-'}${row.id}"] ptah-table-row-actions button[aria-haspopup="menu"]`,
     );
-    this.deleteFocus.capture(row, { target: trigger ?? origin } as Pick<Event, 'target'> as Event);
+    this.deleteFocus.capture(row, { target: trigger ?? origin } as Pick<
+      Event,
+      'target'
+    > as Event);
     this.pendingDelete.set(row);
   }
   protected confirmDelete(row: LaneTableRow): void {
-    if (this.rowBusy(row) || !this.canWrite()) return;
+    if (
+      this.rowBusy(row) ||
+      !this.canWrite() ||
+      !this.vscode.isAvailableRemotely('ptahCli:delete')
+    )
+      return;
     this.deleteFocus.confirm(row, this.rows());
     this.delete.emit(row);
     // Confirm: focus waits on this row's actions trigger, then moves on when the row is removed.
@@ -511,7 +540,8 @@ export class LanesTableComponent {
     field: CliMatrixCellField,
     place: 'cell' | 'detail',
   ): void {
-    if (!row.interactive || this.rowBusy(row) || !this.canWrite()) return;
+    if (!row.interactive || this.rowBusy(row) || !this.canChangeRow(row))
+      return;
     this.openCell.update((open) =>
       open?.row === row && open.field === field && open.place === place
         ? null

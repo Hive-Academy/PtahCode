@@ -34,6 +34,7 @@ import {
   ProviderAccountsStateService,
   CodexSignInService,
   CliSetupService,
+  GithubSetupService,
   MemoryPlatformLocation,
   SESSION_DATA_PROVIDER,
   WORKSPACE_COORDINATOR,
@@ -48,10 +49,15 @@ import {
   SurfaceRouterService,
   withSurfaceViewTransitions,
 } from '@ptah-extension/core';
-import { PTAH_CLOCK } from '@ptah-extension/ui';
+import { providePtahTitleTooltips, PTAH_CLOCK } from '@ptah-extension/ui';
 import type { SetupGenerationWorkflow } from '@ptah-extension/shared';
 import { appRoutes } from './app.routes';
 import { SurfaceUpdateInbox } from '@ptah-extension/chat-routing';
+import {
+  BatchedUpdateService,
+  QUEUED_STREAMING_STATE,
+} from '@ptah-extension/chat-streaming';
+import { ProjectStateMessageHandler } from '@ptah-extension/project-page';
 import {
   ChatMessageHandler,
   ArtifactMessageHandler,
@@ -72,12 +78,14 @@ import {
   VoiceDownloadProgressService,
   VoiceProviderErrorService,
   ChangeSetStore,
+  KnowledgeInjectionStore,
   SessionGitStatsStore,
   ChatAgentFeedbackSender,
   provideHarnessChatProposalStore,
   provideModelRefreshControl,
   provideCommandCenterOriginStamp,
   UsageVitalsCache,
+  RemoteAccessStore,
 } from '@ptah-extension/chat';
 import { WorkspaceIndexingService } from '@ptah-extension/workspace-indexing';
 // NARROW `/app` entry on purpose, here and in `app.routes.ts`. The setup
@@ -117,7 +125,10 @@ import { GatewayStateService } from '@ptah-extension/messaging-gateway-ui/servic
 // via `AppShellComponent.imports` — the analytics view is startup-reachable
 // (`ptah.openDashboard`) so it is deliberately NOT deferred. Dead scaffolding
 // dropped per TASK_2026_187 R6.
-import { AnalyticsUsageStore, ThothStatusService } from '@ptah-extension/dashboard';
+import {
+  AnalyticsUsageStore,
+  ThothStatusService,
+} from '@ptah-extension/dashboard';
 // NARROW barrel on purpose. `MARKETPLACE_COMPONENT` below is deferred, so
 // importing `HarnessHealthStore` from the wide barrel would pull the whole
 // marketplace hub back into the eager graph just to register one push handler.
@@ -133,7 +144,10 @@ import { TaskSessionLinksService } from '@ptah-extension/tasks-ui/services';
 import { TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
 // Component-free entry: the Machines view itself loads through `loadComponent`.
 import { MachinesFeed } from '@ptah-extension/machines-ui/services';
-import { VecEmbedderRecoveryService } from '@ptah-extension/memory-curator-ui/services';
+import {
+  KnowledgeStateService,
+  VecEmbedderRecoveryService,
+} from '@ptah-extension/memory-curator-ui/services';
 import {
   MARKDOWN_FILE_LINK_HANDLER,
   provideMarkdownFileLinks,
@@ -192,7 +206,10 @@ export const appConfig: ApplicationConfig = {
     // Root streaming ingestion serves both persistent layouts. The outlet and
     // the two element boundaries provide their narrower surface signals.
     { provide: SURFACE_ACTIVE, useFactory: surfaceActiveFor('chat') },
+    // Live voice reads the tab state that the chat layer holds back.
+    { provide: QUEUED_STREAMING_STATE, useExisting: BatchedUpdateService },
     provideBrowserGlobalErrorListeners(),
+    providePtahTitleTooltips(),
     // TODO(streaming-p6): remove zone fallback flag after one stable release
     changeDetectionProvider,
     { provide: ErrorHandler, useClass: WebviewErrorHandler },
@@ -246,7 +263,9 @@ export const appConfig: ApplicationConfig = {
       inject(ChatAttentionSourceService);
     }),
     RendererFrameMonitorService,
-    provideAppInitializer(() => { inject(RendererFrameMonitorService); }),
+    provideAppInitializer(() => {
+      inject(RendererFrameMonitorService);
+    }),
     { provide: SETUP_RUN_ENTRY, useExisting: SetupRunEntryService },
     {
       provide: SurfaceRouterService.generationRouteTabValidatorToken,
@@ -278,6 +297,11 @@ export const appConfig: ApplicationConfig = {
     {
       provide: MESSAGE_HANDLERS,
       useExisting: ArtifactMessageHandler,
+      multi: true,
+    },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: ProjectStateMessageHandler,
       multi: true,
     },
     // Detached Display window (TASK_2026_853_3401): `displayWindow:closed`
@@ -322,6 +346,14 @@ export const appConfig: ApplicationConfig = {
     // Eager because a push for the open session must merge before any chip
     // chunk loads; the store imports nothing from git-ui.
     { provide: MESSAGE_HANDLERS, useExisting: ChangeSetStore, multi: true },
+    // Knowledge used in a turn (TASK_2026_2577, U9 limit 5): `knowledge:injected`
+    // arrives from a host hook, so a turn can carry knowledge before the
+    // transcript asks for any. Eager for the same reason the change-set store is.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: KnowledgeInjectionStore,
+      multi: true,
+    },
     {
       provide: MESSAGE_HANDLERS,
       useExisting: SessionGitStatsStore,
@@ -429,6 +461,16 @@ export const appConfig: ApplicationConfig = {
       useExisting: VecEmbedderRecoveryService,
       multi: true,
     },
+    // Knowledge preparation (TASK_2026_2577): `knowledge:progress` ticks. Eager
+    // like the indexing panel's handler, because a prepare run started from the
+    // Memory tab keeps ticking after the tab is closed, and the review stage is
+    // where the run stops and waits for the user. Inert on a host without the
+    // `knowledge` RPC entry: no base exists, so no run can start.
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: KnowledgeStateService,
+      multi: true,
+    },
     ...provideHarnessChatProposalStore(),
     {
       provide: MESSAGE_HANDLERS,
@@ -465,9 +507,17 @@ export const appConfig: ApplicationConfig = {
     // snapshot. Registered eagerly so evidence pushed before the stats strip or
     // the dashboard card first renders is not lost.
     { provide: MESSAGE_HANDLERS, useExisting: PlanLimitsStore, multi: true },
+    // Remote access (TASK_2026_2458 P1): the three desktop-only `remoteAccess:*` pushes. Root
+    // handler, so the U5 "New device paired" toast shows also while Settings is closed. Inert
+    // (no RPC, pushes ignored) in a remote client.
+    { provide: MESSAGE_HANDLERS, useExisting: RemoteAccessStore, multi: true },
     // Usage ledger (TASK_2026_2422): `usage:ledgerChanged` re-reads the open
     // usage dashboard and marks the empty screens' cached summaries stale.
-    { provide: MESSAGE_HANDLERS, useExisting: AnalyticsUsageStore, multi: true },
+    {
+      provide: MESSAGE_HANDLERS,
+      useExisting: AnalyticsUsageStore,
+      multi: true,
+    },
     { provide: MESSAGE_HANDLERS, useExisting: UsageVitalsCache, multi: true },
     // Provider accounts (TASK_2026_712): `provider:accountsChanged` carries a full
     // revisioned snapshot. Registered for both hosts; the service is inert (no RPC,
@@ -480,6 +530,7 @@ export const appConfig: ApplicationConfig = {
     { provide: MESSAGE_HANDLERS, useExisting: CodexSignInService, multi: true },
     // Guided CLI install (TASK_2026_2421): `agent:cliInstallProgress` snapshots.
     { provide: MESSAGE_HANDLERS, useExisting: CliSetupService, multi: true },
+    { provide: MESSAGE_HANDLERS, useExisting: GithubSetupService, multi: true },
     provideMarkdownRendering({ extensions: 'full' }),
     // Installs the document-level file-link listener. It acts only inside a
     // container carrying `data-ptah-file-links`, so non-agent markdown (task

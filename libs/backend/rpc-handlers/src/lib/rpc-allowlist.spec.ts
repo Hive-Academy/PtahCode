@@ -272,6 +272,22 @@ describe('gitWindow methods', () => {
   });
 });
 
+describe('space methods', () => {
+  it('belong to the Electron-only Spaces entry', () => {
+    const entry = RPC_HANDLER_MANIFEST.find(
+      (candidate) => candidate.key === 'spaces',
+    );
+    expect(entry?.requires).toEqual(['spaces']);
+    expect(entry?.methods).toEqual(
+      expect.arrayContaining(['space:bindSession', 'space:navigateResult']),
+    );
+    expect([...(entry?.methods ?? [])].sort()).toEqual(
+      RPC_METHOD_NAMES.filter((method) => method.startsWith('space:')).sort(),
+    );
+    expect(ALLOWED_METHOD_PREFIXES).toContain('space:');
+  });
+});
+
 describe('provider account methods (TASK_2026_712 Batch 35)', () => {
   const accountMethods: readonly string[] = PROVIDER_ACCOUNT_RPC_METHOD_NAMES;
 
@@ -306,5 +322,37 @@ describe('provider account methods (TASK_2026_712 Batch 35)', () => {
     for (const method of accountMethods) {
       expect(method.startsWith('provider:')).toBe(true);
     }
+  });
+});
+
+describe('bot conversation methods (TASK_2026_2642_0d0c B6)', () => {
+  const botConversationMethods = [
+    'bots:start',
+    'bots:message',
+    'bots:stop',
+    'bots:status',
+    'bots:rollover',
+    'bots:runs',
+  ] as const;
+
+  it.each(botConversationMethods)(
+    '%s is in the shared RPC registry',
+    (method) => {
+      expect(RPC_METHOD_NAMES).toContain(method);
+    },
+  );
+
+  it.each(botConversationMethods)(
+    '%s is claimed exclusively by the bots manifest entry',
+    (method) => {
+      const owners = RPC_HANDLER_MANIFEST.filter((entry) =>
+        (entry.methods as readonly string[]).includes(method),
+      ).map((entry) => entry.key);
+      expect(owners).toEqual(['bots']);
+    },
+  );
+
+  it('is accepted by the `bots:` runtime prefix', () => {
+    expect(ALLOWED_METHOD_PREFIXES).toContain('bots:');
   });
 });

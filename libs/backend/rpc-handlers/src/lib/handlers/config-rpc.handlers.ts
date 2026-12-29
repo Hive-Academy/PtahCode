@@ -5,15 +5,26 @@
  * Manages model selection and autopilot configuration persistence.
  */
 
+import {
+  currentRpcSource,
+  type GuardTransaction,
+  PermissionTransitionGuard,
+  RemotePermissionRefusal,
+} from '../remote-access';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
+  RpcUserError,
   RpcHandler,
   TOKENS,
   ConfigManager,
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
-import { resolveAuthProviderKey } from '@ptah-extension/platform-core';
+import {
+  resolveAuthProviderKey,
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import {
   AUTH_METHOD_DEF,
   ANTHROPIC_PROVIDER_ID_DEF,
@@ -62,6 +73,7 @@ import {
   normalizeAuthMethod,
   isDirectAnthropic,
   type AuthEnv,
+  type PermissionChangeSource,
   type PermissionLevel,
   type SessionId,
   type SessionRuntimeControls,
@@ -77,6 +89,11 @@ import { configRuntimeControls } from './config-runtime-controls';
 import { isTierAlias, savedModelOption } from './config-saved-model-option';
 import { modelPickerGroups } from './model-picker-groups';
 import { providerSessionModelOptions } from './config-provider-session-models';
+import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BOT_SESSION_OWNED_MESSAGE,
+  type BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
 
 /**
  * RPC handlers for configuration operations
@@ -128,6 +145,17 @@ export class ConfigRpcHandlers {
     private readonly nativePermissions: {
       getPermissionLevel(id: string): PermissionLevel | undefined;
     } | null = null,
+    @inject(PermissionTransitionGuard)
+    private readonly permissionGuard: PermissionTransitionGuard = new PermissionTransitionGuard(
+      logger,
+    ),
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+    private readonly workspace?: IWorkspaceProvider,
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, { isOptional: true })
+    private readonly botOwnershipGuard: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    > | null = null,
   ) {}
 
   /**
@@ -231,6 +259,9 @@ export class ConfigRpcHandlers {
             startsWithClaude: model.startsWith('claude-'),
           },
         );
+        if (sessionId) {
+          await this.assertSessionConfigMutable(sessionId);
+        }
         if (sessionId && this.runtimeControls) {
           await this.runtimeControls.setModel(sessionId, model, { applyTo });
         } else {
@@ -256,6 +287,13 @@ export class ConfigRpcHandlers {
 
         return { model };
       } catch (error) {
+        if (
+          error instanceof RpcUserError &&
+          (error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+        ) {
+          throw error;
+        }
         this.logger.error(
           'RPC: config:model-switch failed',
           error instanceof Error ? error : new Error(String(error)),
@@ -291,28 +329,46 @@ export class ConfigRpcHandlers {
             }
           | undefined,
       ) => {
-        try {
-          if (params?.model !== undefined) {
-            await this.modelSettings.selectedModel.set(
-              params.model,
-              parseApplyTo(params.applyTo, 'app'),
+        const source = currentRpcSource();
+        const apply = async () => {
+          try {
+            if (params?.model !== undefined) {
+              await this.modelSettings.selectedModel.set(
+                params.model,
+                parseApplyTo(params.applyTo, 'app'),
+              );
+            }
+            if (params?.autopilot !== undefined) {
+              await this.configManager.set(
+                'autopilot.enabled',
+                params.autopilot,
+              );
+            }
+            return { success: true };
+          } catch (error) {
+            this.logger.error(
+              'RPC: config:model-set failed',
+              error instanceof Error ? error : new Error(String(error)),
             );
+            this.sentryService.captureException(
+              error instanceof Error ? error : new Error(String(error)),
+              { errorSource: 'ConfigRpcHandlers.registerModelSet' },
+            );
+            throw error;
           }
-          if (params?.autopilot !== undefined) {
-            await this.configManager.set('autopilot.enabled', params.autopilot);
-          }
-          return { success: true };
-        } catch (error) {
-          this.logger.error(
-            'RPC: config:model-set failed',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(String(error)),
-            { errorSource: 'ConfigRpcHandlers.registerModelSet' },
-          );
-          throw error;
-        }
+        };
+        if (params?.autopilot === undefined) return apply();
+        return this.permissionGuard.serialize(
+          source,
+          'config:model-set',
+          async (tx) => {
+            this.permissionGuard.evaluate(tx, 'config:model-set', () => ({
+              workspace: this.requireWorkspace(),
+              autopilot: params.autopilot,
+            }));
+            return apply();
+          },
+        );
       },
     );
   }
@@ -351,6 +407,12 @@ export class ConfigRpcHandlers {
     );
   }
 
+  private requireWorkspace(): IWorkspaceProvider {
+    if (!this.workspace)
+      throw new Error('Missing permission settings provider');
+    return this.workspace;
+  }
+
   /**
    * config:autopilot-toggle - Toggle autopilot and set permission level
    */
@@ -359,118 +421,259 @@ export class ConfigRpcHandlers {
       ConfigAutopilotToggleParams,
       ConfigAutopilotToggleResult
     >('config:autopilot-toggle', async (params) => {
-      try {
-        const { enabled, permissionLevel, sessionId } = params;
-        const validLevels = ['ask', 'auto-edit', 'yolo', 'plan'] as const;
-        if (
-          !validLevels.includes(permissionLevel as (typeof validLevels)[number])
-        ) {
-          throw new Error(
-            `Invalid permission level: ${permissionLevel}. Must be one of: ${validLevels.join(
-              ', ',
-            )}`,
-          );
-        }
+      const source = currentRpcSource();
+      return this.permissionGuard.serialize(
+        source,
+        'config:autopilot-toggle',
+        (tx) => this.applyAutopilotToggle(params, tx),
+      );
+    });
+  }
 
-        this.logger.debug('RPC: config:autopilot-toggle called', {
-          enabled,
-          permissionLevel,
-          sessionId,
-        });
-        if (enabled && permissionLevel === 'yolo') {
-          this.logger.warn(
-            'YOLO mode enabled - DANGEROUS: All permission prompts will be skipped',
-            { enabled, permissionLevel },
-          );
-        }
+  private async applyAutopilotToggle(
+    params: ConfigAutopilotToggleParams,
+    tx: GuardTransaction,
+  ): Promise<ConfigAutopilotToggleResult> {
+    try {
+      const resolvedTargetSessionId = await this.resolveAutopilotTargetSession(
+        params?.sessionId,
+      );
+      // Bot RPCs are host only, so a remote caller must not change the live
+      // permission level of a bot session either. The owner of the session
+      // may still do it on the host.
+      if (tx.source.kind === 'remote' && resolvedTargetSessionId) {
+        await this.assertSessionConfigMutable(resolvedTargetSessionId);
+      }
+      let checkedTarget: SessionId | undefined;
+      this.permissionGuard.evaluate(tx, 'config:autopilot-toggle', () => {
+        checkedTarget = resolvedTargetSessionId;
+        return {
+          workspace: this.requireWorkspace(),
+          params,
+          sdkLevel: this.permissionHandler.getPermissionLevel(),
+          target: checkedTarget,
+          sessionLevel: checkedTarget
+            ? this.lifecycle?.find(checkedTarget)?.permissionLevel
+            : undefined,
+        };
+      });
+      const { enabled, permissionLevel } = params;
+      const validLevels = ['ask', 'auto-edit', 'yolo', 'plan'] as const;
+      if (
+        !validLevels.includes(permissionLevel as (typeof validLevels)[number])
+      ) {
+        throw new Error(
+          `Invalid permission level: ${permissionLevel}. Must be one of: ${validLevels.join(
+            ', ',
+          )}`,
+        );
+      }
 
-        const effectiveLevel = enabled ? permissionLevel : 'ask';
-        const targetSessionId = this.autopilotTargetSession(sessionId);
-        if (targetSessionId && this.runtimeControls) {
-          await this.runtimeControls.setPermission(
-            targetSessionId,
-            effectiveLevel,
-            {
-              applyTo: 'global',
-              autopilot: { enabled, permissionLevel },
-            },
-          );
-        } else {
-          const previousLive = targetSessionId
-            ? this.lifecycle?.find(targetSessionId)?.permissionLevel
-            : undefined;
-          const previousEnabled = this.configManager.getWithDefault<boolean>(
-            'autopilot.enabled',
-            false,
-          );
-          const previousLevel = this.configManager.getWithDefault<string>(
-            'autopilot.permissionLevel',
-            'ask',
-          );
-          await this.saveFallback(
-            () =>
-              targetSessionId
-                ? configRuntimeControls(null, this.sdkAdapter).setPermission(
-                    targetSessionId,
-                    effectiveLevel,
-                  )
-                : Promise.resolve(false),
-            async () => {
-              try {
+      this.logger.debug('RPC: config:autopilot-toggle called', {
+        enabled,
+        permissionLevel,
+      });
+      if (enabled && permissionLevel === 'yolo') {
+        this.logger.warn(
+          'YOLO mode enabled - DANGEROUS: All permission prompts will be skipped',
+          { enabled, permissionLevel },
+        );
+      }
+
+      const effectiveLevel = enabled ? permissionLevel : 'ask';
+      const targetSessionId =
+        tx.source.kind === 'remote' ? checkedTarget : resolvedTargetSessionId;
+      // An unnamed target is not the choice of the user for that session, so
+      // the change applies to it live and is not stored as its level.
+      const source = params.sessionId ? undefined : ('live-only' as const);
+      if (targetSessionId && this.runtimeControls) {
+        await this.runtimeControls.setPermission(
+          targetSessionId,
+          effectiveLevel,
+          {
+            applyTo: 'global',
+            autopilot: { enabled, permissionLevel },
+            ...(source ? { source } : {}),
+          },
+        );
+      } else {
+        const previousLive = targetSessionId
+          ? this.lifecycle?.find(targetSessionId)?.permissionLevel
+          : undefined;
+        const previousEnabled = this.configManager.getWithDefault<boolean>(
+          'autopilot.enabled',
+          false,
+        );
+        const previousLevel = this.configManager.getWithDefault<string>(
+          'autopilot.permissionLevel',
+          'ask',
+        );
+        const stored =
+          targetSessionId && !source
+            ? await this.storedUserLevel(targetSessionId)
+            : { source };
+        const applied = await this.saveFallback(
+          () =>
+            targetSessionId
+              ? configRuntimeControls(null, this.sdkAdapter).setPermission(
+                  targetSessionId,
+                  effectiveLevel,
+                  stored.source ? { source: stored.source } : undefined,
+                )
+              : Promise.resolve(false),
+          async () => {
+            // A reader must never observe `enabled: true` paired with a stale
+            // permissionLevel (e.g. a dormant 'yolo' left from before autopilot
+            // was last disabled). Writing the level first on enable, and the
+            // flag first on disable, keeps `enabled: true` always paired with
+            // the already-written target level, and `enabled: false` makes the
+            // level irrelevant the instant it lands.
+            try {
+              if (enabled) {
+                await this.configManager.set(
+                  'autopilot.permissionLevel',
+                  permissionLevel,
+                );
+                await this.configManager.set('autopilot.enabled', enabled);
+              } else {
                 await this.configManager.set('autopilot.enabled', enabled);
                 await this.configManager.set(
                   'autopilot.permissionLevel',
                   permissionLevel,
                 );
-              } catch (error) {
-                const restores = await Promise.allSettled([
-                  this.configManager.set('autopilot.enabled', previousEnabled),
-                  this.configManager.set(
+              }
+            } catch (error) {
+              // The restore must obey the same ordering invariant as the
+              // forward write, keyed off the state being restored TO
+              // (previousEnabled), not the direction that just failed.
+              // Sequential, and stop at the first restore failure: a
+              // concurrent or wrong-order restore could itself expose
+              // `enabled: true` paired with a level that has not landed yet.
+              try {
+                if (previousEnabled) {
+                  await this.configManager.set(
                     'autopilot.permissionLevel',
                     previousLevel,
-                  ),
-                ]);
-                for (const restore of restores) {
-                  if (restore.status === 'rejected')
-                    this.logger.error(
-                      'Permission settings restore failed',
-                      restore.reason instanceof Error
-                        ? restore.reason
-                        : new Error(String(restore.reason)),
-                    );
+                  );
+                  await this.configManager.set(
+                    'autopilot.enabled',
+                    previousEnabled,
+                  );
+                } else {
+                  await this.configManager.set(
+                    'autopilot.enabled',
+                    previousEnabled,
+                  );
+                  await this.configManager.set(
+                    'autopilot.permissionLevel',
+                    previousLevel,
+                  );
                 }
-                throw error;
+              } catch (restoreError) {
+                this.logger.error(
+                  'Permission settings restore failed',
+                  restoreError instanceof Error
+                    ? restoreError
+                    : new Error(String(restoreError)),
+                );
               }
-            },
-            targetSessionId && previousLive !== undefined
-              ? () =>
-                  this.sdkAdapter.setSessionPermissionLevel(
-                    targetSessionId,
-                    previousLive,
-                  )
-              : undefined,
-          );
+              throw error;
+            }
+          },
+          targetSessionId && (previousLive !== undefined || stored.restore)
+            ? async () => {
+                // The stored level goes first: the live rollback makes a child
+                // read it again, and it must not see the failed choice.
+                const restored = await Promise.allSettled([stored.restore?.()]);
+                const rolledBack = await Promise.allSettled([
+                  previousLive === undefined
+                    ? Promise.reject(
+                        new Error('Previous live permission level unavailable'),
+                      )
+                    : this.sdkAdapter.setSessionPermissionLevel(
+                        targetSessionId,
+                        previousLive,
+                        'rollback',
+                      ),
+                ]);
+                const failures = [...restored, ...rolledBack].flatMap(
+                  (result) =>
+                    result.status === 'rejected' ? [result.reason] : [],
+                );
+                if (failures.length)
+                  throw new AggregateError(
+                    failures,
+                    failures.map(String).join('; '),
+                  );
+              }
+            : undefined,
+        );
+        // A stopped session has no live level; its next start reads this one.
+        if (targetSessionId && !source && !applied) {
+          if (stored.source)
+            this.logger.warn(
+              'The permission level of a stopped session was not stored: its record cannot be read',
+              { sessionId: targetSessionId },
+            );
+          else
+            await this.sdkAdapter.recordUserPermissionLevel(
+              targetSessionId,
+              effectiveLevel,
+            );
         }
-        this.permissionHandler.setPermissionLevel(effectiveLevel);
+      }
+      this.permissionHandler.setPermissionLevel(effectiveLevel);
 
-        this.logger.info('Autopilot state updated', {
-          enabled,
-          permissionLevel,
-        });
+      this.logger.info('Autopilot state updated', {
+        enabled,
+        permissionLevel,
+      });
 
-        return { enabled, permissionLevel };
-      } catch (error) {
-        this.logger.error(
-          'RPC: config:autopilot-toggle failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'ConfigRpcHandlers.registerAutopilotToggle' },
-        );
+      return { enabled, permissionLevel };
+    } catch (error) {
+      if (
+        error instanceof RemotePermissionRefusal ||
+        (error instanceof RpcUserError &&
+          (error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE'))
+      ) {
         throw error;
       }
-    });
+      this.logger.error(
+        'RPC: config:autopilot-toggle failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      this.sentryService.captureException(
+        error instanceof Error ? error : new Error(String(error)),
+        { errorSource: 'ConfigRpcHandlers.registerAutopilotToggle' },
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Reads the stored user level of a session before a toggle replaces it, so a
+   * failed settings save can put it back. When it cannot be read, the toggle
+   * applies to the live session only and the stored level stays as it is.
+   */
+  private async storedUserLevel(sessionId: SessionId): Promise<{
+    source?: PermissionChangeSource;
+    restore?: () => Promise<void>;
+  }> {
+    try {
+      const earlier = await this.sdkAdapter.readUserPermissionLevel(sessionId);
+      return {
+        restore: () =>
+          this.sdkAdapter.restoreUserPermissionLevel(sessionId, earlier),
+      };
+    } catch (error) {
+      // degradation-audit: reported - the live change still applies; it is not stored.
+      this.logger.warn(
+        'Cannot read the stored permission level of the session; the change is not stored',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return { source: 'live-only' };
+    }
   }
 
   /**
@@ -486,12 +689,55 @@ export class ConfigRpcHandlers {
    *   An empty string counts as omitted: `??` alone kept it, and the
    *   truthiness check after it discarded it, so the fallback never fired.
    */
-  private autopilotTargetSession(
+  private async resolveAutopilotTargetSession(
     sessionId: ConfigAutopilotToggleParams['sessionId'],
-  ): SessionId | undefined {
+  ): Promise<SessionId | undefined> {
     if (sessionId === null) return undefined;
     if (sessionId) return sessionId;
-    return this.sdkAdapter.getActiveSessionIds()[0];
+    for (const candidateId of this.sdkAdapter.getActiveSessionIds()) {
+      if (!(await this.isBotOwnedSession(candidateId))) {
+        return candidateId;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Refuse live/persisted config mutations (model, effort) for bot-owned
+   * sessions so their resolved run configuration stays immutable.
+   */
+  private async assertSessionConfigMutable(
+    sessionId: SessionId,
+  ): Promise<void> {
+    if (this.botOwnershipGuard) {
+      await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
+    }
+    if (this.lifecycle?.find(sessionId)?.config?.botId !== undefined) {
+      throw new RpcUserError(BOT_SESSION_OWNED_MESSAGE, 'BOT_SESSION_OWNED');
+    }
+  }
+
+  private async isBotOwnedSession(sessionId: SessionId): Promise<boolean> {
+    if (this.lifecycle?.find(sessionId)?.config?.botId !== undefined) {
+      return true;
+    }
+    if (!this.botOwnershipGuard) {
+      return false;
+    }
+    try {
+      await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
+      return false;
+    } catch (error) {
+      // degradation-audit: reported — implicit global toggle skips bot-owned or unverified sessions instead of mutating them
+      if (
+        error instanceof RpcUserError &&
+        (error.errorCode === 'BOT_SESSION_OWNED' ||
+          error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+      ) {
+        return true;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -528,6 +774,13 @@ export class ConfigRpcHandlers {
           null;
         return { enabled, permissionLevel, sessionPermissionLevel };
       } catch (error) {
+        if (
+          error instanceof RpcUserError &&
+          (error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+        ) {
+          throw error;
+        }
         this.logger.error(
           'RPC: config:autopilot-get failed',
           error instanceof Error ? error : new Error(String(error)),
@@ -895,6 +1148,13 @@ export class ConfigRpcHandlers {
           effort: parseEffortLevel(effortRaw),
         };
       } catch (error) {
+        if (
+          error instanceof RpcUserError &&
+          (error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+        ) {
+          throw error;
+        }
         this.logger.error(
           'RPC: config:effort-get failed',
           error instanceof Error ? error : new Error(String(error)),
@@ -909,11 +1169,12 @@ export class ConfigRpcHandlers {
   }
 
   /** Restore only authoritative live snapshots; persisted defaults may differ. */
+  /** Resolves to whether the change applied to a live session. */
   private async saveFallback(
     apply: () => Promise<unknown>,
     save: () => Promise<void>,
     rollback?: () => Promise<void>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const applied = await apply();
     try {
       await save();
@@ -938,6 +1199,7 @@ export class ConfigRpcHandlers {
       }
       throw error;
     }
+    return applied !== false;
   }
 
   private registerEffortSet(): void {
@@ -953,6 +1215,9 @@ export class ConfigRpcHandlers {
           effort,
           sessionId: sessionId ?? null,
         });
+        if (sessionId) {
+          await this.assertSessionConfigMutable(sessionId);
+        }
 
         if (sessionId && this.runtimeControls) {
           await this.runtimeControls.setEffort(sessionId, effort, { applyTo });
@@ -973,6 +1238,13 @@ export class ConfigRpcHandlers {
         this.logger.info('Reasoning effort saved', { effort });
         return { effort };
       } catch (error) {
+        if (
+          error instanceof RpcUserError &&
+          (error.errorCode === 'PROVIDER_SESSION_UNSUPPORTED_OPTION' ||
+            error.errorCode === 'BOT_SESSION_OWNED' ||
+            error.errorCode === 'BOT_POLICY_UNAVAILABLE')
+        )
+          throw error;
         this.logger.error(
           'RPC: config:effort-set failed',
           error instanceof Error ? error : new Error(String(error)),

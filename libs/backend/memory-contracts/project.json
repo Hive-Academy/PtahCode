@@ -5,6 +5,7 @@
   "sourceRoot": "libs/backend/memory-contracts/src",
   "tags": ["scope:extension", "type:core"],
   "targets": {
+    "typecheck-spec": {},
     "build": {
       "executor": "@nx/esbuild:esbuild",
       "outputs": ["{options.outputPath}"],

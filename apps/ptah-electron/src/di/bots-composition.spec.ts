@@ -2,7 +2,11 @@ import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { container as rootContainer, type InjectionToken } from 'tsyringe';
-import { BOTS_TOKENS, BotApplicationService } from '@ptah-extension/bots';
+import {
+  BOTS_TOKENS,
+  BotApplicationService,
+  BotConversationService,
+} from '@ptah-extension/bots';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
@@ -13,12 +17,17 @@ import {
   PERSISTENCE_TOKENS,
   registerPersistenceSqliteServices,
   SqliteBotRepository,
+  SqliteBotRunRepository,
   SqliteConnectionService,
 } from '@ptah-extension/persistence-sqlite';
 import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BOT_TRANSCRIPT_READER_TOKEN,
   BotsRpcHandlers,
+  CHAT_TOKENS,
   registerHarnessServices,
 } from '@ptah-extension/rpc-handlers';
+import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { EXPECTED_RESOLVABLE_TOKENS } from './expected-resolvable';
 import { registerBotsComposition } from './register-bots-composition';
@@ -27,10 +36,14 @@ import { registerPhase4Handlers } from './phase-4-handlers';
 type Method = (params: unknown) => Promise<unknown>;
 const collaborators = [
   AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
+  AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER,
   HARNESS_SYNC_TOKENS.SOURCE_RESOLVER,
   PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+  SETTINGS_TOKENS.MODEL_SETTINGS,
   TOKENS.CONFIG_MANAGER,
   TOKENS.AUTH_SECRETS_SERVICE,
+  TOKENS.AGENT_ADAPTER,
+  CHAT_TOKENS.SESSION,
 ];
 // RETENTION_PARTICIPANT is a multi-registration token that the memory curator
 // contributes (resolved with resolveAll); this composition alone binds none.
@@ -63,12 +76,31 @@ function setup(persistence = true) {
   c.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS, {
     fetchModels: jest.fn(),
   });
+  c.registerInstance(
+    AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER,
+    {
+      resolveStoredModel: jest.fn(),
+      resolveProviderProfileForWorkspace: jest.fn(),
+    },
+  );
   c.registerInstance(HARNESS_SYNC_TOKENS.SOURCE_RESOLVER, {
     resolve: jest.fn(),
+  });
+  c.registerInstance(SETTINGS_TOKENS.MODEL_SETTINGS, {
+    selectedModel: { get: jest.fn() },
   });
   c.registerInstance(TOKENS.CONFIG_MANAGER, { getWithDefault: jest.fn() });
   c.registerInstance(TOKENS.AUTH_SECRETS_SERVICE, {
     getProviderKey: jest.fn(),
+  });
+  c.registerInstance(TOKENS.AGENT_ADAPTER, {
+    isSessionActive: jest.fn(() => false),
+    interruptSession: jest.fn(),
+    interruptCurrentTurn: jest.fn(),
+  });
+  c.registerInstance(CHAT_TOKENS.SESSION, {
+    startBotSession: jest.fn(),
+    continueBotSession: jest.fn(),
   });
   if (persistence) {
     c.registerInstance(PERSISTENCE_TOKENS.SQLITE_DB_PATH, ':memory:');
@@ -98,16 +130,34 @@ describe('Electron bots composition (B10)', () => {
     ])
       c.registerInstance(token, {});
     registerPhase4Handlers(c, hostLogger);
-    for (const token of [...collaborators, ...singleBotTokens]) {
+    for (const token of [
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
+      HARNESS_SYNC_TOKENS.SOURCE_RESOLVER,
+      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+      TOKENS.CONFIG_MANAGER,
+      TOKENS.AUTH_SECRETS_SERVICE,
+      BOTS_TOKENS.APPLICATION,
+      BOTS_TOKENS.SOURCE_READER,
+      BOTS_TOKENS.CATALOG,
+      BOTS_TOKENS.WORKSPACE_AUTHORIZATION,
+      SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+      BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+    ]) {
       expect(c.resolve(token)).toBeDefined();
     }
+    expect(c.isRegistered(BOTS_TOKENS.CONVERSATION)).toBe(true);
+    expect(c.isRegistered(BOTS_TOKENS.SESSION_HOST)).toBe(true);
     expect(c.resolve(PERSISTENCE_TOKENS.BOT_REPOSITORY)).toBeInstanceOf(
       SqliteBotRepository,
+    );
+    expect(c.resolve(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY)).toBeInstanceOf(
+      SqliteBotRunRepository,
     );
     expect(c.resolve(BotsRpcHandlers)).toBeInstanceOf(BotsRpcHandlers);
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
     expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
+    expect(methods.size).toBe(18);
   });
 
   it('resolves all B05 collaborators and every bot service through production factories', () => {
@@ -116,13 +166,20 @@ describe('Electron bots composition (B10)', () => {
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
     for (const token of collaborators) expect(c.resolve(token)).toBeDefined();
-    for (const token of singleBotTokens) {
+    for (const token of [
+      ...singleBotTokens,
+      SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+      BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+    ]) {
       const service = c.resolve(token);
       expect(service).toBeDefined();
       expect(c.resolve(token)).toBe(service);
     }
     expect(c.resolve(BOTS_TOKENS.APPLICATION)).toBeInstanceOf(
       BotApplicationService,
+    );
+    expect(c.resolve(BOTS_TOKENS.CONVERSATION)).toBeInstanceOf(
+      BotConversationService,
     );
     expect(c.resolve(BotsRpcHandlers)).toBeInstanceOf(BotsRpcHandlers);
   });
@@ -139,7 +196,9 @@ describe('Electron bots composition (B10)', () => {
     c.resolve(BotsRpcHandlers).register();
     const connection = c.resolve(PERSISTENCE_TOKENS.SQLITE_CONNECTION);
     const repository = c.resolve(PERSISTENCE_TOKENS.BOT_REPOSITORY);
+    const runRepository = c.resolve(PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY);
     expect(repository).toBeInstanceOf(SqliteBotRepository);
+    expect(runRepository).toBeInstanceOf(SqliteBotRunRepository);
     expect(repository).toHaveProperty('connection', connection);
     expect(c.resolve(PERSISTENCE_TOKENS.SQLITE_CONNECTION)).toBe(connection);
     expect(c.resolve(BOTS_TOKENS.APPLICATION)).toHaveProperty(
@@ -152,7 +211,7 @@ describe('Electron bots composition (B10)', () => {
     open.mockRestore();
   });
 
-  it('serves exactly eleven configuration methods without resolving application or persistence at startup', () => {
+  it('serves exactly eighteen bot methods without resolving application, conversation, or persistence at startup', () => {
     const { c, methods, hostLogger } = setup();
     const resolve = jest.spyOn(c, 'resolve');
     const register = jest.spyOn(c, 'register');
@@ -163,22 +222,28 @@ describe('Electron bots composition (B10)', () => {
       BOTS_TOKENS.WORKSPACE_AUTHORIZATION,
       BOTS_TOKENS.SOURCE_READER,
       BOTS_TOKENS.CATALOG,
+      SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+      BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+      BOTS_TOKENS.SESSION_HOST,
+      BOT_TRANSCRIPT_READER_TOKEN,
       BOTS_TOKENS.APPLICATION,
+      BOTS_TOKENS.CONVERSATION,
       BotsRpcHandlers,
     ]);
     expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
-    expect(methods.size).toBe(11);
+    expect(methods.size).toBe(18);
     for (const token of [
       BOTS_TOKENS.APPLICATION,
+      BOTS_TOKENS.CONVERSATION,
+      BOTS_TOKENS.SESSION_HOST,
       PERSISTENCE_TOKENS.BOT_REPOSITORY,
+      PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
       PERSISTENCE_TOKENS.SQLITE_CONNECTION,
     ]) {
       expect(resolve).not.toHaveBeenCalledWith(token);
     }
     expect(
-      [...methods.keys()].some((name) =>
-        /execute|run|schedule|trigger/.test(name),
-      ),
+      [...methods.keys()].some((name) => /schedule|trigger/.test(name)),
     ).toBe(false);
   });
 
@@ -187,9 +252,18 @@ describe('Electron bots composition (B10)', () => {
     registerBotsComposition(c, hostLogger);
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
-    expect(methods.size).toBe(11);
+    expect(methods.size).toBe(18);
     await expect(
       method(methods, 'bots:list')({ workspaceRoot: 'D:/work' }),
+    ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
+    await expect(
+      method(
+        methods,
+        'bots:status',
+      )({
+        botId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        workspaceRoot: 'D:/work',
+      }),
     ).rejects.toMatchObject({ errorCode: 'PERSISTENCE_UNAVAILABLE' });
     c.registerInstance(BOTS_TOKENS.APPLICATION, {
       list: async () => {
@@ -202,9 +276,12 @@ describe('Electron bots composition (B10)', () => {
     expect(hostLogger.error).toHaveBeenCalled();
   });
 
-  it('supplies the host logger and resolves a replacement application lazily', async () => {
+  it('supplies the host logger, ui source, and resolves replacement services lazily', async () => {
     const { c, methods, logger, hostLogger } = setup();
     registerBotsComposition(c, hostLogger);
+    c.registerInstance(BOTS_TOKENS.WORKSPACE_AUTHORIZATION, {
+      authorize: async (root: string) => root,
+    });
     expect(methods.size).toBe(0);
     c.resolve(BotsRpcHandlers).register();
     const failure = new Error('host-private detail');
@@ -220,9 +297,64 @@ describe('Electron bots composition (B10)', () => {
       'Bot RPC request failed',
       failure,
     );
+
+    const botId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const convId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const runId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const message = jest.fn().mockResolvedValue({
+      conversation: {
+        id: convId,
+        botId,
+        botName: 'Test',
+        workspaceRoot: 'D:/work',
+        phase: 'idle',
+        currentRevision: 1,
+        activeRun: null,
+        queued: [],
+        activeLink: null,
+        rolloverPrompt: null,
+        lastRolloverFailure: null,
+      },
+      run: {
+        id: runId,
+        sequence: 1,
+        kind: 'message',
+        source: 'ui',
+        state: 'queued',
+        prompt: 'hello',
+        botName: 'Test',
+        revision: 1,
+        config: null,
+        steersRunId: null,
+        sessionId: null,
+        error: null,
+        queuedAt: 1,
+        startedAt: null,
+        endedAt: null,
+      },
+    });
+    c.registerInstance(BOTS_TOKENS.CONVERSATION, { message });
+    await method(
+      methods,
+      'bots:message',
+    )({
+      botId,
+      workspaceRoot: 'D:/work',
+      prompt: 'hello',
+      clientMessageId: '11111111-1111-4111-8111-111111111111',
+      mode: 'queue',
+    });
+    expect(message).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceRoot: 'D:/work',
+        prompt: 'hello',
+        mode: 'queue',
+      }),
+      'ui',
+    );
   });
 
-  it('covers the five bot service tokens and handler in expected-resolvable', () => {
+  it('covers all bot service, adapter, repository tokens and handler in expected-resolvable', () => {
     const { c, methods, hostLogger } = setup();
     registerBotsComposition(c, hostLogger);
     expect(methods.size).toBe(0);
@@ -235,6 +367,9 @@ describe('Electron bots composition (B10)', () => {
     for (const token of [
       ...singleBotTokens,
       PERSISTENCE_TOKENS.BOT_REPOSITORY,
+      PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY,
+      SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+      BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
       BotsRpcHandlers,
     ]) {
       expect(
@@ -244,7 +379,7 @@ describe('Electron bots composition (B10)', () => {
     }
   });
 
-  it('keeps persistence in phase 2 and harness, adapters, services, handler in phase 4 order', () => {
+  it('keeps persistence and memory ownership in phase 2, adapters before chat/session in phase 4, and reconcile after SQLite open', () => {
     const phase2 = readFileSync(
       join(__dirname, 'phase-2-libraries.ts'),
       'utf8',
@@ -254,18 +389,59 @@ describe('Electron bots composition (B10)', () => {
       join(__dirname, 'register-bots-composition.ts'),
       'utf8',
     );
+    const bootHeavy = readFileSync(
+      join(__dirname, '../activation/boot-heavy-services.ts'),
+      'utf8',
+    );
+    const expectInOrder = (
+      source: string,
+      first: string,
+      second: string,
+    ): void => {
+      const firstIndex = source.indexOf(first);
+      const secondIndex = source.indexOf(second);
+      expect(firstIndex).toBeGreaterThanOrEqual(0);
+      expect(secondIndex).toBeGreaterThanOrEqual(0);
+      expect(firstIndex).toBeLessThan(secondIndex);
+    };
+
     expect(phase2).toContain(
       'registerPersistenceSqliteServices(container, logger)',
     );
-    expect(phase4.indexOf('registerHarnessServices(container)')).toBeLessThan(
-      phase4.indexOf('registerBotsComposition(container, logger)'),
+    expect(phase2).toContain(
+      'registerMemoryCuratorServices(container, logger)',
+    );
+    expectInOrder(
+      phase4,
+      'registerHarnessServices(container)',
+      'registerBotsComposition(container, logger)',
+    );
+    expectInOrder(
+      phase4,
+      'registerBotsComposition(container, logger)',
+      'registerChatServices(container)',
+    );
+    expectInOrder(
+      phase4,
+      'registerBotsComposition(container, logger)',
+      'registerSingleton(ChatRpcHandlers)',
+    );
+    expectInOrder(
+      phase4,
+      'registerBotsComposition(container, logger)',
+      'registerSingleton(SessionRpcHandlers)',
     );
     expect(helper).not.toContain('.register()');
-    expect(helper.indexOf('registerBotAdapters(container)')).toBeLessThan(
-      helper.indexOf('registerBotsServices(container)'),
+    expectInOrder(
+      helper,
+      'registerBotAdapters(container)',
+      'registerBotsServices(container)',
     );
-    expect(helper.indexOf('registerBotsServices(container)')).toBeLessThan(
-      helper.indexOf('new BotsRpcHandlers('),
+    expectInOrder(
+      helper,
+      'registerBotsServices(container)',
+      'new BotsRpcHandlers(',
     );
+    expectInOrder(bootHeavy, 'await bootThothRuntime(', '.reconcile()');
   });
 });

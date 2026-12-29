@@ -1,19 +1,17 @@
 ---
 id: TASK_2026_313
-status: backlog
+status: cancelled
 type: BUGFIX
-title: >-
-  Add Electron e2e coverage for the Marketplace harness health badge
+title: Add Electron e2e coverage for the Marketplace harness health badge
 description: >-
-  The Marketplace harness health badge and its blocked-path list have unit specs but no e2e
-  assertion. Add an Electron e2e that proves the badge renders and lists blocked paths. The
-  Dashboard card half of the old task no longer applies.
+  The Marketplace harness health badge and its blocked-path list have unit specs
+  but no e2e assertion. Add an Electron e2e that proves the badge renders and
+  lists blocked paths. The Dashboard card half of the old task no longer
+  applies.
 parent: TASK_2026_640_11a5
 labels:
   - P3
-relates_to:
-  - TASK_2026_280
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-29T13:15:25.012Z'
 ---
 
 # Harness disclosure: no e2e, and an uncapped list on the home

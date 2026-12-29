@@ -21,14 +21,13 @@
  * - ast: tree-sitter based code analysis
  */
 
+import { buildUnavailableNamespace } from './unavailable-namespace';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { parentLanePermission } from './parent-lane-permission';
-import { assertCreatedSkillProjection } from './namespace-builders/created-skill-projection';
 import { injectable, inject, type DependencyContainer } from 'tsyringe';
 import type { AgentMessageCoordinator } from '@ptah-extension/cli-agent-runtime';
-import type { IUserLayerRefresher } from '@ptah-extension/harness-sync';
 import { TOKENS, Logger, FileSystemManager } from '@ptah-extension/vscode-core';
 import type { WebviewManager } from '@ptah-extension/vscode-core';
 import type {
@@ -42,6 +41,12 @@ import {
   KNOWLEDGE_AGENT_TOKEN,
   MEMORY_CONTRACT_TOKENS,
 } from '@ptah-extension/memory-contracts';
+import {
+  KNOWLEDGE_CONTRACT_TOKENS,
+  type IKnowledgeDecisionResolver,
+  type IKnowledgeProjectBinding,
+  type IKnowledgeSearch,
+} from '@ptah-extension/knowledge-contracts';
 import type { CodeSymbolIndexer } from '@ptah-extension/workspace-intelligence';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
@@ -95,7 +100,12 @@ import {
   buildJsonNamespace,
   buildBrowserNamespace,
   type IBrowserCapabilities,
+  BROWSER_PROFILE_HOST_TOKEN,
+  type BrowserProfileHost,
+  buildDesktopNamespace,
+  type IDesktopCapabilities,
   buildSkillNamespace,
+  buildKnowledgeNamespace,
   buildMemoryNamespace,
   buildCorpusNamespace,
   buildCodeNamespace,
@@ -129,7 +139,11 @@ import type {
 } from './namespace-builders/git-namespace.builder';
 // Imported from the builder file, not the barrel, like the git types above.
 import { buildSessionOrganizationNamespace } from './namespace-builders/session-organization-namespace.builder';
-import { TASK_SPECS_TOKENS, type TaskStatusTransitionRegistry } from '@ptah-extension/task-specs';
+import {
+  TASK_SPECS_TOKENS,
+  type TaskDoctorService,
+  type TaskStatusTransitionRegistry,
+} from '@ptah-extension/task-specs';
 import { buildSessionAwareWorkspaceProvider } from './session-aware-workspace-provider';
 import { withAppsNamespaceProfile } from './mcp-core/mcp-tool-profile';
 import {
@@ -155,7 +169,10 @@ import type {
   ISessionSpawner,
   LaneLimitLookupService,
 } from '@ptah-extension/cli-agent-runtime';
-import { SpawnRoutingPolicySetting } from '@ptah-extension/lane-routing';
+import {
+  SpawnRoutingPolicySetting,
+  userLaneInventory,
+} from '@ptah-extension/lane-routing';
 import { buildSessionNamespace } from './namespace-builders/session-namespace.builder';
 import {
   buildRouteNamespace,
@@ -244,18 +261,6 @@ const SDK_PLUGIN_LOADER = Symbol.for('SdkPluginLoader');
  * `libs/backend/harness-sync/src/lib/di/tokens.ts`.
  */
 const HARNESS_SYNC_RECONCILER = Symbol.for('HarnessSyncReconciler');
-
-/**
- * `HARNESS_SYNC_TOKENS.USER_LAYER_REFRESHER`, declared locally like the
- * reconciler token above. A created skill reaches the reconciler's desired
- * state (`~/.ptah/user`) only after this refresh mirrors its plugin.
- *
- * @warning Keep the `Symbol.for()` string in sync with
- * `libs/backend/harness-sync/src/lib/di/tokens.ts`.
- */
-const HARNESS_SYNC_USER_LAYER_REFRESHER = Symbol.for(
-  'HarnessSyncUserLayerRefresher',
-);
 
 /**
  * Duplicated from MEMORY_TOKENS.MEMORY_SEARCH to avoid circular dependency
@@ -403,6 +408,12 @@ interface PtahCliRegistryLike {
  * @see ChromeLauncherBrowserCapabilities in services/chrome-launcher-browser-capabilities.ts
  */
 export const BROWSER_CAPABILITIES_TOKEN = Symbol.for('BrowserCapabilities');
+
+/**
+ * DI token for desktop control capabilities (`DesktopControlPort`).
+ * When not registered, buildDesktopNamespace() delegates to NullDesktopBackend.
+ */
+export const DESKTOP_CAPABILITIES_TOKEN = Symbol.for('DesktopCapabilities');
 
 @injectable()
 export class PtahAPIBuilder {
@@ -642,15 +653,35 @@ export class PtahAPIBuilder {
      */
     @inject(PROVIDER_SESSION_CHAT_ADAPTER, { isOptional: true })
     private readonly providerSessionChatSessions?: NativeChatSessionReader | null,
-    @inject(TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY, { isOptional: true })
+    @inject(TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY, {
+      isOptional: true,
+    })
     private readonly taskTransitions?: TaskStatusTransitionRegistry,
     @inject(SDK_SESSION_METADATA_STORE, { isOptional: true })
     private readonly sessionMetadata?: {
       get(sessionId: string): Promise<{ workspaceId?: string } | null>;
     },
+    @inject(TASK_SPECS_TOKENS.TASK_DOCTOR, { isOptional: true })
+    private readonly taskDoctor?: TaskDoctorService,
+    /**
+     * Ingested knowledge (TASK_2026_2577, U9 path 2). All three are optional
+     * and the namespace reports "not available" unless every one is bound: a
+     * search without the project binding would skip U9 limit 1, and one
+     * without the decision resolver would skip the release gate.
+     */
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_SEARCH, { isOptional: true })
+    private readonly knowledgeSearch?: IKnowledgeSearch,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_PROJECT_BINDING, {
+      isOptional: true,
+    })
+    private readonly knowledgeBinding?: IKnowledgeProjectBinding,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_DECISION_RESOLVER, {
+      isOptional: true,
+    })
+    private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
   ) {
     diagnosticsCacheInvalidator.start();
-    this.logger.info('PtahAPIBuilder initialized with 23 namespaces');
+    this.logger.info('PtahAPIBuilder initialized with 24 namespaces');
   }
 
   /**
@@ -810,7 +841,9 @@ export class PtahAPIBuilder {
           agentProcessManager: this.agentProcessManager,
           cliDetectionService: this.cliDetectionService,
           getRouteRecordReader: () => resolveRouteDecideService(this.container),
-          resolveModel: (...args) => this.container?.resolve(AgentSpawnEnvironment).resolveModel(...args).model,
+          resolveModel: (...args) =>
+            this.container?.resolve(AgentSpawnEnvironment).resolveModel(...args)
+              .model,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           // No `os.homedir()` fallback, unlike `getWorkspaceRoot` above —
           // matches `resolveLaneOutcomeReader()`'s own root below, so local
@@ -856,7 +889,7 @@ export class PtahAPIBuilder {
             if (this.liveChatSessions) {
               const result = this.liveChatSessions.resolve(tabIdOrSessionId);
               return result.kind === 'resolved'
-                ? result.session.permissionLevel ?? 'plan'
+                ? (result.session.permissionLevel ?? 'plan')
                 : 'plan';
             }
             return parentLanePermission(
@@ -864,6 +897,18 @@ export class PtahAPIBuilder {
               this.sdkSessionLifecycleManager,
               this.codexChatSessions ?? undefined,
               this.providerSessionChatSessions ?? undefined,
+            );
+          },
+          // Both the raw id and the id of a native chat tab are checked.
+          // A host without a session spawner has no child sessions.
+          isChildCaller: (tabIdOrSessionId: string) => {
+            const spawner = this.resolveSessionSpawner();
+            return (
+              spawner !== undefined &&
+              (spawner.isChildSession(tabIdOrSessionId) ||
+                spawner.isChildSession(
+                  this.resolveNativeCallerId(tabIdOrSessionId),
+                ))
             );
           },
           getProjectGuidance: async () => {
@@ -964,13 +1009,26 @@ export class PtahAPIBuilder {
             try {
               return sessionAwareWorkspaceProvider.getConfiguration(...args);
             } catch (error) {
-              this.logger.debug('Spawn routing policy read failed. Using advise.');
+              this.logger.debug(
+                'Spawn routing policy read failed. Using advise.',
+              );
               throw error;
             }
           },
         });
         return buildRouteNamespace({
           agent: builtAgent,
+          isUserPinRecordingActive: () =>
+            this.container?.isRegistered(
+              Symbol.for('LaneRoutingUserPinRecording'),
+              true,
+            ) === true,
+          readUserLaneInventory: () =>
+            userLaneInventory(
+              this.workspaceProvider.getConfiguration<
+                Parameters<typeof userLaneInventory>[0]
+              >('ptah', 'ptahCliAgents', []) ?? [],
+            ),
           readSpawnRoutingPolicy: () => policy.read(),
           childSession: {
             canStart: () =>
@@ -1025,6 +1083,26 @@ export class PtahAPIBuilder {
               false,
             ) ?? false,
           getWorkspaceRoots: () => this.getHostWorkspaceRoots(),
+          profileHost: this.container?.isRegistered(
+            BROWSER_PROFILE_HOST_TOKEN,
+            true,
+          )
+            ? this.container.resolve<BrowserProfileHost>(
+                BROWSER_PROFILE_HOST_TOKEN,
+              )
+            : undefined,
+        }),
+      ),
+      desktop: this.buildNamespaceSafe('desktop', () =>
+        buildDesktopNamespace({
+          capabilities: this.container?.isRegistered(
+            DESKTOP_CAPABILITIES_TOKEN,
+            true,
+          )
+            ? this.container.resolve<IDesktopCapabilities>(
+                DESKTOP_CAPABILITIES_TOKEN,
+              )
+            : undefined,
         }),
       ),
       skill: this.buildNamespaceSafe('skill', () =>
@@ -1032,15 +1110,21 @@ export class PtahAPIBuilder {
           getSkillsRoot: () => path.join(os.homedir(), '.ptah', 'skills'),
         }),
       ),
-      webSearch: this.buildNamespaceSafe(
-        'webSearch',
-        () =>
-          new WebSearchService({
-            secretStorage: this.secretStorage,
-            workspaceProvider: this.workspaceProvider,
-            logger: this.logger,
-          }),
-      ),
+      webSearch: this.buildNamespaceSafe('webSearch', () => {
+        const service = new WebSearchService({
+          secretStorage: this.secretStorage,
+          workspaceProvider: this.workspaceProvider,
+          logger: this.logger,
+        });
+        // An explicit surface: execute_code lists the methods named here
+        // and never the fields or private methods of the service.
+        return {
+          search: (
+            query: string,
+            options?: Parameters<WebSearchService['search']>[1],
+          ) => service.search(query, options),
+        };
+      }),
       memory: this.buildNamespaceSafe('memory', () =>
         buildMemoryNamespace({
           getMemorySearch: () => this.memorySearch,
@@ -1057,6 +1141,15 @@ export class PtahAPIBuilder {
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
         }),
       ),
+      knowledge: this.buildNamespaceSafe('knowledge', () =>
+        buildKnowledgeNamespace({
+          getKnowledgeSearch: () => this.knowledgeSearch,
+          getKnowledgeBinding: () => this.knowledgeBinding,
+          getKnowledgeDecisions: () => this.knowledgeDecisions,
+          getWorkspaceRoot: () => this.getWorkspaceRoot(),
+          logger: this.logger,
+        }),
+      ),
       code,
       tasks: this.buildNamespaceSafe('tasks', () =>
         buildTasksNamespace({
@@ -1069,6 +1162,7 @@ export class PtahAPIBuilder {
           getSessionWorktree: (callerSessionId) =>
             this.resolveCallerWorktreePath(callerSessionId),
           getCloseOutService: () => this.taskCloseOutService,
+          taskDoctor: this.taskDoctor,
           getRepoId: () =>
             this.taskEndDetector?.cachedRepoId(this.getWorkspaceRoot()) ?? null,
           getLinks: (root, taskId) =>
@@ -1085,6 +1179,12 @@ export class PtahAPIBuilder {
             this.workspaceProvider.getConfiguration<unknown>(
               'ptah',
               'taskCloseOut.autoRemoveMergedWorktreeAndBranch',
+              false,
+            ) === true,
+          autoCloseSessions: () =>
+            this.workspaceProvider.getConfiguration<unknown>(
+              'ptah',
+              'agentSessions.autoClearFinished',
               false,
             ) === true,
           logger: this.logger,
@@ -1140,27 +1240,6 @@ export class PtahAPIBuilder {
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           // Same root source as `getPluginPaths`: never the home fallback.
           getPolicyWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
-          reconcileCreatedSkill: async (workspaceRoot, skillId, sourceDir) => {
-            if (!this.harnessReconciler) {
-              throw new Error('Harness reconciliation is unavailable on this host');
-            }
-            // Same order as HarnessPropagationService: refresh the user layer
-            // (the reconciler's desired state) so it holds the new plugin,
-            // then reconcile. A refresher never rejects; 'failed' or
-            // 'skipped' leaves the projection assertion to report the gap.
-            if (this.container?.isRegistered(HARNESS_SYNC_USER_LAYER_REFRESHER, true)) {
-              await this.container
-                .resolve<IUserLayerRefresher>(HARNESS_SYNC_USER_LAYER_REFRESHER)
-                .refresh(workspaceRoot);
-            }
-            const health = await this.harnessReconciler.reconcile(workspaceRoot, {
-              mode: 'full',
-              reason: 'harness:create-skill',
-            });
-            // Checks health.workspaceRoot: reconcile normalizes a nested cwd
-            // to the repo root and writes there.
-            assertCreatedSkillProjection(health, skillId, sourceDir);
-          },
           getCallerSdkSessionId: () => this.resolveCallerLiveSessionId(),
           getProposingTurnStartedAt: (sessionId, workspaceRoot) => {
             if (!workspaceRoot) {
@@ -1271,20 +1350,10 @@ export class PtahAPIBuilder {
         error instanceof Error ? error.message : String(error);
       this.logger.warn(
         `[PtahAPIBuilder] Failed to build '${name}' namespace: ${errorMessage}. ` +
-          `Methods on ptah.${name} will return errors.`,
+          `The namespace reports itself as unavailable.`,
         'PtahAPIBuilder',
       );
-      return new Proxy({} as T, {
-        get: (_target, prop) => {
-          if (typeof prop === 'symbol') return undefined;
-          return (..._args: unknown[]) => {
-            throw new Error(
-              `ptah.${name}.${String(prop)}() is unavailable: the '${name}' namespace ` +
-                `failed to initialize (${errorMessage}). Other ptah namespaces are still available.`,
-            );
-          };
-        },
-      });
+      return buildUnavailableNamespace(name) as unknown as T;
     }
   }
 
@@ -1383,7 +1452,8 @@ export class PtahAPIBuilder {
   }
 
   /** Resolve the authenticated caller and retain the host's workspace attribution. */
-  private resolveCallerLiveSession(): { sessionId: string; workspaceRoot?: string } | undefined {
+  private resolveCallerLiveSession():
+    { sessionId: string; workspaceRoot?: string } | undefined {
     const callerId = getCallerSessionId();
     if (!callerId) {
       return undefined;
@@ -1394,16 +1464,23 @@ export class PtahAPIBuilder {
         const result = this.liveChatSessions.resolve(callerId);
         if (result.kind === 'resolved') {
           if (!result.session.sessionIdIsProvisional) return result.session;
-          this.logger.debug(`[PtahAPIBuilder] MCP caller ${callerId} is awaiting a session id`);
+          this.logger.debug(
+            `[PtahAPIBuilder] MCP caller ${callerId} is awaiting a session id`,
+          );
           return undefined;
         }
-        this.logger.debug(`[PtahAPIBuilder] MCP caller ${callerId} is ${result.kind}`);
+        this.logger.debug(
+          `[PtahAPIBuilder] MCP caller ${callerId} is ${result.kind}`,
+        );
         return undefined;
       }
       const sdk = this.sdkSessionLifecycleManager;
       const sdkSessionId = sdk?.find(callerId)?.realSessionId;
       if (sdk && sdkSessionId) {
-        return { sessionId: sdkSessionId, workspaceRoot: sdk.getSessionWorkspace(callerId) };
+        return {
+          sessionId: sdkSessionId,
+          workspaceRoot: sdk.getSessionWorkspace(callerId),
+        };
       }
       realSessionId =
         this.codexChatSessions?.resolveLiveSessionId?.(callerId) ??
@@ -1515,7 +1592,8 @@ export class PtahAPIBuilder {
     if (!getCallerSessionId() && !callerSessionId?.trim()) return null;
     try {
       const session = this.resolveCallerLiveSession();
-      if (!session?.sessionId) throw new Error('Could not attribute the caller to a live session');
+      if (!session?.sessionId)
+        throw new Error('Could not attribute the caller to a live session');
       if (!session.workspaceRoot?.trim()) {
         throw new Error('Could not resolve the caller session workspace');
       }
@@ -1526,13 +1604,17 @@ export class PtahAPIBuilder {
         this.canonicalWorktreePath(persistedRoot) !==
           this.canonicalWorktreePath(session.workspaceRoot)
       ) {
-        throw new Error('Could not verify the caller session organization partition');
+        throw new Error(
+          'Could not verify the caller session organization partition',
+        );
       }
       // The writer keys by the persisted spelling, even when the live runtime
       // supplies an equivalent Windows path with different directory casing.
       return (
-        store.getOrganization(normalizeWorkspaceRoot(persistedRoot), session.sessionId)
-          ?.worktreePath ?? null
+        store.getOrganization(
+          normalizeWorkspaceRoot(persistedRoot),
+          session.sessionId,
+        )?.worktreePath ?? null
       );
     } catch (error: unknown) {
       this.logger.debug(
@@ -1557,7 +1639,9 @@ export class PtahAPIBuilder {
     try {
       resolved = fs.realpathSync.native(value);
     } catch {
-      resolved = (process.platform === 'win32' ? path.win32 : path).resolve(value);
+      resolved = (process.platform === 'win32' ? path.win32 : path).resolve(
+        value,
+      );
     }
     resolved = resolved.replace(/[\\/]+$/, '');
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -1689,8 +1773,7 @@ export class PtahAPIBuilder {
    * of an empty window (PR #1680 review).
    */
   private resolveLaneOutcomeReader():
-    | Pick<LaneOutcomeReader, 'recentOutcomes'>
-    | undefined {
+    Pick<LaneOutcomeReader, 'recentOutcomes'> | undefined {
     const container = this.container;
     if (!container?.isRegistered(LANE_OUTCOME_TOKENS.READER, true)) {
       return undefined;
@@ -1718,9 +1801,7 @@ export class PtahAPIBuilder {
     return {
       recentOutcomes: (laneId, window) =>
         refused
-          ? Promise.reject(
-              new Error('caller workspace is not an open folder'),
-            )
+          ? Promise.reject(new Error('caller workspace is not an open folder'))
           : reader.laneEvidenceOutcomes(laneId, {
               sinceMs: window.sinceMs,
               ...(workspaceRoot !== undefined && { workspaceRoot }),

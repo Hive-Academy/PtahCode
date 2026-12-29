@@ -25,10 +25,16 @@
  * disk fails the turn closed — never a silent fallback to the binding root
  * (Data-2).
  */
+import {
+  LANE_ROUTING_TOKENS,
+  userLaneInventory,
+  type UserLanePinRegistry,
+} from '@ptah-extension/lane-routing';
 import { access } from 'node:fs/promises';
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
+  GATEWAY_ROUTING_ID_PREFIX,
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
@@ -64,6 +70,7 @@ import {
   AuthRequiredError,
   type PermissionPromptLifecycleEvent,
   type SdkPermissionHandler,
+  type SessionIdResolvedCallbackRegistry,
   type SessionRuntimeIdentityLookup,
 } from '@ptah-extension/agent-sdk';
 import { CODEX_RESUME_PROFILE_CHANGED_MESSAGE } from '@ptah-extension/codex-runtime';
@@ -143,9 +150,6 @@ const DELIVERY_FAILED_MESSAGE =
 const INTERRUPTED_TURN_MESSAGE =
   'Ptah restarted while working on your last message. Please send it again.';
 
-/** Prefix of the tab id every gateway turn runs under (`gw-<conversationId>`). */
-const GATEWAY_TAB_PREFIX = 'gw-';
-
 /**
  * Out-of-band notices for permission prompts (TASK_2026_271 #1). At the
  * default `'ask'` level a gateway turn cannot render an approval prompt on the
@@ -190,6 +194,22 @@ const GATEWAY_PERMISSION_LEVELS = ['ask', 'auto-edit', 'yolo'] as const;
 const DEFAULT_GATEWAY_PERMISSION_LEVEL: PermissionLevel = 'ask';
 
 /**
+ * Shared global symbol matching `BOT_SESSION_OWNERSHIP_GUARD_TOKEN` in
+ * `rpc-handlers`, without importing that package.
+ */
+export const GATEWAY_BOT_SESSION_OWNERSHIP_GUARD_TOKEN = Symbol.for(
+  'PtahBotSessionOwnershipGuard',
+);
+
+/** Port used by `GatewayChatBridge` to refuse bot-owned sessions. */
+export interface GatewayBotSessionOwnershipGuard {
+  assertNotBotOwned(ids: {
+    readonly sessionId?: string | null;
+    readonly tabId?: string | null;
+  }): Promise<void>;
+}
+
+/**
  * Per-turn cancellation flag tripped by the turn watchdog. Once tripped, the
  * now-abandoned turn's background continuation must become an inert no-op: it
  * must not bind a session id, append outbound chunks, retry via a fresh
@@ -210,6 +230,7 @@ export class GatewayChatBridge {
   /** Route of the turn currently running under each `gw-*` tab id. */
   private readonly activeRoutes = new Map<string, OutboundRoute>();
   private stopped = false;
+  private readonly authoredTurns = new Set<string>();
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -239,7 +260,20 @@ export class GatewayChatBridge {
     },
     @inject(SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP, { isOptional: true })
     private readonly sessionIdentities?: SessionRuntimeIdentityLookup,
+    @inject(LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY, { isOptional: true })
+    private readonly lanePins?: UserLanePinRegistry,
+    @inject(SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY, {
+      isOptional: true,
+    })
+    sessionIds?: SessionIdResolvedCallbackRegistry,
+    // Required in DI: a composition without the guard fails at resolution.
+    // A bridge built without it refuses every inbound turn.
+    @inject(GATEWAY_BOT_SESSION_OWNERSHIP_GUARD_TOKEN)
+    private readonly botOwnershipGuard?: GatewayBotSessionOwnershipGuard,
   ) {
+    sessionIds?.register(({ tabId, realSessionId }) => {
+      if (tabId) this.bindAuthoredTurn(tabId, realSessionId);
+    });
     this.turnPreparation = new GatewayTurnPreparation({
       logger: this.logger,
       codeExecutionMcp: this.codeExecutionMcp,
@@ -281,6 +315,17 @@ export class GatewayChatBridge {
    *
    * NO agent turn is started here for any interrupted row.
    */
+  /** The ownership guard, or an unverifiable-ownership refusal when absent. */
+  private requireBotOwnershipGuard(): GatewayBotSessionOwnershipGuard {
+    if (!this.botOwnershipGuard) {
+      throw Object.assign(
+        new Error('Bot session ownership guard is not registered.'),
+        { errorCode: 'BOT_POLICY_UNAVAILABLE' as const },
+      );
+    }
+    return this.botOwnershipGuard;
+  }
+
   private async notifyInterrupted(): Promise<void> {
     let interrupted: readonly InterruptedInboundConversation[] = [];
     try {
@@ -340,7 +385,7 @@ export class GatewayChatBridge {
    * reply is unaffected; a failed notice is logged, never fatal.
    */
   private onPermissionPrompt(event: PermissionPromptLifecycleEvent): void {
-    if (!event.routingHint?.startsWith(GATEWAY_TAB_PREFIX)) return;
+    if (!event.routingHint?.startsWith(GATEWAY_ROUTING_ID_PREFIX)) return;
     const route = this.activeRoutes.get(event.routingHint);
     if (!route) return;
     let text: string | null = null;
@@ -368,11 +413,21 @@ export class GatewayChatBridge {
     // marked before enqueue so a queued turn behind a running one keeps it
     // busy, and released when the enqueue promise settles — which the
     // watchdog guarantees even for a wedged stream, so busy-state cannot leak.
+    const submission = this.recordInbound(event);
+    let accepted = false;
     this.turnTracker.begin(conversationKey);
     // degradation-audit: reported - a rejected turn is logged at warn (error
     // name only, never content); the queue moves on to the next turn.
     void this.queue
-      .enqueue(conversationKey, () => this.runTurn(event))
+      .enqueue(conversationKey, async () => {
+        try {
+          await this.runTurn(event, () => {
+            accepted = true;
+          });
+        } finally {
+          if (!accepted) submission?.undo();
+        }
+      })
       .catch((error: unknown) => {
         this.logger.warn('[gateway-chat-bridge] inbound turn rejected', {
           errorName: error instanceof Error ? error.name : typeof error,
@@ -381,7 +436,52 @@ export class GatewayChatBridge {
       .finally(() => this.turnTracker.end(conversationKey));
   }
 
-  private async runTurn(event: GatewayInboundEvent): Promise<void> {
+  // GatewayService emits only after durable message deduplication. Record at
+  // enqueue so neither delivery nor a fallback can reinstall an older prompt.
+  private recordInbound(
+    event: GatewayInboundEvent,
+  ): { undo(): void } | undefined {
+    if (!this.lanePins) return;
+    const { message, conversation } = event;
+    const text = message.userAuthoredText;
+    if (typeof text !== 'string') return;
+
+    const tabId = `${GATEWAY_ROUTING_ID_PREFIX}${conversation.id}`;
+    try {
+      const configured = this.workspace.getConfiguration<
+        Parameters<typeof userLaneInventory>[0]
+      >('ptah', 'ptahCliAgents', []);
+      const receipt = this.lanePins.noteUserMessage(
+        { tabId, text, sessionId: conversation.ptahSessionId ?? undefined },
+        userLaneInventory(configured ?? []),
+      );
+      return { undo: () => this.updatePins(() => receipt.undo()) };
+    } catch {
+      // degradation-audit: reported - logged below. The previous turn loses its
+      // lanes, so a failed record cannot authorize a pin.
+      this.updatePins(() => this.lanePins?.clearSession(tabId));
+      this.logger.warn('[gateway-chat-bridge] lane pin inventory unavailable');
+      return;
+    }
+  }
+
+  private bindAuthoredTurn(tabId: string, sessionId?: string): void {
+    if (!this.authoredTurns.has(tabId)) return;
+    this.updatePins(() => this.lanePins?.setHostRouteSession(tabId, sessionId));
+  }
+
+  private updatePins(update: () => void): void {
+    try {
+      update();
+    } catch {
+      this.logger.warn('[gateway-chat-bridge] lane pin update failed');
+    }
+  }
+
+  private async runTurn(
+    event: GatewayInboundEvent,
+    onAccepted: () => void,
+  ): Promise<void> {
     if (this.stopped) return;
     const { binding, conversation } = event;
     const route = this.resolveRoute(event);
@@ -392,6 +492,43 @@ export class GatewayChatBridge {
     // path out of this method below marks a terminal state.
     const messageId = event.messageId;
     this.gateway.markInboundTurnState(messageId, 'running');
+
+    const guardTabId = `${GATEWAY_ROUTING_ID_PREFIX}${conversation.id}`;
+    try {
+      await this.requireBotOwnershipGuard().assertNotBotOwned({
+        sessionId: conversation.ptahSessionId ?? null,
+        tabId: guardTabId,
+      });
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged and the sender gets a refusal reply
+      const errorCode =
+        error instanceof Error && 'errorCode' in error
+          ? (error as { errorCode?: unknown }).errorCode
+          : undefined;
+      const reason =
+        errorCode === 'BOT_POLICY_UNAVAILABLE'
+          ? 'BOT_POLICY_UNAVAILABLE'
+          : 'BOT_SESSION_OWNED';
+      const reply =
+        reason === 'BOT_POLICY_UNAVAILABLE'
+          ? 'Ptah could not verify session ownership. Please try again.'
+          : 'This session belongs to a bot conversation and cannot be modified from the gateway.';
+      this.logger.warn(
+        '[gateway-chat-bridge] inbound turn refused for bot-owned session',
+        {
+          conversationId: String(conversation.id),
+          reason,
+        },
+      );
+      await this.failTurnBeforeSession(
+        route,
+        messageId,
+        reply,
+        'bot-session-owned',
+        reason,
+      );
+      return;
+    }
 
     const resolved = resolveEffectiveWorkspaceRoot({
       conversationRoot: conversation.workspaceRoot,
@@ -438,7 +575,7 @@ export class GatewayChatBridge {
       await this.gateway.completeOutboundTurn(route.conversationKey);
     };
 
-    const tabId = `${GATEWAY_TAB_PREFIX}${conversation.id}`;
+    const tabId = `${GATEWAY_ROUTING_ID_PREFIX}${conversation.id}`;
     this.activeRoutes.set(tabId, route);
     let sessionToEnd: string | null = conversation.ptahSessionId ?? null;
 
@@ -568,12 +705,19 @@ export class GatewayChatBridge {
       return;
     }
     const { sdkContext, provider } = prepared;
+    if (typeof event.message.userAuthoredText === 'string')
+      this.authoredTurns.add(tabId);
 
     // How this turn ended, for the Gateway tab (TASK_2026_271 #7). Set at
     // each failure site below; `null` at the end means success.
     let turnFailure: string | null = null;
 
     const turnWork = async (): Promise<void> => {
+      let openedStream = false;
+      const streamOpened = () => {
+        openedStream = true;
+        onAccepted();
+      };
       try {
         const stream = await this.openStream(
           conversation,
@@ -583,7 +727,9 @@ export class GatewayChatBridge {
           sdkContext,
           provider,
           boundIdentity,
+          cancellation,
         );
+        streamOpened();
         if (cancellation.cancelled) return;
         sessionToEnd =
           (await this.pumpStream(
@@ -622,10 +768,15 @@ export class GatewayChatBridge {
           provider,
           cancellation,
           boundIdentity,
+          streamOpened,
         );
         if (recovered.ok) {
           sessionToEnd = recovered.sessionId ?? sessionToEnd;
         } else if (!cancellation.cancelled) {
+          if (!openedStream && conversation.ptahSessionId) {
+            // No replacement accepted the send. The persisted session is still current.
+            this.bindAuthoredTurn(tabId, conversation.ptahSessionId);
+          }
           this.logger.error(
             '[gateway-chat-bridge] turn failed',
             error instanceof Error ? error : new Error(String(error)),
@@ -652,6 +803,8 @@ export class GatewayChatBridge {
     let timedOut = false;
     const watchdog = new Promise<void>((resolve) => {
       watchdogTimer = setTimeout(() => {
+        // The provider may already have accepted the prompt.
+        onAccepted();
         timedOut = true;
         cancellation.cancelled = true;
         resolve();
@@ -674,6 +827,7 @@ export class GatewayChatBridge {
         );
       }
     } finally {
+      this.authoredTurns.delete(tabId);
       if (watchdogTimer) {
         clearTimeout(watchdogTimer);
       }
@@ -807,6 +961,7 @@ export class GatewayChatBridge {
     sdkContext: SdkSessionContext,
     provider: TurnProvider,
     boundIdentity: SessionRuntimeIdentity | undefined,
+    cancellation: TurnCancellation,
   ): Promise<AsyncIterable<FlatStreamEventUnion>> {
     const persistedId = conversation.ptahSessionId;
     const canResume =
@@ -832,7 +987,10 @@ export class GatewayChatBridge {
           resumeConfig,
         );
       } catch (error: unknown) {
-        if (blocksGatewayResumeFallback(boundIdentity)) {
+        if (
+          cancellation.cancelled ||
+          blocksGatewayResumeFallback(boundIdentity)
+        ) {
           throw error;
         }
         this.logger.warn(
@@ -874,6 +1032,7 @@ export class GatewayChatBridge {
     sdkContext: SdkSessionContext,
     provider: TurnProvider,
   ): Promise<AsyncIterable<FlatStreamEventUnion>> {
+    this.bindAuthoredTurn(tabId);
     return this.agentAdapter.startChatSession({
       tabId,
       prompt: body,
@@ -916,7 +1075,6 @@ export class GatewayChatBridge {
     cancellation: TurnCancellation,
   ): Promise<string | null> {
     let eventCount = 0;
-    let sessionUuidBound = false;
     let resolvedSessionId: string | null = null;
     const text = new GatewayTurnText();
 
@@ -930,9 +1088,13 @@ export class GatewayChatBridge {
         // the next dequeued turn owns the conversation exclusively.
         if (cancellation.cancelled) break;
         eventCount++;
-        if (!sessionUuidBound && event.sessionId && event.sessionId !== tabId) {
-          sessionUuidBound = true;
+        if (
+          event.sessionId &&
+          event.sessionId !== tabId &&
+          event.sessionId !== resolvedSessionId
+        ) {
           resolvedSessionId = event.sessionId;
+          this.bindAuthoredTurn(tabId, event.sessionId);
           this.bindSession(conversation, event.sessionId);
         }
         if (event.eventType === 'message_start') {
@@ -977,6 +1139,7 @@ export class GatewayChatBridge {
     provider: TurnProvider,
     cancellation: TurnCancellation,
     boundIdentity: SessionRuntimeIdentity | undefined,
+    onAccepted: () => void,
   ): Promise<{ ok: boolean; sessionId: string | null }> {
     // Turn already watchdog-terminated — do not start a stray retry session or
     // touch the next turn's conversation state.
@@ -1005,6 +1168,7 @@ export class GatewayChatBridge {
         sdkContext,
         provider,
       );
+      onAccepted();
       if (cancellation.cancelled) return { ok: false, sessionId: null };
       const sessionId = await this.pumpStream(
         stream,

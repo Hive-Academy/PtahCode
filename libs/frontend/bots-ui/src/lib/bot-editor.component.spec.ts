@@ -1,9 +1,23 @@
 import { OverlayContainer } from '@angular/cdk/overlay';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  RpcResult,
+  VSCodeService,
+} from '@ptah-extension/core';
 import { PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
-import type { BotRecord, BotsWriteResult } from '@ptah-extension/shared';
+import type {
+  BotConversation,
+  BotRecord,
+  BotRun,
+  BotsRunsResult,
+  BotsStartResult,
+  BotsStatusResult,
+  BotsTranscriptResult,
+  BotsWriteResult,
+} from '@ptah-extension/shared';
+import { BotConversationStore } from './bot-conversation.store';
 import { BotsClient } from './bots-client';
 import { BotsStore } from './bots.store';
 import { BotEditorComponent } from './bot-editor.component';
@@ -72,6 +86,22 @@ describe('Bot editor', () => {
     ReturnType<BotsClient['uploadAvatar']>,
     Parameters<BotsClient['uploadAvatar']>
   >();
+  const start = jest.fn<
+    ReturnType<BotsClient['start']>,
+    Parameters<BotsClient['start']>
+  >();
+  const status = jest.fn<
+    ReturnType<BotsClient['status']>,
+    Parameters<BotsClient['status']>
+  >();
+  const runs = jest.fn<
+    ReturnType<BotsClient['runs']>,
+    Parameters<BotsClient['runs']>
+  >();
+  const transcript = jest.fn<
+    ReturnType<BotsClient['transcript']>,
+    Parameters<BotsClient['transcript']>
+  >();
   beforeEach(() => {
     jest.resetAllMocks();
     get.mockResolvedValue(
@@ -89,11 +119,35 @@ describe('Bot editor', () => {
       success({ ...record, revision: 5, enabled: false }),
     );
     archive.mockResolvedValue(success({ ...record, archivedAt: 20 }));
+    runs.mockResolvedValue(
+      new RpcResult<BotsRunsResult>(true, {
+        runs: [],
+        links: [],
+        nextCursor: null,
+      }),
+    );
+    transcript.mockResolvedValue(
+      new RpcResult<BotsTranscriptResult>(true, {
+        entries: [],
+        nextCursor: null,
+      }),
+    );
     TestBed.configureTestingModule({
       providers: [
         {
           provide: BotsClient,
-          useValue: { get, update, setEnabled, restore, archive, uploadAvatar },
+          useValue: {
+            get,
+            update,
+            setEnabled,
+            restore,
+            archive,
+            uploadAvatar,
+            start,
+            status,
+            runs,
+            transcript,
+          },
         },
         { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
         {
@@ -106,7 +160,10 @@ describe('Bot editor', () => {
     });
     store = TestBed.inject(BotsStore);
   });
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    TestBed.inject(BotConversationStore).clear();
+    jest.restoreAllMocks();
+  });
   async function setup(value = record) {
     get.mockResolvedValue(
       new RpcResult(true, {
@@ -193,6 +250,11 @@ describe('Bot editor', () => {
         expect(fixture.nativeElement.textContent).toContain(
           'Could not complete the action',
         );
+        // Desktop can save, so the alert keeps its save retry.
+        expect(fixture.nativeElement.textContent).toContain(
+          'Your changes are still here.',
+        );
+        expect(button(fixture.nativeElement, 'Retry save')).toBeTruthy();
       }
     },
   );
@@ -348,6 +410,17 @@ describe('Bot editor', () => {
     );
     expect(button(root, 'Save').disabled).toBe(true);
   });
+  it('offers every conflict choice on desktop', async () => {
+    const fixture = await conflict();
+    const root: HTMLElement = fixture.nativeElement;
+    for (const label of [
+      'Compare with revision 5',
+      'Save mine as revision 6',
+      'Discard mine and load revision 5',
+      'Edit mine',
+    ])
+      expect(button(root, label)).toBeTruthy();
+  });
   it('loads latest only on the explicit discard choice', async () => {
     const fixture = await conflict();
     button(fixture.nativeElement, 'Discard mine and load revision 5').click();
@@ -462,6 +535,131 @@ describe('Bot editor', () => {
     expect(store.draft()?.definition.avatar).toBeUndefined();
     expect(uploadAvatar).toHaveBeenCalledTimes(1);
   });
+  it('shows Talk to bot button only when executionAvailable is true and bot is enabled and emits talkRequested', async () => {
+    const fixture = await setup({ ...record, enabled: true });
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="editor-talk-to-bot"]'),
+    ).toBeNull();
+
+    get.mockResolvedValue(
+      new RpcResult(true, {
+        record: { ...record, enabled: true },
+        diagnostics: [],
+        executionAvailable: true,
+      }),
+    );
+    await store.select(record.id);
+    fixture.detectChanges();
+    const talkBtn = fixture.nativeElement.querySelector(
+      '[data-testid="editor-talk-to-bot"]',
+    ) as HTMLButtonElement | null;
+    expect(talkBtn).not.toBeNull();
+    const requested = jest.fn();
+    fixture.componentInstance.talkRequested.subscribe(requested);
+    talkBtn?.click();
+    expect(requested).toHaveBeenCalledWith(record.id);
+  });
+  it('shows Talk to bot for a disabled bot only when the conversation store knows an active conversation', async () => {
+    const makeConv = (
+      overrides: Partial<BotConversation> = {},
+    ): BotConversation => ({
+      id: '00000000-0000-4000-8000-000000000010',
+      botId: record.id,
+      botName: record.name,
+      workspaceRoot: '/work',
+      phase: 'idle',
+      currentRevision: record.revision,
+      activeRun: null,
+      queued: [],
+      activeLink: null,
+      rolloverPrompt: null,
+      lastRolloverFailure: null,
+      ...overrides,
+    });
+    const activeRun: BotRun = {
+      id: '00000000-0000-4000-8000-000000000101',
+      sequence: 1,
+      kind: 'message',
+      source: 'ui',
+      state: 'running',
+      prompt: 'Running',
+      botName: record.name,
+      revision: record.revision,
+      config: null,
+      steersRunId: null,
+      sessionId: 'sdk-1',
+      error: null,
+      queuedAt: 1,
+      startedAt: 2,
+      endedAt: null,
+    };
+
+    get.mockResolvedValue(
+      new RpcResult(true, {
+        record: { ...record, enabled: false },
+        diagnostics: [],
+        executionAvailable: true,
+      }),
+    );
+    await store.select(record.id);
+    const fixture = TestBed.createComponent(BotEditorComponent);
+    fixture.detectChanges();
+
+    const talkBtn = () =>
+      fixture.nativeElement.querySelector(
+        '[data-testid="editor-talk-to-bot"]',
+      ) as HTMLButtonElement | null;
+
+    // No conversation loaded -> hidden.
+    expect(talkBtn()).toBeNull();
+
+    // Idle conversation for this bot -> hidden.
+    const convStore = TestBed.inject(BotConversationStore);
+    const idleConv = makeConv();
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: idleConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: idleConv }),
+    );
+    await convStore.open(record.id, '/work');
+    fixture.detectChanges();
+    expect(talkBtn()).toBeNull();
+
+    // Active conversation for a different bot -> hidden.
+    const otherActiveConv = makeConv({
+      botId: '00000000-0000-4000-8000-000000000099',
+      phase: 'working',
+      activeRun,
+    });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: otherActiveConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: otherActiveConv }),
+    );
+    await convStore.open(otherActiveConv.botId, '/work');
+    fixture.detectChanges();
+    expect(talkBtn()).toBeNull();
+
+    // Active conversation for this disabled bot -> visible and emits talkRequested.
+    const workingConv = makeConv({ phase: 'working', activeRun });
+    start.mockResolvedValueOnce(
+      new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+    );
+    status.mockResolvedValueOnce(
+      new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+    );
+    await convStore.open(record.id, '/work');
+    fixture.detectChanges();
+
+    const btn = talkBtn();
+    expect(btn).not.toBeNull();
+    const requested = jest.fn();
+    fixture.componentInstance.talkRequested.subscribe(requested);
+    btn?.click();
+    expect(requested).toHaveBeenCalledWith(record.id);
+  });
 });
 
 describe('Bot save bar', () => {
@@ -496,5 +694,125 @@ describe('Bot save bar', () => {
     const buttons: NodeListOf<HTMLButtonElement> =
       fixture.nativeElement.querySelectorAll('button');
     expect(buttons[1]?.disabled).toBe(disabled);
+  });
+});
+
+describe('Bot editor on a remote client', () => {
+  let store: BotsStore;
+  const get = jest.fn<
+    ReturnType<BotsClient['get']>,
+    Parameters<BotsClient['get']>
+  >();
+  const update = jest.fn<
+    ReturnType<BotsClient['update']>,
+    Parameters<BotsClient['update']>
+  >();
+  const setEnabled = jest.fn<
+    ReturnType<BotsClient['setEnabled']>,
+    Parameters<BotsClient['setEnabled']>
+  >();
+  const detail = (value: BotRecord) =>
+    new RpcResult(true, {
+      record: value,
+      diagnostics: [],
+      executionAvailable: false as const,
+    });
+  beforeEach(() => {
+    jest.resetAllMocks();
+    get.mockResolvedValue(detail(record));
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: BotsClient, useValue: { get, update, setEnabled } },
+        { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: (method: string) =>
+              method !== 'bots:create' && method !== 'bots:update',
+          },
+        },
+        {
+          provide: PROVIDER_MODELS_LOADER,
+          useValue: {
+            listModels: jest.fn(async () => ({ models: [], totalCount: 0 })),
+          },
+        },
+      ],
+    });
+    store = TestBed.inject(BotsStore);
+  });
+  afterEach(() => {
+    TestBed.inject(BotConversationStore).clear();
+    jest.restoreAllMocks();
+  });
+  async function setup() {
+    await store.select(record.id);
+    const fixture = TestBed.createComponent(BotEditorComponent);
+    fixture.detectChanges();
+    return fixture;
+  }
+  const labels = (root: HTMLElement) =>
+    Array.from(root.querySelectorAll('button'), (b) => b.textContent?.trim());
+  async function toggleEnabled(fixture: Awaited<ReturnType<typeof setup>>) {
+    const checkbox: HTMLInputElement | null =
+      fixture.nativeElement.querySelector('[role="switch"]');
+    if (!checkbox) throw new Error('Missing Enabled checkbox');
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+  it('has no Retry save or "changes are still here" in the error alert', async () => {
+    setEnabled.mockResolvedValue(
+      new RpcResult<BotsWriteResult>(false, undefined, 'Unavailable'),
+    );
+    const fixture = await setup();
+    await toggleEnabled(fixture);
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.textContent).toContain('Could not complete the action');
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain(
+      'The bot request failed. Retry the request.',
+    );
+    expect(root.textContent).not.toContain('Your changes are still here.');
+    expect(labels(root)).not.toContain('Retry save');
+  });
+  describe('after a revision conflict', () => {
+    async function conflicted() {
+      setEnabled.mockResolvedValue(
+        new RpcResult<BotsWriteResult>(
+          false,
+          undefined,
+          'Conflict',
+          'BOT_REVISION_CONFLICT',
+        ),
+      );
+      const fixture = await setup();
+      get.mockResolvedValue(
+        detail({ ...record, revision: 5, instructions: 'Latest' }),
+      );
+      await toggleEnabled(fixture);
+      return fixture;
+    }
+    it('offers only Load latest', async () => {
+      const fixture = await conflicted();
+      const root: HTMLElement = fixture.nativeElement;
+      expect(store.conflict()).not.toBeNull();
+      const conflictLabels = labels(root).filter(
+        (text) =>
+          text?.startsWith('Compare') ||
+          text?.startsWith('Save mine') ||
+          text?.startsWith('Discard mine') ||
+          text === 'Edit mine',
+      );
+      expect(conflictLabels).toEqual(['Discard mine and load revision 5']);
+    });
+    it('does not change state when resubmit is called', async () => {
+      await conflicted();
+      const before = { draft: store.draft(), conflict: store.conflict() };
+      await store.resubmitConflict();
+      expect(store.draft()).toEqual(before.draft);
+      expect(store.conflict()).toEqual(before.conflict);
+      expect(update).not.toHaveBeenCalled();
+    });
   });
 });

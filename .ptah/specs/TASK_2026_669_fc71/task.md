@@ -1,19 +1,18 @@
 ---
 id: TASK_2026_669_fc71
-status: backlog
+status: cancelled
 type: BUGFIX
 title: Prune per-session autopilot write counters
 depends_on: []
-created: "2026-10-14T17:08:12.587Z"
-updated: "2026-11-07T00:00:00.000Z"
+created: '2026-10-14T17:08:12.587Z'
+updated: '2026-12-29T13:15:08.463Z'
 description: >-
-  The renderer AutopilotStateService keeps a per-session write counter that is never deleted when a
-  session ends (PR #725 review, Moderate). Prune it and add a spec.
+  The renderer AutopilotStateService keeps a per-session write counter that is
+  never deleted when a session ends (PR #725 review, Moderate). Prune it and add
+  a spec.
 estimate: XS
 labels:
   - follow-up
-relates_to:
-  - TASK_2026_655_handoff
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

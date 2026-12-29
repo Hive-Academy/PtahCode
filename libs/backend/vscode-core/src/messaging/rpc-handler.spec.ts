@@ -62,33 +62,45 @@ describe('RpcHandler.handleMessage — RpcUserError handling', () => {
   });
 
   it.each([
-    ['approved-exception', 'setup-tools-off', { cause: 'approved-exception', blockingCell: 'setup-tools-off' }],
+    [
+      'approved-exception',
+      'setup-tools-off',
+      { cause: 'approved-exception', blockingCell: 'setup-tools-off' },
+    ],
     ['signed-out', undefined, { cause: 'signed-out' }],
     ['invalid-cause', 'enhancement', { blockingCell: 'enhancement' }],
     ['not-installed', 'invalid-cell', { cause: 'not-installed' }],
     [{ message: 'private detail' }, ['memory-curator'], {}],
-  ])('serializes only valid background refusal details (%p, %p)', async (cause, blockingCell, details) => {
-    handler.registerMethod('wizard:set-setup-model', async () => {
-      throw Object.assign(new RpcUserError('Pin refused', 'MODEL_NOT_AVAILABLE'), {
-        [BACKGROUND_PIN_SAVE_REFUSAL]: true,
-        cause,
-        blockingCell,
-        providerData: { detail: 'private detail' },
+  ])(
+    'serializes only valid background refusal details (%p, %p)',
+    async (cause, blockingCell, details) => {
+      handler.registerMethod('wizard:set-setup-model', async () => {
+        throw Object.assign(
+          new RpcUserError('Pin refused', 'MODEL_NOT_AVAILABLE'),
+          {
+            [BACKGROUND_PIN_SAVE_REFUSAL]: true,
+            cause,
+            blockingCell,
+            providerData: { detail: 'private detail' },
+          },
+        );
       });
-    });
 
-    await expect(handler.handleMessage({
-      method: 'wizard:set-setup-model',
-      params: {},
-      correlationId: 'setup-pin',
-    })).resolves.toStrictEqual({
-      success: false,
-      error: 'Pin refused',
-      errorCode: 'MODEL_NOT_AVAILABLE',
-      correlationId: 'setup-pin',
-      ...details,
-    });
-  });
+      await expect(
+        handler.handleMessage({
+          method: 'wizard:set-setup-model',
+          params: {},
+          correlationId: 'setup-pin',
+        }),
+      ).resolves.toStrictEqual({
+        success: false,
+        error: 'Pin refused',
+        errorCode: 'MODEL_NOT_AVAILABLE',
+        correlationId: 'setup-pin',
+        ...details,
+      });
+    },
+  );
 
   it('ignores generic cause and blockingCell on an unmarked user error', async () => {
     handler.registerMethod('session:list', async () => {
@@ -98,17 +110,152 @@ describe('RpcHandler.handleMessage — RpcUserError handling', () => {
       });
     });
 
-    await expect(handler.handleMessage({
-      method: 'session:list',
-      params: {},
-      correlationId: 'ordinary-error',
-    })).resolves.toStrictEqual({
+    await expect(
+      handler.handleMessage({
+        method: 'session:list',
+        params: {},
+        correlationId: 'ordinary-error',
+      }),
+    ).resolves.toStrictEqual({
       success: false,
       error: 'Sign in first',
       errorCode: 'AUTH_REQUIRED',
       correlationId: 'ordinary-error',
     });
   });
+
+  it('accepts the admin prefix but has no built-in remote access handler', async () => {
+    const message = {
+      method: 'remoteAccess:getStatus',
+      params: {},
+      correlationId: 'desktop',
+    };
+    expect((await handler.handleMessage(message)).success).toBe(false);
+    handler.registerMethod(message.method, async () => 'stopped');
+    expect(await handler.handleMessage(message)).toMatchObject({
+      success: true,
+      data: 'stopped',
+    });
+  });
+
+  it('keeps redacted refusals out of diagnostics while preserving the error code', async () => {
+    const method = 'session:list';
+    const correlationId = 'r-1';
+    handler.registerMethod(method, async () => {
+      throw new RpcUserError('secret 1234-4567', 'REMOTE_FORBIDDEN');
+    });
+    const response = await handler.handleMessage(
+      { method, correlationId, params: { token: 'private-token' } },
+      { diagnostics: 'redacted' },
+    );
+    expect(response).toMatchObject({
+      success: false,
+      correlationId,
+      errorCode: 'REMOTE_FORBIDDEN',
+    });
+    expect(logger.debug).toHaveBeenCalledWith(
+      'RpcHandler: Handling method "session:list"',
+      { correlationId },
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      'RpcHandler: Method "session:list" returned user error',
+      { correlationId },
+    );
+    expect(
+      JSON.stringify([
+        logger.debug.mock.calls,
+        logger.warn.mock.calls,
+        response,
+      ]),
+    ).not.toMatch(/1234-4567|private-token/);
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('reports only the sanitized error and original frames for redacted exceptions', async () => {
+    const method = 'session:list';
+    const correlationId = 'r-2';
+    const original = new TypeError('private-token\n    at 1234-4567');
+    const frame = '    at list (session.ts:1:2)';
+    original.stack = original.toString() + '\n' + frame;
+    handler.registerMethod(method, async () => {
+      throw original;
+    });
+    const response = await handler.handleMessage(
+      { method, correlationId, params: { secret: 'private-param' } },
+      { diagnostics: 'redacted' },
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      'RpcHandler: Method "session:list" failed',
+      { correlationId, errorName: 'TypeError' },
+    );
+    expect(
+      JSON.stringify([
+        logger.debug.mock.calls,
+        logger.error.mock.calls,
+        response,
+      ]),
+    ).not.toMatch(/private-|1234-4567/);
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'TypeError',
+        message: 'Remote RPC handler failed: session:list',
+        stack: 'TypeError: Remote RPC handler failed: session:list\n' + frame,
+      }),
+      { errorSource: 'rpc-handler', extra: { method, correlationId } },
+    );
+    expect(original.message).toContain('private-token');
+  });
+
+  it.each(['default', 'redacted'] as const)(
+    'redacts space methods and does not report them (%s diagnostics)',
+    async (diagnostics) => {
+      const original = new TypeError('private-key in a message');
+      original.name = 'private-name';
+      handler.registerMethod('space:saveConnection', async () => {
+        throw original;
+      });
+      handler.registerMethod('space:listConnections', async () => {
+        throw new RpcUserError('private-refusal', 'INVALID_PARAMS');
+      });
+      const failed = await handler.handleMessage(
+        {
+          method: 'space:saveConnection',
+          correlationId: 's-1',
+          params: { key: 'private-key' },
+        },
+        { diagnostics },
+      );
+      const refused = await handler.handleMessage(
+        {
+          method: 'space:listConnections',
+          correlationId: 's-2',
+          params: { key: 'private-key' },
+        },
+        { diagnostics },
+      );
+      expect(failed).toEqual({
+        success: false,
+        error: 'RPC handler failed: space:saveConnection',
+        correlationId: 's-1',
+      });
+      expect(refused).toEqual({
+        success: false,
+        error: 'RPC refused',
+        errorCode: 'INVALID_PARAMS',
+        correlationId: 's-2',
+      });
+      expect(logger.error.mock.calls).toEqual([
+        [
+          'RpcHandler: Method "space:saveConnection" failed',
+          { correlationId: 's-1' },
+        ],
+      ]);
+      expect(
+        JSON.stringify([logger.debug.mock.calls, logger.warn.mock.calls]),
+      ).not.toContain('private');
+      expect(captureException).not.toHaveBeenCalled();
+    },
+  );
 
   it('still reports plain Errors to Sentry', async () => {
     handler.registerMethod('session:list', async () => {

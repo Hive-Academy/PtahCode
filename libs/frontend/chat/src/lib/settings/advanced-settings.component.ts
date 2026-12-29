@@ -4,6 +4,7 @@ import {
   ElementRef,
   Injector,
   afterNextRender,
+  computed,
   effect,
   inject,
   output,
@@ -22,6 +23,7 @@ import {
   type AdvancedSettingGroupId,
 } from '@ptah-extension/shared';
 import { AdvancedSettingsGroupComponent } from './advanced/advanced-settings-group.component';
+import { EmbeddingProviderComponent } from './embedding-provider.component';
 import { AdvancedOverviewStore } from './advanced/advanced-overview.store';
 import { VscodeLmConfigComponent } from './pro-features/vscode-lm-config.component';
 import { McpPortConfigComponent } from './pro-features/mcp-port-config.component';
@@ -29,6 +31,9 @@ import { ClaudeBuiltinsConfigComponent } from './pro-features/claude-builtins-co
 import { AgentBehaviourSectionComponent } from './pro-features/agent-behaviour-section.component';
 import { OutputStyleConfigComponent } from './output-style/output-style-config.component';
 import { SettingsSaveFeedbackService } from './feedback/settings-save-feedback.service';
+import { DesktopOnlyNoticeComponent } from './shared/desktop-only-notice.component';
+import { RemoteAccessSectionComponent } from './advanced/remote-access/remote-access-section.component';
+import { RemoteAccessRemoteHintComponent } from './advanced/remote-access/remote-access-remote-hint.component';
 import {
   DatabaseBackup,
   Download,
@@ -90,6 +95,10 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
     ClaudeBuiltinsConfigComponent,
     VscodeLmConfigComponent,
     AdvancedSettingsGroupComponent,
+    RemoteAccessSectionComponent,
+    RemoteAccessRemoteHintComponent,
+    EmbeddingProviderComponent,
+    DesktopOnlyNoticeComponent,
     PtahButtonDirective,
     PtahInlineConfirmComponent,
     PtahDisclosureComponent,
@@ -133,8 +142,16 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
               edgePadding="trim"
               data-testid="data-backup-row"
             >
-              <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]" data-testid="data-actions">
-                @if (confirmingImport()) {
+              <div
+                class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]"
+                data-testid="data-actions"
+              >
+                @if (!canTransfer()) {
+                  <ptah-desktop-only-notice
+                    text="Export or import settings in the desktop app."
+                    data-testid="data-desktop-only"
+                  />
+                } @else if (confirmingImport()) {
                   <ptah-inline-confirm
                     message="Replace your settings from a file?"
                     ariaLabel="Confirm import settings"
@@ -148,8 +165,9 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                     data-testid="import-confirm"
                   />
                   <span id="import-confirm-detail" class="sr-only">
-                    Import replaces your current settings, API keys and preferences
-                    with the contents of a settings export file you choose next.
+                    Import replaces your current settings, API keys and
+                    preferences with the contents of a settings export file you
+                    choose next.
                   </span>
                 } @else {
                   <button
@@ -161,7 +179,11 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                     (click)="exportSettings()"
                     aria-label="Export settings"
                   >
-                    <lucide-angular [img]="DownloadIcon" class="size-[var(--ptah-icon-sm)]" aria-hidden="true" />
+                    <lucide-angular
+                      [img]="DownloadIcon"
+                      class="size-[var(--ptah-icon-sm)]"
+                      aria-hidden="true"
+                    />
                     Export settings
                   </button>
                   <button
@@ -174,7 +196,11 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                     (click)="requestImport()"
                     aria-label="Import settings"
                   >
-                    <lucide-angular [img]="UploadIcon" class="size-[var(--ptah-icon-sm)]" aria-hidden="true" />
+                    <lucide-angular
+                      [img]="UploadIcon"
+                      class="size-[var(--ptah-icon-sm)]"
+                      aria-hidden="true"
+                    />
                     Import settings
                   </button>
                 }
@@ -189,6 +215,25 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
       <ptah-mcp-port-config />
       <ptah-claude-builtins-config />
       <ptah-vscode-lm-config (modelChanged)="modelChanged.emit()" />
+
+      <!-- Remote access (TASK_2026_2458 P1, design 3.0): one section, outside the Fine-tuning groups. The guard runs
+           before the component exists: a remote client gets the static hint and never sends a status request; the
+           VS Code webview shows neither. -->
+      @if (isRemoteClient) {
+        <section
+          data-glass-surface="content"
+          data-testid="remote-access-section"
+        >
+          <ptah-remote-access-remote-hint />
+        </section>
+      } @else if (isElectron) {
+        <section
+          data-glass-surface="content"
+          data-testid="remote-access-section"
+        >
+          <ptah-remote-access-setting />
+        </section>
+      }
 
       <!-- Fine-tuning (TASK_2026_658): one closed row per upkeep group. A group loads in its own chunk only when
            its row is opened (the closed body is hidden, so its viewport trigger cannot fire before). -->
@@ -206,7 +251,9 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
             class="flex flex-col divide-y divide-base-content/10 border-y border-base-content/10"
             data-testid="fine-tuning-details"
           >
-            <span data-testid="fine-tuning-summary" class="sr-only">Fine-tuning</span>
+            <span data-testid="fine-tuning-summary" class="sr-only"
+              >Fine-tuning</span
+            >
             @for (group of fineTuningGroups; track group.id) {
               <ptah-disclosure
                 class="py-[var(--ptah-gap-controls)]"
@@ -220,6 +267,13 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                 >
                 <div class="pt-[var(--ptah-gap-controls)]">
                   @defer (on viewport) {
+                    @if (
+                      group.id === 'memory-upkeep' &&
+                      isElectron &&
+                      !isRemoteClient
+                    ) {
+                      <ptah-embedding-provider />
+                    }
                     <ptah-advanced-settings-group
                       [groupId]="group.id"
                       [contentSurface]="false"
@@ -244,6 +298,7 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
 export class AdvancedSettingsComponent {
   private readonly rpcService = inject(ClaudeRpcService);
   private readonly vscodeService = inject(VSCodeService);
+  protected readonly isElectron = this.vscodeService.isElectron;
   private readonly injector = inject(Injector);
   /** The page toast: the import's own result is said there (D15). */
   private readonly feedback = inject(SettingsSaveFeedbackService);
@@ -254,6 +309,17 @@ export class AdvancedSettingsComponent {
   protected readonly UploadIcon = Upload;
   protected readonly SlidersIcon = SlidersHorizontal;
   protected readonly DataIcon = DatabaseBackup;
+
+  /** Remote access guard (design 3.0): a paired browser also reports Electron, so it is checked first. */
+  protected readonly isRemoteClient = this.vscodeService.isRemoteClient;
+
+  /** Both file actions open a dialog on the host, so a remote client gets the notice instead of the buttons. */
+  protected readonly canTransfer = computed(() =>
+    (this.isElectron
+      ? ['settings:export', 'settings:import']
+      : ['command:execute']
+    ).every((method) => this.vscodeService.isAvailableRemotely(method)),
+  );
 
   /** VS Code LM model changes can change which CLIs are usable (#84). */
   readonly modelChanged = output<void>();
@@ -288,7 +354,11 @@ export class AdvancedSettingsComponent {
           'setup',
           found
             ? { value: 'Ready', meta: 'Claude Code found', tone: 'ok' }
-            : { value: 'Check needed', meta: 'Claude Code not found', tone: 'warn' },
+            : {
+                value: 'Check needed',
+                meta: 'Claude Code not found',
+                tone: 'warn',
+              },
         );
       });
     });
@@ -299,7 +369,7 @@ export class AdvancedSettingsComponent {
    * Uses platform-aware RPC: command:execute for VS Code, settings:export for Electron.
    */
   async exportSettings(): Promise<void> {
-    if (this.isExporting()) return;
+    if (this.isExporting() || !this.canTransfer()) return;
     this.isExporting.set(true);
     try {
       if (this.vscodeService.isElectron) {
@@ -316,7 +386,7 @@ export class AdvancedSettingsComponent {
 
   /** Opens the inline import confirm (A9, S-confirm). */
   requestImport(): void {
-    this.confirmingImport.set(true);
+    if (this.canTransfer()) this.confirmingImport.set(true);
   }
 
   /**
@@ -338,7 +408,7 @@ export class AdvancedSettingsComponent {
    * Electron. The outcome is the page toast, only from this write's own result (D15).
    */
   async importSettings(): Promise<void> {
-    if (this.isImporting()) return;
+    if (this.isImporting() || !this.canTransfer()) return;
     this.confirmingImport.set(false);
     this.isImporting.set(true);
     try {
@@ -355,9 +425,15 @@ export class AdvancedSettingsComponent {
             !errors.some((entry) => KEYED_IMPORT_ERROR.test(entry))
           ) {
             // N4: only a file the host rejected as a whole (empty, malformed, not an export) blames the file.
-            this.feedback.announce('The file is not a Ptah settings export.', 'alert');
+            this.feedback.announce(
+              'The file is not a Ptah settings export.',
+              'alert',
+            );
           } else if (errors.length > 0) {
-            this.feedback.announce('Some settings could not be imported.', 'alert');
+            this.feedback.announce(
+              'Some settings could not be imported.',
+              'alert',
+            );
           } else {
             this.feedback.announce('Settings imported.', 'status');
           }

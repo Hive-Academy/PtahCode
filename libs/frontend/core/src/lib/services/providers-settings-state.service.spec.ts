@@ -47,6 +47,8 @@ const eligibility = {
     },
     'memory-curator': {},
     enhancement: {},
+    intern: {},
+    'voice-refiner': {},
   },
   facts: {
     'copilot-cli': {
@@ -64,6 +66,8 @@ const eligibility = {
     },
     'memory-curator': null,
     enhancement: null,
+    intern: null,
+    'voice-refiner': null,
   },
 } as const satisfies BackgroundEligibilityResult;
 
@@ -287,9 +291,307 @@ describe('ProvidersSettingsStateService', () => {
   });
   afterEach(() => TestBed.resetTestingModule());
 
+  it.each([
+    'open',
+    'refresh',
+    'refreshEnhancement',
+    'refreshIntern',
+    'refreshVoiceRefiner',
+    'refreshCliModels',
+    'redetectClis',
+  ] as const)(
+    'requests only permitted preference keys remotely through %s',
+    async (method) => {
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(true);
+      handlers.set('agent:detectClis', async () => success({ clis: [] }));
+      await service[method]();
+      expect(
+        call.mock.calls
+          .filter(([name]) => name === 'settings:get')
+          .map(([, params]) => (params as { key: string }).key),
+      ).toEqual([]);
+      // This facade needs no permitted preference keys; canvas.maxRunningSessions is owned by its settings field.
+      for (const section of [
+        service.enhancement(),
+        service.intern(),
+        service.voiceRefiner(),
+      ]) {
+        expect(section.status).toBe('unloaded');
+        expect(section.error).toBeNull();
+      }
+      expect(service.cliModels().status).toBe('unloaded');
+      expect(service.cliModels().error).toBeNull();
+      if (method === 'redetectClis') {
+        expect(call).toHaveBeenCalledWith('ptahCli:list', {}, undefined);
+        expect(service.cliRedetecting()).toBe(false);
+      }
+    },
+  );
+
+  it('still reads ptahCliAgents on desktop', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(false);
+    await service.refreshCliModels();
+    expect(call).toHaveBeenCalledWith(
+      'settings:get',
+      { key: 'ptahCliAgents' },
+      undefined,
+    );
+    expect(service.cliModels().status).toBe('ready');
+  });
+
+  it('excludes skipped remote sections from readiness after a verified remote commit', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const reviewed = await context();
+    handlers.set('provider:setModelTier', async () =>
+      success({ success: true }),
+    );
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: 'm1', opus: null, haiku: null }),
+    );
+    await service.saveSettings(
+      {
+        tiers: [
+          {
+            providerId: 'anthropic',
+            tier: 'sonnet',
+            modelId: 'm1',
+            scope: 'global',
+          },
+        ],
+      },
+      reviewed,
+    );
+    expect(service.enhancement().status).toBe('unloaded');
+    expect(service.intern().status).toBe('unloaded');
+    expect(service.voiceRefiner().status).toBe('unloaded');
+    expect(service.cliModels().status).toBe('unloaded');
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: false,
+      message: null,
+    });
+  });
+
+  it('keeps the refresh warning when a loaded tier view fails to refresh after a remote commit', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const reviewed = await context();
+    handlers.set('provider:setModelTier', async () =>
+      success({ success: true }),
+    );
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: 'm1', opus: null, haiku: null }),
+    );
+    await service.refreshTiers({ providerId: 'anthropic', scope: 'global' });
+    expect(service.tiers().status).toBe('ready');
+    let reads = 0;
+    handlers.set('provider:getModelTiers', async () => {
+      reads += 1;
+      // First read verifies the saved tier; second read is the post-commit refresh.
+      if (reads === 1)
+        return success({ sonnet: 'm1', opus: null, haiku: null });
+      return new RpcResult(false, undefined, 'raw failure');
+    });
+    await service.saveSettings(
+      {
+        tiers: [
+          {
+            providerId: 'anthropic',
+            tier: 'sonnet',
+            modelId: 'm1',
+            scope: 'global',
+          },
+        ],
+      },
+      reviewed,
+    );
+    expect(reads).toBe(2);
+    expect(service.tiers().status).toBe('error');
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: true,
+      message: 'Some settings could not be refreshed. Retry those sections.',
+    });
+  });
+
+  it('ignores a tier read started while a remote refresh without tiers is pending (both settle orders)', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const reviewed = await context();
+    handlers.set('config:model-switch', async () => success({ success: true }));
+    handlers.set('config:model-get', async () =>
+      success({ model: 'claude-sonnet-4-6', source: 'user' }),
+    );
+    let releaseEffort!: () => void;
+    let effortStartedResolve!: () => void;
+    let effortStarted = new Promise<void>((r) => (effortStartedResolve = r));
+    handlers.set('config:effort-get', () => {
+      effortStartedResolve();
+      return new Promise((resolve) => {
+        releaseEffort = () =>
+          resolve(success({ effort: 'medium', source: 'user' }));
+      });
+    });
+    let releaseTiers!: () => void;
+    handlers.set(
+      'provider:getModelTiers',
+      () =>
+        new Promise((resolve) => {
+          releaseTiers = () =>
+            resolve(success({ sonnet: 'm1', opus: null, haiku: null }));
+        }),
+    );
+
+    const savePromise = service.saveSettings(
+      { model: { model: 'claude-sonnet-4-6', applyTo: 'global' } },
+      reviewed,
+    );
+    await effortStarted;
+    const tierPromise = service.refreshTiers({
+      providerId: 'anthropic',
+      scope: 'global',
+    });
+    // Order 1: refresh settles before the separately started tier read settles.
+    releaseEffort();
+    await savePromise;
+
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: false,
+      message: null,
+    });
+    releaseTiers();
+    await tierPromise;
+    expect(service.tiers().status).toBe('ready');
+
+    // Order 2: with no tierRequest captured at refresh start (cleared via provider switch/reset),
+    // wait: now tierRequest IS set, so reset state and test tier read failing before refresh settles.
+    // Specifically: if a separate tier read fails while a refresh without tiers is still pending,
+    // wait: in a fresh service without tierRequest, start refresh, start failing refreshTiers,
+    // let refreshTiers fail first, then let refresh settle.
+    effortStarted = new Promise<void>((r) => (effortStartedResolve = r));
+    (service as unknown as { tierRequest: null }).tierRequest = null;
+    handlers.set(
+      'provider:getModelTiers',
+      () =>
+        new Promise((resolve) => {
+          releaseTiers = () =>
+            resolve(new RpcResult(false, undefined, 'raw failure'));
+        }),
+    );
+    const save2 = service.saveSettings(
+      { model: { model: 'claude-sonnet-4-6', applyTo: 'global' } },
+      reviewed,
+    );
+    await effortStarted;
+    const tier2 = service.refreshTiers({
+      providerId: 'anthropic',
+      scope: 'global',
+    });
+    releaseTiers();
+    await tier2;
+    releaseEffort();
+    await save2;
+
+    expect(service.tiers().status).toBe('error');
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: false,
+      message: null,
+    });
+  });
+
+  it('ignores a provider switch tier read started while a remote refresh with tiers is pending', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    const reviewed = await context();
+    handlers.set('provider:setModelTier', async () =>
+      success({ success: true }),
+    );
+    handlers.set('provider:getModelTiers', async () =>
+      success({ sonnet: 'm1', opus: null, haiku: null }),
+    );
+    await service.refreshTiers({ providerId: 'anthropic', scope: 'global' });
+
+    let reads = 0;
+    let releaseOpenAi!: () => void;
+    handlers.set('provider:getModelTiers', (params) => {
+      reads += 1;
+      const providerId = (params as { providerId?: string } | undefined)
+        ?.providerId;
+      if (providerId === 'openai') {
+        return new Promise((resolve) => {
+          releaseOpenAi = () =>
+            resolve(success({ sonnet: 'gpt-4o', opus: null, haiku: null }));
+        });
+      }
+      return Promise.resolve(
+        success({ sonnet: 'm1', opus: null, haiku: null }),
+      );
+    });
+
+    let releaseEffort!: () => void;
+    let effortStartedResolve!: () => void;
+    const effortStarted = new Promise<void>((r) => (effortStartedResolve = r));
+    handlers.set('config:effort-get', () => {
+      effortStartedResolve();
+      return new Promise((resolve) => {
+        releaseEffort = () =>
+          resolve(success({ effort: 'medium', source: 'user' }));
+      });
+    });
+
+    const savePromise = service.saveSettings(
+      {
+        tiers: [
+          {
+            providerId: 'anthropic',
+            tier: 'sonnet',
+            modelId: 'm1',
+            scope: 'global',
+          },
+        ],
+      },
+      reviewed,
+    );
+    await effortStarted;
+    const switchPromise = service.refreshTiers({
+      providerId: 'openai',
+      scope: 'global',
+    });
+    releaseEffort();
+    await savePromise;
+
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      refreshFailed: false,
+      message: null,
+    });
+    releaseOpenAi();
+    await switchPromise;
+    expect(service.tiers().status).toBe('ready');
+  });
+
   it('loads workspace eligibility on open and refreshes it after a settings commit', async () => {
+    const eligibilityRefresh = jest.spyOn(
+      service,
+      'refreshBackgroundEligibility',
+    );
     expect(service.backgroundEligibility().status).toBe('unloaded');
     await service.open();
+    // Open and save deliberately do not await advisory eligibility reads.
+    expect(eligibilityRefresh).toHaveBeenCalledTimes(1);
+    await eligibilityRefresh.mock.results[0].value;
     expect(call).toHaveBeenCalledWith(
       'provider:getBackgroundEligibility',
       { workspaceRoot: '/workspace' },
@@ -318,15 +620,23 @@ describe('ProvidersSettingsStateService', () => {
       { enhancement: { timeoutMs: 90000 } },
       await context(),
     );
+    expect(eligibilityRefresh).toHaveBeenCalledTimes(2);
+    await eligibilityRefresh.mock.results[1].value;
     expect(service.backgroundEligibility().data).toBe(refreshed);
   });
 
   it('clears outdated eligibility on refresh failure while retaining the saved pin', async () => {
+    const eligibilityRefresh = jest.spyOn(
+      service,
+      'refreshBackgroundEligibility',
+    );
     const pair = { provider: 'copilot-cli', model: 'saved-model' };
     handlers.set('wizard:get-setup-model', async () =>
       success({ committed: pair, state: { kind: 'set', pair } }),
     );
     await service.open();
+    expect(eligibilityRefresh).toHaveBeenCalledTimes(1);
+    await eligibilityRefresh.mock.results[0].value;
     const pending = deferred<RpcResult<unknown>>();
     handlers.set('provider:getBackgroundEligibility', () => pending.promise);
 
@@ -785,6 +1095,66 @@ describe('ProvidersSettingsStateService', () => {
         ['settings:get', { key: 'skills.enhancement.timeoutMs' }],
       ],
     );
+  });
+
+  it('loads Intern and Voice refiner from their own keys, treating an unset key as absent', async () => {
+    enhancementResponse['training.intern.provider'] = 'ollama';
+    enhancementResponse['training.intern.model'] = 'qwen3:8b';
+    handlers.set('settings:get', async (params) => {
+      const key = (params as { key: string }).key;
+      return success({
+        success: true,
+        value:
+          key in enhancementResponse ? enhancementResponse[key] : undefined,
+      });
+    });
+    await service.refreshIntern();
+    await service.refreshVoiceRefiner();
+    expect(service.intern().data).toEqual({
+      provider: 'ollama',
+      model: 'qwen3:8b',
+    });
+    expect(service.voiceRefiner()).toEqual({
+      status: 'ready',
+      data: {},
+      error: null,
+    });
+  });
+
+  it('fails the Voice refiner section on a non-string value', async () => {
+    enhancementResponse['voice.refiner.provider'] = 42;
+    await service.refreshVoiceRefiner();
+    expect(service.voiceRefiner().status).toBe('error');
+    expect(service.voiceRefiner().data).toBeNull();
+  });
+
+  it('saves Intern and Voice refiner fields to their own keys with readback', async () => {
+    const reviewed = await context();
+    call.mockClear();
+    await service.saveSettings(
+      {
+        intern: { provider: 'ollama', model: ' qwen3:8b ' },
+        voiceRefiner: { provider: '', model: '' },
+      },
+      reviewed,
+    );
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      saved: [
+        'training.intern.provider',
+        'training.intern.model',
+        'voice.refiner.provider',
+        'voice.refiner.model',
+      ],
+    });
+    for (const [key, value] of [
+      ['training.intern.provider', 'ollama'],
+      ['training.intern.model', 'qwen3:8b'],
+      ['voice.refiner.provider', ''],
+      ['voice.refiner.model', ''],
+    ] as const) {
+      expect(call.mock.calls).toContainEqual(['settings:set', { key, value }]);
+    }
   });
 
   it('saves enhancement fields with readback', async () => {
@@ -2242,6 +2612,65 @@ describe('ProvidersSettingsStateService', () => {
         permission: 'ask',
       });
     });
+
+    it('refuses a stale remote reset when the host lowers the row during scope refresh', async () => {
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(true);
+      const manifest = {
+        permissionModes: {
+          plan: { state: 'supported', networkModes: ['allow', 'deny'] },
+          ask: { state: 'supported', networkModes: ['allow', 'deny'] },
+          'auto-edit': { state: 'supported', networkModes: ['allow', 'deny'] },
+          yolo: { state: 'supported', networkModes: ['allow', 'deny'] },
+        },
+        networkModes: {
+          allow: { state: 'supported' },
+          deny: { state: 'supported' },
+        },
+      };
+      persisted = { permission: 'yolo', network: 'allow' };
+      handlers.set('agent:getConfig', async () =>
+        success({
+          cliLaneDefaults: persisted === undefined ? {} : { codex: persisted },
+          detectedClis: [
+            { cli: 'codex', installed: true, messagingMode: 'none', manifest },
+          ],
+        }),
+      );
+      await service.refreshOrchestration();
+      const reviewed = await context();
+      let scopeRefreshCount = 0;
+      const baseScopes = handlers.get('config:getScopes');
+      if (!baseScopes) throw new Error('Expected config:getScopes handler');
+      handlers.set('config:getScopes', async (params) => {
+        scopeRefreshCount += 1;
+        // Host lowers the row while refreshScopes runs inside ProvidersCommitService.run.
+        if (scopeRefreshCount === 1) {
+          persisted = { permission: 'plan', network: 'deny' };
+        }
+        return baseScopes(params);
+      });
+
+      await service.saveSettings(
+        { orchestration: { cliLaneDefaults: { codex: null } } },
+        reviewed,
+      );
+
+      expect(
+        call.mock.calls.filter(([method]) => method === 'agent:setConfig'),
+      ).toHaveLength(0);
+      expect(service.commit()).toMatchObject({
+        status: 'failed',
+        saved: [],
+        unsaved: ['agentOrchestration.cliLaneDefaults.codex'],
+        refreshFailed: false,
+      });
+      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({
+        permission: 'plan',
+        network: 'deny',
+      });
+    });
   });
 
   it('does not claim rollback when auth can have partially written and never stores secrets', async () => {
@@ -3518,24 +3947,32 @@ describe('ProvidersSettingsStateService', () => {
           key: sentinel,
         });
         handlers.set('auth:getApiKeyStatus', async () =>
-          success({ providers: [slot('codex', codex), slot('antigravity', gemini)] }),
+          success({
+            providers: [
+              slot('codex', codex === 'missing' ? 'saved' : 'missing'),
+              slot('antigravity', gemini),
+            ],
+          }),
         );
         handlers.set('auth:getAuthStatus', async () =>
           success({
             codexHome,
             codexAuthenticated: true,
             nativeApiKeyStatus: {
-              'codex-api': { status: codex },
+              'codex-api': { status: codex, revision: 0, keyHint: '•••• demo' },
               'gemini-api': { status: gemini },
             },
           }),
         );
-        const logs = (['debug', 'info', 'log', 'warn', 'error'] as const).map((level) =>
-          jest.spyOn(console, level).mockImplementation(() => undefined),
+        const logs = (['debug', 'info', 'log', 'warn', 'error'] as const).map(
+          (level) =>
+            jest.spyOn(console, level).mockImplementation(() => undefined),
         );
         try {
           await service.refreshConnections();
-          expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain(sentinel);
+          expect(
+            JSON.stringify(logs.map((log) => log.mock.calls)),
+          ).not.toContain(sentinel);
         } finally {
           logs.forEach((log) => log.mockRestore());
         }
@@ -3552,8 +3989,12 @@ describe('ProvidersSettingsStateService', () => {
             name: CONNECTION_DISPLAY_NAMES[id],
             hasKey: status === 'saved',
           });
-          expect(rows[0].keyUnreadable).toBe(status === 'unreadable' ? true : undefined);
-          expect(rows[0].keyHint).toBe(status === 'saved' ? '•••• demo' : undefined);
+          expect(rows[0].keyUnreadable).toBe(
+            status === 'unreadable' ? true : undefined,
+          );
+          expect(rows[0].keyHint).toBe(
+            status === 'saved' ? '•••• demo' : undefined,
+          );
         }
         expect(entries.find((e) => e.id === 'openai-codex')).toMatchObject({
           authMode: 'oauth',
@@ -3564,6 +4005,7 @@ describe('ProvidersSettingsStateService', () => {
           authMode: 'apiKey',
           runtimeInstalled: installed,
           codexHome,
+          keyRevision: 0,
           configured: codex !== 'missing',
         });
         expect(entries.some((e) => 'signInMode' in e)).toBe(false);
@@ -3571,10 +4013,36 @@ describe('ProvidersSettingsStateService', () => {
       },
     );
 
+    it.each([undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1])(
+      'never supplies invalid key revision %s or falls back to the home revision',
+      async (revision) => {
+        handlers.set('auth:getApiKeyStatus', async () =>
+          success({ providers: [] }),
+        );
+        handlers.set('auth:getAuthStatus', async () =>
+          success({
+            codexHome: { revision: 7, busy: true, reason: 'stale' },
+            nativeApiKeyStatus: {
+              'codex-api': { status: 'saved', revision, keyHint: 'SENTINEL' },
+            },
+          }),
+        );
+        await service.refreshConnections();
+        const api = service
+          .connections()
+          .data?.find((entry) => entry.id === 'codex-api');
+        expect(api).toMatchObject({ configured: true, hasKey: true });
+        expect(api?.keyRevision).toBeUndefined();
+        expect(api?.keyHint).toBeUndefined();
+      },
+    );
+
     it.each([true, false])(
-      'keeps transiently withheld status distinct from unsupported (busy=%s)',
+      'treats an absent slot as unsupported regardless of the home (busy=%s)',
       async (busy) => {
-        handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
+        handlers.set('auth:getApiKeyStatus', async () =>
+          success({ providers: [] }),
+        );
         const codexHome = {
           homeAccount: 'unknown',
           installed: true,
@@ -3588,16 +4056,25 @@ describe('ProvidersSettingsStateService', () => {
           success({ codexHome, nativeApiKeyStatus: {} }),
         );
         await service.refreshConnections();
-        const api = service.connections().data?.find((e) => e.id === 'codex-api');
-        expect(api).toMatchObject({ codexHome, configured: false, runtimeInstalled: true });
-        expect(api?.nativeUnavailable).toBeUndefined();
+        const api = service
+          .connections()
+          .data?.find((e) => e.id === 'codex-api');
+        expect(api).toMatchObject({
+          codexHome,
+          configured: false,
+          runtimeInstalled: true,
+        });
+        expect(api?.nativeUnavailable).toBe(true);
+        expect(api?.keyRevision).toBeUndefined();
       },
     );
 
     it.each([true, false])(
-      'uses host consent for an unsaved API account (confirmed=%s)',
+      'ignores legacy consent for an unsaved API account (confirmed=%s)',
       async (activeAccountConfirmed) => {
-        handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
+        handlers.set('auth:getApiKeyStatus', async () =>
+          success({ providers: [] }),
+        );
         handlers.set('auth:getAuthStatus', async () =>
           success({
             codexAuthenticated: true,
@@ -3614,9 +4091,11 @@ describe('ProvidersSettingsStateService', () => {
         );
         await service.refreshConnections();
         const entries = service.connections().data ?? [];
-        expect(entries.find((e) => e.id === 'openai-codex')?.configured).toBe(false);
+        expect(entries.find((e) => e.id === 'openai-codex')?.configured).toBe(
+          false,
+        );
         expect(entries.find((e) => e.id === 'codex-api')).toMatchObject({
-          configured: activeAccountConfirmed,
+          configured: false,
           hasKey: false,
           runtimeInstalled: true,
         });

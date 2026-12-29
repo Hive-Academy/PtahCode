@@ -102,13 +102,23 @@ function createFakeChild(): FakeChild & EventEmitter {
 
 describe('buildTaskPrompt', () => {
   it('bounds argv preambles while preserving the complete lane policy and role priority', () => {
-    const prompt = buildArgvTaskPrompt({
-      task: 'Do the work',
-      workingDirectory: '/ws',
-      projectGuidance: 'guidance '.repeat(9_000),
-      role: { name: 'reviewer', body: 'rôle '.repeat(9_000), sourcePath: '/ws/reviewer.md', bytes: 45_000 },
-    }, 'opencode');
-    expect(prompt.match(/Lane policy id: ptah-lane-policy-v2/g)).toHaveLength(1);
+    const prompt = buildArgvTaskPrompt(
+      {
+        task: 'Do the work',
+        workingDirectory: '/ws',
+        projectGuidance: 'guidance '.repeat(9_000),
+        role: {
+          name: 'reviewer',
+          body: 'rôle '.repeat(9_000),
+          sourcePath: '/ws/reviewer.md',
+          bytes: 45_000,
+        },
+      },
+      'opencode',
+    );
+    expect(prompt.match(/Lane policy id: ptah-lane-policy-v2/g)).toHaveLength(
+      1,
+    );
     expect(prompt).toContain('## Role: reviewer');
     expect(prompt).toContain('/ws/reviewer.md');
     expect(prompt).not.toContain('guidance guidance');
@@ -118,22 +128,50 @@ describe('buildTaskPrompt', () => {
   const toolPolicy = PTAH_LANE_POLICY;
 
   it('has one stable canary and the required tool table', () => {
-    expect(PTAH_LANE_POLICY.match(/Lane policy id: ptah-lane-policy-v2/g)).toHaveLength(1);
+    expect(
+      PTAH_LANE_POLICY.match(/Lane policy id: ptah-lane-policy-v2/g),
+    ).toHaveLength(1);
     expect(PTAH_LANE_POLICY).toContain('Use only tools your list shows');
     expect(PTAH_LANE_POLICY).toContain('search your tool list for "ptah_"');
-    expect(PTAH_LANE_POLICY).toContain('retry discovery after connection before using native tools');
+    expect(PTAH_LANE_POLICY).toContain(
+      'retry discovery after connection before using native tools',
+    );
     expect(PTAH_LANE_POLICY).toContain('ui-ux-designer');
     expect(PTAH_LANE_POLICY).toContain('angular-frontend-patterns');
     expect(PTAH_LANE_POLICY).not.toContain('impeccable');
-    for (const key of ['ptah_code_search_symbols', 'ptah_ast_analyze', 'ptah_lsp_references', 'ptah_get_diagnostics', 'ptah_memory_search', 'ptah_search_files', 'ptah_context_enrich_file', 'ptah_get_dependents', 'ptah_web_search', 'ptah_browser_navigate', 'ptah_browser_screenshot']) {
+    for (const key of [
+      'ptah_code_search_symbols',
+      'ptah_ast_analyze',
+      'ptah_lsp_references',
+      'ptah_get_diagnostics',
+      'ptah_memory_search',
+      'ptah_search_files',
+      'ptah_context_enrich_file',
+      'ptah_get_dependents',
+      'ptah_web_search',
+      'ptah_browser_navigate',
+      'ptah_browser_screenshot',
+    ]) {
       expect(PTAH_LANE_POLICY).toContain(key);
     }
     expect(PTAH_LANE_POLICY).toContain('workspaceRoot: <absolute root>');
-    for (const tool of ['ptah_inspect', 'ptah_grep', 'ptah_read_symbol', 'ptah_ast_analyze']) expect(PTAH_LANE_POLICY).toContain(tool);
+    for (const tool of [
+      'ptah_inspect',
+      'ptah_grep',
+      'ptah_read_symbol',
+      'ptah_ast_analyze',
+    ])
+      expect(PTAH_LANE_POLICY).toContain(tool);
     expect(PTAH_LANE_POLICY).not.toContain('Ptah read/search tools');
-    expect(PTAH_LANE_POLICY).toContain('ptah_inspect for read-only git status, diff --stat and log');
-    expect(PTAH_LANE_POLICY).toContain('native git for state-changing commands');
-    expect(PTAH_LANE_POLICY).toContain('includeIgnored + scoped path for node_modules');
+    expect(PTAH_LANE_POLICY).toContain(
+      'ptah_inspect for read-only git status, diff --stat and log',
+    );
+    expect(PTAH_LANE_POLICY).toContain(
+      'native git for state-changing commands',
+    );
+    expect(PTAH_LANE_POLICY).toContain(
+      'includeIgnored + scoped path for node_modules',
+    );
     expect(PTAH_LANE_POLICY).toContain('tsc --noEmit');
   });
 
@@ -151,7 +189,25 @@ describe('buildTaskPrompt', () => {
 
   it('does not name a CLI or model vendor', () => {
     const policy = PTAH_LANE_POLICY.replace('CLAUDE.md', '');
-    const roster = ['codex', 'copilot', 'cursor', 'antigravity', 'opencode', 'pi', 'grok', 'gemini', 'claude', 'openai', 'anthropic', 'xai', 'ollama', 'openrouter', 'glm', 'kimi', 'moonshot'];
+    const roster = [
+      'codex',
+      'copilot',
+      'cursor',
+      'antigravity',
+      'opencode',
+      'pi',
+      'grok',
+      'gemini',
+      'claude',
+      'openai',
+      'anthropic',
+      'xai',
+      'ollama',
+      'openrouter',
+      'glm',
+      'kimi',
+      'moonshot',
+    ];
     for (const name of roster) {
       expect(policy).not.toMatch(new RegExp(`\\b${name}\\b`, 'i'));
     }
@@ -159,14 +215,30 @@ describe('buildTaskPrompt', () => {
 
   it('requires Ptah before native workspace file tools and limits fallback to a failed attempt', () => {
     expect(PTAH_LANE_POLICY).toContain('call the matching Ptah tool first');
-    expect(PTAH_LANE_POLICY).toContain('read/view-file, search/grep and list/glob');
-    expect(PTAH_LANE_POLICY).toContain('only after that Ptah tool errors or returns zero hits');
+    expect(PTAH_LANE_POLICY).toContain(
+      'read/view-file, search/grep and list/glob',
+    );
+    expect(PTAH_LANE_POLICY).toContain(
+      'only after that Ptah tool errors or returns zero hits',
+    );
     expect(PTAH_LANE_POLICY).toContain('name the Ptah tool that failed');
   });
 
   it('omits task-text policy for a stronger channel', () => {
-    expect(buildTaskPrompt({ task: 'Ship it.', workingDirectory: '/ws', lanePolicyDelivery: 'developer-instructions' })).not.toContain(PTAH_LANE_POLICY);
-    expect(fullPromptPreambles({ task: 'Ship it.', workingDirectory: '/ws', lanePolicyDelivery: 'system-prompt' }).lanePolicy).toBe(false);
+    expect(
+      buildTaskPrompt({
+        task: 'Ship it.',
+        workingDirectory: '/ws',
+        lanePolicyDelivery: 'developer-instructions',
+      }),
+    ).not.toContain(PTAH_LANE_POLICY);
+    expect(
+      fullPromptPreambles({
+        task: 'Ship it.',
+        workingDirectory: '/ws',
+        lanePolicyDelivery: 'system-prompt',
+      }).lanePolicy,
+    ).toBe(false);
   });
 
   it('stays within the argv budget it shares with the task text', () => {
@@ -245,7 +317,11 @@ describe('buildTaskPrompt', () => {
     });
 
     describe('preambles (TASK_2026_597, F6)', () => {
-      const messaging = { agentId: 'agent-42', mcpPort: 41739, mcpToken: 'fixture-token' };
+      const messaging = {
+        agentId: 'agent-42',
+        mcpPort: 41739,
+        mcpToken: 'fixture-token',
+      };
 
       const resumed = {
         ...base,
@@ -425,7 +501,7 @@ describe('buildTaskPrompt', () => {
           role,
           agentId: 'agent-42',
           mcpPort: 41739,
-      mcpToken: 'fixture-token',
+          mcpToken: 'fixture-token',
         },
         'opencode',
       );
@@ -588,38 +664,55 @@ describe('buildTaskPrompt', () => {
     it.each([
       ['codex', undefined, 'ptah'],
       ['antigravity', 'ptah_lane', 'ptah_lane'],
-    ] as const)('renders the %s alias and one reporting block on fresh and restored turns', (cli, ptahMcpDisplayName, displayName) => {
-      const options = { ...base, ptahMcpDisplayName, deliverables: ['/ws/report.md'] };
-      const resume = { resumeRestoresContext: true, resumeSessionId: 'session-1' };
-      const server = `The host attaches the Ptah MCP server as \`${displayName}\`.`;
-      const reportingRule = 'Call `ptah_agent_report` only for blockers';
-      const fresh = buildTaskPrompt(options, cli);
-      const restored = buildTaskPrompt({ ...options, ...resume }, cli);
+    ] as const)(
+      'renders the %s alias and one reporting block on fresh and restored turns',
+      (cli, ptahMcpDisplayName, displayName) => {
+        const options = {
+          ...base,
+          ptahMcpDisplayName,
+          deliverables: ['/ws/report.md'],
+        };
+        const resume = {
+          resumeRestoresContext: true,
+          resumeSessionId: 'session-1',
+        };
+        const server = `The host attaches the Ptah MCP server as \`${displayName}\`.`;
+        const reportingRule = 'Call `ptah_agent_report` only for blockers';
+        const fresh = buildTaskPrompt(options, cli);
+        const restored = buildTaskPrompt({ ...options, ...resume }, cli);
 
-      for (const prompt of [fresh, restored]) {
-        expect(prompt.split('Two-way messaging:')).toHaveLength(2);
-        expect(prompt.split(server)).toHaveLength(2);
-        expect(prompt.split(reportingRule)).toHaveLength(2);
-        expect(prompt).toContain('regardless of prefix');
-        expect(prompt).toContain('If no tool ending in `ptah_agent_report` is listed, put your report in your final message');
-        const [messaging, completion] = prompt.split('## Before you exit');
-        expect(messaging).toContain(server);
-        expect(completion).toContain('- /ws/report.md');
-        expect(completion).toContain('Never end a turn claiming success for a file you did not write.');
-        expect(completion).not.toContain('ptah_agent_report');
-      }
+        for (const prompt of [fresh, restored]) {
+          expect(prompt.split('Two-way messaging:')).toHaveLength(2);
+          expect(prompt.split(server)).toHaveLength(2);
+          expect(prompt.split(reportingRule)).toHaveLength(2);
+          expect(prompt).toContain('regardless of prefix');
+          expect(prompt).toContain(
+            'If no tool ending in `ptah_agent_report` is listed, put your report in your final message',
+          );
+          const [messaging, completion] = prompt.split('## Before you exit');
+          expect(messaging).toContain(server);
+          expect(completion).toContain('- /ws/report.md');
+          expect(completion).toContain(
+            'Never end a turn claiming success for a file you did not write.',
+          );
+          expect(completion).not.toContain('ptah_agent_report');
+        }
 
-      const continued = buildTaskPrompt({
-        ...options,
-        ...resume,
-        resumeDeliveredPreambles: fullPromptPreambles(options),
-      }, cli);
-      expect(continued).not.toContain('Two-way messaging:');
-      expect(continued).not.toContain(server);
-      expect(continued).not.toContain(reportingRule);
-      expect(continued.split('## Before you exit')).toHaveLength(2);
-      expect(continued).toContain('- /ws/report.md');
-    });
+        const continued = buildTaskPrompt(
+          {
+            ...options,
+            ...resume,
+            resumeDeliveredPreambles: fullPromptPreambles(options),
+          },
+          cli,
+        );
+        expect(continued).not.toContain('Two-way messaging:');
+        expect(continued).not.toContain(server);
+        expect(continued).not.toContain(reportingRule);
+        expect(continued.split('## Before you exit')).toHaveLength(2);
+        expect(continued).toContain('- /ws/report.md');
+      },
+    );
 
     it('describes conditional closing reports', () => {
       const prompt = buildTaskPrompt(base);
@@ -644,7 +737,9 @@ describe('buildTaskPrompt', () => {
     });
 
     it('names no vendor', () => {
-      const prompt = buildTaskPrompt(base).replace('CLAUDE.md', '').toLowerCase();
+      const prompt = buildTaskPrompt(base)
+        .replace('CLAUDE.md', '')
+        .toLowerCase();
 
       for (const vendor of SYSTEM_CLI_TYPES) {
         expect(prompt).not.toMatch(new RegExp(`\\b${vendor}\\b`));
@@ -1021,49 +1116,75 @@ describe('spawnCli', () => {
     const { spawner, requests } = createFakeSpawner();
     spawnCli('node', [], { spawner, windowsJobPolicy: 'job' });
     spawnCli('node', [], { spawner });
-    expect(requests.map((request) => request.windowsJobPolicy)).toEqual(['job', 'no-job']);
+    expect(requests.map((request) => request.windowsJobPolicy)).toEqual([
+      'job',
+      'no-job',
+    ]);
     expect(mockCrossSpawn).not.toHaveBeenCalled();
   });
 
-  it.each(['omitted', 'no-job', 'switch-off'] as const)('does not assign for %s', (mode) => {
-    setPlatform('win32');
-    const child = createFakeChild();
-    mockCrossSpawn.mockReturnValueOnce(child);
-    const assignToNewJob = jest.fn();
-    const settingEnabled = jest.fn(() => mode !== 'switch-off');
-    const previous = process.env['PTAH_WINDOWS_JOBS'];
-    delete process.env['PTAH_WINDOWS_JOBS'];
-    try {
-      spawnCli('node', [], {
-        windowsJobPolicy: mode === 'omitted' ? undefined : mode === 'no-job' ? 'no-job' : 'job',
-        windowsJob: { assigner: { assignToNewJob }, settingEnabled, logger: { debug: jest.fn(), error: jest.fn() } },
-      });
-      expect(assignToNewJob).not.toHaveBeenCalled();
-    } finally {
-      if (previous === undefined) delete process.env['PTAH_WINDOWS_JOBS'];
-      else process.env['PTAH_WINDOWS_JOBS'] = previous;
-    }
-  });
+  it.each(['omitted', 'no-job', 'switch-off'] as const)(
+    'does not assign for %s',
+    (mode) => {
+      setPlatform('win32');
+      const child = createFakeChild();
+      mockCrossSpawn.mockReturnValueOnce(child);
+      const assignToNewJob = jest.fn();
+      const settingEnabled = jest.fn(() => mode !== 'switch-off');
+      const previous = process.env['PTAH_WINDOWS_JOBS'];
+      delete process.env['PTAH_WINDOWS_JOBS'];
+      try {
+        spawnCli('node', [], {
+          windowsJobPolicy:
+            mode === 'omitted'
+              ? undefined
+              : mode === 'no-job'
+                ? 'no-job'
+                : 'job',
+          windowsJob: {
+            assigner: { assignToNewJob },
+            settingEnabled,
+            logger: { debug: jest.fn(), error: jest.fn() },
+          },
+        });
+        expect(assignToNewJob).not.toHaveBeenCalled();
+      } finally {
+        if (previous === undefined) delete process.env['PTAH_WINDOWS_JOBS'];
+        else process.env['PTAH_WINDOWS_JOBS'] = previous;
+      }
+    },
+  );
 
-  it.each(['exit', 'stop'] as const)('assigns once and closes once on %s', (mode) => {
-    setPlatform('win32');
-    const child = createFakeChild();
-    mockCrossSpawn.mockReturnValueOnce(child);
-    const close = jest.fn();
-    const assignToNewJob = jest.fn(() => ({ close }));
-    const logger = { debug: jest.fn(), error: jest.fn() };
-    const handle = spawnCli('node', [], { windowsJobPolicy: 'job',
-      windowsJob: { assigner: { assignToNewJob }, settingEnabled: () => true, logger } });
-    expect(assignToNewJob).toHaveBeenCalledWith(child.pid);
-    expect(assignToNewJob).toHaveBeenCalledTimes(1);
-    expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
-    expect(logger.debug).toHaveBeenCalledWith(`[WindowsJob] assigned pid=${child.pid} root=process`);
-    expect(close).not.toHaveBeenCalled();
-    if (mode === 'stop') handle.kill();
-    child.emit('exit', 0);
-    handle.kill();
-    expect(close).toHaveBeenCalledTimes(1);
-  });
+  it.each(['exit', 'stop'] as const)(
+    'assigns once and closes once on %s',
+    (mode) => {
+      setPlatform('win32');
+      const child = createFakeChild();
+      mockCrossSpawn.mockReturnValueOnce(child);
+      const close = jest.fn();
+      const assignToNewJob = jest.fn(() => ({ close }));
+      const logger = { debug: jest.fn(), error: jest.fn() };
+      const handle = spawnCli('node', [], {
+        windowsJobPolicy: 'job',
+        windowsJob: {
+          assigner: { assignToNewJob },
+          settingEnabled: () => true,
+          logger,
+        },
+      });
+      expect(assignToNewJob).toHaveBeenCalledWith(child.pid);
+      expect(assignToNewJob).toHaveBeenCalledTimes(1);
+      expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
+      expect(logger.debug).toHaveBeenCalledWith(
+        `[WindowsJob] assigned pid=${child.pid} root=process`,
+      );
+      expect(close).not.toHaveBeenCalled();
+      if (mode === 'stop') handle.kill();
+      child.emit('exit', 0);
+      handle.kill();
+      expect(close).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('keeps one usable child when the setting reader throws', () => {
     setPlatform('win32');
@@ -1072,13 +1193,23 @@ describe('spawnCli', () => {
     const failure = new Error('setting failed');
     const assignToNewJob = jest.fn();
     const logger = { debug: jest.fn(), error: jest.fn() };
-    const handle = spawnCli('node', [], { windowsJobPolicy: 'job', windowsJob: {
-      assigner: { assignToNewJob }, settingEnabled: () => { throw failure; }, logger,
-    } });
+    const handle = spawnCli('node', [], {
+      windowsJobPolicy: 'job',
+      windowsJob: {
+        assigner: { assignToNewJob },
+        settingEnabled: () => {
+          throw failure;
+        },
+        logger,
+      },
+    });
     expect(handle.pid).toBe(child.pid);
     expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
     expect(assignToNewJob).not.toHaveBeenCalled();
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('snapshot cleanup active'), failure);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('snapshot cleanup active'),
+      failure,
+    );
   });
 
   it('logs a close failure once with root context', () => {
@@ -1086,36 +1217,66 @@ describe('spawnCli', () => {
     const child = createFakeChild();
     mockCrossSpawn.mockReturnValueOnce(child);
     const failure = new Error('close failed');
-    const close = jest.fn(() => { throw failure; });
+    const close = jest.fn(() => {
+      throw failure;
+    });
     const logger = { debug: jest.fn(), error: jest.fn() };
-    const handle = spawnCli('node', [], { windowsJobPolicy: 'job', windowsJob: {
-      assigner: { assignToNewJob: () => ({ close }) }, settingEnabled: () => true, logger,
-    } });
+    const handle = spawnCli('node', [], {
+      windowsJobPolicy: 'job',
+      windowsJob: {
+        assigner: { assignToNewJob: () => ({ close }) },
+        settingEnabled: () => true,
+        logger,
+      },
+    });
     child.emit('exit', 0);
     handle.kill();
     expect(close).toHaveBeenCalledTimes(1);
-    expect(logger.error).toHaveBeenCalledWith(`[WindowsJob] close failed pid=${child.pid} root=process`, failure);
+    expect(logger.error).toHaveBeenCalledWith(
+      `[WindowsJob] close failed pid=${child.pid} root=process`,
+      failure,
+    );
   });
 
-  it.each([false, true])('keeps snapshot cleanup after assignment (failure=%s)', async (fails) => {
-    setPlatform('win32');
-    const child = createFakeChild();
-    mockCrossSpawn.mockReturnValueOnce(child);
-    const error = new Error('native failure');
-    const assignToNewJob = jest.fn(() => { if (fails) throw error; return { close: jest.fn() }; });
-    const logger = { debug: jest.fn(), error: jest.fn() };
-    const query = jest.spyOn(defaultOrphanCleanupDependencies, 'query').mockResolvedValue([]);
-    try {
-      spawnCli('node', [], { windowsJobPolicy: 'job', cleanupOrphanDescendants: true,
-        windowsJob: { assigner: { assignToNewJob }, settingEnabled: () => true, logger } });
-      child.emit('exit', 0);
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(query).toHaveBeenCalled();
-      expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
-      if (fails) expect(logger.error).toHaveBeenCalledWith(
-        `[WindowsJob] assignment failed pid=${child.pid} root=process; snapshot cleanup active`, error);
-    } finally { query.mockRestore(); }
-  });
+  it.each([false, true])(
+    'keeps snapshot cleanup after assignment (failure=%s)',
+    async (fails) => {
+      setPlatform('win32');
+      const child = createFakeChild();
+      mockCrossSpawn.mockReturnValueOnce(child);
+      const error = new Error('native failure');
+      const assignToNewJob = jest.fn(() => {
+        if (fails) throw error;
+        return { close: jest.fn() };
+      });
+      const logger = { debug: jest.fn(), error: jest.fn() };
+      const query = jest
+        .spyOn(defaultOrphanCleanupDependencies, 'query')
+        .mockResolvedValue([]);
+      try {
+        spawnCli('node', [], {
+          windowsJobPolicy: 'job',
+          cleanupOrphanDescendants: true,
+          windowsJob: {
+            assigner: { assignToNewJob },
+            settingEnabled: () => true,
+            logger,
+          },
+        });
+        child.emit('exit', 0);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(query).toHaveBeenCalled();
+        expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
+        if (fails)
+          expect(logger.error).toHaveBeenCalledWith(
+            `[WindowsJob] assignment failed pid=${child.pid} root=process; snapshot cleanup active`,
+            error,
+          );
+      } finally {
+        query.mockRestore();
+      }
+    },
+  );
 
   it('spawns inline through cross-spawn when no spawner is supplied', () => {
     // The no-regression assertion. Without an injected spawner nothing about
@@ -1145,12 +1306,26 @@ describe('spawnCli', () => {
     const child = createFakeChild();
     mockCrossSpawn.mockReturnValueOnce(child);
     let now = 10_000;
-    const nowSpy = jest.spyOn(defaultOrphanCleanupDependencies, 'now').mockImplementation(() => now);
-    const query = jest.spyOn(defaultOrphanCleanupDependencies, 'query').mockImplementation(async () => [
-      { ProcessId: 43, ParentProcessId: child.pid, CreationDate: new Date(10_050).toISOString() },
-      { ProcessId: 44, ParentProcessId: child.pid, CreationDate: new Date(10_150).toISOString() },
-    ]);
-    const kill = jest.spyOn(defaultOrphanCleanupDependencies, 'kill').mockImplementation(async () => undefined);
+    const nowSpy = jest
+      .spyOn(defaultOrphanCleanupDependencies, 'now')
+      .mockImplementation(() => now);
+    const query = jest
+      .spyOn(defaultOrphanCleanupDependencies, 'query')
+      .mockImplementation(async () => [
+        {
+          ProcessId: 43,
+          ParentProcessId: child.pid,
+          CreationDate: new Date(10_050).toISOString(),
+        },
+        {
+          ProcessId: 44,
+          ParentProcessId: child.pid,
+          CreationDate: new Date(10_150).toISOString(),
+        },
+      ]);
+    const kill = jest
+      .spyOn(defaultOrphanCleanupDependencies, 'kill')
+      .mockImplementation(async () => undefined);
     try {
       spawnCli('opencode.cmd', ['run'], { cleanupOrphanDescendants: true });
       now = 10_100;
@@ -1158,7 +1333,7 @@ describe('spawnCli', () => {
       now = 10_200;
       child.emit('close', 0);
       await new Promise((resolve) => setImmediate(resolve));
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(3);
       expect(kill).toHaveBeenCalledTimes(1);
       expect(kill).toHaveBeenCalledWith(43);
     } finally {
@@ -1211,7 +1386,9 @@ describe('spawnCli', () => {
     setPlatform('win32');
     const { spawner, requests } = createFakeSpawner();
     spawnCli('opencode.cmd', ['run'], {
-      detached: true, cleanupOrphanDescendants: true, spawner,
+      detached: true,
+      cleanupOrphanDescendants: true,
+      spawner,
     });
     expect(requests[0].detached).toBe(false);
     expect(requests[0].cleanupOrphanDescendants).toBe(true);
@@ -1225,10 +1402,18 @@ describe('probeCliVersion', () => {
 
   it('returns the exit code alongside the first output line', async () => {
     const { spawner, handles } = createFakeSpawner();
-    const probe = probeCliVersionDetailed('copilot', ['--version'], 5000, spawner);
+    const probe = probeCliVersionDetailed(
+      'copilot',
+      ['--version'],
+      5000,
+      spawner,
+    );
     handles[0].stdout.emit('data', 'GitHub Copilot CLI was not found\n');
     handles[0].emit('close', 127);
-    await expect(probe).resolves.toEqual({ version: 'GitHub Copilot CLI was not found', exitCode: 127 });
+    await expect(probe).resolves.toEqual({
+      version: 'GitHub Copilot CLI was not found',
+      exitCode: 127,
+    });
   });
 
   it('reads the first stdout line through an injected spawner', async () => {
@@ -1247,23 +1432,40 @@ describe('probeCliVersion', () => {
   it('releases a strict version probe with a typed failure while keeping the child exit observable', async () => {
     jest.useFakeTimers();
     const platform = process.platform;
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
     try {
       const denial = new Error('tree kill denied');
       mockExecFile.mockImplementationOnce((...args: unknown[]) => {
-        const callback = args.at(-1) as (error: Error, stdout: string, stderr: string) => void;
+        const callback = args.at(-1) as (
+          error: Error,
+          stdout: string,
+          stderr: string,
+        ) => void;
         callback(denial, '', '');
       });
       const { spawner, handles } = createFakeSpawner();
       const log = jest.fn();
-      const probe = probeCliVersionDetailed('copilot', ['--version'], 50, spawner, true, log);
+      const probe = probeCliVersionDetailed(
+        'copilot',
+        ['--version'],
+        50,
+        spawner,
+        true,
+        log,
+      );
       const failure = probe.catch((error: unknown) => error);
       await jest.advanceTimersByTimeAsync(4050);
       const error = await failure;
       expect(error).toBeInstanceOf(ProcessTerminationError);
-      if (!(error instanceof ProcessTerminationError)) throw new Error('Expected termination failure');
+      if (!(error instanceof ProcessTerminationError))
+        throw new Error('Expected termination failure');
       expect(handles[0].kill).toHaveBeenCalledWith('SIGKILL');
-      expect(log).toHaveBeenCalledWith(expect.objectContaining({ cause: denial }));
+      expect(log).toHaveBeenCalledWith(
+        expect.objectContaining({ cause: denial }),
+      );
       const exited = jest.fn();
       void error.exited.then(exited);
       await Promise.resolve();
@@ -1273,7 +1475,10 @@ describe('probeCliVersion', () => {
       await error.exited;
       expect(exited).toHaveBeenCalledTimes(1);
     } finally {
-      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      Object.defineProperty(process, 'platform', {
+        value: platform,
+        configurable: true,
+      });
       jest.useRealTimers();
     }
   });

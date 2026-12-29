@@ -9,10 +9,25 @@
 
 import 'reflect-metadata';
 
-jest.mock('fs/promises', () => ({
-  readdir: jest.fn().mockResolvedValue([]),
-  readFile: jest.fn().mockResolvedValue(''),
-}));
+jest.mock('fs/promises', () => {
+  const state = {
+    readdir: jest.fn().mockResolvedValue([]),
+    readFile: jest.fn().mockResolvedValue(''),
+  };
+  const identity = { dev: 1, ino: 1, isFile: () => true };
+  return {
+    readdir: state.readdir,
+    readFile: state.readFile,
+    realpath: jest.fn(async (target: string) => target),
+    stat: jest.fn(async () => ({ ...identity })),
+    constants: { O_RDONLY: 0, O_NOFOLLOW: 0 },
+    open: jest.fn(async (filePath: string) => ({
+      stat: async () => ({ ...identity }),
+      readFile: async () => state.readFile(filePath, 'utf-8'),
+      close: async () => undefined,
+    })),
+  };
+});
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -23,6 +38,13 @@ const readdirMock = fs.readdir as unknown as jest.Mock;
 const readFileMock = fs.readFile as unknown as jest.Mock;
 
 function makeService(): CommandDiscoveryService {
+  return makeServiceWithLogger().service;
+}
+
+function makeServiceWithLogger(): {
+  service: CommandDiscoveryService;
+  logger: { warn: jest.Mock };
+} {
   const workspaceProvider = {
     getWorkspaceRoot: jest.fn().mockReturnValue('D:/tmp/ws'),
   };
@@ -41,8 +63,47 @@ function makeService(): CommandDiscoveryService {
   const ctor = CommandDiscoveryService as unknown as new (
     ...args: unknown[]
   ) => CommandDiscoveryService;
-  return new ctor(workspaceProvider, fsProvider, sentryService, logger);
+  return {
+    service: new ctor(workspaceProvider, fsProvider, sentryService, logger),
+    logger,
+  };
 }
+
+describe('CommandDiscoveryService — markdown scan failures', () => {
+  const SCAN_FAILED = '[CommandDiscovery] Markdown scan failed';
+
+  beforeEach(() => {
+    readdirMock.mockReset();
+  });
+
+  it('does not warn when a command directory does not exist', async () => {
+    readdirMock.mockRejectedValue(
+      Object.assign(new Error('no such directory'), { code: 'ENOENT' }),
+    );
+    const { service, logger } = makeServiceWithLogger();
+
+    const result = await service.discoverCommands('D:/tmp/ws');
+
+    expect(result.success).toBe(true);
+    expect(logger.warn).not.toHaveBeenCalledWith(
+      SCAN_FAILED,
+      expect.anything(),
+    );
+  });
+
+  it('warns with the error when a command directory cannot be read', async () => {
+    const denied = Object.assign(new Error('permission denied'), {
+      code: 'EACCES',
+    });
+    readdirMock.mockRejectedValue(denied);
+    const { service, logger } = makeServiceWithLogger();
+
+    const result = await service.discoverCommands('D:/tmp/ws');
+
+    expect(result.success).toBe(true);
+    expect(logger.warn).toHaveBeenCalledWith(SCAN_FAILED, denied);
+  });
+});
 
 describe('CommandDiscoveryService — /deep-research built-in', () => {
   beforeEach(() => {

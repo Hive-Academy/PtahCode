@@ -364,6 +364,18 @@ li + li > .ptah-select__group {
   cursor: pointer;
 }
 
+/* Keep this query verbatim in sync with LAYOUT_BREAKPOINT_QUERIES.compact.
+   It comes after the option rule so the touch minimum wins at equal specificity. */
+@media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+  .ptah-select :is(.ptah-select__trigger, #ptah-control) {
+    min-height: var(--ptah-touch-target);
+  }
+
+  .ptah-select__option {
+    min-height: var(--ptah-touch-target);
+  }
+}
+
 .ptah-select__option[data-active] {
   background-color: var(--ptah-select-option-active-bg);
   box-shadow: inset var(--ptah-field-rail-h) 0 0 var(--ptah-field-rail-color);

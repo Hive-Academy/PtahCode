@@ -12,6 +12,7 @@ import type { SetupGenerationWorkflow } from '../rpc/rpc-setup.types';
 import type { ChatQueuedMessageStateEvent } from '../rpc/rpc-chat.types';
 import type { CodexLoginState } from '../rpc/rpc-auth.types';
 import type { CliInstallState } from '../rpc/rpc-cli-setup.types';
+import type { GithubSetupPush } from '../rpc/rpc-github-setup.types';
 
 import type {
   ChatAgentActivityPayload,
@@ -115,7 +116,10 @@ import type {
 } from '../sdk-hook.types';
 import type { SessionMcpStatusPayload } from './session-mcp-status';
 import type { PlanLimitsSnapshot } from '../plan-limit.types';
-import type { AgentSessionOpenedPayload, AgentSessionStartupUpdate } from './agent-session';
+import type {
+  AgentSessionOpenedPayload,
+  AgentSessionStartupUpdate,
+} from './agent-session';
 import type {
   AgentMonitorActionNoticePayload,
   SessionActivityOverduePayload,
@@ -263,6 +267,11 @@ export interface HarnessConfigProposedPayload {
   readonly isConfigComplete?: boolean;
   /** Exact saved revision, when sent by a revision-aware host. */
   readonly revision?: import('../rpc/rpc-harness-proposal.types').HarnessProposalRevision;
+}
+
+/** Payload for MESSAGE_TYPES.HARNESS_SKILL_DRAFTS_CHANGED ('harness:skill-drafts-changed'). */
+export interface HarnessSkillDraftsChangedPayload {
+  readonly draftId: string;
 }
 
 /**
@@ -503,7 +512,14 @@ export interface MessagePayloadMap {
   'harness:open-workflow': HarnessOpenWorkflowPayload;
   'setup-generation:open': SetupGenerationOpenPayload;
   'harness:config-proposed': HarnessConfigProposedPayload;
+  'harness:skill-drafts-changed': HarnessSkillDraftsChangedPayload;
   'dashboard:spec-proposed': DashboardSpecProposedPayload;
+  'space:teardown': {
+    readonly host: string;
+    readonly spaceKey: string;
+    readonly instanceId?: string;
+  };
+  'space:navigate': import('../rpc/rpc-space.types').SpaceNavigatePush;
   'surface:updated': SurfaceUpdatedPayload;
   'harness:healthChanged': HarnessHealthChangedPayload;
   'git:status-update': GitStatusUpdatePayload;
@@ -513,6 +529,7 @@ export interface MessagePayloadMap {
   'library:changed': LibraryChangedPayload;
   'machines:event': MachinesEventPayload;
   'machines:state': MachinesStatePayload;
+  'github:setupChanged': GithubSetupPush;
   'chat:sendMessage:response': MessageResponse;
   'chat:newSession:response': MessageResponse;
   'chat:switchSession:response': MessageResponse;

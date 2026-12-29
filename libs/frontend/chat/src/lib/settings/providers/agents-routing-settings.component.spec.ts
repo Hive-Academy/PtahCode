@@ -1,3 +1,4 @@
+import { VSCodeService } from '@ptah-extension/core';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -148,6 +149,21 @@ describe('AgentsRoutingSettingsComponent', () => {
   const matrixTable = () =>
     element.querySelector<HTMLElement>('[data-testid="cli-matrix"]');
 
+  it('omits the blocked CLI-model read error and Retry on a remote client', () => {
+    fixture.destroy();
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    state.cliModels.set({ status: 'error', data: null, error: 'blocked' });
+    fixture = TestBed.createComponent(AgentsRoutingSettingsComponent);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain(
+      'CLI instance models',
+    );
+    expect(state.refreshCliModels).not.toHaveBeenCalled();
+    expect(state.open).not.toHaveBeenCalled();
+  });
+
   it('does not open the shared state (the Providers page beside it does)', async () => {
     await render();
     expect(state.open).not.toHaveBeenCalled();
@@ -200,13 +216,15 @@ describe('AgentsRoutingSettingsComponent', () => {
       'background-roles-summary',
     );
     expect(summary?.textContent).toContain('Background models');
-    expect(summary?.textContent).toContain('4 roles');
+    expect(summary?.textContent).toContain('6 roles');
     expect(
       summary
         ?.querySelector('[data-testid="background-roles-list"]')
         ?.textContent?.replace(/\s+/g, ' ')
         .trim(),
-    ).toBe('Setup, Memory curator, enhancement, decision');
+    ).toBe(
+      'Setup, Memory curator, enhancement, Intern, Voice refiner, decision',
+    );
     const list = Array.from(summary?.querySelectorAll('span') ?? []).find(
       (span) => span.textContent?.includes('enhancement'),
     );

@@ -367,7 +367,8 @@ export class CommandRailDisplayComponent {
   protected readonly artifactStore = inject(ArtifactStore);
   protected readonly window = inject(DisplayWindowSync, { optional: true });
   private readonly rpc = inject(ClaudeRpcService);
-  protected readonly desktop = inject(VSCodeService).isElectron;
+  private readonly vscode = inject(VSCodeService);
+  protected readonly desktop = this.vscode.isElectron;
   protected readonly emptyIcon = Monitor;
   protected readonly workerIcon = MonitorOff;
   protected readonly detachedIcon = MonitorUp;
@@ -502,8 +503,9 @@ export class CommandRailDisplayComponent {
     if (!active && id) this.dock()?.clearFullscreenArtifact(id);
   }
 
-  /** Only the main-process allowlist opens a link, through the typed RPC. */
+  /** Open locally when the remote host cannot handle the link. */
   protected openExternal(url: string): void {
+    if (this.vscode.openExternalLinkFallback(url)) return;
     void this.rpc
       .call('artifacts:openLink', { url })
       .then((result) => {

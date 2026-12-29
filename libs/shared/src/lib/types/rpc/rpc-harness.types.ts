@@ -9,6 +9,11 @@ import type { FlatStreamEventUnion } from '../execution';
 import type { McpInstallTarget, McpServerConfig } from '../mcp-directory.types';
 import type { StackProfileId } from '../stack-profile.types';
 import type {
+  ProjectBlueprintRef,
+  ProjectFact,
+  ProjectGroup,
+} from '../project-state.types';
+import type {
   ExternalPluginRef,
   ToolchainProbeResult,
 } from '../stack-profile.types';
@@ -288,6 +293,55 @@ export interface HarnessCreateSkillResponse {
   skillPath: string;
 }
 
+export type HarnessSkillDraftScope = 'workspace' | 'user';
+
+export interface HarnessSkillDraftView {
+  draftId: string;
+  skillId: string;
+  name: string;
+  description: string;
+  scope: HarnessSkillDraftScope;
+  workspaceRoot: string | null;
+  workspaceName: string | null;
+  destinationPath: string;
+  allowedTools: string[];
+  content: string;
+  contentHash: string;
+  hiddenCharacters: Array<{ codePoint: string; count: number }>;
+  proposedBy: { kind: 'agent'; sessionId: string | null };
+  createdAt: string;
+  conflict: 'none' | 'exists' | 'exists-other-scope';
+}
+
+/** harness:skill-drafts-list — List pending agent-proposed skill drafts */
+export type HarnessSkillDraftListParams = Record<string, never>;
+export interface HarnessSkillDraftListResponse {
+  drafts: HarnessSkillDraftView[];
+}
+
+/** harness:skill-draft-accept — Accept and install a pending agent-proposed skill draft */
+export interface HarnessSkillDraftAcceptParams {
+  draftId: string;
+  contentHash: string;
+}
+export interface HarnessSkillDraftAcceptResponse {
+  skillId: string;
+  skillPath: string;
+  scope: HarnessSkillDraftScope;
+  projection?: {
+    ok: boolean;
+    message?: string;
+  };
+}
+
+/** harness:skill-draft-discard — Discard a pending agent-proposed skill draft */
+export interface HarnessSkillDraftDiscardParams {
+  draftId: string;
+}
+export interface HarnessSkillDraftDiscardResponse {
+  discarded: boolean;
+}
+
 /** harness:discover-mcp — Discover available MCP servers */
 export type HarnessDiscoverMcpParams = Record<string, never>;
 export interface HarnessDiscoverMcpResponse {
@@ -491,8 +545,11 @@ export function isNewProjectStack(value: string): value is NewProjectStack {
 export interface NewProjectIntake {
   /** "What are you building?" — required, freeform. */
   what: string;
-  /** "Who is it for?" */
-  audience: NewProjectAudience;
+  /**
+   * "Who is it for?" Optional: the start screen leaves it out when the user did
+   * not say, and the seed then records the fact as unknown instead of guessing.
+   */
+  audience?: NewProjectAudience;
   /** "Must-haves / constraints" — optional, freeform. */
   constraints?: string;
   /**
@@ -506,15 +563,59 @@ export interface NewProjectIntake {
    * field existed.
    */
   platform?: NewProjectPlatform;
-  /** Stack preference; `recommend` defers the choice to the agent. */
-  stack: NewProjectStack;
+  /**
+   * Stack preference; `recommend` defers the choice to the agent. Optional:
+   * absent means the user has not chosen, and no default is written in.
+   */
+  stack?: NewProjectStack;
   /** Free text captured when `stack === 'other'`. */
   stackOther?: string;
+  /** Facts the start screen understood from the text, after the user's edits. */
+  facts?: ProjectFact[];
+  /** User groups the start screen understood from the text. */
+  groups?: ProjectGroup[];
+  /** Things the text did not say. The seed records each as a fact with no value. */
+  unknown?: NewProjectUnknownFact[];
+  /** The blueprint the project started from, when one was chosen. */
+  blueprint?: ProjectBlueprintRef;
+  /**
+   * What the user gave in the fill-in-the-gaps step of a blueprint start.
+   * Read only together with {@link blueprint}; the host seeds the state file
+   * from the blueprint and these inputs.
+   */
+  blueprintInput?: NewProjectBlueprintInput;
+}
+
+/** The user's inputs for a blueprint start. */
+export interface NewProjectBlueprintInput {
+  /** The project name: the answer of the blueprint's `name` gap. */
+  name: string;
+  /** Group labels after the user's edits; absent keeps the blueprint groups. */
+  groups?: string[];
+  /** Optional feature id to on or off. Absent means off. */
+  featureChoices?: Record<string, boolean>;
+  /** Gap id to the answer; a `list` gap may be an array. */
+  gapAnswers?: Record<string, string | string[]>;
+  /** Weeks the user can give to the project, when they said. */
+  deadlineWeeks?: number;
+}
+
+/** A fact the start screen could not fill from the text. */
+export interface NewProjectUnknownFact {
+  id: string;
+  label: string;
+  why?: string;
 }
 
 /** harness:start-new-project — hand the New Project flow off to the chat surface */
 export interface HarnessStartNewProjectParams {
   intake: NewProjectIntake;
+  /**
+   * The workspace folder the project is created in, pinned like
+   * `HarnessInitializeParams.workspaceRoot`. The host refuses a folder that is
+   * not open. The seed state file is written to this folder.
+   */
+  workspaceRoot?: string;
 }
 export type HarnessStartNewProjectResult =
   | {
@@ -527,6 +628,14 @@ export type HarnessStartNewProjectResult =
         availableSkillIds: string[];
       };
       toolchain?: ToolchainProbeResult;
+      /** False when the seed state file could not be written; the prompt then says to create it. */
+      stateSeeded: boolean;
+      /**
+       * True when the file holds the chosen blueprint. False when the start
+       * was not a blueprint start, or when it fell back to the text seed
+       * because the blueprint could not be used.
+       */
+      blueprintSeeded?: boolean;
     }
   | { success: false; error: string };
 
@@ -552,7 +661,8 @@ export type HarnessStreamOperation =
   | 'suggest-config'
   | 'design-agents'
   | 'generate-skills'
-  | 'generate-document';
+  | 'generate-document'
+  | 'extract-new-project-facts';
 
 /** Streaming event payload broadcast from backend during harness operations */
 export interface HarnessStreamPayload {

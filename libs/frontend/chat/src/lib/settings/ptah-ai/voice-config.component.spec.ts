@@ -7,6 +7,7 @@ import {
   type ComponentFixture,
 } from '@angular/core/testing';
 import {
+  AppStateManager,
   ClaudeRpcService,
   ProvidersSettingsStateService,
   RpcResult,
@@ -30,26 +31,47 @@ function overlay(): HTMLElement {
 function providers(elevenlabsAvailable = false): VoiceProviderCapabilityDto[] {
   return [
     {
-      id: 'local', label: 'Local (Whisper / Kokoro)', kind: 'local', requiresDownload: true,
-      requiresApiKey: false, supports: { tts: true, stt: true }, available: true,
+      id: 'local',
+      label: 'Local (Whisper / Kokoro)',
+      kind: 'local',
+      requiresDownload: true,
+      requiresApiKey: false,
+      supports: { tts: true, stt: true },
+      available: true,
     },
     {
-      id: 'elevenlabs', label: 'ElevenLabs', kind: 'cloud', requiresDownload: false, requiresApiKey: true,
-      supports: { tts: true, stt: true }, available: elevenlabsAvailable,
-      ...(elevenlabsAvailable ? {} : { unavailableReason: 'API key not configured' }),
+      id: 'elevenlabs',
+      label: 'ElevenLabs',
+      kind: 'cloud',
+      requiresDownload: false,
+      requiresApiKey: true,
+      supports: { tts: true, stt: true },
+      available: elevenlabsAvailable,
+      ...(elevenlabsAvailable
+        ? {}
+        : { unavailableReason: 'API key not configured' }),
     },
   ];
 }
 
-function config(overrides: Partial<VoiceProviderConfigDto> = {}): VoiceProviderConfigDto {
+function config(
+  overrides: Partial<VoiceProviderConfigDto> = {},
+): VoiceProviderConfigDto {
   return {
     ttsProvider: 'local',
     sttProvider: 'local',
     local: {
-      whisperModel: 'base.en', modelSource: 'curated', sttDownloaded: true, ttsDownloaded: false, ttsVoice: 'af_heart',
+      whisperModel: 'base.en',
+      modelSource: 'curated',
+      sttDownloaded: true,
+      ttsDownloaded: false,
+      ttsVoice: 'af_heart',
     },
     elevenlabs: {
-      apiKeyConfigured: false, ttsModelId: 'eleven_multilingual_v2', outputFormat: 'mp3_44100_128', sttModelId: 'scribe_v1',
+      apiKeyConfigured: false,
+      ttsModelId: 'eleven_multilingual_v2',
+      outputFormat: 'mp3_44100_128',
+      sttModelId: 'scribe_v1',
     },
     ...overrides,
   };
@@ -57,7 +79,8 @@ function config(overrides: Partial<VoiceProviderConfigDto> = {}): VoiceProviderC
 
 type Responder = () => RpcResult<unknown> | Promise<RpcResult<unknown>>;
 const ok = <T>(data: T) => new RpcResult<T>(true, data);
-const fail = (message: string) => new RpcResult<unknown>(false, undefined, message);
+const fail = (message: string) =>
+  new RpcResult<unknown>(false, undefined, message);
 
 /** TASK_2026_555 Batch 46 — Voice engines matrix (pattern map V9-V12). */
 describe('VoiceConfigComponent', () => {
@@ -72,7 +95,12 @@ describe('VoiceConfigComponent', () => {
   beforeEach(() => {
     currentConfig = config();
     responses = {
-      'voice:listProviders': () => ok({ ok: true, providers: providers(true), active: { tts: 'local', stt: 'local' } }),
+      'voice:listProviders': () =>
+        ok({
+          ok: true,
+          providers: providers(true),
+          active: { tts: 'local', stt: 'local' },
+        }),
       'voice:getProviderConfig': () => ok({ ok: true, config: currentConfig }),
       'voice:setProviderConfig': () => ok({ ok: true }),
     };
@@ -103,8 +131,18 @@ describe('VoiceConfigComponent', () => {
       imports: [VoiceConfigComponent],
       providers: [
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: ProvidersSettingsStateService, useValue: { commit: signal({ status: 'idle' }) } },
-        { provide: VSCodeService, useValue: { isElectron: true, config: signal({}) } },
+        {
+          provide: ProvidersSettingsStateService,
+          useValue: { commit: signal({ status: 'idle' }) },
+        },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: () => true,
+            isElectron: true,
+            config: signal({}),
+          },
+        },
         SettingsSaveFeedbackService,
         SearchVoiceSummaryStore,
       ],
@@ -119,16 +157,26 @@ describe('VoiceConfigComponent', () => {
   }
 
   const byTestId = <T extends HTMLElement = HTMLElement>(id: string): T => {
-    const el = element.querySelector<T>(`[data-testid="${id}"]`) ?? overlay().querySelector<T>(`[data-testid="${id}"]`);
+    const el =
+      element.querySelector<T>(`[data-testid="${id}"]`) ??
+      overlay().querySelector<T>(`[data-testid="${id}"]`);
     if (!el) throw new Error(`missing [data-testid="${id}"]`);
     return el;
   };
-  const queryTestId = (id: string) => element.querySelector(`[data-testid="${id}"]`) ?? overlay().querySelector(`[data-testid="${id}"]`);
-  const calls = (method: string) => call.mock.calls.filter(([m]) => m === method).map(([, params]) => params);
+  const queryTestId = (id: string) =>
+    element.querySelector(`[data-testid="${id}"]`) ??
+    overlay().querySelector(`[data-testid="${id}"]`);
+  const calls = (method: string) =>
+    call.mock.calls.filter(([m]) => m === method).map(([, params]) => params);
 
   async function choose(direction: 'stt' | 'tts', id: string): Promise<void> {
-    const select = fixture.debugElement.queryAll(By.directive(PtahRichSelectComponent))
-      .find(el => el.nativeElement.getAttribute('data-testid') === `voice-provider-btn-${direction}`);
+    const select = fixture.debugElement
+      .queryAll(By.directive(PtahRichSelectComponent))
+      .find(
+        (el) =>
+          el.nativeElement.getAttribute('data-testid') ===
+          `voice-provider-btn-${direction}`,
+      );
     select?.componentInstance.value.set(id);
     await settle();
   }
@@ -136,22 +184,32 @@ describe('VoiceConfigComponent', () => {
   it('shows loading, then one matrix row per direction with the V9 copy', async () => {
     let finish: () => void = () => undefined;
     responses['voice:getProviderConfig'] = () =>
-      new Promise((resolve) => { finish = () => resolve(ok({ ok: true, config: currentConfig })); });
+      new Promise((resolve) => {
+        finish = () => resolve(ok({ ok: true, config: currentConfig }));
+      });
     await render();
     expect(
       element.querySelector('section')?.getAttribute('data-glass-surface'),
     ).toBe('content');
-    expect(byTestId('voice-config-loading').querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(
+      byTestId('voice-config-loading').querySelector('[aria-busy="true"]'),
+    ).not.toBeNull();
 
     finish();
     await settle();
     expect(queryTestId('voice-config-loading')).toBeNull();
     expect(element.textContent).toContain('Local engines run on this device.');
     expect(byTestId('voice-engines-matrix')).not.toBeNull();
-    expect(byTestId('voice-provider-btn-stt').closest('ptah-setting-row')).not.toBeNull();
-    expect(byTestId('voice-provider-btn-stt').textContent).toContain('Local (Whisper / Kokoro)');
+    expect(
+      byTestId('voice-provider-btn-stt').closest('ptah-setting-row'),
+    ).not.toBeNull();
+    expect(byTestId('voice-provider-btn-stt').textContent).toContain(
+      'Local (Whisper / Kokoro)',
+    );
     expect(byTestId('voice-engine-model-stt').textContent).toContain('base.en');
-    expect(byTestId('voice-engine-model-tts').textContent).toContain('af_heart');
+    expect(byTestId('voice-engine-model-tts').textContent).toContain(
+      'af_heart',
+    );
   });
 
   it('summarises readiness per direction with a labelled status (V12)', async () => {
@@ -164,20 +222,32 @@ describe('VoiceConfigComponent', () => {
     expect(tts.textContent).toContain('No key');
     expect(stt.getAttribute('data-ink')).toBe('done');
     expect(tts.getAttribute('data-ink')).toBe('need');
-    expect(byTestId('voice-engine-model-tts').textContent).toContain('No voice chosen');
+    expect(byTestId('voice-engine-model-tts').textContent).toContain(
+      'No voice chosen',
+    );
   });
 
   describe('ElevenLabs voice name in the Model / Voice cell (V7)', () => {
     const elevenlabsTts = () =>
       config({
         ttsProvider: 'elevenlabs',
-        elevenlabs: { ...config().elevenlabs, apiKeyConfigured: true, voiceId: 'EXAVITQu4vr4xnSDxMaL' },
+        elevenlabs: {
+          ...config().elevenlabs,
+          apiKeyConfigured: true,
+          voiceId: 'EXAVITQu4vr4xnSDxMaL',
+        },
       });
 
     it('shows the voice name from one voice:listVoices read', async () => {
       currentConfig = elevenlabsTts();
       responses['voice:listVoices'] = () =>
-        ok({ ok: true, voices: [{ id: 'other', label: 'Adam' }, { id: 'EXAVITQu4vr4xnSDxMaL', label: 'Sarah' }] });
+        ok({
+          ok: true,
+          voices: [
+            { id: 'other', label: 'Adam' },
+            { id: 'EXAVITQu4vr4xnSDxMaL', label: 'Sarah' },
+          ],
+        });
       await render();
 
       const cell = byTestId('voice-engine-model-tts');
@@ -194,73 +264,127 @@ describe('VoiceConfigComponent', () => {
     it.each([
       ['the list fails', () => ok({ ok: false, error: 'boom' })],
       ['the transport fails', () => fail('down')],
-      ['the id is not in the list', () => ok({ ok: true, voices: [{ id: 'other', label: 'Adam' }] })],
-    ])('shows "Custom voice" with the id as a tooltip when %s', async (_case, respond) => {
-      currentConfig = elevenlabsTts();
-      responses['voice:listVoices'] = respond;
-      await render();
+      [
+        'the id is not in the list',
+        () => ok({ ok: true, voices: [{ id: 'other', label: 'Adam' }] }),
+      ],
+    ])(
+      'shows "Custom voice" with the id as a tooltip when %s',
+      async (_case, respond) => {
+        currentConfig = elevenlabsTts();
+        responses['voice:listVoices'] = respond;
+        await render();
 
-      const cell = byTestId('voice-engine-model-tts');
-      expect(cell.textContent?.trim()).toBe('Custom voice');
-      expect(cell.getAttribute('title')).toBe('EXAVITQu4vr4xnSDxMaL');
-      expect(element.textContent).not.toContain('boom');
-    });
+        const cell = byTestId('voice-engine-model-tts');
+        expect(cell.textContent?.trim()).toBe('Custom voice');
+        expect(cell.getAttribute('title')).toBe('EXAVITQu4vr4xnSDxMaL');
+        expect(element.textContent).not.toContain('boom');
+      },
+    );
 
     it('does not read the voice list for Local TTS and keeps the local values', async () => {
       await render();
       expect(calls('voice:listVoices')).toEqual([]);
-      expect(byTestId('voice-engine-model-tts').textContent?.trim()).toBe('af_heart');
-      expect(byTestId('voice-engine-model-stt').textContent?.trim()).toBe('base.en');
-      expect(byTestId('voice-engine-model-tts').getAttribute('title')).toBeNull();
+      expect(byTestId('voice-engine-model-tts').textContent?.trim()).toBe(
+        'af_heart',
+      );
+      expect(byTestId('voice-engine-model-stt').textContent?.trim()).toBe(
+        'base.en',
+      );
+      expect(
+        byTestId('voice-engine-model-tts').getAttribute('title'),
+      ).toBeNull();
     });
   });
 
   it('reports a not-downloaded local engine and a custom STT source', async () => {
     currentConfig = config({
-      local: { ...config().local, modelSource: 'hf', customModel: 'org/whisper-x', sttDownloaded: false },
+      local: {
+        ...config().local,
+        modelSource: 'hf',
+        customModel: 'org/whisper-x',
+        sttDownloaded: false,
+      },
     });
     await render();
-    expect(byTestId('voice-engine-status-stt').textContent).toContain('Not downloaded');
-    expect(byTestId('voice-engine-model-stt').textContent).toContain('org/whisper-x');
+    expect(byTestId('voice-engine-status-stt').textContent).toContain(
+      'Not downloaded',
+    );
+    expect(byTestId('voice-engine-model-stt').textContent).toContain(
+      'org/whisper-x',
+    );
   });
 
   it('keeps an unavailable provider disabled with its reason as visible text (V10)', async () => {
-    responses['voice:listProviders'] = () => ok({ ok: true, providers: providers(false), active: { tts: 'local', stt: 'local' } });
+    responses['voice:listProviders'] = () =>
+      ok({
+        ok: true,
+        providers: providers(false),
+        active: { tts: 'local', stt: 'local' },
+      });
     await render();
-    byTestId('voice-provider-btn-stt').querySelector<HTMLButtonElement>('button[role=combobox]')?.click();
+    byTestId('voice-provider-btn-stt')
+      .querySelector<HTMLButtonElement>('button[role=combobox]')
+      ?.click();
     fixture.detectChanges();
-    const option = byTestId('voice-provider-option-stt-elevenlabs').closest('[role=option]');
+    const option = byTestId('voice-provider-option-stt-elevenlabs').closest(
+      '[role=option]',
+    );
     expect(option?.getAttribute('aria-disabled')).toBe('true');
     expect(option?.textContent).toContain('API key not configured');
-    expect(byTestId('voice-provider-reason-stt-elevenlabs').textContent).toContain('API key not configured');
+    expect(
+      byTestId('voice-provider-reason-stt-elevenlabs').textContent,
+    ).toContain('API key not configured');
     expect(byTestId('voice-provider-btn-stt').textContent).toContain('Local');
   });
 
   it('saves a provider on selection, re-reads config, and Undo writes the previous provider (V10/V11)', async () => {
     responses['voice:setProviderConfig'] = () => {
-      currentConfig = config({ sttProvider: currentConfig.sttProvider === 'local' ? 'elevenlabs' : 'local' });
+      currentConfig = config({
+        sttProvider:
+          currentConfig.sttProvider === 'local' ? 'elevenlabs' : 'local',
+      });
       return ok({ ok: true });
     };
     await render();
     await choose('stt', 'elevenlabs');
 
-    expect(calls('voice:setProviderConfig')).toEqual([{ sttProvider: 'elevenlabs' }]);
+    expect(calls('voice:setProviderConfig')).toEqual([
+      { sttProvider: 'elevenlabs' },
+    ]);
     expect(calls('voice:getProviderConfig').length).toBe(2);
     expect(component.sttProviderId()).toBe('elevenlabs');
-    expect(byTestId('voice-provider-btn-stt').textContent).toContain('ElevenLabs');
-    expect(feedback.toast()).toEqual({ tone: 'status', message: 'Saved speech-to-text provider.', canUndo: true });
+    expect(byTestId('voice-provider-btn-stt').textContent).toContain(
+      'ElevenLabs',
+    );
+    expect(feedback.toast()).toEqual({
+      tone: 'status',
+      message: 'Saved speech-to-text provider.',
+      canUndo: true,
+    });
 
     await feedback.undo();
     await settle();
-    expect(calls('voice:setProviderConfig')).toEqual([{ sttProvider: 'elevenlabs' }, { sttProvider: 'local' }]);
+    expect(calls('voice:setProviderConfig')).toEqual([
+      { sttProvider: 'elevenlabs' },
+      { sttProvider: 'local' },
+    ]);
     expect(component.sttProviderId()).toBe('local');
   });
 
   /** Every way a host can fail: an RPC failure, an `{ ok:false, error }` answer, a thrown Error. */
   const HOST_FAILURES: ReadonlyArray<[string, Responder]> = [
     ['an RPC failure', () => fail('host detail')],
-    ['an { ok:false, error } answer', () => ok({ ok: false, error: 'host detail' })],
-    ['a thrown Error', () => { throw new Error('host detail'); }],
+    [
+      'an { ok:false, error } answer',
+      () => ok({ ok: false, error: 'host detail' }),
+    ],
+    [
+      'a thrown Error',
+      () => {
+        throw new Error('host detail');
+      },
+    ],
   ];
 
   it('reverts the row and raises an alert toast when the write fails (D15)', async () => {
@@ -271,39 +395,56 @@ describe('VoiceConfigComponent', () => {
     expect(component.ttsProviderId()).toBe('local');
     expect(byTestId('voice-provider-btn-tts').textContent).toContain('Local');
     expect(feedback.toast()).toEqual({
-      tone: 'alert', message: 'Could not save the text-to-speech engine.', canUndo: false,
+      tone: 'alert',
+      message: 'Could not save the text-to-speech engine.',
+      canUndo: false,
     });
     // The save failure is reported only in the toast; the inline alert is for load failures.
     expect(queryTestId('voice-config-error')).toBeNull();
   });
 
-  it.each(HOST_FAILURES)('shows only a fixed sentence when a provider write fails with %s (F1)', async (_case, respond) => {
-    responses['voice:setProviderConfig'] = respond;
-    await render();
-    await choose('stt', 'elevenlabs');
+  it.each(HOST_FAILURES)(
+    'shows only a fixed sentence when a provider write fails with %s (F1)',
+    async (_case, respond) => {
+      responses['voice:setProviderConfig'] = respond;
+      await render();
+      await choose('stt', 'elevenlabs');
 
-    expect(component.sttProviderId()).toBe('local');
-    expect(queryTestId('voice-config-error')).toBeNull();
-    expect(feedback.toast()).toEqual({
-      tone: 'alert', message: 'Could not save the speech-to-text engine.', canUndo: false,
-    });
-    expect(element.textContent).not.toContain('host detail');
-  });
+      expect(component.sttProviderId()).toBe('local');
+      expect(queryTestId('voice-config-error')).toBeNull();
+      expect(feedback.toast()).toEqual({
+        tone: 'alert',
+        message: 'Could not save the speech-to-text engine.',
+        canUndo: false,
+      });
+      expect(element.textContent).not.toContain('host detail');
+    },
+  );
 
-  it.each(HOST_FAILURES)('shows only a fixed sentence when the config read fails with %s (F1)', async (_case, respond) => {
-    responses['voice:getProviderConfig'] = respond;
-    await render();
-    expect(byTestId('voice-config-error').textContent?.trim()).toBe('Could not load the voice settings.');
-    expect(element.textContent).not.toContain('host detail');
-    expect(queryTestId('voice-engines-matrix')).toBeNull();
-  });
+  it.each(HOST_FAILURES)(
+    'shows only a fixed sentence when the config read fails with %s (F1)',
+    async (_case, respond) => {
+      responses['voice:getProviderConfig'] = respond;
+      await render();
+      expect(byTestId('voice-config-error').textContent?.trim()).toBe(
+        'Could not load the voice settings.',
+      );
+      expect(element.textContent).not.toContain('host detail');
+      expect(queryTestId('voice-engines-matrix')).toBeNull();
+    },
+  );
 
-  it.each(HOST_FAILURES)('shows only a fixed sentence when the provider list fails with %s (F1)', async (_case, respond) => {
-    responses['voice:listProviders'] = respond;
-    await render();
-    expect(byTestId('voice-config-error').textContent?.trim()).toBe('Could not load the voice engines.');
-    expect(element.textContent).not.toContain('host detail');
-  });
+  it.each(HOST_FAILURES)(
+    'shows only a fixed sentence when the provider list fails with %s (F1)',
+    async (_case, respond) => {
+      responses['voice:listProviders'] = respond;
+      await render();
+      expect(byTestId('voice-config-error').textContent?.trim()).toBe(
+        'Could not load the voice engines.',
+      );
+      expect(element.textContent).not.toContain('host detail');
+    },
+  );
 
   it('opens the TTS tab with a clear request for the page Clear key action, and other Details reset it', async () => {
     await render();
@@ -315,7 +456,7 @@ describe('VoiceConfigComponent', () => {
     expect(component.clearKeyRequested()).toBe(false);
   });
 
-  it('loads the drawer only when Details is used, on that direction\'s tab', async () => {
+  it("loads the drawer only when Details is used, on that direction's tab", async () => {
     await render();
     const [block] = await fixture.getDeferBlocks();
     expect(queryTestId('voice-details-drawer')).toBeNull();
@@ -325,30 +466,52 @@ describe('VoiceConfigComponent', () => {
     await block.render(DeferBlockState.Complete);
     await settle();
 
-    expect(document.querySelector('[data-testid="voice-details-drawer"]')).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="voice-details-drawer"]'),
+    ).not.toBeNull();
     expect(document.querySelector('ptah-local-tts-panel')).not.toBeNull();
     expect(document.querySelector('ptah-local-stt-panel')).toBeNull();
 
-    (document.querySelector('[data-testid="voice-details-close"]') as HTMLButtonElement).click();
+    (
+      document.querySelector(
+        '[data-testid="voice-details-close"]',
+      ) as HTMLButtonElement
+    ).click();
     await settle();
     expect(component.drawerDirection()).toBeNull();
-    expect(document.querySelector('[data-testid="voice-details-drawer"]')).toBeNull();
+    expect(
+      document.querySelector('[data-testid="voice-details-drawer"]'),
+    ).toBeNull();
   });
 
   it('reports ready, setup, loading and error states to the band', async () => {
     await render();
     const summary = TestBed.inject(SearchVoiceSummaryStore);
-    expect(summary.segments().find(segment => segment.id === 'voice')).toMatchObject({ value: 'Needs setup', tone: 'warn' });
-    component.config.set(config({ local: { ...config().local, ttsDownloaded: true } }));
+    expect(
+      summary.segments().find((segment) => segment.id === 'voice'),
+    ).toMatchObject({ value: 'Needs setup', tone: 'warn' });
+    component.config.set(
+      config({ local: { ...config().local, ttsDownloaded: true } }),
+    );
     await settle();
-    expect(summary.segments().find(segment => segment.id === 'voice')).toMatchObject({ value: 'Ready', meta: 'Local in, Local out', tone: 'ok' });
+    expect(
+      summary.segments().find((segment) => segment.id === 'voice'),
+    ).toMatchObject({
+      value: 'Ready',
+      meta: 'Local in, Local out',
+      tone: 'ok',
+    });
     component.isLoading.set(true);
     await settle();
-    expect(summary.segments().find(segment => segment.id === 'voice')).toMatchObject({ value: 'Loading', tone: 'idle' });
+    expect(
+      summary.segments().find((segment) => segment.id === 'voice'),
+    ).toMatchObject({ value: 'Loading', tone: 'idle' });
     component.isLoading.set(false);
     component.errorMessage.set('Could not load the voice settings.');
     await settle();
-    expect(summary.segments().find(segment => segment.id === 'voice')).toMatchObject({ value: 'Error', tone: 'error' });
+    expect(
+      summary.segments().find((segment) => segment.id === 'voice'),
+    ).toMatchObject({ value: 'Error', tone: 'error' });
   });
 
   it('opens the TTS drawer from both ElevenLabs summary actions', async () => {
@@ -361,23 +524,114 @@ describe('VoiceConfigComponent', () => {
   });
 
   it('re-reads provider availability after a drawer save so a newly keyed ElevenLabs is selectable', async () => {
-    responses['voice:listProviders'] = () => ok({ ok: true, providers: providers(false), active: { tts: 'local', stt: 'local' } });
+    responses['voice:listProviders'] = () =>
+      ok({
+        ok: true,
+        providers: providers(false),
+        active: { tts: 'local', stt: 'local' },
+      });
     await render();
     const [block] = await fixture.getDeferBlocks();
     byTestId<HTMLButtonElement>('voice-engine-details-stt').click();
     await block.render(DeferBlockState.Complete);
     await settle();
 
-    responses['voice:listProviders'] = () => ok({ ok: true, providers: providers(true), active: { tts: 'local', stt: 'local' } });
-    fixture.debugElement.query(By.directive(VoiceDetailsDrawerComponent)).componentInstance.changed.emit();
+    responses['voice:listProviders'] = () =>
+      ok({
+        ok: true,
+        providers: providers(true),
+        active: { tts: 'local', stt: 'local' },
+      });
+    fixture.debugElement
+      .query(By.directive(VoiceDetailsDrawerComponent))
+      .componentInstance.changed.emit();
     await settle();
 
     expect(calls('voice:listProviders').length).toBe(2);
     expect(calls('voice:getProviderConfig').length).toBe(2);
     component.drawerDirection.set(null);
     fixture.detectChanges();
-    byTestId('voice-provider-btn-stt').querySelector<HTMLButtonElement>('button[role=combobox]')?.click();
+    byTestId('voice-provider-btn-stt')
+      .querySelector<HTMLButtonElement>('button[role=combobox]')
+      ?.click();
     fixture.detectChanges();
-    expect(byTestId('voice-provider-option-stt-elevenlabs').closest('[role=option]')?.getAttribute('aria-disabled')).not.toBe('true');
+    expect(
+      byTestId('voice-provider-option-stt-elevenlabs')
+        .closest('[role=option]')
+        ?.getAttribute('aria-disabled'),
+    ).not.toBe('true');
+  });
+
+  describe('hands-free wait control', () => {
+    function appStateStub(sendWaitMs: number) {
+      const commandCenterSendWaitMs = signal(sendWaitMs);
+      return {
+        commandCenterSendWaitMs,
+        setCommandCenterSendWaitMs: jest.fn((ms: number) => {
+          commandCenterSendWaitMs.set(ms);
+          return true;
+        }),
+      };
+    }
+
+    async function renderWithAppState(
+      appState: ReturnType<typeof appStateStub>,
+    ): Promise<void> {
+      TestBed.configureTestingModule({
+        imports: [VoiceConfigComponent],
+        providers: [
+          { provide: ClaudeRpcService, useValue: { call } },
+          {
+            provide: ProvidersSettingsStateService,
+            useValue: { commit: signal({ status: 'idle' }) },
+          },
+          {
+            provide: VSCodeService,
+            useValue: {
+              isAvailableRemotely: () => true,
+              isElectron: true,
+              config: signal({}),
+            },
+          },
+          { provide: AppStateManager, useValue: appState },
+          SettingsSaveFeedbackService,
+          SearchVoiceSummaryStore,
+        ],
+        deferBlockBehavior: DeferBlockBehavior.Manual,
+      });
+      fixture = TestBed.createComponent(VoiceConfigComponent);
+      component = fixture.componentInstance;
+      element = fixture.nativeElement as HTMLElement;
+      feedback = TestBed.inject(SettingsSaveFeedbackService);
+      fixture.detectChanges();
+      await settle();
+    }
+
+    it('defaults to showing the real send wait of 4 s', async () => {
+      await renderWithAppState(appStateStub(4000));
+      const slider = byTestId<HTMLInputElement>('settings-hands-free-wait');
+      expect(slider.min).toBe('2');
+      expect(slider.max).toBe('8');
+      expect(slider.value).toBe('4');
+      expect(element.textContent).toContain('4 s');
+    });
+
+    it('shows the literal persisted send wait, not a derived sum', async () => {
+      await renderWithAppState(appStateStub(6000));
+      const slider = byTestId<HTMLInputElement>('settings-hands-free-wait');
+      expect(slider.value).toBe('6');
+      expect(element.textContent).toContain('6 s');
+    });
+
+    it('saves the whole send wait on release, through the save-feedback pattern', async () => {
+      const appState = appStateStub(4000);
+      await renderWithAppState(appState);
+      const slider = byTestId<HTMLInputElement>('settings-hands-free-wait');
+      slider.valueAsNumber = 8;
+      slider.dispatchEvent(new Event('change'));
+      await settle();
+      expect(appState.setCommandCenterSendWaitMs).toHaveBeenCalledWith(8000);
+      expect(slider.value).toBe('8');
+    });
   });
 });

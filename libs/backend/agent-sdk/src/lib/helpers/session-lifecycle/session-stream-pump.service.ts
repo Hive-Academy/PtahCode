@@ -46,12 +46,36 @@ import type {
   SDKUserMessage,
 } from '../../types/sdk-types/claude-sdk.types';
 import type { SdkMessageFactory } from '../sdk-message-factory';
+import type { BotRunPolicyProvider } from '../../permission/bot-run-policy.provider';
+import {
+  assertBotSendAdmission,
+  getSessionBotMarker,
+  isBotRunAdmitted,
+  isOtherBotRunActive,
+} from './bot-send-admission';
 import { isHostTurn } from './false-cancellation-guard';
 import type {
   QueuedUserTurn,
   SessionRecord,
   SessionRegistry,
 } from './session-registry.service';
+
+/** An admitted bot turn that the stream hands to the SDK. */
+export interface BotTurnDispatch {
+  /** Key the stream was opened under (tab id or SDK session id). */
+  readonly sessionId: string;
+  readonly tabId: string;
+  /** Null until the SDK reported its session id. */
+  readonly realSessionId: string | null;
+  readonly botRunId: string;
+  /**
+   * The previous turn was interrupted and its retirement has not been drained
+   * yet, so that turn's end is still to come and arrives before this turn's.
+   */
+  readonly previousEndPending: boolean;
+}
+
+export type BotTurnDispatchListener = (dispatch: BotTurnDispatch) => void;
 
 export class SessionStreamPump {
   /** Synchronous removal cannot interleave with the iterator's shift/yield. */
@@ -82,10 +106,20 @@ export class SessionStreamPump {
   private readonly followUpListeners = new Set<
     (change: QueuedFollowUpStateChange) => void
   >();
+  private readonly botTurnDispatchListeners =
+    new Set<BotTurnDispatchListener>();
   constructor(
     private readonly logger: Logger,
     private readonly registry: SessionRegistry,
     private readonly messageFactory: SdkMessageFactory,
+    private readonly botRunPolicies: BotRunPolicyProvider | null = null,
+    /**
+     * Ends a bot session whose held turn was refused at dispatch while no
+     * other run of that bot is active, so the run waiting for the turn
+     * settles through the session end.
+     */
+    private readonly onRefusedBotTurn:
+      ((sessionId: SessionId, token: string) => void) | null = null,
   ) {
     registry.onRecordRemoved((record) => {
       for (const turn of record.messageQueue) {
@@ -107,6 +141,32 @@ export class SessionStreamPump {
   ): () => void {
     this.followUpListeners.add(listener);
     return () => this.followUpListeners.delete(listener);
+  }
+
+  /**
+   * Observe each admitted bot turn the stream hands to the SDK. The report
+   * comes after the turn is claimed and before the yield, so every event of
+   * the previous turn was consumed before it. Returns the disposer.
+   */
+  onBotTurnDispatched(listener: BotTurnDispatchListener): () => void {
+    this.botTurnDispatchListeners.add(listener);
+    return () => {
+      this.botTurnDispatchListeners.delete(listener);
+    };
+  }
+
+  private reportBotTurnDispatch(dispatch: BotTurnDispatch): void {
+    for (const listener of [...this.botTurnDispatchListeners]) {
+      try {
+        listener(dispatch);
+      } catch (error: unknown) {
+        // degradation-audit: reported - logged; a listener failure must not stop the turn.
+        this.logger.error(
+          '[SessionLifecycle] Bot turn dispatch listener failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
   }
 
   listQueuedFollowUps(sessionId: SessionId): readonly QueuedFollowUpSnapshot[] {
@@ -211,6 +271,10 @@ export class SessionStreamPump {
     const registry = this.registry;
     const logger = this.logger;
     const emit = (change: QueuedFollowUpStateChange) => this.emit(change);
+    const botRunPolicies = this.botRunPolicies;
+    const onRefusedBotTurn = this.onRefusedBotTurn;
+    const reportBotTurnDispatch = (dispatch: BotTurnDispatch) =>
+      this.reportBotTurnDispatch(dispatch);
     const ownerToken = registry.find(sessionId as string)?.token;
 
     return {
@@ -230,7 +294,9 @@ export class SessionStreamPump {
           )
             return;
           while (
-            !session.ending && session.messageQueue.length > 0 && !session.turnInFlight
+            !session.ending &&
+            session.messageQueue.length > 0 &&
+            !session.turnInFlight
           ) {
             let turn = session.messageQueue.shift();
             if (turn) {
@@ -238,14 +304,24 @@ export class SessionStreamPump {
               // Fold the recovery into the first queued host prompt regardless
               // of which of the two sends completed building its input first.
               let mergedContinuation: QueuedUserTurn['automaticContinuation'];
-              if (turn.automaticContinuation && queuedNext && isHostTurn(queuedNext.message.origin?.kind) &&
-                  !queuedNext.automaticContinuation && !turn.automaticContinuation.isNativeNotification()) {
+              if (
+                turn.automaticContinuation &&
+                queuedNext &&
+                isHostTurn(queuedNext.message.origin?.kind) &&
+                !queuedNext.automaticContinuation &&
+                !turn.automaticContinuation.isNativeNotification()
+              ) {
                 mergedContinuation = turn.automaticContinuation;
                 session.messageQueue.shift();
                 turn = queuedNext;
-              } else if (!turn.automaticContinuation && isHostTurn(turn.message.origin?.kind) &&
-                         queuedNext?.automaticContinuation && !queuedNext.automaticContinuation.isNativeNotification()) {
-                mergedContinuation = session.messageQueue.shift()?.automaticContinuation;
+              } else if (
+                !turn.automaticContinuation &&
+                isHostTurn(turn.message.origin?.kind) &&
+                queuedNext?.automaticContinuation &&
+                !queuedNext.automaticContinuation.isNativeNotification()
+              ) {
+                mergedContinuation =
+                  session.messageQueue.shift()?.automaticContinuation;
               }
               if (turn.recordToken && turn.recordToken !== session.token) {
                 if (turn.followUp && turn.sessionId)
@@ -257,6 +333,29 @@ export class SessionStreamPump {
                   });
                 continue;
               }
+              const botMarker = getSessionBotMarker(session);
+              if (
+                botMarker &&
+                !isBotRunAdmitted(botMarker, turn.botRunId, botRunPolicies)
+              ) {
+                logger.warn(
+                  `[SessionLifecycle] Dropping held bot message for ${sessionId}: bot run is no longer active`,
+                );
+                if (turn.followUp && turn.sessionId)
+                  emit({
+                    sessionId: turn.sessionId,
+                    clientMessageId: turn.followUp.clientMessageId,
+                    state: 'failed',
+                    reason: 'Bot run is no longer active',
+                  });
+                if (
+                  !isOtherBotRunActive(botMarker, turn.botRunId, botRunPolicies)
+                ) {
+                  // The run of the dropped turn may still wait for it.
+                  onRefusedBotTurn?.(sessionId, session.token);
+                }
+                continue;
+              }
               if (turn.automaticContinuation) {
                 if (!turn.automaticContinuation.admit()) continue;
                 if (turn.automaticContinuation.isNativeNotification()) {
@@ -264,37 +363,71 @@ export class SessionStreamPump {
                   // notice, without preempting a running turn.
                   turn = {
                     ...turn,
-                    message: { ...turn.message, origin: { kind: 'task-notification' } },
+                    message: {
+                      ...turn.message,
+                      origin: { kind: 'task-notification' },
+                    },
                   };
+                }
+              }
+              if (turn.renderAtDelivery) {
+                try {
+                  const text = turn.renderAtDelivery();
+                  const { message } = turn.message;
+                  if (
+                    typeof text === 'string' &&
+                    text.length > 0 &&
+                    typeof message.content === 'string'
+                  ) {
+                    turn = {
+                      ...turn,
+                      message: {
+                        ...turn.message,
+                        message: { ...message, content: text },
+                      },
+                    };
+                  }
+                } catch {
+                  logger.warn(
+                    `[SessionLifecycle] Delivery rendering failed for ${sessionId}, keeping queued text`,
+                  );
                 }
               }
               if (mergedContinuation?.admit(turn.message.origin?.kind)) {
                 const { message } = turn.message;
-                const content = typeof message.content === 'string'
-                  ? [{ type: 'text' as const, text: message.content }]
-                  : message.content;
+                const content =
+                  typeof message.content === 'string'
+                    ? [{ type: 'text' as const, text: message.content }]
+                    : message.content;
                 turn = {
                   ...turn,
                   message: {
                     ...turn.message,
                     message: {
                       ...message,
-                      content: [...content, { type: 'text', text: mergedContinuation.text }],
+                      content: [
+                        ...content,
+                        { type: 'text', text: mergedContinuation.text },
+                      ],
                     },
                   },
                 };
                 mergedContinuation.yielded();
               }
               const origin = turn.message.origin?.kind;
-              if (turn.automaticContinuation || (origin !== undefined && origin !== 'human')) {
+              if (
+                turn.automaticContinuation ||
+                (origin !== undefined && origin !== 'human')
+              ) {
                 turn = {
                   ...turn,
                   message: {
                     ...turn.message,
                     priority: 'later',
-                    origin: origin === undefined || origin === 'human'
-                      ? { kind: 'auto-continuation' }
-                      : turn.message.origin,
+                    origin:
+                      origin === undefined || origin === 'human'
+                        ? { kind: 'auto-continuation' }
+                        : turn.message.origin,
                   },
                 };
               }
@@ -304,7 +437,9 @@ export class SessionStreamPump {
               registry.markTurnStarted(session);
               registry.falseCancellation.recordHostTurn(
                 session,
-                turn.automaticContinuation ? 'auto-continuation' : turn.message.origin?.kind ?? 'human',
+                turn.automaticContinuation
+                  ? 'auto-continuation'
+                  : (turn.message.origin?.kind ?? 'human'),
               );
               session.yieldSequence = (session.yieldSequence ?? 0) + 1;
               if (
@@ -341,16 +476,28 @@ export class SessionStreamPump {
               logger.debug(
                 `[SessionLifecycle] Yielding message (${session.messageQueue.length} held)`,
               );
+              if (botMarker && turn.botRunId !== undefined) {
+                reportBotTurnDispatch({
+                  sessionId: sessionId as string,
+                  tabId: session.tabId,
+                  realSessionId: session.realSessionId,
+                  botRunId: turn.botRunId,
+                  previousEndPending: session.interruptRetirement !== null,
+                });
+              }
               const stopContext = registry.takeStopContext(session);
               turn.automaticContinuation?.yielded();
               if (!stopContext) {
                 yield turn.message;
               } else {
                 const { message } = turn.message;
-                const content = typeof message.content === 'string'
-                  ? [{ type: 'text' as const, text: message.content }]
-                  : message.content;
-                const firstText = content.find((block) => block.type === 'text');
+                const content =
+                  typeof message.content === 'string'
+                    ? [{ type: 'text' as const, text: message.content }]
+                    : message.content;
+                const firstText = content.find(
+                  (block) => block.type === 'text',
+                );
                 if (firstText?.text.trimStart().startsWith('/')) {
                   // Keep the slash command at the start of its own input so
                   // the SDK can dispatch it. This context does not open a turn.
@@ -371,7 +518,10 @@ export class SessionStreamPump {
                     ...turn.message,
                     message: {
                       ...message,
-                      content: [{ type: 'text', text: stopContext }, ...content],
+                      content: [
+                        { type: 'text', text: stopContext },
+                        ...content,
+                      ],
                     },
                   };
                 }
@@ -497,8 +647,11 @@ export class SessionStreamPump {
       queueIntent?: AIMessageOptions['queueIntent'];
       beforeEnqueue?: () => void;
       resolveContent?: AIMessageOptions['resolveContent'];
+      checkBeforeDispatch?: AIMessageOptions['checkBeforeDispatch'];
+      renderAtDelivery?: AIMessageOptions['renderAtDelivery'];
       background?: boolean;
       automaticContinuation?: QueuedUserTurn['automaticContinuation'];
+      botRunId?: AIMessageOptions['botRunId'];
     },
   ): Promise<void> {
     const requireIdle = options?.admission === 'require-idle';
@@ -516,6 +669,15 @@ export class SessionStreamPump {
         );
       }
       throw new SdkError(`Session not found: ${sessionId}`);
+    }
+    const botMarker = getSessionBotMarker(session);
+    if (botMarker) {
+      assertBotSendAdmission(
+        sessionId as string,
+        botMarker,
+        options?.botRunId,
+        this.botRunPolicies,
+      );
     }
     const fingerprint = JSON.stringify([content, files ?? [], images ?? []]);
     const laneDeliveryId = options?.clientMessageId?.startsWith(
@@ -566,13 +728,17 @@ export class SessionStreamPump {
       receipts.set(options.clientMessageId!, { fingerprint, state: 'queued' });
     }
     if (
-      !options?.background && !options?.automaticContinuation &&
+      !options?.background &&
+      !options?.automaticContinuation &&
       (!options?.origin || options.origin.kind === 'human')
     ) {
-      this.registry.falseCancellation.recordHumanInput(session, session.turnInFlight);
+      this.registry.falseCancellation.recordHumanInput(
+        session,
+        session.turnInFlight,
+      );
     }
 
-    this.logger.info(`[SessionLifecycle] Sending message to ${sessionId}`, {
+    this.logger.debug(`[SessionLifecycle] Sending message to ${sessionId}`, {
       contentLength: content.length,
       fileCount: files?.length || 0,
       imageCount: images?.length || 0,
@@ -586,9 +752,11 @@ export class SessionStreamPump {
         sessionId,
         files,
         images,
-        origin: options?.background && (!options.origin || options.origin.kind === 'human')
-          ? { kind: 'coordinator' }
-          : options?.origin,
+        origin:
+          options?.background &&
+          (!options.origin || options.origin.kind === 'human')
+            ? { kind: 'coordinator' }
+            : options?.origin,
       });
     } catch (error: unknown) {
       if (options?.queueIntent)
@@ -608,11 +776,28 @@ export class SessionStreamPump {
       // turn start can interleave between this check and the enqueue.
       this.assertAdmissible(sessionId, session);
       options?.beforeEnqueue?.();
-      markActive();
+    }
+    if (botMarker) {
+      try {
+        assertBotSendAdmission(
+          sessionId as string,
+          botMarker,
+          options?.botRunId,
+          this.botRunPolicies,
+        );
+      } catch (error: unknown) {
+        // degradation-audit: reported - the run settled while the message was prepared; drop the tentative receipt and rethrow the refusal.
+        if (options?.queueIntent && options.clientMessageId) {
+          receipts.delete(options.clientMessageId);
+        }
+        throw error;
+      }
     }
     // The message was built across an await; take the sender's current text
     // here, synchronously before the push (TASK_2026_2378 D18).
     const admitted = options?.resolveContent?.() ?? content;
+    options?.checkBeforeDispatch?.();
+    if (requireIdle) markActive();
     if (admitted !== content) {
       sdkUserMessage = this.messageFactory.withText(sdkUserMessage, admitted);
       content = admitted;
@@ -628,6 +813,7 @@ export class SessionStreamPump {
     const automaticContinuation = options?.automaticContinuation;
     const queuedTurn: QueuedUserTurn = {
       message: sdkUserMessage,
+      renderAtDelivery: options?.renderAtDelivery,
       automaticContinuation,
       heldPeer:
         options?.origin?.kind === 'peer' && !followUp
@@ -638,27 +824,33 @@ export class SessionStreamPump {
               images: images
                 ? images.map((image) => ({ ...image }))
                 : undefined,
+              renderAtDelivery: options?.renderAtDelivery,
             }
           : undefined,
       clientMessageId: options?.clientMessageId,
       followUp,
       sessionId: followUp ? sessionId : undefined,
       recordToken: followUp ? session.token : undefined,
+      ...(options?.botRunId !== undefined
+        ? { botRunId: options.botRunId }
+        : {}),
     };
     if (
       automaticContinuation &&
       (this.registry.find(sessionId as string) !== session ||
-        session.ending || session.abortController.signal.aborted ||
-         (session.messageQueue.length > 0 &&
-           !isHostTurn(session.messageQueue[0].message.origin?.kind)) ||
-         !automaticContinuation.isCurrent())
+        session.ending ||
+        session.abortController.signal.aborted ||
+        (session.messageQueue.length > 0 &&
+          !isHostTurn(session.messageQueue[0].message.origin?.kind)) ||
+        !automaticContinuation.isCurrent())
     ) {
       automaticContinuation.veto('queue');
       return;
     }
     // Native notifications already entered the SDK's queue. Keep their
     // correction ahead of Ptah's own pending host messages.
-    if (automaticContinuation?.isNativeNotification()) session.messageQueue.unshift(queuedTurn);
+    if (automaticContinuation?.isNativeNotification())
+      session.messageQueue.unshift(queuedTurn);
     else if (automaticContinuation && session.messageQueue.length > 0) {
       session.messageQueue.splice(1, 0, queuedTurn);
     } else session.messageQueue.push(queuedTurn);
@@ -680,11 +872,15 @@ export class SessionStreamPump {
       session.resolveNext = null;
     }
 
-    this.logger.info(
+    this.logger.debug(
       session.turnInFlight
         ? `[SessionLifecycle] Message held for ${sessionId} — turn in flight, will send at turn end`
         : `[SessionLifecycle] Message queued for ${sessionId}`,
     );
+  }
+
+  queuedInputCount(sessionId: SessionId): number {
+    return this.registry.find(sessionId)?.messageQueue.length ?? 0;
   }
 
   /**

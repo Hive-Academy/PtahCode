@@ -225,3 +225,9 @@ Backlog audit after the October refactors: partly delivered, still open.
 
 - Still open: Split the oversized services, remove the divergent transformer duplication, and finish the source and spec cleanup described in the task.
 - Evidence on main: main:libs/backend/agent-generation/project.json:36 now declares typecheck. main:libs/backend/agent-generation/src/lib/services/user-layer/user-layer-mirror.service.ts is 2651 lines; content-generation.service.ts:814 and wizard/multi-phase-analysis.service.ts:1025 still each define convertStreamEventToFlatEvent.
+
+## Cancelled (2026-12-29)
+
+Issue #2101 closed as not planned. The compile gate is already fixed, and splitting these services would keep the behavior the same without fixing a reported failure.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

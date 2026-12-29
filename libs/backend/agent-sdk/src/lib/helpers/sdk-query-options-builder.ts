@@ -12,6 +12,30 @@
  * Single Responsibility: Build SDK query options from session config
  */
 
+import {
+  isLimitedChildPolicy,
+  limitSdkPermissionMode,
+  resolveSdkPermissionMode,
+} from '../permission/sdk-permission-mode';
+import { BOT_HOST_DENIED_TOOLS } from '../permission/bot-host-denied-tools';
+import { createBotRunPolicyGate } from '../permission/bot-run-policy-gate';
+import { parseBotRunPolicySnapshot } from '../permission/bot-run-policy-snapshot';
+import {
+  botPolicyInitialLevel,
+  type BotRunPolicyLookup,
+  type BotRunPolicyLookupIds,
+  type BotRunPolicyProvider,
+} from '../permission/bot-run-policy.provider';
+import {
+  MEMORY_CONTRACT_TOKENS,
+  MemoryOwnershipError,
+  type AdmittedBotAccess,
+  type IMemoryOwnerResolver,
+} from '@ptah-extension/memory-contracts';
+import {
+  sessionBotId,
+  type SessionMetadataStore,
+} from '../session-metadata-store';
 import { injectable, inject } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -26,13 +50,21 @@ import {
 import {
   PLATFORM_TOKENS,
   INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
+  isGatewayRoutingId,
   resolveWorkspaceSkillPath,
+  type FirstCallSections,
   type HostKind,
   type IWorkspaceProvider,
   type IMcpCallerCredentials,
   type IMcpGateway,
 } from '@ptah-extension/platform-core';
 import { createCronApprovalGate } from '../permission/cron-approval-gate';
+import { createDesktopSubagentGate } from '../permission/desktop-subagent-gate';
+import {
+  appendToSystemPrompt,
+  readLimitedChildInstructions,
+} from '../permission/limited-child-instructions';
+import type { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import {
   createSessionGatewayGate,
   gatewayServesPtah,
@@ -40,6 +72,12 @@ import {
 import { MemoryPromptInjector } from './memory-prompt-injector';
 import { findDuplicateClaudeMdExcludes } from './claude-md-dedup';
 import { CodeSymbolPromptInjector } from './code-symbol-prompt-injector';
+import { createKnowledgeInjectionGate } from './knowledge-injection-gate';
+import type { KnowledgePromptInjector } from './knowledge-prompt-injector';
+import {
+  KNOWLEDGE_CONTRACT_TOKENS,
+  type IKnowledgeDecisionResolver,
+} from '@ptah-extension/knowledge-contracts';
 import { redactMcpUrl, redactMcpOverrideMap } from './redact-mcp-url';
 import {
   buildSessionName,
@@ -68,8 +106,15 @@ import {
   type PhaseKind,
   type PhaseDispatchV1,
   type PhaseSkillV1,
+  type BotRunPolicySnapshot,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
+import {
+  createDelegateFirstHooks,
+  isSpawnTool,
+  type DelegateFirstHooks,
+} from '../delegate-first/delegate-first-hooks';
+import type { DelegateFirstService } from '../delegate-first/delegate-first.service';
 import {
   AUTH_PROVIDERS_TOKENS,
   type ClaudeAccountNamedRoute,
@@ -110,7 +155,10 @@ import {
 } from './worktree-hook-handler';
 import { PostToolUseHookHandler } from './post-tool-use-hook-handler';
 import { SessionStartHookHandler } from './session-start-hook-handler';
-import { COMMAND_CENTER_DISALLOWED_TOOLS, createCommandCenterHooks } from './command-center-tools';
+import {
+  COMMAND_CENTER_DISALLOWED_TOOLS,
+  createCommandCenterHooks,
+} from './command-center-tools';
 import { UserPromptSubmitHookHandler } from './user-prompt-submit-hook-handler';
 import { UserPromptExpansionHookHandler } from './user-prompt-expansion-hook-handler';
 import { StopHookHandler } from './stop-hook-handler';
@@ -176,6 +224,11 @@ import {
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
 } from '@ptah-extension/shared';
+import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness/ptah-core-prompt';
+import {
+  emptySections,
+  type SectionLengths,
+} from './session-lifecycle/first-call-metrics';
 import { PTAH_UI_HINT } from '../prompt-harness';
 import { buildPtahInstructionBundle } from '../prompt-harness/ptah-instruction-bundle';
 import {
@@ -184,6 +237,12 @@ import {
 } from '../prompt-harness/ptah-full-prompt';
 import { PTAH_MCP_PORT, PTAH_DISABLE_SDK_AUTO_MEMORY } from '../constants';
 import { claudeSupportsMcpInitializeDelivery } from './mcp-servers-delivery';
+
+/**
+ * Claude Code ends an HTTP MCP call after 60 s without this value. A browser
+ * approval card waits 5 minutes for the person, so the call must wait longer.
+ */
+const PTAH_MCP_TOOL_TIMEOUT_MS = 330_000;
 
 /**
  * Placeholders `ModelResolver.resolve()` can hand back when a tier has no
@@ -268,7 +327,15 @@ export function getActiveProviderId(authEnv: AuthEnv): string | null {
   // Merged list — a session running through a user-defined entry must still
   // resolve back to its provider id, or the model-identity system prompt is
   // never injected for that session.
-  for (const provider of getAllAnthropicProviders()) {
+  const providers = getAllAnthropicProviders();
+  // Local servers share a host, so the exact address decides first.
+  const exact = providers.find(
+    (provider) =>
+      provider.baseUrl &&
+      provider.baseUrl.replace(/\/$/, '') === baseUrl.replace(/\/$/, ''),
+  );
+  if (exact) return exact.id;
+  for (const provider of providers) {
     if (!provider.baseUrl) continue;
     try {
       if (baseUrl.includes(new URL(provider.baseUrl).hostname)) {
@@ -324,7 +391,9 @@ export function hasApiCredential(authEnv: AuthEnv): boolean {
 export function authEnvProviderId(authEnv: AuthEnv): string {
   return (
     getActiveProviderId(authEnv) ??
-    (hasApiCredential(authEnv) ? ANTHROPIC_DIRECT_PROVIDER_ID : CLAUDE_CLI_PROVIDER_ID)
+    (hasApiCredential(authEnv)
+      ? ANTHROPIC_DIRECT_PROVIDER_ID
+      : CLAUDE_CLI_PROVIDER_ID)
   );
 }
 
@@ -401,6 +470,7 @@ export interface SystemPromptAssemblyResult {
  */
 export function assembleSystemPrompt(
   input: AssembleSystemPromptInput,
+  lengths?: SectionLengths,
 ): SystemPromptAssemblyResult {
   const {
     identityPrompt,
@@ -419,6 +489,16 @@ export function assembleSystemPrompt(
     outputStyleBody: input.outputStyleBody,
     enhancedPromptsContent: input.enhancedPromptsContent,
   });
+  if (lengths) {
+    lengths.identity_chars = identityPrompt?.length ?? 0;
+    lengths.ui_chars = uiHint?.length ?? 0;
+    lengths.core_chars = corePrompt.length;
+    lengths.user_system_chars = userSystemPrompt?.length ?? 0;
+    lengths.style_chars = outputStyleBody?.trim() ? outputStyleBody.length : 0;
+    lengths.guidance_chars = enhancedPromptsContent?.trim()
+      ? enhancedPromptsContent.length
+      : 0;
+  }
   const appendParts: string[] = [];
   if (identityPrompt) {
     appendParts.push(identityPrompt);
@@ -502,10 +582,11 @@ const PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP: Settings = Object.freeze({
   skillListingMaxDescChars: 200,
 });
 
-const PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_BUNDLED_SKILLS_DISABLED: Settings = Object.freeze({
-  ...PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP,
-  disableBundledSkills: true,
-});
+const PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_BUNDLED_SKILLS_DISABLED: Settings =
+  Object.freeze({
+    ...PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP,
+    disableBundledSkills: true,
+  });
 
 export function buildFlagSettings(
   sessionConfig?: OutputStyleActivationFields,
@@ -516,7 +597,9 @@ export function buildFlagSettings(
   disableBundledSkills = false,
 ): Settings {
   assertSingleOutputStylePath(sessionConfig);
-  const styleName = normalizeOutputStyleSelection(sessionConfig?.outputStyleName);
+  const styleName = normalizeOutputStyleSelection(
+    sessionConfig?.outputStyleName,
+  );
   const autoCompactKeys: AutoCompactSettings = {
     ...(autoCompact?.autoCompactEnabled === false
       ? { autoCompactEnabled: false }
@@ -558,15 +641,20 @@ async function* withInitialQueryContext(
 ): AsyncIterable<SDKUserMessage> {
   let pendingContext = true;
   for await (const turn of source) {
-    if (!pendingContext || turn.isSynthetic || turn.parent_tool_use_id !== null) {
+    if (
+      !pendingContext ||
+      turn.isSynthetic ||
+      turn.parent_tool_use_id !== null
+    ) {
       yield turn;
       continue;
     }
     pendingContext = false;
     const { message } = turn;
-    const content = typeof message.content === 'string'
-      ? [{ type: 'text' as const, text: message.content }]
-      : message.content;
+    const content =
+      typeof message.content === 'string'
+        ? [{ type: 'text' as const, text: message.content }]
+        : message.content;
     const firstText = content.find((block) => block.type === 'text');
     if (firstText?.text.trimStart().startsWith('/')) {
       // Preserve native slash-command dispatch, as for stop context in the stream pump.
@@ -582,7 +670,10 @@ async function* withInitialQueryContext(
     } else {
       yield {
         ...turn,
-        message: { ...message, content: [{ type: 'text', text: context }, ...content] },
+        message: {
+          ...message,
+          content: [{ type: 'text', text: context }, ...content],
+        },
       };
     }
   }
@@ -747,7 +838,8 @@ export function capabilityIsolationOptions(
   policy: EffectiveCapabilitySet,
   servedByGateway: boolean,
 ): Pick<Options, 'strictMcpConfig' | 'skills'> {
-  if (policy.status !== 'verified') return { strictMcpConfig: true, skills: [] };
+  if (policy.status !== 'verified')
+    return { strictMcpConfig: true, skills: [] };
   return servedByGateway ? { strictMcpConfig: true } : {};
 }
 
@@ -1198,6 +1290,7 @@ export function withPhaseDelivery(
   cwd: string,
   phase?: PhaseDispatchV1,
   skills?: readonly PhaseSkillV1[],
+  lengths?: SectionLengths,
 ): Options['systemPrompt'] {
   if (!phase && !skills?.length) return systemPrompt;
   if (
@@ -1208,38 +1301,80 @@ export function withPhaseDelivery(
   ) {
     throw new SdkError('Phase delivery requires a preset system prompt.');
   }
-  const preset = systemPrompt;
-  return {
-    ...preset,
-    append: [
-      preset.append,
-      phase?.text,
-      ...(skills ?? phase?.skills ?? []).map((skill) => {
-        if (skill.text) return `Skill ${skill.name}: ${skill.text}`;
-        if (!skill.path?.trim()) return undefined;
+  const skillBlocks = (skills ?? phase?.skills ?? []).map((skill) => {
+    if (skill.text) return `Skill ${skill.name}: ${skill.text}`;
+    if (!skill.path?.trim()) return undefined;
 
-        const realCandidate = resolveWorkspaceSkillPath(cwd, skill.path);
-        if (!realCandidate) return undefined;
-        try {
-          return `Skill ${skill.name}: ${readFileSync(realCandidate, 'utf8')}`;
-        } catch {
-          // degradation-audit: optional-capability - an unreadable skill file is
-          // skipped like a missing one (decision O-6); the phase text still applies.
-          return undefined;
-        }
-      }),
-    ]
+    const realCandidate = resolveWorkspaceSkillPath(cwd, skill.path);
+    if (!realCandidate) return undefined;
+    try {
+      return `Skill ${skill.name}: ${readFileSync(realCandidate, 'utf8')}`;
+    } catch {
+      // degradation-audit: optional-capability - an unreadable skill file is
+      // skipped like a missing one (decision O-6); the phase text still applies.
+      return undefined;
+    }
+  });
+  if (lengths) {
+    lengths.phase_chars = phase?.text?.length ?? 0;
+    lengths.skills_chars = skillBlocks.reduce(
+      (sum, block) => sum + (block?.length ?? 0),
+      0,
+    );
+  }
+  return {
+    ...systemPrompt,
+    append: [systemPrompt.append, phase?.text, ...skillBlocks]
       .filter(Boolean)
       .join('\n\n'),
   };
+}
+
+export class BotPolicyUnavailableError extends SdkError {
+  readonly code = 'BOT_POLICY_UNAVAILABLE' as const;
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'BotPolicyUnavailableError';
+  }
+}
+
+type ResolvedBotSession =
+  | {
+      readonly isBotSession: false;
+      readonly hasProvider: boolean;
+    }
+  | {
+      readonly isBotSession: true;
+      readonly hasProvider: true;
+      readonly botId: string;
+      readonly runId: string;
+      readonly policy: BotRunPolicySnapshot;
+      readonly getBotLookupIds: () => BotRunPolicyLookupIds;
+    };
+
+function normalizeBotId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 /**
  * Complete query configuration returned by builder
  */
 export interface QueryConfig {
+  /** Local only. Never part of the SDK options. */
+  readonly firstCallSections?: FirstCallSections;
   /** Phase denials merged into the built options (builder evidence). */
   readonly toolProfileApplied?: true;
+  /** Initial permission level dictated by the bot policy when active. */
+  readonly botInitialLevel?: 'ask' | 'yolo';
+  /** Resolved bot identity and lookup ids when the session is a bot session. */
+  readonly botSession?: {
+    readonly botId: string;
+    readonly runId: string;
+    readonly getBotLookupIds: () => BotRunPolicyLookupIds;
+  };
   /** Prompt for SDK: async iterable of user messages */
   prompt: AsyncIterable<SDKUserMessage>;
   /** SDK query options (typed directly as SDK's Options) */
@@ -1411,7 +1546,216 @@ export class SdkQueryOptionsBuilder {
      */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER, { isOptional: true })
     private readonly authEnvProvider?: IAuthEnvProvider,
+    /**
+     * Ingested knowledge at a decision step (TASK_2026_2577). BOTH are needed
+     * or neither hook is composed: an injector with no decision resolver could
+     * only inject against an `open` record, which releases nothing but neutral
+     * passages. Absent is the normal state on a host with knowledge off.
+     */
+    @inject(SDK_TOKENS.SDK_KNOWLEDGE_PROMPT_INJECTOR, { isOptional: true })
+    private readonly knowledgePromptInjector?: KnowledgePromptInjector,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_DECISION_RESOLVER, {
+      isOptional: true,
+    })
+    private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
+    /**
+     * A child session below yolo is registered here under its tab id before
+     * it starts, on a first start, a resume and a successor. The builder
+     * reads it to drop the project and local setting sources.
+     */
+    @inject(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, {
+      isOptional: true,
+    })
+    private readonly unattendedPolicies?: UnattendedSessionPolicyRegistry,
+    @inject(SDK_TOKENS.BOT_RUN_POLICY_PROVIDER, { isOptional: true })
+    private readonly botRunPolicies?: BotRunPolicyProvider,
+    @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly metadataStore?: Pick<SessionMetadataStore, 'get'>,
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, { isOptional: true })
+    private readonly memoryOwnerResolver?: IMemoryOwnerResolver,
+    /** Delegate-first edit gate. LAST and optional; without it no gate exists. */
+    @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
+    private readonly delegateFirst?: DelegateFirstService,
   ) {}
+
+  /**
+   * Resolves the initial permission level dictated by an active bot policy for
+   * this session identity, or `undefined` for an ordinary session. Refuses
+   * fail-closed if the session is marked with `botId` and has no active policy.
+   */
+  async resolveBotInitialLevel(input: {
+    readonly sessionConfig?: AISessionConfig;
+    readonly resumeSessionId?: string;
+    readonly sessionId?: string;
+    readonly sessionIdResolver?: () => string | undefined;
+  }): Promise<'ask' | 'yolo' | undefined> {
+    const botSession = await this.resolveBotSession(input);
+    return botSession.isBotSession
+      ? botPolicyInitialLevel(botSession.policy)
+      : undefined;
+  }
+
+  private async resolveBotSession(input: {
+    readonly sessionConfig?: AISessionConfig;
+    readonly resumeSessionId?: string;
+    readonly sessionId?: string;
+    readonly sessionIdResolver?: () => string | undefined;
+  }): Promise<ResolvedBotSession> {
+    const { sessionConfig, resumeSessionId, sessionId, sessionIdResolver } =
+      input;
+    if (
+      sessionConfig?.botId !== undefined &&
+      normalizeBotId(sessionConfig.botId) === undefined
+    ) {
+      throw new BotPolicyUnavailableError('Invalid botId in sessionConfig');
+    }
+    const configBotId = normalizeBotId(sessionConfig?.botId);
+    const storedMetadata =
+      resumeSessionId && this.metadataStore
+        ? await this.metadataStore.get(resumeSessionId)
+        : null;
+    const storedBotId = sessionBotId(storedMetadata);
+    if (configBotId && storedBotId && configBotId !== storedBotId) {
+      throw new BotPolicyUnavailableError(
+        'Session botId disagrees with stored botId marker',
+      );
+    }
+    const resolvedBotId = configBotId ?? storedBotId;
+    const routingId = sessionConfig?.tabId ?? sessionId;
+    const getBotLookupIds = (): BotRunPolicyLookupIds => ({
+      routingId,
+      sessionId: sessionIdResolver?.() ?? resumeSessionId ?? sessionId,
+    });
+
+    if (!this.botRunPolicies) {
+      if (resolvedBotId) {
+        throw new BotPolicyUnavailableError(
+          'Bot run policy provider is unavailable for bot session',
+        );
+      }
+      return { isBotSession: false, hasProvider: false };
+    }
+
+    let lookup: BotRunPolicyLookup;
+    try {
+      lookup = this.botRunPolicies.lookup(getBotLookupIds());
+    } catch (error: unknown) {
+      lookup = {
+        kind: 'unavailable',
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (
+      !lookup ||
+      typeof lookup !== 'object' ||
+      typeof lookup.kind !== 'string'
+    ) {
+      lookup = {
+        kind: 'unavailable',
+        reason: 'Bot run policy provider returned an invalid lookup result',
+      };
+    }
+
+    switch (lookup.kind) {
+      case 'active': {
+        const policy = parseBotRunPolicySnapshot(lookup.policy);
+        if (!policy) {
+          throw new BotPolicyUnavailableError(
+            'Active bot run policy snapshot is malformed',
+          );
+        }
+        if (resolvedBotId && lookup.botId !== resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            'Active bot run policy botId does not match session botId',
+          );
+        }
+        return {
+          isBotSession: true,
+          hasProvider: true,
+          botId: lookup.botId,
+          runId: lookup.runId,
+          policy,
+          getBotLookupIds,
+        };
+      }
+      case 'refused': {
+        throw new BotPolicyUnavailableError(
+          lookup.reason?.trim()
+            ? `Bot run policy refused: ${lookup.reason}`
+            : 'Bot run policy refused',
+        );
+      }
+      case 'none': {
+        if (resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            'Bot run policy is missing for bot session',
+          );
+        }
+        return { isBotSession: false, hasProvider: true };
+      }
+      case 'unavailable': {
+        if (resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            lookup.reason?.trim()
+              ? `Bot run policy unavailable: ${lookup.reason}`
+              : 'Bot run policy store is unavailable',
+          );
+        }
+        this.logger.warn(
+          '[SdkQueryOptionsBuilder] Bot run policy store unavailable; continuing ordinary session',
+          { reason: lookup.reason },
+        );
+        return { isBotSession: false, hasProvider: true };
+      }
+      default: {
+        if (resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            'Bot run policy lookup returned an unknown status',
+          );
+        }
+        this.logger.warn(
+          '[SdkQueryOptionsBuilder] Unknown bot run policy lookup status; continuing ordinary session',
+        );
+        return { isBotSession: false, hasProvider: true };
+      }
+    }
+  }
+
+  private resolveBotMemoryAccess(
+    botId: string,
+    memorySessionId: string | undefined,
+    cwd: string | undefined,
+  ): AdmittedBotAccess {
+    if (!memorySessionId || memorySessionId.trim().length === 0) {
+      throw new MemoryOwnershipError(
+        'OWNER_CONTEXT_MISSING',
+        'Bot session has no session identity for memory ownership resolution',
+      );
+    }
+    if (!this.memoryOwnerResolver) {
+      throw new MemoryOwnershipError(
+        'MEMORY_UNAVAILABLE',
+        'Memory owner resolver is not available for bot session',
+      );
+    }
+    const resolution = this.memoryOwnerResolver.resolveForSession(
+      memorySessionId,
+      cwd ?? null,
+    );
+    if (resolution.kind !== 'bot') {
+      throw new MemoryOwnershipError(
+        'PROVENANCE_UNRESOLVED',
+        `Bot session ${memorySessionId} has no admitted memory ownership`,
+      );
+    }
+    if (resolution.access.principalBotId !== botId) {
+      throw new MemoryOwnershipError(
+        'PROVENANCE_UNRESOLVED',
+        `Bot session ${memorySessionId} memory owner does not match botId ${botId}`,
+      );
+    }
+    return resolution.access;
+  }
 
   /**
    * Build complete SDK query configuration
@@ -1473,6 +1817,22 @@ export class SdkQueryOptionsBuilder {
     }
     // A named run starts in the directory its launch was certified for.
     const cwd = named ? named.launch.cwd : sessionConfig.projectPath;
+    const botSession = await this.resolveBotSession({
+      sessionConfig,
+      resumeSessionId,
+      sessionId,
+      sessionIdResolver,
+    });
+    const botMemoryAccess = botSession.isBotSession
+      ? this.resolveBotMemoryAccess(
+          botSession.botId,
+          sessionIdResolver?.() ??
+            resumeSessionId ??
+            sessionConfig?.tabId ??
+            sessionId,
+          cwd,
+        )
+      : undefined;
     const ambientSeed =
       this.ambientEnvSeed ?? new AmbientEnvSeed({}, process.platform);
     // The real per-scope env (#1715, B11), resolved once and used only on
@@ -1486,7 +1846,9 @@ export class SdkQueryOptionsBuilder {
         sessionId: String(sessionId),
         workspacePath: sessionConfig.projectPath,
         providerId: this.authEnvProvider
-          ? this.authEnvProvider.resolveActiveAuthForPath(sessionConfig.projectPath).providerId
+          ? this.authEnvProvider.resolveActiveAuthForPath(
+              sessionConfig.projectPath,
+            ).providerId
           : authEnvProviderId(authEnvOverride ?? {}),
       };
       assertSdkAuthProvider(chatScope.providerId);
@@ -1554,7 +1916,8 @@ export class SdkQueryOptionsBuilder {
       isFirstPartyAnthropicBaseUrl(effectiveAuthEnv.ANTHROPIC_BASE_URL);
     assertSingleOutputStylePath(sessionConfig);
     let fullPromptStyleBody = sessionConfig.outputStyleBody;
-    let flagStyleConfig: OutputStyleActivationFields | undefined = sessionConfig;
+    let flagStyleConfig: OutputStyleActivationFields | undefined =
+      sessionConfig;
     if (
       fullPrompt &&
       (named || (!fullPromptStyleBody && sessionConfig.outputStyleName))
@@ -1562,7 +1925,8 @@ export class SdkQueryOptionsBuilder {
       // Named runs can read style files only through their admitted resources.
       if (
         named &&
-        (!this.outputStyleActivation || input.accountResources?.route !== named.route)
+        (!this.outputStyleActivation ||
+          input.accountResources?.route !== named.route)
       ) {
         this.logger.warn(
           '[SdkQueryOptionsBuilder] Skipping named-account output style: activation or matching admitted resources are unavailable',
@@ -1577,7 +1941,9 @@ export class SdkQueryOptionsBuilder {
               injectIntoSystemPrompt: true,
               selectedStyleName: sessionConfig.outputStyleName,
               selectionWorkspacePath: sessionConfig.projectPath,
-              ...(!named ? { ambientConfigDir: resolve(cwd, claudeConfigDir) } : {}),
+              ...(!named
+                ? { ambientConfigDir: resolve(cwd, claudeConfigDir) }
+                : {}),
             },
             input.accountResources,
           );
@@ -1597,6 +1963,7 @@ export class SdkQueryOptionsBuilder {
     if (fullPrompt && fullPromptStyleBody) {
       flagStyleConfig = undefined;
     }
+    const lengths = emptySections();
     const systemPrompt = await this.buildSystemPrompt(
       sessionConfig,
       enhancedPromptsContent,
@@ -1604,11 +1971,16 @@ export class SdkQueryOptionsBuilder {
       cwd,
       effectiveAuthEnv,
       model,
-      fullPrompt
-        ? { outputStyleBody: fullPromptStyleBody }
-        : undefined,
+      fullPrompt ? { outputStyleBody: fullPromptStyleBody } : undefined,
+      lengths,
+      botMemoryAccess,
     );
-    const queryContext = await this.buildInitialQueryContext(initialUserQuery, cwd);
+    const queryContext = await this.buildInitialQueryContext(
+      initialUserQuery,
+      cwd,
+      lengths,
+      botMemoryAccess,
+    );
     const routingId = sessionConfig?.tabId ?? sessionId;
     const routingSessionId = SessionId.safeParse(routingId);
     const routingTabId = sessionConfig?.tabId
@@ -1626,15 +1998,39 @@ export class SdkQueryOptionsBuilder {
         { tabId: sessionConfig.tabId },
       );
     }
-    const permissionCallback: CanUseTool =
-      this.permissionHandler.createCallback(
-        routingSessionId ?? undefined,
-        undefined,
-        routingTabId ?? undefined,
-        permissionLevelResolver,
-        sessionConfig?.tabId,
-        sessionIdResolver,
+    const permissionCallback: CanUseTool = botSession.hasProvider
+      ? this.permissionHandler.createCallback(
+          routingSessionId ?? undefined,
+          undefined,
+          routingTabId ?? undefined,
+          permissionLevelResolver,
+          sessionConfig?.tabId,
+          sessionIdResolver,
+          undefined,
+          botSession.isBotSession,
+        )
+      : this.permissionHandler.createCallback(
+          routingSessionId ?? undefined,
+          undefined,
+          routingTabId ?? undefined,
+          permissionLevelResolver,
+          sessionConfig?.tabId,
+          sessionIdResolver,
+        );
+    // A session that asks on the project page loses `AskUserQuestion` (see
+    // `disallowedTools` below). The tab stays registered with the permission
+    // handler while the query lives, so a call that still arrives is denied.
+    const pageQuestions = sessionConfig?.questionCards === 'page';
+    if (pageQuestions && sessionConfig?.tabId) {
+      const release = this.permissionHandler.holdPageQuestions(
+        sessionConfig.tabId,
       );
+      if (abortController.signal.aborted) release();
+      else
+        abortController.signal.addEventListener('abort', release, {
+          once: true,
+        });
+    }
     // Silence while `canUseTool` is parked is Ptah's own doing, not the
     // provider's — see `QueryOptionsInput.activityHold`. The hold is taken for
     // every tool call, not just the blocking ones: an auto-approved tool
@@ -1670,8 +2066,26 @@ export class SdkQueryOptionsBuilder {
       cronApprovalGate.canUseTool,
       this.logger,
     );
-    const canUseToolCallback: CanUseTool =
+    const baseCanUseToolCallback: CanUseTool =
       gatewayGate?.canUseTool ?? cronApprovalGate.canUseTool;
+    const botRunPolicyGate = botSession.isBotSession
+      ? createBotRunPolicyGate({
+          provider: this.botRunPolicies,
+          getIds: botSession.getBotLookupIds,
+          next: baseCanUseToolCallback,
+          isBotSession: true,
+          onError: (error, toolName) =>
+            this.logger.warn(
+              '[SdkQueryOptionsBuilder] Bot run policy gate failed; denying the call',
+              {
+                toolName,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            ),
+        })
+      : undefined;
+    const canUseToolCallback: CanUseTool =
+      botRunPolicyGate?.canUseTool ?? baseCanUseToolCallback;
     const hooks = this.createHooks(
       cwd,
       sessionId,
@@ -1773,21 +2187,50 @@ export class SdkQueryOptionsBuilder {
         return {};
       }
     };
-    const commandCenter = sessionConfig.sessionRole === 'command-center'
-      ? createCommandCenterHooks()
-      : undefined;
+    const commandCenter =
+      sessionConfig.sessionRole === 'command-center'
+        ? createCommandCenterHooks()
+        : undefined;
     if (commandCenter) {
       hooks.UserPromptSubmit = [
         { hooks: [commandCenter.reset] },
         ...(hooks.UserPromptSubmit ?? []),
       ];
     }
+    // Ingested knowledge at a decision step (TASK_2026_2577 B6b). It returns
+    // `additionalContext` and never a `permissionDecision`, so it is composed
+    // AFTER the permission gates: nothing it returns can reach their decision,
+    // and nothing they decide can drop its block.
+    const knowledgeGate =
+      this.knowledgePromptInjector && this.knowledgeDecisions
+        ? createKnowledgeInjectionGate(this.knowledgePromptInjector, {
+            sessionId: () => sessionIdResolver?.() ?? sessionId ?? null,
+            workspaceRoot: () => sessionConfig.projectPath ?? null,
+            decisions: this.knowledgeDecisions,
+            onError: (error, toolName) =>
+              // No degradation-audit marker here on purpose: this is the
+              // REPORTING half, not the catch. `createKnowledgeInjectionGate`
+              // owns the catch and carries the marker; a second one here
+              // attaches to nothing and the audit calls it orphaned.
+              this.logger.warn(
+                '[SdkQueryOptionsBuilder] Knowledge injection failed; continuing without it',
+                {
+                  toolName,
+                  error: error instanceof Error ? error.message : String(error),
+                },
+              ),
+          })
+        : undefined;
+    const desktopSubagentGate = createDesktopSubagentGate();
     hooks.PreToolUse = [
+      ...(botRunPolicyGate ? [botRunPolicyGate.hookMatcher] : []),
       ...(commandCenter ? [{ hooks: [commandCenter.gate] }] : []),
       { matcher: 'SendMessage', hooks: [budgetMessageGate] },
       { hooks: [pausedToolGate] },
+      desktopSubagentGate.hookMatcher,
       ...(gatewayGate ? [gatewayGate.hookMatcher] : []),
       cronApprovalGate.hookMatcher,
+      ...(knowledgeGate ? [knowledgeGate.hookMatcher] : []),
       ...(hooks.PreToolUse ?? []),
     ];
     const compactionConfig = this.compactionConfigProvider.getConfig();
@@ -1809,10 +2252,13 @@ export class SdkQueryOptionsBuilder {
       source: autoCompact.source,
       modelClass,
     });
-    const sessionTools = {
-      type: 'preset' as const,
-      preset: 'claude_code' as const,
-    };
+    const sessionTools =
+      botSession.isBotSession && botSession.policy.noTools === true
+        ? []
+        : {
+            type: 'preset' as const,
+            preset: 'claude_code' as const,
+          };
     // Claude built-ins Ptah does not use stay off unless the user opted in
     // (TASK_2026_853). Read on every build so a settings change applies to
     // the next session; a read failure counts as no opt-ins.
@@ -1848,6 +2294,14 @@ export class SdkQueryOptionsBuilder {
       ...builtinPolicy.disallowedTools,
       ...(phaseDisallowedTools ?? []),
       ...(commandCenter ? COMMAND_CENTER_DISALLOWED_TOOLS : []),
+      ...(pageQuestions ? ['AskUserQuestion'] : []),
+      ...(botSession.isBotSession
+        ? [
+            ...BOT_HOST_DENIED_TOOLS,
+            ...botSession.policy.hostDeny,
+            ...botSession.policy.deny,
+          ]
+        : []),
     ]);
     // The host env var wins inside the SDK (it inherits `process.env` below);
     // `sdkValue` still follows the setting so clearing the env restores it.
@@ -1914,11 +2368,34 @@ export class SdkQueryOptionsBuilder {
     // skills and commands load. See .ptah/specs/TASK_2026_408/ownership.md.
     // A named run replaces the ambient sources with its certified launch
     // sources.
+    // A child session below yolo takes no permission rules, hooks or tool
+    // servers from project or local files: the child can write those files.
+    const childPolicy = this.unattendedPolicies?.get(routingId);
+    const limitedChild =
+      isLimitedChildPolicy(childPolicy) &&
+      (permissionLevelResolver?.() ?? 'ask') !== 'yolo';
+    // `acceptEdits` approves an edit inside the working directory in the CLI's
+    // own check, before `canUseTool` runs, so a limited child could write a
+    // protected settings file without a prompt. `default` hands every call to
+    // the permission handler, which already allows the in-root edits.
+    const effectivePermissionMode = botSession.isBotSession
+      ? resolveSdkPermissionMode(botPolicyInitialLevel(botSession.policy))
+      : limitSdkPermissionMode(permissionMode, limitedChild);
+    if (limitedChild && named) {
+      // A certified launch fixes its setting sources. Fail closed.
+      throw new Error(
+        'A child session below yolo cannot use a named account route, because that route loads project and local settings. Run the parent session in yolo, or use the default account.',
+      );
+    }
     const settingSources: Array<'user' | 'project' | 'local'> = named
       ? [...named.launch.settingSources]
-      : includesUserSettingSource(effectiveAuthEnv.ANTHROPIC_BASE_URL)
-        ? ['user', 'project', 'local']
-        : ['project', 'local'];
+      : limitedChild
+        ? includesUserSettingSource(effectiveAuthEnv.ANTHROPIC_BASE_URL)
+          ? ['user']
+          : []
+        : includesUserSettingSource(effectiveAuthEnv.ANTHROPIC_BASE_URL)
+          ? ['user', 'project', 'local']
+          : ['project', 'local'];
 
     const policy = this.sessionCapabilityPolicy(capabilityPolicy, cwd);
     const bundledSkillDiscovery =
@@ -2003,12 +2480,30 @@ export class SdkQueryOptionsBuilder {
           abortController.signal,
           phase,
           phaseDisallowedTools,
+          botSession.isBotSession,
         ),
         mcpServersOverride,
       ),
       policy,
       capabilityFlags.deniedMcpServers,
     );
+    const delegateFirstHooks = this.createDelegateFirst(
+      input,
+      cwd,
+      mcpServerRunning && PTAH_MCP_SERVER_NAME in configuredMcpServers,
+      disallowedTools,
+    );
+    if (delegateFirstHooks) {
+      // Last on each event, so every existing hook keeps its position.
+      for (const [event, matcher] of [
+        ['PreToolUse', delegateFirstHooks.preToolUse],
+        ['PostToolUse', delegateFirstHooks.postToolUse],
+        ['PostToolUseFailure', delegateFirstHooks.postToolUseFailure],
+        ['Stop', delegateFirstHooks.stop],
+      ] as const) {
+        hooks[event] = [...(hooks[event] ?? []), matcher];
+      }
+    }
     if (policy.status !== 'verified' && capabilityPolicy && routingId) {
       // Published once, at build, on the same channel and under the same
       // routing id as the CLI's own stderr notice below; the consumer re-keys
@@ -2043,15 +2538,54 @@ export class SdkQueryOptionsBuilder {
       }),
     );
 
+    const phaseDelivered = withPhaseDelivery(
+      systemPrompt,
+      cwd,
+      phase,
+      skills,
+      lengths,
+    );
+    // A limited child does not load the project CLAUDE.md as a setting
+    // source, so the host adds it as plain text. Text gives no permission.
+    const delivered = limitedChild
+      ? appendToSystemPrompt(
+          phaseDelivered,
+          await readLimitedChildInstructions(cwd, (found, kept) =>
+            this.logger.warn(
+              '[SdkQueryOptionsBuilder] Project instructions cut for a limited child session',
+              { found, kept },
+            ),
+          ),
+        )
+      : phaseDelivered;
+    if (normalizeOutputStyleSelection(flagStyleConfig?.outputStyleName))
+      lengths.style_chars = null;
+    lengths.host_system_chars = Array.isArray(delivered)
+      ? delivered.reduce((sum, block) => sum + block.length, 0)
+      : typeof delivered === 'object' && delivered?.type === 'preset'
+        ? (delivered.append?.length ?? 0)
+        : 0;
     return {
+      firstCallSections: Object.freeze(lengths),
       prompt: queryContext
         ? withInitialQueryContext(userMessageStream, queryContext)
         : userMessageStream,
       // Builder evidence: the phase denials were merged into this options set.
       // This does not certify a later caller's mutations to Options before query().
-      ...(commandCenter || (phaseDisallowedTools?.length &&
-      phaseDisallowedTools.every((tool) => disallowedTools.includes(tool)))
+      ...(commandCenter ||
+      (phaseDisallowedTools?.length &&
+        phaseDisallowedTools.every((tool) => disallowedTools.includes(tool)))
         ? { toolProfileApplied: true as const }
+        : {}),
+      ...(botSession.isBotSession
+        ? {
+            botInitialLevel: botPolicyInitialLevel(botSession.policy),
+            botSession: {
+              botId: botSession.botId,
+              runId: botSession.runId,
+              getBotLookupIds: botSession.getBotLookupIds,
+            },
+          }
         : {}),
       options: {
         abortController,
@@ -2059,7 +2593,7 @@ export class SdkQueryOptionsBuilder {
         model,
         resume: resumeSessionId,
         maxTurns: this.calculateMaxTurns(sessionConfig),
-        systemPrompt: withPhaseDelivery(systemPrompt, cwd, phase, skills),
+        systemPrompt: delivered,
         // Flag tier. Fresh per session when a style is active; the shared
         // PTAH_DISABLE_SDK_AUTO_MEMORY constant itself is never mutated (G4),
         // and the `outputStyle` key is absent entirely when no style is
@@ -2102,9 +2636,13 @@ export class SdkQueryOptionsBuilder {
           policy,
           gatewayServesPtah(this.mcpGateway, configuredMcpServers),
         ),
-        permissionMode,
-        allowDangerouslySkipPermissions: permissionMode === 'bypassPermissions',
-        canUseTool: canUseToolCallback,
+        permissionMode: effectivePermissionMode,
+        allowDangerouslySkipPermissions:
+          !botSession.isBotSession &&
+          effectivePermissionMode === 'bypassPermissions',
+        canUseTool:
+          delegateFirstHooks?.watchPermission(canUseToolCallback) ??
+          canUseToolCallback,
         includePartialMessages: includePartialMessages ?? true,
         // Forward the full nested subagent conversation (assistant/user text +
         // thinking) through the message stream. Forwarded messages carry
@@ -2602,6 +3140,8 @@ export class SdkQueryOptionsBuilder {
     effectiveAuthEnv: AuthEnv,
     resolvedModel?: string,
     fullPrompt?: { outputStyleBody?: string },
+    lengths: SectionLengths = emptySections(),
+    botMemoryAccess?: AdmittedBotAccess,
   ): Promise<SdkQueryOptions['systemPrompt']> {
     const activeProviderId = getActiveProviderId(effectiveAuthEnv);
 
@@ -2612,20 +3152,39 @@ export class SdkQueryOptionsBuilder {
     }
 
     let sessionStartBlock = '';
-    if (cwd) {
+    if (botMemoryAccess) {
+      sessionStartBlock =
+        await this.memoryPromptInjector.buildBotSessionStartBlock(
+          botMemoryAccess,
+        );
+    } else if (cwd) {
       sessionStartBlock =
         await this.memoryPromptInjector.buildSessionStartBlock(cwd);
     }
     let corpusPrimeBlock = '';
     const corpusName = sessionConfig?.corpusName?.trim();
-    if (corpusName) {
+    if (corpusName && !botMemoryAccess) {
       corpusPrimeBlock =
         await this.memoryPromptInjector.buildCorpusBlock(corpusName);
     }
     const ptahUiHint = this.ptahUiHintEnabled(sessionConfig);
+    lengths.memory_snapshot_chars = sessionStartBlock.length;
+    lengths.named_corpus_chars = corpusPrimeBlock.length;
     if (fullPrompt) {
+      const full = buildPtahFullPrompt();
+      const emitted = (block?: string) => (block?.trim() ? block.length : 0);
+      lengths.sdk_preset_chars = 0;
+      lengths.core_chars = PTAH_CORE_SYSTEM_PROMPT.length;
+      lengths.full_preamble_chars =
+        full.length - PTAH_CORE_SYSTEM_PROMPT.length;
+      lengths.ui_chars = ptahUiHint ? PTAH_UI_HINT.length : 0;
+      lengths.user_system_chars = emitted(sessionConfig?.systemPrompt);
+      lengths.style_chars = emitted(fullPrompt.outputStyleBody);
+      lengths.guidance_chars = emitted(enhancedPromptsContent);
+      lengths.memory_snapshot_chars = emitted(sessionStartBlock);
+      lengths.named_corpus_chars = emitted(corpusPrimeBlock);
       const blocks = [
-        buildPtahFullPrompt(),
+        full,
         ptahUiHint ? PTAH_UI_HINT : undefined,
         sessionConfig?.systemPrompt,
         fullPrompt.outputStyleBody,
@@ -2635,40 +3194,26 @@ export class SdkQueryOptionsBuilder {
         sessionStartBlock,
         corpusPrimeBlock,
       ].filter((block): block is string => !!block?.trim());
-      this.logger.info('[SdkQueryOptionsBuilder] System prompt assembled', {
-        mode: 'ptah-full',
-        staticBlockCount: blocks.indexOf(SYSTEM_PROMPT_DYNAMIC_BOUNDARY),
-        blockCount: blocks.length,
-      });
       return blocks;
     }
-    const result = assembleSystemPrompt({
-      providerId: activeProviderId,
-      resolvedModel,
-      userSystemPrompt: sessionConfig?.systemPrompt,
-      mcpServerRunning,
-      enhancedPromptsContent,
-      preset: sessionConfig?.preset,
-      outputStyleBody: sessionConfig?.outputStyleBody,
-      ptahUiHint,
-    });
-    const append = [result.content, sessionStartBlock, corpusPrimeBlock]
-      .filter(Boolean)
-      .join('\n\n') || undefined;
+    const result = assembleSystemPrompt(
+      {
+        providerId: activeProviderId,
+        resolvedModel,
+        userSystemPrompt: sessionConfig?.systemPrompt,
+        mcpServerRunning,
+        enhancedPromptsContent,
+        preset: sessionConfig?.preset,
+        outputStyleBody: sessionConfig?.outputStyleBody,
+        ptahUiHint,
+      },
+      lengths,
+    );
+    const append =
+      [result.content, sessionStartBlock, corpusPrimeBlock]
+        .filter(Boolean)
+        .join('\n\n') || undefined;
 
-    this.logger.info('[SdkQueryOptionsBuilder] System prompt assembled', {
-      mcpServerRunning,
-      mode: 'preset-append',
-      hasEnhancedPrompts: !!enhancedPromptsContent,
-      enhancedPromptsLength: enhancedPromptsContent?.length ?? 0,
-      hasIdentityPrompt: !!activeProviderId,
-      hasUserSystemPrompt: !!sessionConfig?.systemPrompt,
-      hasSessionStartBlock: !!sessionStartBlock,
-      sessionStartBlockLength: sessionStartBlock.length,
-      hasCorpusPrimeBlock: !!corpusPrimeBlock,
-      corpusPrimeBlockLength: corpusPrimeBlock.length,
-      totalAppendLength: append?.length ?? 0,
-    });
     return {
       type: 'preset' as const,
       preset: 'claude_code' as const,
@@ -2679,11 +3224,20 @@ export class SdkQueryOptionsBuilder {
   private async buildInitialQueryContext(
     query?: string,
     cwd?: string,
+    lengths: SectionLengths = emptySections(),
+    botMemoryAccess?: AdmittedBotAccess,
   ): Promise<string | undefined> {
     if (!query?.trim()) return undefined;
     if (query.trimStart().startsWith('/')) return undefined;
-    const memoryBlock = await this.memoryPromptInjector.buildBlock(query, cwd);
-    const codeSymbolBlock = await this.codeSymbolPromptInjector?.buildBlock(query, cwd);
+    const memoryBlock = botMemoryAccess
+      ? await this.memoryPromptInjector.buildBotBlock(query, botMemoryAccess)
+      : await this.memoryPromptInjector.buildBlock(query, cwd);
+    const codeSymbolBlock = await this.codeSymbolPromptInjector?.buildBlock(
+      query,
+      cwd,
+    );
+    lengths.recall_chars = memoryBlock?.length ?? 0;
+    lengths.symbols_chars = codeSymbolBlock?.length ?? 0;
     const context = [memoryBlock, codeSymbolBlock].filter(Boolean).join('\n\n');
     if (!context) return undefined;
     return `<system-reminder>\n${context}\n</system-reminder>`;
@@ -2732,6 +3286,7 @@ export class SdkQueryOptionsBuilder {
     signal?: AbortSignal,
     phase?: PhaseDispatchV1,
     phaseDisallowedTools?: readonly string[],
+    isBotSession = false,
   ): Record<string, McpHttpServerConfig> {
     if (!mcpServerRunning) {
       this.logger.info(
@@ -2780,7 +3335,12 @@ export class SdkQueryOptionsBuilder {
         // This host asks the user before every cron write: the cron branch
         // of `SdkPermissionHandler` runs in `canUseTool` and, ahead of SDK
         // allow rules, in `PreToolUse` (permission/cron-approval-gate.ts).
-        cronWriteApproval: true,
+        // A bot run has no interactive user approval surface.
+        cronWriteApproval: !isBotSession,
+        // A chat tab has a person who can answer the approval card that the
+        // MCP server shows for an action on a real browser profile.
+        // A sender in a messaging app or a bot run is not that person.
+        browserApproval: !isBotSession && !isGatewayRoutingId(routingSessionId),
         // A bound gateway means the gateway gate is installed (see above).
         ...(this.mcpGateway && {
           gatewayApproval: { mode: 'host-prompted' },
@@ -2796,6 +3356,7 @@ export class SdkQueryOptionsBuilder {
         type: 'http',
         url: toolProfile === 'apps' ? `${sessionUrl}/profile/apps` : sessionUrl,
         headers: { Authorization: `Bearer ${token}` },
+        timeout: PTAH_MCP_TOOL_TIMEOUT_MS,
       },
     };
     this.logger.info('[SdkQueryOptionsBuilder] MCP servers ENABLED', {
@@ -2845,6 +3406,39 @@ export class SdkQueryOptionsBuilder {
       (sessionConfig?.mcpToolProfile ?? 'coding') === 'coding' &&
       sessionConfig?.ptahUiFence === true
     );
+  }
+
+  /**
+   * The delegate-first hooks, or null for a session that is never gated: it
+   * cannot start a lane, or it is a Command Center session. The hooks read the
+   * mode on each call, so a change applies to a running session.
+   */
+  private createDelegateFirst(
+    { sessionConfig, sessionId, sessionIdResolver }: QueryOptionsInput,
+    cwd: string,
+    hasPtahServer: boolean,
+    disallowedTools: readonly string[],
+  ): DelegateFirstHooks | null {
+    if (
+      !this.delegateFirst ||
+      !hasPtahServer ||
+      sessionConfig?.mcpToolProfile === 'apps' ||
+      sessionConfig?.sessionRole === 'command-center' ||
+      disallowedTools.some(isSpawnTool)
+    ) {
+      return null;
+    }
+    return createDelegateFirstHooks({
+      service: this.delegateFirst,
+      // `sessionId` can be the tab id of a new chat, so it is never reported as
+      // the SDK id. Until the resolver knows that id, the hook input gives it.
+      ref: () => ({
+        tabId: sessionConfig?.tabId ?? sessionId,
+        sessionId: sessionIdResolver?.(),
+      }),
+      sessionRoot: cwd,
+      logger: this.logger,
+    });
   }
 
   /** Create merged lifecycle hooks (subagent + compaction + worktree) for SDK query options. */

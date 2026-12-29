@@ -31,6 +31,7 @@ import type { ProviderModelInfo } from '@ptah-extension/shared';
 import {
   getAnthropicProvider,
   isCloudTag,
+  stripAnthropicApiVersionSuffix,
   toCloudId,
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
@@ -153,7 +154,12 @@ export class OllamaModelDiscoveryService {
       `provider.${providerId}.baseUrl`,
     );
     if (customUrl?.trim()) {
-      return customUrl.trim().replace(/\/+$/, '');
+      // Ollama also exposes an OpenAI-compatible /v1 surface, so a user may
+      // paste a base URL copied from THAT form here. Native endpoints such
+      // as /api/version and /api/tags live under the root, not under /v1,
+      // so the same trailing segment that the Anthropic-passthrough env
+      // strips must be stripped here too, or every request below 404s.
+      return stripAnthropicApiVersionSuffix(customUrl.trim());
     }
 
     const provider = getAnthropicProvider(providerId);
@@ -489,10 +495,15 @@ export class OllamaModelDiscoveryService {
       this.metadataCache.set(cacheKey, metadata);
       return metadata;
     } catch (showError) {
-      this.sentryService.captureException(
-        showError instanceof Error ? showError : new Error(String(showError)),
-        { errorSource: 'OllamaModelDiscoveryService.getModelMetadata' },
+      const error =
+        showError instanceof Error ? showError : new Error(String(showError));
+      this.logger.warn(
+        '[OllamaModelDiscovery] getModelMetadata: /api/show failed; using fallback metadata',
+        error,
       );
+      this.sentryService.captureException(error, {
+        errorSource: 'OllamaModelDiscoveryService.getModelMetadata',
+      });
       const fallback: ModelMetadataCache = {
         contextLength: 8192,
         supportsToolUse: this.inferToolUseFromFamily(modelName),

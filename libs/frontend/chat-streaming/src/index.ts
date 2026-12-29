@@ -24,6 +24,7 @@
  */
 export { StreamingHandlerService } from './lib/streaming-handler.service';
 export { TurnStateApplier } from './lib/turn-state-applier.service';
+export { capFinalizedTree } from './lib/execution-tree-retention';
 export { MessageFinalizationService } from './lib/message-finalization.service';
 export {
   HistoryMessageBuilder,
@@ -31,6 +32,10 @@ export {
 } from './lib/history-message-builder.service';
 export { EventDeduplicationService } from './lib/event-deduplication.service';
 export { BatchedUpdateService } from './lib/batched-update.service';
+export {
+  QUEUED_STREAMING_STATE,
+  type QueuedStreamingState,
+} from './lib/queued-streaming-state';
 export { PermissionHandlerService } from './lib/permission-handler.service';
 export {
   StreamingAccumulatorCore,

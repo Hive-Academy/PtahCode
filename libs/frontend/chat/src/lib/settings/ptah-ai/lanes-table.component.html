@@ -53,7 +53,7 @@
           <span class="lanes-state-line">
             <lucide-angular [img]="AlertIcon" class="lanes-state-icon" aria-hidden="true" />
             {{ error() }}
-            <button
+            <button class="compact:!min-h-11 compact:!min-w-11"
               ptahButton
               type="button"
               variant="ghost"
@@ -95,7 +95,7 @@
             <span class="lanes-state-line">
               <lucide-angular [img]="AlertIcon" class="lanes-state-icon" aria-hidden="true" />
               {{ error() }}
-              <button
+              <button class="compact:!min-h-11 compact:!min-w-11"
                 ptahButton
                 type="button"
                 variant="ghost"
@@ -151,14 +151,14 @@
                   </span>
                 }
                 @if (group.rows.length > 0) {
-                  <button
+                  <button class="compact:!min-h-11 compact:!min-w-11"
                     type="button"
                     ptahButton
                     variant="outline"
                     size="xs"
                     id="cli-matrix-add"
                     data-testid="cli-matrix-add"
-                    [disabled]="busy() || !canWrite()"
+                    [disabled]="busy() || !canWrite() || !vscode.isAvailableRemotely('ptahCli:create')"
                     (click)="addRequested.emit('header')"
                   >
                     <lucide-angular [img]="AddIcon" class="lanes-state-icon" aria-hidden="true" />
@@ -229,7 +229,7 @@
                   aria-hidden="true"
                 />
               </span>
-              <button
+              <button class="compact:!min-h-11 compact:!min-w-11"
                 type="button"
                 ptahIconButton
                 size="xs"
@@ -249,7 +249,7 @@
                   aria-hidden="true"
                 />
               </button>
-              <button
+              <button class="compact:!min-h-11 compact:!min-w-11"
                 type="button"
                 ptahIconButton
                 size="xs"
@@ -289,7 +289,7 @@
               place="cell"
               [openField]="openFieldOf(row, 'cell')"
               [interactive]="row.interactive"
-              [canWrite]="canWrite()"
+              [canWrite]="canChangeRow(row)"
               [busy]="rowBusy(row)"
               (toggled)="togglePopover(row, $event, 'cell')"
               (closed)="closePopover()"
@@ -304,8 +304,8 @@
             [testResult]="testResults()[row.id] ?? ''"
           />
           <div class="lane-row-actions flex items-center gap-ptah-inline">
-            @if (row.status.kind === 'needs-key') {
-              <button
+            @if (row.status.kind === 'needs-key' && vscode.isAvailableRemotely('agent:openCliSignIn')) {
+              <button class="compact:!min-h-11 compact:!min-w-11"
                 type="button"
                 ptahButton
                 variant="ghost"
@@ -318,8 +318,8 @@
                 Sign in
               </button>
             }
-            <ptah-table-row-actions [rowLabel]="row.name">
-              <button
+            <ptah-table-row-actions [rowLabel]="row.name" [attr.data-focus-key]="laneFocusKey(row.id)">
+              <button class="compact:!min-h-11 compact:!min-w-11"
                 role="menuitem"
                 type="button"
                 [disabled]="
@@ -335,8 +335,8 @@
                 <lucide-angular [img]="TestIcon" class="lanes-state-icon" aria-hidden="true" />
                 Test
               </button>
-              @if (row.status.kind === 'needs-key') {
-                <button role="menuitem" type="button" (click)="recover(row)">
+              @if (row.status.kind === 'needs-key' && vscode.isAvailableRemotely('agent:openCliSignIn')) {
+                <button class="compact:!min-h-11 compact:!min-w-11" role="menuitem" type="button" (click)="recover(row)">
                   <lucide-angular [img]="SignInIcon" class="lanes-state-icon" aria-hidden="true" />
                   Sign in
                 </button>
@@ -357,7 +357,7 @@
               place="cell"
               [openField]="openFieldOf(row, 'cell')"
               [interactive]="row.interactive"
-              [canWrite]="canWrite()"
+              [canWrite]="canChangeRow(row)"
               [busy]="rowBusy(row)"
               (toggled)="togglePopover(row, $event, 'cell')"
               (closed)="closePopover()"
@@ -417,14 +417,14 @@
           }
         </td>
         <td ptahControlCell>
-          <input
+          <input class="compact:!min-h-11 compact:!min-w-11 compact:!text-base"
             ptahToggle
             type="checkbox"
             [checked]="enabledShown(row)"
             [disabled]="
               (row.kind === 'system' && !row.installed) ||
               rowBusy(row) ||
-              !canWrite()
+              !canChangeRow(row)
             "
             [attr.aria-label]="row.name + ' enabled'"
             [attr.data-testid]="
@@ -465,7 +465,7 @@
               (kindToggled)="toggleInfo(row, $event)"
               (popoverClosed)="infoOpen.set(null)"
               (redetect)="redetect.emit($event)"
-              (codexSettings)="codexSettings.emit()"
+              (codexSettings)="codexSettings.emit(laneFocusKey(row.id))"
               (tiers)="tiers.emit($event)"
               (test)="test.emit(row)"
             >
@@ -487,7 +487,7 @@
                         place="detail"
                         [openField]="openFieldOf(row, 'detail')"
                         [interactive]="row.interactive"
-                        [canWrite]="canWrite()"
+                        [canWrite]="canChangeRow(row)"
                         [busy]="rowBusy(row)"
                         (toggled)="togglePopover(row, $event, 'detail')"
                         (closed)="closePopover()"
@@ -559,7 +559,7 @@
                       place="detail"
                       [openField]="openFieldOf(row, 'detail')"
                       [interactive]="row.interactive"
-                      [canWrite]="canWrite()"
+                      [canWrite]="canChangeRow(row)"
                       [busy]="rowBusy(row)"
                       (toggled)="togglePopover(row, $event, 'detail')"
                       (closed)="closePopover()"
@@ -579,13 +579,13 @@
                     [disabled]="rowBusy(row) || !canWrite()"
                     (resetRequested)="defaultResetRequested.emit(row)"
                   >
-                    <button
+                    <button class="compact:!min-h-11 compact:!min-w-11"
                       type="button"
                       ptahIconButton
                       size="sm"
                       data-testid="lanes-detail-reset-default"
                       [label]="resetDefaultLabel(row)"
-                      [disabled]="rowBusy(row) || !canWrite()"
+                      [disabled]="rowBusy(row) || !canWrite() || detailDefaults.remoteResetBlocked()"
                       (click)="detailDefaults.requestReset()"
                     >
                       <lucide-angular [img]="ResetIcon" class="lanes-state-icon" aria-hidden="true" />
@@ -593,25 +593,25 @@
                   </ptah-cli-lane-default-cell>
                 }
                 @if (row.kind === 'instance') {
-                  <button
+                  <button class="compact:!min-h-11 compact:!min-w-11"
                     type="button"
                     ptahButton
                     variant="outline"
                     size="sm"
                     [attr.data-testid]="'cli-matrix-edit-' + row.id"
-                    [disabled]="rowBusy(row) || !canWrite()"
+                    [disabled]="rowBusy(row) || !canChangeRow(row)"
                     (click)="edit.emit(row)"
                   >
                     <lucide-angular [img]="EditIcon" class="lanes-state-icon" aria-hidden="true" />
                     Edit
                   </button>
-                  <button
+                  <button class="compact:!min-h-11 compact:!min-w-11"
                     type="button"
                     ptahButton
                     variant="ghost"
                     size="sm"
                     [attr.data-testid]="'cli-matrix-delete-' + row.id"
-                    [disabled]="rowBusy(row) || !canWrite()"
+                    [disabled]="rowBusy(row) || !canWrite() || !vscode.isAvailableRemotely('ptahCli:delete')"
                     tone="danger"
                     (click)="requestDelete(row, $event)"
                   >
@@ -642,14 +642,14 @@
           <td [ptahMessageCell]="columnCount()" data-testid="cli-matrix-no-instances">
             <span class="lanes-state-line">
               No Ptah CLI instance yet.
-              <button
+              <button class="compact:!min-h-11 compact:!min-w-11"
                 type="button"
                 ptahButton
                 variant="primary"
                 size="xs"
                 id="cli-matrix-add"
                 data-testid="cli-matrix-add"
-                [disabled]="busy() || !canWrite()"
+                [disabled]="busy() || !canWrite() || !vscode.isAvailableRemotely('ptahCli:create')"
                 (click)="addRequested.emit('empty')"
               >
                 <lucide-angular [img]="AddIcon" class="lanes-state-icon" aria-hidden="true" />

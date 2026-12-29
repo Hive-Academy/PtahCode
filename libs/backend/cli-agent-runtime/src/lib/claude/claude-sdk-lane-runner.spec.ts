@@ -91,7 +91,10 @@ function certifiedLaunch(
     ...overrides,
   };
 }
-import { PtahCliStreamLoop } from '../ptah-cli/helpers/ptah-cli-stream-loop.service';
+import {
+  DEFAULT_STALL_TIMEOUT_MS,
+  PtahCliStreamLoop,
+} from '../ptah-cli/helpers/ptah-cli-stream-loop.service';
 import { createPromptMailbox } from '../ptah-cli/helpers/ptah-cli-prompt-mailbox';
 
 jest.mock('../ptah-cli/helpers/ptah-cli-stream-loop.service');
@@ -284,6 +287,9 @@ describe('Claude native lane options', () => {
           undefined,
           undefined,
           'ptah-cli:fixture',
+          undefined,
+          undefined,
+          false,
         );
         agentId = 'assigned';
         expect(resolver()).toBe('assigned');
@@ -301,6 +307,9 @@ describe('Claude native lane options', () => {
       undefined,
       undefined,
       input.parentSessionId,
+      undefined,
+      undefined,
+      false,
     );
   });
 });
@@ -362,6 +371,35 @@ function runnerFixture(
 }
 
 describe('Claude native lane lifecycle', () => {
+  it('refuses a follow-up promptly after the stall guard ends a local/custom lane', async () => {
+    const f = runnerFixture(undefined, undefined, undefined, {
+      providerId: 'lm-studio',
+    });
+    expect(f.config.stallTimeoutMs).toBe(DEFAULT_STALL_TIMEOUT_MS);
+    expect(f.config.isStallGuardActive?.()).toBe(true);
+    expect(f.handle.supportsContinuation?.()).toBe(true);
+
+    // The stall guard ends the run with exit code 1.
+    f.finish(1);
+    await expect(f.handle.done).resolves.toBe(1);
+    const push = jest.spyOn(f.context.mailbox, 'push');
+
+    expect(f.handle.supportsContinuation?.()).toBe(false);
+    await expect(f.handle.continue?.('next')).rejects.toThrow(
+      'The Claude lane has ended.',
+    );
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('leaves continuation unchanged for a lane without the stall guard', async () => {
+    const f = runnerFixture();
+    expect(f.config.stallTimeoutMs).toBeUndefined();
+    f.finish(1);
+    await expect(f.handle.done).resolves.toBe(1);
+
+    expect(f.handle.supportsContinuation?.()).toBe(true);
+  });
+
   it('forwards effective options and seeded mailbox with continuation only and Ptah MCP', async () => {
     const f = runnerFixture();
     expect(f.context.queryFn).toHaveBeenCalledWith({
@@ -541,7 +579,10 @@ describe('named runner handoff', () => {
     expect(f.handle.accountBinding).toBe(f.named.reference.accountBinding);
     expect(f.handle.accountBindingId).toBe('run');
     const queued = await f.handle.continue?.('next');
-    expect(f.named.enqueue).toHaveBeenCalledWith({ content: 'next', uuid: expect.any(String) }, undefined);
+    expect(f.named.enqueue).toHaveBeenCalledWith(
+      { content: 'next', uuid: expect.any(String) },
+      undefined,
+    );
     expect(f.handle.steer).toBeUndefined();
     expect(typeof f.handle.interrupt).toBe('function');
     f.finish(0);
@@ -608,15 +649,22 @@ describe('named lane identity proof', () => {
     } = {},
   ) {
     const route = {
-      kind: 'named', provider: 'claude', profileId: 'profile', runId: 'run',
+      kind: 'named',
+      provider: 'claude',
+      profileId: 'profile',
+      runId: 'run',
       canonicalConfigDir: 'D:/accounts/selected',
-      routeFingerprint: 'a'.repeat(64), routeRevision: 0, authEpoch: 0,
+      routeFingerprint: 'a'.repeat(64),
+      routeRevision: 0,
+      authEpoch: 0,
     } as ClaudeAccountNamedRoute;
-    const launch = setup.launch === null ? undefined : (setup.launch ?? certifiedLaunch());
+    const launch =
+      setup.launch === null ? undefined : (setup.launch ?? certifiedLaunch());
     const commitRunBinding = jest.fn(notReached);
     const assertRouteCurrent = jest.fn(async () => undefined);
     const checkLaunchBoundary = jest.fn(
-      setup.boundary ?? (async (): Promise<ClaudeLaunchBoundaryOutcome> => ({ ok: true })),
+      setup.boundary ??
+        (async (): Promise<ClaudeLaunchBoundaryOutcome> => ({ ok: true })),
     );
     const persistence: ClaudeLaneAccountPersistence = {
       available: true,
@@ -640,49 +688,84 @@ describe('named lane identity proof', () => {
     };
     const close = jest.fn();
     const query = {
-      accountInfo: setup.accountInfo ?? (async () => setup.info ?? personalNoEmail),
+      accountInfo:
+        setup.accountInfo ?? (async () => setup.info ?? personalNoEmail),
       close: (): void => close(),
     };
     const queryMock = jest.fn(() => query as ReturnType<QueryFn>);
     const queryFn: QueryFn = queryMock;
     const options: Options = launch
-      ? buildClaudeLaneBootstrapOptions(
-          route, launch, new AbortController(), { spawn: jest.fn() },
-        )
-      : { spawnClaudeCodeProcess: () => { throw new Error('never spawned'); } };
+      ? buildClaudeLaneBootstrapOptions(route, launch, new AbortController(), {
+          spawn: jest.fn(),
+        })
+      : {
+          spawnClaudeCodeProcess: () => {
+            throw new Error('never spawned');
+          },
+        };
     const abort = new AbortController();
     // A long deadline: a refusal must come from the checks, not a timeout.
     const admission = new ClaudeNamedLaneAdmission(
-      route, launch, {} as ClaudeAccountRunReservation, admissionPort, persistence,
-      abort, { warn: jest.fn() }, setup.stored, setup.deadlineMs ?? 60_000,
+      route,
+      launch,
+      {} as ClaudeAccountRunReservation,
+      admissionPort,
+      persistence,
+      abort,
+      { warn: jest.fn() },
+      setup.stored,
+      setup.deadlineMs ?? 60_000,
     );
     return {
-      admission, route, launch, queryFn, queryMock, options, abort, close,
-      commitRunBinding, assertRouteCurrent, checkLaunchBoundary,
-      releaseReservation, retainUnresolvedReservation,
+      admission,
+      route,
+      launch,
+      queryFn,
+      queryMock,
+      options,
+      abort,
+      close,
+      commitRunBinding,
+      assertRouteCurrent,
+      checkLaunchBoundary,
+      releaseReservation,
+      retainUnresolvedReservation,
     };
   }
 
   it.each<[string, ProviderAccountBinding | undefined]>([
     ['no stored binding', undefined],
-    ['a stored unknown identity', {
-      version: 1, provider: 'claude', profileId: 'profile', runId: 'run',
-      routeFingerprint: 'a'.repeat(64), routeRevision: 0, authEpoch: 0,
-      identity: { kind: 'unknown' },
-    } satisfies ProviderAccountBinding],
-  ])('refuses an unproved identity before any binding with %s', async (_label, stored) => {
-    const f = bootstrapFixture({ stored });
-    await expect(f.admission.bootstrap(f.queryFn, f.options)).rejects.toMatchObject({
-      code: 'identity-unproved',
-    });
-    expect(f.queryMock).toHaveBeenCalledTimes(1);
-    expect(f.assertRouteCurrent).toHaveBeenCalledTimes(1);
-    expect(f.commitRunBinding).not.toHaveBeenCalled();
-    // Refused at the identity check: the bootstrap child was never released
-    // as proved, and no deadline fired.
-    expect(f.close).not.toHaveBeenCalled();
-    expect(f.abort.signal.aborted).toBe(false);
-  });
+    [
+      'a stored unknown identity',
+      {
+        version: 1,
+        provider: 'claude',
+        profileId: 'profile',
+        runId: 'run',
+        routeFingerprint: 'a'.repeat(64),
+        routeRevision: 0,
+        authEpoch: 0,
+        identity: { kind: 'unknown' },
+      } satisfies ProviderAccountBinding,
+    ],
+  ])(
+    'refuses an unproved identity before any binding with %s',
+    async (_label, stored) => {
+      const f = bootstrapFixture({ stored });
+      await expect(
+        f.admission.bootstrap(f.queryFn, f.options),
+      ).rejects.toMatchObject({
+        code: 'identity-unproved',
+      });
+      expect(f.queryMock).toHaveBeenCalledTimes(1);
+      expect(f.assertRouteCurrent).toHaveBeenCalledTimes(1);
+      expect(f.commitRunBinding).not.toHaveBeenCalled();
+      // Refused at the identity check: the bootstrap child was never released
+      // as proved, and no deadline fired.
+      expect(f.close).not.toHaveBeenCalled();
+      expect(f.abort.signal.aborted).toBe(false);
+    },
+  );
 
   it('refuses a named route without a certified launch before any SDK call', async () => {
     const route = bootstrapFixture().route;
@@ -692,10 +775,14 @@ describe('named lane identity proof', () => {
       expect.objectContaining({ code: 'identity-unproved' }),
     );
     expect(() =>
-      buildClaudeLaneBootstrapOptions(route, undefined, new AbortController(), { spawn: jest.fn() }),
+      buildClaudeLaneBootstrapOptions(route, undefined, new AbortController(), {
+        spawn: jest.fn(),
+      }),
     ).toThrow(expect.objectContaining({ code: 'identity-unproved' }));
     const f = bootstrapFixture({ launch: null });
-    await expect(f.admission.bootstrap(f.queryFn, f.options)).rejects.toMatchObject({
+    await expect(
+      f.admission.bootstrap(f.queryFn, f.options),
+    ).rejects.toMatchObject({
       code: 'identity-unproved',
     });
     expect(f.queryMock).not.toHaveBeenCalled();
@@ -705,16 +792,24 @@ describe('named lane identity proof', () => {
   it('awaits the bootstrap boundary check before the child opens', async () => {
     let finish!: (outcome: ClaudeLaunchBoundaryOutcome) => void;
     const f = bootstrapFixture({
-      boundary: () => new Promise((resolve) => { finish = resolve; }),
+      boundary: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
     });
     const bootstrap = f.admission.bootstrap(f.queryFn, f.options);
     await new Promise((resolve) => setImmediate(resolve));
     expect(f.checkLaunchBoundary).toHaveBeenCalledWith(
-      f.route, f.launch, 'bootstrap', f.abort.signal,
+      f.route,
+      f.launch,
+      'bootstrap',
+      f.abort.signal,
     );
     expect(f.queryMock).not.toHaveBeenCalled();
     finish({ ok: true });
-    await expect(bootstrap).rejects.toMatchObject({ code: 'identity-unproved' });
+    await expect(bootstrap).rejects.toMatchObject({
+      code: 'identity-unproved',
+    });
     expect(f.queryMock).toHaveBeenCalledTimes(1);
   });
 
@@ -725,9 +820,15 @@ describe('named lane identity proof', () => {
     'refuses a bootstrap boundary refusal with its code and no query (terminated %s)',
     async (terminated, settled, untouched) => {
       const f = bootstrapFixture({
-        boundary: async () => ({ ok: false, code: 'unsupported-source', terminated }),
+        boundary: async () => ({
+          ok: false,
+          code: 'unsupported-source',
+          terminated,
+        }),
       });
-      await expect(f.admission.bootstrap(f.queryFn, f.options)).rejects.toMatchObject({
+      await expect(
+        f.admission.bootstrap(f.queryFn, f.options),
+      ).rejects.toMatchObject({
         code: 'unsupported-source',
       });
       expect(f.queryMock).not.toHaveBeenCalled();
@@ -740,32 +841,70 @@ describe('named lane identity proof', () => {
 
   it.each<[string, (options: Options) => Options, string]>([
     ['cwd', (o) => ({ ...o, cwd: 'D:/elsewhere' }), 'route-changed'],
-    ['executable', (o) => ({ ...o, pathToClaudeCodeExecutable: 'D:/other/cli.js' }), 'route-changed'],
-    ['setting sources', (o) => ({ ...o, settingSources: ['user'] }), 'route-changed'],
-    ['env entry', (o) => ({ ...o, env: { ...o.env, ANTHROPIC_API_KEY: 'x' } }), 'route-changed'],
-    ['managed settings', (o) => ({ ...o, managedSettings: {} }), 'identity-unproved'],
-    ['managed-settings arg', (o) => ({ ...o, extraArgs: { '--managed-settings=x': null } }), 'identity-unproved'],
-  ])('refuses %s drift at bootstrap before the boundary check and the child', async (_label, drift, code) => {
-    const f = bootstrapFixture();
-    await expect(f.admission.bootstrap(f.queryFn, drift(f.options))).rejects.toMatchObject({ code });
-    expect(f.checkLaunchBoundary).not.toHaveBeenCalled();
-    expect(f.queryMock).not.toHaveBeenCalled();
-  });
+    [
+      'executable',
+      (o) => ({ ...o, pathToClaudeCodeExecutable: 'D:/other/cli.js' }),
+      'route-changed',
+    ],
+    [
+      'setting sources',
+      (o) => ({ ...o, settingSources: ['user'] }),
+      'route-changed',
+    ],
+    [
+      'env entry',
+      (o) => ({ ...o, env: { ...o.env, ANTHROPIC_API_KEY: 'x' } }),
+      'route-changed',
+    ],
+    [
+      'managed settings',
+      (o) => ({ ...o, managedSettings: {} }),
+      'identity-unproved',
+    ],
+    [
+      'managed-settings arg',
+      (o) => ({ ...o, extraArgs: { '--managed-settings=x': null } }),
+      'identity-unproved',
+    ],
+  ])(
+    'refuses %s drift at bootstrap before the boundary check and the child',
+    async (_label, drift, code) => {
+      const f = bootstrapFixture();
+      await expect(
+        f.admission.bootstrap(f.queryFn, drift(f.options)),
+      ).rejects.toMatchObject({ code });
+      expect(f.checkLaunchBoundary).not.toHaveBeenCalled();
+      expect(f.queryMock).not.toHaveBeenCalled();
+    },
+  );
 
   const allPassed = {
-    tokenSource: true, apiKeySource: true, apiProvider: true, subscription: 'max', personalSubscription: true,
+    tokenSource: true,
+    apiKeySource: true,
+    apiProvider: true,
+    subscription: 'max',
+    personalSubscription: true,
   } as const;
 
   // The bundled CLI 2.1.278 accountInfo shape for a claude.ai subscriber: no
   // tokenSource, no apiKeySource, a display subscription name.
-  const bundledCliPersonal = { subscriptionType: 'Claude Max', apiProvider: 'firstParty' };
+  const bundledCliPersonal = {
+    subscriptionType: 'Claude Max',
+    apiProvider: 'firstParty',
+  };
 
   it.each<[string, Record<string, unknown>]>([
     ['the bundled CLI Claude Max shape', bundledCliPersonal],
     ['the bundled CLI Claude Pro shape', { subscriptionType: 'Claude Pro' }],
     // CLI 2.1.321 reports a personal Max 20x login as `Claude Ultra` (TASK_2026_907).
-    ['the bundled CLI Claude Ultra shape', { ...bundledCliPersonal, subscriptionType: 'Claude Ultra' }],
-    ['the bundled CLI shape with apiKeySource none', { ...bundledCliPersonal, apiKeySource: 'none' }],
+    [
+      'the bundled CLI Claude Ultra shape',
+      { ...bundledCliPersonal, subscriptionType: 'Claude Ultra' },
+    ],
+    [
+      'the bundled CLI shape with apiKeySource none',
+      { ...bundledCliPersonal, apiKeySource: 'none' },
+    ],
     ['the claude.ai token source shape', personalNoEmail],
     // A login that reports no plan yet is unknown, not refused (TASK_2026_2287).
     ['no subscription', { tokenSource: 'claude.ai' }],
@@ -775,76 +914,144 @@ describe('named lane identity proof', () => {
     const f = bootstrapFixture({
       info: { ...info, email: 'other@example.test', organization: 'org' },
     });
-    await expect(f.admission.bootstrap(f.queryFn, f.options)).rejects.toMatchObject({
+    await expect(
+      f.admission.bootstrap(f.queryFn, f.options),
+    ).rejects.toMatchObject({
       code: 'identity-unproved',
     });
-    expect(f.admission.launchDiagnostic).toEqual({ phase: 'bootstrap', step: 'identity-compare' });
+    expect(f.admission.launchDiagnostic).toEqual({
+      phase: 'bootstrap',
+      step: 'identity-compare',
+    });
   });
 
   const refusedSubscription = { personalSubscription: false } as const;
 
   it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
-    ['a console token source', { ...personalNoEmail, tokenSource: 'console' }, { tokenSource: false }],
-    ['an env OAuth token source', { ...bundledCliPersonal, tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN' }, { tokenSource: false }],
     [
-      'a file-descriptor OAuth token source',
-      { ...bundledCliPersonal, tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR' },
+      'a console token source',
+      { ...personalNoEmail, tokenSource: 'console' },
       { tokenSource: false },
     ],
-    ['an apiKeyHelper key source', { ...personalNoEmail, apiKeySource: 'apiKeyHelper' }, { apiKeySource: false }],
-    ['an env API key source', { ...bundledCliPersonal, apiKeySource: 'ANTHROPIC_API_KEY' }, { apiKeySource: false }],
-    ['a team subscription', { ...personalNoEmail, subscriptionType: 'team' }, { subscription: 'team', ...refusedSubscription }],
-    ['a Claude Team subscription', { ...bundledCliPersonal, subscriptionType: 'Claude Team' }, { subscription: 'team', ...refusedSubscription }],
+    [
+      'an env OAuth token source',
+      { ...bundledCliPersonal, tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN' },
+      { tokenSource: false },
+    ],
+    [
+      'a file-descriptor OAuth token source',
+      {
+        ...bundledCliPersonal,
+        tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
+      },
+      { tokenSource: false },
+    ],
+    [
+      'an apiKeyHelper key source',
+      { ...personalNoEmail, apiKeySource: 'apiKeyHelper' },
+      { apiKeySource: false },
+    ],
+    [
+      'an env API key source',
+      { ...bundledCliPersonal, apiKeySource: 'ANTHROPIC_API_KEY' },
+      { apiKeySource: false },
+    ],
+    [
+      'a team subscription',
+      { ...personalNoEmail, subscriptionType: 'team' },
+      { subscription: 'team', ...refusedSubscription },
+    ],
+    [
+      'a Claude Team subscription',
+      { ...bundledCliPersonal, subscriptionType: 'Claude Team' },
+      { subscription: 'team', ...refusedSubscription },
+    ],
     [
       'a Claude Enterprise subscription',
       { ...bundledCliPersonal, subscriptionType: 'Claude Enterprise' },
       { subscription: 'enterprise', ...refusedSubscription },
     ],
-    ['a Claude API subscription', { ...bundledCliPersonal, subscriptionType: 'Claude API' }, { subscription: 'api', ...refusedSubscription }],
+    [
+      'a Claude API subscription',
+      { ...bundledCliPersonal, subscriptionType: 'Claude API' },
+      { subscription: 'api', ...refusedSubscription },
+    ],
     [
       'a team-qualified ultra subscription',
       { ...bundledCliPersonal, subscriptionType: 'Ultra Team' },
       { subscription: 'other', ...refusedSubscription },
     ],
-    ['an unknown subscription word', { ...personalNoEmail, subscriptionType: 'future' }, { subscription: 'other', ...refusedSubscription }],
-    ['a third-party provider', { ...personalNoEmail, apiProvider: 'bedrock' }, { apiProvider: false }],
-    ['a vertex provider on the bundled CLI shape', { ...bundledCliPersonal, apiProvider: 'vertex' }, { apiProvider: false }],
-  ])('trips on %s before any binding or prompt', async (_label, info, failed) => {
-    const f = bootstrapFixture({
-      info: { ...info, email: 'owner@example.test', organization: 'org' },
-    });
-    await expect(f.admission.bootstrap(f.queryFn, f.options)).rejects.toMatchObject({
-      code: 'identity-unproved',
-    });
-    expect(f.commitRunBinding).not.toHaveBeenCalled();
-    // The diagnostic names the failed check with fixed words, never a value.
-    const diagnostic = f.admission.launchDiagnostic;
-    expect(diagnostic).toEqual({
-      phase: 'bootstrap', step: 'personal-login',
-      personalLogin: { ...allPassed, ...failed },
-    });
-    expect(JSON.stringify(diagnostic)).not.toMatch(
-      /owner|example|console|apiKeyHelper|bedrock|vertex|future|Claude|CLAUDE_CODE|ANTHROPIC/,
-    );
-  });
+    [
+      'an unknown subscription word',
+      { ...personalNoEmail, subscriptionType: 'future' },
+      { subscription: 'other', ...refusedSubscription },
+    ],
+    [
+      'a third-party provider',
+      { ...personalNoEmail, apiProvider: 'bedrock' },
+      { apiProvider: false },
+    ],
+    [
+      'a vertex provider on the bundled CLI shape',
+      { ...bundledCliPersonal, apiProvider: 'vertex' },
+      { apiProvider: false },
+    ],
+  ])(
+    'trips on %s before any binding or prompt',
+    async (_label, info, failed) => {
+      const f = bootstrapFixture({
+        info: { ...info, email: 'owner@example.test', organization: 'org' },
+      });
+      await expect(
+        f.admission.bootstrap(f.queryFn, f.options),
+      ).rejects.toMatchObject({
+        code: 'identity-unproved',
+      });
+      expect(f.commitRunBinding).not.toHaveBeenCalled();
+      // The diagnostic names the failed check with fixed words, never a value.
+      const diagnostic = f.admission.launchDiagnostic;
+      expect(diagnostic).toEqual({
+        phase: 'bootstrap',
+        step: 'personal-login',
+        personalLogin: { ...allPassed, ...failed },
+      });
+      expect(JSON.stringify(diagnostic)).not.toMatch(
+        /owner|example|console|apiKeyHelper|bedrock|vertex|future|Claude|CLAUDE_CODE|ANTHROPIC/,
+      );
+    },
+  );
 
   it('refuses a child signed in to an account other than the certified one', async () => {
     const f = bootstrapFixture({
-      info: { ...personalNoEmail, email: 'other@example.test', organization: 'org' },
+      info: {
+        ...personalNoEmail,
+        email: 'other@example.test',
+        organization: 'org',
+      },
     });
-    await expect(f.admission.bootstrap(f.queryFn, f.options)).rejects.toMatchObject({
+    await expect(
+      f.admission.bootstrap(f.queryFn, f.options),
+    ).rejects.toMatchObject({
       code: 'identity-unproved',
     });
     expect(f.commitRunBinding).not.toHaveBeenCalled();
-    expect(f.admission.launchDiagnostic).toEqual({ phase: 'bootstrap', step: 'identity-compare' });
+    expect(f.admission.launchDiagnostic).toEqual({
+      phase: 'bootstrap',
+      step: 'identity-compare',
+    });
   });
 
   it('names the identity-absent step for a personal login with no email', async () => {
     const f = bootstrapFixture();
-    await expect(f.admission.bootstrap(f.queryFn, f.options)).rejects.toMatchObject({
+    await expect(
+      f.admission.bootstrap(f.queryFn, f.options),
+    ).rejects.toMatchObject({
       code: 'identity-unproved',
     });
-    expect(f.admission.launchDiagnostic).toEqual({ phase: 'bootstrap', step: 'identity-absent' });
+    expect(f.admission.launchDiagnostic).toEqual({
+      phase: 'bootstrap',
+      step: 'identity-absent',
+    });
   });
 
   it('names the account-info step and the foreign error class when the child query rejects', async () => {
@@ -852,13 +1059,20 @@ describe('named lane identity proof', () => {
       override name = 'SdkTransportError';
     }
     const f = bootstrapFixture({
-      accountInfo: async () => { throw new SdkTransportError('owner@example.test D:/x'); },
+      accountInfo: async () => {
+        throw new SdkTransportError('owner@example.test D:/x');
+      },
     });
-    const error: unknown = await f.admission.bootstrap(f.queryFn, f.options).then(
-      () => undefined,
-      (caught: unknown) => caught,
-    );
-    expect(f.admission.launchDiagnostic).toEqual({ phase: 'bootstrap', step: 'account-info' });
+    const error: unknown = await f.admission
+      .bootstrap(f.queryFn, f.options)
+      .then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+    expect(f.admission.launchDiagnostic).toEqual({
+      phase: 'bootstrap',
+      step: 'account-info',
+    });
     expect(claudeLaneForeignErrorClass(error)).toBe('other');
     expect(claudeLaneRefusalCode(error)).toBe('identity-unproved');
   });
@@ -868,17 +1082,31 @@ describe('named lane identity proof', () => {
       accountInfo: () => new Promise<never>(() => undefined),
       deadlineMs: 5,
     });
-    await expect(f.admission.bootstrap(f.queryFn, f.options)).rejects.toMatchObject({ code: 'identity-unproved' });
+    await expect(
+      f.admission.bootstrap(f.queryFn, f.options),
+    ).rejects.toMatchObject({ code: 'identity-unproved' });
     expect(f.admission.launchDiagnostic).toEqual({
-      phase: 'bootstrap', step: 'account-info', interrupt: 'deadline',
+      phase: 'bootstrap',
+      step: 'account-info',
+      interrupt: 'deadline',
     });
   });
 
   it('reports no foreign class for refusals and a fixed word for odd names', () => {
-    expect(claudeLaneForeignErrorClass(claudeLaneRefusal('busy'))).toBeUndefined();
+    expect(
+      claudeLaneForeignErrorClass(claudeLaneRefusal('busy')),
+    ).toBeUndefined();
     expect(claudeLaneForeignErrorClass('text')).toBe('non-error');
-    expect(claudeLaneForeignErrorClass(Object.assign(new Error('m'), { name: 'a b/c' }))).toBe('other');
-    expect(claudeLaneForeignErrorClass(Object.assign(new Error('m'), { name: 'ownerExampleTest' }))).toBe('other');
+    expect(
+      claudeLaneForeignErrorClass(
+        Object.assign(new Error('m'), { name: 'a b/c' }),
+      ),
+    ).toBe('other');
+    expect(
+      claudeLaneForeignErrorClass(
+        Object.assign(new Error('m'), { name: 'ownerExampleTest' }),
+      ),
+    ).toBe('other');
     let reads = 0;
     const switching = new Error('m');
     Object.defineProperty(switching, 'name', {
@@ -899,13 +1127,20 @@ describe('named lane identity proof', () => {
 
 describe('named lane certified final options and refusal codes', () => {
   const route = {
-    kind: 'named', provider: 'claude', profileId: 'profile', runId: 'run',
+    kind: 'named',
+    provider: 'claude',
+    profileId: 'profile',
+    runId: 'run',
     canonicalConfigDir: 'D:/accounts/selected',
-    routeFingerprint: 'a'.repeat(64), routeRevision: 0, authEpoch: 0,
+    routeFingerprint: 'a'.repeat(64),
+    routeRevision: 0,
+    authEpoch: 0,
   } as ClaudeAccountNamedRoute;
 
   it('uses the certified cwd and sources and carries no managed settings channel', () => {
-    const launch = certifiedLaunch(undefined, { cwd: 'D:/certified-workspace' });
+    const launch = certifiedLaunch(undefined, {
+      cwd: 'D:/certified-workspace',
+    });
     const input = optionsInput();
     input.accountRoute = route;
     input.launch = launch;
@@ -915,20 +1150,31 @@ describe('named lane certified final options and refusal codes', () => {
     expect(options.env).toEqual(launch.env);
     expect(options).not.toHaveProperty('managedSettings');
     expect(
-      Object.keys(options.extraArgs ?? {}).some((key) => key.includes('managed-settings')),
+      Object.keys(options.extraArgs ?? {}).some((key) =>
+        key.includes('managed-settings'),
+      ),
     ).toBe(false);
-    expect(() => assertCertifiedLaunch(launch, claudeActualLaunch(options), 'final')).not.toThrow();
+    expect(() =>
+      assertCertifiedLaunch(launch, claudeActualLaunch(options), 'final'),
+    ).not.toThrow();
   });
 
   it('builds a bootstrap that passes the bootstrap check and nothing else', () => {
     const launch = certifiedLaunch();
     const options = buildClaudeLaneBootstrapOptions(
-      route, launch, new AbortController(), { spawn: jest.fn() },
+      route,
+      launch,
+      new AbortController(),
+      { spawn: jest.fn() },
     );
     expect(options.settingSources).toEqual([]);
     expect(options).not.toHaveProperty('managedSettings');
-    expect(options.pathToClaudeCodeExecutable).toBe(launch.executable.sdkExecutablePath);
-    expect(() => assertCertifiedLaunch(launch, claudeActualLaunch(options), 'final')).toThrow();
+    expect(options.pathToClaudeCodeExecutable).toBe(
+      launch.executable.sdkExecutablePath,
+    );
+    expect(() =>
+      assertCertifiedLaunch(launch, claudeActualLaunch(options), 'final'),
+    ).toThrow();
   });
 
   // Without direct execution the certified executable is the installation
@@ -937,10 +1183,16 @@ describe('named lane certified final options and refusal codes', () => {
     const base = certifiedLaunch();
     const launch: ClaudeCertifiedLaunchContext = {
       ...base,
-      executable: { ...base.executable, sdkExecutablePath: 'D:/install/claude.exe' },
+      executable: {
+        ...base.executable,
+        sdkExecutablePath: 'D:/install/claude.exe',
+      },
     };
     const bootstrap = buildClaudeLaneBootstrapOptions(
-      route, launch, new AbortController(), { spawn: jest.fn() },
+      route,
+      launch,
+      new AbortController(),
+      { spawn: jest.fn() },
     );
     expect(bootstrap.pathToClaudeCodeExecutable).toBe('D:/install/claude.exe');
     expect(() =>
@@ -952,22 +1204,30 @@ describe('named lane certified final options and refusal codes', () => {
     input.launch = launch;
     const final = buildClaudeSdkLaneOptions(input);
     expect(final.pathToClaudeCodeExecutable).toBe('D:/install/claude.exe');
-    expect(() => assertCertifiedLaunch(launch, claudeActualLaunch(final), 'final')).not.toThrow();
+    expect(() =>
+      assertCertifiedLaunch(launch, claudeActualLaunch(final), 'final'),
+    ).not.toThrow();
     // The ambient lane keeps the loader path.
     const ambient = buildClaudeSdkLaneOptions(optionsInput());
     expect(ambient.pathToClaudeCodeExecutable).toBe('D:/cli/cli.js');
   });
 
   it('keeps the real refusal code and maps foreign errors to identity-unproved', () => {
-    expect(claudeLaneRefusal('unsupported-source').code).toBe('unsupported-source');
+    expect(claudeLaneRefusal('unsupported-source').code).toBe(
+      'unsupported-source',
+    );
     expect(claudeLaneRefusal().code).toBe('identity-unproved');
-    expect(claudeLaneRefusalCode(claudeLaneRefusal('route-changed'))).toBe('route-changed');
-    expect(claudeLaneRefusalCode(new ClaudeCertifiedLaunchRefusal('identity-unproved'))).toBe(
-      'identity-unproved',
+    expect(claudeLaneRefusalCode(claudeLaneRefusal('route-changed'))).toBe(
+      'route-changed',
     );
-    expect(claudeLaneRefusalCode(Object.assign(new Error('x'), { code: 'busy' }))).toBe(
-      'identity-unproved',
-    );
+    expect(
+      claudeLaneRefusalCode(
+        new ClaudeCertifiedLaunchRefusal('identity-unproved'),
+      ),
+    ).toBe('identity-unproved');
+    expect(
+      claudeLaneRefusalCode(Object.assign(new Error('x'), { code: 'busy' })),
+    ).toBe('identity-unproved');
   });
 });
 
@@ -977,7 +1237,8 @@ describe('A2 mocked-evidence lane route and policy matrix', () => {
 
   it('pins the lane route after hostile ambient and auth env without changing prompt or MCP policy', async () => {
     jest.replaceProperty(process, 'env', {
-      PATH: 'D:/bin', CLAUDE_CONFIG_DIR: 'D:/ambient',
+      PATH: 'D:/bin',
+      CLAUDE_CONFIG_DIR: 'D:/ambient',
       CLAUDE_SECURESTORAGE_CONFIG_DIR: 'D:/ambient-storage',
       ANTHROPIC_API_KEY: 'ambient-secret',
     });
@@ -985,31 +1246,56 @@ describe('A2 mocked-evidence lane route and policy matrix', () => {
     input.authEnv = { ANTHROPIC_API_KEY: 'auth-env-secret' };
     const baseline = buildClaudeSdkLaneOptions(input);
     const route = {
-      kind: 'named', provider: 'claude', profileId: 'private-account-id',
-      runId: 'private-run-id', canonicalConfigDir: 'D:/private-account-path',
-      routeFingerprint: 'a'.repeat(64), routeRevision: 0, authEpoch: 0,
+      kind: 'named',
+      provider: 'claude',
+      profileId: 'private-account-id',
+      runId: 'private-run-id',
+      canonicalConfigDir: 'D:/private-account-path',
+      routeFingerprint: 'a'.repeat(64),
+      routeRevision: 0,
+      authEpoch: 0,
     } as ClaudeAccountNamedRoute;
     input.accountRoute = route;
     input.launch = certifiedLaunch(route.canonicalConfigDir);
     const named = buildClaudeSdkLaneOptions(input);
     expect(named.env?.['CLAUDE_CONFIG_DIR']).toBe(route.canonicalConfigDir);
-    expect(named.env?.['CLAUDE_SECURESTORAGE_CONFIG_DIR']).toBe(route.canonicalConfigDir);
+    expect(named.env?.['CLAUDE_SECURESTORAGE_CONFIG_DIR']).toBe(
+      route.canonicalConfigDir,
+    );
     expect(named.env).not.toHaveProperty('ANTHROPIC_API_KEY');
     expect(named.systemPrompt).toEqual(baseline.systemPrompt);
     expect(named.mcpServers).toBe(baseline.mcpServers);
     expect(named.tools).toEqual(baseline.tools);
     expect(named.permissionMode).toBe(baseline.permissionMode);
-    expect(named.allowDangerouslySkipPermissions).toBe(baseline.allowDangerouslySkipPermissions);
+    expect(named.allowDangerouslySkipPermissions).toBe(
+      baseline.allowDangerouslySkipPermissions,
+    );
     expect(named.strictMcpConfig).toBe(baseline.strictMcpConfig);
-    const permissionContext = { signal: input.abortController.signal, toolUseID: 'tool', requestId: 'request' };
-    expect(await named.canUseTool?.('Read', {}, permissionContext))
-      .toEqual(await baseline.canUseTool?.('Read', {}, permissionContext));
-    for (const secret of [route.profileId, route.runId, route.canonicalConfigDir]) {
+    const permissionContext = {
+      signal: input.abortController.signal,
+      toolUseID: 'tool',
+      requestId: 'request',
+    };
+    expect(await named.canUseTool?.('Read', {}, permissionContext)).toEqual(
+      await baseline.canUseTool?.('Read', {}, permissionContext),
+    );
+    for (const secret of [
+      route.profileId,
+      route.runId,
+      route.canonicalConfigDir,
+    ]) {
       expect(JSON.stringify(named.systemPrompt)).not.toContain(secret);
     }
-    const other = buildClaudeSdkLaneOptions({ ...input, accountRoute: {
-      ...route, profileId: 'other', runId: 'other-run', canonicalConfigDir: 'D:/other-account',
-    } as ClaudeAccountNamedRoute, launch: certifiedLaunch('D:/other-account') });
+    const other = buildClaudeSdkLaneOptions({
+      ...input,
+      accountRoute: {
+        ...route,
+        profileId: 'other',
+        runId: 'other-run',
+        canonicalConfigDir: 'D:/other-account',
+      } as ClaudeAccountNamedRoute,
+      launch: certifiedLaunch('D:/other-account'),
+    });
     expect(other.env?.['CLAUDE_CONFIG_DIR']).toBe('D:/other-account');
     expect(named.env?.['CLAUDE_CONFIG_DIR']).toBe(route.canonicalConfigDir);
   });
@@ -1019,21 +1305,36 @@ describe('named lane final child init after the first turn (D68)', () => {
   type QueryFn = ClaudeSdkLaneRunContext['queryFn'];
   type Message = Record<string, unknown>;
   const owner = {
-    tokenSource: 'claude.ai', subscriptionType: 'max', apiProvider: 'firstParty',
-    email: 'owner@example.test', organization: 'org',
+    tokenSource: 'claude.ai',
+    subscriptionType: 'max',
+    apiProvider: 'firstParty',
+    email: 'owner@example.test',
+    organization: 'org',
   };
   const route = {
-    kind: 'named', provider: 'claude', profileId: 'profile', runId: 'run',
+    kind: 'named',
+    provider: 'claude',
+    profileId: 'profile',
+    runId: 'run',
     canonicalConfigDir: 'D:/accounts/selected',
-    routeFingerprint: 'a'.repeat(64), routeRevision: 0, authEpoch: 0,
+    routeFingerprint: 'a'.repeat(64),
+    routeRevision: 0,
+    authEpoch: 0,
   } as ClaudeAccountNamedRoute;
   const sessionId = '99999999-2222-4333-8444-555555555555';
   const init = (overrides: Message = {}): Message => ({
-    type: 'system', subtype: 'init', session_id: sessionId,
-    claude_code_version: '2.1.310', apiKeySource: 'none', ...overrides,
+    type: 'system',
+    subtype: 'init',
+    session_id: sessionId,
+    claude_code_version: '2.1.310',
+    apiKeySource: 'none',
+    ...overrides,
   });
   const spawnInput = {
-    command: 'claude', args: [], env: {}, signal: new AbortController().signal,
+    command: 'claude',
+    args: [],
+    env: {},
+    signal: new AbortController().signal,
   };
 
   /**
@@ -1059,8 +1360,13 @@ describe('named lane final child init after the first turn (D68)', () => {
     const controller = new AbortController();
     const callerHook = jest.fn(async () => ({}));
     const binding: ProviderAccountBinding = {
-      version: 1, provider: 'claude', profileId: 'profile', runId: 'run',
-      routeFingerprint: 'a'.repeat(64), routeRevision: 0, authEpoch: 0,
+      version: 1,
+      provider: 'claude',
+      profileId: 'profile',
+      runId: 'run',
+      routeFingerprint: 'a'.repeat(64),
+      routeRevision: 0,
+      authEpoch: 0,
       identity: { kind: 'known', ownerKey: launch.identityReference },
     };
     const commitRunBinding = jest.fn(async () => {
@@ -1084,7 +1390,9 @@ describe('named lane final child init after the first turn (D68)', () => {
       attachSdkSession,
       saveAccountBound: async () => undefined,
       assertRouteCurrent: async () => undefined,
-      checkLaunchBoundary: async (): Promise<ClaudeLaunchBoundaryOutcome> => ({ ok: true }),
+      checkLaunchBoundary: async (): Promise<ClaudeLaunchBoundaryOutcome> => ({
+        ok: true,
+      }),
       onAuthEpochChanged: () => () => undefined,
     };
     const admissionPort: ProviderAccountAdmissionPort = {
@@ -1152,33 +1460,67 @@ describe('named lane final child init after the first turn (D68)', () => {
     }
     const finalOptions = buildClaudeSdkLaneOptions(input);
     const bootstrapOptions = buildClaudeLaneBootstrapOptions(
-      route, launch, new AbortController(), spawner,
+      route,
+      launch,
+      new AbortController(),
+      spawner,
     );
     const admission = new ClaudeNamedLaneAdmission(
-      route, launch, {} as ClaudeAccountRunReservation, admissionPort, persistence,
-      controller, { warn: jest.fn() }, undefined, setup.deadlineMs ?? 60_000,
+      route,
+      launch,
+      {} as ClaudeAccountRunReservation,
+      admissionPort,
+      persistence,
+      controller,
+      { warn: jest.fn() },
+      undefined,
+      setup.deadlineMs ?? 60_000,
     );
     const metadata = {
-      name: 'Reviewer', workspaceId: 'D:/workspace', workingDirectory: 'D:/workspace',
-      createdAt: 0, lastActiveAt: 0, totalCost: 0,
-      totalTokens: { input: 0, output: 0 }, isChildSession: true,
+      name: 'Reviewer',
+      workspaceId: 'D:/workspace',
+      workingDirectory: 'D:/workspace',
+      createdAt: 0,
+      lastActiveAt: 0,
+      totalCost: 0,
+      totalTokens: { input: 0, output: 0 },
+      isChildSession: true,
     };
     const run = async () => {
       await admission.bootstrap(queryFn, bootstrapOptions);
-      return admission.launch(queryFn, finalOptions, metadata, { message: 'task' });
+      return admission.launch(queryFn, finalOptions, metadata, {
+        message: 'task',
+      });
     };
     return {
-      admission, run, events, prompts, finalArgs, commitRunBinding, attachSdkSession,
-      entered, release, controller, callerHook,
+      admission,
+      run,
+      events,
+      prompts,
+      finalArgs,
+      commitRunBinding,
+      attachSdkSession,
+      entered,
+      release,
+      controller,
+      callerHook,
     };
   }
 
   const toolHookInput: HookInput = {
-    hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {},
-    tool_use_id: 'tool-1', session_id: sessionId, transcript_path: '', cwd: '',
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    tool_input: {},
+    tool_use_id: 'tool-1',
+    session_id: sessionId,
+    transcript_path: '',
+    cwd: '',
   };
   const denyHook = {
-    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+    },
   };
   const hookOf = (f: ReturnType<typeof fixture>) =>
     f.finalArgs[1]?.options?.hooks?.PreToolUse?.[0]?.hooks[0];
@@ -1207,7 +1549,9 @@ describe('named lane final child init after the first turn (D68)', () => {
     expect(matchers[0].matcher).toBeUndefined();
     expect(matchers[1].hooks).toEqual([f.callerHook]);
     const signal = new AbortController().signal;
-    expect(await hookOf(f)?.(toolHookInput, 'tool-1', { signal })).toMatchObject(denyHook);
+    expect(
+      await hookOf(f)?.(toolHookInput, 'tool-1', { signal }),
+    ).toMatchObject(denyHook);
     await expect(running).rejects.toMatchObject({ code: 'identity-unproved' });
   });
 
@@ -1228,7 +1572,9 @@ describe('named lane final child init after the first turn (D68)', () => {
     expect(decision).toEqual({});
     await f.admission.dispose();
     expect(
-      await hookOf(f)?.(toolHookInput, 'tool-1', { signal: new AbortController().signal }),
+      await hookOf(f)?.(toolHookInput, 'tool-1', {
+        signal: new AbortController().signal,
+      }),
     ).toMatchObject(denyHook);
   });
 
@@ -1250,7 +1596,10 @@ describe('named lane final child init after the first turn (D68)', () => {
     const f = fixture();
     await expect(f.run()).resolves.toBeUndefined();
     expect(f.prompts).toEqual([
-      expect.objectContaining({ type: 'user', message: { role: 'user', content: 'task' } }),
+      expect.objectContaining({
+        type: 'user',
+        message: { role: 'user', content: 'task' },
+      }),
     ]);
     // The binding is committed only after the init that followed the prompt.
     expect(f.events).toEqual(['prompt', 'commit', 'attach']);
@@ -1258,7 +1607,8 @@ describe('named lane final child init after the first turn (D68)', () => {
     const query = f.admission.query;
     expect(await query?.next()).toEqual({ done: false, value: init() });
     expect(await query?.next()).toEqual({
-      done: false, value: { type: 'assistant', text: 'early output' },
+      done: false,
+      value: { type: 'assistant', text: 'early output' },
     });
   });
 
@@ -1275,12 +1625,16 @@ describe('named lane final child init after the first turn (D68)', () => {
   });
 
   it('refuses an init prerelease when the certified version is stable', async () => {
-    const f = fixture({ init: init({ claude_code_version: '2.1.310-beta.1' }) });
+    const f = fixture({
+      init: init({ claude_code_version: '2.1.310-beta.1' }),
+    });
     await expect(f.run()).rejects.toMatchObject({ code: 'identity-unproved' });
   });
 
   it('accepts a decorated init with the certified identity', async () => {
-    const f = fixture({ init: init({ claude_code_version: '2.1.310 (build)' }) });
+    const f = fixture({
+      init: init({ claude_code_version: '2.1.310 (build)' }),
+    });
     await expect(f.run()).resolves.toBeUndefined();
   });
 
@@ -1288,7 +1642,9 @@ describe('named lane final child init after the first turn (D68)', () => {
     const f = fixture({ init: null, deadlineMs: 50 });
     await expect(f.run()).rejects.toMatchObject({ code: 'identity-unproved' });
     expect(f.admission.launchDiagnostic).toMatchObject({
-      phase: 'final', step: 'init-wait', interrupt: 'deadline',
+      phase: 'final',
+      step: 'init-wait',
+      interrupt: 'deadline',
     });
     expect(f.prompts).toHaveLength(1);
     expect(f.commitRunBinding).not.toHaveBeenCalled();
@@ -1302,10 +1658,13 @@ describe('named lane final child init after the first turn (D68)', () => {
     const canUseTool = f.finalArgs[1]?.options?.canUseTool;
     expect(canUseTool).toBeDefined();
     const context = {
-      signal: new AbortController().signal, toolUseID: 'tool-1', requestId: 'request',
+      signal: new AbortController().signal,
+      toolUseID: 'tool-1',
+      requestId: 'request',
     };
     await expect(canUseTool?.('Read', {}, context)).resolves.toEqual({
-      behavior: 'deny', message: 'Account admission pending.',
+      behavior: 'deny',
+      message: 'Account admission pending.',
     });
     await expect(running).rejects.toMatchObject({ code: 'identity-unproved' });
   });
@@ -1313,9 +1672,11 @@ describe('named lane final child init after the first turn (D68)', () => {
 
 describe('Claude lane usage scope and native thread ID', () => {
   function makeContext(providerId: string): ClaudeSdkLaneRunContext {
-    const asyncGen = async function*() {
+    const asyncGen = async function* () {
       yield {
-        type: 'system', subtype: 'init', session_id: 'session-123',
+        type: 'system',
+        subtype: 'init',
+        session_id: 'session-123',
       } as never;
     };
     return {
@@ -1347,14 +1708,22 @@ describe('Claude lane usage scope and native thread ID', () => {
     };
   }
 
-  it.each(['ptah-cli', 'claude'])('declares turn-total usage for the %s provider', (providerId) => {
-    const runner = new ClaudeSdkLaneRunner(logger, {
-      transform: jest.fn(() => []),
-      createIsolated: jest.fn().mockReturnValue({ transform: jest.fn(() => []) }),
-    } as unknown as SdkMessageTransformer);
-    const { handle } = runner.run(makeContext(providerId));
-    expect(handle).toMatchObject({ outcomeUsageIsTurnTotal: true, usageScope: 'turn' });
-  });
+  it.each(['ptah-cli', 'claude'])(
+    'declares turn-total usage for the %s provider',
+    (providerId) => {
+      const runner = new ClaudeSdkLaneRunner(logger, {
+        transform: jest.fn(() => []),
+        createIsolated: jest
+          .fn()
+          .mockReturnValue({ transform: jest.fn(() => []) }),
+      } as unknown as SdkMessageTransformer);
+      const { handle } = runner.run(makeContext(providerId));
+      expect(handle).toMatchObject({
+        outcomeUsageIsTurnTotal: true,
+        usageScope: 'turn',
+      });
+    },
+  );
 
   it('exposes getObservedNativeThreadId that returns resolved session ID', () => {
     const f = runnerFixture();
@@ -1375,7 +1744,12 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
         { value: 'claude-opus-x', displayName: 'Opus X', description: '' },
       ]),
       supportedCommands: jest.fn(async () => [
-        { name: 'compact', description: 'Compact', argumentHint: '', builtin: true },
+        {
+          name: 'compact',
+          description: 'Compact',
+          argumentHint: '',
+          builtin: true,
+        },
         { name: 'review-pr', description: 'Review', argumentHint: '' },
       ]),
     };
@@ -1393,13 +1767,19 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
     await f.handle.done;
     expect(f.handle.isRootBusy?.()).toBe(false);
     f.config.observeRootActivity?.({
-      type: 'system', subtype: 'session_state_changed', state: 'running',
-      session_id: 'session-1', uuid: '00000000-0000-4000-8000-000000000001',
+      type: 'system',
+      subtype: 'session_state_changed',
+      state: 'running',
+      session_id: 'session-1',
+      uuid: '00000000-0000-4000-8000-000000000001',
     });
     expect(f.handle.isRootBusy?.()).toBe(true);
     f.config.observeRootActivity?.({
-      type: 'system', subtype: 'session_state_changed', state: 'idle',
-      session_id: 'session-1', uuid: '00000000-0000-4000-8000-000000000002',
+      type: 'system',
+      subtype: 'session_state_changed',
+      state: 'idle',
+      session_id: 'session-1',
+      uuid: '00000000-0000-4000-8000-000000000002',
     });
     expect(f.handle.isRootBusy?.()).toBe(false);
   });
@@ -1410,7 +1790,9 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
     expect(f.handle.supportsInterrupt?.()).toBe(true);
     await f.handle.interrupt?.();
     expect(f.query.interrupt).toHaveBeenCalledTimes(1);
-    expect(f.config.onTurnResult?.({ subtype: 'error_during_execution' })).toEqual({ interrupted: true });
+    expect(
+      f.config.onTurnResult?.({ subtype: 'error_during_execution' }),
+    ).toEqual({ interrupted: true });
     f.config.onTurnComplete?.(0);
     await expect(f.handle.done).resolves.toBe(0);
     expect(f.handle.supportsInterrupt?.()).toBe(false);
@@ -1428,16 +1810,22 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
   it('keeps a non-interrupt error after an interrupt as a failure', async () => {
     const f = fixture();
     await f.handle.interrupt?.();
-    expect(f.config.onTurnResult?.({ subtype: 'error_max_turns' })).toEqual({ interrupted: false });
+    expect(f.config.onTurnResult?.({ subtype: 'error_max_turns' })).toEqual({
+      interrupted: false,
+    });
     f.finish(0);
   });
 
   it('clears the flag on the result frame, so a later turn error is not masked', async () => {
     const f = fixture();
     await f.handle.interrupt?.();
-    expect(f.config.onTurnResult?.({ subtype: 'success' })).toEqual({ interrupted: false });
+    expect(f.config.onTurnResult?.({ subtype: 'success' })).toEqual({
+      interrupted: false,
+    });
     await f.handle.continue?.('next');
-    expect(f.config.onTurnResult?.({ subtype: 'error_during_execution' })).toEqual({ interrupted: false });
+    expect(
+      f.config.onTurnResult?.({ subtype: 'error_during_execution' }),
+    ).toEqual({ interrupted: false });
     f.finish(0);
   });
 
@@ -1445,7 +1833,9 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
     const f = fixture();
     await f.handle.interrupt?.();
     f.handle.abort.abort();
-    expect(f.config.onTurnResult?.({ subtype: 'error_during_execution' })).toEqual({ interrupted: false });
+    expect(
+      f.config.onTurnResult?.({ subtype: 'error_during_execution' }),
+    ).toEqual({ interrupted: false });
     f.finish(1);
   });
 
@@ -1455,11 +1845,18 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
     query.interrupt.mockReturnValue(new Promise<undefined>(() => undefined));
     const f = fixture(query);
     const interrupting = f.handle.interrupt?.();
-    const settled = expect(interrupting).rejects.toThrow(CLAUDE_INTERRUPT_TIMEOUT_TEXT);
+    const settled = expect(interrupting).rejects.toThrow(
+      CLAUDE_INTERRUPT_TIMEOUT_TEXT,
+    );
     await jest.advanceTimersByTimeAsync(3_000);
     await settled;
-    expect(f.config.onTurnResult?.({ subtype: 'error_during_execution' })).toEqual({ interrupted: true });
-    expect(f.context.emitSegment).toHaveBeenCalledWith({ type: 'info', content: CLAUDE_LATE_INTERRUPT_TEXT });
+    expect(
+      f.config.onTurnResult?.({ subtype: 'error_during_execution' }),
+    ).toEqual({ interrupted: true });
+    expect(f.context.emitSegment).toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_LATE_INTERRUPT_TEXT,
+    });
     f.finish(0);
   });
 
@@ -1473,12 +1870,25 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
 
   it('applies model and effort for the next turn, mapping max to xhigh and reporting xhigh (m4)', async () => {
     const f = fixture();
-    await expect(f.handle.applyTurnSettings?.({ model: 'claude-opus-x', reasoningEffort: 'max' }))
-      .resolves.toEqual({ model: 'claude-opus-x', reasoningEffort: 'xhigh', appliesAt: 'next-turn' });
+    await expect(
+      f.handle.applyTurnSettings?.({
+        model: 'claude-opus-x',
+        reasoningEffort: 'max',
+      }),
+    ).resolves.toEqual({
+      model: 'claude-opus-x',
+      reasoningEffort: 'xhigh',
+      appliesAt: 'next-turn',
+    });
     expect(f.query.setModel).toHaveBeenCalledWith('claude-opus-x');
-    expect(f.query.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'xhigh' });
+    expect(f.query.applyFlagSettings).toHaveBeenCalledWith({
+      effortLevel: 'xhigh',
+    });
     const catalog = await f.handle.listTurnOptions?.();
-    expect(catalog).toMatchObject({ currentModel: 'claude-opus-x', currentEffort: 'xhigh' });
+    expect(catalog).toMatchObject({
+      currentModel: 'claude-opus-x',
+      currentEffort: 'xhigh',
+    });
     f.finish(0);
   });
 
@@ -1486,24 +1896,36 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
     const query = fakeQuery();
     query.setModel.mockRejectedValue(new Error('unknown model'));
     const f = fixture(query);
-    const refusal = await f.handle.applyTurnSettings?.({ model: 'nope' }).catch((error: unknown) => error);
+    const refusal = await f.handle
+      .applyTurnSettings?.({ model: 'nope' })
+      .catch((error: unknown) => error);
     expect(refusal).toBeInstanceOf(LaneTurnSettingRefusal);
     // Fixed text only (M7); the provider's detail goes to the log.
-    expect(refusal).toMatchObject({ field: 'model', reason: 'Claude did not accept the model.' });
-    await expect(f.handle.applyTurnSettings?.({ reasoningEffort: 'turbo' }))
-      .rejects.toMatchObject({ field: 'reasoningEffort' });
+    expect(refusal).toMatchObject({
+      field: 'model',
+      reason: 'Claude did not accept the model.',
+    });
+    await expect(
+      f.handle.applyTurnSettings?.({ reasoningEffort: 'turbo' }),
+    ).rejects.toMatchObject({ field: 'reasoningEffort' });
     expect(query.applyFlagSettings).not.toHaveBeenCalled();
     f.finish(0);
   });
 
   it('pushes image blocks and file paths as one user turn', async () => {
     const f = fixture();
-    await f.handle.continue?.('look', { images: [{ data: PNG, mediaType: 'image/jpeg' }], files: ['src/a.ts'] });
+    await f.handle.continue?.('look', {
+      images: [{ data: PNG, mediaType: 'image/jpeg' }],
+      files: ['src/a.ts'],
+    });
     await f.context.mailbox.prompt.next();
     const turn = (await f.context.mailbox.prompt.next()).value;
     expect(turn.message.content).toEqual([
       { type: 'text', text: 'look\n\nAttached files:\n- src/a.ts' },
-      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG } },
+      {
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/png', data: PNG },
+      },
     ]);
     const logged = JSON.stringify(jest.mocked(logger.info).mock.calls);
     expect(logged).not.toContain(PNG);
@@ -1512,16 +1934,30 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
   });
 
   it('sends an image-only turn as image blocks with no empty text block', () => {
-    expect(claudeLaneTurnContent('', { images: [{ data: PNG, mediaType: 'image/png' }] })).toEqual([
-      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG } },
+    expect(
+      claudeLaneTurnContent('', {
+        images: [{ data: PNG, mediaType: 'image/png' }],
+      }),
+    ).toEqual([
+      {
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/png', data: PNG },
+      },
     ]);
   });
 
   it('rejects an unresolvable image and queues nothing', async () => {
-    expect(() => claudeLaneTurnContent('x', { images: [{ data: 'AAAA', mediaType: 'text/plain' }] }))
-      .toThrow('An attached image is not a PNG, JPEG, GIF or WebP image.');
+    expect(() =>
+      claudeLaneTurnContent('x', {
+        images: [{ data: 'AAAA', mediaType: 'text/plain' }],
+      }),
+    ).toThrow('An attached image is not a PNG, JPEG, GIF or WebP image.');
     const f = fixture();
-    await expect(f.handle.continue?.('x', { images: [{ data: 'AAAA', mediaType: 'text/plain' }] })).rejects.toThrow();
+    await expect(
+      f.handle.continue?.('x', {
+        images: [{ data: 'AAAA', mediaType: 'text/plain' }],
+      }),
+    ).rejects.toThrow();
     f.config.onTurnResult?.({ subtype: 'success' });
     expect(f.handle.supportsInterrupt?.()).toBe(false);
     f.finish(0);
@@ -1529,55 +1965,95 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
 
   it('rolls the model back when the effort is refused, and logs no provider text in the refusal (M2, M7)', async () => {
     const query = fakeQuery();
-    query.applyFlagSettings.mockRejectedValue(new Error('C:\\Users\\me\\secret effort failure'));
+    query.applyFlagSettings.mockRejectedValue(
+      new Error('C:\\Users\\me\\secret effort failure'),
+    );
     const f = fixture(query);
     const refusal = await f.handle
       .applyTurnSettings?.({ model: 'claude-opus-x', reasoningEffort: 'high' })
       .catch((error: unknown) => error);
-    expect(refusal).toMatchObject({ field: 'reasoningEffort', reason: 'Claude did not accept the effort level.' });
+    expect(refusal).toMatchObject({
+      field: 'reasoningEffort',
+      reason: 'Claude did not accept the effort level.',
+    });
     expect(JSON.stringify(refusal)).not.toContain('secret');
     // Rolled back to the spawn's model.
     expect(query.setModel.mock.calls).toEqual([['claude-opus-x'], ['sonnet']]);
-    expect(await f.handle.listTurnOptions?.()).toHaveProperty('currentModel', 'sonnet');
+    expect(await f.handle.listTurnOptions?.()).toHaveProperty(
+      'currentModel',
+      'sonnet',
+    );
     f.finish(0);
   });
 
   it('names the model the init reports when the lane started on the CLI default (D8)', async () => {
     const query = fakeQuery();
-    const options = { ...buildClaudeSdkLaneOptions(optionsInput()), abortController: new AbortController() };
+    const options = {
+      ...buildClaudeSdkLaneOptions(optionsInput()),
+      abortController: new AbortController(),
+    };
     delete options.model;
-    const f = { ...runnerFixture(Promise.resolve(), undefined, query, { options }), query };
+    const f = {
+      ...runnerFixture(Promise.resolve(), undefined, query, { options }),
+      query,
+    };
     f.config.onSessionResolved?.('session-1', 'claude-haiku-4-5-20251001');
-    expect(await f.handle.listTurnOptions?.()).toHaveProperty('currentModel', 'claude-haiku-4-5-20251001');
+    expect(await f.handle.listTurnOptions?.()).toHaveProperty(
+      'currentModel',
+      'claude-haiku-4-5-20251001',
+    );
     f.finish(0);
   });
 
   it("treats an empty configured model ('') as unresolved and names the init model (CR)", async () => {
     const query = fakeQuery();
-    const options = { ...buildClaudeSdkLaneOptions(optionsInput()), model: '', abortController: new AbortController() };
-    const f = { ...runnerFixture(Promise.resolve(), undefined, query, { options }), query };
+    const options = {
+      ...buildClaudeSdkLaneOptions(optionsInput()),
+      model: '',
+      abortController: new AbortController(),
+    };
+    const f = {
+      ...runnerFixture(Promise.resolve(), undefined, query, { options }),
+      query,
+    };
     f.config.onSessionResolved?.('session-1', 'claude-haiku-4-5-20251001');
-    expect(await f.handle.listTurnOptions?.()).toHaveProperty('currentModel', 'claude-haiku-4-5-20251001');
+    expect(await f.handle.listTurnOptions?.()).toHaveProperty(
+      'currentModel',
+      'claude-haiku-4-5-20251001',
+    );
     f.finish(0);
   });
 
   it('keeps the chosen model when the init reports another id (D8)', async () => {
     const f = fixture();
     f.config.onSessionResolved?.('session-1', 'claude-sonnet-4-5-20250929');
-    expect(await f.handle.listTurnOptions?.()).toHaveProperty('currentModel', 'sonnet');
+    expect(await f.handle.listTurnOptions?.()).toHaveProperty(
+      'currentModel',
+      'sonnet',
+    );
     f.finish(0);
   });
 
   it('says the model stayed changed when the rollback also fails (M2)', async () => {
     const query = fakeQuery();
     query.applyFlagSettings.mockRejectedValue(new Error('no'));
-    query.setModel.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('no'));
+    query.setModel
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('no'));
     const f = fixture(query);
-    await expect(f.handle.applyTurnSettings?.({ model: 'claude-opus-x', reasoningEffort: 'high' }))
-      .rejects.toMatchObject({
-        reason: 'Claude did not accept the effort level; the model change could not be undone.',
-      });
-    expect(await f.handle.listTurnOptions?.()).toHaveProperty('currentModel', 'claude-opus-x');
+    await expect(
+      f.handle.applyTurnSettings?.({
+        model: 'claude-opus-x',
+        reasoningEffort: 'high',
+      }),
+    ).rejects.toMatchObject({
+      reason:
+        'Claude did not accept the effort level; the model change could not be undone.',
+    });
+    expect(await f.handle.listTurnOptions?.()).toHaveProperty(
+      'currentModel',
+      'claude-opus-x',
+    );
     f.finish(0);
   });
 
@@ -1587,13 +2063,17 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
     f.config.onTurnComplete?.(0);
     await expect(f.handle.done).resolves.toBe(0);
     // Unsolicited: a CLI-initiated result while nothing is queued.
-    expect(f.config.onTurnResult?.({ subtype: 'success' })).toEqual({ interrupted: false });
+    expect(f.config.onTurnResult?.({ subtype: 'success' })).toEqual({
+      interrupted: false,
+    });
     f.config.onTurnComplete?.(0);
     const next = await f.handle.continue?.('next');
     expect(f.handle.supportsInterrupt?.()).toBe(true);
     await f.handle.interrupt?.();
     expect(f.query.interrupt).toHaveBeenCalledTimes(1);
-    expect(f.config.onTurnResult?.({ subtype: 'error_during_execution' })).toEqual({ interrupted: true });
+    expect(
+      f.config.onTurnResult?.({ subtype: 'error_during_execution' }),
+    ).toEqual({ interrupted: true });
     f.config.onTurnComplete?.(0);
     await expect(next?.done).resolves.toBe(0);
     f.finish(0);
@@ -1603,8 +2083,13 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
     const f = fixture();
     const next = await f.handle.continue?.('next');
     await f.context.mailbox.prompt.next();
-    const pushed = (await f.context.mailbox.prompt.next()).value as { uuid: string };
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [pushed.uuid] });
+    const pushed = (await f.context.mailbox.prompt.next()).value as {
+      uuid: string;
+    };
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [pushed.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(next?.done).resolves.toBe(0);
     expect(f.handle.supportsInterrupt?.()).toBe(false);
@@ -1612,13 +2097,19 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
   });
 
   it('refuses image turns when the provider cannot take images (S1)', async () => {
-    const reason = 'This provider does not report which of its models accept images.';
+    const reason =
+      'This provider does not report which of its models accept images.';
     const f = runnerFixture(Promise.resolve(), undefined, fakeQuery(), {
       imageInput: { state: 'unsupported', reason },
     });
-    expect(f.handle.turnInputSupport?.()).toEqual({ images: { state: 'unsupported', reason } });
-    await expect(f.handle.continue?.('look', { images: [{ data: PNG, mediaType: 'image/png' }] }))
-      .rejects.toThrow(reason);
+    expect(f.handle.turnInputSupport?.()).toEqual({
+      images: { state: 'unsupported', reason },
+    });
+    await expect(
+      f.handle.continue?.('look', {
+        images: [{ data: PNG, mediaType: 'image/png' }],
+      }),
+    ).rejects.toThrow(reason);
     f.config.onTurnResult?.({ subtype: 'success' });
     expect(f.handle.supportsInterrupt?.()).toBe(false);
     f.finish(0);
@@ -1648,28 +2139,52 @@ describe('Claude lane interrupt, turn settings, content and catalog (B5)', () =>
   it('uses the selected model’s native effort list, including an empty list for unsupported effort', async () => {
     const f = fixture();
     const models = [
-      { value: 'claude-opus-x', displayName: 'Opus X', description: '',
-        supportsEffort: true, supportedEffortLevels: ['high', 'low'] },
-      { value: 'claude-haiku-x', displayName: 'Haiku X', description: '', supportsEffort: false },
-      { value: 'claude-sonnet-x', displayName: 'Sonnet X', description: '',
-        supportsEffort: true, supportedEffortLevels: [] },
+      {
+        value: 'claude-opus-x',
+        displayName: 'Opus X',
+        description: '',
+        supportsEffort: true,
+        supportedEffortLevels: ['high', 'low'],
+      },
+      {
+        value: 'claude-haiku-x',
+        displayName: 'Haiku X',
+        description: '',
+        supportsEffort: false,
+      },
+      {
+        value: 'claude-sonnet-x',
+        displayName: 'Sonnet X',
+        description: '',
+        supportsEffort: true,
+        supportedEffortLevels: [],
+      },
     ];
     f.query.supportedModels.mockResolvedValue(models);
 
     await f.handle.applyTurnSettings?.({ model: 'claude-opus-x' });
-    await expect(f.handle.listTurnOptions?.()).resolves.toHaveProperty('efforts', ['high', 'low']);
+    await expect(f.handle.listTurnOptions?.()).resolves.toHaveProperty(
+      'efforts',
+      ['high', 'low'],
+    );
     await f.handle.applyTurnSettings?.({ model: 'claude-haiku-x' });
-    await expect(f.handle.listTurnOptions?.()).resolves.toHaveProperty('efforts', []);
+    await expect(f.handle.listTurnOptions?.()).resolves.toHaveProperty(
+      'efforts',
+      [],
+    );
     await f.handle.applyTurnSettings?.({ model: 'claude-sonnet-x' });
     await expect(f.handle.listTurnOptions?.()).resolves.toHaveProperty(
-      'efforts', ['low', 'medium', 'high', 'xhigh', 'max'],
+      'efforts',
+      ['low', 'medium', 'high', 'xhigh', 'max'],
     );
     f.finish(0);
   });
 });
 
 describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () => {
-  function manifest(steer: CliAdapterManifest['messaging']['steer']): CliAdapterManifest {
+  function manifest(
+    steer: CliAdapterManifest['messaging']['steer'],
+  ): CliAdapterManifest {
     return {
       messaging: {
         steer,
@@ -1679,21 +2194,39 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
       },
       roleChannel: 'system-prompt',
       permissionModes: {},
-      networkModes: { allow: { state: 'supported' }, deny: { state: 'unsupported', reason: 'fixture' } },
+      networkModes: {
+        allow: { state: 'supported' },
+        deny: { state: 'unsupported', reason: 'fixture' },
+      },
       limitReader: { state: 'no-reliable-source', reason: 'fixture' },
       mcp: { state: 'supported' },
       turnInput: CLAUDE_SDK_LANE_TURN_INPUT,
     };
   }
-  const info = { agentId: 'lane-1', cli: 'claude' } as unknown as AgentProcessInfo;
-  const unsupportedSteer = { state: 'unsupported' as const, reason: 'The SDK prompt mailbox starts turns; it has no mid-turn steer.' };
+  const info = {
+    agentId: 'lane-1',
+    cli: 'claude',
+  } as unknown as AgentProcessInfo;
+  const unsupportedSteer = {
+    state: 'unsupported' as const,
+    reason: 'The SDK prompt mailbox starts turns; it has no mid-turn steer.',
+  };
 
   it('keeps effective steer unsupported when a manifest refuses steer, even while a tool runs', () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: unsupportedSteer });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: unsupportedSteer },
+    );
     f.config.onToolInFlightChange?.(true);
     expect(f.handle.steer).toBeUndefined();
     expect(f.handle.supportsSteer).toBeUndefined();
-    const caps = resolveEffectiveLaneCapabilities(info, manifest(unsupportedSteer), f.handle);
+    const caps = resolveEffectiveLaneCapabilities(
+      info,
+      manifest(unsupportedSteer),
+      f.handle,
+    );
     expect(caps.messaging.steer.state).toBe('unsupported');
     f.finish(0);
   });
@@ -1710,7 +2243,10 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
    */
   async function provedTurn(f: Fixture) {
     const first = (await f.context.mailbox.prompt.next()).value;
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [first.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [first.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(f.handle.done).resolves.toBe(0);
     const turn = await f.handle.continue?.('turn two');
@@ -1720,70 +2256,124 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
   }
 
   it('gives effective steer to a Claude lane on the shipped manifest once a proved turn runs a tool', async () => {
-    const shipped = new ClaudeCliAdapter(logger, {} as ClaudeCliAdapterDependencies).capabilities().messaging.steer;
+    const shipped = new ClaudeCliAdapter(
+      logger,
+      {} as ClaudeCliAdapterDependencies,
+    ).capabilities().messaging.steer;
     expect(shipped).toEqual({ state: 'supported' });
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: shipped });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: shipped },
+    );
     await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
-    expect(resolveEffectiveLaneCapabilities(info, manifest(shipped), f.handle).messaging.steer.state)
-      .toBe('supported');
+    expect(
+      resolveEffectiveLaneCapabilities(info, manifest(shipped), f.handle)
+        .messaging.steer.state,
+    ).toBe('supported');
     f.finish(0);
   });
 
   it('logs the result frame uuid count and steer match at debug, once per result (D2)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn, prompt } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('also check the tests');
     const steered = (await f.context.mailbox.prompt.next()).value;
     jest.mocked(logger.debug).mockClear();
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [prompt.uuid, steered.uuid] });
-    const calls = jest.mocked(logger.debug).mock.calls
-      .filter(([text]) => text === '[ClaudeLane] result frame user_message_uuids');
-    expect(calls).toEqual([[
-      '[ClaudeLane] result frame user_message_uuids',
-      {
-        agentName: 'Reviewer',
-        uuidCount: 2,
-        uuids: [prompt.uuid, steered.uuid],
-        pendingSteers: 1,
-        matchedSteers: 1,
-      },
-    ]]);
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [prompt.uuid, steered.uuid],
+    });
+    const calls = jest
+      .mocked(logger.debug)
+      .mock.calls.filter(
+        ([text]) => text === '[ClaudeLane] result frame user_message_uuids',
+      );
+    expect(calls).toEqual([
+      [
+        '[ClaudeLane] result frame user_message_uuids',
+        {
+          agentName: 'Reviewer',
+          uuidCount: 2,
+          uuids: [prompt.uuid, steered.uuid],
+          pendingSteers: 1,
+          matchedSteers: 1,
+        },
+      ],
+    ]);
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     f.finish(0);
   });
 
   it('logs a result frame without user_message_uuids as reporting none (D2)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     await f.context.mailbox.prompt.next();
     jest.mocked(logger.debug).mockClear();
     f.config.onTurnResult?.({ subtype: 'success' });
-    expect(logger.debug).toHaveBeenCalledWith('[ClaudeLane] result frame user_message_uuids', {
-      agentName: 'Reviewer', uuidCount: null, pendingSteers: 0, matchedSteers: 0,
-    });
+    expect(logger.debug).toHaveBeenCalledWith(
+      '[ClaudeLane] result frame user_message_uuids',
+      {
+        agentName: 'Reviewer',
+        uuidCount: null,
+        pendingSteers: 0,
+        matchedSteers: 0,
+      },
+    );
     f.config.onTurnComplete?.(0);
     f.finish(0);
   });
 
   it('offers steer only while a main-thread tool call is in flight', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     await provedTurn(f);
     expect(f.handle.supportsSteer?.()).toBe(false);
-    expect(resolveEffectiveLaneCapabilities(info, manifest({ state: 'supported' }), f.handle).messaging.steer.state)
-      .toBe('unsupported');
+    expect(
+      resolveEffectiveLaneCapabilities(
+        info,
+        manifest({ state: 'supported' }),
+        f.handle,
+      ).messaging.steer.state,
+    ).toBe('unsupported');
     f.config.onToolInFlightChange?.(true);
     expect(f.handle.supportsSteer?.()).toBe(true);
-    expect(resolveEffectiveLaneCapabilities(info, manifest({ state: 'supported' }), f.handle).messaging.steer.state)
-      .toBe('supported');
+    expect(
+      resolveEffectiveLaneCapabilities(
+        info,
+        manifest({ state: 'supported' }),
+        f.handle,
+      ).messaging.steer.state,
+    ).toBe('supported');
     f.config.onToolInFlightChange?.(false);
     expect(f.handle.supportsSteer?.()).toBe(false);
     f.finish(0);
   });
 
   it('offers no steer until a result frame has carried user_message_uuids (older CLI, M3)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     await f.context.mailbox.prompt.next();
     f.config.onToolInFlightChange?.(true);
     // The spawn's turn: nothing has proved the CLI reports uuids yet.
@@ -1802,12 +2392,20 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
     f.config.onTurnResult?.({ subtype: 'success' });
     f.config.onTurnComplete?.(0);
     await expect(next?.done).resolves.toBe(0);
-    expect(f.context.emitSegment).not.toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    expect(f.context.emitSegment).not.toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     f.finish(0);
   });
 
   it('pushes a uuid-tagged message without a new turn; a result listing both uuids folds it in', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn, prompt } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('also check the tests');
@@ -1815,8 +2413,14 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
     expect(steered.message.content).toBe('also check the tests');
     expect(typeof steered.uuid).toBe('string');
     expect(steered.uuid).not.toBe(prompt.uuid);
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [prompt.uuid, steered.uuid] });
-    expect(f.context.emitSegment).not.toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [prompt.uuid, steered.uuid],
+    });
+    expect(f.context.emitSegment).not.toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     // No extra turn was queued for the steer.
@@ -1825,13 +2429,24 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
   });
 
   it('emits the info segment when the result misses a steer uuid and keeps the next turn aligned', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn, prompt } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('late note');
     const steered = (await f.context.mailbox.prompt.next()).value;
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [prompt.uuid] });
-    expect(f.context.emitSegment).toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [prompt.uuid],
+    });
+    expect(f.context.emitSegment).toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     const next = await f.handle.continue?.('real follow-up');
@@ -1839,25 +2454,39 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
     const settled = jest.fn();
     void next?.done.then(settled);
     // The missed steer runs as its own turn first.
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [steered.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [steered.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await flush();
     expect(settled).not.toHaveBeenCalled();
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [nextPrompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [nextPrompt.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(next?.done).resolves.toBe(0);
     f.finish(0);
   });
 
   it('gives two missed steers a placeholder each, so neither settles a real turn early (M3)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn, prompt } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('first note');
     const one = (await f.context.mailbox.prompt.next()).value;
     await f.handle.steer?.('second note');
     const two = (await f.context.mailbox.prompt.next()).value;
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [prompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [prompt.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     const next = await f.handle.continue?.('real follow-up');
@@ -1865,7 +2494,10 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
     void next?.done.then(settled);
     // Each missed steer runs as its own turn.
     for (const steered of [one, two]) {
-      f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [steered.uuid] });
+      f.config.onTurnResult?.({
+        subtype: 'success',
+        userMessageUuids: [steered.uuid],
+      });
       f.config.onTurnComplete?.(0);
       await flush();
       expect(settled).not.toHaveBeenCalled();
@@ -1877,21 +2509,32 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
   });
 
   it('drops the second placeholder when the CLI runs both missed steers as one turn (M3)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn, prompt } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('first note');
     const one = (await f.context.mailbox.prompt.next()).value;
     await f.handle.steer?.('second note');
     const two = (await f.context.mailbox.prompt.next()).value;
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [prompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [prompt.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     const next = await f.handle.continue?.('real follow-up');
     const settled = jest.fn();
     void next?.done.then(settled);
     // One coalesced turn lists both steers.
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [one.uuid, two.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [one.uuid, two.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await flush();
     expect(settled).not.toHaveBeenCalled();
@@ -1902,7 +2545,12 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
   });
 
   it('keeps steers pending, neither folded nor missed, across a frame without uuids (M3, M6 a)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('also check the tests');
@@ -1913,17 +2561,31 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
     f.config.onTurnResult?.({ subtype: 'success' });
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
-    expect(f.context.emitSegment).not.toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    expect(f.context.emitSegment).not.toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     // The next frame that lists uuids settles the steer's fate.
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [queuedPrompt.uuid, steered.uuid] });
-    expect(f.context.emitSegment).not.toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [queuedPrompt.uuid, steered.uuid],
+    });
+    expect(f.context.emitSegment).not.toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     f.config.onTurnComplete?.(0);
     await expect(queued?.done).resolves.toBe(0);
     f.finish(0);
   });
 
   it('lets an unproven steer run as its own turn without settling a queued prompt (PR 1509)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('also check the tests');
@@ -1937,11 +2599,17 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     // The steer was not folded in: it runs as its own turn first.
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [steered.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [steered.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await flush();
     expect(settled).not.toHaveBeenCalled();
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [queuedPrompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [queuedPrompt.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(queued?.done).resolves.toBe(0);
     expect(f.handle.supportsInterrupt?.()).toBe(false);
@@ -1949,7 +2617,12 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
   });
 
   it('gives an unproven steer no placeholder when the next frame lists only the queued prompt (PR 1509)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('also check the tests');
@@ -1960,28 +2633,45 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     // The frame without uuids may have folded the steer in: no notice, no placeholder.
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [queuedPrompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [queuedPrompt.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(queued?.done).resolves.toBe(0);
-    expect(f.context.emitSegment).not.toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    expect(f.context.emitSegment).not.toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     expect(f.handle.supportsInterrupt?.()).toBe(false);
     // Should the steer still run, its frame settles no later prompt.
     const later = await f.handle.continue?.('later follow-up');
     const laterPrompt = (await f.context.mailbox.prompt.next()).value;
     const settled = jest.fn();
     void later?.done.then(settled);
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [steered.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [steered.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await flush();
     expect(settled).not.toHaveBeenCalled();
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [laterPrompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [laterPrompt.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(later?.done).resolves.toBe(0);
     f.finish(0);
   });
 
   it('settles a prompt the gate committed before an earlier missed steer on its own frame (PR 1509)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn, prompt } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('late note');
@@ -1993,35 +2683,63 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
     const thirdSettled = jest.fn();
     void third?.done.then(thirdSettled);
     // The steer is missed; its placeholder sits before the queued prompt.
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [prompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [prompt.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
-    expect(f.context.emitSegment).toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    expect(f.context.emitSegment).toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     // The gate committed the queued prompt first, so the CLI runs it first.
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [queuedPrompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [queuedPrompt.uuid],
+    });
     f.config.onTurnComplete?.(2);
     await expect(queued?.done).resolves.toBe(2);
     // The steer's own frame settles its placeholder, not the third prompt.
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [steered.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [steered.uuid],
+    });
     f.config.onTurnComplete?.(7);
     await flush();
     expect(thirdSettled).not.toHaveBeenCalled();
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [thirdPrompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [thirdPrompt.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(third?.done).resolves.toBe(0);
     f.finish(0);
   });
 
   it('forgets a steer whose push fails, so the next result reports no missed steer (M6 b)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn, prompt } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     jest.spyOn(f.context.mailbox, 'push').mockImplementationOnce(() => {
       throw new Error('mailbox closed');
     });
-    await expect(f.handle.steer?.('lost note')).rejects.toThrow('mailbox closed');
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [prompt.uuid] });
-    expect(f.context.emitSegment).not.toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    await expect(f.handle.steer?.('lost note')).rejects.toThrow(
+      'mailbox closed',
+    );
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [prompt.uuid],
+    });
+    expect(f.context.emitSegment).not.toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     f.finish(0);
@@ -2060,20 +2778,34 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
     named.enqueue.mockRejectedValueOnce(new Error('gate refused'));
     await expect(f.handle.steer?.('lost note')).rejects.toThrow('gate refused');
     f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [] });
-    expect(f.context.emitSegment).not.toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    expect(f.context.emitSegment).not.toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     f.finish(0);
   });
 
   it('places a missed steer after a continue queued before it (M6 c)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn, prompt } = await provedTurn(f);
     const queued = await f.handle.continue?.('queued follow-up');
     const queuedSettled = jest.fn();
     void queued?.done.then(queuedSettled);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('late note');
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [prompt.uuid] });
-    expect(f.context.emitSegment).toHaveBeenCalledWith({ type: 'info', content: CLAUDE_STEER_MISSED_TEXT });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [prompt.uuid],
+    });
+    expect(f.context.emitSegment).toHaveBeenCalledWith({
+      type: 'info',
+      content: CLAUDE_STEER_MISSED_TEXT,
+    });
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     await flush();
@@ -2097,14 +2829,22 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
   });
 
   it('places a missed steer before a turn queued after it (M6 c)', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     const { turn, prompt } = await provedTurn(f);
     f.config.onToolInFlightChange?.(true);
     await f.handle.steer?.('late note');
     const later = await f.handle.continue?.('queued after the steer');
     const laterSettled = jest.fn();
     void later?.done.then(laterSettled);
-    f.config.onTurnResult?.({ subtype: 'success', userMessageUuids: [prompt.uuid] });
+    f.config.onTurnResult?.({
+      subtype: 'success',
+      userMessageUuids: [prompt.uuid],
+    });
     f.config.onTurnComplete?.(0);
     await expect(turn.done).resolves.toBe(0);
     // The missed steer runs first, as its own turn.
@@ -2119,7 +2859,12 @@ describe('Claude lane steer fold-in (B6, manifest supported since live L4)', () 
   });
 
   it('refuses a steer when no tool call is in flight', async () => {
-    const f = runnerFixture(Promise.resolve(), undefined, {}, { manifestSteer: { state: 'supported' } });
+    const f = runnerFixture(
+      Promise.resolve(),
+      undefined,
+      {},
+      { manifestSteer: { state: 'supported' } },
+    );
     await expect(f.handle.steer?.('now')).rejects.toThrow(
       'Claude takes a message mid-turn only while one of its tools runs.',
     );

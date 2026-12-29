@@ -69,9 +69,36 @@ afterEach(async () => {
     const dir = tmpDirs.pop();
     if (!dir) continue;
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {
-      /* swallow */
+      // degradation-audit: cleanup — a temporary test directory may already have been removed.
     });
   }
+});
+
+it('reopens the same encrypted revision and changes it on replacement without decrypting', async () => {
+  const dir = await makeTempDir();
+  const api = createEncryptingSafeStorage();
+  const decrypt = jest.spyOn(api, 'decryptString');
+  const store = new ElectronSecretStorage(dir, api);
+  await store.store('slot', 'fixture-one');
+  const revision = store.getValueRevision('slot');
+  expect(revision).toMatch(/^[0-9a-f]{64}$/);
+  const reopened = new ElectronSecretStorage(dir, api);
+  expect(reopened.getValueRevision('slot')).toBe(revision);
+  await reopened.store('slot', 'fixture-two');
+  expect(reopened.getValueRevision('slot')).not.toBe(revision);
+  const plain = new ElectronSecretStorage(dir, createPlainSafeStorage());
+  await plain.store('slot', 'fixture-three');
+  const plainRevision = plain.getValueRevision('slot');
+  expect(plainRevision).toMatch(/^[0-9a-f]{64}$/);
+  const plainReopened = new ElectronSecretStorage(
+    dir,
+    createPlainSafeStorage(),
+  );
+  expect(plainReopened.getValueRevision('slot')).toBe(plainRevision);
+  expect(plainReopened.getValueProtection('slot')).toBe('plaintext');
+  await plainReopened.store('slot', 'fixture-four');
+  expect(plainReopened.getValueRevision('slot')).not.toBe(plainRevision);
+  expect(decrypt).not.toHaveBeenCalled();
 });
 
 runSecretStorageContract(
@@ -278,6 +305,31 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
         await expect(fs.readdir(storage)).resolves.toEqual([]);
       },
     );
+
+    it('does not trust or write a value with the public v10 key of Chrome', async () => {
+      const forged = Buffer.from('v10forged policy').toString('base64');
+      const genuine = Buffer.from('v11keyring value').toString('base64');
+      await fs.writeFile(
+        path.join(storage, 'secrets.json'),
+        JSON.stringify({
+          forged: `protected:${forged}`,
+          genuine: `protected:${genuine}`,
+        }),
+      );
+      const safeStorage = createEncryptingSafeStorage();
+      safeStorage.getSelectedStorageBackend = () => 'gnome_libsecret';
+      const provider = new ElectronSecretStorage(storage, safeStorage);
+      expect(provider.getValueProtection('forged')).toBe('unknown');
+      expect(provider.getValueProtection('genuine')).toBe('protected');
+
+      jest
+        .spyOn(safeStorage, 'encryptString')
+        .mockReturnValue(Buffer.from('v10no keyring key'));
+      await expect(provider.storeProtected('new', 'value')).rejects.toThrow(
+        'Protected secret storage is unavailable',
+      );
+      expect(provider.getValueProtection('new')).toBe('missing');
+    });
 
     it('preserves the prior protected value when the backend changes after preflight', async () => {
       const safeStorage = createEncryptingSafeStorage();

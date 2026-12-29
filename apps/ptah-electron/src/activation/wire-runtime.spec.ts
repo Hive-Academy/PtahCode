@@ -37,6 +37,7 @@ import {
 } from '@ptah-extension/skill-synthesis';
 
 import {
+  captureGithubSetup,
   captureCliInstallRunner,
   captureShutdownHandles,
   isBackgroundLearningPaused,
@@ -59,7 +60,9 @@ describe('shutdown handle capture', () => {
     });
     // Same global key as CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_REGISTRY. Importing
     // that lib here loads `marked`, which this Jest config does not map.
-    container.register(Symbol.for('SdkPtahCliRegistry'), { useValue: disposer });
+    container.register(Symbol.for('SdkPtahCliRegistry'), {
+      useValue: disposer,
+    });
     container.register(TOKENS.AGENT_PROCESS_MANAGER, { useValue: disposer });
     const coordinator = new BootCoordinator();
     captureShutdownHandles(container, coordinator, logger);
@@ -67,7 +70,21 @@ describe('shutdown handle capture', () => {
     expect(coordinator.refs.cliRegistry).toBe(disposer);
     expect(coordinator.refs.agentProcessManager).toBe(disposer);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[Ptah Electron] SDK adapter eager resolve failed (non-fatal)', failure);
+      '[Ptah Electron] SDK adapter eager resolve failed (non-fatal)',
+      failure,
+    );
+  });
+
+  it('captures the disposable diagnostics provider for quit', () => {
+    const provider = { dispose: jest.fn() };
+    const container = rootContainer.createChildContainer();
+    container.register(PLATFORM_TOKENS.DIAGNOSTICS_PROVIDER, {
+      useValue: provider,
+    });
+    const coordinator = new BootCoordinator();
+    captureShutdownHandles(container, coordinator, { warn: jest.fn() });
+    expect(coordinator.refs.diagnosticsProvider).toBe(provider);
+    expect(provider.dispose).not.toHaveBeenCalled();
   });
 
   it('captures the tree-sitter parser phase 2 already built, without building another', () => {
@@ -83,7 +100,9 @@ describe('shutdown handle capture', () => {
 
   it('leaves the tree-sitter ref null when no parser is registered', () => {
     const coordinator = new BootCoordinator();
-    captureShutdownHandles(rootContainer.createChildContainer(), coordinator, { warn: jest.fn() });
+    captureShutdownHandles(rootContainer.createChildContainer(), coordinator, {
+      warn: jest.fn(),
+    });
     expect(coordinator.refs.treeSitterParser).toBeNull();
   });
 });
@@ -91,7 +110,9 @@ describe('shutdown handle capture', () => {
 describe('CLI install runner capture', () => {
   it('leaves the ref null when no runner is registered', () => {
     const coordinator = new BootCoordinator();
-    captureCliInstallRunner(rootContainer.createChildContainer(), coordinator, { warn: jest.fn() });
+    captureCliInstallRunner(rootContainer.createChildContainer(), coordinator, {
+      warn: jest.fn(),
+    });
     expect(coordinator.refs.cliInstallRunner).toBeNull();
   });
 
@@ -120,7 +141,9 @@ describe('CLI install runner capture', () => {
     captureCliInstallRunner(container, coordinator, logger);
     expect(coordinator.refs.cliInstallRunner).toBeNull();
     expect(logger.warn).toHaveBeenCalledWith(
-      '[Ptah Electron] CLI install runner eager resolve failed (non-fatal)', failure);
+      '[Ptah Electron] CLI install runner eager resolve failed (non-fatal)',
+      failure,
+    );
   });
 });
 
@@ -799,5 +822,40 @@ describe('runEmbedderWarmup pause gate (TASK_2026_620 M15)', () => {
       'skillSynthesis.enabled',
       true,
     );
+  });
+});
+
+describe('GitHub setup capture', () => {
+  it('leaves absent setup null and continues boot', () => {
+    const coordinator = new BootCoordinator();
+    captureGithubSetup(rootContainer.createChildContainer(), coordinator, {
+      warn: jest.fn(),
+    });
+    expect(coordinator.refs.githubSetup).toBeNull();
+  });
+  it('captures the same instance as the handler container', () => {
+    const container = rootContainer.createChildContainer();
+    const service = { terminateAll: jest.fn() };
+    container.register(Symbol.for('GithubSetupService'), { useValue: service });
+    const coordinator = new BootCoordinator();
+    captureGithubSetup(container, coordinator, { warn: jest.fn() });
+    expect(coordinator.refs.githubSetup).toBe(service);
+    expect(container.resolve(Symbol.for('GithubSetupService'))).toBe(service);
+    expect(service.terminateAll).not.toHaveBeenCalled();
+  });
+  it('warns without propagating failed setup construction', () => {
+    const container = rootContainer.createChildContainer();
+    container.register(Symbol.for('GithubSetupService'), {
+      useFactory: () => {
+        throw new Error('fixture');
+      },
+    });
+    const coordinator = new BootCoordinator();
+    const logger = { warn: jest.fn() };
+    expect(() =>
+      captureGithubSetup(container, coordinator, logger),
+    ).not.toThrow();
+    expect(logger.warn).toHaveBeenCalled();
+    expect(coordinator.refs.githubSetup).toBeNull();
   });
 });

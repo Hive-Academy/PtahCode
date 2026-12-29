@@ -285,4 +285,46 @@ describe('BotListRowComponent', () => {
     fixture.detectChanges();
     expect(needed).toHaveBeenCalledTimes(2);
   });
+
+  it('shows Talk to bot only when executionAvailable is true and bot is enabled, emitting talkToBot', () => {
+    const fixture = setup();
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="row-talk-to-bot"]'),
+    ).toBeNull();
+
+    fixture.componentRef.setInput('executionAvailable', true);
+    fixture.detectChanges();
+    const talkBtn: HTMLButtonElement | null =
+      fixture.nativeElement.querySelector('[data-testid="row-talk-to-bot"]');
+    expect(talkBtn).not.toBeNull();
+    expect(fixture.componentInstance.talkAccessibleName()).toBe(
+      'Talk to bot - Reviewer',
+    );
+    expect(talkBtn?.getAttribute('aria-label')).toBe('Talk to bot - Reviewer');
+
+    const talk = jest.fn();
+    const selected = jest.fn();
+    fixture.componentInstance.talkToBot.subscribe(talk);
+    fixture.componentInstance.selectedBot.subscribe(selected);
+    talkBtn?.click();
+    expect(talk).toHaveBeenCalledWith(bot.id);
+    expect(selected).not.toHaveBeenCalled();
+
+    fixture.componentRef.setInput('bot', { ...bot, enabled: false });
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="row-talk-to-bot"]'),
+    ).toBeNull();
+
+    fixture.componentRef.setInput('bot', {
+      ...bot,
+      enabled: true,
+      archivedAt: 1,
+    });
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="row-talk-to-bot"]'),
+    ).toBeNull();
+  });
 });

@@ -4,6 +4,7 @@ import {
   AppStateManager,
   ClaudeRpcService,
   ProvidersSettingsStateService,
+  VSCodeService,
 } from '@ptah-extension/core';
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
@@ -153,7 +154,9 @@ describe('HostRoutingSettingComponent', () => {
     await create();
     expect(byTestId('host-routing-needs-model')).toBeNull();
     expect(toggle()?.checked).toBe(true);
-    expect(host.call.mock.calls.filter(([method]) => method === 'agent:getConfig')).toHaveLength(2);
+    expect(
+      host.call.mock.calls.filter(([method]) => method === 'agent:getConfig'),
+    ).toHaveLength(2);
   });
 
   it('updates the computed badge and label after the status is retried', async () => {
@@ -163,13 +166,20 @@ describe('HostRoutingSettingComponent', () => {
     expect(fixture.componentInstance.routingBadge()).toBe('unknown');
     host.readFails = false;
     host.decisionModel = {
-      ...MODEL_SET, locality: 'remote',
-      routingStatus: { kind: 'cold', target: 'ollama-daemon', backoffRemainingMs: null },
+      ...MODEL_SET,
+      locality: 'remote',
+      routingStatus: {
+        kind: 'cold',
+        target: 'ollama-daemon',
+        backoffRemainingMs: null,
+      },
     };
     byTestId('host-routing-retry')?.click();
     await settle();
     expect(onBadge).toHaveBeenLastCalledWith('cold');
-    expect(fixture.componentInstance.routingBadgeLabel()).toBe('Cold — not loaded');
+    expect(fixture.componentInstance.routingBadgeLabel()).toBe(
+      'Cold — not loaded',
+    );
     toggle()?.click();
     await settle();
     expect(onBadge).toHaveBeenLastCalledWith('off');
@@ -187,23 +197,47 @@ describe('HostRoutingSettingComponent', () => {
     expect(onBadge).toHaveBeenCalledWith('off');
   });
 
+  it('parses a saved Gemini Decision selection and exposes its configured/unavailable routing badge', async () => {
+    host.decisionModel = {
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      locality: 'remote',
+      reportsConfidence: true,
+      state: 'ready',
+      detail: null,
+      routingStatus: {
+        kind: 'configured',
+        target: 'provider',
+        backoffRemainingMs: null,
+      },
+    };
+    const onBadge = jest.fn();
+    const onConfigured = jest.fn();
+    await create(onBadge, onConfigured);
+    expect(onConfigured).toHaveBeenLastCalledWith(true);
+    expect(onBadge).toHaveBeenLastCalledWith('configured');
+    expect(fixture.componentInstance.routingBadgeLabel()).toBe('Configured');
+  });
+
   it.each([
     [MODEL_UNSET, false],
     [{ ...MODEL_UNSET, state: 'unreachable' }, null],
     [undefined, null],
     [{ ...MODEL_SET, routingStatus: 'malformed' }, true],
-  ] as const)('preserves the configured output for model row %#', async (model, expected) => {
-    host.decisionModel = model;
-    const onConfigured = jest.fn();
-    await create(undefined, onConfigured);
-    expect(onConfigured.mock.calls).toEqual([[expected]]);
-    if (expected === true) {
-      expect(fixture.componentInstance.routingBadge()).toBe('unknown');
-      toggle()?.click();
-      await settle();
-      expect(onConfigured).toHaveBeenCalledTimes(1);
-    }
-  });
+  ] as const)(
+    'preserves the configured output for model row %#',
+    async (model, expected) => {
+      host.decisionModel = model;
+      const onConfigured = jest.fn();
+      await create(undefined, onConfigured);
+      expect(onConfigured.mock.calls).toEqual([[expected]]);
+      if (expected === true) {
+        expect(fixture.componentInstance.routingBadge()).toBe('unknown');
+        toggle()?.click();
+        await settle();
+        expect(onConfigured).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 
   it('turns routing off and on again, persisting each change and showing the read-back value', async () => {
     await create();
@@ -439,5 +473,27 @@ describe('HostRoutingSettingComponent', () => {
     release();
     await settle();
     expect(isDisabledControl(toggle())).toBe(false);
+  });
+
+  it('reads only the routing model on a paired phone and shows no control, warning or error', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'settings:set');
+    const badge = jest.fn();
+    const configured = jest.fn();
+    host.decisionModel = MODEL_UNSET;
+    await create(badge, configured);
+
+    expect(host.call.mock.calls.map(([method]) => method)).toEqual([
+      'agent:getConfig',
+    ]);
+    expect(configured).toHaveBeenLastCalledWith(false);
+    expect(badge).not.toHaveBeenCalledWith('unknown');
+    expect(el().textContent).toContain('Suggest a lane for each task');
+    expect(toggle()).toBeNull();
+    expect(byTestId('host-routing-needs-model')).toBeNull();
+    expect(byTestId('host-routing-load-error')).toBeNull();
+    expect(byTestId('host-routing-retry')).toBeNull();
+    expect(byTestId('host-routing-loading')).toBeNull();
   });
 });

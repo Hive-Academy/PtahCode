@@ -89,8 +89,11 @@ const DEFAULT_SETUP_EFFECTIVE_PAIR: ModelPair = {
   model: 'claude-sonnet-4-5',
 };
 
-/** Marker key for a mocked RPC resolver to answer with `success: false`. */
-const UI_RPC_ERROR_KEY = '__uiRpcError';
+/**
+ * Marker key for a mocked RPC reply to answer with `success: false`: mock a
+ * method with `{ [UI_RPC_ERROR_KEY]: 'message' }` to make it fail.
+ */
+export const UI_RPC_ERROR_KEY = '__uiRpcError';
 
 const DEFAULT_STARTUP_CONFIG: StartupConfigSeed = {
   initialView: 'chat',
@@ -291,11 +294,17 @@ export class UiDriver {
           (g.__uiObservedCalls ?? []).push({ method, params });
 
           let data: unknown;
-          // Only the built-in Setup setter can fail; spec mocks never do.
+          // The built-in Setup setter can fail, and a spec mock fails when it
+          // replies with an object that carries the error marker key.
           let setupFailure: string | undefined;
           const mocked = resolveMockValue(method, params);
           if (mocked.found) {
-            data = mocked.data;
+            const failure =
+              typeof mocked.data === 'object' && mocked.data !== null
+                ? (mocked.data as Record<string, unknown>)[seed.rpcErrorKey]
+                : undefined;
+            if (typeof failure === 'string') setupFailure = failure;
+            else data = mocked.data;
           } else if (method === 'wizard:get-setup-model') {
             data = handleDefaultGetSetupModel();
           } else if (method === 'wizard:set-setup-model') {
@@ -345,12 +354,37 @@ export class UiDriver {
     config: StartupConfigSeed = DEFAULT_STARTUP_CONFIG,
   ): Promise<void> {
     await this.app.evaluate(({ ipcMain }, cfg) => {
+      type Listener = (event: Electron.IpcMainEvent) => void;
+      // The app's own responder, kept from the first seed so a re-seed does
+      // not chain seeded listeners.
+      const g = globalThis as { __ptahAppStartupConfig?: Listener };
+      g.__ptahAppStartupConfig ??= ipcMain.listeners(
+        'get-startup-config',
+      )[0] as Listener | undefined;
+      const appResponder = g.__ptahAppStartupConfig;
+      // The workspace fields are seeded, but gpuCompositing stays the app's:
+      // without it the preload falls back to 'hardware' and the glass guard
+      // for software compositing never runs in a UI spec (issue 1787).
+      const appGpuCompositing = (): unknown => {
+        if (!appResponder) return undefined;
+        let reply: unknown;
+        appResponder({
+          set returnValue(value: unknown) {
+            reply = value;
+          },
+        } as unknown as Electron.IpcMainEvent);
+        return typeof reply === 'object' && reply !== null
+          ? (reply as { gpuCompositing?: unknown }).gpuCompositing
+          : undefined;
+      };
       ipcMain.removeAllListeners('get-startup-config');
       ipcMain.on('get-startup-config', (event: Electron.IpcMainEvent) => {
+        const gpuCompositing = appGpuCompositing();
         event.returnValue = {
           initialView: cfg.initialView,
           workspaceRoot: cfg.workspaceRoot,
           workspaceName: cfg.workspaceName,
+          ...(gpuCompositing === undefined ? {} : { gpuCompositing }),
         };
       });
     }, config);
@@ -694,13 +728,27 @@ export class UiDriver {
       .getByRole('tab', { name });
   }
 
-  /** The canvas section of one changed file, found by its header path. */
-  public reviewFileSection(filePath: string): Locator {
-    return this.page.locator('ptah-file-diff-section').filter({
+  /**
+   * The canvas section of one changed file, found by its header path. A file
+   * that is staged and also changed in the working tree has two sections with
+   * the same path: pass `side` to pick the one with that side badge.
+   */
+  public reviewFileSection(
+    filePath: string,
+    side?: 'Working tree' | 'Staged',
+  ): Locator {
+    const sections = this.page.locator('ptah-file-diff-section').filter({
       has: this.page.locator('[data-testid="file-section-path"]', {
         hasText: filePath,
       }),
     });
+    return side === undefined
+      ? sections
+      : sections.filter({
+          has: this.page.locator('[data-testid="file-section-side"]', {
+            hasText: side,
+          }),
+        });
   }
 
   /**

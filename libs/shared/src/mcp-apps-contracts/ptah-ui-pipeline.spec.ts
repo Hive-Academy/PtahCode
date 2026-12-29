@@ -93,9 +93,9 @@ const boundElements: readonly [string, string, string][] = [
     '',
   ],
   ['diff table', 'table $diff\n', 'No files changed this turn'],
-  ['tests table', 'table $tests\n', 'No tests ran this turn'],
+  ['tests table', 'table $tests\n', 'No test run detected this turn'],
   ['diff list', 'list $diff\n', 'No files changed this turn'],
-  ['tests list', 'list $tests\n', 'No tests ran this turn'],
+  ['tests list', 'list $tests\n', 'No test run detected this turn'],
   [
     'selected diff columns',
     'table $diff\n  cols path | additions\n',
@@ -125,6 +125,32 @@ describe('renderPtahUiBlock', () => {
       if (status !== null) expect(text).toContain(status);
       else if (emptyText !== '' && snapshot === empty)
         expect(text).toContain(emptyText);
+    },
+  );
+
+  it.each([
+    ['null', null, 'unavailable'],
+    ['pending', pending, 'pending'],
+    ['unavailable', unavailable, 'unavailable'],
+    ['available but empty', empty, 'not detected'],
+    ['available with data', populated, 1],
+  ] as const)(
+    'puts the %s state on the Tests tile itself',
+    (_state, snapshot, expected) => {
+      const result = renderPtahUiBlock(
+        'stats\n  Files | $diff.files\n  Tests | $tests.total\n  Cost | $usage.cost\n',
+        { surfaceId: 'surface', snapshot, countBytes },
+      );
+      if (!result.ok) throw new Error(result.reason);
+      if (result.content.contract !== 'dashboard-spec/2')
+        throw new Error('expected dashboard-spec/2');
+      const stats = result.content.surface.components.filter(
+        (component) => component.kind === 'stat',
+      );
+      expect(stats[1]).toMatchObject({
+        title: { text: 'Tests' },
+        value: expected,
+      });
     },
   );
 

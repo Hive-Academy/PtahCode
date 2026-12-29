@@ -7,7 +7,7 @@ import type { ProviderConsumerId } from './provider-consumer-rows';
 
 /** One consumer of a connection, for the drawer's "Used by" list and the card's count. */
 export interface UsedBy {
-  /** Stable key: `main-agent`, a background role id, `ptah-cli:{agent id}`, or `codex-cli`. */
+  /** Stable key: `main-agent`, a background role id, `ptah-cli:{agent id}`, or a system CLI id. */
   readonly id:
     'main-agent' | ProviderConsumerId | `ptah-cli:${string}` | 'codex-cli';
   readonly label: string;
@@ -31,6 +31,8 @@ export interface ConnectionUsageSources {
   readonly curatorProvider: string | null;
   /** `skills.enhancement.provider` (`''` = follows main). */
   readonly enhancementProvider: string | null;
+  /** Remote clients skip the Enhancement preference read; omit it instead of waiting on it or assuming inheritance. */
+  readonly enhancementUnavailable?: boolean;
   /** Ptah CLI agents; each uses its own provider connection. */
   readonly cliAgents:
     readonly Pick<PtahCliSummary, 'id' | 'name' | 'providerId'>[] | null;
@@ -44,6 +46,7 @@ export interface ConnectionUsageSources {
    * pending or failed read; see `codexHomeSettled`.
    */
   readonly codexHome?: CodexHomeSnapshot | null;
+  readonly codexApiSaved?: boolean;
   /** The system CLIs' detection and on/off policy (`agent:getConfig`); `null` while it loads or after it failed. */
   readonly systemClis: {
     readonly detectedClis: readonly Pick<
@@ -55,10 +58,14 @@ export interface ConnectionUsageSources {
 }
 
 function codexOwner(home?: CodexHomeSnapshot | null) {
-  if (!home?.installed || home.busy || home.reason === 'stale' || home.reason === 'unknown')
+  if (
+    !home?.installed ||
+    home.busy ||
+    home.reason === 'stale' ||
+    home.reason === 'unknown'
+  )
     return null;
-  if (home.homeAccount === 'chatgpt') return 'openai-codex';
-  return home.homeAccount === 'apiKey' ? 'codex-api' : null;
+  return home.homeAccount === 'chatgpt' ? 'openai-codex' : null;
 }
 
 /**
@@ -80,12 +87,17 @@ function codexHomeSettled(home?: CodexHomeSnapshot | null): boolean {
 /** The Codex CLI is installed and not switched off. */
 function codexCliEnabled(
   systemClis: NonNullable<ConnectionUsageSources['systemClis']>,
+  cli: 'codex' | 'codex-api',
 ): boolean {
   return (
-    !(Array.isArray(systemClis.disabledClis) && systemClis.disabledClis.includes('codex')) &&
-    Array.isArray(systemClis.detectedClis) && systemClis.detectedClis.some(
+    !(
+      Array.isArray(systemClis.disabledClis) &&
+      systemClis.disabledClis.includes(cli)
+    ) &&
+    Array.isArray(systemClis.detectedClis) &&
+    systemClis.detectedClis.some(
       (entry) =>
-        entry.cli === 'codex' && entry.installed && entry.disabled !== true,
+        entry.cli === cli && entry.installed && entry.disabled !== true,
     )
   );
 }
@@ -98,6 +110,10 @@ export interface ConnectionUsage {
    * otherwise the caller shows a loading state.
    */
   readonly complete: boolean;
+  /** The API lane does not need a settled subscription login. */
+  readonly codexApiComplete: boolean;
+  /** At least one usage source (e.g. Enhancement remotely) is unavailable and not shown. */
+  readonly partial: boolean;
 }
 
 /**
@@ -137,8 +153,12 @@ export function connectionUsage(
     });
   }
   addRole(sources.curatorProvider, 'memory-curator', 'Memory curator');
-  addRole(sources.enhancementProvider, 'enhancement', 'Enhancement');
-  for (const agent of Array.isArray(sources.cliAgents) ? sources.cliAgents : []) {
+  if (!sources.enhancementUnavailable) {
+    addRole(sources.enhancementProvider, 'enhancement', 'Enhancement');
+  }
+  for (const agent of Array.isArray(sources.cliAgents)
+    ? sources.cliAgents
+    : []) {
     const provider = agent.providerId.trim();
     if (provider) {
       add(provider, {
@@ -149,7 +169,8 @@ export function connectionUsage(
       });
     }
   }
-  const enabled = sources.systemClis && codexCliEnabled(sources.systemClis);
+  const enabled =
+    sources.systemClis && codexCliEnabled(sources.systemClis, 'codex');
   const owner = codexOwner(sources.codexHome);
   if (enabled && owner) {
     add(owner, {
@@ -159,16 +180,36 @@ export function connectionUsage(
       followsMain: false,
     });
   }
+  if (
+    sources.codexApiSaved &&
+    sources.systemClis &&
+    codexCliEnabled(sources.systemClis, 'codex-api')
+  ) {
+    add('codex-api', {
+      // IDs are scoped to one connection. Both lanes run the Codex CLI.
+      id: 'codex-cli',
+      label: 'Codex (API) CLI',
+      kind: 'system-cli',
+      followsMain: false,
+    });
+  }
+  const partial = sources.enhancementUnavailable === true;
+  const assignmentsReady =
+    sources.mainProviderId !== undefined &&
+    sources.curatorProvider !== null &&
+    (partial || sources.enhancementProvider !== null) &&
+    Array.isArray(sources.cliAgents) &&
+    sources.systemClis !== null;
   return {
     byProvider: Object.fromEntries(usage),
+    codexApiComplete: assignmentsReady && sources.codexApiSaved !== undefined,
     complete:
-      sources.mainProviderId !== undefined &&
-      sources.curatorProvider !== null &&
-      sources.enhancementProvider !== null &&
-      Array.isArray(sources.cliAgents) &&
-      sources.systemClis !== null &&
-      (!enabled || owner !== null || sources.codexHome === null ||
+      assignmentsReady &&
+      (!enabled ||
+        owner !== null ||
+        sources.codexHome === null ||
         codexHomeSettled(sources.codexHome)),
+    partial,
   };
 }
 

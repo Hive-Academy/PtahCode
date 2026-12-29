@@ -1,12 +1,15 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  RpcResult,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   BotEditableSchema,
   type BotAvatarGetResult,
   type BotCreateSource,
   type BotDiagnostic,
   type BotEditable,
-  type BotLaneTarget,
   type BotRecord,
   type BotRetention,
   type BotScope,
@@ -15,7 +18,22 @@ import {
   type BotsWriteResult,
 } from '@ptah-extension/shared';
 import { BotsClient } from './bots-client';
-import { deepEqual } from './bots-store-helpers';
+import {
+  asDraft,
+  deepEqual,
+  editable,
+  safeRpcCall,
+  type BotBlockedReason,
+  type BotConflict,
+  type BotDraft,
+  type BotLaneChoice,
+} from './bots-store-helpers';
+export type {
+  BotBlockedReason,
+  BotConflict,
+  BotDraft,
+  BotLaneChoice,
+} from './bots-store-helpers';
 import { BotAvatarCache, type AvatarState } from './bot-avatar-cache';
 import {
   avatarErrorMessage,
@@ -34,66 +52,12 @@ export {
   type BotFailure,
 } from './bot-error-messages';
 
-export interface BotDraft {
-  readonly definition: BotEditable;
-  readonly source?: BotCreateSource;
-  readonly enabled: boolean;
-  readonly revision: number;
-}
-export interface BotConflict {
-  readonly latest: BotRecord;
-  readonly mine: BotDraft;
-}
-export interface BotLaneChoice {
-  readonly target: BotLaneTarget;
-  readonly label: string;
-  readonly available: boolean;
-  readonly models: readonly { readonly id: string; readonly name: string }[];
-  readonly diagnostics: readonly string[];
-}
-export type BotBlockedReason =
-  'selecting' | 'saving' | 'conflict' | 'archived' | null;
-function editable(record: BotRecord): BotEditable {
-  const {
-    name,
-    description,
-    instructions,
-    scope,
-    skills,
-    runtime,
-    memoryScope,
-    toolRequirements,
-    triggers,
-    approvalRules,
-    avatar,
-  } = record;
-  return {
-    name,
-    description,
-    instructions,
-    scope,
-    skills,
-    runtime,
-    memoryScope,
-    toolRequirements,
-    triggers,
-    approvalRules,
-    ...(avatar ? { avatar } : {}),
-  };
-}
-function asDraft(record: BotRecord): BotDraft {
-  return {
-    definition: editable(record),
-    enabled: record.enabled,
-    revision: record.revision,
-  };
-}
-
 /** Renderer orchestration only: all ID-based calls use host workspace context. */
 @Injectable({ providedIn: 'root' })
 export class BotsStore {
   private readonly client = inject(BotsClient);
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly vscode = inject(VSCodeService);
   private readonly _list = signal<BotsListResult | null>(null);
   private readonly _selected = signal<BotRecord | null>(null);
   private readonly _draft = signal<BotDraft | null>(null);
@@ -114,6 +78,7 @@ export class BotsStore {
   private readonly avatarCache = new BotAvatarCache();
   private readonly _upload = signal<AvatarState | null>(null);
   private readonly _roots = signal<readonly string[]>([]);
+  private readonly _getExecutionAvailable = signal<boolean | null>(null);
   private listSequence = 0;
   private selectionSequence = 0;
   private selectRequestSequence = 0;
@@ -151,6 +116,32 @@ export class BotsStore {
   public readonly avatarCacheBytes = this.avatarCache.bytes;
   public readonly avatarUpload = this._upload.asReadonly();
   public readonly workspaceRoots = this._roots.asReadonly();
+  public readonly executionAvailable = computed(
+    () =>
+      this._getExecutionAvailable() ??
+      this._list()?.executionAvailable ??
+      false,
+  );
+  public readonly canTalk = computed(
+    () =>
+      this.executionAvailable() &&
+      this.vscode.isAvailableRemotely('bots:start'),
+  );
+  /**
+   * Create and update are host-only. A remote client (phone) can still list,
+   * enable, archive and delete, so the UI hides create and edit controls and
+   * never sends a call that the host refuses.
+   */
+  public readonly canCreate = computed(() =>
+    this.vscode.isAvailableRemotely('bots:create'),
+  );
+  public readonly canUpdate = computed(() =>
+    this.vscode.isAvailableRemotely('bots:update'),
+  );
+  /** Whether this client can save the current draft: update for a saved bot, create for a new one. */
+  public readonly canSave = computed(() =>
+    this._selected() ? this.canUpdate() : this.canCreate(),
+  );
   public readonly requiresCreateScope = computed(
     () => this._roots().length > 1,
   );
@@ -193,6 +184,7 @@ export class BotsStore {
     this._list.set(null);
     this._listError.set(null);
     this._loading.set(false);
+    this._getExecutionAvailable.set(null);
   }
 
   /** Clear editor state and prevent outstanding requests from restoring the old selection. */
@@ -201,6 +193,7 @@ export class BotsStore {
     this.invalidateEditor();
     this._selected.set(null);
     this._draft.set(null);
+    this._getExecutionAvailable.set(null);
     this._draftEpoch.update((epoch) => epoch + 1);
   }
 
@@ -210,7 +203,7 @@ export class BotsStore {
     this.listParams = params;
     const token = ++this.listSequence;
     this._loading.set(true);
-    const result = await this.safe(() => this.client.list(params));
+    const result = await safeRpcCall(() => this.client.list(params));
     if (token !== this.listSequence) return;
     this._loading.set(false);
     if (result.isSuccess()) {
@@ -231,13 +224,14 @@ export class BotsStore {
     if (this._selected()?.id === id && this.dirty()) return;
     const token = ++this.selectRequestSequence;
     this._selecting.set(true);
-    const result = await this.safe(() => this.client.get({ id }));
+    const result = await safeRpcCall(() => this.client.get({ id }));
     if (token !== this.selectRequestSequence) return;
     this._selecting.set(false);
     if (result.isSuccess()) {
       ++this.selectionSequence;
       this.invalidateEditor();
       this.accept(result.data.record);
+      this._getExecutionAvailable.set(result.data.executionAvailable);
       this._draftEpoch.update((epoch) => epoch + 1);
       this._diagnostics.set(result.data.diagnostics);
     } else this.fail(result);
@@ -255,6 +249,7 @@ export class BotsStore {
     ++this.selectionSequence;
     this.invalidateEditor();
     this._selected.set(null);
+    this._getExecutionAvailable.set(null);
     this._draft.set({
       definition: {
         name: '',
@@ -315,11 +310,12 @@ export class BotsStore {
   public async save(): Promise<void> {
     const draft = this._draft();
     if (!draft || this.readonly() || this._conflict()) return;
+    const selected = this._selected();
+    if (!this.canSave()) return;
     if (this.validation().length) {
       this._saveState.set('error');
       return;
     }
-    const selected = this._selected();
     await this.write(
       () =>
         selected
@@ -353,7 +349,8 @@ export class BotsStore {
   }
   public async resubmitConflict(): Promise<void> {
     const conflict = this._conflict();
-    if (!conflict || !this._draft() || this.readonly()) return;
+    if (!conflict || !this._draft() || this.readonly() || !this.canSave())
+      return;
     this._draft.update((d) =>
       d
         ? {
@@ -387,7 +384,7 @@ export class BotsStore {
     const token = ++this.writeSequence;
     const selection = this.selectionSequence;
     this._saving.set(true);
-    const result = await this.safe(() =>
+    const result = await safeRpcCall(() =>
       this.client.delete({
         id: record.id,
         expectedRevision: record.revision,
@@ -428,7 +425,7 @@ export class BotsStore {
     const selection = this.selectionSequence;
     this._saving.set(true);
     this._saveState.set('saving');
-    const result = await this.safe(request);
+    const result = await safeRpcCall(request);
     if (token !== this.writeSequence || selection !== this.selectionSequence) {
       if (result.isSuccess()) await this.refresh();
       return;
@@ -464,7 +461,7 @@ export class BotsStore {
   ): Promise<void> {
     if (code !== 'BOT_REVISION_CONFLICT') return;
     const write = this.writeSequence;
-    const latest = await this.safe(() => this.client.get({ id }));
+    const latest = await safeRpcCall(() => this.client.get({ id }));
     if (selection !== this.selectionSequence || write !== this.writeSequence)
       return;
     const mine = this._draft();
@@ -500,9 +497,9 @@ export class BotsStore {
     this._catalogLoading.set(true);
     try {
       const [detected, models, ptah] = await Promise.all([
-        this.safe(() => this.rpc.call('agent:detectClis', undefined)),
-        this.safe(() => this.rpc.call('agent:listCliModels', undefined)),
-        this.safe(() => this.rpc.call('ptahCli:list', {})),
+        safeRpcCall(() => this.rpc.call('agent:detectClis', undefined)),
+        safeRpcCall(() => this.rpc.call('agent:listCliModels', undefined)),
+        safeRpcCall(() => this.rpc.call('ptahCli:list', {})),
       ]);
       const diagnostics: string[] = [];
       if (!detected.success)
@@ -538,7 +535,7 @@ export class BotsStore {
       if (ptah.isSuccess()) {
         const rows = await Promise.all(
           ptah.data.agents.map(async (agent) => {
-            const result = await this.safe(() =>
+            const result = await safeRpcCall(() =>
               this.rpc.call('ptahCli:listModels', { id: agent.id }),
             );
             return {
@@ -584,7 +581,7 @@ export class BotsStore {
     if (!draft || this.readonly()) return;
     const token = ++this.uploadSequence;
     this._upload.set({ status: 'loading' });
-    const result = await this.safe(() =>
+    const result = await safeRpcCall(() =>
       this.client.uploadAvatar({ ...params, scope: draft.definition.scope }),
     );
     if (token !== this.uploadSequence) return;
@@ -636,7 +633,7 @@ export class BotsStore {
   ): Promise<void> {
     if (!retry && this.avatarCache.entries().has(imageId)) return;
     const token = this.avatarCache.beginLoad(imageId);
-    const result: RpcResult<BotAvatarGetResult> = await this.safe(() =>
+    const result: RpcResult<BotAvatarGetResult> = await safeRpcCall(() =>
       this.client.getAvatar({ botId, imageId }),
     );
     this.avatarCache.finishLoad(
@@ -661,18 +658,5 @@ export class BotsStore {
       code: result.errorCode,
       message: botErrorMessage(result.errorCode),
     });
-  }
-  private async safe<T>(
-    request: () => Promise<RpcResult<T>>,
-  ): Promise<RpcResult<T>> {
-    try {
-      return await request();
-    } catch (error: unknown) {
-      return new RpcResult<T>(
-        false,
-        undefined,
-        error instanceof Error ? error.message : 'Transport unavailable',
-      );
-    }
   }
 }

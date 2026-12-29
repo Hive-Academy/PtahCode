@@ -34,17 +34,16 @@ import { ChatInputComponent } from './chat-input.component';
 import { ChatStore } from '../../../services/chat.store';
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
 import { COMPOSER_TRIGGER_CACHE_ENABLED } from '../../../services/composer-trigger-scheduler';
 import { FilePickerService } from '../../../services/file-picker.service';
-import { VoiceInputService } from '../../../services/voice-input.service';
 import { ComposerInputController } from '../../../services/composer-input.controller';
 import { ComposerActivityDirective } from '../../../directives/composer-activity.directive';
 import { ComposerCompactBarComponent } from '@ptah-extension/chat-ui';
 import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
 import { UnifiedSuggestionsDropdownComponent } from '../../file-suggestions/unified-suggestions-dropdown.component';
 import { ComposerAttachMenuComponent } from '../composer-controls/composer-attach-menu.component';
-import { ComposerVoiceButtonComponent } from '../composer-controls/composer-voice-button.component';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -91,19 +90,8 @@ describe('ChatInputComponent streaming fold', () => {
     remoteResults: signal([]),
     fetchError: signal(null),
   };
-  const voiceInputStub = {
-    state: signal('idle'),
-    elapsedSeconds: signal(0),
-    error: signal(null),
-    isRecording: signal(false),
-    isTranscribing: signal(false),
-    isBusy: signal(false),
-    startRecording: jest.fn().mockResolvedValue(undefined),
-    stopRecording: jest.fn().mockResolvedValue(null),
-    cancelRecording: jest.fn(),
-  };
   const appStateStub = { setCurrentView: jest.fn() };
-  /** The voice button reads `isElectron` when it is created. */
+  /** Read when the composer is created. */
   const vscodeStub = {
     isElectron: false,
     config: () => ({ workspaceRoot: '' }),
@@ -187,7 +175,6 @@ describe('ChatInputComponent streaming fold', () => {
           provide: VSCodeService,
           useValue: vscodeStub,
         },
-        { provide: VoiceInputService, useValue: voiceInputStub },
         {
           provide: AuthStateService,
           useValue: {
@@ -205,11 +192,13 @@ describe('ChatInputComponent streaming fold', () => {
               value: { text: string; files: never[]; images: never[] },
             ) => draft.set(id, value),
             clear: (id: string) => draft.delete(id),
+            registerLiveComposer: () => () => undefined,
           },
         },
         { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
         // Component-level in production; the override below clears those.
         ComposerCompactStore,
+        PeerSessionSendState,
       ],
     })
       .overrideComponent(ChatInputComponent, {
@@ -222,7 +211,6 @@ describe('ChatInputComponent streaming fold', () => {
             // Real toolbar controls: the glass guard and the output wiring
             // below need their rendered markup.
             ComposerAttachMenuComponent,
-            ComposerVoiceButtonComponent,
           ],
           providers: [ComposerAttachmentsService, ComposerInputController],
           schemas: [CUSTOM_ELEMENTS_SCHEMA],
@@ -409,7 +397,13 @@ describe('ChatInputComponent streaming fold', () => {
     expect(activity.focusWithin()).toBe(true);
     expect(stage().hasAttribute('data-compact')).toBe(false);
 
-    panel?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    panel?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
     await settle();
     expect(document.querySelector('.popover-panel')).toBeNull();
     expect(activity.popoverOpen()).toBe(false);
@@ -481,7 +475,9 @@ describe('ChatInputComponent streaming fold', () => {
     await settle();
 
     const faded = Array.from(
-      root().querySelectorAll<HTMLElement>('.ptah-fold-fade, .ptah-compact-row'),
+      root().querySelectorAll<HTMLElement>(
+        '.ptah-fold-fade, .ptah-compact-row',
+      ),
     );
     expect(faded.length).toBeGreaterThan(0);
     for (const el of faded) {
@@ -500,9 +496,15 @@ describe('ChatInputComponent streaming fold', () => {
   });
 
   it('keeps every opacity rule of the fold stylesheet on .ptah-fold-fade', () => {
-    const css = readFileSync(join(__dirname, 'chat-input.component.css'), 'utf8');
-    const rules = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{[^{}]*\}/g) ?? [];
-    const opacityRules = rules.filter((rule) => /(^|[;{\s])opacity\s*:|transition:\s*opacity/.test(rule));
+    const css = readFileSync(
+      join(__dirname, 'chat-input.component.css'),
+      'utf8',
+    );
+    const rules =
+      css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{[^{}]*\}/g) ?? [];
+    const opacityRules = rules.filter((rule) =>
+      /(^|[;{\s])opacity\s*:|transition:\s*opacity/.test(rule),
+    );
     expect(opacityRules.length).toBeGreaterThan(0);
     for (const rule of opacityRules) {
       expect(rule.split('{')[0]).toContain('.ptah-fold-fade');
@@ -519,7 +521,9 @@ describe('ChatInputComponent streaming fold', () => {
       button('composer-compact-expand').click();
       fixture.componentInstance.composerInput.handleSlashActivated({
         query: '',
-      } as Parameters<ChatInputComponent['composerInput']['handleSlashActivated']>[0]);
+      } as Parameters<
+        ChatInputComponent['composerInput']['handleSlashActivated']
+      >[0]);
       fixture.detectChanges();
       TestBed.tick();
       const dropdown = () =>
@@ -542,7 +546,9 @@ describe('ChatInputComponent streaming fold', () => {
     await settle();
     fixture.componentInstance.composerInput.handleSlashActivated({
       query: '',
-    } as Parameters<ChatInputComponent['composerInput']['handleSlashActivated']>[0]);
+    } as Parameters<
+      ChatInputComponent['composerInput']['handleSlashActivated']
+    >[0]);
     fixture.detectChanges();
     expect(
       root().querySelector('ptah-unified-suggestions-dropdown'),
@@ -565,30 +571,11 @@ describe('ChatInputComponent streaming fold', () => {
 
     afterEach(() => {
       vscodeStub.isElectron = false;
-      voiceInputStub.isRecording.set(false);
-      voiceInputStub.startRecording.mockClear();
-      voiceInputStub.stopRecording.mockReset().mockResolvedValue(null);
     });
 
-    it('puts the Dictate transcript into the draft', async () => {
+    it('has no dictate button in the main composer', async () => {
       await settle();
-      button('chat-voice-btn').click();
-      await settle();
-      expect(voiceInputStub.startRecording).toHaveBeenCalledTimes(1);
-
-      voiceInputStub.isRecording.set(true);
-      voiceInputStub.stopRecording.mockResolvedValue({
-        ok: true,
-        transcript: ' hello from voice ',
-      });
-      await settle();
-      button('chat-voice-btn').click();
-      await settle();
-
-      expect(voiceInputStub.stopRecording).toHaveBeenCalledTimes(1);
-      expect(fixture.componentInstance.currentMessage()).toBe(
-        'hello from voice',
-      );
+      expect(root().querySelector('[data-testid="chat-voice-btn"]')).toBeNull();
     });
 
     it('opens the file and the image picker from the attach menu', async () => {

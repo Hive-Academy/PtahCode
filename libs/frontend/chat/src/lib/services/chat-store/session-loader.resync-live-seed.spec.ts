@@ -320,7 +320,10 @@ describe('SessionLoaderService resync live seed (R-F4)', () => {
       ),
     ).toBe(true);
     finishResume?.({ success: true, data: { events: history(sessionId) } });
-    await expect(pending).resolves.toEqual({ staleSnapshot: false });
+    await expect(pending).resolves.toEqual({
+      staleSnapshot: false,
+      replayed: true,
+    });
     batchedUpdate.flushSync();
 
     const target = tab(tabId);
@@ -368,7 +371,10 @@ describe('SessionLoaderService resync live seed (R-F4)', () => {
     });
     await waitForResume();
     finishResume?.({ success: true, data: { events: history(sessionId) } });
-    await expect(pending).resolves.toEqual({ staleSnapshot: false });
+    await expect(pending).resolves.toEqual({
+      staleSnapshot: false,
+      replayed: true,
+    });
     for (let i = 0; i < 20 && tab(tabId).status !== 'streaming'; i++) {
       await Promise.resolve();
     }
@@ -444,7 +450,10 @@ describe('SessionLoaderService resync live seed (R-F4)', () => {
     });
     await waitForResume();
     finishResume?.({ success: true, data: { events: taskHistory } });
-    await expect(pending).resolves.toEqual({ staleSnapshot: false });
+    await expect(pending).resolves.toEqual({
+      staleSnapshot: false,
+      replayed: true,
+    });
     deliverLive(
       event(
         sessionId,
@@ -569,7 +578,10 @@ describe('SessionLoaderService resync live seed (R-F4)', () => {
     });
     await waitForResume();
     finishResume?.({ success: true, data: { events: taskHistory } });
-    await expect(pending).resolves.toEqual({ staleSnapshot: false });
+    await expect(pending).resolves.toEqual({
+      staleSnapshot: false,
+      replayed: true,
+    });
     batchedUpdate.flushSync();
     const target = tab(tabId);
     expect(
@@ -646,7 +658,10 @@ describe('SessionLoaderService resync live seed (R-F4)', () => {
     });
     await waitForResume();
     finishResume?.({ success: true, data: { events: taskHistory } });
-    await expect(pending).resolves.toEqual({ staleSnapshot: false });
+    await expect(pending).resolves.toEqual({
+      staleSnapshot: false,
+      replayed: true,
+    });
     batchedUpdate.flushSync();
     const state = tab(tabId).streamingState;
     if (!state) throw new Error('two Task owners have no live state');
@@ -747,7 +762,10 @@ describe('SessionLoaderService resync live seed (R-F4)', () => {
     });
     await waitForResume();
     finishResume?.({ success: true, data: { events: taskHistory } });
-    await expect(pending).resolves.toEqual({ staleSnapshot: false });
+    await expect(pending).resolves.toEqual({
+      staleSnapshot: false,
+      replayed: true,
+    });
     TestBed.inject(MessageFinalizationService).finalizeCurrentMessage(tabId);
     const ids = tab(tabId).messages.map((message) => message.id);
     expect(ids).toEqual([
@@ -813,11 +831,414 @@ describe('SessionLoaderService resync live seed (R-F4)', () => {
     });
     await waitForResume();
     finishResume?.({ success: true, data: { events: taskHistory } });
-    await expect(pending).resolves.toEqual({ staleSnapshot: false });
+    await expect(pending).resolves.toEqual({
+      staleSnapshot: false,
+      replayed: true,
+    });
     batchedUpdate.flushSync();
     expect(tab(tabId).streamingState?.latestTodoWrite).toBeUndefined();
     expect(
       summarizeTodos(tab(tabId).messages, tab(tabId).streamingState),
     ).toEqual({ kind: 'known', done: 0, total: 1, active: 'Shipping fix' });
+  });
+
+  it('keeps existing messages on the tab when resync fails during session:load or chat:resume', async () => {
+    const sessionId = SessionId.create();
+    const tabId = openStreamingTab(sessionId);
+    tabManager.setMessages(tabId, [
+      {
+        id: 'existing-msg-1',
+        role: 'assistant',
+        timestamp: new Date(),
+        blocks: [],
+        rawContent: 'Previous transcript message',
+      },
+    ]);
+
+    rpcCall.mockImplementation((method: string) =>
+      method === 'session:load'
+        ? Promise.resolve({ success: false, error: 'Remote connection lost' })
+        : Promise.resolve({
+            success: true,
+            data: { events: history(sessionId) },
+          }),
+    );
+    await expect(
+      loader.switchSession(sessionId, {
+        reason: 'resync',
+        targetTabId: tabId,
+      }),
+    ).rejects.toThrow('session:load failed');
+
+    expect(tab(tabId).messages.map((m) => m.id)).toEqual(['existing-msg-1']);
+    expect(tab(tabId).status).toBe('streaming');
+
+    rpcCall.mockImplementation((method: string) =>
+      method === 'session:load'
+        ? Promise.resolve({ success: true, data: {} })
+        : Promise.resolve({ success: false, error: 'Remote connection lost' }),
+    );
+    await expect(
+      loader.switchSession(sessionId, {
+        reason: 'resync',
+        targetTabId: tabId,
+      }),
+    ).rejects.toThrow('chat:resume failed');
+
+    expect(tab(tabId).messages.map((m) => m.id)).toEqual(['existing-msg-1']);
+    expect(tab(tabId).status).toBe('streaming');
+  });
+
+  it('A replaying, B fails leaves the tab recoverable and not blank', async () => {
+    const sessionId = SessionId.create();
+    const tabId = openStreamingTab(sessionId);
+    tabManager.setMessages(tabId, [
+      {
+        id: 'existing-msg-1',
+        role: 'assistant',
+        timestamp: new Date(),
+        blocks: [],
+        rawContent: 'Previous transcript message',
+      },
+    ]);
+    const reconcileSpy = jest
+      .spyOn(TestBed.inject(SessionLivenessReconcilerService), 'reconcileTab')
+      .mockResolvedValue(undefined);
+
+    // >250 events forces chunked replay so resync A wipes messages and yields mid-replay.
+    const chunkedHistory: FlatStreamEventUnion[] = [
+      event(sessionId, 'chunk-start', 'message_start', historicalMessageId, {
+        role: 'assistant',
+      }),
+      ...Array.from({ length: 260 }, (_, idx) =>
+        event(
+          sessionId,
+          `chunk-delta-${idx}`,
+          'text_delta',
+          historicalMessageId,
+          {
+            blockIndex: 0,
+            delta: 'x',
+          },
+        ),
+      ),
+      event(
+        sessionId,
+        'chunk-complete',
+        'message_complete',
+        historicalMessageId,
+        { role: 'assistant' },
+      ),
+    ];
+
+    let loadAttempt = 0;
+    rpcCall.mockImplementation((method: string) => {
+      if (method === 'session:load') {
+        loadAttempt += 1;
+        if (loadAttempt === 2) {
+          return Promise.resolve({
+            success: false,
+            error: 'Remote connection lost',
+          });
+        }
+        return Promise.resolve({ success: true, data: {} });
+      }
+      if (method === 'chat:resume') {
+        return Promise.resolve({
+          success: true,
+          data: {
+            events: loadAttempt === 1 ? chunkedHistory : history(sessionId),
+          },
+        });
+      }
+      return Promise.resolve({ success: true, data: {} });
+    });
+
+    const resyncA = loader.switchSession(sessionId, {
+      reason: 'resync',
+      targetTabId: tabId,
+    });
+
+    // Wait until A has wiped the tab and entered chunked replay (status === 'resuming').
+    for (let i = 0; i < 30 && tab(tabId).status !== 'resuming'; i += 1) {
+      await Promise.resolve();
+    }
+    expect(tab(tabId).status).toBe('resuming');
+    expect(tab(tabId).messages).toEqual([]);
+
+    // Resync B supersedes A while A is mid-replay, then fails during session:load.
+    const resyncB = loader.switchSession(sessionId, {
+      reason: 'resync',
+      targetTabId: tabId,
+    });
+
+    await expect(resyncB).rejects.toThrow('session:load failed');
+    await expect(resyncA).resolves.toEqual({
+      staleSnapshot: false,
+      replayed: false,
+    });
+
+    // Tab is restored to its pre-wipe transcript, settled out of 'resuming', and liveness reconciled.
+    expect(tab(tabId).messages.map((m) => m.id)).toEqual(['existing-msg-1']);
+    expect(tab(tabId).status).toBe('loaded');
+    expect(reconcileSpy).toHaveBeenCalledWith(tabId, sessionId);
+
+    // A later retry C recovers cleanly.
+    await expect(
+      loader.switchSession(sessionId, {
+        reason: 'resync',
+        targetTabId: tabId,
+      }),
+    ).resolves.toEqual({ staleSnapshot: false, replayed: true });
+    expect(tab(tabId).messages.map((m) => m.id)).toEqual(['history-start']);
+  });
+
+  it('keeps existing streamingState when a failed, cancelled, or unavailable resync has an empty liveSeed', async () => {
+    const sessionId = SessionId.create();
+    const tabId = openStreamingTab(sessionId);
+    deliverLive(
+      event(sessionId, 'live-start', 'message_start', liveMessageId, {
+        role: 'assistant',
+      }),
+      tabId,
+      sessionId,
+    );
+    deliverLive(
+      event(sessionId, 'live-text', 'text_delta', liveMessageId, {
+        blockIndex: 0,
+        delta: 'still streaming reply',
+      }),
+      tabId,
+      sessionId,
+    );
+    batchedUpdate.flushSync();
+    expect(tab(tabId).streamingState?.currentMessageId).toBe(liveMessageId);
+
+    const emptySeed = {
+      events: [] as FlatStreamEventUnion[],
+      apply: jest.fn(),
+      liveSeedBlocks: { [liveMessageId]: 1 },
+    };
+
+    // 1. session:load failure with empty liveSeed keeps existing streamingState.
+    rpcCall.mockImplementation((method: string) =>
+      method === 'session:load'
+        ? Promise.resolve({ success: false, error: 'offline' })
+        : Promise.resolve({ success: true, data: {} }),
+    );
+    await expect(
+      loader.switchSession(sessionId, {
+        reason: 'resync',
+        targetTabId: tabId,
+        liveSeed: emptySeed,
+      }),
+    ).rejects.toThrow('session:load failed');
+    expect(tab(tabId).streamingState?.currentMessageId).toBe(liveMessageId);
+
+    // 2. cancelled chat:resume with empty liveSeed keeps existing streamingState and reports replayed: false.
+    rpcCall.mockImplementation((method: string) =>
+      method === 'chat:resume'
+        ? Promise.resolve({ success: true, data: { cancelled: true } })
+        : Promise.resolve({ success: true, data: {} }),
+    );
+    await expect(
+      loader.switchSession(sessionId, {
+        reason: 'resync',
+        targetTabId: tabId,
+        liveSeed: emptySeed,
+      }),
+    ).resolves.toEqual({ staleSnapshot: false, replayed: false });
+    expect(tab(tabId).streamingState?.currentMessageId).toBe(liveMessageId);
+
+    // 3. SESSION_FOLDER_UNAVAILABLE with empty liveSeed keeps existing streamingState and reports replayed: false.
+    rpcCall.mockImplementation((method: string) =>
+      method === 'chat:resume'
+        ? Promise.resolve({
+            success: true,
+            data: { success: false, errorCode: 'SESSION_FOLDER_UNAVAILABLE' },
+          })
+        : Promise.resolve({ success: true, data: {} }),
+    );
+    await expect(
+      loader.switchSession(sessionId, {
+        reason: 'resync',
+        targetTabId: tabId,
+        liveSeed: emptySeed,
+      }),
+    ).resolves.toEqual({ staleSnapshot: false, replayed: false });
+    expect(tab(tabId).streamingState?.currentMessageId).toBe(liveMessageId);
+  });
+
+  it('reconciles and leaves the transcript intact when a resync with no liveSeed is cancelled, unavailable, or fails on a streaming tab', async () => {
+    const reconciler = TestBed.inject(SessionLivenessReconcilerService);
+    const reconcileSpy = jest.spyOn(reconciler, 'reconcileTab');
+
+    // 1. Cancelled resync with no liveSeed on a streaming tab reconciles to host idle and keeps the transcript.
+    const cancelledSession = SessionId.create();
+    const cancelledTab = openStreamingTab(cancelledSession);
+    tabManager.setMessages(cancelledTab, [
+      {
+        id: 'existing-msg-1',
+        role: 'assistant',
+        timestamp: Date.now(),
+        blocks: [],
+        rawContent: 'Previous transcript message',
+      },
+    ]);
+    rpcCall.mockImplementation((method: string) => {
+      if (method === 'chat:resume') {
+        return Promise.resolve({ success: true, data: { cancelled: true } });
+      }
+      if (method === 'session:status') {
+        return Promise.resolve({
+          success: true,
+          data: {
+            isActive: false,
+            turnState: {
+              phase: 'idle',
+              revision: 2,
+              backgroundTasks: [],
+              sessionCrons: [],
+              terminalReason: 'end_turn',
+            },
+          },
+        });
+      }
+      return Promise.resolve({ success: true, data: {} });
+    });
+
+    await expect(
+      loader.switchSession(cancelledSession, {
+        reason: 'resync',
+        targetTabId: cancelledTab,
+      }),
+    ).resolves.toEqual({ staleSnapshot: false, replayed: false });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    expect(reconcileSpy).toHaveBeenCalledWith(cancelledTab, cancelledSession);
+    // Existing transcript stays intact; reconcileTab applying host idle finalizes the in-flight 'old-start' reply.
+    expect(tab(cancelledTab).messages.map((m) => m.id)).toEqual([
+      'existing-msg-1',
+      'old-start',
+    ]);
+    expect(tab(cancelledTab).status).toBe('loaded');
+
+    // 2. SESSION_FOLDER_UNAVAILABLE (first hit and cached hit) with no liveSeed reconciles and keeps transcript.
+    reconcileSpy.mockClear();
+    const unavailableSession = SessionId.create();
+    const unavailableTab = openStreamingTab(unavailableSession);
+    tabManager.setMessages(unavailableTab, [
+      {
+        id: 'existing-msg-2',
+        role: 'assistant',
+        timestamp: Date.now(),
+        blocks: [],
+        rawContent: 'Kept across unavailable',
+      },
+    ]);
+    rpcCall.mockImplementation((method: string) => {
+      if (method === 'chat:resume') {
+        return Promise.resolve({
+          success: true,
+          data: { success: false, errorCode: 'SESSION_FOLDER_UNAVAILABLE' },
+        });
+      }
+      if (method === 'session:status') {
+        return Promise.resolve({
+          success: true,
+          data: {
+            isActive: true,
+            turnState: {
+              phase: 'generating',
+              revision: 2,
+              backgroundTasks: [],
+              sessionCrons: [],
+              terminalReason: null,
+            },
+          },
+        });
+      }
+      return Promise.resolve({ success: true, data: {} });
+    });
+
+    await expect(
+      loader.switchSession(unavailableSession, {
+        reason: 'resync',
+        targetTabId: unavailableTab,
+      }),
+    ).resolves.toEqual({ staleSnapshot: false, replayed: false });
+    await expect(
+      loader.switchSession(unavailableSession, {
+        reason: 'resync',
+        targetTabId: unavailableTab,
+      }),
+    ).resolves.toEqual({ staleSnapshot: false, replayed: false });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    expect(reconcileSpy).toHaveBeenCalledTimes(2);
+    expect(reconcileSpy).toHaveBeenNthCalledWith(
+      1,
+      unavailableTab,
+      unavailableSession,
+    );
+    expect(reconcileSpy).toHaveBeenNthCalledWith(
+      2,
+      unavailableTab,
+      unavailableSession,
+    );
+    expect(tab(unavailableTab).messages.map((m) => m.id)).toEqual([
+      'existing-msg-2',
+    ]);
+    expect(tab(unavailableTab).status).toBe('streaming');
+
+    // 3. Failed session:load with no liveSeed reconciles and keeps transcript.
+    reconcileSpy.mockClear();
+    const failedSession = SessionId.create();
+    const failedTab = openStreamingTab(failedSession);
+    tabManager.setMessages(failedTab, [
+      {
+        id: 'existing-msg-3',
+        role: 'assistant',
+        timestamp: Date.now(),
+        blocks: [],
+        rawContent: 'Kept across failure',
+      },
+    ]);
+    rpcCall.mockImplementation((method: string) => {
+      if (method === 'session:load') {
+        return Promise.resolve({ success: false, error: 'offline' });
+      }
+      if (method === 'session:status') {
+        return Promise.resolve({
+          success: true,
+          data: {
+            isActive: false,
+            turnState: {
+              phase: 'idle',
+              revision: 2,
+              backgroundTasks: [],
+              sessionCrons: [],
+              terminalReason: 'end_turn',
+            },
+          },
+        });
+      }
+      return Promise.resolve({ success: true, data: {} });
+    });
+
+    await expect(
+      loader.switchSession(failedSession, {
+        reason: 'resync',
+        targetTabId: failedTab,
+      }),
+    ).rejects.toThrow('session:load failed');
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    expect(reconcileSpy).toHaveBeenCalledWith(failedTab, failedSession);
+    expect(tab(failedTab).messages.map((m) => m.id)).toEqual([
+      'existing-msg-3',
+      'old-start',
+    ]);
+    expect(tab(failedTab).status).toBe('loaded');
   });
 });

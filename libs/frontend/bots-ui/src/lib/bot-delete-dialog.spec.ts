@@ -44,7 +44,7 @@ describe('Bot delete dialog', () => {
         Array.from(host.querySelectorAll<HTMLButtonElement>('[role="radio"]')),
     };
   }
-  it('defaults to archive with labels and no execution control', () => {
+  it('defaults to archive with labels and only removal controls (no Talk to bot)', () => {
     const { fixture, host, radios } = setup();
     const confirmed = jest.fn();
     fixture.componentInstance.confirmed.subscribe(confirmed);

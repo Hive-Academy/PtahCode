@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { CodexSignInService, ProvidersSettingsStateService } from '@ptah-extension/core';
+import { CodexSignInService } from '@ptah-extension/core';
 import { CONNECTION_DISPLAY_NAMES, type CodexLoginState } from '@ptah-extension/shared';
 import { CodexSignInBlockComponent } from './codex-sign-in-block.component';
 
@@ -43,12 +43,6 @@ describe('CodexSignInBlockComponent', () => {
     TestBed.configureTestingModule({
       imports: [CodexSignInBlockComponent],
       providers: [
-        { provide: ProvidersSettingsStateService, useValue: {
-          route: () => ({ status: 'ready', data: { driverProviderId: 'codex-api' } }),
-          memory: () => ({}), enhancement: () => ({}), cliAgents: () => ({}), orchestration: () => ({
-            status: 'ready', data: { detectedClis: [{ cli: 'codex', installed: true }], disabledClis: [] },
-          }),
-        } },
         { provide: CodexSignInService, useValue: {
           home: () => pendingSwitch()?.home, key: () => pendingSwitch()?.key,
           pendingSwitch, signInIssue, confirmSwitch, dismissSwitch, recheckHome, state, nothingSeen, refreshFailed, checkAuthStatus, start, restart, cancel } }],
@@ -62,10 +56,10 @@ describe('CodexSignInBlockComponent', () => {
     fixture.componentRef.setInput('layout', layout);
     pendingSwitch.set(request);
     render(null);
-    expect(element.querySelector('[role="group"]')?.textContent).toContain('ChatGPT plan pays');
+    expect(element.querySelector('[role="group"]')?.textContent).toContain('replaces the old Codex CLI API login');
     expect(element.textContent).toContain(CONNECTION_DISPLAY_NAMES['codex-api']);
-    expect(element.textContent).toContain('•••• 0000');
-    expect(element.textContent).toContain('Affected now: Main agent');
+    expect(element.textContent).not.toContain('•••• 0000');
+    expect(element.textContent).toContain('This does not affect');
     expect(element.textContent).toContain('Codex CLI');
     button('Cancel')?.click();
     fixture.detectChanges();
@@ -75,25 +69,25 @@ describe('CodexSignInBlockComponent', () => {
     if (layout === 'panel') expect(document.activeElement).toBe(button('Sign in with ChatGPT'));
     pendingSwitch.set({ ...request, home: { ...request.home, homeAccount: 'unknown', ptahActivated: false } });
     fixture.detectChanges();
-    expect(element.textContent).toContain('replaces whatever account');
+    expect(element.textContent).toContain('replaces the current Codex login');
     expect(element.textContent).not.toContain('Codex CLI');
     expect(element.textContent).not.toContain('saved key');
     button('Continue to ChatGPT sign-in')?.click();
     expect(confirmSwitch).toHaveBeenCalledWith(pendingSwitch(), { expectedRevision: 45, confirmation: 'B' });
   });
 
-  it('distinguishes unsaved and inactive accounts without exposing unmasked hints', () => {
+  it('keeps the same prompt regardless of the Ptah key', () => {
     pendingSwitch.set({ ...request, key: { status: 'saved', keyHint: 'SENTINEL' } });
     render(null);
     expect(element.textContent).not.toContain('SENTINEL');
+    const prompt = element.textContent;
     const home = { ...request.home, ptahActivated: false };
     pendingSwitch.set({ ...request, home });
     fixture.detectChanges();
-    expect(element.textContent).toContain('did not activate');
+    expect(element.textContent).toBe(prompt);
     pendingSwitch.set({ ...request, home, key: { status: 'missing' } });
     fixture.detectChanges();
-    expect(element.textContent).toContain('did not save');
-    expect(element.textContent).toContain('no saved key');
+    expect(element.textContent).toBe(prompt);
   });
 
   it.each(['busy', 'confirmation-required', 'unavailable'] as const)('offers a read-only retry for %s', reason => {
@@ -114,6 +108,9 @@ describe('CodexSignInBlockComponent', () => {
     fixture.componentRef.setInput('bundledNote', true);
     fixture.detectChanges();
     expect(element.textContent).toContain('bundled copy');
+    expect(element.textContent).toContain('Codex sign-in command');
+    expect(element.textContent).not.toContain('/opt/codex');
+    expect(button('Copy command')).toBeTruthy();
     button('Sign in with ChatGPT')?.click();
     expect(start).toHaveBeenCalled();
   });

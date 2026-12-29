@@ -1,10 +1,21 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { AppStateManager, WallClockService } from '@ptah-extension/core';
-import type { CodexHomeSnapshot, ConnectionCheckRecord } from '@ptah-extension/shared';
+import type {
+  CodexHomeSnapshot,
+  ConnectionCheckRecord,
+} from '@ptah-extension/shared';
 import type { UsedBy } from '../connection-usage';
-import { resolveCodexApiCardState, resolveGeminiApiCardState } from '../provider-connection-card.state';
-import { connectionDrawerTabs, connectionKind, geminiApiCardInput, type GeminiApiCardContext } from './connection-kind';
+import {
+  resolveCodexApiCardState,
+  resolveGeminiApiCardState,
+} from '../provider-connection-card.state';
+import {
+  connectionDrawerTabs,
+  connectionKind,
+  geminiApiCardInput,
+  type GeminiApiCardContext,
+} from './connection-kind';
 import {
   OverviewTabComponent,
   checkedAgo,
@@ -232,7 +243,14 @@ describe('overviewStatus', () => {
       'Not checked',
       'neutral',
     ],
-    ['deferred sign-in', 'authentication-deferred', null, false, 'Sign-in checked on open', 'neutral'],
+    [
+      'deferred sign-in',
+      'authentication-deferred',
+      null,
+      false,
+      'Sign-in checked on open',
+      'neutral',
+    ],
     ['skipped', 'skipped', null, false, 'Check unavailable', 'neutral'],
     ['unreachable', 'unreachable', null, false, 'Unreachable', 'warning'],
     ['needs key', 'needs-key', null, false, 'Needs key', 'warning'],
@@ -481,12 +499,16 @@ describe('OverviewTabComponent', () => {
         positiveProbeEvidence: true,
         lastCheck: verified(92, new Date(NOW - 30_000).toISOString()),
       });
-      expect(query('connection-last-checked')?.textContent?.trim()).toBe('Checked just now');
+      expect(query('connection-last-checked')?.textContent?.trim()).toBe(
+        'Checked just now',
+      );
       expect(acquire).toHaveBeenCalledWith('coarse');
       expect(ageTimers(started)).toHaveLength(1);
       jest.advanceTimersByTime(30_000);
       fixture.detectChanges();
-      expect(query('connection-last-checked')?.textContent?.trim()).toBe('Checked 1 min ago');
+      expect(query('connection-last-checked')?.textContent?.trim()).toBe(
+        'Checked 1 min ago',
+      );
     });
 
     it('refreshes the age while shown, and releases its shared timer on destroy', () => {
@@ -541,10 +563,13 @@ describe('OverviewTabComponent', () => {
     );
   });
 
-  it.each([null, ''])('omits the credential row when the label is %p and there is no hint', (credentialLabel) => {
-    render({ credentialLabel, keyHint: null });
-    expect(query('connection-credential-storage')).toBeNull();
-  });
+  it.each([null, ''])(
+    'omits the credential row when the label is %p and there is no hint',
+    (credentialLabel) => {
+      render({ credentialLabel, keyHint: null });
+      expect(query('connection-credential-storage')).toBeNull();
+    },
+  );
 
   describe('missing key with an effective status', () => {
     it('omits the storage row when the status already says the key is needed', () => {
@@ -556,18 +581,35 @@ describe('OverviewTabComponent', () => {
     it.each([
       ['unreachable', 'Check failed'],
       ['authentication-deferred', 'Sign-in checked on open'],
-    ] as const)('shows the storage row when a %s check replaces the needs-key status', (reason, label) => {
-      render({ status: 'needs-key', keyAbsent: true, credentialLabel: null, lastCheck: failed(reason) });
-      expect(query('connection-status')?.textContent?.trim()).toBe(label);
-      expect(query('connection-credential-storage')?.textContent?.trim()).toBe('No key saved');
-    });
+    ] as const)(
+      'shows the storage row when a %s check replaces the needs-key status',
+      (reason, label) => {
+        render({
+          status: 'needs-key',
+          keyAbsent: true,
+          credentialLabel: null,
+          lastCheck: failed(reason),
+        });
+        expect(query('connection-status')?.textContent?.trim()).toBe(label);
+        expect(
+          query('connection-credential-storage')?.textContent?.trim(),
+        ).toBe('No key saved');
+      },
+    );
 
     it('states the missing key once in the check detail when the check found no stored credential', () => {
       render({
-        status: 'needs-key', keyAbsent: true, credentialLabel: null, lastCheck: failed('no-stored-credential'),
+        status: 'needs-key',
+        keyAbsent: true,
+        credentialLabel: null,
+        lastCheck: failed('no-stored-credential'),
       });
-      expect(query('connection-status')?.textContent?.trim()).toBe('Check failed');
-      expect(query('connection-last-checked')?.textContent).toContain('No key saved.');
+      expect(query('connection-status')?.textContent?.trim()).toBe(
+        'Check failed',
+      );
+      expect(query('connection-last-checked')?.textContent).toContain(
+        'No key saved.',
+      );
       expect(query('connection-credential-storage')).toBeNull();
       expect(element.textContent?.match(/No key saved/g)).toHaveLength(1);
     });
@@ -585,7 +627,11 @@ describe('OverviewTabComponent', () => {
 
     it('complete and empty: Not used yet', () => {
       render({ usageComplete: true, usedBy: [] });
-      expect(element.querySelector('#connection-used-by-heading')?.textContent).toBe('Used by');
+      expect(
+        element
+          .querySelector('#connection-used-by-heading')
+          ?.textContent?.trim(),
+      ).toBe('Used by');
       const empty = query('connection-used-by-empty');
       expect(empty?.textContent).toContain('Not used yet');
       expect(empty?.textContent).toContain(
@@ -635,6 +681,34 @@ describe('OverviewTabComponent', () => {
       expect(query('connection-used-by-loading')).toBeNull();
       query('connection-used-by-error')?.querySelector('button')?.click();
       expect(retry).toHaveBeenCalledTimes(1);
+    });
+
+    it('partial remote usage shows known consumers, partial label, and avoids claiming Not used yet', () => {
+      render({
+        usageComplete: true,
+        usagePartial: true,
+        usedBy: [MAIN, CURATOR],
+      });
+      expect(query('connection-used-by-loading')).toBeNull();
+      expect(query('connection-used-by-count')?.textContent?.trim()).toBe(
+        '2 known routes',
+      );
+      expect(query('connection-used-by-partial')?.textContent).toContain(
+        'Partial usage: Enhancement is not shown on a remote client.',
+      );
+      const rows = Array.from(element.querySelectorAll('[data-used-by]'));
+      expect(rows.map((row) => row.getAttribute('data-used-by'))).toEqual([
+        'main-agent',
+        'memory-curator',
+      ]);
+
+      render({ usageComplete: true, usagePartial: true, usedBy: [] });
+      expect(query('connection-used-by-empty')?.textContent).toContain(
+        'No known active routes',
+      );
+      expect(query('connection-used-by-empty')?.textContent).toContain(
+        'Enhancement is not shown on a remote client.',
+      );
     });
   });
 
@@ -704,6 +778,8 @@ describe('OverviewTabComponent', () => {
     expect(chips[0].getAttribute('aria-label')).toBe(
       'Enhancement follows the main agent. Open it in Background Model Roles',
     );
+    expect(chips[0].classList.contains('compact:min-h-11')).toBe(true);
+    expect(chips[0].classList.contains('compact:min-w-11')).toBe(true);
     chips[0].click();
     expect(requestSettingsTab).toHaveBeenCalledWith({
       tab: 'providers',
@@ -717,20 +793,46 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
   const SENTINEL = 'sentinel-raw-key-do-not-show';
   type Connection = Parameters<typeof geminiApiCardInput>[0];
   const CONNECTION: Connection = {
-    hasKey: true, keyHint: '•••• 8f21', runtimeInstalled: true,
+    hasKey: true,
+    keyHint: '•••• 8f21',
+    runtimeInstalled: true,
   };
   const CONTEXT: GeminiApiCardContext = {
-    statusReadFailed: false, lastCheck: null, checking: false, isDriver: false, usedByCount: 0, now: NOW,
+    statusReadFailed: false,
+    lastCheck: null,
+    checking: false,
+    isDriver: false,
+    usedByCount: 0,
+    now: NOW,
   };
-  const native = (connection: Partial<Connection> = {}, context: Partial<GeminiApiCardContext> = {}) =>
-    resolveGeminiApiCardState(geminiApiCardInput({ ...CONNECTION, ...connection }, { ...CONTEXT, ...context }));
-  const codexMissingKey = (home: Partial<CodexHomeSnapshot>) => resolveCodexApiCardState({
-    hostSupported: true, keyStatus: 'missing', keyHint: null, isDriver: false, usedByCount: 0, now: NOW,
-    codexHome: {
-      homeAccount: 'signedOut', installed: true, ptahActivated: false, activeAccountConfirmed: false,
-      revision: 1, busy: false, ...home,
-    },
-  });
+  const native = (
+    connection: Partial<Connection> = {},
+    context: Partial<GeminiApiCardContext> = {},
+  ) =>
+    resolveGeminiApiCardState(
+      geminiApiCardInput(
+        { ...CONNECTION, ...connection },
+        { ...CONTEXT, ...context },
+      ),
+    );
+  const codexMissingKey = (home: Partial<CodexHomeSnapshot>) =>
+    resolveCodexApiCardState({
+      hostSupported: true,
+      keyStatus: 'missing',
+      keyHint: null,
+      isDriver: false,
+      usedByCount: 0,
+      now: NOW,
+      codexHome: {
+        homeAccount: 'signedOut',
+        installed: true,
+        ptahActivated: false,
+        activeAccountConfirmed: false,
+        revision: 1,
+        busy: false,
+        ...home,
+      },
+    });
 
   let fixture: ComponentFixture<OverviewTabComponent>;
   let element: HTMLElement;
@@ -738,7 +840,13 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [OverviewTabComponent],
-      providers: [provideZonelessChangeDetection(), { provide: AppStateManager, useValue: { requestSettingsTab: jest.fn() } }],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: AppStateManager,
+          useValue: { requestSettingsTab: jest.fn() },
+        },
+      ],
     });
     fixture = TestBed.createComponent(OverviewTabComponent);
     element = fixture.nativeElement as HTMLElement;
@@ -748,37 +856,77 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
   });
   afterEach(() => TestBed.resetTestingModule());
 
-  const query = (id: string) => element.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const query = (id: string) =>
+    element.querySelector<HTMLElement>(`[data-testid="${id}"]`);
   const text = (id: string) => query(id)?.textContent?.trim();
   function render(inputs: Record<string, unknown>) {
-    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+    for (const [name, value] of Object.entries(inputs))
+      fixture.componentRef.setInput(name, value);
     fixture.detectChanges();
   }
 
   it('an API id is always api-key: no Accounts and no Advanced tab', () => {
-    const kind = connectionKind({ id: 'gemini-api', authMode: 'cli', custom: false });
-    expect(connectionDrawerTabs(kind).map((tab) => tab.id)).toEqual(['overview', 'credentials', 'models']);
-    expect(connectionKind({ id: 'antigravity-cli', authMode: 'cli', custom: false })).toBe('claude-cli');
+    const kind = connectionKind({
+      id: 'gemini-api',
+      authMode: 'cli',
+      custom: false,
+    });
+    expect(connectionDrawerTabs(kind).map((tab) => tab.id)).toEqual([
+      'overview',
+      'credentials',
+      'models',
+    ]);
+    expect(
+      connectionKind({ id: 'antigravity-cli', authMode: 'cli', custom: false }),
+    ).toBe('claude-cli');
   });
 
-  it.each<[string, Partial<Connection>, Partial<GeminiApiCardContext>, string]>([
-    ['a failed status read outranks a stored key', {}, { statusReadFailed: true }, 'check-unavailable'],
-    ['an unreadable key outranks presence', { keyUnreadable: true as const }, {}, 'key-unreadable'],
-    ['no key', { hasKey: false }, {}, 'needs-key'],
-    ['unknown runtime is not installed', { runtimeInstalled: undefined }, {}, 'not-installed'],
-    ['host without native support', { nativeUnavailable: true as const }, {}, 'disabled'],
-  ])('maps the connection: %s', (_name, connection, context, state) => {
+  it.each<[string, Partial<Connection>, Partial<GeminiApiCardContext>, string]>(
+    [
+      [
+        'a failed status read outranks a stored key',
+        {},
+        { statusReadFailed: true },
+        'check-unavailable',
+      ],
+      [
+        'an unreadable key outranks presence',
+        { keyUnreadable: true as const },
+        {},
+        'key-unreadable',
+      ],
+      ['no key', { hasKey: false }, {}, 'needs-key'],
+      [
+        'unknown runtime is not installed',
+        { runtimeInstalled: undefined },
+        {},
+        'not-installed',
+      ],
+      [
+        'host without native support',
+        { nativeUnavailable: true as const },
+        {},
+        'disabled',
+      ],
+    ],
+  )('maps the connection: %s', (_name, connection, context, state) => {
     expect(native(connection, context).state).toBe(state);
   });
 
   it('binds status, credential and last check from the resolved state, not the generic rows', () => {
     const state = native({}, { lastCheck: failed('credential-rejected') });
     render({
-      nativeState: state, status: 'connected', positiveProbeEvidence: true, keyHint: SENTINEL,
+      nativeState: state,
+      status: 'connected',
+      positiveProbeEvidence: true,
+      keyHint: SENTINEL,
       lastCheck: failed('credential-rejected'),
     });
     expect(text('connection-status')).toBe('Credential rejected');
-    expect(query('connection-status')?.querySelector('[aria-hidden="true"]')?.className).toContain('bg-error');
+    expect(
+      query('connection-status')?.querySelector('[aria-hidden="true"]')
+        ?.className,
+    ).toContain('bg-error');
     expect(text('connection-credential')).toBe('•••• 8f21');
     expect(text('connection-native-last-check')).toBe(state.lastCheck);
     expect(query('connection-credential-storage')).toBeNull();
@@ -789,13 +937,18 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
   it('an unreadable key shows the warning icon and offers Retry', () => {
     render({ nativeState: native({ keyUnreadable: true as const }) });
     expect(text('connection-status')).toBe('Could not read the saved key.');
-    expect(query('connection-status')?.querySelector('lucide-angular')).not.toBeNull();
+    expect(
+      query('connection-status')?.querySelector('lucide-angular'),
+    ).not.toBeNull();
     expect(text('connection-check')).toBe('Retry');
     expect(query('connection-credential')).toBeNull();
   });
 
   it('states the unreadable cause in the credential row when the native line is displaced', () => {
-    render({ nativeState: native({ keyUnreadable: true }), status: 'check-failed' });
+    render({
+      nativeState: native({ keyUnreadable: true }),
+      status: 'check-failed',
+    });
     expect(text('connection-status')).toBe('Check failed');
     expect(text('connection-credential')).toBe('Saved key unreadable');
     expect(element.textContent?.match(/Saved key unreadable/g)).toHaveLength(1);
@@ -812,22 +965,32 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
   });
 
   it.each<[Partial<CodexHomeSnapshot>, string]>([
-    [{ homeAccount: 'signedOut' }, 'home-signed-out'],
+    [{ homeAccount: 'signedOut' }, 'needs-key'],
     [{ homeAccount: 'homeMissing', reason: 'home-missing' }, 'needs-key'],
-  ])('omits the Codex credential row for %p when the status says Needs key', (home, expectedState) => {
-    const state = codexMissingKey(home);
-    render({ nativeState: state });
-    expect(state.state).toBe(expectedState);
+  ])(
+    'omits the Codex credential row for %p when the status says Needs key',
+    (home, expectedState) => {
+      const state = codexMissingKey(home);
+      render({ nativeState: state });
+      expect(state.state).toBe(expectedState);
+      expect(text('connection-status')).toBe('Needs key');
+      expect(query('connection-credential')).toBeNull();
+      expect(element.textContent).not.toContain('No key saved');
+    },
+  );
+
+  it('states the missing key once even when the home reports a missing executable', () => {
+    render({
+      nativeState: codexMissingKey({
+        homeAccount: 'unknown',
+        installed: false,
+        reason: 'missing-executable',
+      }),
+    });
     expect(text('connection-status')).toBe('Needs key');
     expect(query('connection-credential')).toBeNull();
+    expect(element.textContent?.match(/Needs key/g)).toHaveLength(1);
     expect(element.textContent).not.toContain('No key saved');
-  });
-
-  it('states the missing key once when the native status only says Codex is not installed', () => {
-    render({ nativeState: codexMissingKey({ homeAccount: 'unknown', installed: false, reason: 'missing-executable' }) });
-    expect(text('connection-status')).toBe('Not installed');
-    expect(text('connection-credential')).toBe('No key saved');
-    expect(element.textContent?.match(/No key saved/g)).toHaveLength(1);
   });
 
   it('a failed check request still reads "Check failed"', () => {
@@ -838,15 +1001,25 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
 
   it('a host without native support disables the check', () => {
     render({ nativeState: native({ nativeUnavailable: true as const }) });
-    expect(isDisabledControl(query('connection-check') as HTMLButtonElement)).toBe(true);
+    expect(
+      isDisabledControl(query('connection-check') as HTMLButtonElement),
+    ).toBe(true);
   });
 
   it('shows the billing line and a link that only asks to open the sibling', () => {
     const open = jest.fn();
     fixture.componentInstance.openSiblingRequested.subscribe(open);
-    render({ billingLine: 'Billing line', siblingLink: { id: 'antigravity-cli', label: 'Antigravity (subscription)' } });
+    render({
+      billingLine: 'Billing line',
+      siblingLink: {
+        id: 'antigravity-cli',
+        label: 'Antigravity (subscription)',
+      },
+    });
     expect(text('connection-billing')).toBe('Billing line');
-    expect(text('connection-open-sibling')).toBe('Open Antigravity (subscription)');
+    expect(text('connection-open-sibling')).toBe(
+      'Open Antigravity (subscription)',
+    );
     query('connection-open-sibling')?.click();
     expect(open).toHaveBeenCalledWith('antigravity-cli');
   });

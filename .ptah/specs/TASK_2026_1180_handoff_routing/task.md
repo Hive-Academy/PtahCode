@@ -1,3 +1,16 @@
+---
+id: TASK_2026_1180_handoff_routing
+status: done
+type: BUGFIX
+title: "Route old session IDs to the successor after handoff"
+depends_on: []
+created: "2026-11-15T02:24:02+02:00"
+updated: "2026-11-15T06:52:00+02:00"
+description: "Route delivery forward after handoff while preserving predecessor ownership."
+---
+
+<!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
+
 # TASK_2026_1180_handoff_routing
 
 Route old session IDs to successor session after handoff.

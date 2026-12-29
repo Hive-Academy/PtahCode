@@ -140,6 +140,24 @@ describe('Claude owner cache and source handles', () => {
     expect(readPlanUsageForRoute).toHaveBeenCalledTimes(3);
   });
 
+  it('gives routing the newest reading when three reads finish in reverse order', async () => {
+    const { service, readPlanUsageForRoute } = harness();
+    const finish: Array<() => void> = [];
+    readPlanUsageForRoute.mockImplementation(
+      () => new Promise((resolve) => {
+        finish.push(() => resolve({ status: 'available', value: usage }));
+      }),
+    );
+    const reads = ['one', 'two', 'three'].map((route) =>
+      service.getOwnerSnapshot(target(route), { background: true }),
+    );
+    while (finish.length < 3) await new Promise((resolve) => setImmediate(resolve));
+    for (const index of [2, 1, 0]) {
+      finish[index]();
+      expect((await reads[index]).status).toBe('available');
+    }
+  });
+
   it('keeps unknown owners unavailable and never chooses an unrelated query', async () => {
     const { service, readPlanUsage, readPlanUsageForRoute, oauthReader } = harness();
     const unknown = {

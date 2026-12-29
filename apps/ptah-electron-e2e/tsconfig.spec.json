@@ -9,10 +9,14 @@
   "include": [
     "src/specs/**/*.ts",
     "src/support/**/*.ts",
+    "src/mobile-guard/**/*.ts",
+    "src/remote-continuity/**/*.ts",
     "src/docs-screenshots/**/*.ts",
     "src/docs-videos/**/*.ts",
     "src/visual-parity/**/*.ts",
     "playwright.config.ts",
+    "mobile-guard.config.ts",
+    "remote-continuity.config.ts",
     "visual-parity.config.ts",
     "docs-screenshots.config.ts",
     "docs-videos.config.ts"

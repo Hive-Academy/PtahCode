@@ -38,7 +38,12 @@ import type {
   SurfaceRejectReason,
 } from '@ptah-extension/shared';
 
+import { UserLaneSubmissionRecorder } from './user-lane-submission-recorder';
 import { CHAT_TOKENS } from '../tokens';
+import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  type BotSessionOwnershipGuard,
+} from '../../bots/bot-session-ownership.guard';
 import type { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
 
 /**
@@ -147,6 +152,15 @@ export class SurfaceSubmitTurnService {
     private readonly streamBroadcaster: ChatStreamBroadcaster,
     @inject(SURFACE_SUBMIT_TURN_OPTIONS, { isOptional: true })
     options?: SurfaceSubmitTurnOptions,
+    @inject(UserLaneSubmissionRecorder)
+    private readonly submissions?: Pick<UserLaneSubmissionRecorder, 'note'>,
+    // Required in DI: a composition without the guard fails at resolution.
+    // A direct construction without it refuses every submit.
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN)
+    private readonly botOwnershipGuard?: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    >,
   ) {
     const requested = options?.dispatchDeadlineMs;
     this.deadlineMs =
@@ -171,6 +185,12 @@ export class SurfaceSubmitTurnService {
     routingId: string,
     content: string,
   ): Promise<SurfaceSubmitTurnOutcome> {
+    // Awaited before the synchronous admission, so the busy check and the
+    // per-record guard below still run in one tick.
+    const botRefusal = await this.refuseBotSession(routingId);
+    if (botRefusal) {
+      return botRefusal;
+    }
     const admission = this.admit(routingId);
     if (admission.kind === 'refused') {
       return admission.outcome;
@@ -181,7 +201,7 @@ export class SurfaceSubmitTurnService {
     const inFlightKey = admission.tabId;
     const token = Symbol(inFlightKey);
     this.inFlight.set(inFlightKey, token);
-    const send = this.send(routingId, content);
+    const send = this.send(routingId, content, admission);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<'deadline'>((resolve) => {
       timer = setTimeout(() => resolve('deadline'), this.deadlineMs);
@@ -220,6 +240,48 @@ export class SurfaceSubmitTurnService {
   }
 
   /**
+   * A bot session takes turns only from its own bot runs, so a surface submit
+   * into one is refused. Ownership that cannot be verified, a missing guard,
+   * or a failing lookup refuse as well. Never rejects.
+   */
+  private async refuseBotSession(
+    routingId: string,
+  ): Promise<SurfaceSubmitTurnOutcome | null> {
+    try {
+      if (!this.botOwnershipGuard) {
+        return rejected('session-unavailable', BOT_OWNERSHIP_UNVERIFIED_DETAIL);
+      }
+      let record: SessionRecordView | undefined;
+      try {
+        record = this.lifecycle.find(routingId);
+      } catch {
+        // degradation-audit: reported — admit() repeats the lookup, logs it and refuses; the guard still checks the routing id
+        record = undefined;
+      }
+      await this.botOwnershipGuard.assertNotBotOwned({
+        sessionId: record?.realSessionId ?? routingId,
+        tabId: record?.tabId ?? routingId,
+      });
+      return null;
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged; the submit is refused, nothing is sent
+      const owned = errorCodeOf(error) === 'BOT_SESSION_OWNED';
+      this.safeLog(
+        'warn',
+        '[SurfaceSubmitTurn] submit refused for bot session',
+        {
+          routingId,
+          ...describeError(error),
+        },
+      );
+      return rejected(
+        'session-unavailable',
+        owned ? BOT_SESSION_DETAIL : BOT_OWNERSHIP_UNVERIFIED_DETAIL,
+      );
+    }
+  }
+
+  /**
    * Record lookup, liveness and the busy fast path. A throw from any of the
    * collaborators it reads is `rejected: session-unavailable`: nothing has
    * been sent at this point, so the outcome is known and is not
@@ -254,7 +316,11 @@ export class SurfaceSubmitTurnService {
       ) {
         return refused(rejected('busy', BUSY_DETAIL));
       }
-      return { kind: 'admitted', tabId };
+      return {
+        kind: 'admitted',
+        tabId,
+        sessionId: record.realSessionId ?? undefined,
+      };
     } catch (error: unknown) {
       this.safeLog('warn', '[SurfaceSubmitTurn] submit preflight failed', {
         routingId,
@@ -292,17 +358,28 @@ export class SurfaceSubmitTurnService {
   private async send(
     routingId: string,
     content: string,
+    admission: Extract<Admission, { kind: 'admitted' }>,
   ): Promise<SurfaceSubmitTurnOutcome> {
+    let submission: ReturnType<UserLaneSubmissionRecorder['note']> | undefined;
     try {
-      // Origin is left to the default human turn: the user pressed submit.
+      // The frozen surface message mixes field values, labels and defaults.
+      submission = this.submissions?.note({
+        tabId: admission.tabId,
+        ...(admission.sessionId ? { sessionId: admission.sessionId } : {}),
+        text: '',
+      });
       await this.agentAdapter.sendMessageToSession(
         routingId as SessionId,
         content,
         { admission: 'require-idle' },
       );
+      submission?.accept?.();
       return { status: 'applied' };
     } catch (error: unknown) {
       const outcome = classifySendFailure(error);
+      if (outcome.status === 'rejected') submission?.undo();
+      // The turn may have started, and a wrong refusal is worse than extra room.
+      else submission?.accept?.();
       this.logSendFailure(routingId, outcome, error);
       return outcome;
     }
@@ -367,10 +444,24 @@ export class SurfaceSubmitTurnService {
 }
 
 type Admission =
-  | { readonly kind: 'admitted'; readonly tabId: string }
+  | {
+      readonly kind: 'admitted';
+      readonly tabId: string;
+      readonly sessionId: string | undefined;
+    }
   | { readonly kind: 'refused'; readonly outcome: SurfaceSubmitTurnOutcome };
 
 const BUSY_DETAIL = 'The chat session is running a turn.';
+const BOT_SESSION_DETAIL =
+  'The chat session belongs to a bot conversation; only its bot runs can start a turn.';
+const BOT_OWNERSHIP_UNVERIFIED_DETAIL =
+  'The chat session could not be verified as an ordinary session.';
+
+function errorCodeOf(error: unknown): unknown {
+  return error instanceof Error && 'errorCode' in error
+    ? (error as { readonly errorCode?: unknown }).errorCode
+    : undefined;
+}
 
 /**
  * The fixed outcome of a rejected send, decided from the error's type alone
@@ -384,7 +475,7 @@ const BUSY_DETAIL = 'The chat session is running a turn.';
  * `indeterminate`.
  */
 function classifySendFailure(error: unknown): SurfaceSubmitTurnOutcome {
-  let refusal: 'busy' | 'session-ended' | null = null;
+  let refusal: SessionAdmissionRefusedError['reason'] | null = null;
   try {
     if (error instanceof SessionAdmissionRefusedError) {
       refusal = error.reason;
@@ -400,6 +491,9 @@ function classifySendFailure(error: unknown): SurfaceSubmitTurnOutcome {
       'session-unavailable',
       'The chat session for this surface has ended.',
     );
+  }
+  if (refusal === 'bot-run-required') {
+    return rejected('session-unavailable', BOT_SESSION_DETAIL);
   }
   return {
     status: 'indeterminate',

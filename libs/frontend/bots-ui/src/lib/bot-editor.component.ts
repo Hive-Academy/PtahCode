@@ -9,6 +9,7 @@ import {
   inject,
   input,
   linkedSignal,
+  output,
   untracked,
   viewChild,
 } from '@angular/core';
@@ -20,6 +21,7 @@ import {
   PtahIconButtonDirective,
   PtahToggleDirective,
 } from '@ptah-extension/ui';
+import { BotConversationStore } from './bot-conversation.store';
 import { BotsStore } from './bots.store';
 import { BotIdentityRuntimeSectionComponent } from './bot-identity-runtime-section.component';
 import { BotSkillsToolsSectionComponent } from './bot-skills-tools-section.component';
@@ -63,6 +65,24 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
       fieldset[disabled] {
         opacity: 0.75;
       }
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        article {
+          min-width: 0;
+          padding-bottom: env(safe-area-inset-bottom);
+        }
+        ptah-bot-save-bar {
+          position: static !important;
+        }
+        :host ::ng-deep ptah-bot-save-bar ptah-form-actions {
+          position: static !important;
+        }
+        :host ::ng-deep ptah-bot-identity-runtime-section section,
+        :host ::ng-deep ptah-bot-skills-tools-section section,
+        :host ::ng-deep ptah-bot-memory-approval-section section {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
     `,
   ],
   template: `@if (store.draft(); as draft) {
@@ -80,6 +100,18 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
         >
         @if (!isNew()) {
           <span class="text-xs font-mono">Revision {{ draft.revision }}</span>
+          @if (canTalk()) {
+            <button
+              type="button"
+              ptahButton
+              variant="primary"
+              size="sm"
+              data-testid="editor-talk-to-bot"
+              (click)="requestTalk()"
+            >
+              Talk to bot
+            </button>
+          }
           <label
             class="ml-auto flex items-center gap-2"
             title="Applies at once. Does not save other edits."
@@ -143,7 +175,7 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
                   role="menuitem"
                   ptahButton
                   variant="ghost"
-                  [disabled]="ordinaryBlocked()"
+                  [disabled]="ordinaryBlocked() || editLocked()"
                   (click)="closeMenu(); focusName()"
                 >
                   Rename
@@ -213,9 +245,11 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
       @if (!store.conflict() && store.error(); as error) {
         <div role="alert" class="border border-error rounded-lg p-4 my-4">
           <h3>Could not complete the action</h3>
-          <p>{{ error.message }}</p>
-          <p>Your changes are still here.</p>
-          @if (!archived() && !store.conflict()) {
+          <p>{{ errorText(error.message) }}</p>
+          @if (!editLocked()) {
+            <p>Your changes are still here.</p>
+          }
+          @if (!archived() && !store.conflict() && !editLocked()) {
             <button
               type="button"
               ptahButton
@@ -231,6 +265,7 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
         [conflict]="store.conflict()"
         [isOpen]="comparing()"
         [busy]="store.readonly()"
+        [canSave]="!editLocked()"
         (compare)="comparing.set(true)"
         (closed)="comparing.set(false)"
         (editMine)="editMine()"
@@ -252,7 +287,12 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
           />
           <ptah-bot-memory-approval-section />
         </fieldset>
-        @if (!archived()) {
+        @if (editLocked() && !archived()) {
+          <p role="note" class="text-sm">
+            You cannot edit this bot here. Edit it on the host computer.
+          </p>
+        }
+        @if (!archived() && !editLocked()) {
           <ptah-bot-save-bar
             [state]="displayState()"
             [isNew]="isNew()"
@@ -281,12 +321,14 @@ import { BotConflictDrawerComponent } from './bot-conflict-drawer.component';
 })
 export class BotEditorComponent {
   protected readonly store = inject(BotsStore);
+  protected readonly convStore = inject(BotConversationStore);
   private readonly injector = inject(Injector);
   public readonly installedSkills = input<readonly InstalledSkill[]>([]);
   public readonly knownToolIds = input<readonly string[]>([]);
   public readonly catalogLoaded = input(false);
   public readonly catalogLoading = input(false);
   public readonly catalogFailed = input(false);
+  public readonly talkRequested = output<string>();
   private readonly editor = viewChild<ElementRef<HTMLElement>>('editor');
   private readonly menuTrigger =
     viewChild<ElementRef<HTMLButtonElement>>('menuTrigger');
@@ -318,12 +360,45 @@ export class BotEditorComponent {
   protected readonly archived = computed(
     () => this.store.selected()?.archivedAt != null,
   );
+  protected readonly hasActiveConversation = computed(() => {
+    const selected = this.store.selected();
+    const conv = this.convStore.conversation();
+    if (!selected || !conv || conv.botId !== selected.id) return false;
+    return (
+      this.convStore.rollingOver() ||
+      conv.phase === 'working' ||
+      conv.phase === 'rolling-over' ||
+      conv.activeRun !== null ||
+      conv.queued.length > 0
+    );
+  });
+  protected readonly canTalk = computed(() => {
+    const draft = this.store.draft();
+    return (
+      this.store.canTalk() &&
+      !this.isNew() &&
+      !this.archived() &&
+      draft !== null &&
+      (draft.enabled || this.hasActiveConversation())
+    );
+  });
   protected readonly ordinaryBlocked = computed(
     () => this.store.readonly() || this.store.blockedReason() !== null,
   );
+  /** Create and update are host-only; a remote client edits nothing. */
+  protected readonly editLocked = computed(() =>
+    this.isNew() ? !this.store.canCreate() : !this.store.canUpdate(),
+  );
+  /** The fallback error text promises kept changes; a client that cannot save has none to keep. */
+  protected errorText(message: string): string {
+    return this.editLocked()
+      ? message.replace(' Your changes are still here.', '')
+      : message;
+  }
   protected readonly fieldsBlocked = computed(
     () =>
       this.store.readonly() ||
+      this.editLocked() ||
       (this.store.blockedReason() !== null &&
         !(this.store.blockedReason() === 'conflict' && this.editingConflict())),
   );
@@ -457,7 +532,7 @@ export class BotEditorComponent {
     afterNextRender(() => this.focusName(), { injector: this.injector });
   }
   public resubmit(): void {
-    if (this.store.readonly()) return;
+    if (this.store.readonly() || this.editLocked()) return;
     this.attempted.set(true);
     if (this.invalidCount()) {
       this.editMine();
@@ -480,5 +555,9 @@ export class BotEditorComponent {
     this.removing.set(false);
     if (intent.kind === 'archive') void this.store.archive();
     else void this.store.delete(intent.retention);
+  }
+  protected requestTalk(): void {
+    const id = this.store.selected()?.id;
+    if (id) this.talkRequested.emit(id);
   }
 }

@@ -1,6 +1,13 @@
 import 'reflect-metadata';
 
-import { app, BrowserWindow, crashReporter, powerMonitor, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  crashReporter,
+  powerMonitor,
+  session,
+  protocol,
+} from 'electron';
 import * as path from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
@@ -13,19 +20,26 @@ import {
   readDistributionChannel,
 } from './config/build-identity';
 import {
+  ARTIFACT_SCHEME_PRIVILEGES,
   registerArtifactHandler,
-  registerArtifactScheme,
   type ArtifactResolver,
 } from './artifacts/artifact-protocol';
+import {
+  registerSpaceHandler,
+  SPACE_SCHEME_PRIVILEGES,
+} from './spaces/space-protocol';
+import { createSpaceFixtureSource } from './spaces/space-fixture-source';
+import {
+  setSpaceDocumentSource,
+  spaceDocuments,
+} from './spaces/space-frame-host';
+import { installSpaceSessionHooks } from './spaces/space-session-hooks';
 import { createMainWindow } from './windows/main-window';
 import { ElectronDIContainer } from './di/container';
+import { disposeSpaceConnections } from './di/space-composition';
 import { VOICE_TOKENS } from '@ptah-extension/voice-providers';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
-import {
-  TOKENS,
-  type Logger,
-  type SentryService,
-} from '@ptah-extension/vscode-core';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
   StateStorageRecoveryRequiredError,
@@ -50,7 +64,10 @@ import { registerPostWindow } from './activation/post-window';
 import { handleWillQuit } from './activation/shutdown';
 import { installCloseInitiatorLogger } from './services/diagnostics/close-initiator-logger';
 import { installMainProcessErrorGuardFrom } from './activation/main-process-error-guard';
-import { CODEX_SIGN_IN_QUIT_HANDLE, type CodexSignInQuitHandle } from './di/codex-login-composition';
+import {
+  CODEX_SIGN_IN_QUIT_HANDLE,
+  type CodexSignInQuitHandle,
+} from './di/codex-login-composition';
 import {
   ProcessLifecycleRecorder,
   pruneCrashDumps,
@@ -72,7 +89,11 @@ import {
 const BOOT_WATCHDOG_MS = 20_000;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-registerArtifactScheme();
+// Electron accepts this call one time, so every custom scheme is listed here.
+protocol.registerSchemesAsPrivileged([
+  ARTIFACT_SCHEME_PRIVILEGES,
+  SPACE_SCHEME_PRIVILEGES,
+]);
 const isDev = process.env['NODE_ENV'] === 'development';
 app.setName(isDev ? 'Ptah Dev' : 'Ptah');
 if (isDev) {
@@ -85,21 +106,32 @@ if (!gotLock) {
   app.quit();
 } else {
   if (isDev) {
-    prepareDevelopmentSettings(path.join(homedir(), '.ptah'), resolvePtahSettingsDir(), (error) => {
-      console.error('[Ptah Electron] Dev settings seed failed; using default dev settings', error);
-    });
+    prepareDevelopmentSettings(
+      path.join(homedir(), '.ptah'),
+      resolvePtahSettingsDir(),
+      (error) => {
+        console.error(
+          '[Ptah Electron] Dev settings seed failed; using default dev settings',
+          error,
+        );
+      },
+    );
   }
   const activeSettingsDir = resolvePtahSettingsDir();
   const legacyConfigPaths = isDev
-    ? [path.join(app.getPath('userData'), 'config.json'),
-        path.join(app.getPath('appData'), 'Ptah', 'config.json')]
+    ? [
+        path.join(app.getPath('userData'), 'config.json'),
+        path.join(app.getPath('appData'), 'Ptah', 'config.json'),
+      ]
     : [path.join(app.getPath('userData'), 'config.json')];
   for (const configPath of legacyConfigPaths) {
     try {
       migrateLegacyCompactionThreshold(configPath, activeSettingsDir);
     } catch (error: unknown) {
-      console.error('[Ptah Electron] Legacy compaction threshold migration failed',
-        error instanceof Error ? error : new Error(String(error)));
+      console.error(
+        '[Ptah Electron] Legacy compaction threshold migration failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
   }
   const agentBudgetMigrationWarnings: string[] = [];
@@ -108,16 +140,20 @@ if (!gotLock) {
       warn: (message) => agentBudgetMigrationWarnings.push(message),
     });
   } catch (error: unknown) {
-    console.error('[Ptah Electron] Agent budget settings migration failed',
-      error instanceof Error ? error : new Error(String(error)));
+    console.error(
+      '[Ptah Electron] Agent budget settings migration failed',
+      error instanceof Error ? error : new Error(String(error)),
+    );
   }
   try {
     migrateSessionBudgetMeasure(activeSettingsDir, {
       warn: (message) => agentBudgetMigrationWarnings.push(message),
     });
   } catch (error: unknown) {
-    console.error('[Ptah Electron] Session budget measure migration failed',
-      error instanceof Error ? error : new Error(String(error)));
+    console.error(
+      '[Ptah Electron] Session budget measure migration failed',
+      error instanceof Error ? error : new Error(String(error)),
+    );
   }
   /**
    * ONE reference for every long-lived boot handle (TASK_2026_331 B1.T6).
@@ -142,7 +178,6 @@ if (!gotLock) {
   const trayRef: { current: PtahTrayService | null } = { current: null };
   let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
   let flushWorkspacePersistence: (() => void) | null = null;
-  let sentryFlushed = false;
   let quitSequenceStarted = false;
   let workspaceStorageReady = false;
   let startupShellQuery: Record<string, string> = { state: 'preparing' };
@@ -158,7 +193,6 @@ if (!gotLock) {
     () => ({
       singleInstanceLock: gotLock,
       quitSequenceStarted,
-      sentryFlushed,
       mainWindowId: mainWindow?.id ?? -1,
       mainWindowDestroyed: mainWindow?.isDestroyed() ?? true,
     }),
@@ -222,17 +256,31 @@ if (!gotLock) {
       async resolve(id) {
         if (fixtureDirectory) {
           try {
-            return { bytes: await readFile(path.join(fixtureDirectory, `${id}.html`)) };
+            return {
+              bytes: await readFile(path.join(fixtureDirectory, `${id}.html`)),
+            };
           } catch {
             // degradation-audit: optional-capability - a missing test fixture falls through to the store.
           }
         }
-        if (!bootContainer?.isRegistered(PLATFORM_TOKENS.ARTIFACT_STORE)) return null;
-        const bytes = await bootContainer.resolve<IArtifactStore>(PLATFORM_TOKENS.ARTIFACT_STORE).readBytes(id);
+        if (!bootContainer?.isRegistered(PLATFORM_TOKENS.ARTIFACT_STORE))
+          return null;
+        const bytes = await bootContainer
+          .resolve<IArtifactStore>(PLATFORM_TOKENS.ARTIFACT_STORE)
+          .readBytes(id);
         return bytes ? { bytes } : null;
       },
     };
     registerArtifactHandler(artifactResolver);
+    const spaceFixtureDirectory =
+      !app.isPackaged && process.env['PTAH_E2E'] === '1'
+        ? process.env['PTAH_E2E_SPACE_FIXTURE_DIR']
+        : undefined;
+    if (spaceFixtureDirectory) {
+      setSpaceDocumentSource(createSpaceFixtureSource(spaceFixtureDirectory));
+    }
+    installSpaceSessionHooks(session.defaultSession);
+    registerSpaceHandler(spaceDocuments);
     // A boot that stalls or fails short of the renderer is never silent
     // (TASK_2026_556): a watchdog names the last step, and process-level
     // handlers log a rejection or exception during boot. They come off when
@@ -244,28 +292,7 @@ if (!gotLock) {
       onGoal: () => {
         installMainProcessErrorGuardFrom(bootContainer);
       },
-      exit: (code) => {
-        // Give Sentry's listener, which already captured the crash, the same
-        // bounded flush `before-quit` gets; a dead DSN cannot hold the exit.
-        let sentryService: SentryService | null = null;
-        try {
-          sentryService =
-            bootContainer?.resolve<SentryService>(TOKENS.SENTRY_SERVICE) ??
-            null;
-        } catch {
-          sentryService = null;
-        }
-        if (sentryService?.isInitialized()) {
-          void sentryService
-            .flush(2000)
-            .catch((error: unknown) =>
-              reportBootFailure('Sentry flush before exit failed', error),
-            )
-            .finally(() => app.exit(code));
-        } else {
-          app.exit(code);
-        }
-      },
+      exit: (code) => app.exit(code),
     });
     // BEFORE the first window. Every renderer's preload blocks on this sync
     // channel while it loads, so a window opened ahead of the responder can
@@ -311,7 +338,8 @@ if (!gotLock) {
           readBuildIdentity(),
         ),
       );
-      for (const warning of agentBudgetMigrationWarnings) motionLogger.warn(warning);
+      for (const warning of agentBudgetMigrationWarnings)
+        motionLogger.warn(warning);
       for (const error of pendingMotionErrors) reportMotionError(error);
       pendingMotionErrors.length = 0;
       workspaceStorageReady = true;
@@ -375,7 +403,7 @@ if (!gotLock) {
       coordinator.refs.providerProxyPool = null;
     }
 
-    app.on('before-quit', (event) => {
+    app.on('before-quit', () => {
       try {
         const workspaceProvider =
           boot.container.resolve<ElectronWorkspaceProvider>(
@@ -387,35 +415,6 @@ if (!gotLock) {
           '[Ptah Electron] before-quit fileSettings flush failed (non-fatal):',
           error instanceof Error ? error.message : String(error),
         );
-      }
-
-      // Flush buffered Sentry events before the process exits, otherwise crash
-      // reports captured moments before quit are lost. flush() no-ops when
-      // Sentry was never initialized (dev / no DSN), and we only delay quit
-      // when it is actually initialized — so dev quit behaviour is unchanged.
-      // The guard prevents re-delaying the quit re-emitted by app.quit() below.
-      if (!sentryFlushed) {
-        sentryFlushed = true;
-        try {
-          const sentryService = boot.container.resolve<SentryService>(
-            TOKENS.SENTRY_SERVICE,
-          );
-          if (sentryService.isInitialized()) {
-            event.preventDefault();
-            // degradation-audit: optional-capability - flushing buffered Sentry
-            // events is best effort on quit; swallowing lets the `.finally`
-            // below call app.quit() so a dead DSN cannot wedge the shutdown.
-            void sentryService
-              .flush(2000)
-              .catch(() => undefined)
-              .finally(() => app.quit());
-          }
-        } catch (error: unknown) {
-          console.warn(
-            '[Ptah Electron] before-quit Sentry flush failed (non-fatal):',
-            error instanceof Error ? error.message : String(error),
-          );
-        }
       }
     });
 
@@ -532,7 +531,9 @@ if (!gotLock) {
     ElectronDIContainer.stopRepositoryIdentityBackfill();
     handleWillQuit({
       codexSignIn: bootContainer?.isRegistered(CODEX_SIGN_IN_QUIT_HANDLE)
-        ? bootContainer.resolve<CodexSignInQuitHandle>(CODEX_SIGN_IN_QUIT_HANDLE)
+        ? bootContainer.resolve<CodexSignInQuitHandle>(
+            CODEX_SIGN_IN_QUIT_HANDLE,
+          )
         : { isActive: () => false, stop: async () => undefined },
       refs: coordinator.refs,
       abortBoot: () => coordinator.abort(),
@@ -567,6 +568,7 @@ if (!gotLock) {
         }
         return Promise.resolve();
       },
+      disposeSpaceConnections: () => disposeSpaceConnections(),
       deferQuit: () => event.preventDefault(),
       // A macrotask, never a direct call. On Windows, once `will-quit` has
       // called `preventDefault()`, an `app.quit()` issued from the same task

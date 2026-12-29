@@ -126,7 +126,12 @@ export class InteractiveLoginMethods {
           const deadline = new Promise<undefined>((resolve) => {
             timer = setTimeout(() => {
               if (attemptId && !terminal)
-                observe({ attemptId, mode, status: 'failed', errorCode: 'timeout' });
+                observe({
+                  attemptId,
+                  mode,
+                  status: 'failed',
+                  errorCode: 'timeout',
+                });
               resolve(undefined);
             }, LOGIN_DEADLINE_MS);
             timer.unref();
@@ -156,7 +161,8 @@ export class InteractiveLoginMethods {
           const result = await Promise.race([done, deadline]);
           return result?.status === 'succeeded';
         } catch {
-          // degradation-audit: reported - Sentry gets a fixed sign-in error and the transition receives false.
+          // degradation-audit: reported - the local log gets a fixed sign-in failure line and the transition receives false.
+          this.deps.logger.error('RPC: auth:codexLogin sign-in failed');
           this.deps.sentryService.captureException(
             new Error('Codex sign-in failed'),
             {

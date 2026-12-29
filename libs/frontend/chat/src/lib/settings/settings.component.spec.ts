@@ -86,7 +86,6 @@ class CliMatrixStub {
   readonly codexSettingsRequested = output<void>();
 }
 
-
 /** The slice of the shared Providers state the shell, the agents routing and the Context Management container read. */
 function providersStateFake() {
   const unloaded = { status: 'unloaded' as const, data: null, error: null };
@@ -189,7 +188,19 @@ describe('SettingsComponent deep-link', () => {
     await fixture.componentInstance.ngOnInit();
 
     expect(fixture.componentInstance.activeSettingsTab()).toBe('orchestration');
+    expect(fixture.componentInstance.compactDetail()).toBe(true);
     expect(appState.consumePendingSettingsTab()).toBeNull();
+  });
+
+  it('starts at the section list without a target and keeps the selected section on Back', () => {
+    const fixture = TestBed.createComponent(SettingsComponent);
+    const page = fixture.componentInstance;
+    expect(page.compactDetail()).toBe(false);
+    page.setActiveTab('tools');
+    expect(page.compactDetail()).toBe(true);
+    page.backToSettingsList();
+    expect(page.compactDetail()).toBe(false);
+    expect(page.selectedSettingsTab()).toBe('tools');
   });
   it('routes Codex to Providers and clears the drawer request on tab departure', () => {
     vscodeServiceStub.isElectron = true;
@@ -211,6 +222,31 @@ describe('SettingsComponent deep-link', () => {
     fixture.componentInstance.openCodexSettings();
     expect(fixture.componentInstance.activeSettingsTab()).toBe('claude-auth');
     expect(fixture.componentInstance.requestedDrawer()).toBeNull();
+  });
+
+  it('routes gemini-api setup to the Gemini API Credentials drawer on Electron without opening the generic wizard', async () => {
+    vscodeServiceStub.isElectron = true;
+    const page = await landWith({ tab: 'providers', providerId: 'gemini-api' });
+    expect(page.activeSettingsTab()).toBe('claude-auth');
+    expect(page.requestedProviderId()).toBeUndefined();
+    expect(page.requestedDrawer()).toEqual({
+      providerId: 'gemini-api',
+      tab: 'credentials',
+    });
+    expect(page.providersTarget()).toBeNull();
+    expect(page.agentsRoutingTarget()).toBeNull();
+    page.setActiveTab('tools');
+    expect(page.requestedDrawer()).toBeNull();
+  });
+
+  it('falls back to focusing Connections for gemini-api setup on non-Electron hosts', async () => {
+    vscodeServiceStub.isElectron = false;
+    const page = await landWith({ tab: 'providers', providerId: 'gemini-api' });
+    expect(page.activeSettingsTab()).toBe('claude-auth');
+    expect(page.requestedProviderId()).toBeUndefined();
+    expect(page.requestedDrawer()).toBeNull();
+    expect(page.providersTarget()).toBe('connections');
+    expect(page.agentsRoutingTarget()).toBeNull();
   });
 
   async function landWith(request: PendingSettingsTab) {
@@ -251,9 +287,9 @@ describe('SettingsComponent deep-link', () => {
   // Callers (memory diagnostics, tribunal, the connection drawer...) may still name tab 'orchestration': the section wins.
   it.each(
     (['orchestration', 'providers'] as const).flatMap((tab) =>
-      (['background-models', 'setup', 'memory-curator', 'enhancement'] as const).map(
-        (section) => ({ tab, section }),
-      ),
+      (
+        ['background-models', 'setup', 'memory-curator', 'enhancement'] as const
+      ).map((section) => ({ tab, section })),
     ),
   )(
     'routes the $section background-role section requested for $tab to the agents routing on Providers',
@@ -293,15 +329,26 @@ describe('SettingsComponent deep-link', () => {
     expect(page.providersTarget()).toBeNull();
   });
 
-  it.each(['capability-matrix', 'decision-matrix', 'matrix', 'host-routing', 'routing-suggestions', 'lane-rotation'] as const)(
+  it.each([
+    'capability-matrix',
+    'decision-matrix',
+    'matrix',
+    'host-routing',
+    'routing-suggestions',
+    'lane-rotation',
+  ] as const)(
     'routes the old %s section deep link to the Decision matrix child page',
     async (section) => {
       vscodeServiceStub.isElectron = true;
       const page = await landWith({ tab: 'orchestration', section });
       expect(page.activeSettingsTab()).toBe('matrix');
       expect(page.selectedSettingsTab()).toBe('matrix');
-      expect(page.settingsTabs().find((tab) => tab.id === 'matrix')).toMatchObject({
-        label: 'Decision matrix', parent: 'orchestration', icon: TableProperties,
+      expect(
+        page.settingsTabs().find((tab) => tab.id === 'matrix'),
+      ).toMatchObject({
+        label: 'Decision matrix',
+        parent: 'orchestration',
+        icon: TableProperties,
       });
       expect(page.providersTarget()).toBeNull();
     },
@@ -401,7 +448,10 @@ describe('SettingsComponent agents-routing landing', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -463,7 +513,12 @@ describe('SettingsComponent agents-routing landing', () => {
       Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
     }
   });
-  it.each(['background-models', 'setup', 'memory-curator', 'enhancement'] as const)(
+  it.each([
+    'background-models',
+    'setup',
+    'memory-curator',
+    'enhancement',
+  ] as const)(
     'scrolls to and focuses the always-visible background section for the %s deep link',
     async (section) => {
       const element = await land({ tab: 'orchestration', section });
@@ -495,7 +550,10 @@ describe('SettingsComponent agents-routing landing', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -574,7 +632,10 @@ describe('SettingsComponent agents-routing landing', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -651,7 +712,10 @@ describe('SettingsComponent agents-routing landing', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -717,7 +781,10 @@ describe('SettingsComponent header', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -755,7 +822,9 @@ describe('SettingsComponent header', () => {
         node.textContent?.trim(),
       ),
     ).toEqual(['Workspace', 'ptah-extension', 'App', 'Desktop']);
-    expect(context?.querySelector('dd')?.getAttribute('title')).toBe('C:\\work\\ptah-extension');
+    expect(context?.querySelector('dd')?.getAttribute('title')).toBe(
+      'C:\\work\\ptah-extension',
+    );
   });
 
   it('shows only the VS Code app label when no folder is open', () => {
@@ -804,34 +873,71 @@ describe('SettingsComponent header', () => {
     expect(tabs[0].getAttribute('aria-current')).toBe('page');
   });
 
+  it.each([
+    ['the desktop window', true, true],
+    ['VS Code', false, false],
+  ])(
+    'shows Browser profiles under Advanced only in the desktop window: %s',
+    (_host, isElectron, shown) => {
+      render(isElectron, null);
+      const page = renderedFixture.componentInstance;
+      expect(
+        page.settingsTabs().some((tab) => tab.id === 'browser-profiles'),
+      ).toBe(shown);
+      if (shown) {
+        expect(
+          page.settingsTabs().find((tab) => tab.id === 'browser-profiles'),
+        ).toMatchObject({ parent: 'pro-features' });
+        page.setActiveTab('browser-profiles');
+        expect(page.activeTabTitle()).toBe('Browser profiles');
+      }
+    },
+  );
+
   it('F35/F37: shows the icon of the open page before the title, on a page with a stable scrollbar gutter', () => {
     const element = render(false, null);
-    const header = element.querySelector('[data-testid="settings-layout-header"]');
-    expect(header?.querySelector('[data-testid="settings-layout-icon"]')).not.toBeNull();
+    const header = element.querySelector(
+      '[data-testid="settings-layout-header"]',
+    );
+    expect(
+      header?.querySelector('[data-testid="settings-layout-icon"]'),
+    ).not.toBeNull();
     expect(renderedFixture.componentInstance.activeTabIcon()).toBe(
       renderedFixture.componentInstance.settingsTabs()[0].icon,
     );
     renderedFixture.componentInstance.setActiveTab('pro-features');
     expect(renderedFixture.componentInstance.activeTabIcon()).toBe(
-      renderedFixture.componentInstance.settingsTabs().find((tab) => tab.id === 'pro-features')?.icon,
+      renderedFixture.componentInstance
+        .settingsTabs()
+        .find((tab) => tab.id === 'pro-features')?.icon,
     );
     expect(
-      element.querySelector('.settings-page')?.classList.contains('[scrollbar-gutter:stable_both-edges]'),
+      element
+        .querySelector('.settings-page')
+        ?.classList.contains('[scrollbar-gutter:stable_both-edges]'),
     ).toBe(true);
   });
 
   it('F34: Back and the nav title share the nav inset', () => {
     const element = render(false, null);
     const back = element.querySelector('[data-testid="settings-back"]');
-    expect(back?.classList.contains('[--ptah-control-px:var(--ptah-settings-nav-px)]')).toBe(true);
+    expect(
+      back?.classList.contains(
+        '[--ptah-control-px:var(--ptah-settings-nav-px)]',
+      ),
+    ).toBe(true);
     const title = back?.closest('[nav-header]')?.querySelector('h2');
-    expect(title?.textContent).toBe('Settings');
-    expect(title?.classList.contains('px-[var(--ptah-settings-nav-px)]')).toBe(true);
+    expect(title?.textContent?.trim()).toBe('Settings');
+    expect(title?.classList.contains('px-[var(--ptah-settings-nav-px)]')).toBe(
+      true,
+    );
   });
 
   it('F36: no state mark on Advanced', () => {
     const element = render(false, null);
-    expect(element.querySelector('[data-testid="settings-layout-state-mark"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="settings-layout-state-mark"]'),
+    ).toBeNull();
   });
 
   describe('Setup (A-32)', () => {
@@ -847,21 +953,39 @@ describe('SettingsComponent header', () => {
       const setup = element.querySelector('[data-testid="settings-setup"]');
       expect(setup?.getAttribute('data-glass-surface')).toBe('content');
       expect(setup?.hasAttribute('style')).toBe(false);
-      expect(setup?.querySelector('[data-testid="form-section-icon"]')).not.toBeNull();
-      expect(setup?.parentElement?.classList.contains('gap-[var(--ptah-gap-section)]')).toBe(true);
+      expect(
+        setup?.querySelector('[data-testid="form-section-icon"]'),
+      ).not.toBeNull();
+      expect(
+        setup?.parentElement?.classList.contains(
+          'gap-[var(--ptah-gap-section)]',
+        ),
+      ).toBe(true);
     });
 
     it('Run onboarding again opens onboarding; Check Claude Code opens the install check (Electron)', () => {
       const element = openAdvanced(true);
       const appState = TestBed.inject(AppStateManager);
-      const setView = jest.spyOn(appState, 'setCurrentView').mockImplementation(() => undefined);
-      const openReady = jest.spyOn(appState, 'openOnboardingReady').mockImplementation(() => undefined);
-      const run = element.querySelector<HTMLButtonElement>('[data-testid="settings-run-onboarding-again"]');
-      const check = element.querySelector<HTMLButtonElement>('[data-testid="settings-check-claude-code"]');
+      const setView = jest
+        .spyOn(appState, 'setCurrentView')
+        .mockImplementation(() => undefined);
+      const openReady = jest
+        .spyOn(appState, 'openOnboardingReady')
+        .mockImplementation(() => undefined);
+      const run = element.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-run-onboarding-again"]',
+      );
+      const check = element.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-check-claude-code"]',
+      );
       expect(run?.textContent?.trim()).toBe('Run onboarding again');
       expect(check?.textContent?.trim()).toBe('Check Claude Code');
-      expect(run?.querySelector('lucide-angular[aria-hidden="true"]')).not.toBeNull();
-      expect(check?.querySelector('lucide-angular[aria-hidden="true"]')).not.toBeNull();
+      expect(
+        run?.querySelector('lucide-angular[aria-hidden="true"]'),
+      ).not.toBeNull();
+      expect(
+        check?.querySelector('lucide-angular[aria-hidden="true"]'),
+      ).not.toBeNull();
       run?.click();
       expect(setView).toHaveBeenCalledWith('onboarding');
       check?.click();
@@ -870,8 +994,12 @@ describe('SettingsComponent header', () => {
 
     it('Check Claude Code is Electron-only', () => {
       const element = openAdvanced(false);
-      expect(element.querySelector('[data-testid="settings-run-onboarding-again"]')).not.toBeNull();
-      expect(element.querySelector('[data-testid="settings-check-claude-code"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="settings-run-onboarding-again"]'),
+      ).not.toBeNull();
+      expect(
+        element.querySelector('[data-testid="settings-check-claude-code"]'),
+      ).toBeNull();
     });
   });
 
@@ -963,7 +1091,10 @@ describe('SettingsComponent security copy', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateStub },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -1014,7 +1145,9 @@ describe('SettingsComponent security copy', () => {
     expect(builtIn.textContent.replace(/\s+/g, ' ')).toContain(
       'Credentials go straight from this machine to your provider. No proxies, no Ptah servers.',
     );
-    expect(builtIn.querySelector('strong')?.textContent).toBe('Runs 100% locally');
+    expect(builtIn.querySelector('strong')?.textContent).toBe(
+      'Runs 100% locally',
+    );
     expect(builtIn.className).toContain('text-xs');
     expect(builtIn.querySelector('p')?.className).not.toContain('truncate');
     // The text is visible in full, so no title repeats it (a title is not reachable by keyboard or touch).
@@ -1040,6 +1173,10 @@ describe('SettingsComponent security copy', () => {
     expect(warning?.hasAttribute('header-band')).toBe(true);
     expect(
       warning?.classList.contains('[@container(min-width:640px)]:hidden'),
+    ).toBe(true);
+    // A compact detail view hides the layout's nav footer even in a wide container.
+    expect(
+      warning?.classList.contains("[[data-compact-detail='true']_&]:!block"),
     ).toBe(true);
     expect(warning?.hasAttribute('data-testid')).toBe(false);
     expect(warning?.querySelector('code')?.textContent?.trim()).toBe(
@@ -1126,7 +1263,10 @@ describe('SettingsComponent deferred tabs', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateFake() },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },
@@ -1388,7 +1528,10 @@ describe('SettingsComponent deep-linked provider request', () => {
         ...provideSurfaceRouterTesting(),
         AppStateManager,
         { provide: AuthStateService, useValue: authStateStub },
-        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: VSCodeService,
+          useValue: { isElectron: false, isAvailableRemotely: () => true },
+        },
         {
           provide: ClaudeRpcService,
           useValue: { call: jest.fn().mockResolvedValue(undefined) },

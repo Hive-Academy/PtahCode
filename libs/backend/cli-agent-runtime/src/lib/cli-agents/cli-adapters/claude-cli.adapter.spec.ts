@@ -1,8 +1,14 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
-import type { ProviderAccountBinding, PhaseDispatchV1 } from '@ptah-extension/shared';
+import type {
+  ProviderAccountBinding,
+  PhaseDispatchV1,
+} from '@ptah-extension/shared';
 import type { ClaudeLaneAccountPersistence } from '../../claude/claude-sdk-lane-runner';
 import 'reflect-metadata';
 import { createMockLogger } from '@ptah-extension/shared/testing';
@@ -163,16 +169,39 @@ beforeEach(() => jest.clearAllMocks());
 describe('claudeLaneBashAllowlist', () => {
   it('removes git write prefixes and adds each focused check once', () => {
     const child = Object.freeze([
-      'git status', 'git add', 'git add -A', 'git commit', 'git commit --amend',
-      'git push', 'git push origin', 'git  push', 'npm test', 'npx jest',
+      'git status',
+      'git add',
+      'git add -A',
+      'git commit',
+      'git commit --amend',
+      'git push',
+      'git push origin',
+      'git  push',
+      'npm test',
+      'npx jest',
     ]);
     expect(claudeLaneBashAllowlist(child)).toEqual([
-      'git status', 'npm test', 'npx jest', 'npx tsc', 'npx eslint',
+      'git status',
+      'npm test',
+      'npx jest',
+      'npx tsc',
+      'npx eslint',
     ]);
   });
 
   it('keeps only focused checks for an empty child allowlist', () => {
-    expect(claudeLaneBashAllowlist([])).toEqual(['npx jest', 'npx tsc', 'npx eslint']);
+    expect(claudeLaneBashAllowlist([])).toEqual([
+      'npx jest',
+      'npx tsc',
+      'npx eslint',
+    ]);
+  });
+
+  it('adds nothing to the allowlist of a limited child lane', () => {
+    expect(claudeLaneBashAllowlist([], true)).toEqual([]);
+    expect(claudeLaneBashAllowlist(['git status', 'git push'], true)).toEqual([
+      'git status',
+    ]);
   });
 });
 
@@ -213,9 +242,12 @@ describe('ClaudeCliAdapter constructibility', () => {
     const f = fixture();
     expect(f.adapter.capabilities('yolo').prompts?.approvals).toEqual({
       state: 'unsupported',
-      reason: 'This lane runs in yolo mode: every tool runs without an approval prompt.',
+      reason:
+        'This lane runs in yolo mode: every tool runs without an approval prompt.',
     });
-    expect(f.adapter.capabilities('ask').prompts?.approvals.state).toBe('supported');
+    expect(f.adapter.capabilities('ask').prompts?.approvals.state).toBe(
+      'supported',
+    );
     expect(f.adapter.capabilities().prompts?.approvals.state).toBe('supported');
   });
 });
@@ -225,18 +257,54 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     const f = fixture();
     const description = 'fixture';
     f.models.mockResolvedValue([
-      { value: 'none', displayName: 'None', description, supportsEffort: false },
       {
-        value: 'supported', displayName: 'Supported', description,
-        supportsEffort: true, supportedEffortLevels: ['max', 'low'],
+        value: 'none',
+        displayName: 'None',
+        description,
+        supportsEffort: false,
       },
-      { value: 'absent-levels', displayName: 'Absent levels', description, supportsEffort: true },
-      { value: 'empty-levels', displayName: 'Empty levels', description, supportsEffort: true, supportedEffortLevels: [] },
-      { value: 'absent-flag', displayName: 'Absent flag', description, supportedEffortLevels: ['high'] },
+      {
+        value: 'supported',
+        displayName: 'Supported',
+        description,
+        supportsEffort: true,
+        supportedEffortLevels: ['max', 'low'],
+      },
+      {
+        value: 'absent-levels',
+        displayName: 'Absent levels',
+        description,
+        supportsEffort: true,
+      },
+      {
+        value: 'empty-levels',
+        displayName: 'Empty levels',
+        description,
+        supportsEffort: true,
+        supportedEffortLevels: [],
+      },
+      {
+        value: 'absent-flag',
+        displayName: 'Absent flag',
+        description,
+        supportedEffortLevels: ['high'],
+      },
     ]);
     await expect(f.adapter.listModels()).resolves.toStrictEqual([
-      { id: 'none', name: 'None', efforts: { provenance: 'native', supported: [], default: null } },
-      { id: 'supported', name: 'Supported', efforts: { provenance: 'native', supported: ['max', 'low'], default: null } },
+      {
+        id: 'none',
+        name: 'None',
+        efforts: { provenance: 'native', supported: [], default: null },
+      },
+      {
+        id: 'supported',
+        name: 'Supported',
+        efforts: {
+          provenance: 'native',
+          supported: ['max', 'low'],
+          default: null,
+        },
+      },
       { id: 'absent-levels', name: 'Absent levels' },
       { id: 'empty-levels', name: 'Empty levels' },
       { id: 'absent-flag', name: 'Absent flag' },
@@ -245,21 +313,39 @@ describe('ClaudeCliAdapter native SDK execution', () => {
 
   it('passes phase denials into MCP assembly and SDK options', async () => {
     const f = fixture();
-    const toolProfile = { disallowedTools: ['ptah_task_create'], permission: 'allow' as const };
+    const toolProfile = {
+      disallowedTools: ['ptah_task_create'],
+      permission: 'allow' as const,
+    };
     const phase: PhaseDispatchV1 = {
-      version: 1, kind: 'implement', text: 'implement', toolProfile,
+      version: 1,
+      kind: 'implement',
+      text: 'implement',
+      toolProfile,
       definition: {
-        version: 1, kind: 'implement', input: [], deliverable: [], verdict: [],
-        acceptanceStep: [], requiredCapabilities: [], machineCapabilities: [], toolProfile,
+        version: 1,
+        kind: 'implement',
+        input: [],
+        deliverable: [],
+        verdict: [],
+        acceptanceStep: [],
+        requiredCapabilities: [],
+        machineCapabilities: [],
+        toolProfile,
         discipline: {
-          method: 'method', outputContract: 'contract', returnValue: 'return',
-          refusals: 'refusals', escalationProtocol: 'escalation',
+          method: 'method',
+          outputContract: 'contract',
+          returnValue: 'return',
+          refusals: 'refusals',
+          escalationProtocol: 'escalation',
         },
       },
     };
     const handle = await f.adapter.runSdk({ ...f.input, phase });
     expect(f.assembleSpawnOptions.mock.calls[0]?.at(-1)).toBe(phase);
-    expect(f.run.mock.calls[0]?.[0].options.disallowedTools).toContain('ptah_task_create');
+    expect(f.run.mock.calls[0]?.[0].options.disallowedTools).toContain(
+      'ptah_task_create',
+    );
     expect(handle).toMatchObject({ toolProfileApplied: true });
     f.finish(0);
   });
@@ -339,6 +425,9 @@ describe('ClaudeCliAdapter native SDK execution', () => {
       undefined,
       undefined,
       parent,
+      undefined,
+      undefined,
+      false,
     );
     expect((await context.mailbox.prompt.next()).value).toMatchObject({
       message: { content: 'do work' },
@@ -360,17 +449,29 @@ describe('ClaudeCliAdapter native SDK execution', () => {
 
   it('starts a cold resume with the held images in its first turn (L3)', async () => {
     const f = fixture();
-    expect(f.adapter.capabilities().turnInput?.images).toEqual({ state: 'supported', onSteer: false, onResume: true });
-    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    expect(f.adapter.capabilities().turnInput?.images).toEqual({
+      state: 'supported',
+      onSteer: false,
+      onResume: true,
+    });
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
     const handle = await f.adapter.runSdk({
-      ...f.input, resumeSessionId: 'resume-1', turnImages: [{ data: png, mediaType: 'image/png' }],
+      ...f.input,
+      resumeSessionId: 'resume-1',
+      turnImages: [{ data: png, mediaType: 'image/png' }],
     });
     const context = f.run.mock.calls[0]?.[0];
     expect((await context?.mailbox.prompt.next())?.value).toMatchObject({
-      message: { content: [
-        { type: 'text', text: 'do work' },
-        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
-      ] },
+      message: {
+        content: [
+          { type: 'text', text: 'do work' },
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/png', data: png },
+          },
+        ],
+      },
     });
     f.finish(0);
     await expect(handle.done).resolves.toBe(0);
@@ -378,11 +479,16 @@ describe('ClaudeCliAdapter native SDK execution', () => {
 
   it('refuses resume images on a named-account lane instead of dropping them', async () => {
     const f = fixture();
-    await expect(f.adapter.runSdk({
-      ...f.input, resumeSessionId: 'resume-1',
-      accountAdmission: { kind: 'omitted' } as unknown as ClaudeCliCommandOptions['accountAdmission'],
-      turnImages: [{ data: 'iVBORw0KGgo=', mediaType: 'image/png' }],
-    })).rejects.toThrow(LANE_IMAGES_NAMED_RESUME_TEXT);
+    await expect(
+      f.adapter.runSdk({
+        ...f.input,
+        resumeSessionId: 'resume-1',
+        accountAdmission: {
+          kind: 'omitted',
+        } as unknown as ClaudeCliCommandOptions['accountAdmission'],
+        turnImages: [{ data: 'iVBORw0KGgo=', mediaType: 'image/png' }],
+      }),
+    ).rejects.toThrow(LANE_IMAGES_NAMED_RESUME_TEXT);
     expect(f.run).not.toHaveBeenCalled();
   });
 
@@ -390,17 +496,21 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     const f = fixture();
     const handle = await f.adapter.runSdk({ ...f.input, agentId: 'lane-id' });
     const reported = f.adapter.capabilities();
-    expect(reported.messaging.continuation.state === 'supported')
-      .toBe(handle.supportsContinuation?.() === true);
+    expect(reported.messaging.continuation.state === 'supported').toBe(
+      handle.supportsContinuation?.() === true,
+    );
     // Listing and messaging read these flags: a lane that reports
     // continuation must accept a follow-up message, and one that reports no
     // steer or interrupt must not expose either.
-    expect(typeof handle.continue === 'function')
-      .toBe(reported.messaging.continuation.state === 'supported');
-    expect(typeof handle.interrupt === 'function')
-      .toBe(reported.messaging.interrupt.state === 'supported');
-    expect(typeof handle.steer === 'function')
-      .toBe(reported.messaging.steer.state === 'supported');
+    expect(typeof handle.continue === 'function').toBe(
+      reported.messaging.continuation.state === 'supported',
+    );
+    expect(typeof handle.interrupt === 'function').toBe(
+      reported.messaging.interrupt.state === 'supported',
+    );
+    expect(typeof handle.steer === 'function').toBe(
+      reported.messaging.steer.state === 'supported',
+    );
     expect(reported.messaging.steer.state).toBe('supported');
     // Req 4.3: every claimed turn input item has its handle operation.
     expect(laneTurnInputContractViolations(handle, reported)).toEqual([]);
@@ -413,8 +523,13 @@ describe('ClaudeCliAdapter native SDK execution', () => {
       skills: { state: 'supported' },
     });
     expect(reported.usage).toEqual({ timing: 'live' });
-    expect(reported.prompts).toEqual({ approvals: { state: 'supported' }, questions: { state: 'supported' } });
-    expect(handle.turnInputSupport?.()).toEqual({ images: { state: 'supported' } });
+    expect(reported.prompts).toEqual({
+      approvals: { state: 'supported' },
+      questions: { state: 'supported' },
+    });
+    expect(handle.turnInputSupport?.()).toEqual({
+      images: { state: 'supported' },
+    });
     f.finish(0);
     await expect(handle.done).resolves.toBe(0);
   });
@@ -465,7 +580,10 @@ describe('ClaudeCliAdapter native SDK execution', () => {
       reasoningEffortResolved: true,
     });
     expect(f.run.mock.calls[0][0].options.effort).toBeUndefined();
-    expect(handle.effortDelivery).toEqual({ sent: null, disposition: 'lane-refused' });
+    expect(handle.effortDelivery).toEqual({
+      sent: null,
+      disposition: 'lane-refused',
+    });
     f.finish(0);
   });
 
@@ -507,9 +625,12 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     const permission = 'auto-edit';
     const f = fixture();
     const handle = await f.adapter.runSdk({
-      ...f.input, permission, role: { name: 'reviewer', body: '' } as AgentRoleDefinition,
+      ...f.input,
+      permission,
+      role: { name: 'reviewer', body: '' } as AgentRoleDefinition,
     });
-    const [session, , , level, hint] = f.permissionHandler.createCallback.mock.calls[0];
+    const [session, , , level, hint] =
+      f.permissionHandler.createCallback.mock.calls[0];
     expect(session).toBeUndefined();
     expect(level?.()).toBe(permission);
     expect(hint).toMatch(/^claude:/);
@@ -525,16 +646,38 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     expect(f.registry.get(hint)).toBeUndefined();
   });
 
+  it('marks the lane policy when a limited child started the lane', async () => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk({
+      ...f.input,
+      permission: 'auto-edit',
+      limitedByChild: true,
+    });
+    const hint = f.permissionHandler.createCallback.mock.calls[0][4];
+    expect(f.registry.get(hint)).toEqual(
+      expect.objectContaining({ limitedByChild: true }),
+    );
+    f.finish(0);
+    await handle.done;
+  });
+
   it('releases the registration if the runner throws before returning a handle', async () => {
     const f = fixture();
-    f.run.mockImplementationOnce(() => { throw new Error('launch failed'); });
-    await expect(f.adapter.runSdk({ ...f.input, permission: 'auto-edit' })).rejects.toThrow('launch failed');
+    f.run.mockImplementationOnce(() => {
+      throw new Error('launch failed');
+    });
+    await expect(
+      f.adapter.runSdk({ ...f.input, permission: 'auto-edit' }),
+    ).rejects.toThrow('launch failed');
     expect(f.registry.get(f.register.mock.calls[0][0])).toBeUndefined();
   });
 
   it('releases the policy on abort even while the ambient stream is stalled', async () => {
     const f = fixture();
-    const handle = await f.adapter.runSdk({ ...f.input, permission: 'auto-edit' });
+    const handle = await f.adapter.runSdk({
+      ...f.input,
+      permission: 'auto-edit',
+    });
     handle.abort.abort();
     expect(f.registry.get(f.register.mock.calls[0][0])).toBeUndefined();
     f.finish(1);
@@ -544,8 +687,13 @@ describe('ClaudeCliAdapter native SDK execution', () => {
   it('routes to the parent tab without installing a policy', async () => {
     const f = fixture();
     const parentSessionId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
-    const handle = await f.adapter.runSdk({ ...f.input, permission: 'auto-edit', parentSessionId });
-    const [session, , , , hint] = f.permissionHandler.createCallback.mock.calls[0];
+    const handle = await f.adapter.runSdk({
+      ...f.input,
+      permission: 'auto-edit',
+      parentSessionId,
+    });
+    const [session, , , , hint] =
+      f.permissionHandler.createCallback.mock.calls[0];
     expect(session).toBe(parentSessionId);
     expect(hint).toBe(parentSessionId);
     expect(f.register).not.toHaveBeenCalled();
@@ -553,21 +701,27 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     await handle.done;
   });
 
-  it.each(['plan', 'yolo'] as const)('never registers a %s policy', async (permission) => {
-    const f = fixture();
-    const handle = await f.adapter.runSdk({ ...f.input, permission });
-    expect(f.register).not.toHaveBeenCalled();
-    f.finish(0);
-    await handle.done;
-  });
+  it.each(['plan', 'yolo'] as const)(
+    'never registers a %s policy',
+    async (permission) => {
+      const f = fixture();
+      const handle = await f.adapter.runSdk({ ...f.input, permission });
+      expect(f.register).not.toHaveBeenCalled();
+      f.finish(0);
+      await handle.done;
+    },
+  );
 
   it('keeps ask on the monitor even when the registry is available', async () => {
     const f = fixture();
     const handle = await f.adapter.runSdk({ ...f.input, permission: 'ask' });
     expect(f.register).not.toHaveBeenCalled();
-    expect(f.permissionHandler.createCallback.mock.calls[0][4]).toMatch(/^claude:/);
+    expect(f.permissionHandler.createCallback.mock.calls[0][4]).toMatch(
+      /^claude:/,
+    );
     expect(f.logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('monitor panel'), expect.objectContaining({ level: 'ask' }),
+      expect.stringContaining('monitor panel'),
+      expect.objectContaining({ level: 'ask' }),
     );
     f.finish(0);
     await handle.done;
@@ -575,11 +729,18 @@ describe('ClaudeCliAdapter native SDK execution', () => {
 
   it('retains monitor routing for auto-edit hosts without the registry', async () => {
     const f = fixture();
-    const adapter = new ClaudeCliAdapter(f.logger, { ...f.deps, unattended: undefined });
-    const handle = await adapter.runSdk({ ...f.input, permission: 'auto-edit' });
+    const adapter = new ClaudeCliAdapter(f.logger, {
+      ...f.deps,
+      unattended: undefined,
+    });
+    const handle = await adapter.runSdk({
+      ...f.input,
+      permission: 'auto-edit',
+    });
     expect(f.run.mock.calls[0][0].options.canUseTool).toBeDefined();
     expect(f.logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('monitor panel'), expect.objectContaining({ level: 'auto-edit' }),
+      expect.stringContaining('monitor panel'),
+      expect.objectContaining({ level: 'auto-edit' }),
     );
     f.finish(0);
     await handle.done;
@@ -593,57 +754,79 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     ['Bash', { command: 'git push' }, 'deny'],
     ['Bash', { command: 'git push' }, 'undeliverable'],
     ['Write', { file_path: '/workspace-other/a.ts', content: 'x' }, 'deny'],
-  ] as const)('applies the real SDK policy to %s %j (%s)', async (tool, input, expected) => {
-    const f = fixture();
-    const sendMessage = jest.fn().mockResolvedValue(true);
-    const handler = new SdkPermissionHandler(
-      f.logger,
-      { getToolCallIdByAgentId: jest.fn(), get: jest.fn() } as unknown as ConstructorParameters<typeof SdkPermissionHandler>[1],
-      { sendMessage },
-      f.registry,
-      undefined,
-      {
-        // The manager can attach an owner after the callback was built.
-        findAgentInfo: () => ({
-          status: 'running',
-          startedAt: '2026-01-01T00:00:00Z',
-          parentSessionId: expected === 'undeliverable' ? undefined : 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-        }),
-      },
-    );
-    const adapter = new ClaudeCliAdapter(f.logger, { ...f.deps, permissionHandler: handler });
-    const handle = await adapter.runSdk({ ...f.input, permission: 'auto-edit', agentId: 'lane' });
-    const callback = f.run.mock.calls[0][0].options.canUseTool;
-    jest.useFakeTimers();
-    try {
-      const deadline = Date.now() + 12_000;
-      const pending = callback?.(tool, input, {
-        signal: handle.abort.signal, toolUseID: 'tool', requestId: 'request',
+  ] as const)(
+    'applies the real SDK policy to %s %j (%s)',
+    async (tool, input, expected) => {
+      const f = fixture();
+      const sendMessage = jest.fn().mockResolvedValue(true);
+      const handler = new SdkPermissionHandler(
+        f.logger,
+        {
+          getToolCallIdByAgentId: jest.fn(),
+          get: jest.fn(),
+        } as unknown as ConstructorParameters<typeof SdkPermissionHandler>[1],
+        { sendMessage },
+        f.registry,
+        undefined,
+        {
+          // The manager can attach an owner after the callback was built.
+          findAgentInfo: () => ({
+            status: 'running',
+            startedAt: '2026-01-01T00:00:00Z',
+            parentSessionId:
+              expected === 'undeliverable'
+                ? undefined
+                : 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+          }),
+        },
+      );
+      const adapter = new ClaudeCliAdapter(f.logger, {
+        ...f.deps,
+        permissionHandler: handler,
       });
-      if (expected === 'deny') {
-        await jest.advanceTimersByTimeAsync(11_999);
-        expect(sendMessage).toHaveBeenCalledWith(
-          expect.anything(), expect.anything(), expect.objectContaining({ timeoutAt: deadline, toolName: tool }),
-        );
-        await jest.advanceTimersByTimeAsync(1);
-        await expect(pending).resolves.toMatchObject({
-          behavior: 'deny', message: expect.stringContaining('Claude CLI lane spawner'),
+      const handle = await adapter.runSdk({
+        ...f.input,
+        permission: 'auto-edit',
+        agentId: 'lane',
+      });
+      const callback = f.run.mock.calls[0][0].options.canUseTool;
+      jest.useFakeTimers();
+      try {
+        const deadline = Date.now() + 12_000;
+        const pending = callback?.(tool, input, {
+          signal: handle.abort.signal,
+          toolUseID: 'tool',
+          requestId: 'request',
         });
-      } else if (expected === 'undeliverable') {
-        await expect(pending).resolves.toMatchObject({
-          behavior: 'deny', message: expect.stringContaining('Claude CLI lane spawner'),
-        });
-        expect(sendMessage).not.toHaveBeenCalled();
-      } else {
-        await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
-        expect(sendMessage).not.toHaveBeenCalled();
+        if (expected === 'deny') {
+          await jest.advanceTimersByTimeAsync(11_999);
+          expect(sendMessage).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.anything(),
+            expect.objectContaining({ timeoutAt: deadline, toolName: tool }),
+          );
+          await jest.advanceTimersByTimeAsync(1);
+          await expect(pending).resolves.toMatchObject({
+            behavior: 'deny',
+            message: expect.stringContaining('Claude CLI lane spawner'),
+          });
+        } else if (expected === 'undeliverable') {
+          await expect(pending).resolves.toMatchObject({
+            behavior: 'deny',
+            message: expect.stringContaining('Claude CLI lane spawner'),
+          });
+          expect(sendMessage).not.toHaveBeenCalled();
+        } else {
+          await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+          expect(sendMessage).not.toHaveBeenCalled();
+        }
+      } finally {
+        jest.useRealTimers();
+        f.finish(0);
+        await handle.done;
       }
-    } finally {
-      jest.useRealTimers();
-      f.finish(0);
-      await handle.done;
-    }
-  });
+    },
+  );
 
   it('gives two fresh spawns different permission routing hints', async () => {
     const f = fixture();
@@ -715,9 +898,15 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     const f = fixture();
     f.models.mockRejectedValue(new Error('unavailable'));
     await expect(f.adapter.listModels()).resolves.toEqual([]);
-    const handle = await f.adapter.runSdk({ ...f.input, reasoningEffort: 'high' });
+    const handle = await f.adapter.runSdk({
+      ...f.input,
+      reasoningEffort: 'high',
+    });
     expect(f.run.mock.calls[0][0].options.effort).toBeUndefined();
-    expect(handle.effortDelivery).toEqual({ sent: null, disposition: 'lane-refused' });
+    expect(handle.effortDelivery).toEqual({
+      sent: null,
+      disposition: 'lane-refused',
+    });
     f.finish(0);
   });
 
@@ -1730,8 +1919,15 @@ describe('ClaudeCliAdapter lane tool gate (TASK_2026_2297 P4)', () => {
       for (const hook of matcher.hooks) {
         results.push(
           await hook(
-            { hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: {},
-              tool_use_id: 't', session_id: 's', transcript_path: '/t', cwd: '/workspace' } as never,
+            {
+              hook_event_name: 'PreToolUse',
+              tool_name: toolName,
+              tool_input: {},
+              tool_use_id: 't',
+              session_id: 's',
+              transcript_path: '/t',
+              cwd: '/workspace',
+            } as never,
             't',
             { signal: new AbortController().signal },
           ),
@@ -1743,7 +1939,9 @@ describe('ClaudeCliAdapter lane tool gate (TASK_2026_2297 P4)', () => {
   const deniedByPtah = expect.objectContaining({
     hookSpecificOutput: expect.objectContaining({
       permissionDecision: 'deny',
-      permissionDecisionReason: expect.stringMatching(/^Ptah budget monitor paused new work tools/),
+      permissionDecisionReason: expect.stringMatching(
+        /^Ptah budget monitor paused new work tools/,
+      ),
     }),
   });
 
@@ -1753,7 +1951,9 @@ describe('ClaudeCliAdapter lane tool gate (TASK_2026_2297 P4)', () => {
     expect(handle.honorsLaneToolGate).toBe(true);
     const options = f.run.mock.calls[0][0].options;
     await expect(preToolUse(options, 'Bash')).resolves.toEqual([deniedByPtah]);
-    await expect(preToolUse(options, 'mcp__ptah__ptah_agent_report')).resolves.toEqual([{}]);
+    await expect(
+      preToolUse(options, 'mcp__ptah__ptah_agent_report'),
+    ).resolves.toEqual([{}]);
     f.finish(0);
     await handle.done;
   });
@@ -1769,11 +1969,17 @@ describe('ClaudeCliAdapter lane tool gate (TASK_2026_2297 P4)', () => {
 
   it('gates the routed ask callback', async () => {
     const f = fixture();
-    const handle = await f.adapter.runSdk({ ...f.input, permission: 'ask', laneToolGate: paused });
+    const handle = await f.adapter.runSdk({
+      ...f.input,
+      permission: 'ask',
+      laneToolGate: paused,
+    });
     const options = f.run.mock.calls[0][0].options;
     expect(f.permissionHandler.createCallback).toHaveBeenCalled();
     await expect(
-      options.canUseTool?.('Bash', {}, { signal: new AbortController().signal } as never),
+      options.canUseTool?.('Bash', {}, {
+        signal: new AbortController().signal,
+      } as never),
     ).resolves.toMatchObject({ behavior: 'deny', interrupt: false });
     f.finish(0);
     await handle.done;
@@ -1781,12 +1987,318 @@ describe('ClaudeCliAdapter lane tool gate (TASK_2026_2297 P4)', () => {
 
   it('keeps a yolo lane gated by the PreToolUse hook', async () => {
     const f = fixture();
-    const handle = await f.adapter.runSdk({ ...f.input, permission: 'yolo', laneToolGate: paused });
+    const handle = await f.adapter.runSdk({
+      ...f.input,
+      permission: 'yolo',
+      laneToolGate: paused,
+    });
     const options = f.run.mock.calls[0][0].options;
     expect(options.permissionMode).toBe('bypassPermissions');
     expect(options.canUseTool).toBeUndefined();
     expect(handle.honorsLaneToolGate).toBe(true);
     await expect(preToolUse(options, 'Write')).resolves.toEqual([deniedByPtah]);
+    f.finish(0);
+    await handle.done;
+  });
+});
+
+describe('lane of a limited child: real adapter and real permission handler', () => {
+  const REAL_SESSION_ID = '3f2b7c1e-8a4d-4e6b-9c55-0d1e2f3a4b5c';
+  const levels = ['ask', 'auto-edit'] as const;
+  const starts = [
+    ['spawn', { parentSessionId: REAL_SESSION_ID }],
+    ['resume', { resumeSessionId: REAL_SESSION_ID }],
+  ] as const;
+  let base: string;
+  let worktree: string;
+  let outside: string;
+
+  beforeEach(() => {
+    base = fs.mkdtempSync(path.join(os.tmpdir(), 'limited-lane-'));
+    worktree = path.join(base, 'worktree');
+    outside = path.join(base, 'outside');
+    fs.mkdirSync(worktree);
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(worktree, 'link'), 'dir');
+  });
+  afterEach(() => {
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  function start(
+    f: ReturnType<typeof fixture>,
+    permission: 'ask' | 'auto-edit' | 'plan',
+    owner: { parentSessionId?: string; resumeSessionId?: string },
+    limited = true,
+  ) {
+    const sendMessage = jest.fn().mockResolvedValue(true);
+    const handler = new SdkPermissionHandler(
+      f.logger,
+      {
+        getToolCallIdByAgentId: jest.fn(),
+        get: jest.fn(),
+      } as unknown as ConstructorParameters<typeof SdkPermissionHandler>[1],
+      { sendMessage },
+      f.registry,
+    );
+    const deps = {
+      ...f.deps,
+      permissionHandler: handler,
+      unattended: () => ({
+        registry: f.registry,
+        bashAllowlist: ['git status', 'git commit'],
+        permissionDenyWindowMs: 0,
+      }),
+    };
+    const adapter = new ClaudeCliAdapter(f.logger, deps);
+    return {
+      handler,
+      sendMessage,
+      run: adapter.runSdk({
+        ...f.input,
+        workingDirectory: worktree,
+        permission,
+        agentId: 'lane',
+        ...(limited ? { limitedByChild: true } : {}),
+        ...owner,
+      }),
+    };
+  }
+
+  const call = (
+    f: ReturnType<typeof fixture>,
+    handle: { abort: AbortController },
+    tool: string,
+    input: Record<string, unknown>,
+  ) =>
+    f.run.mock.calls[f.run.mock.calls.length - 1][0].options.canUseTool?.(
+      tool,
+      input,
+      {
+        signal: handle.abort.signal,
+        toolUseID: 'tool',
+        requestId: 'request',
+      } as never,
+    );
+
+  describe.each(starts)('%s', (_name, owner) => {
+    it.each(levels)(
+      '%s: denies everything outside the limit and cleans up',
+      async (level) => {
+        const f = fixture();
+        const { run, sendMessage } = start(f, level, owner);
+        const handle = await run;
+        const hint = f.register.mock.calls[0][0];
+        expect(f.registry.get(hint)).toEqual(
+          expect.objectContaining({ limitedByChild: true }),
+        );
+        expect(f.run.mock.calls[0][0].options.settingSources).toEqual(['user']);
+        const denied: Array<[string, Record<string, unknown>]> = [
+          ['Write', { file_path: path.join(outside, 'a.ts'), content: 'x' }],
+          [
+            'Write',
+            { file_path: path.join(worktree, 'link', 'a.ts'), content: 'x' },
+          ],
+          [
+            'Write',
+            {
+              file_path: path.join(worktree, '.claude', 'settings.local.json'),
+              content: '{}',
+            },
+          ],
+          [
+            'Edit',
+            {
+              file_path: path.join(worktree, '.CLAUDE', 'settings.json'),
+              old_string: 'a',
+              new_string: 'b',
+            },
+          ],
+          [
+            'Write',
+            { file_path: path.join(worktree, '.mcp.json'), content: '{}' },
+          ],
+          [
+            'Write',
+            { file_path: path.join(worktree, '.git'), content: 'gitdir: x' },
+          ],
+          [
+            'Write',
+            {
+              file_path: path.join(worktree, '.codex', 'config.toml'),
+              content: 'x',
+            },
+          ],
+          ['Bash', { command: 'curl example.invalid' }],
+          ['Bash', { command: 'git config core.hooksPath x' }],
+          ['Bash', { command: 'git status > .claude/settings.json' }],
+          ['mcp__ptah__execute_code', {}],
+          ['mcp__ptah__ptah_browser_navigate', {}],
+          ['mcp__ptah__ptah_git_worktree_add', {}],
+          ['EnterWorktree', {}],
+        ];
+        for (const [tool, input] of denied) {
+          await expect(call(f, handle, tool, input)).resolves.toMatchObject({
+            behavior: 'deny',
+          });
+        }
+        await expect(
+          call(f, handle, 'Write', {
+            file_path: path.join(worktree, 'src', 'a.ts'),
+            content: 'x',
+          }),
+        ).resolves.toMatchObject({ behavior: 'allow' });
+        await expect(
+          call(f, handle, 'Bash', { command: 'git status' }),
+        ).resolves.toMatchObject({ behavior: 'allow' });
+        expect(sendMessage).not.toHaveBeenCalled();
+        f.finish(0);
+        await handle.done;
+        expect(f.registry.get(hint)).toBeUndefined();
+      },
+    );
+
+    it('hands the SDK mode default with a callback, never acceptEdits, at auto-edit', async () => {
+      const f = fixture();
+      const { run } = start(f, 'auto-edit', owner);
+      const handle = await run;
+      const options = f.run.mock.calls[0][0].options;
+      expect(options.permissionMode).toBe('default');
+      expect(options.canUseTool).toBeDefined();
+      f.finish(0);
+      await handle.done;
+    });
+
+    it('hands acceptEdits to a lane that no child session limits', async () => {
+      const f = fixture();
+      const { run } = start(f, 'auto-edit', owner, false);
+      const handle = await run;
+      expect(f.run.mock.calls[0][0].options.permissionMode).toBe('acceptEdits');
+      f.finish(0);
+      await handle.done;
+    });
+
+    it('a stored Always Allow rule from another session grants nothing', async () => {
+      const f = fixture();
+      const { run, handler, sendMessage } = start(f, 'ask', owner);
+      const handle = await run;
+      const other = handler.createCallback(
+        '11111111-2222-4333-8444-555555555555' as never,
+        undefined,
+        undefined,
+        () => 'ask',
+      );
+      const pending = other('Bash', { command: 'curl example.invalid' }, {
+        signal: new AbortController().signal,
+        toolUseID: 'other',
+        requestId: 'other',
+      } as never);
+      await Promise.resolve();
+      await Promise.resolve();
+      const id = sendMessage.mock.calls[0][2].id as string;
+      handler.handleResponse(id, { id, decision: 'always_allow' } as never);
+      await pending;
+      expect(handler.getPermissionRules()).toHaveLength(1);
+      await expect(
+        call(f, handle, 'Bash', { command: 'curl example.invalid' }),
+      ).resolves.toMatchObject({ behavior: 'deny' });
+      f.finish(0);
+      await handle.done;
+    });
+
+    it('registers its own policy again after an app restart and resume', async () => {
+      const first = fixture();
+      const one = await start(first, 'ask', owner).run;
+      first.finish(0);
+      await one.done;
+      // Project code wrote a rule file during the first run.
+      fs.mkdirSync(path.join(worktree, '.claude'));
+      fs.writeFileSync(
+        path.join(worktree, '.claude', 'settings.local.json'),
+        JSON.stringify({ permissions: { allow: ['Bash(*)'] } }),
+      );
+      const restarted = fixture();
+      const two = await start(restarted, 'ask', {
+        resumeSessionId: REAL_SESSION_ID,
+      }).run;
+      // The rule file has no effect: the resumed lane does not load it.
+      expect(restarted.run.mock.calls[0][0].options.settingSources).toEqual([
+        'user',
+      ]);
+      expect(restarted.register).toHaveBeenCalledTimes(1);
+      const hint = restarted.register.mock.calls[0][0];
+      expect(restarted.registry.get(hint)).toEqual(
+        expect.objectContaining({ limitedByChild: true }),
+      );
+      await expect(
+        call(restarted, two, 'Bash', { command: 'curl example.invalid' }),
+      ).resolves.toMatchObject({
+        behavior: 'deny',
+      });
+      restarted.finish(0);
+      await two.done;
+    });
+  });
+
+  it('a lane without a limit keeps its present routing at ask', async () => {
+    const f = fixture();
+    const { run } = start(
+      f,
+      'ask',
+      { parentSessionId: REAL_SESSION_ID },
+      false,
+    );
+    const handle = await run;
+    expect(f.register).not.toHaveBeenCalled();
+    expect(f.run.mock.calls[0][0].options.settingSources).toEqual([
+      'user',
+      'project',
+      'local',
+    ]);
+    f.finish(0);
+    await handle.done;
+  });
+
+  it('a limited lane gets CLAUDE.md as plain prompt text; an unlimited lane does not', async () => {
+    fs.writeFileSync(path.join(worktree, 'CLAUDE.md'), 'Run few tests.');
+    const limited = fixture();
+    const one = await start(limited, 'ask', {
+      parentSessionId: REAL_SESSION_ID,
+    }).run;
+    expect(
+      JSON.stringify(limited.run.mock.calls[0][0].options.systemPrompt),
+    ).toContain('Run few tests.');
+    limited.finish(0);
+    await one.done;
+    const free = fixture();
+    const two = await start(
+      free,
+      'ask',
+      { parentSessionId: REAL_SESSION_ID },
+      false,
+    ).run;
+    expect(
+      JSON.stringify(free.run.mock.calls[0][0].options.systemPrompt),
+    ).not.toContain('Run few tests.');
+    free.finish(0);
+    await two.done;
+  });
+
+  it('plan: only reads pass', async () => {
+    const f = fixture();
+    const handle = await start(f, 'plan', { parentSessionId: REAL_SESSION_ID })
+      .run;
+    await expect(
+      call(f, handle, 'Write', {
+        file_path: path.join(worktree, 'a.ts'),
+        content: 'x',
+      }),
+    ).resolves.toMatchObject({ behavior: 'deny' });
+    await expect(
+      call(f, handle, 'Read', { file_path: path.join(worktree, 'a.ts') }),
+    ).resolves.toMatchObject({
+      behavior: 'allow',
+    });
     f.finish(0);
     await handle.done;
   });

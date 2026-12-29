@@ -78,14 +78,23 @@ import {
   classifyInterruptedResult,
   type ResultUserMessageIdentity,
 } from './session-lifecycle/interrupted-result';
-import { SessionStreamPump } from './session-lifecycle/session-stream-pump.service';
+import {
+  SessionStreamPump,
+  type BotTurnDispatchListener,
+} from './session-lifecycle/session-stream-pump.service';
 import {
   SessionQueryExecutor,
   type CompactionCoordinatorSink,
   type SubagentBudgetSink,
 } from './session-lifecycle/session-query-executor.service';
-import type { ContextUsageReading, IContextUsagePort } from './compaction/context-usage.port';
-import { SessionControl } from './session-lifecycle/session-control.service';
+import type {
+  ContextUsageReading,
+  IContextUsagePort,
+} from './compaction/context-usage.port';
+import {
+  SessionControl,
+  type EndSessionOutcome,
+} from './session-lifecycle/session-control.service';
 import { isRootBusy } from './session-lifecycle/root-quiet';
 import { SessionBudgetService } from './session-budget/session-budget.service';
 import type { AgentNoticeCallbackRegistry } from './agent-notice-callback-registry';
@@ -94,7 +103,27 @@ import type { SessionEndCause } from './session-end-callback-registry';
 import type { SdkAdapterEvents } from './sdk-adapter-events.service';
 import type { SdkQueryRunner } from './sdk-query-runner.service';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
+import {
+  SESSION_USAGE_SINK,
+  type SessionUsageSink,
+} from '../session-stats/session-usage-sink';
 import type { UsageCostSource } from '../session-stats/session-stats-owner.service';
+import { isLimitedChildPolicy } from '../permission/sdk-permission-mode';
+import type { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
+import type {
+  BotRunPolicyLookupIds,
+  BotRunPolicyProvider,
+} from '../permission/bot-run-policy.provider';
+import {
+  sessionBotId,
+  type SessionMetadataStore,
+} from '../session-metadata-store';
+import { SessionAdmissionRefusedError } from '../errors';
+import {
+  assertBotSendAdmission,
+  getSessionBotMarker,
+  probeUnmarkedBotPolicy,
+} from './session-lifecycle/bot-send-admission';
 import type { HarnessPolicySync } from '../harness/harness-policy-sync';
 import type { CompactionConfigProvider } from './compaction-config-provider';
 import {
@@ -213,6 +242,13 @@ export interface ExecuteQueryConfig {
     content: string;
     files?: string[];
     images?: InlineImageAttachment[];
+    /** Reported as `consumedClientMessageId` when its turn ends. */
+    clientMessageId?: string;
+    /**
+     * Bot run the caller was admitted for. The queued turn keeps it, so the
+     * dispatch check compares that run and not the run active at build time.
+     */
+    botRunId?: string;
   };
   /**
    * Callback for compaction start events.
@@ -304,6 +340,8 @@ export interface ExecuteQueryConfig {
  */
 export interface SlashCommandConfig {
   phase?: PhaseDispatchV1;
+  /** Level of a limited child. Absent: the relaunch takes the global level. */
+  permissionLevel?: PermissionLevel;
   /** Synchronous refusal message read immediately before replacing the query. */
   readQueryReplacementBlocker?: () => string | undefined;
   sessionConfig?: AISessionConfig;
@@ -341,6 +379,8 @@ export interface SlashCommandConfig {
   authEnvOverride?: AuthEnv;
   /** Mirrors `ExecuteQueryConfig.continuationRedelivery` (desktop main chat only). */
   continuationRedelivery?: boolean;
+  /** Admitted bot run id required when executing a slash command on a bot session. */
+  botRunId?: string;
 }
 
 /**
@@ -415,6 +455,13 @@ export class SessionLifecycleManager {
   private readonly _control: SessionControl;
   /** The `compaction.threshold` subscription; released in `dispose()`. */
   private compactionThresholdWatch: { dispose(): void } | null = null;
+  /**
+   * One `${sessionId}\n${clientMessageId}` entry per open pending-admission
+   * hold (a multiset): user turns a caller has committed to sending that have
+   * not yet reached the record (P2-D63, recheck B). Kept outside the record,
+   * which may not exist yet.
+   */
+  private readonly pendingAdmissions: string[] = [];
 
   constructor(
     @inject(TOKENS.LOGGER) private logger: Logger,
@@ -479,16 +526,50 @@ export class SessionLifecycleManager {
     private readonly adapterEvents: SdkAdapterEvents | null = null,
     @inject(SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY, { isOptional: true })
     private readonly agentNotices: AgentNoticeCallbackRegistry | null = null,
-    @inject(SDK_TOKENS.SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY, { isOptional: true })
+    @inject(SDK_TOKENS.SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY, {
+      isOptional: true,
+    })
     private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
-    private readonly noticeWebview: Pick<WebviewManager, 'broadcastMessage'> | null = null,
+    private readonly noticeWebview: Pick<
+      WebviewManager,
+      'broadcastMessage'
+    > | null = null,
+    @inject(SESSION_USAGE_SINK, { isOptional: true })
+    usageSink: SessionUsageSink | null = null,
+    @inject(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, {
+      isOptional: true,
+    })
+    private readonly unattendedPolicies: UnattendedSessionPolicyRegistry | null = null,
+    @inject(SDK_TOKENS.BOT_RUN_POLICY_PROVIDER, { isOptional: true })
+    private readonly botRunPolicies: BotRunPolicyProvider | null = null,
+    @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly metadataStore: Pick<
+      SessionMetadataStore,
+      'get'
+    > | null = null,
   ) {
-    this._registry = new SessionRegistry(this.logger, (id) => this.adapterEvents?.clearStopCause(id));
+    this._registry = new SessionRegistry(this.logger, (id) =>
+      this.adapterEvents?.clearStopCause(id),
+    );
     this._streamPump = new SessionStreamPump(
       this.logger,
       this._registry,
       this.messageFactory,
+      this.botRunPolicies,
+      (sessionId, token) => {
+        void this.endSessionIfTokenMatches(
+          sessionId,
+          token,
+          'internal-abort',
+        ).catch((error: unknown) => {
+          // degradation-audit: reported - logged; the run stays open to the bot service's missed-settle reconcile.
+          this.logger.error(
+            '[SessionLifecycle] Failed to end bot session after a refused turn',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        });
+      },
     );
     this._queryExecutor = new SessionQueryExecutor(
       this.logger,
@@ -514,6 +595,7 @@ export class SessionLifecycleManager {
       (tabId, sessionId, text) => {
         void this.publishCancellationBackstop(tabId, sessionId, text);
       },
+      usageSink,
     );
     const compactionProvider = this.compactionConfigProvider;
     this._control = new SessionControl(
@@ -524,29 +606,64 @@ export class SessionLifecycleManager {
       this.modelResolver,
       this.sessionEndRegistry,
       compactionProvider ? () => compactionProvider.getConfig() : null,
-      (sessionId, preserveStopCause) => this.onTurnTerminal(sessionId, preserveStopCause),
+      (sessionId, preserveStopCause) =>
+        this.onTurnTerminal(sessionId, preserveStopCause),
       (tabId) => this.queryOptionsBuilder.revokeMcpSubject(tabId),
       this.adapterEvents,
+      (tabId, sessionId) =>
+        isLimitedChildPolicy(
+          this.unattendedPolicies?.get(tabId) ?? undefined,
+        ) ||
+        isLimitedChildPolicy(
+          this.unattendedPolicies?.get(sessionId) ?? undefined,
+        ),
     );
     this._registry.startEvictionSweep();
     this.watchCompactionThreshold();
   }
 
-  private async publishCancellationBackstop(tabId: string, sessionId: string, text: string): Promise<void> {
+  private async publishCancellationBackstop(
+    tabId: string,
+    sessionId: string,
+    text: string,
+  ): Promise<void> {
     if (!this.noticeWebview) return;
     const messageId = `cancellation-backstop:${randomUUID()}`;
-    const base = { sessionId, messageId, timestamp: Date.now(), source: 'complete' as const };
+    const base = {
+      sessionId,
+      messageId,
+      timestamp: Date.now(),
+      source: 'complete' as const,
+    };
     const events = [
-      { ...base, id: `${messageId}:start`, eventType: 'message_start', role: 'assistant' },
-      { ...base, id: `${messageId}:text`, eventType: 'text_delta', delta: text, blockIndex: 0 },
+      {
+        ...base,
+        id: `${messageId}:start`,
+        eventType: 'message_start',
+        role: 'assistant',
+      },
+      {
+        ...base,
+        id: `${messageId}:text`,
+        eventType: 'text_delta',
+        delta: text,
+        blockIndex: 0,
+      },
       { ...base, id: `${messageId}:complete`, eventType: 'message_complete' },
     ];
     try {
       for (const event of events) {
-        await this.noticeWebview.broadcastMessage(MESSAGE_TYPES.CHAT_CHUNK, { tabId, sessionId, event });
+        await this.noticeWebview.broadcastMessage(MESSAGE_TYPES.CHAT_CHUNK, {
+          tabId,
+          sessionId,
+          event,
+        });
       }
     } catch {
-      this.logger.warn('[SessionLifecycle] Cancellation recovery notice could not be delivered', { tabId, sessionId });
+      this.logger.warn(
+        '[SessionLifecycle] Cancellation recovery notice could not be delivered',
+        { tabId, sessionId },
+      );
     }
   }
 
@@ -560,7 +677,10 @@ export class SessionLifecycleManager {
     rec.resultCount = (rec.resultCount ?? 0) + 1;
     rec.lastResultWasInterruptedLate = false;
     const interruptedYield = rec.interruptAwaitingResultYieldSequence;
-    const { isInterruptedResult, namesCurrent } = classifyInterruptedResult(rec, result);
+    const { isInterruptedResult, namesCurrent } = classifyInterruptedResult(
+      rec,
+      result,
+    );
     if (isInterruptedResult) {
       rec.interruptAwaitingResultYieldSequence = null;
       rec.interruptedTurnUserMessageUuid = null;
@@ -591,6 +711,47 @@ export class SessionLifecycleManager {
     const id = rec.currentTurnClientMessageId;
     rec.currentTurnClientMessageId = null;
     return id;
+  }
+
+  /**
+   * True while the live record still holds `clientMessageId` anywhere a turn
+   * can consume or retire it, or while it is a pending admission
+   * ({@link holdPendingAdmission}). `currentTurnUserMessageUuid` holds the SDK
+   * message uuid, not a client id: the same turn's client id is read from
+   * `currentTurnClientMessageId` and `awaitingEcho`.
+   */
+  hasLiveClientMessage(sessionId: SessionId, clientMessageId: string): boolean {
+    const rec = this._registry.find(sessionId as string);
+    return (
+      this.pendingAdmissions.includes(`${sessionId}\n${clientMessageId}`) ||
+      rec?.currentTurnClientMessageId === clientMessageId ||
+      rec?.awaitingEcho?.clientMessageId === clientMessageId ||
+      rec?.interruptRetirement === clientMessageId ||
+      rec?.displacedRetirements?.includes(clientMessageId) === true ||
+      rec?.messageQueue.some(
+        (turn) => turn.clientMessageId === clientMessageId,
+      ) === true
+    );
+  }
+
+  /**
+   * The sixth live state of {@link hasLiveClientMessage}: `clientMessageId`
+   * is accepted for `sessionId` but still being built or dispatched, so none
+   * of the record's five slots holds it yet. Each hold must be released once,
+   * by {@link releasePendingAdmission}, when the send has resolved (the turn
+   * then sits in one of those slots) or has failed. Holds count, so
+   * concurrent retries of one id each keep it live until their own release.
+   */
+  holdPendingAdmission(sessionId: SessionId, clientMessageId: string): void {
+    this.pendingAdmissions.push(`${sessionId}\n${clientMessageId}`);
+  }
+
+  /** Ends one {@link holdPendingAdmission} hold; a hold never taken is a no-op. */
+  releasePendingAdmission(sessionId: SessionId, clientMessageId: string): void {
+    const at = this.pendingAdmissions.indexOf(
+      `${sessionId}\n${clientMessageId}`,
+    );
+    if (at >= 0) this.pendingAdmissions.splice(at, 1);
   }
 
   wasLastResultInterruptedLate(sessionId: SessionId): boolean {
@@ -630,7 +791,11 @@ export class SessionLifecycleManager {
    * At a turn's end, before waking a held queue: the turn's budget estimate
    * must not outlive the turn, nor may its pending notices reach the next one.
    */
-  onTurnTerminal(sessionId: SessionId, preserveStopCause = false, token?: string): void {
+  onTurnTerminal(
+    sessionId: SessionId,
+    preserveStopCause = false,
+    token?: string,
+  ): void {
     const rec = this._registry.find(sessionId as string);
     if (token !== undefined && rec?.token !== token) return;
     const budgetSessionId = rec?.realSessionId ?? (sessionId as string);
@@ -638,7 +803,8 @@ export class SessionLifecycleManager {
     // A human interrupt acknowledgement also releases the pump, but only the
     // owning stream reports a root result here.
     this._registry.markTurnEnded(sessionId as string, token !== undefined);
-    if (!preserveStopCause) this.adapterEvents?.clearStopCause(sessionId as string);
+    if (!preserveStopCause)
+      this.adapterEvents?.clearStopCause(sessionId as string);
   }
 
   /**
@@ -651,6 +817,14 @@ export class SessionLifecycleManager {
 
   onRecordRemoved(listener: SessionRecordRemovedListener): () => void {
     return this._registry.onRecordRemoved(listener);
+  }
+
+  /**
+   * Observe each admitted bot turn handed to the SDK, so a host can bind the
+   * turn's settle to the run that sent it. Returns the disposer.
+   */
+  onBotTurnDispatched(listener: BotTurnDispatchListener): () => void {
+    return this._streamPump.onBotTurnDispatched(listener);
   }
 
   onRealSessionIdBound(
@@ -670,6 +844,7 @@ export class SessionLifecycleManager {
     this._registry.stopEvictionSweep();
     this.compactionThresholdWatch?.dispose();
     this.compactionThresholdWatch = null;
+    this.pendingAdmissions.length = 0;
   }
 
   /**
@@ -742,7 +917,10 @@ export class SessionLifecycleManager {
   }
 
   recordSubagentSteering(record: SessionRecord): void {
-    this._registry.falseCancellation.recordHumanInput(record, record.turnInFlight);
+    this._registry.falseCancellation.recordHumanInput(
+      record,
+      record.turnInFlight,
+    );
   }
 
   /**
@@ -799,7 +977,10 @@ export class SessionLifecycleManager {
    * @param sessionId - Session whose current turn should be interrupted
    * @returns true if interrupt was called, false if session/query not found
    */
-  async interruptCurrentTurn(sessionId: SessionId, cause?: TurnStopCause): Promise<boolean> {
+  async interruptCurrentTurn(
+    sessionId: SessionId,
+    cause?: TurnStopCause,
+  ): Promise<boolean> {
     return this._control.interruptCurrentTurn(sessionId, cause);
   }
 
@@ -825,8 +1006,8 @@ export class SessionLifecycleManager {
   async endSession(
     sessionId: SessionId,
     cause: SessionEndCause = 'unknown',
-  ): Promise<void> {
-    await this._control.endSession(sessionId, cause);
+  ): Promise<EndSessionOutcome> {
+    return this._control.endSession(sessionId, cause);
   }
 
   /**
@@ -847,7 +1028,12 @@ export class SessionLifecycleManager {
     cause: SessionEndCause = 'unknown',
     requireQuiet?: boolean,
   ): Promise<boolean> {
-    return this._control.endSessionIfTokenMatches(sessionId, token, cause, requireQuiet);
+    return this._control.endSessionIfTokenMatches(
+      sessionId,
+      token,
+      cause,
+      requireQuiet,
+    );
   }
 
   /**
@@ -954,6 +1140,11 @@ export class SessionLifecycleManager {
     return this._streamPump.claimHeldPeerMessages(sessionId);
   }
 
+  isBotSession(sessionId: string): boolean {
+    const record = this._registry.find(sessionId);
+    return record !== undefined && getSessionBotMarker(record) !== undefined;
+  }
+
   async sendMessage(
     sessionId: SessionId,
     content: string,
@@ -965,10 +1156,17 @@ export class SessionLifecycleManager {
       clientMessageId?: string;
       queueIntent?: AIMessageOptions['queueIntent'];
       resolveContent?: AIMessageOptions['resolveContent'];
+      checkBeforeDispatch?: AIMessageOptions['checkBeforeDispatch'];
+      renderAtDelivery?: AIMessageOptions['renderAtDelivery'];
+      botRunId?: AIMessageOptions['botRunId'];
     },
   ): Promise<void> {
     const record = this._registry.find(sessionId as string);
-    this.idleCompaction?.input(record?.realSessionId ?? (sessionId as string));
+    if (!record || getSessionBotMarker(record) === undefined) {
+      this.idleCompaction?.input(
+        record?.realSessionId ?? (sessionId as string),
+      );
+    }
     return this._streamPump.sendMessage(
       sessionId,
       content,
@@ -976,6 +1174,10 @@ export class SessionLifecycleManager {
       images,
       options,
     );
+  }
+
+  queuedInputCount(sessionId: SessionId): number {
+    return this._streamPump.queuedInputCount(sessionId);
   }
 
   onQueuedFollowUpState(
@@ -1043,37 +1245,136 @@ export class SessionLifecycleManager {
     command: string,
     config: SlashCommandConfig,
   ): Promise<ExecuteQueryResult> {
+    const initialRec = this._registry.find(sessionId as string);
+    const initialRealSessionId =
+      initialRec?.realSessionId ?? (sessionId as string);
+    const existingMarker = initialRec
+      ? getSessionBotMarker(initialRec)
+      : undefined;
+    if (
+      config.sessionConfig?.botId !== undefined &&
+      sessionBotId(config.sessionConfig) === undefined
+    ) {
+      throw new SessionAdmissionRefusedError(
+        'bot-run-required',
+        sessionId as string,
+      );
+    }
+    const configBotId = sessionBotId(config.sessionConfig);
+    const storedMetadata =
+      !existingMarker && !configBotId && this.metadataStore
+        ? await this.metadataStore.get(initialRealSessionId)
+        : null;
+    const storedBotId = sessionBotId(storedMetadata);
+    let effectiveBotId = existingMarker?.botId ?? configBotId ?? storedBotId;
+    const buildLookupIds = (liveRec?: SessionRecord): BotRunPolicyLookupIds =>
+      existingMarker
+        ? existingMarker.getLookupIds()
+        : {
+            routingId:
+              config.sessionConfig?.tabId ??
+              liveRec?.tabId ??
+              (sessionId as string),
+            sessionId: liveRec?.realSessionId ?? initialRealSessionId,
+          };
+    if (!effectiveBotId) {
+      const probed = probeUnmarkedBotPolicy(
+        buildLookupIds(initialRec),
+        this.botRunPolicies,
+      );
+      if (probed?.kind === 'refused') {
+        throw new SessionAdmissionRefusedError(
+          'bot-run-required',
+          sessionId as string,
+        );
+      }
+      if (probed?.kind === 'active') {
+        effectiveBotId = probed.botId;
+      }
+    }
+    const botMarker = effectiveBotId
+      ? (existingMarker ?? {
+          botId: effectiveBotId,
+          getLookupIds: () => buildLookupIds(initialRec),
+        })
+      : undefined;
+    if (botMarker) {
+      assertBotSendAdmission(
+        sessionId as string,
+        botMarker,
+        config.botRunId,
+        this.botRunPolicies,
+      );
+    }
+
     const rec = this._registry.find(sessionId as string);
     const realSessionId = rec?.realSessionId ?? (sessionId as string);
     // Keep the work read and the start of teardown in the same synchronous step.
     const blocker = config.readQueryReplacementBlocker?.();
     if (blocker !== undefined) throw new Error(blocker);
     if (rec) {
-      if (!isRootBusy(rec) &&
-          await this._control.endSessionIfTokenMatches(sessionId, rec.token, 'parent-stop', true)) {
+      if (
+        !isRootBusy(rec) &&
+        (await this._control.endSessionIfTokenMatches(
+          sessionId,
+          rec.token,
+          'parent-stop',
+          true,
+        ))
+      ) {
         this.logger.info('[SessionLifecycle] Automatic action', {
-          origin: 'slash-relaunch', sessionId, outcome: 'retired',
+          origin: 'slash-relaunch',
+          sessionId,
+          outcome: 'retired',
         });
       } else {
-        this.logger.info('[SessionLifecycle] Automatic action', {
-          origin: 'slash-relaunch', sessionId, outcome: 'refused-busy',
+        this.logger.debug('[SessionLifecycle] Automatic action', {
+          origin: 'slash-relaunch',
+          sessionId,
+          outcome: 'refused-busy',
         });
-        throw new Error('The session is busy. Retry the slash command after the current turn finishes.');
+        throw new Error(
+          'The session is busy. Retry the slash command after the current turn finishes.',
+        );
       }
     }
     await config.beforeRelaunch?.();
     if (this._registry.find(sessionId as string)) {
-      this.logger.info('[SessionLifecycle] Automatic action', {
-        origin: 'slash-relaunch', sessionId, outcome: 'refused-busy',
+      this.logger.debug('[SessionLifecycle] Automatic action', {
+        origin: 'slash-relaunch',
+        sessionId,
+        outcome: 'refused-busy',
       });
-      throw new Error('The session was reopened. Retry the slash command from the active session.');
+      throw new Error(
+        'The session was reopened. Retry the slash command from the active session.',
+      );
     }
+    if (botMarker) {
+      assertBotSendAdmission(
+        sessionId as string,
+        botMarker,
+        config.botRunId,
+        this.botRunPolicies,
+      );
+    }
+    const effectiveSessionConfig =
+      effectiveBotId && !config.sessionConfig?.botId
+        ? { ...config.sessionConfig, botId: effectiveBotId }
+        : config.sessionConfig;
     return this._queryExecutor.executeQuery({
       phase: config.phase,
       sessionId,
-      sessionConfig: config.sessionConfig,
+      sessionConfig: effectiveSessionConfig,
       resumeSessionId: realSessionId,
-      initialPrompt: { content: command, files: [], images: [] },
+      ...(config.permissionLevel
+        ? { permissionLevel: config.permissionLevel }
+        : {}),
+      initialPrompt: {
+        content: command,
+        files: [],
+        images: [],
+        ...(config.botRunId !== undefined ? { botRunId: config.botRunId } : {}),
+      },
       onCompactionStart: config.onCompactionStart,
       onWorktreeCreated: config.onWorktreeCreated,
       onWorktreeRemoved: config.onWorktreeRemoved,
@@ -1128,7 +1429,11 @@ export class SessionLifecycleManager {
     );
     await this._control.setSessionModel(sessionId, model);
     if (record && record.currentModel !== previousModel) {
-      for (const key of new Set([sessionId, record.realSessionId, record.tabId])) {
+      for (const key of new Set([
+        sessionId,
+        record.realSessionId,
+        record.tabId,
+      ])) {
         if (key) this.contextUsagePort?.release(key);
       }
     }

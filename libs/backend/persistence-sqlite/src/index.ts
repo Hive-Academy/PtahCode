@@ -115,7 +115,15 @@ export type {
   IWalCheckpointWorkerProcessFactory,
 } from './lib/wal-checkpoint/wal-checkpoint-worker.port';
 
-export type { IEmbedder } from './lib/embedder/embedder.interface';
+export * from './lib/embedder/embedder.interface';
+export * from './lib/embedding-index.types';
+export { VectorIndexRegistry } from './lib/vector-index-registry';
+export {
+  type EmbeddingWorkspaceRow,
+  readEmbeddingWorkspace,
+  VectorIndexReader,
+  VectorIndexSchemaService,
+} from './lib/vector-index-schema.service';
 
 export { PERSISTENCE_TOKENS } from './lib/di/tokens';
 export type { PersistenceDIToken } from './lib/di/tokens';
@@ -178,3 +186,5 @@ export { resolvePtahDbPath } from './lib/db-path';
 
 export * from './lib/bots/bot-repository';
 export { SqliteBotRepository } from './lib/bots/sqlite-bot-repository';
+export * from './lib/bots/bot-run-repository';
+export { SqliteBotRunRepository } from './lib/bots/sqlite-bot-run-repository';

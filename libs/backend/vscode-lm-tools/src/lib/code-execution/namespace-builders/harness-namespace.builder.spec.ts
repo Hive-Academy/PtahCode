@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 /**
  * Specs for buildHarnessNamespace.
  *
@@ -27,6 +28,9 @@ jest.mock('fs/promises', () => ({
   readFile: jest.fn(),
   readdir: jest.fn(),
   stat: jest.fn(),
+  rename: jest.fn(),
+  unlink: jest.fn(),
+  realpath: jest.fn(),
 }));
 jest.mock('os', () => ({ homedir: jest.fn(() => 'D:/home') }));
 
@@ -38,6 +42,9 @@ const fsp = require('fs/promises') as {
   readFile: jest.Mock;
   readdir: jest.Mock;
   stat: jest.Mock;
+  rename: jest.Mock;
+  unlink: jest.Mock;
+  realpath: jest.Mock;
 };
 
 import * as path from 'path';
@@ -109,7 +116,6 @@ function makeDeps(
     sessionId?: string;
     saveProposal?: jest.Mock;
     getProposingTurnStartedAt?: jest.Mock;
-    reconcileCreatedSkill?: jest.Mock;
   } = {},
 ): {
   deps: HarnessNamespaceDependencies;
@@ -178,7 +184,6 @@ function makeDeps(
       'policyWorkspaceRoot' in overrides
         ? overrides.policyWorkspaceRoot
         : 'D:/ws',
-    reconcileCreatedSkill: overrides.reconcileCreatedSkill,
     broadcast,
     getCallerSdkSessionId: () => overrides.sessionId ?? 'sdk-1',
     getProposingTurnStartedAt,
@@ -240,6 +245,9 @@ beforeEach(() => {
   fsp.readFile.mockReset();
   fsp.readdir.mockReset().mockRejectedValue(enoent());
   fsp.stat.mockReset().mockResolvedValue({ isDirectory: () => true } as never);
+  fsp.rename.mockReset().mockResolvedValue(undefined);
+  fsp.unlink.mockReset().mockResolvedValue(undefined);
+  fsp.realpath.mockReset().mockImplementation(async (p: string) => p);
 });
 
 // ---------------------------------------------------------------------------
@@ -1381,37 +1389,9 @@ describe('resolveEffectivePluginPaths (spawned-agent getPluginPaths)', () => {
 // ---------------------------------------------------------------------------
 
 describe('buildHarnessNamespace — createSkill', () => {
-  it('reconciles the active workspace after writing an authored source', async () => {
+  it('saves a pending draft without writing SKILL.md and broadcasts harness:skill-drafts-changed', async () => {
     existsSync.mockReturnValue(false);
-    const reconcileCreatedSkill = jest.fn(async () => {
-      expect(fsp.writeFile).toHaveBeenCalledTimes(1);
-    });
-    const { deps } = makeDeps({ reconcileCreatedSkill });
-
-    await buildHarnessNamespace(deps).createSkill('House Style', 'd', '# Body');
-
-    expect(reconcileCreatedSkill).toHaveBeenCalledWith(
-      'D:/ws',
-      'house-style',
-      path.join('D:/ws', '.ptah', 'plugins', 'ptah-harness-house-style', 'skills', 'house-style'),
-    );
-  });
-
-  it('reports a projection failure with the retained source path', async () => {
-    existsSync.mockReturnValue(false);
-    const { deps } = makeDeps({
-      reconcileCreatedSkill: jest.fn().mockRejectedValue(new Error('copy failed')),
-    });
-
-    await expect(
-      buildHarnessNamespace(deps).createSkill('House Style', 'd', '# Body'),
-    ).rejects.toThrow(/source was created.*native skill projection failed: copy failed/);
-    expect(fsp.writeFile).toHaveBeenCalledTimes(1);
-  });
-
-  it('sanitizes the name, creates the skill dir, writes frontmatter and returns paths', async () => {
-    existsSync.mockReturnValue(false);
-    const { deps, logger } = makeDeps();
+    const { deps, broadcast, logger } = makeDeps({ sessionId: 'sdk-42' });
 
     const result = await buildHarnessNamespace(deps).createSkill(
       'Code Review Helper',
@@ -1421,26 +1401,57 @@ describe('buildHarnessNamespace — createSkill', () => {
       'user',
     );
 
-    expect(result.skillId).toBe('code-review-helper');
-    expect(result.skillPath).toMatch(/code-review-helper[\\/]SKILL.md$/);
-    // Explicit user scope is echoed — the two scopes write to different roots
-    // and the caller cannot otherwise tell.
-    expect(result.scope).toBe('user');
-    expect(result.pluginId).toBe('ptah-harness-code-review-helper');
-    expect(result.skillPath).toContain(
+    expect(result).toEqual({
+      status: 'pending-review',
+      draftId: expect.any(String),
+      skillId: 'code-review-helper',
+      scope: 'user',
+      destination: 'all projects on this computer',
+      message: expect.stringContaining('Skill draft saved.'),
+    });
+
+    const draftsDir = path.join('D:/home', '.ptah', 'skill-drafts');
+    expect(fsp.mkdir).toHaveBeenCalledWith(draftsDir, {
+      recursive: true,
+      mode: 0o700,
+    });
+
+    const [tempPath, serializedDraft, writeOpts] = fsp.writeFile.mock.calls[0];
+    expect(tempPath).toContain(draftsDir);
+    expect(tempPath).not.toContain('SKILL.md');
+    expect(writeOpts).toEqual({ encoding: 'utf8', mode: 0o600 });
+
+    const [, finalPath] = fsp.rename.mock.calls[0];
+    expect(finalPath).toBe(path.join(draftsDir, `${result.draftId}.json`));
+
+    const parsedDraft = JSON.parse(serializedDraft);
+    expect(parsedDraft).toMatchObject({
+      draftId: result.draftId,
+      skillId: 'code-review-helper',
+      name: 'Code Review Helper',
+      description: 'Reviews code',
+      allowedTools: ['mcp__ptah__execute_code'],
+      scope: 'user',
+      workspaceRoot: null,
+      pluginId: 'ptah-harness-code-review-helper',
+      proposedBy: { kind: 'agent', sessionId: 'sdk-42' },
+    });
+    expect(parsedDraft.destinationPath).toContain(
       path.join('D:/home', '.ptah', 'plugins'),
     );
+    expect(parsedDraft.content).toContain('name: "Code Review Helper"');
+    expect(parsedDraft.content).toContain('description: "Reviews code"');
+    expect(parsedDraft.content).toContain('source: harness');
+    expect(parsedDraft.content).toContain(
+      'allowed_tools:\n  - "mcp__ptah__execute_code"',
+    );
+    expect(parsedDraft.content).toContain('# Body');
 
-    expect(fsp.mkdir).toHaveBeenCalled();
-    const [writtenPath, writtenBody] = fsp.writeFile.mock.calls[0];
-    expect(writtenPath).toBe(result.skillPath);
-    expect(writtenBody).toContain('name: "Code Review Helper"');
-    expect(writtenBody).toContain('description: "Reviews code"');
-    expect(writtenBody).toContain('allowed_tools:');
-    expect(writtenBody).toContain('- mcp__ptah__execute_code');
-    expect(writtenBody).toContain('# Body');
+    expect(broadcast).toHaveBeenCalledWith('harness:skill-drafts-changed', {
+      draftId: result.draftId,
+    });
     expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('Created user-scoped skill'),
+      expect.stringContaining('Saved user-scoped skill draft'),
     );
   });
 
@@ -1451,10 +1462,31 @@ describe('buildHarnessNamespace — createSkill', () => {
     ).rejects.toThrow(/Invalid skill name/);
   });
 
-  it('throws and skips write when the skill already exists', async () => {
-    const skillPath = path.join('D:/ws', '.ptah', 'plugins', 'ptah-harness-my-skill', 'skills', 'my-skill', 'SKILL.md');
-    existsSync.mockImplementation((candidate: string) => candidate === skillPath);
-    fsp.readFile.mockResolvedValue('# Different instructions');
+  it('rejects invalid allowedTools entries with newlines or disallowed characters', async () => {
+    existsSync.mockReturnValue(false);
+    const { deps } = makeDeps();
+
+    await expect(
+      buildHarnessNamespace(deps).createSkill('my-skill', 'd', '# Body', [
+        'Read\nevil: true',
+      ]),
+    ).rejects.toThrow(/Invalid allowedTools entry/);
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('throws and skips draft write when the skill already exists', async () => {
+    const skillPath = path.join(
+      'D:/ws',
+      '.ptah',
+      'plugins',
+      'ptah-harness-my-skill',
+      'skills',
+      'my-skill',
+      'SKILL.md',
+    );
+    existsSync.mockImplementation(
+      (candidate: string) => candidate === skillPath,
+    );
     const { deps } = makeDeps();
     await expect(
       buildHarnessNamespace(deps).createSkill('my-skill', 'd', 'c'),
@@ -1462,32 +1494,7 @@ describe('buildHarnessNamespace — createSkill', () => {
     expect(fsp.writeFile).not.toHaveBeenCalled();
   });
 
-  it('retries projection for an identical source left by a failed reconcile', async () => {
-    const skillPath = path.join('D:/ws', '.ptah', 'plugins', 'ptah-harness-my-skill', 'skills', 'my-skill', 'SKILL.md');
-    let writtenBody = '';
-    existsSync.mockImplementation((candidate: string) => candidate === skillPath && writtenBody.length > 0);
-    fsp.writeFile.mockImplementation(async (_candidate: string, body: string) => {
-      writtenBody = body;
-    });
-    fsp.readFile.mockImplementation(async () => writtenBody);
-    const reconcileCreatedSkill = jest.fn()
-      .mockRejectedValueOnce(new Error('temporary copy failure'))
-      .mockResolvedValueOnce(undefined);
-    const { deps } = makeDeps({ reconcileCreatedSkill });
-    const create = () => buildHarnessNamespace(deps).createSkill('my-skill', 'd', '# Body');
-
-    await expect(create()).rejects.toThrow(/native skill projection failed/);
-    await expect(create()).resolves.toMatchObject({ skillId: 'my-skill' });
-    expect(fsp.writeFile).toHaveBeenCalledTimes(1);
-    expect(reconcileCreatedSkill).toHaveBeenCalledTimes(2);
-  });
-
-  // -----------------------------------------------------------------------
-  // Workspace scope. A skill that only means something in one project used to
-  // be written user-global with no alternative, so it loaded everywhere.
-  // -----------------------------------------------------------------------
-
-  it('defaults to a workspace-scoped skill under {ws}/.ptah/plugins', async () => {
+  it('defaults to a workspace-scoped draft targeting {ws}/.ptah/plugins', async () => {
     existsSync.mockReturnValue(false);
     const { deps, logger } = makeDeps();
 
@@ -1497,12 +1504,17 @@ describe('buildHarnessNamespace — createSkill', () => {
       '# Body',
     );
 
+    expect(result.status).toBe('pending-review');
     expect(result.scope).toBe('workspace');
+    expect(result.destination).toBe('this workspace');
     expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('Created workspace-scoped skill'),
+      expect.stringContaining('Saved workspace-scoped skill draft'),
     );
-    expect(result.pluginId).toBe('ptah-harness-house-style');
-    expect(result.skillPath).toBe(
+
+    const parsedDraft = JSON.parse(fsp.writeFile.mock.calls[0][1]);
+    expect(parsedDraft.pluginId).toBe('ptah-harness-house-style');
+    expect(parsedDraft.workspaceRoot).toBe('D:/ws');
+    expect(parsedDraft.destinationPath).toBe(
       path.join(
         'D:/ws',
         '.ptah',
@@ -1531,7 +1543,7 @@ describe('buildHarnessNamespace — createSkill', () => {
     expect(fsp.writeFile).not.toHaveBeenCalled();
   });
 
-  it('writes an explicit user-scoped skill with no folder open', async () => {
+  it('saves an explicit user-scoped draft with no folder open', async () => {
     existsSync.mockReturnValue(false);
     const { deps } = makeDeps(NO_FOLDER_OPEN);
 
@@ -1544,7 +1556,9 @@ describe('buildHarnessNamespace — createSkill', () => {
     );
 
     expect(result.scope).toBe('user');
-    expect(result.skillPath).toContain(
+    expect(result.destination).toBe('all projects on this computer');
+    const parsedDraft = JSON.parse(fsp.writeFile.mock.calls[0][1]);
+    expect(parsedDraft.destinationPath).toContain(
       path.join('D:/home', '.ptah', 'plugins'),
     );
   });
@@ -1577,6 +1591,62 @@ describe('buildHarnessNamespace — createSkill', () => {
     expect(fsp.writeFile).not.toHaveBeenCalled();
   });
 
+  it('broadcasts harness:skill-drafts-changed for both removed and replacement drafts when a newer draft replaces an older one', async () => {
+    existsSync.mockReturnValue(false);
+    const draftsDir = path.join('D:/home', '.ptah', 'skill-drafts');
+    const oldDraft = {
+      draftId: 'old-draft-id',
+      skillId: 'house-style',
+      name: 'House Style',
+      description: 'Old',
+      allowedTools: [],
+      scope: 'workspace',
+      workspaceRoot: 'D:/ws',
+      destinationPath: path.join(
+        'D:/ws',
+        '.ptah',
+        'plugins',
+        'ptah-harness-house-style',
+        'skills',
+        'house-style',
+        'SKILL.md',
+      ),
+      pluginId: 'ptah-harness-house-style',
+      content: '---\nname: "House Style"\n---\n\n# Old\n',
+      proposedBy: { kind: 'agent', sessionId: 'sdk-1' },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      contentHash: 'a'.repeat(64),
+    };
+    fsp.readdir.mockResolvedValue(['old-draft-id.json']);
+    fsp.readFile.mockResolvedValue(JSON.stringify(oldDraft));
+
+    const { deps, broadcast } = makeDeps({ sessionId: 'sdk-99' });
+    const result = await buildHarnessNamespace(deps).createSkill(
+      'House Style',
+      'New',
+      '# New Body',
+    );
+
+    expect(fsp.unlink).toHaveBeenCalledWith(
+      path.join(draftsDir, 'old-draft-id.json'),
+    );
+    expect(broadcast).toHaveBeenNthCalledWith(
+      1,
+      'harness:skill-drafts-changed',
+      { draftId: 'old-draft-id' },
+    );
+    expect(broadcast).toHaveBeenNthCalledWith(
+      2,
+      'harness:skill-drafts-changed',
+      { draftId: result.draftId },
+    );
+    const savedDraft = JSON.parse(fsp.writeFile.mock.calls[0][1]);
+    expect(savedDraft.proposedBy).toEqual({
+      kind: 'agent',
+      sessionId: 'sdk-99',
+    });
+  });
+
   it('rejects an unknown scope', async () => {
     existsSync.mockReturnValue(false);
     const { deps } = makeDeps();
@@ -1591,6 +1661,25 @@ describe('buildHarnessNamespace — createSkill', () => {
       ),
     ).rejects.toThrow(/Invalid scope/);
     expect(fsp.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('caps normalized skill slugs at 64 characters', async () => {
+    existsSync.mockReturnValue(false);
+    const { deps } = makeDeps();
+
+    await expect(
+      buildHarnessNamespace(deps).createSkill('a'.repeat(65), 'd', '# Body'),
+    ).rejects.toThrow(
+      'Skill name is too long (max 64 characters after normalisation).',
+    );
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+
+    const okResult = await buildHarnessNamespace(deps).createSkill(
+      'a'.repeat(64),
+      'd',
+      '# Body',
+    );
+    expect(okResult.skillId).toBe('a'.repeat(64));
   });
 });
 
@@ -1660,11 +1749,7 @@ describe('buildHarnessNamespace — searchMcpRegistry', () => {
 
     const out = await buildHarnessNamespace(deps).searchMcpRegistry('db', 3);
 
-    expect(out.servers.map((s) => s.name)).toEqual([
-      'srv/a',
-      'srv/b',
-      'srv/c',
-    ]);
+    expect(out.servers.map((s) => s.name)).toEqual(['srv/a', 'srv/b', 'srv/c']);
     expect(out.count).toBe(3);
     expect(out.sources[0].count).toBe(3);
   });
@@ -1680,7 +1765,12 @@ describe('buildHarnessNamespace — searchMcpRegistry', () => {
       count: 0,
       status: 'degraded',
       sources: [
-        { source: 'official', status: 'failed', count: 0, error: 'registry 503' },
+        {
+          source: 'official',
+          status: 'failed',
+          count: 0,
+          error: 'registry 503',
+        },
       ],
     });
     expect(logger.warn).toHaveBeenCalled();
@@ -1699,7 +1789,9 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
         JSON.stringify({ servers: { filesystem: { type: 'stdio' } } }),
       )
       .mockResolvedValueOnce(
-        JSON.stringify({ mcpServers: { github: { url: 'x' } } }),
+        JSON.stringify({
+          mcpServers: { github: { url: 'https://x.invalid' } },
+        }),
       );
 
     const { deps } = makeDeps();
@@ -1753,7 +1845,9 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
       removal,
       scope,
     });
-    const withRows = (rows: unknown[] | Error): McpInstallerMock & {
+    const withRows = (
+      rows: unknown[] | Error,
+    ): McpInstallerMock & {
       listInstalled: jest.Mock;
     } => ({
       install: jest.fn(),
@@ -1766,7 +1860,9 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
     it('lists each recorded server once per scope with its targets, after the files', async () => {
       existsSync.mockImplementation((p: string) => p.endsWith('.mcp.json'));
       fsp.readFile.mockResolvedValueOnce(
-        JSON.stringify({ mcpServers: { github: { url: 'x' } } }),
+        JSON.stringify({
+          mcpServers: { github: { url: 'https://x.invalid' } },
+        }),
       );
       const mcpInstaller = withRows([
         intentRow('g', 'codex', 'global'),
@@ -1774,7 +1870,10 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
         intentRow('k', 'cursor', 'workspace'),
         intentRow('m', 'claude', 'workspace', 'none'),
         // A file row is already listed from the file itself.
-        { ...intentRow('github', 'claude', 'workspace'), origin: 'harness-config' },
+        {
+          ...intentRow('github', 'claude', 'workspace'),
+          origin: 'harness-config',
+        },
       ]);
       const { deps } = makeDeps({ mcpInstaller });
 
@@ -1782,7 +1881,11 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
 
       expect(mcpInstaller.listInstalled).toHaveBeenCalledWith('D:/ws');
       expect(out).toEqual([
-        { name: 'github', config: { url: 'x' }, source: '.mcp.json' },
+        {
+          name: 'github',
+          config: { url: 'https://x.invalid' },
+          source: '.mcp.json',
+        },
         {
           name: 'g',
           config: stdio,
@@ -1804,10 +1907,54 @@ describe('buildHarnessNamespace — listInstalledMcpServers', () => {
       ]);
     });
 
+    it('names variables and headers but returns no value', async () => {
+      existsSync.mockImplementation((p: string) => p.endsWith('.mcp.json'));
+      fsp.readFile.mockResolvedValueOnce(
+        JSON.stringify({
+          mcpServers: {
+            file: {
+              command: 'x',
+              args: ['--key', 'fake-arg'],
+              env: { TOKEN: 'fake-one' },
+              other: 'fake-other',
+            },
+          },
+        }),
+      );
+      const { deps } = makeDeps({
+        mcpInstaller: withRows([
+          {
+            ...intentRow('g', 'codex', 'global'),
+            config: {
+              type: 'http',
+              url: 'https://fake-user@example.invalid/fake-path?key=fake-query',
+              headers: { Authorization: 'fake-two' },
+              env: { KEY: 'fake-three' },
+            },
+          },
+        ]),
+      });
+
+      const out = await buildHarnessNamespace(deps).listInstalledMcpServers();
+
+      expect(JSON.stringify(out)).not.toContain('fake-');
+      expect(out.map((s) => s.config)).toEqual([
+        { command: 'x', env: { TOKEN: '' } },
+        {
+          type: 'http',
+          url: 'https://example.invalid',
+          headers: { Authorization: '' },
+          env: { KEY: '' },
+        },
+      ]);
+    });
+
     it('still lists the files, and logs, when the installer cannot list', async () => {
       existsSync.mockImplementation((p: string) => p.endsWith('.mcp.json'));
       fsp.readFile.mockResolvedValueOnce(
-        JSON.stringify({ mcpServers: { github: { url: 'x' } } }),
+        JSON.stringify({
+          mcpServers: { github: { url: 'https://x.invalid' } },
+        }),
       );
       const { deps, logger } = makeDeps({
         mcpInstaller: withRows(new Error('store unreadable')),

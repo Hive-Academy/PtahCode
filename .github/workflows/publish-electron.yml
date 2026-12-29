@@ -9,7 +9,8 @@
 #   * macOS (.dmg/.zip) and Linux (.AppImage/.deb) keep publishing to the
 #     GitHub Release. macOS is signed with a Developer ID certificate and
 #     notarized when the five macOS signing secrets are set (see the
-#     "Prepare macOS signing and notarization" step); otherwise it is unsigned.
+#     "Prepare macOS signing and notarization" step); otherwise it gets only an
+#     ad-hoc signature.
 #     Linux is unsigned.
 #
 # Workflow:
@@ -240,7 +241,10 @@ jobs:
     # The macOS leg runs in the mac-release environment. Its five signing
     # secrets live there, and a reviewer must approve each run. Windows and
     # Linux use no environment, so they start without approval.
-    environment: ${{ matrix.environment }}
+    # A dry run from another branch cannot use mac-release, whose branch rule
+    # allows release/electron only. It then signs macOS ad hoc, so the whole
+    # build is still tested before a release merge. A publish always uses it.
+    environment: ${{ (needs.prepare.outputs.release_mode == 'publish' || github.ref == 'refs/heads/release/electron') && matrix.environment || '' }}
     # macOS gets extra time: notarization waits for Apple's queue.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 50 }}
     strategy:
@@ -249,11 +253,14 @@ jobs:
         include:
           - os: windows-latest
             build-args: --win
+            sandbox-runtime-target: win-x64
           - os: macos-latest
             build-args: --mac
             environment: mac-release
+            sandbox-runtime-target: darwin-arm64
           - os: ubuntu-latest
             build-args: --linux
+            sandbox-runtime-target: linux-x64
 
     steps:
       - uses: actions/checkout@v4
@@ -320,7 +327,7 @@ jobs:
       - name: Rebuild better-sqlite3 for runner Node ABI
         run: npm rebuild better-sqlite3
 
-      # Cross-platform gate against Sentry NODE-NESTJS-46/47: runs the
+      # Cross-platform gate against a missing platform binary: runs the
       # persistence-sqlite suite against real better-sqlite3 + the platform's
       # sqlite-vec binary. The SQL-M block auto-detects native availability,
       # so this is the only path that exercises real vec0 DDL and the 0007
@@ -335,6 +342,10 @@ jobs:
         run: npm run manifest:check
 
       - name: Build Electron app
+        env:
+          # The production renderer needs more than 2 GB, which is the default
+          # heap limit of the 7 GB macOS runner.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npx nx build ptah-electron
 
       # Pre-pack guard: refuses to publish if the platform's sqlite-vec
@@ -344,6 +355,10 @@ jobs:
         run: npx nx validate-deps ptah-electron
 
       - name: Copy renderer
+        env:
+          # The production renderer needs more than 2 GB, which is the default
+          # heap limit of the 7 GB macOS runner.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npx nx copy-renderer ptah-electron
 
       # CRITICAL: compile better-sqlite3 for the Electron ABI before packaging.
@@ -355,7 +370,7 @@ jobs:
       # source via @electron/rebuild. Without this the installer ships a
       # Node-ABI binary that crashes Electron 40 with NODE_MODULE_VERSION
       # mismatch (Memory/Skills/Cron/Gateway/Corpus all report
-      # PERSISTENCE_UNAVAILABLE on first run — Sentry 124004638).
+      # PERSISTENCE_UNAVAILABLE on first run, a first-run persistence failure).
       - name: Rebuild better-sqlite3 for Electron ABI (pre-pack, from source)
         run: node apps/ptah-electron/scripts/rebuild-native.js
         env:
@@ -390,15 +405,21 @@ jobs:
       - name: Prune renderer-only deps from the packaged manifest (pre-pack)
         run: node apps/ptah-electron/scripts/prune-dist-deps.js
 
+      - name: Fetch sandbox Node runtime (pre-pack)
+        run: node apps/ptah-electron/scripts/fetch-sandbox-runtime.js --target ${{ matrix.sandbox-runtime-target }}
+
       # macOS Developer ID signing + notarization (outside the Mac App Store).
       # All five secrets set -> electron-builder signs the .app with the
       # Developer ID Application certificate (hardened runtime, its default
       # entitlements) and notarizes it with the App Store Connect API key.
       # The secrets are environment secrets of mac-release, not repository
       # secrets, so only this leg can read them.
-      # None set -> the build stays unsigned (forks, accounts without Apple
-      # membership). Some set -> fail: a signed but not notarized app is still
-      # blocked by Gatekeeper, so a half configuration must never ship.
+      # None set -> the build gets only an ad-hoc signature (dry runs, forks,
+      # accounts without Apple membership): no certificate and no notarization,
+      # but codesign runs with the same options and entitlements, so a dry run
+      # finds a wrong signing configuration. Some set -> fail: a signed but not
+      # notarized app is still blocked by Gatekeeper, so a half configuration
+      # must never ship.
       - name: Prepare macOS signing and notarization
         id: mac-sign
         if: runner.os == 'macOS'
@@ -415,7 +436,7 @@ jobs:
           missing=()
           for n in "${names[@]}"; do [ -z "${!n:-}" ] && missing+=("$n"); done
           if [ "${#missing[@]}" -eq "${#names[@]}" ]; then
-            echo "::notice::macOS signing secrets are not set; the macOS build stays unsigned and is not notarized."
+            echo "::notice::macOS signing secrets are not set; the macOS build gets an ad-hoc signature and is not notarized."
             echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -448,7 +469,7 @@ jobs:
       # Windows builds win-unpacked (--dir) below and packs the Store appx from it.
       - name: Package for platform
         if: runner.os != 'Windows'
-        run: npx electron-builder --config electron-builder.yml --project dist/apps/ptah-electron --publish never ${{ matrix.build-args }}
+        run: npx electron-builder --config electron-builder.yml --project dist/apps/ptah-electron --publish never ${{ matrix.build-args }} ${{ steps.mac-sign.outputs.signed == 'false' && '-c.mac.identity=-' || '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # tree-sitter 0.21.x binding.gyp forces C++17, but Electron V8 headers require C++20
@@ -471,6 +492,14 @@ jobs:
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-native.js
 
+      - name: Verify packed run-as-node start (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-run-as-node.js
+
+      - name: Verify packed sandbox Node runtime (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js
+
       - name: Verify packed tree-sitter WASM (macOS/Linux)
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-wasm.js
@@ -479,12 +508,18 @@ jobs:
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-onnx.js
 
-      # Prove the signed build passes Gatekeeper before it can be released:
-      # valid Developer ID signature, accepted by spctl, notarization ticket
-      # stapled to the .app.
+      - name: Verify packed Pi worker (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-pi.js
+
+      # Every macOS build: valid signature with the microphone entitlement.
+      # Signed builds also prove that they pass Gatekeeper before release:
+      # accepted by spctl, notarization ticket stapled to the .app.
       - name: Verify macOS signature and notarization
-        if: runner.os == 'macOS' && steps.mac-sign.outputs.signed == 'true'
+        if: runner.os == 'macOS'
         shell: bash
+        env:
+          SIGNED: ${{ steps.mac-sign.outputs.signed }}
         run: |
           set -euo pipefail
           apps=(dist/release/mac*/*.app)
@@ -494,6 +529,15 @@ jobs:
           fi
           app="${apps[0]}"
           codesign --verify --deep --strict --verbose=2 "$app"
+          entitlements="$(codesign --display --entitlements - --xml "$app")"
+          case "$entitlements" in
+            *com.apple.security.device.audio-input*) ;;
+            *) echo "::error::The signed app has no audio-input entitlement."; exit 1 ;;
+          esac
+          if [ "$SIGNED" = "false" ]; then
+            echo "Ad-hoc signature: Gatekeeper and notarization checks skipped."
+            exit 0
+          fi
           spctl --assess --type execute --verbose=4 "$app"
           xcrun stapler validate "$app"
 
@@ -524,6 +568,14 @@ jobs:
         if: runner.os == 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-native.js
 
+      - name: Verify packed run-as-node start (win-unpacked)
+        if: runner.os == 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-run-as-node.js
+
+      - name: Verify packed sandbox Node runtime (win-unpacked)
+        if: runner.os == 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-sandbox-runtime.js
+
       - name: Verify packed tree-sitter WASM (win-unpacked)
         if: runner.os == 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-wasm.js
@@ -531,6 +583,10 @@ jobs:
       - name: Verify packed onnxruntime-node (win-unpacked)
         if: runner.os == 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-onnx.js
+
+      - name: Verify packed Pi worker (win-unpacked)
+        if: runner.os == 'Windows'
+        run: node apps/ptah-electron/scripts/verify-packed-pi.js
 
       # ---- Microsoft Store package (unsigned; every Windows run) -------------
       - name: Check Store tile assets
@@ -545,7 +601,7 @@ jobs:
       # Packs the already-verified win-unpacked tree as an appx. NEVER sign it:
       # Microsoft re-signs after certification. Assumption: --prepackaged works
       # with the appx target. Fallback if it does not: drop --prepackaged (full
-      # repack from dist/apps/ptah-electron) and re-run the three verify-packed-*
+      # repack from dist/apps/ptah-electron) and re-run all verify-packed-*
       # scripts after it.
       - name: Package Microsoft Store MSIX (appx, unsigned, from win-unpacked)
         if: runner.os == 'Windows'
@@ -623,27 +679,61 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # Tag the release
-          git tag -a "$TAG" -m "Electron Desktop App v${VERSION}"
-          git push origin "$TAG"
+          # Every part of this step is safe to run again, so "Re-run failed jobs"
+          # can finish a release whose upload failed after the tag was pushed.
 
-          # Create a fresh branch from main with the version bump
-          git fetch origin main
-          git checkout -b "$BRANCH" origin/main
-          node -e "
-            const fs = require('fs');
-            const pkg = JSON.parse(fs.readFileSync('apps/ptah-electron/package.json', 'utf8'));
-            pkg.version = '${VERSION}';
-            fs.writeFileSync('apps/ptah-electron/package.json', JSON.stringify(pkg, null, 2) + '\n');
-          "
-          if git diff --quiet -- apps/ptah-electron/package.json; then
-            echo "::notice::package.json already at v${VERSION} on main; skipping bump commit and PR (tag pushed)."
+          # Tag the release. A tag from an earlier attempt is reused only when
+          # it points at this commit; any other target is a real conflict.
+          HEAD_SHA="$(git rev-parse HEAD)"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || true
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            TAG_SHA="$(git rev-parse "${TAG}^{commit}")"
+            if [ "$TAG_SHA" != "$HEAD_SHA" ]; then
+              echo "::error::Tag ${TAG} exists at ${TAG_SHA}, not at this commit ${HEAD_SHA}."
+              exit 1
+            fi
+            echo "::notice::Tag ${TAG} already exists at this commit; reusing it."
           else
+            git tag -a "$TAG" -m "Electron Desktop App v${VERSION}"
+          fi
+          git push origin "refs/tags/${TAG}"
+
+          # Version bump PR. An earlier attempt can have pushed the branch, the
+          # PR, or both; create only what is missing.
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            echo "::notice::Branch ${BRANCH} already exists; skipping bump commit."
+          else
+            git fetch origin main
+            git checkout -b "$BRANCH" origin/main
+            node -e "
+              const fs = require('fs');
+              const pkg = JSON.parse(fs.readFileSync('apps/ptah-electron/package.json', 'utf8'));
+              pkg.version = '${VERSION}';
+              fs.writeFileSync('apps/ptah-electron/package.json', JSON.stringify(pkg, null, 2) + '\n');
+            "
+            if git diff --quiet -- apps/ptah-electron/package.json; then
+              echo "::notice::package.json already at v${VERSION} on main; skipping bump commit and PR (tag pushed)."
+              exit 0
+            fi
             git add apps/ptah-electron/package.json
             git commit --no-verify -m "chore(release): electron v${VERSION}"
             git push origin "$BRANCH"
+          fi
 
-            # Create PR to main
+          # An open or merged PR means the bump is handled. A PR that someone
+          # closed without merging does not, so a re-run opens a new one.
+          # Only a PR from this repository counts. The pulls API filters on
+          # "owner:branch", so a fork PR with the same branch name is never
+          # listed. --paginate reads every page, so no list limit can hide the
+          # repository PR. gh prints one count per page; awk adds them up.
+          PR_PAGES="$(gh api --paginate -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f head="${GITHUB_REPOSITORY%%/*}:${BRANCH}" -f base=main -f state=all \
+            -f per_page=100 \
+            --jq '[.[] | select(.state == "open" or .merged_at != null)] | length')"
+          PR_COUNT="$(printf '%s\n' "$PR_PAGES" | awk '{ n += $1 } END { print n + 0 }')"
+          if [ "$PR_COUNT" != "0" ]; then
+            echo "::notice::An open or merged PR for ${BRANCH} already exists; skipping PR creation."
+          else
             gh pr create \
               --base main \
               --head "$BRANCH" \
@@ -660,26 +750,68 @@ jobs:
       - name: List artifacts
         run: find artifacts -type f | head -50
 
+      # gh instead of softprops/action-gh-release: a single upload that timed out
+      # failed the whole job and left a draft. Here the release stays a draft
+      # until every asset is uploaded, each upload is retried, and --clobber
+      # replaces assets that an earlier attempt left, so a re-run completes it.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          name: PtahCode v${{ needs.prepare.outputs.version }}
-          draft: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
           # Old Windows installs show this body in their update dialog; it is
           # their only route to the Store build. Generated notes follow it.
-          body: |
-            > **Windows users:** from v2.0.0, Ptah for Windows installs and updates only through the
-            > [Microsoft Store](https://apps.microsoft.com/detail/9N80K3HFX0JT). There is no `.exe` in
-            > this release. Uninstall the old Ptah first, then install Ptah from the Store. Your data in
-            > `~/.ptah` stays.
-          generate_release_notes: true
-          files: |
-            artifacts/**/*.dmg
-            artifacts/**/*.zip
-            artifacts/**/*.AppImage
-            artifacts/**/*.deb
-            artifacts/**/latest*.yml
+          cat > release-notes.md <<'EOF'
+          > **Windows users:** from v2.0.0, Ptah for Windows installs and updates only through the
+          > [Microsoft Store](https://apps.microsoft.com/detail/9N80K3HFX0JT). There is no `.exe` in
+          > this release. Uninstall the old Ptah first, then install Ptah from the Store. Your data in
+          > `~/.ptah` stays.
+          EOF
+
+          mapfile -t FILES < <(find artifacts -type f \( -name '*.dmg' -o -name '*.zip' \
+            -o -name '*.AppImage' -o -name '*.deb' -o -name 'latest*.yml' \) | sort)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::No release assets found under artifacts/."
+            exit 1
+          fi
+
+          # The list includes drafts, so a draft left by an earlier attempt is
+          # found. An API error stops the step instead of creating a second draft.
+          STATE="$(gh release list --limit 100 --json tagName,isDraft \
+            --jq "map(select(.tagName == \"${TAG}\")) | if length == 0 then \"none\" elif any(.[]; .isDraft | not) then \"published\" else \"draft\" end")"
+          # This job publishes a release only after every asset is uploaded. A
+          # public release is therefore complete, and --clobber would remove
+          # live download assets (and the updater feed) while it uploads again.
+          if [ "$STATE" = "published" ]; then
+            echo "::notice::Release ${TAG} is already public; leaving its assets unchanged."
+            exit 0
+          fi
+          if [ "$STATE" = "draft" ]; then
+            echo "::notice::Release ${TAG} already exists as a draft; completing it."
+          else
+            gh release create "$TAG" --verify-tag --draft \
+              --title "PtahCode v${VERSION}" \
+              --notes-file release-notes.md --generate-notes
+          fi
+
+          for f in "${FILES[@]}"; do
+            for attempt in 1 2 3 4; do
+              echo "Uploading $(basename "$f") (attempt ${attempt})..."
+              # A stalled upload is killed after 15 minutes and retried.
+              if timeout 900 gh release upload "$TAG" "$f" --clobber; then
+                break
+              fi
+              if [ "$attempt" -eq 4 ]; then
+                echo "::error::Upload of $(basename "$f") failed after ${attempt} attempts."
+                exit 1
+              fi
+              sleep $((attempt * 20))
+            done
+          done
+
+          gh release edit "$TAG" --draft=false
 
   # Microsoft Store submission (publish only). Runs after the GitHub Release so
   # both channels share one version; a Store failure is re-runnable on its own

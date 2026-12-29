@@ -11,6 +11,7 @@ import {
   viewChildren,
   ViewEncapsulation,
 } from '@angular/core';
+import { VSCodeService } from '@ptah-extension/core';
 import type { CliType } from '@ptah-extension/shared';
 import {
   NativePopoverComponent,
@@ -43,6 +44,7 @@ import type {
   SystemCliMatrixRow,
 } from './cli-matrix-rows';
 import { ClaudeLaneAccountCellComponent } from './claude-lane-account-cell.component';
+import { CodexApiKeyBlockComponent } from '../providers/connection-drawer/codex-api-key-block.component';
 import { CursorCredentialPopoverComponent } from './cursor-credential-popover.component';
 import {
   CliProviderCardPopoversComponent,
@@ -80,6 +82,7 @@ const NATIVE_CLAMP_CHARS = 72;
     PtahDisclosureComponent,
     PtahTableDetailLayoutComponent,
     ClaudeLaneAccountCellComponent,
+    CodexApiKeyBlockComponent,
     CursorCredentialPopoverComponent,
     CliProviderCardPopoversComponent,
     CliCapabilityDetailComponent,
@@ -89,6 +92,7 @@ const NATIVE_CLAMP_CHARS = 72;
   templateUrl: './lanes-table-detail.component.html',
 })
 export class LanesTableDetailComponent {
+  protected readonly vscode = inject(VSCodeService);
   protected readonly icons = {
     provider: Bot,
     account: LogIn,
@@ -164,7 +168,11 @@ export class LanesTableDetailComponent {
   protected focusCredentialKey(): void {
     // The credential form is projected into the CDK overlay, outside this host.
     this.element.nativeElement.ownerDocument
-      .querySelector<HTMLElement>('[data-testid="cursor-credential-key"]')
+      .querySelector<HTMLElement>(
+        this.systemRow()?.cli === 'codex-api'
+          ? '[data-testid="codex-api-key-input"]'
+          : '[data-testid="cursor-credential-key"]',
+      )
       ?.focus();
   }
 }

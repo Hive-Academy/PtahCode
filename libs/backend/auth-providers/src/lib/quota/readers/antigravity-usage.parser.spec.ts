@@ -1,4 +1,5 @@
 import { parseAntigravityUsageGroups, parseAntigravityUsageTsv } from './antigravity-usage.parser';
+import { classifyWindow, FRESHNESS_MS, NEAR_LIMIT_PERCENT } from '@ptah-extension/shared';
 import { ANTIGRAVITY_USAGE_FIXTURE, antigravityUsageJsonFixture } from './antigravity-usage.fixture';
 
 const OBSERVED = Date.parse('2030-01-01T00:00:00Z');
@@ -34,6 +35,17 @@ describe('parseAntigravityUsageGroups', () => {
     ]);
   });
 
+  it('gives every fresh window of the probe a confirmed state', () => {
+    const states = (data: unknown) => parseAntigravityUsageGroups(data, OBSERVED)?.map((window) =>
+      classifyWindow(window, { now: OBSERVED + 1, status: 'available',
+        nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS }));
+    expect(states(probeData())).toEqual(['ok', 'ok', 'ok', 'ok']);
+    const noReset = (remaining_fraction: number) =>
+      groups(pool('Gemini Models', [{ window: 'weekly', remaining_fraction }]));
+    expect(states(noReset(1))).toEqual(['ok']);
+    expect(states(noReset(0.9996))).toEqual(['not-confirmed']);
+  });
+
   it('treats the 1970 reset of an unused pool as no known reset', () => {
     const windows = parseAntigravityUsageGroups(probeData(), OBSERVED) ?? [];
     const unused = windows.find((window) => window.key === 'other:cli-claude-and-gpt-models-five_hour');
@@ -67,7 +79,7 @@ describe('parseAntigravityUsageGroups', () => {
     expect(windows?.[1].disabled).toBeUndefined();
   });
 
-  it.each([[0.004, 99.6], [0.995, 0.5], [0, 100]])('maps remaining fraction %s to %s percent used', (remaining, used) => {
+  it.each([[0.004, 99.6], [0.995, 0.5], [0, 100], [1, 0], [0.9996, 0.1], [0.0004, 99.9]])('maps remaining fraction %s to %s percent used', (remaining, used) => {
     const windows = parseAntigravityUsageGroups(groups(pool('Gemini Models', [
       { window: 'weekly', remaining_fraction: remaining },
     ])), OBSERVED);

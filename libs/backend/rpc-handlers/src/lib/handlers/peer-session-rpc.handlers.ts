@@ -43,6 +43,10 @@ import type {
   RpcMethodName,
 } from '@ptah-extension/shared';
 import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  type BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
+import {
   PeerSessionListParamsSchema,
   PeerSessionSendParamsSchema,
 } from './peer-session-rpc.schema';
@@ -63,6 +67,13 @@ export class PeerSessionRpcHandlers {
     private readonly messenger: PeerSessionMessenger,
     @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE)
     private readonly metadataStore: Pick<SessionMetadataStore, 'get'>,
+    // Required: a composition or a direct construction without the guard
+    // fails, so no peer RPC runs unguarded.
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN)
+    private readonly botOwnershipGuard: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    >,
   ) {}
 
   register(): void {
@@ -116,6 +127,17 @@ export class PeerSessionRpcHandlers {
         'INVALID_PARAMS',
       );
     }
+
+    // A bot session takes turns only from its own bot runs, so it neither
+    // sends peer messages nor receives them. The guard throws
+    // BOT_SESSION_OWNED for a bot session and BOT_POLICY_UNAVAILABLE when
+    // ownership cannot be verified.
+    await this.botOwnershipGuard.assertNotBotOwned({
+      sessionId: parsed.data.fromSessionId,
+    });
+    await this.botOwnershipGuard.assertNotBotOwned({
+      sessionId: parsed.data.sessionId,
+    });
 
     const currentWorkspace = await this.projectFolderOf(
       parsed.data.fromSessionId,
