@@ -2,6 +2,7 @@ import {
   DESKTOP_REDACTED_TEXT,
   isDesktopControlToolName,
   isDesktopSecretTool,
+  maskAcpDesktopFields,
   redactAcpDesktopInput,
   redactDesktopToolInput,
   acpDesktopFrameEvidence,
@@ -645,5 +646,185 @@ describe('redactDesktopToolInput with keys that cannot be listed', () => {
     );
     expect(JSON.stringify(out)).not.toContain('E2E-INVENTED-VALUE');
     expect(out).toMatchObject({ redacted: DESKTOP_REDACTED_TEXT });
+  });
+});
+
+describe('maskAcpDesktopFields', () => {
+  const typeText = 'mcp__ptah__ptah_desktop_type_text';
+  const pressKeys = 'mcp__ptah__ptah_desktop_press_keys';
+  const fullMask = { text: DESKTOP_REDACTED_TEXT };
+
+  it('masks text and keys at the top level and keeps other fields', () => {
+    expect(
+      maskAcpDesktopFields(typeText, {
+        text: SENTINEL,
+        keys: ['Enter', SENTINEL],
+        path: 'a.txt',
+        count: 2,
+      }),
+    ).toEqual({
+      text: DESKTOP_REDACTED_TEXT,
+      keys: DESKTOP_REDACTED_TEXT,
+      path: 'a.txt',
+      count: 2,
+    });
+  });
+
+  it.each(['Arguments', 'arguments', 'tool_input'])(
+    'masks text and keys inside %s and keeps other fields',
+    (wrapperKey) => {
+      const input = {
+        tool_name: 'ptah_desktop_type_text',
+        [wrapperKey]: { text: SENTINEL, keys: [SENTINEL], other: 'visible' },
+      };
+      expect(maskAcpDesktopFields(typeText, input)).toEqual({
+        tool_name: 'ptah_desktop_type_text',
+        [wrapperKey]: {
+          text: DESKTOP_REDACTED_TEXT,
+          keys: DESKTOP_REDACTED_TEXT,
+          other: 'visible',
+        },
+      });
+    },
+  );
+
+  it('returns a wrapper argument sent as JSON text as a masked object', () => {
+    const args = { text: SENTINEL, other: 'visible' };
+    for (const encoded of [
+      JSON.stringify(args),
+      JSON.stringify(JSON.stringify(args)),
+    ]) {
+      expect(
+        maskAcpDesktopFields(typeText, {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: encoded,
+        }),
+      ).toEqual({
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: DESKTOP_REDACTED_TEXT, other: 'visible' },
+      });
+    }
+  });
+
+  it('keeps a text field nested below the wrapper argument level', () => {
+    expect(
+      maskAcpDesktopFields(typeText, {
+        arguments: { issue: { text: 'issue body' }, text: SENTINEL },
+      }),
+    ).toEqual({
+      arguments: {
+        issue: { text: 'issue body' },
+        text: DESKTOP_REDACTED_TEXT,
+      },
+    });
+  });
+
+  it('keeps a __proto__ field as an own field', () => {
+    const input = JSON.parse(
+      `{"__proto__":{"text":"kept"},"text":"${SENTINEL}"}`,
+    ) as Record<string, unknown>;
+    const output = maskAcpDesktopFields(typeText, input);
+    expect(Object.getPrototypeOf(output)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(output, '__proto__')).toBe(
+      true,
+    );
+    expect(JSON.stringify(output)).not.toContain(SENTINEL);
+  });
+
+  it('does not change the input', () => {
+    const input = { tool_input: { text: SENTINEL } };
+    maskAcpDesktopFields(typeText, input);
+    expect(input).toEqual({ tool_input: { text: SENTINEL } });
+  });
+
+  /** The full mask is today's `redactAcpDesktopInput` result for the input. */
+  const expectFullMask = (toolName: string, input: unknown): void => {
+    const output = maskAcpDesktopFields(toolName, input);
+    expect(output).toEqual(redactAcpDesktopInput(toolName, input));
+    expect(JSON.stringify(output)).not.toContain(SENTINEL);
+    expect(JSON.stringify(output)).not.toContain('visible');
+  };
+
+  it.each([
+    ['JSON text', JSON.stringify({ text: SENTINEL, path: 'visible' })],
+    ['an array', [{ text: SENTINEL }]],
+    ['a string', SENTINEL],
+    ['null', null],
+    ['undefined', undefined],
+  ])('returns the full mask for an input that is %s', (_label, input) => {
+    expectFullMask(typeText, input);
+    expect(maskAcpDesktopFields(typeText, input)).toMatchObject(fullMask);
+  });
+
+  it.each([
+    ['Text at the top level', { Text: SENTINEL, path: 'visible' }],
+    ['KEYS at the top level', { KEYS: [SENTINEL], path: 'visible' }],
+    [
+      'Text inside Arguments',
+      { ToolName: typeText, Arguments: { Text: SENTINEL, path: 'visible' } },
+    ],
+    [
+      'an ARGUMENTS wrapper',
+      { ToolName: typeText, ARGUMENTS: { text: SENTINEL, path: 'visible' } },
+    ],
+    [
+      'a Tool_Input wrapper',
+      { tool_name: typeText, Tool_Input: { text: SENTINEL, path: 'visible' } },
+    ],
+  ])('returns the full mask for %s', (_label, input) => {
+    expectFullMask(typeText, input);
+  });
+
+  it.each([
+    ['plain text', SENTINEL],
+    ['JSON array text', JSON.stringify([SENTINEL])],
+    ['an array', [SENTINEL]],
+    ['null', null],
+    ['undefined', undefined],
+    ['a number', 7],
+  ])(
+    'returns the full mask for a wrapper argument that is %s',
+    (_label, args) => {
+      expectFullMask(typeText, { path: 'visible', tool_input: args });
+    },
+  );
+
+  it('returns the full mask for a wrapper argument inside a wrapper argument', () => {
+    expectFullMask(typeText, {
+      path: 'visible',
+      Arguments: { arguments: { text: SENTINEL } },
+    });
+  });
+
+  it('returns the full mask for a property getter that throws', () => {
+    const unreadable = (
+      target: Record<string, unknown>,
+    ): Record<string, unknown> =>
+      Object.defineProperty(target, 'other', {
+        enumerable: true,
+        get() {
+          throw new Error('unreadable');
+        },
+      });
+    expectFullMask(typeText, unreadable({ path: 'visible' }));
+    expectFullMask(typeText, {
+      path: 'visible',
+      arguments: unreadable({ text: SENTINEL }),
+    });
+  });
+
+  it('returns the full mask for keys that cannot be listed', () => {
+    const input = new Proxy(
+      { keys: [SENTINEL], path: 'visible' },
+      {
+        ownKeys() {
+          throw new Error('keys unavailable');
+        },
+      },
+    );
+    expectFullMask(pressKeys, input);
+    expect(maskAcpDesktopFields(pressKeys, input)).toMatchObject({
+      keys: DESKTOP_REDACTED_TEXT,
+    });
   });
 });

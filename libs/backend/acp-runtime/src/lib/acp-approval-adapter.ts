@@ -24,7 +24,10 @@ import type {
   ProviderApprovalRequest,
   ProviderApprovalSink,
 } from '@ptah-extension/provider-session-contracts';
-import { redactAcpDesktopInput } from '@ptah-extension/shared';
+import {
+  maskAcpDesktopFields,
+  redactAcpDesktopInput,
+} from '@ptah-extension/shared';
 import {
   acpDesktopIdentityOfFrames,
   type AcpDesktopCallIdentity,
@@ -61,9 +64,12 @@ export interface AcpApprovalOutcome {
  * The neutral request a sink is shown. Never throws. `callIdentity` is what
  * all frames of the call, this request included, said about it (a request
  * may omit the tool an earlier frame named); without it the request is read
- * alone by the same rule. A fixed MCP label of another tool is shown as the
- * operation that an accept authorizes; the typed fields stay masked whenever
- * any frame named a desktop tool.
+ * alone by the same rule. When any frame named a desktop tool, the input is
+ * masked: a call whose fixed MCP label names another tool
+ * (`conflictingToolName`) keeps that tool's input with only the desktop typed
+ * fields (`text`, `keys`) masked, through {@link maskAcpDesktopFields}, which
+ * falls back to the full mask for an input it cannot mask field by field;
+ * any other desktop call gets the full mask of {@link redactAcpDesktopInput}.
  */
 export function toProviderApprovalRequest(
   request: RequestPermissionRequest,
@@ -74,6 +80,7 @@ export function toProviderApprovalRequest(
   const call = isRecord(toolCall) ? toolCall : {};
   const rawTitle = toolTitleOf(request);
   const callName = typeof call['name'] === 'string' ? call['name'] : undefined;
+  const rawInput: unknown = call['rawInput'];
   const {
     desktopToolName: desktopIdentity,
     conflictingToolName: conflictingTool,
@@ -82,12 +89,14 @@ export function toProviderApprovalRequest(
     acpDesktopIdentityOfFrames({
       title: rawTitle,
       name: callName,
-      input: call['rawInput'],
+      input: rawInput,
     });
-  const hasRawInput = call['rawInput'] !== undefined;
-  const safeInput = desktopIdentity
-    ? redactAcpDesktopInput(desktopIdentity, call['rawInput'])
-    : call['rawInput'];
+  const hasRawInput = rawInput !== undefined;
+  const safeInput = !desktopIdentity
+    ? rawInput
+    : conflictingTool
+      ? maskAcpDesktopFields(desktopIdentity, rawInput)
+      : redactAcpDesktopInput(desktopIdentity, rawInput);
   return {
     requestId,
     ...(typeof call['toolCallId'] === 'string'

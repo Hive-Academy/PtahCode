@@ -491,3 +491,90 @@ export function redactAcpDesktopInput(
   }
   return redactDesktopToolInput(toolName, payload) as Record<string, unknown>;
 }
+
+/** The fields in which the desktop tools receive typed text and key presses. */
+const DESKTOP_TYPED_FIELDS: ReadonlySet<string> = new Set(['text', 'keys']);
+
+/** Lower-case forms of the typed fields and of the wrapper argument keys. */
+const LOWER_CASE_MASK_KEYS: ReadonlySet<string> = new Set([
+  ...DESKTOP_TYPED_FIELDS,
+  ...WRAPPER_ARGUMENT_KEYS.map((key) => key.toLowerCase()),
+]);
+
+/**
+ * True for a key that differs only in case from a typed field or a wrapper
+ * argument key, such as `Text` or `ARGUMENTS`. Such an input gets the full
+ * mask.
+ */
+function isCaseVariantOfMaskKey(key: string): boolean {
+  return (
+    !DESKTOP_TYPED_FIELDS.has(key) &&
+    !WRAPPER_ARGUMENT_KEYS.includes(key) &&
+    LOWER_CASE_MASK_KEYS.has(key.toLowerCase())
+  );
+}
+
+/**
+ * A copy of `input` with each desktop typed field replaced by
+ * `DESKTOP_REDACTED_TEXT`, or `undefined` when the input cannot be masked
+ * field by field. With `unwrapArguments`, each wrapper argument value
+ * (`Arguments`, `arguments`, `tool_input`) must be an object or JSON object
+ * text, and is masked the same way one level down; a wrapper argument key
+ * inside a wrapper argument object makes the input unmaskable. Values of other
+ * fields are kept as they are, at any depth. Reads each property once.
+ */
+function maskDesktopTypedFields(
+  input: unknown,
+  unwrapArguments: boolean,
+): Record<string, unknown> | undefined {
+  if (!isPlainObject(input)) return undefined;
+  const entries: Array<[string, unknown]> = [];
+  for (const key of Object.keys(input)) {
+    if (isCaseVariantOfMaskKey(key)) return undefined;
+    const property = safeReadProperty(input, key);
+    if (property.threw) return undefined;
+    if (DESKTOP_TYPED_FIELDS.has(key)) {
+      entries.push([key, DESKTOP_REDACTED_TEXT]);
+    } else if (WRAPPER_ARGUMENT_KEYS.includes(key)) {
+      if (!unwrapArguments) return undefined;
+      const maskedArguments = maskDesktopTypedFields(
+        extractAcpMcpArguments(property.value),
+        false,
+      );
+      if (!maskedArguments) return undefined;
+      entries.push([key, maskedArguments]);
+    } else {
+      entries.push([key, property.value]);
+    }
+  }
+  // `fromEntries` defines own properties, so a `__proto__` key stays a field.
+  return Object.fromEntries(entries);
+}
+
+/**
+ * Masks the desktop typed fields in the input of a call whose fixed name or
+ * title names another tool than the desktop tool its arguments name. Returns
+ * a copy of the input with `text` and `keys` replaced by
+ * `DESKTOP_REDACTED_TEXT` at the top level and inside each wrapper argument
+ * object (`Arguments`, `arguments`, `tool_input`); all other fields are kept.
+ * A wrapper argument sent as JSON object text is returned decoded, as a
+ * masked object.
+ *
+ * Returns the full mask of {@link redactAcpDesktopInput} instead when the
+ * input is not a plain object, a property cannot be read, a wrapper argument
+ * is neither an object nor JSON object text, or a wrapper argument object
+ * holds another wrapper argument key. Never throws.
+ */
+export function maskAcpDesktopFields(
+  desktopToolName: string,
+  input: unknown,
+): Record<string, unknown> {
+  try {
+    const masked = maskDesktopTypedFields(input, true);
+    if (masked) return masked;
+  } catch {
+    // degradation-audit: optional-capability - an input that throws while it
+    // is read is replaced by the full mask below.
+  }
+  return redactAcpDesktopInput(desktopToolName, input);
+}

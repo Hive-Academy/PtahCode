@@ -10,6 +10,7 @@ import {
   MESSAGE_TYPES,
   attentionRequestKey,
   isDesktopControlToolName,
+  maskAcpDesktopFields,
   redactAcpDesktopInput,
   resolveAcpDesktopSecretTool,
   type PermissionRequest,
@@ -72,6 +73,26 @@ function toolInputOf(
   return typeof input === 'object' && input !== null && !Array.isArray(input)
     ? (input as Readonly<Record<string, unknown>>)
     : {};
+}
+
+/**
+ * The card input of a call with a desktop identity. A call whose fixed label
+ * names another tool (`conflictingToolName`) shows that tool's input with only
+ * the desktop typed fields masked, or the full mask when the input cannot be
+ * masked field by field. The runtime masked it before; a second pass never
+ * shows a value that the first pass masked, and can mask more. Every other
+ * desktop call gets the full mask.
+ *
+ * Only the approval card shows this input. The tool-call card, the session
+ * history and the logs keep the full mask or no input.
+ */
+function desktopCardInput(
+  desktopIdentity: string,
+  request: ProviderSessionApprovalPrompt['request'],
+): Record<string, unknown> {
+  return request.conflictingToolName?.trim()
+    ? maskAcpDesktopFields(desktopIdentity, request.input)
+    : redactAcpDesktopInput(desktopIdentity, request.input);
 }
 
 /**
@@ -186,10 +207,7 @@ export function createProviderSessionApprovalPresentation(
               ...prompt,
               request: {
                 ...prompt.request,
-                input: redactAcpDesktopInput(
-                  desktopIdentity,
-                  prompt.request.input,
-                ),
+                input: desktopCardInput(desktopIdentity, prompt.request),
               },
             }
           : prompt;

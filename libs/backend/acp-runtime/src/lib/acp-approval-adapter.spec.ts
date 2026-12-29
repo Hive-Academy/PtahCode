@@ -1,7 +1,9 @@
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
-import type {
-  ProviderApprovalDecision,
-  ProviderApprovalSink,
+import {
+  createFlatStreamProjector,
+  projectToCliSegments,
+  type ProviderApprovalDecision,
+  type ProviderApprovalSink,
 } from '@ptah-extension/provider-session-contracts';
 import {
   acpResponseForDecision,
@@ -333,7 +335,7 @@ describe('acp approval adapter', () => {
     ],
     ['a retained argument identity', {}, true],
   ])(
-    'r7: a foreign write with %s stays masked and names the foreign tool',
+    'r7: a foreign write with %s keeps its input and names the foreign tool',
     (_label, claim, retained) => {
       const rawInput = { ...claim, arguments: { path: 'a' } };
       const call = { kind: 'edit', name: 'mcp_foreign_write', rawInput };
@@ -350,11 +352,12 @@ describe('acp approval adapter', () => {
         desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
         conflictingToolName: 'mcp_foreign_write',
       });
-      expect(JSON.stringify(approval.input)).not.toContain('"path"');
+      // No desktop typed field is present, so the input is shown unchanged.
+      expect(approval.input).toEqual(rawInput);
     },
   );
 
-  it('r7-3: a sparse request of a call that an earlier frame named a foreign tool stays masked', () => {
+  it('r7-3: a sparse request of a call that an earlier frame named a foreign tool masks the typed fields', () => {
     const calls = createAcpDesktopCallIdentities();
     calls.observe('c', { name: 'mcp_other_deploy', title: 'mcp_other_deploy' });
     const rawInput = {
@@ -369,7 +372,10 @@ describe('acp approval adapter', () => {
     calls.observePermission(request);
     const approval = approvalOf({ rawInput }, calls.identityOf('c'));
     expect(approval).toMatchObject({
-      input: { text: '[redacted]' },
+      input: {
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: '[redacted]' },
+      },
       desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
       conflictingToolName: 'mcp_other_deploy',
     });
@@ -394,7 +400,11 @@ describe('acp approval adapter', () => {
       for (const identity of [calls.identityOf('c'), undefined]) {
         const approval = approvalOf(call, identity);
         expect(approval).toMatchObject({
-          input: { text: '[redacted]' },
+          input: {
+            ServerName: 'ptah_lane',
+            ToolName: 'ptah_desktop_type_text',
+            Arguments: { text: '[redacted]' },
+          },
           desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
           conflictingToolName: name,
         });
@@ -418,6 +428,118 @@ describe('acp approval adapter', () => {
       conflictingToolName: 'mcp_ptah_lane_call_mcp_tool',
     });
     expect(JSON.stringify(approval)).not.toContain('SECRET42');
+  });
+
+  describe('a call whose fixed label names another tool', () => {
+    const typeText = 'mcp__ptah__ptah_desktop_type_text';
+
+    it.each([
+      ['tool_input', 'tool_name'],
+      ['Arguments', 'ToolName'],
+      ['arguments', 'toolName'],
+    ])(
+      'shows the input with the typed fields inside %s masked',
+      (argumentsKey, toolKey) => {
+        const rawInput = {
+          [toolKey]: 'ptah_desktop_type_text',
+          [argumentsKey]: { text: 'SENTINEL_1c', other: 'visible' },
+        };
+        for (const labels of [
+          { name: 'mcp_other_deploy' },
+          { title: 'mcp_other_deploy' },
+          { name: 'mcp_other_deploy', title: 'Run mcp_other_deploy' },
+        ]) {
+          const calls = createAcpDesktopCallIdentities();
+          const call = { kind: 'other', ...labels, rawInput };
+          calls.observePermission({ toolCall: { toolCallId: 'c', ...call } });
+          for (const identity of [calls.identityOf('c'), undefined]) {
+            const approval = approvalOf(call, identity);
+            expect(approval).toMatchObject({
+              input: {
+                [toolKey]: 'ptah_desktop_type_text',
+                [argumentsKey]: { text: '[redacted]', other: 'visible' },
+              },
+              desktopToolName: typeText,
+              conflictingToolName: 'mcp_other_deploy',
+            });
+            const serialized = JSON.stringify(approval);
+            expect(serialized).not.toContain('SENTINEL_1c');
+            expect(serialized).toContain('visible');
+          }
+        }
+      },
+    );
+
+    it('shows wrapper arguments sent as JSON text as a masked object', () => {
+      const approval = approvalOf({
+        name: 'mcp_other_deploy',
+        rawInput: {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: JSON.stringify({ text: 'SENTINEL_1c', other: 'visible' }),
+        },
+      });
+      expect(approval).toMatchObject({
+        input: {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: '[redacted]', other: 'visible' },
+        },
+        conflictingToolName: 'mcp_other_deploy',
+      });
+      expect(JSON.stringify(approval)).not.toContain('SENTINEL_1c');
+    });
+
+    it('uses the full mask for an input with a getter that throws', () => {
+      const rawInput: Record<string, unknown> = {
+        tool_name: 'ptah_desktop_type_text',
+        tool_input: { text: 'SENTINEL_1c', other: 'visible' },
+      };
+      Object.defineProperty(rawInput, 'extra', {
+        enumerable: true,
+        get() {
+          throw new Error('unreadable');
+        },
+      });
+      const approval = approvalOf({ name: 'mcp_other_deploy', rawInput });
+      expect(approval).toMatchObject({
+        input: { text: '[redacted]' },
+        desktopToolName: typeText,
+        conflictingToolName: 'mcp_other_deploy',
+      });
+      const serialized = JSON.stringify(approval);
+      expect(serialized).not.toContain('SENTINEL_1c');
+      expect(serialized).not.toContain('visible');
+    });
+
+    it('uses the full mask for a wrapper argument that is not an object', () => {
+      const approval = approvalOf({
+        name: 'mcp_other_deploy',
+        rawInput: {
+          tool_name: 'ptah_desktop_type_text',
+          tool_input: 'SENTINEL_1c',
+          other: 'visible',
+        },
+      });
+      expect(approval.conflictingToolName).toBe('mcp_other_deploy');
+      const serialized = JSON.stringify(approval);
+      expect(serialized).not.toContain('SENTINEL_1c');
+      expect(serialized).not.toContain('visible');
+    });
+
+    it('keeps the full mask for a desktop call without another label', () => {
+      const approval = approvalOf({
+        title: 'use_tool',
+        rawInput: {
+          tool_name: 'ptah_desktop_type_text',
+          tool_input: { text: 'SENTINEL_1c', other: 'visible' },
+        },
+      });
+      expect(approval.conflictingToolName).toBeUndefined();
+      expect(approval.input).toEqual({
+        text: '[redacted]',
+        redacted: '[redacted]',
+      });
+      expect(JSON.stringify(approval)).not.toContain('visible');
+    });
   });
 
   describe('Grok use_tool permission requests', () => {
@@ -493,5 +615,30 @@ describe('acp approval adapter', () => {
       expect(approval.input).toEqual(call.rawInput);
       expect(approval.desktopToolName).toBeUndefined();
     });
+  });
+
+  it('projects no history row and no lane output for the request event of a call that another label names', () => {
+    const approval = approvalOf({
+      name: 'mcp_other_deploy',
+      rawInput: {
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: 'SENTINEL_1c', other: 'VISIBLE_1c' },
+      },
+    });
+    expect(approval.conflictingToolName).toBe('mcp_other_deploy');
+    expect(JSON.stringify(approval)).toContain('VISIBLE_1c');
+    const body = { type: 'approvalRequested' as const, request: approval };
+    type FlatEvent = Parameters<
+      ReturnType<typeof createFlatStreamProjector>['project']
+    >[0];
+    const rows = createFlatStreamProjector().project({
+      contextId: 'agent',
+      processGeneration: 1,
+      turnId: 'turn',
+      sequence: 1,
+      ...body,
+    } as FlatEvent);
+    expect(rows).toEqual([]);
+    expect(projectToCliSegments(body)).toEqual([]);
   });
 });

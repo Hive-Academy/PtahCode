@@ -24,11 +24,29 @@ export function isReplayExcludedRpc(method: string, params?: unknown): boolean {
   );
 }
 
-/** Strip desktop-only events without changing the object sent to the window. */
+/**
+ * An approval card shows its tool input only in the window. A recording keeps
+ * the card with an empty input.
+ */
+function withoutToolInput(message: object): object {
+  const payload = 'payload' in message ? message.payload : undefined;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ...message, payload: { toolInput: {} } };
+  }
+  return { ...message, payload: { ...payload, toolInput: {} } };
+}
+
+/**
+ * Strip desktop-only events and approval card input without changing the
+ * object sent to the window.
+ */
 export function filterReplayPush(message: unknown): unknown {
   if (!message || typeof message !== 'object' || !('type' in message))
     return message;
   if (isDesktopOnlyMessageType(message.type)) return null;
+  if (message.type === MESSAGE_TYPES.PERMISSION_REQUEST) {
+    return withoutToolInput(message);
+  }
   if (message.type !== MESSAGE_TYPES.BATCH || !('payload' in message))
     return message;
   const payload = message.payload;
