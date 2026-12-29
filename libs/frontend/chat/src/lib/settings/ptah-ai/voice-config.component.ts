@@ -322,7 +322,7 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
             </ptah-setting-row>
             <ul
               id="hands-free-speed-waits"
-              class="flex flex-col gap-0.5 text-xs text-base-content-muted"
+              class="flex flex-col gap-[var(--ptah-gap-label)] text-xs text-base-content-muted"
               data-testid="settings-hands-free-speed-waits"
             >
               @for (opt of handsFreeSpeedOptions; track opt.value) {
