@@ -25,6 +25,7 @@ import {
   type ParentMutationResult,
 } from './parent-envelope-store.service';
 import type { ParentCompletionOutboxEntry } from './parent-envelope.schema';
+import { savedOwnerTarget } from './saved-owner-target';
 import { classifyParentSendFailure } from './parent-send-failure.classifier';
 import { SessionChildRegistry } from '../../session-children/session-child.registry';
 import type { SessionHandoffAckStore } from '../../session-children/session-handoff-ack.store';
@@ -42,11 +43,14 @@ const BACKOFF_MS = [5_000, 30_000, 120_000, 600_000] as const;
 const PARENT_OFFLINE_RECHECK_MS = 30_000;
 /** A child report whose binding never comes back is cancelled after this long. */
 const BINDING_WAIT_MS = 24 * 60 * 60 * 1000;
+/** A child report whose saved owner never comes back is cancelled this long after its creation. */
+const RECORDED_OWNER_WAIT_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * `unknown`: the child is not in the in-memory registry (for example after a
- * host restart). `lookup-failed`: the handoff lineage could not be read, or the
- * binding kept moving while it was read. Neither proves a new owner.
+ * host restart) and the row's saved owner proves no recipient. `lookup-failed`: the handoff
+ * lineage could not be read, or the binding kept moving while it was read.
+ * Neither proves a new owner.
  * `unverified`: the lineage read did not lead to the recipient, but it can be
  * partial (an unreadable shard drops its edges), so it does not prove a new owner.
  */
@@ -58,6 +62,12 @@ type SessionOwnerState =
  * to `reroute` instead of being lost.
  */
 type SessionOwnerCheck = SessionOwnerState | { readonly reroute: string };
+
+type SessionReportCancelReason =
+  | 'owner-changed'
+  | 'binding-unavailable'
+  | 'parent-session-deleted'
+  | 'parent-unavailable';
 
 const HOLD_REASONS = {
   unknown: 'waiting-for-binding',
@@ -348,6 +358,10 @@ export class ParentDeliveryDrainerService {
     await this.releaseUnsentClaims();
     if (this.disposed || this.store.isParentFrozen(parentSessionId)) return;
     const id = SessionId.safeParse(parentSessionId);
+    if (!id || !this.adapter?.isSessionActive(id)) {
+      await this.moveToProvedOwner(parentSessionId);
+      if (this.disposed) return;
+    }
     if (!id) {
       // Polling cannot resolve an id that is not a session id: no recheck.
       await this.waitForParent(parentSessionId, false);
@@ -357,6 +371,7 @@ export class ParentDeliveryDrainerService {
       const activated = await this.activateParent(id);
       if (this.disposed || this.store.isParentFrozen(parentSessionId)) return;
       if (!activated) {
+        await this.expireRecordedOwnerReports(parentSessionId);
         await this.waitForParent(parentSessionId, true);
         return;
       }
@@ -394,7 +409,7 @@ export class ParentDeliveryDrainerService {
       // Taken before the claim write and the body read, so a reparent during either is seen.
       const ownersBefore =
         pending.originKind === 'session'
-          ? this.ownersSignature(pending.agentId)
+          ? this.ownersSignature(pending)
           : undefined;
       let sending: ParentDeliveryEnvelope | undefined;
       try {
@@ -464,7 +479,7 @@ export class ParentDeliveryDrainerService {
           );
           continue;
         }
-        if (this.ownersSignature(sending.agentId) !== ownersBefore) {
+        if (this.ownersSignature(current) !== ownersBefore) {
           await this.releaseClaim(
             sending.id,
             'owner-changed-during-claim',
@@ -599,13 +614,14 @@ export class ParentDeliveryDrainerService {
    * Whether a queued child-session report may still go to its envelope parent.
    * The registry binding is read again after the async lineage read; if it
    * moved, the check runs once more, then reports `lookup-failed`.
+   * A child without a live record is checked by `savedSessionOwner`.
    */
   private async sessionOwner(
     envelope: ParentDeliveryEnvelope,
     retried = false,
   ): Promise<SessionOwnerCheck> {
-    const recorded = this.recordedOwners(envelope.agentId);
-    if (!recorded) return 'unknown';
+    const recorded = this.liveOwners(envelope.agentId);
+    if (!recorded) return this.savedSessionOwner(envelope);
     if (recorded.includes(envelope.parentSessionId)) return 'matches';
     // Every recorded id is an owner alias: the router may have chosen the
     // successor from the SDK id, so lineage is followed from each of them.
@@ -629,8 +645,7 @@ export class ParentDeliveryDrainerService {
       );
       return 'lookup-failed';
     }
-    const after = this.recordedOwners(envelope.agentId);
-    if (after?.join('\0') !== recorded.join('\0'))
+    if (this.ownersSignature(envelope) !== recorded.join('\0'))
       return retried ? 'lookup-failed' : this.sessionOwner(envelope, true);
     if (forwardedTargets.includes(envelope.parentSessionId)) return 'matches';
     // A read can omit an unreadable shard's edges, so a missing edge proves nothing.
@@ -641,14 +656,92 @@ export class ParentDeliveryDrainerService {
       : 'unverified';
   }
 
-  /** The recorded owner ids of the child as one value; it changes when a reparent lands. */
-  private ownersSignature(childSessionId: string): string | undefined {
-    return this.recordedOwners(childSessionId)?.join('\0');
+  /** The owner check of a report whose child has no live record. */
+  private async savedSessionOwner(
+    envelope: ParentDeliveryEnvelope,
+  ): Promise<SessionOwnerCheck> {
+    if (!envelope.sessionOwner) return 'unknown';
+    let records: Awaited<ReturnType<SessionHandoffAckStore['records']>> = [];
+    try {
+      if (this.handoffAcks) records = await this.handoffAcks.records();
+    } catch (error: unknown) {
+      this.logger.error(
+        '[ParentDeliveryDrainer] Handoff lineage read failed',
+        this.error(error),
+      );
+      return 'lookup-failed';
+    }
+    // A live record that appeared during the read decides on the next pass.
+    if (this.liveOwners(envelope.agentId)) return 'lookup-failed';
+    const target = savedOwnerTarget(
+      records,
+      envelope.sessionOwner,
+      this.store.isAcceptedHere(envelope.id),
+    );
+    if (!target) return 'unknown';
+    return target === envelope.parentSessionId
+      ? 'matches'
+      : { reroute: target };
   }
 
-  private recordedOwners(
-    childSessionId: string,
+  /** The recorded owner ids of the child as one value; it changes when a reparent lands. */
+  private ownersSignature(
+    envelope: ParentDeliveryEnvelope,
+  ): string | undefined {
+    return (
+      this.liveOwners(envelope.agentId) ?? this.savedOwners(envelope)
+    )?.join('\0');
+  }
+
+  private savedOwners(
+    envelope: ParentDeliveryEnvelope,
   ): readonly string[] | undefined {
+    const { tab, sdk } = envelope.sessionOwner ?? {};
+    const owners = [tab, sdk].filter((value): value is string => !!value);
+    return owners.length > 0 ? owners : undefined;
+  }
+
+  private unsentSessionReports(
+    parentSessionId: string,
+  ): readonly ParentDeliveryEnvelope[] {
+    return this.store
+      .list(parentSessionId)
+      .filter(
+        (entry) =>
+          entry.originKind === 'session' &&
+          (entry.state === 'pending' || entry.state === 'blocked-retryable') &&
+          (this.retryNotBefore.get(entry.id)?.at ?? 0) <= Date.now(),
+      );
+  }
+
+  /**
+   * Moves the reports of an inactive recipient to the owner that is proved now,
+   * so a closed predecessor does not keep them from its live successor. Every
+   * other owner state waits: the check runs again before a send.
+   */
+  private async moveToProvedOwner(parentSessionId: string): Promise<void> {
+    for (const entry of this.unsentSessionReports(parentSessionId)) {
+      if (this.disposed) return;
+      const owner = await this.sessionOwner(entry);
+      if (owner === 'lookup-failed') return;
+      if (typeof owner === 'object')
+        await this.rerouteSessionReport(entry, owner.reroute, false);
+    }
+  }
+
+  /** The end for a parent that no longer exists and left no delete record. */
+  private async expireRecordedOwnerReports(
+    parentSessionId: string,
+  ): Promise<void> {
+    for (const entry of this.unsentSessionReports(parentSessionId)) {
+      if (this.disposed) return;
+      if (!entry.sessionOwner || this.liveOwners(entry.agentId)) continue;
+      if (Date.now() - entry.createdAt > RECORDED_OWNER_WAIT_MS)
+        await this.cancelStaleSessionReport(entry, 'parent-unavailable', false);
+    }
+  }
+
+  private liveOwners(childSessionId: string): readonly string[] | undefined {
     const child = this.sessionChildren?.get(childSessionId);
     if (!child || child.childSessionId !== childSessionId) return undefined;
     return [child.parentSessionId, child.parentSdkSessionId]
@@ -660,7 +753,8 @@ export class ParentDeliveryDrainerService {
    * A report whose owner is not confirmed is never sent. `reroute` readdresses it to the owner;
    * `changed` cancels it;
    * `unknown`, `unverified` and `lookup-failed` keep the body and wait with
-   * bounded backoff; `unknown` and `unverified` are cancelled after 24 hours.
+   * bounded backoff; `unknown` and `unverified` are cancelled after 24 hours,
+   * but an `unknown` report with a saved owner after 30 days: it can still be proved.
    * Limitation: a restored binding does not wake the drainer; the next backoff
    * tick (at most 10 minutes) or parent activity picks the entry up.
    * `claimed`: the entry is already `sending`; `snapshot` is its state before the claim.
@@ -678,10 +772,12 @@ export class ParentDeliveryDrainerService {
       await this.cancelStaleSessionReport(snapshot, 'owner-changed', claimed);
       return;
     }
-    if (
-      owner !== 'lookup-failed' &&
-      Date.now() - snapshot.createdAt > BINDING_WAIT_MS
-    ) {
+    // `unknown` with a saved owner means that the child has no live record.
+    const waitMs =
+      owner === 'unknown' && snapshot.sessionOwner
+        ? RECORDED_OWNER_WAIT_MS
+        : BINDING_WAIT_MS;
+    if (owner !== 'lookup-failed' && Date.now() - snapshot.createdAt > waitMs) {
       await this.cancelStaleSessionReport(
         snapshot,
         owner === 'unknown' ? 'binding-unavailable' : 'owner-changed',
@@ -775,7 +871,8 @@ export class ParentDeliveryDrainerService {
   }
 
   /**
-   * Readdresses an unsent report to the successor that owns the child now and drains it there.
+   * Readdresses an unsent report to its owner (a handoff successor, or the SDK session of the
+   * owner tab) and drains it there.
    * A claimed row is released first. A failed write keeps the row and its retry floor.
    */
   private async rerouteSessionReport(
@@ -783,8 +880,19 @@ export class ParentDeliveryDrainerService {
     target: string,
     claimed: boolean,
   ): Promise<void> {
+    if (
+      this.store.isParentFrozen(target) &&
+      !this.liveOwners(envelope.agentId)
+    ) {
+      await this.cancelStaleSessionReport(
+        envelope,
+        'parent-session-deleted',
+        claimed,
+      );
+      return;
+    }
     this.logger.info(
-      '[ParentDeliveryDrainer] Child session report rerouted to the handed-off owner',
+      '[ParentDeliveryDrainer] Child session report readdressed to its owner',
       {
         parentSessionId: envelope.parentSessionId,
         targetSessionId: target,
@@ -819,7 +927,7 @@ export class ParentDeliveryDrainerService {
   /** The cancelled entry stays in delivery status, so the undelivered outcome is not lost. */
   private async cancelStaleSessionReport(
     envelope: ParentDeliveryEnvelope,
-    reason: 'owner-changed' | 'binding-unavailable',
+    reason: SessionReportCancelReason,
     claimed: boolean,
   ): Promise<void> {
     this.logger.warn('[ParentDeliveryDrainer] Child session report cancelled', {

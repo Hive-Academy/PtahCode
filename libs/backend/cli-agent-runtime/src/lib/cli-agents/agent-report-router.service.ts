@@ -1230,6 +1230,7 @@ export class AgentReportRouter {
         createdAt: Date.now(),
         originName: report.originName.slice(0, MAX_ORIGIN_NAME_LENGTH),
         originKind: 'session',
+        sessionOwner: report.binding,
       },
       // Runs inside the store's serialized write: an owner change after the
       // checks above must not leave a receipt for the old owner.

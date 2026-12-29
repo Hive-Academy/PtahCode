@@ -29,6 +29,7 @@ export {
   joinedNoticeHeader,
   joinedNoticePartHeader,
   laneEnvelopePeerLabel,
+  parseJoinedLaneBatch,
   parseJoinedLaneNotices,
   parseLaneEnvelope,
   type LaneEnvelope,

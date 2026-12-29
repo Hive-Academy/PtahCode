@@ -195,7 +195,14 @@ const JOINED_FIRST_PART_PATTERN =
 const JOINED_PART_BOUNDARY_PATTERN =
   /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(--- Notice (\d+) of (\d+): [^\r\n]+ ---[ \t]*\r?\n)(?=<(?:agent-report|agent-lane-completed)\s)/g;
 const JOINED_CARRIED_BOUNDARY_PATTERN =
-  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(?=--- Not new, written after the report ---[ \t]*(?:\r?\n|$))/;
+  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(?=--- Not new, written after the report ---[ \t]*(?:\r?\n|$))/g;
+const JOINED_PART_HEADER_LINE_PATTERN = /^--- Notice \d+ of \d+: /m;
+
+export interface JoinedLaneNoticeBatch {
+  readonly envelopes: readonly LaneEnvelope[];
+  /** The text below the carried-note header, verbatim and trimmed. */
+  readonly carried?: string;
+}
 
 /**
  * Parse a joined peer-notice batch produced by `ParentNoticeGate`. Returns
@@ -203,27 +210,38 @@ const JOINED_CARRIED_BOUNDARY_PATTERN =
  * contains exactly `N` ordered `--- Notice i of N: <label> ---` parts with
  * no preamble text before part 1, and every part parses via `parseLaneEnvelope`.
  * A delimiter-like line inside a report body is body text. An optional trailing
- * `--- Not new, written after the report ---` section is stripped before
- * parsing the envelope parts.
+ * `--- Not new, written after the report ---` section is no envelope part; its
+ * text is returned as `carried`. Ambiguous text (a wrong part count, order or
+ * total, two carried sections, or a part header in the carried text) is `null`.
  */
-export function parseJoinedLaneNotices(
+export function parseJoinedLaneBatch(
   text: string,
-): readonly LaneEnvelope[] | null {
+): JoinedLaneNoticeBatch | null {
   const headerMatch = JOINED_NOTICE_HEADER_PATTERN.exec(text);
   if (!headerMatch) return null;
   const count = Number(headerMatch[1]);
   if (!Number.isInteger(count) || count < 1) return null;
 
-  const rawRest = text.slice(headerMatch[0].length);
-  const carried = JOINED_CARRIED_BOUNDARY_PATTERN.exec(rawRest);
-  const rest = carried
-    ? rawRest.slice(0, carried.index + carried[0].length)
-    : rawRest;
+  const rest = text.slice(headerMatch[0].length);
   const first = JOINED_FIRST_PART_PATTERN.exec(rest);
   if (!first || Number(first[1]) !== count) return null;
 
+  // Count over the whole text: a body can forge a part or a carried section,
+  // and text cut off before the count would hide the real parts behind it.
   const boundaries = [...rest.matchAll(JOINED_PART_BOUNDARY_PATTERN)];
   if (boundaries.length !== count - 1) return null;
+  const carriedSections = [...rest.matchAll(JOINED_CARRIED_BOUNDARY_PATTERN)];
+  if (carriedSections.length > 1) return null;
+
+  // Before the last part, a carried header is quoted body text.
+  const lastPartStart = boundaries.at(-1)?.index ?? 0;
+  const carried = carriedSections.find(({ index }) => index > lastPartStart);
+  const partsEnd = carried ? carried.index + carried[0].length : rest.length;
+  const carriedText = rest
+    .slice(partsEnd)
+    .replace(JOINED_CARRIED_SECTION_HEADER, '')
+    .trim();
+  if (JOINED_PART_HEADER_LINE_PATTERN.test(carriedText)) return null;
 
   const envelopes: LaneEnvelope[] = [];
   let start = first[0].length;
@@ -232,12 +250,19 @@ export function parseJoinedLaneNotices(
     if (next && (Number(next[2]) !== i + 2 || Number(next[3]) !== count)) {
       return null;
     }
-    const nextStart = next ? next.index + next[0].length : rest.length;
-    const end = next ? nextStart - next[1].length : rest.length;
+    const nextStart = next ? next.index + next[0].length : partsEnd;
+    const end = next ? nextStart - next[1].length : partsEnd;
     const envelope = parseLaneEnvelope(rest.slice(start, end));
     if (!envelope) return null;
     envelopes.push(envelope);
     start = nextStart;
   }
-  return envelopes;
+  return { envelopes, ...(carriedText ? { carried: carriedText } : {}) };
+}
+
+/** The envelopes of a joined batch, without its carried-note text. */
+export function parseJoinedLaneNotices(
+  text: string,
+): readonly LaneEnvelope[] | null {
+  return parseJoinedLaneBatch(text)?.envelopes ?? null;
 }
