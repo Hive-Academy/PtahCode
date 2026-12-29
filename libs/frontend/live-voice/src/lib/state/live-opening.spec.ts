@@ -334,6 +334,26 @@ describe('OpeningLedger', () => {
     ]);
   });
 
+  it('never speaks a block that another turn writes after a send, even a later one', () => {
+    const ledger = new OpeningLedger();
+    const old = stateOf([{ text: 'Working.' }]);
+    ledger.skipCurrent('a', old, true, { wholeMessage: true });
+    const later = stateOf([
+      { text: 'Working.' },
+      { text: '<!-- spoken: An unrelated report. -->', block: 1 },
+      { tool: 't1' },
+    ]);
+    expect(ledger.pending('a', later, true)).toBeNull();
+    // The reply to the send is a new message and still opens.
+    const reply = stateOf(
+      [{ text: '<!-- spoken: I will check the build. -->' }, { tool: 't2' }],
+      'm2',
+    );
+    expect(ledger.pending('a', reply, true)?.blocks).toEqual([
+      'I will check the build.',
+    ]);
+  });
+
   it('moves the baseline along while voice is off and the text grows', () => {
     const ledger = new OpeningLedger();
     const first = '<!-- spoken: Earlier note. -->';

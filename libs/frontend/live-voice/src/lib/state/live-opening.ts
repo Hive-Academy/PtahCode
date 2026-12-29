@@ -179,12 +179,15 @@ export class OpeningLedger {
   /**
    * A voice session starts or a turn is armed while the work may already run:
    * the openings written so far were never heard live, so none is spoken late.
-   * Without a running stream the ledger only settles.
+   * Without a running stream the ledger only settles. With `wholeMessage`
+   * the running message belongs to another turn (a send follows it): the
+   * blocks it writes later are never spoken either.
    */
   public skipCurrent(
     tabId: string,
     state: StreamingState | null | undefined,
     streaming: boolean,
+    options: { readonly wholeMessage?: boolean } = {},
   ): void {
     const entry = this.entries.get(tabId);
     // An entry of an older message belongs to an older turn that nobody settled.
@@ -210,7 +213,9 @@ export class OpeningLedger {
       spoken: [],
       settled: false,
       scanning: true,
-      skip: startedBlocks(events),
+      skip: options.wholeMessage
+        ? Number.POSITIVE_INFINITY
+        : startedBlocks(events),
     });
   }
 
