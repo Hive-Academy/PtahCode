@@ -89,8 +89,11 @@ const DEFAULT_SETUP_EFFECTIVE_PAIR: ModelPair = {
   model: 'claude-sonnet-4-5',
 };
 
-/** Marker key for a mocked RPC resolver to answer with `success: false`. */
-const UI_RPC_ERROR_KEY = '__uiRpcError';
+/**
+ * Marker key for a mocked RPC reply to answer with `success: false`: mock a
+ * method with `{ [UI_RPC_ERROR_KEY]: 'message' }` to make it fail.
+ */
+export const UI_RPC_ERROR_KEY = '__uiRpcError';
 
 const DEFAULT_STARTUP_CONFIG: StartupConfigSeed = {
   initialView: 'chat',
@@ -291,11 +294,17 @@ export class UiDriver {
           (g.__uiObservedCalls ?? []).push({ method, params });
 
           let data: unknown;
-          // Only the built-in Setup setter can fail; spec mocks never do.
+          // The built-in Setup setter can fail, and a spec mock fails when it
+          // replies with an object that carries the error marker key.
           let setupFailure: string | undefined;
           const mocked = resolveMockValue(method, params);
           if (mocked.found) {
-            data = mocked.data;
+            const failure =
+              typeof mocked.data === 'object' && mocked.data !== null
+                ? (mocked.data as Record<string, unknown>)[seed.rpcErrorKey]
+                : undefined;
+            if (typeof failure === 'string') setupFailure = failure;
+            else data = mocked.data;
           } else if (method === 'wizard:get-setup-model') {
             data = handleDefaultGetSetupModel();
           } else if (method === 'wizard:set-setup-model') {
