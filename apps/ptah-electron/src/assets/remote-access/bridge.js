@@ -262,10 +262,11 @@
   function readFirst403() {
     try {
       const stored = Number(window.sessionStorage.getItem(FIRST_403_KEY));
-      return Number.isFinite(stored) && stored > 0 ? stored : null;
+      if (Number.isFinite(stored) && stored > 0) return stored;
     } catch {
-      return first403At;
+      // Storage unavailable: use the in-memory value.
     }
+    return first403At;
   }
 
   function writeFirst403(at) {
@@ -279,6 +280,8 @@
   }
 
   function noteHostQuit() {
+    // A new quit starts a new 403 run: nothing is inherited from an earlier one.
+    writeFirst403(null);
     hostQuitAt = Date.now();
     try {
       window.sessionStorage.setItem(HOST_QUIT_FLAG, String(hostQuitAt));
@@ -1294,10 +1297,8 @@
   function reconnectNow(realWake) {
     if (!started || hasActiveSocket()) return;
     const now = Date.now();
-    // A backward clock step (negative elapsed time) counts as passed: the limit was reached.
     const deadlinePassed =
-      outageStartedAt !== null &&
-      (now - outageStartedAt >= OUTAGE_LIMIT_MS || now < outageStartedAt);
+      outageStartedAt !== null && now - outageStartedAt >= OUTAGE_LIMIT_MS;
     // A new wake window needs a real wake, a visible page and 15 s since the last start.
     // A backward step of the clock (negative difference) does not block a window.
     const sinceWindow = now - lastWindowStartAt;

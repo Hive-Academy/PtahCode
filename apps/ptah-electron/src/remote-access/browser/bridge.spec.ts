@@ -2674,6 +2674,44 @@ describe('host restart (quit close)', () => {
     expect(more).toBeLessThanOrEqual(93_000);
   });
 
+  it('the 403 grace still ends when the tab storage rejects writes', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    });
+    lastSocket().serverClose(4410, 'quit');
+    env.fetch.mockImplementation(() => sessionReply(403));
+    for (
+      let i = 0;
+      i < 10 && overlayTitle() !== 'This address is not allowed by the desktop';
+      i += 1
+    ) {
+      jest.advanceTimersByTime(31_000);
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+    }
+    expect(overlayTitle()).toBe('This address is not allowed by the desktop');
+  });
+
+  it('a new quit does not inherit the start of an old 403 run', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    window.sessionStorage.setItem(
+      'ptah.remote.firstForbidden.v1',
+      String(Date.now() - 170_000),
+    );
+    lastSocket().serverClose(4410, 'quit');
+    env.fetch.mockImplementation(() => sessionReply(403));
+    jest.advanceTimersByTime(31_000);
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe(RESTARTING);
+  });
+
   it('keeps the quit flag when the outage limit stops the page', async () => {
     const env = load({ hostname: TAILNET });
     authOk();
