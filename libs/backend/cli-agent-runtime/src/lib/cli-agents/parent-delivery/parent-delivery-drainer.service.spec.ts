@@ -13,8 +13,12 @@ import {
 } from './parent-delivery-drainer.service';
 import { ParentNoticeGate } from './parent-notice-gate';
 import { PARENT_ENVELOPE_INDEX_KEY } from './parent-envelope.schema';
+import type { IStateStorage } from '@ptah-extension/platform-core';
 import { SessionChildRegistry } from '../../session-children/session-child.registry';
-import type { SessionHandoffAckStore } from '../../session-children/session-handoff-ack.store';
+import {
+  HANDOFF_ACK_STORAGE_KEY,
+  SessionHandoffAckStore,
+} from '../../session-children/session-handoff-ack.store';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
 import type { IParentActivationHost } from './parent-activation-host.port';
 
@@ -283,16 +287,14 @@ describe('ParentDeliveryDrainerService', () => {
 
     it('declines activation of a stopped child recipient with reason stopped', async () => {
       const registry = new SessionChildRegistry();
-      jest
-        .spyOn(registry, 'get')
-        .mockImplementation((id) =>
-          id === parent
-            ? ({
-                childSessionId: parent,
-                terminalStatus: 'stopped',
-              } as NonNullable<ReturnType<SessionChildRegistry['get']>>)
-            : undefined,
-        );
+      jest.spyOn(registry, 'get').mockImplementation((id) =>
+        id === parent
+          ? ({
+              childSessionId: parent,
+              terminalStatus: 'stopped',
+            } as NonNullable<ReturnType<SessionChildRegistry['get']>>)
+          : undefined,
+      );
       const h = await harness(new FakeStateStorage(), null, child, registry);
       activate.mockResolvedValue({ activated: false, reason: 'resume-failed' });
 
@@ -1583,5 +1585,128 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     expect(deliveredText).toContain('--- Notice 2 of 2: codex · Second ---');
     expect(deliveredText).toContain('One');
     expect(deliveredText).toContain('Two');
+  });
+
+  it('defers instead of readdressing back to A when a workspace shard holding A->B fails', async () => {
+    const start = Date.now();
+    let clock = start;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const parentSdk = '44444444-2222-4333-8444-555555555555';
+      const successorSdk = '55555555-2222-4333-8444-555555555555';
+      const shardA = new FakeStateStorage();
+      const shardB = new FakeStateStorage();
+      const fallback = new FakeStateStorage();
+      await shardA.update(HANDOFF_ACK_STORAGE_KEY, {
+        schemaVersion: 1,
+        records: [
+          {
+            predecessorTabId: parent,
+            predecessorSdkId: parentSdk,
+            successorTabId: successor,
+            successorSdkId: successorSdk,
+            workspaceRoot: '/ws-a',
+            handoffPath: '/ws-a/HANDOFF.md',
+            state: 'recorded',
+          },
+        ],
+      });
+      let shardAFailing = true;
+      const gatedShardA = {
+        get: <T>(key: string) => shardA.get<T>(key),
+        update: (key: string, value: unknown) => shardA.update(key, value),
+        keys: () => shardA.keys(),
+        getReadinessState: () => ({
+          status: shardAFailing ? ('not-ready' as const) : ('ready' as const),
+        }),
+        whenReady: async () => {
+          if (shardAFailing) throw new Error('shard A unavailable');
+        },
+      };
+      const scopedStorage: IStateStorage & {
+        getAllWorkspacePaths: () => string[];
+        getStorageForWorkspace: (root: string) => IStateStorage | undefined;
+        getDefaultStorage: () => IStateStorage;
+      } = {
+        get: <T>(key: string) => fallback.get<T>(key),
+        update: (key, value) => fallback.update(key, value),
+        keys: () => fallback.keys(),
+        getAllWorkspacePaths: () => ['/ws-a', '/ws-b'],
+        getStorageForWorkspace: (root: string) =>
+          root === '/ws-a'
+            ? gatedShardA
+            : root === '/ws-b'
+              ? shardB
+              : undefined,
+        getDefaultStorage: () => fallback,
+      };
+      const ackStore = new SessionHandoffAckStore(scopedStorage, logger());
+      const { h, drainer } = await sessionDrainer(registryWith(null), ackStore);
+      await drainer.enqueue({
+        ...sessionReport('shard-fail', successorSdk),
+        sessionOwner: { tab: parent, sdk: parentSdk },
+      });
+      await drainer.drain(successorSdk);
+
+      expect(h.send).not.toHaveBeenCalled();
+      expect(h.store.find('shard-fail')).toMatchObject({
+        parentSessionId: successorSdk,
+        state: 'blocked-retryable',
+        lastError: 'owner-lookup-failed',
+      });
+
+      shardAFailing = false;
+      clock = start + 6_000;
+      await drainer.drain(successorSdk);
+
+      expect(h.send).toHaveBeenCalledTimes(1);
+      expect(h.send).toHaveBeenCalledWith(
+        successorSdk,
+        'body shard-fail',
+        expect.anything(),
+      );
+      expect(h.store.find('shard-fail')?.state).toBe('delivered');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('defers instead of readdressing when a workspace shard contains invalid handoff data', async () => {
+    const parentSdk = '44444444-2222-4333-8444-555555555555';
+    const successorSdk = '55555555-2222-4333-8444-555555555555';
+    const shardA = new FakeStateStorage();
+    const shardB = new FakeStateStorage();
+    const fallback = new FakeStateStorage();
+    await shardA.update(HANDOFF_ACK_STORAGE_KEY, {
+      schemaVersion: 1,
+      records: [{ bad: true }],
+    });
+    const scopedStorage: IStateStorage & {
+      getAllWorkspacePaths: () => string[];
+      getStorageForWorkspace: (root: string) => IStateStorage | undefined;
+      getDefaultStorage: () => IStateStorage;
+    } = {
+      get: <T>(key: string) => fallback.get<T>(key),
+      update: (key, value) => fallback.update(key, value),
+      keys: () => fallback.keys(),
+      getAllWorkspacePaths: () => ['/ws-a', '/ws-b'],
+      getStorageForWorkspace: (root: string) =>
+        root === '/ws-a' ? shardA : root === '/ws-b' ? shardB : undefined,
+      getDefaultStorage: () => fallback,
+    };
+    const ackStore = new SessionHandoffAckStore(scopedStorage, logger());
+    const { h, drainer } = await sessionDrainer(registryWith(null), ackStore);
+    await drainer.enqueue({
+      ...sessionReport('shard-corrupt', successorSdk),
+      sessionOwner: { tab: parent, sdk: parentSdk },
+    });
+    await drainer.drain(successorSdk);
+
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.store.find('shard-corrupt')).toMatchObject({
+      parentSessionId: successorSdk,
+      state: 'blocked-retryable',
+      lastError: 'owner-lookup-failed',
+    });
   });
 });

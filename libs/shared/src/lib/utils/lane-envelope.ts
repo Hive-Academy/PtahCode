@@ -231,11 +231,14 @@ export function parseJoinedLaneBatch(
   const boundaries = [...rest.matchAll(JOINED_PART_BOUNDARY_PATTERN)];
   if (boundaries.length !== count - 1) return null;
   const carriedSections = [...rest.matchAll(JOINED_CARRIED_BOUNDARY_PATTERN)];
-  if (carriedSections.length > 1) return null;
 
   // Before the last part, a carried header is quoted body text.
   const lastPartStart = boundaries.at(-1)?.index ?? 0;
-  const carried = carriedSections.find(({ index }) => index > lastPartStart);
+  const trailingCarried = carriedSections.filter(
+    ({ index }) => index > lastPartStart,
+  );
+  if (trailingCarried.length > 1) return null;
+  const carried = trailingCarried[0];
   const partsEnd = carried ? carried.index + carried[0].length : rest.length;
   const carriedText = rest
     .slice(partsEnd)

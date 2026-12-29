@@ -1,7 +1,10 @@
 import { type DependencyContainer, inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, SessionActivityRegistry } from '@ptah-extension/agent-sdk';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type IStateStorage,
+} from '@ptah-extension/platform-core';
 import {
   SessionId,
   type AIMessageOrigin,
@@ -25,10 +28,16 @@ import {
   type ParentMutationResult,
 } from './parent-envelope-store.service';
 import type { ParentCompletionOutboxEntry } from './parent-envelope.schema';
-import { savedOwnerTarget } from './saved-owner-target';
+import {
+  readCompleteHandoffRecords,
+  savedOwnerTarget,
+} from './saved-owner-target';
 import { classifyParentSendFailure } from './parent-send-failure.classifier';
 import { SessionChildRegistry } from '../../session-children/session-child.registry';
-import type { SessionHandoffAckStore } from '../../session-children/session-handoff-ack.store';
+import type {
+  HandoffAckRecord,
+  SessionHandoffAckStore,
+} from '../../session-children/session-handoff-ack.store';
 import { latestDeliveryTarget } from '../../session-children/session-handoff-lineage';
 
 /** A stored envelope, or a view-only `not-saved` delivery (with `removed` once saved). */
@@ -143,6 +152,8 @@ export class ParentDeliveryDrainerService {
     private readonly owningContainer: DependencyContainer | null = null,
     @inject(ParentNoticeGate, { isOptional: true })
     private readonly noticeGate: ParentNoticeGate | null = null,
+    @inject(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE, { isOptional: true })
+    private readonly workspaceStorage: IStateStorage | null = null,
   ) {
     this.unregisterActivity = activity?.register(({ sessionId }) => {
       if (
@@ -661,9 +672,11 @@ export class ParentDeliveryDrainerService {
     envelope: ParentDeliveryEnvelope,
   ): Promise<SessionOwnerCheck> {
     if (!envelope.sessionOwner) return 'unknown';
-    let records: Awaited<ReturnType<SessionHandoffAckStore['records']>> = [];
+    let records: readonly HandoffAckRecord[] = [];
     try {
       if (this.handoffAcks) records = await this.handoffAcks.records();
+      const storage = this.handoffStorage();
+      if (storage) records = await readCompleteHandoffRecords(storage);
     } catch (error: unknown) {
       this.logger.error(
         '[ParentDeliveryDrainer] Handoff lineage read failed',
@@ -682,6 +695,15 @@ export class ParentDeliveryDrainerService {
     return target === envelope.parentSessionId
       ? 'matches'
       : { reroute: target };
+  }
+
+  private handoffStorage(): IStateStorage | undefined {
+    if (this.handoffAcks) {
+      const storeStorage = Reflect.get(this.handoffAcks, 'storage') as
+        IStateStorage | null | undefined;
+      if (storeStorage) return storeStorage;
+    }
+    return this.workspaceStorage ?? undefined;
   }
 
   /** The recorded owner ids of the child as one value; it changes when a reparent lands. */

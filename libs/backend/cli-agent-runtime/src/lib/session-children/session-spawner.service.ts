@@ -4682,26 +4682,31 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     if (delivery.delivered && 'quiet' in delivery && delivery.quiet) {
       const currentRecord = this.registry.get(childSessionId);
-      const existingHeld = currentRecord?.heldCompletion ?? priorQuietHeld;
-      const existingCarry = currentRecord?.quietCarry ?? priorQuietCarry;
+      const currentHeld = currentRecord?.heldCompletion;
+      const priorText = combineOptionalQuietTexts(
+        priorQuietHeld
+          ? extractQuietCarriedText(priorQuietHeld.envelope.text)
+          : undefined,
+        priorQuietCarry,
+      );
       const newerText = extractQuietCarriedText(delivery.envelope.text);
       let nextHeld: SessionChildHeldCompletion | undefined;
       let nextQuietCarry: string | undefined;
-      if (existingHeld && !existingHeld.quiet) {
-        nextHeld = existingHeld;
-        if (existingCarry && newerText) {
-          nextQuietCarry = combineQuietCarriedTexts(existingCarry, newerText);
-        } else {
-          nextQuietCarry = newerText ?? existingCarry;
-        }
+      if (currentHeld && !currentHeld.quiet) {
+        nextHeld = currentHeld;
+        nextQuietCarry = combineOptionalQuietTexts(
+          combineOptionalQuietTexts(priorText, currentRecord?.quietCarry),
+          newerText,
+        );
       } else {
-        const fromHeld = existingHeld?.quiet
-          ? extractQuietCarriedText(existingHeld.envelope.text)
-          : undefined;
-        const olderText =
-          fromHeld && existingCarry
-            ? combineQuietCarriedTexts(fromHeld, existingCarry)
-            : (existingCarry ?? fromHeld);
+        const currentQuietHeld = currentHeld?.quiet ? currentHeld : undefined;
+        const arrivedText = combineOptionalQuietTexts(
+          currentQuietHeld
+            ? extractQuietCarriedText(currentQuietHeld.envelope.text)
+            : undefined,
+          currentRecord?.quietCarry,
+        );
+        const olderText = combineOptionalQuietTexts(priorText, arrivedText);
         if (olderText && newerText) {
           nextHeld = {
             heldSince: new Date().toISOString(),
@@ -4718,11 +4723,12 @@ export class SessionSpawnerService implements ISessionSpawner {
             quiet: true as const,
           };
         } else if (olderText) {
-          nextHeld = existingHeld?.quiet
+          const quietBase = currentQuietHeld ?? priorQuietHeld;
+          nextHeld = quietBase
             ? {
-                ...existingHeld,
+                ...quietBase,
                 envelope: replaceQuietCarriedText(
-                  existingHeld.envelope,
+                  quietBase.envelope,
                   olderText,
                 ),
               }
@@ -6721,6 +6727,15 @@ function combineQuietCarriedTexts(older: string, newer: string): string {
   const olderLines = older.split('\n').map((line) => line.trim());
   if (olderLines[olderLines.length - 1] === newer) return older;
   return `${older}\n${newer}`;
+}
+
+function combineOptionalQuietTexts(
+  older: string | undefined,
+  newer: string | undefined,
+): string | undefined {
+  return older && newer
+    ? combineQuietCarriedTexts(older, newer)
+    : (newer ?? older);
 }
 
 function replaceQuietCarriedText(
