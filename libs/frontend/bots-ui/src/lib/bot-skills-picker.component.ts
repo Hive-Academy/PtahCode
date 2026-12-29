@@ -35,16 +35,21 @@ import {
     >
       @for (skill of displaySkills(); track skill.id) {
         <span
-          class="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs"
+          class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-1 text-xs"
           [style.background]="'var(--surface-2)'"
         >
-          {{ skill.id }}
+          <span
+            class="min-w-0 truncate compact:max-w-40"
+            [attr.title]="skill.id"
+            >{{ skill.id }}</span
+          >
           @if (!installedIds().has(skill.id)) {
-            <span>(unavailable)</span>
+            <span>&#32;(unavailable)</span>
           }
           <button
             #removeButton
             type="button"
+            class="compact:flex compact:min-h-11 compact:min-w-11 compact:items-center compact:justify-center"
             [disabled]="readonly()"
             [attr.aria-label]="'Remove skill ' + skill.id"
             (click)="removeChip(skill.id)"
@@ -61,6 +66,7 @@ import {
         <button
           #addButton
           trigger
+          class="compact:min-h-11 compact:px-3"
           type="button"
           [disabled]="readonly()"
           aria-haspopup="dialog"
@@ -79,7 +85,7 @@ import {
             />
           </ptah-field>
           @for (skill of filtered(); track skill.name) {
-            <label class="flex items-center gap-2 py-2">
+            <label class="flex items-center gap-2 py-2 compact:min-h-11">
               <input
                 type="checkbox"
                 ptahCheckbox
@@ -95,7 +101,13 @@ import {
           } @empty {
             <p>No installed skills found.</p>
           }
-          <button type="button" (click)="open.set(false)">Done</button>
+          <button
+            type="button"
+            class="compact:min-h-11 compact:px-3"
+            (click)="open.set(false)"
+          >
+            Done
+          </button>
         </div>
       </ptah-native-popover>
     </div>

@@ -199,6 +199,7 @@ function fullWindow(
   return limit.state.windows.find(
     ({ window, state }) =>
       (state === 'near-limit' || state === 'ok') &&
+      window.overageAllowed !== true &&
       (usedPercent(window.used) ?? 0) >= 100 &&
       (window.resetsAt === undefined || window.resetsAt > now),
   );
@@ -372,6 +373,9 @@ export function unknownCause(limit: AgentLimit): string {
       ? (UNAVAILABLE_REASON_CAUSE[snapshot.statusReason] ?? 'reader failed')
       : 'reader failed';
   }
+  // A signed-out CLI reports no usage source, but the lane still needs its sign-in cause.
+  if (snapshot?.status === 'no-usage-source' && snapshot.statusReason === 'cli-not-signed-in')
+    return UNAVAILABLE_REASON_CAUSE['cli-not-signed-in'] ?? 'sign in required';
   const statusCause = snapshot && UNKNOWN_STATUS_CAUSE[snapshot.status];
   if (statusCause) return statusCause;
   const first = limit.state.reasons[0];

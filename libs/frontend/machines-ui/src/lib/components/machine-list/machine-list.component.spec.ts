@@ -183,6 +183,9 @@ describe('MachineListComponent', () => {
 
     rows(fixture)[2].click();
     expect(picked).toEqual(['m3']);
+    fixture.detectChanges();
+    expect(rows(fixture)[2].tabIndex).toBe(0);
+    expect(rows(fixture)[0].tabIndex).toBe(-1);
     el(fixture).remove();
   });
 

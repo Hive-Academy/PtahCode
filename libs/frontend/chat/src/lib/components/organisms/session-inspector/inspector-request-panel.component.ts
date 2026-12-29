@@ -16,6 +16,10 @@ import {
   PermissionHandlerService,
 } from '@ptah-extension/chat-streaming';
 import {
+  needsFullApprovalCard,
+  needsFullApprovalText,
+} from '@ptah-extension/chat-ui';
+import {
   LoaderCircle,
   LucideAngularModule,
   ShieldAlert,
@@ -72,8 +76,11 @@ type Decision = 'allow' | 'deny';
         </div>
       } @else {
         <p class="text-xs">
-          {{ req.ownerName }}@if (ownerKindLabel()) {
-            <span class="text-base-content-muted"> · {{ ownerKindLabel() }}</span>
+          {{ req.ownerName }}
+          @if (ownerKindLabel()) {
+            <span class="text-base-content-muted">
+              · {{ ownerKindLabel() }}</span
+            >
           }
         </p>
         <p
@@ -85,8 +92,15 @@ type Decision = 'allow' | 'deny';
           {{ req.command }}
         </p>
         @if (failedDecision() !== null) {
-          <div role="alert" class="mt-2 flex items-center gap-1.5 text-xs text-state-err">
-            <lucide-angular [img]="TriangleAlertIcon" class="size-3.5 shrink-0" aria-hidden="true" />
+          <div
+            role="alert"
+            class="mt-2 flex items-center gap-1.5 text-xs text-state-err"
+          >
+            <lucide-angular
+              [img]="TriangleAlertIcon"
+              class="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
             <span class="min-w-0 flex-1">Could not send your response</span>
             <button
               type="button"
@@ -98,18 +112,29 @@ type Decision = 'allow' | 'deny';
             </button>
           </div>
         }
+        @if (fullCardOnly()) {
+          <p class="mt-2 text-xs" data-testid="inspector-request-full-card">
+            To allow this request, read the full text on its card in the chat.
+          </p>
+        }
         <div class="mt-2.5 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            class="inline-flex h-7 min-w-[56px] items-center justify-center rounded-md border border-[color-mix(in_srgb,var(--state-ink-done)_55%,transparent)] px-3 text-xs font-medium text-state-done disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-            [disabled]="sending()"
-            (click)="respond('allow')"
-          >
-            @if (sending() && activeDecision() === 'allow') {
-              <lucide-angular [img]="LoaderIcon" class="mr-1 size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            }
-            Allow
-          </button>
+          @if (!fullCardOnly()) {
+            <button
+              type="button"
+              class="inline-flex h-7 min-w-[56px] items-center justify-center rounded-md border border-[color-mix(in_srgb,var(--state-ink-done)_55%,transparent)] px-3 text-xs font-medium text-state-done disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+              [disabled]="sending()"
+              (click)="respond('allow')"
+            >
+              @if (sending() && activeDecision() === 'allow') {
+                <lucide-angular
+                  [img]="LoaderIcon"
+                  class="mr-1 size-3 animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              }
+              Allow
+            </button>
+          }
           <button
             type="button"
             class="inline-flex h-7 min-w-[56px] items-center justify-center rounded-md border border-[color-mix(in_srgb,var(--state-ink-err)_55%,transparent)] px-3 text-xs font-medium text-state-err disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
@@ -117,7 +142,11 @@ type Decision = 'allow' | 'deny';
             (click)="respond('deny')"
           >
             @if (sending() && activeDecision() === 'deny') {
-              <lucide-angular [img]="LoaderIcon" class="mr-1 size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              <lucide-angular
+                [img]="LoaderIcon"
+                class="mr-1 size-3 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
             }
             Deny
           </button>
@@ -171,8 +200,21 @@ export class InspectorRequestPanelComponent {
     () => !this.pending() || this.stale(),
   );
 
+  /** This panel does not keep line breaks or show hidden characters, so it offers Deny only. */
+  protected readonly fullCardOnly = computed(() => {
+    const request = this.request();
+    if (needsFullApprovalText(request.toolName)) return true;
+    if (request.source !== 'session') return false;
+    // The inspector row is only a preview; classify the real, current inputs.
+    const permission = this.permissionHandler
+      .permissionRequests()
+      .find((candidate) => candidate.id === request.requestId);
+    return !!permission && needsFullApprovalCard(permission);
+  });
+
   protected respond(decision: Decision): void {
     if (this.sending() || this.closedElsewhere()) return;
+    if (decision === 'allow' && this.fullCardOnly()) return;
     const request = this.request();
     this.sending.set(true);
     this.activeDecision.set(decision);
@@ -189,7 +231,10 @@ export class InspectorRequestPanelComponent {
     } catch (error: unknown) {
       // The handlers throw only when the host message could not be posted;
       // the request stays pending and counted, so the user can retry.
-      console.error('[SessionInspector] Could not send a permission response', error);
+      console.error(
+        '[SessionInspector] Could not send a permission response',
+        error,
+      );
       this.failedDecision.set(decision);
       this.announced.emit(
         'Could not send your answer. The request is still waiting.',
@@ -267,20 +312,38 @@ export class InspectorRequestPanelComponent {
     @if (list.length > 0) {
       <ul class="grid gap-1.5">
         @for (req of visible(); track req.requestId) {
-          @let detail = req.kind === 'permission' ? req.command : (req.questionPreview ?? req.command);
-          <li class="flex min-w-0 items-center gap-1.5 text-[11px] text-state-need" [attr.title]="detail">
+          @let detail =
+            req.kind === 'permission'
+              ? req.command
+              : (req.questionPreview ?? req.command);
+          <li
+            class="flex min-w-0 items-center gap-1.5 text-[11px] text-state-need"
+            [attr.title]="detail"
+          >
             <span
               class="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--state-ink-need)_14%,transparent)] px-1.5 text-[10.5px] font-semibold"
             >
-              <lucide-angular [img]="ShieldIcon" class="size-3 shrink-0" aria-hidden="true" />
+              <lucide-angular
+                [img]="ShieldIcon"
+                class="size-3 shrink-0"
+                aria-hidden="true"
+              />
               {{ req.kind === 'permission' ? 'Permission' : 'Question' }}
             </span>
-            <span class="min-w-0 flex-1 truncate text-base-content-muted" [class.font-mono]="req.kind === 'permission'">{{ detail }}</span>
+            <span
+              class="min-w-0 flex-1 truncate text-base-content-muted"
+              [class.font-mono]="req.kind === 'permission'"
+              >{{ detail }}</span
+            >
             <button
               type="button"
               data-request-button
               class="inline-flex h-5 shrink-0 items-center justify-center rounded-full border border-[color-mix(in_srgb,var(--state-ink-need)_55%,transparent)] px-2 text-[10.5px] font-medium text-state-need hover:bg-[color-mix(in_srgb,var(--state-ink-need)_12%,transparent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-              [attr.aria-expanded]="req.kind === 'permission' ? openRequest()?.requestId === req.requestId : null"
+              [attr.aria-expanded]="
+                req.kind === 'permission'
+                  ? openRequest()?.requestId === req.requestId
+                  : null
+              "
               [attr.aria-label]="buttonLabel(req)"
               (click)="activate(req)"
             >
@@ -289,13 +352,24 @@ export class InspectorRequestPanelComponent {
           </li>
           @if (req.kind === 'question' && answerMissed(req.requestId)) {
             <li>
-              <div role="alert" class="flex items-center gap-1.5 pl-[18px] text-xs text-state-err">
-                <lucide-angular [img]="TriangleAlertIcon" class="size-3.5 shrink-0" aria-hidden="true" />
-                <span class="min-w-0 flex-1">Could not find this question in the chat</span>
+              <div
+                role="alert"
+                class="flex items-center gap-1.5 pl-[18px] text-xs text-state-err"
+              >
+                <lucide-angular
+                  [img]="TriangleAlertIcon"
+                  class="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1"
+                  >Could not find this question in the chat</span
+                >
                 <button
                   type="button"
                   class="inline-flex h-6 min-w-[42px] items-center justify-center px-2 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-                  [attr.aria-label]="'Retry answering question from ' + req.ownerName"
+                  [attr.aria-label]="
+                    'Retry answering question from ' + req.ownerName
+                  "
                   (click)="retryAnswer(req)"
                 >
                   Retry
@@ -310,7 +384,9 @@ export class InspectorRequestPanelComponent {
           type="button"
           class="mt-1 inline-flex h-6 min-w-6 items-center px-1.5 text-[11px] font-medium text-state-need underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
           [attr.aria-expanded]="expanded()"
-          [attr.aria-label]="'Show ' + (list.length - 1) + ' more requests from ' + ownerName()"
+          [attr.aria-label]="
+            'Show ' + (list.length - 1) + ' more requests from ' + ownerName()
+          "
           (click)="expanded.set(!expanded())"
         >
           +{{ list.length - 1 }} more

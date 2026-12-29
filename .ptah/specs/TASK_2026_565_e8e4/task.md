@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_565_e8e4
-status: backlog
+status: done
 type: BUGFIX
 title: Fix inert cross-encoder rerank in the embedder worker
 depends_on: []

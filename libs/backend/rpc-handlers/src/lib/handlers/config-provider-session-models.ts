@@ -63,6 +63,20 @@ export async function providerSessionModelOptions(
   }
   const catalogFailed = failure !== null;
   if (failure) onCatalogFailure(failure);
+  // Pi settings own the sole model and its validated limits.
+  if (providerId === 'ptah-pi') {
+    const row = catalog.length === 1 ? catalog[0] : undefined;
+    if (!row?.id.trim()) return [];
+    return [
+      {
+        id: row.id,
+        name: row.name || row.id,
+        description: row.description ?? '',
+        isSelected: true,
+        providerModelId: null,
+      },
+    ];
+  }
   const models: SdkModelInfo[] = [
     {
       id: 'default',
@@ -86,11 +100,7 @@ export async function providerSessionModelOptions(
   }
   // Only while the catalog is unavailable: a saved id the live catalog no
   // longer offers is not invented into the list.
-  if (
-    saved &&
-    !seen.has(saved) &&
-    (catalogFailed || catalog.length === 0)
-  ) {
+  if (saved && !seen.has(saved) && (catalogFailed || catalog.length === 0)) {
     models.push({
       id: saved,
       name: saved,

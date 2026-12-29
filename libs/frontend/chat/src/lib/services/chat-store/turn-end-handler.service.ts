@@ -18,6 +18,10 @@ import {
   BackgroundAgentStore,
 } from '@ptah-extension/chat-streaming';
 import { ChatLifecycleService } from './chat-lifecycle.service';
+import {
+  UsageLimitNoticeStore,
+  turnFailureText,
+} from '../usage-limit-notice.store';
 
 const SDK_ERROR_MESSAGES: Readonly<Record<SdkAssistantMessageError, string>> = {
   authentication_failed:
@@ -68,6 +72,7 @@ export class TurnEndHandlerService {
   private readonly agentMonitor = inject(AgentMonitorStore);
   private readonly conversations = inject(ConversationRegistry);
   private readonly sessionBinding = inject(TabSessionBinding);
+  private readonly usageLimits = inject(UsageLimitNoticeStore);
 
   /**
    * True when the session is owned by a SURFACE rather than a tab — the harness
@@ -112,7 +117,7 @@ export class TurnEndHandlerService {
         return;
       }
       if (!this.isSurfaceOwned(payload.sessionId)) {
-        console.warn('[ChatStore] handleTurnEnded: no tab bound to sessionId', {
+        console.debug('[ChatStore] handleTurnEnded: no tab bound to sessionId', {
           sessionId: payload.sessionId,
           terminalReason: payload.terminalReason,
           backgroundTaskCount: payload.backgroundTasks.length,
@@ -217,7 +222,7 @@ export class TurnEndHandlerService {
         return;
       }
       if (!this.isSurfaceOwned(payload.sessionId)) {
-        console.warn(
+        console.debug(
           '[ChatStore] handleSubagentEnded: no tab bound to sessionId',
           { sessionId: payload.sessionId, agentId: payload.agentId },
         );
@@ -258,10 +263,15 @@ export class TurnEndHandlerService {
         this.tabManager.updateBackgroundTab(lookup.tab.id, {
           lastTerminalReason: payload.terminalReason,
         });
+        this.usageLimits.recordFailure(
+          lookup.tab,
+          turnFailureText(payload),
+          payload.error,
+        );
         return;
       }
       if (!this.isSurfaceOwned(payload.sessionId)) {
-        console.warn(
+        console.debug(
           '[ChatStore] handleTurnFailed: no tab bound to sessionId',
           {
             sessionId: payload.sessionId,
@@ -274,6 +284,11 @@ export class TurnEndHandlerService {
     }
     for (const tab of tabs) {
       this.tabManager.setLastTerminalReason(tab.id, payload.terminalReason);
+      this.usageLimits.recordFailure(
+        tab,
+        turnFailureText(payload),
+        payload.error,
+      );
     }
     const errorMessage = this.formatTurnFailedError(payload);
     this.lifecycle.handleChatError({

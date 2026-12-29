@@ -17,6 +17,13 @@ export interface TaskEndHarvestPortResult {
     | 'not-completed';
   /** Skill candidates reconciled by this harvest; a count, never text. */
   readonly reconciled: number;
+  /**
+   * Grades written by this harvest; a count, never text. `0` with outcome
+   * `harvested` means the harvest completed and recorded nothing, which is the
+   * common case. The caller MUST report that as a skip, not a success
+   * (TASK_2026_2554).
+   */
+  readonly graded: number;
 }
 
 /**

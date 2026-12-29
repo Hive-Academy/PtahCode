@@ -7,8 +7,8 @@ description: "Bootstraps SaaS workspaces on Nx, NestJS, and Angular or React. Us
 
 ## Stage A contract
 
-- Complete discovery in two rounds: business first, then stack. Ask required unanswered questions and wait for answers before design or scaffolding. Use the available question tool or plain text when the tool is unavailable.
-- Derive domain boundaries and Nx library layout from the answers. Write `.ptah/roadmap.md` using the required schema, then scaffold only the foundation needed by the first Stage B tasks.
+- Complete discovery first: business questions, then delivery technology (frontend and API only). Persistence, authentication and tenancy are NOT discovery questions — they are sourcing decisions taken after the domain model classifies them. Ask required unanswered questions and wait for answers before design or scaffolding. Use the available question tool or plain text when the tool is unavailable. Put the deferring option first in every card.
+- Derive domain boundaries and a subdomain class per capability, settle the topology (recommend one deployment unit with separated modules unless a stated reason requires more), run the sourcing pass over every capability that is not core, then derive the Nx library layout from all of it. Write `.ptah/roadmap.md` using the required schema, then scaffold only the foundation needed by the first Stage B tasks.
 - Verify the foundation and emit the handoff. Each unchecked roadmap item is a separate Stage B task in a new session; stop after the handoff.
 - Per-stack initializers inherit the business discovery questions and roadmap schema here. Preserve this shared contract when changing either.
 

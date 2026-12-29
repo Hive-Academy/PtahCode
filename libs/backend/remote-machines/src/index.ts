@@ -4,6 +4,8 @@ export * from './lib/ssh-stdio-transport';
 export * from './lib/machine-registry';
 export * from './lib/machine-token-store';
 export * from './lib/machine-connection';
+export * from './lib/chat-connection';
+export * from './lib/controller-receipts';
 export * from './lib/machines-service';
 export * from './lib/machines-rpc.handlers';
 export { MachineSecurityStore } from './lib/machine-security-store';

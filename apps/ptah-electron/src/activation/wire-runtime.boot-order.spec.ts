@@ -642,13 +642,24 @@ describe('CLI install runner shutdown capture (TASK_2026_2421 review)', () => {
     const preWindow = SOURCE.slice(
       at('export async function wireRuntimePreWindow('),
     );
-    expect(at('captureCliInstallRunner(container, coordinator', preWindow)).toBeLessThan(
-      at('registerRpcSurface(', preWindow),
-    );
+    expect(
+      at('captureCliInstallRunner(container, coordinator', preWindow),
+    ).toBeLessThan(at('registerRpcSurface(', preWindow));
     // Not re-captured after the heavy boot, where a quit during boot missed it.
     const shutdownCapture = SOURCE.slice(
       at('export function captureShutdownHandles('),
     );
     expect(shutdownCapture).not.toContain('CLI_INSTALL_RUNNER');
+  });
+});
+
+describe('GitHub shutdown capture', () => {
+  it('captures setup before the RPC surface is registered', () => {
+    const preWindow = SOURCE.slice(
+      at('export async function wireRuntimePreWindow('),
+    );
+    expect(
+      at('captureGithubSetup(container, coordinator', preWindow),
+    ).toBeLessThan(at('registerRpcSurface(', preWindow));
   });
 });

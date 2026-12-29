@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_640_11a5
-status: backlog
+status: in_progress
 type: FEATURE
 title: Skills distribution to CLIs (harness-sync) and capability controls
 depends_on: []

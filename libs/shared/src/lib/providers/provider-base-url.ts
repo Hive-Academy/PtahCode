@@ -70,3 +70,42 @@ export function validateProviderBaseUrl(
 export function isValidProviderBaseUrl(value: string): boolean {
   return validateProviderBaseUrl(value).ok;
 }
+
+/**
+ * Strip a trailing `/vN` API-version segment from a custom or local
+ * provider's base URL before it becomes `ANTHROPIC_BASE_URL`.
+ *
+ * The Claude Agent SDK treats `ANTHROPIC_BASE_URL` as the API root and always
+ * appends `/v1/messages` itself. A custom or local entry's base URL is typed
+ * by the user — often copied from a vendor's OpenAI-style docs that already
+ * show the version segment (`http://host:port/v1`) — so passing it through
+ * unmodified doubles the path into `/v1/v1/messages`. Built-in, non-custom
+ * providers never carry a version segment in their registry base URL, so
+ * this must be applied only to custom and local entries, never generally.
+ */
+export function stripAnthropicApiVersionSuffix(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    // Every current caller already validated the URL before reaching here;
+    // fall back to a plain string strip so an unparseable value is returned
+    // unchanged (modulo trailing slashes) rather than throwing.
+    return trimmed.replace(/\/+$/, '').replace(/\/v\d+$/i, '');
+  }
+
+  const strippedPath = parsed.pathname
+    .replace(/\/+$/, '')
+    .replace(/\/v\d+$/i, '');
+  if (strippedPath === parsed.pathname.replace(/\/+$/, '')) {
+    return trimmed.replace(/\/+$/, '');
+  }
+  const wasEmptied = strippedPath === '';
+  parsed.pathname = strippedPath;
+  // Setting an empty pathname normalizes it (and its rendering) back to "/";
+  // undo that so a bare origin matches this function's no-trailing-slash
+  // contract.
+  const result = parsed.toString();
+  return wasEmptied ? result.replace(/\/(?=[?#]|$)/, '') : result;
+}

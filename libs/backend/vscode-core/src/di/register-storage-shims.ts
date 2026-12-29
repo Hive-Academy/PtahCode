@@ -67,8 +67,24 @@ export function registerExtensionContextShim(
           },
         },
         secrets: {
+          // The shim must never inherit native VS Code SecretStorage guarantees.
+          storeProtected: async (
+            key: string,
+            value: string,
+          ): Promise<boolean> => {
+            if (secretStorage.getStorageBackend?.() !== 'protected')
+              return false;
+            if (secretStorage.storeProtected)
+              await secretStorage.storeProtected(key, value);
+            else await secretStorage.store(key, value);
+            return true;
+          },
           get: async (key: string): Promise<string | undefined> =>
             secretStorage.get(key),
+          // True also for a value that `get` cannot decrypt.
+          isStored: (key: string): boolean =>
+            (secretStorage.getValueProtection?.(key) ?? 'missing') !==
+            'missing',
           store: async (key: string, value: string): Promise<void> =>
             secretStorage.store(key, value),
           delete: async (key: string): Promise<void> =>

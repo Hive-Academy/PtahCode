@@ -165,6 +165,7 @@ export function readMemoryStorageHealth(input: {
       pendingRows: live.pendingRows,
       pendingBytes: live.pendingBytes,
       oldestPendingAt: live.oldestPendingAt,
+      pendingSessions: live.pendingSessions,
       stuckEligibleRows: live.stuckEligibleRows,
       processedRows,
       processedBytesEstimate:

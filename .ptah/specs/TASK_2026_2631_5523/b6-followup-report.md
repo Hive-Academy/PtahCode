@@ -1,0 +1,13 @@
+# B6 follow-up report
+- Added `compact:min-h-11` alongside `min-h-8` on Open beside: `libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.ts:561`.
+- Added the same class on Rename: `libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.ts:585`.
+- Added the same class on Organize: `libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.ts:609`.
+- These are the only source edits; the existing spec and other uncommitted work were left untouched.
+- PASS (exit 0, 1 suite / 78 tests): `node scripts/verify.mjs --exec --task b6-followup -- npx jest --config libs/frontend/canvas/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.spec.ts`.
+- PASS (exit 0): `npx tsc --noEmit --project libs/frontend/canvas/tsconfig.lib.json`.
+- PASS (exit 0): `npx eslint libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.ts`.
+- ESLint caveats: existing max-lines warning (1239 > 700); missing cached ProjectGraph caused a rule to be skipped. No lint errors.
+- Command output: `.ptah/tmp/b6-followup.log`.
+- Skills: read `.claude/skills/ui-ux-designer/SKILL.md`; `angular-frontend-patterns` was unavailable in skill discovery.
+- Dependency graph remained building; import/API behavior is unchanged.
+- Open points: coordinator owns template typecheck, independent review, visual captures and remaining delivery gates; none were run by this lane.

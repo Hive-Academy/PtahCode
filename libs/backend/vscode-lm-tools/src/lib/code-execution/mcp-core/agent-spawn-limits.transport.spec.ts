@@ -15,6 +15,7 @@
  */
 // The cli-agent-runtime barrel reaches tsyringe, which needs the polyfill.
 import 'reflect-metadata';
+import { UserLanePinRegistry, userLaneInventory } from '@ptah-extension/lane-routing';
 import { createHash } from 'node:crypto';
 import {
   AgentRoleError,
@@ -215,6 +216,7 @@ function harness(outcome: SpawnAgentResult | Error): Harness {
   const agent: AgentStub = { spawn, list, limits };
   const route: PtahAPI['route'] = {
     decide: jest.fn(),
+    readSpawnRoutingPolicy: () => 'advise',
     rankForSpawn: async ({ pin }) => ({
       kind: 'chosen',
       executor: pin === GLM_ROW.ptahCliId ? { ptahCliId: pin } : { cli: pin ?? 'codex' },
@@ -293,10 +295,7 @@ async function overStdio(
   requestId = 'limits',
 ): Promise<ReturnType<typeof resultText>> {
   const dispatcher = new AgentToolDispatcher(
-    {
-      ...h.ptahAPI,
-      route: { readSpawnRoutingPolicy: () => 'off', ...h.ptahAPI.route },
-    },
+    h.ptahAPI,
     logger,
     callerSessionId ?? undefined,
   );
@@ -389,23 +388,134 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('spawn audit 
 async function twiceOverStdio(
   h: Harness,
   args: Record<string, unknown>,
+  between?: () => void,
 ): Promise<ReturnType<typeof resultText>[]> {
   const dispatcher = new AgentToolDispatcher(h.ptahAPI, quietLogger(), 'caller-B');
   const request: MCPRequest = { jsonrpc: '2.0', id: 'limits', method: 'tools/call' };
-  return [
-    resultText(await dispatcher.dispatch('agent_spawn', request, args)),
-    resultText(await dispatcher.dispatch('agent_spawn', request, args)),
-  ];
+  const first = resultText(await dispatcher.dispatch('agent_spawn', request, args));
+  between?.();
+  return [first, resultText(await dispatcher.dispatch('agent_spawn', request, args))];
 }
 
 async function twiceOverHttp(
   h: Harness,
   args: Record<string, unknown>,
+  between?: () => void,
 ): Promise<ReturnType<typeof resultText>[]> {
-  return [await overHttp(h, args), await overHttp(h, args)];
+  const first = await overHttp(h, args);
+  between?.();
+  return [first, await overHttp(h, args)];
 }
 
 describe.each([['http', twiceOverHttp], ['stdio', twiceOverStdio]] as const)('spawn replay over %s', (transport, twice) => {
+  it.each([
+    { cli: 'codex' },
+    { ptahCliId: 'custom-agent' },
+    { cli: 'claude', accountSelection: { kind: 'ambient' } },
+    { cli: 'antigravity', nativeConnectionId: 'gemini-api' },
+  ])('drops the stale %j pin from the launch and reports it on replay', async (pin) => {
+    const h = harness({ ...SPAWNED, cli: 'ptah-cli', ptahCliId: 'glm-1' });
+    const registry = new UserLanePinRegistry();
+    const ignoredLane = pin.ptahCliId ?? pin.cli;
+    const inventory = userLaneInventory([{ id: 'custom-agent', name: 'Custom Helper' }]);
+    registry.noteUserMessage({ tabId: 'caller-B', text: 'Codex for helper lanes' }, inventory);
+    registry.noteUserMessage({ tabId: 'caller-B', text: 'Review the new tests' }, inventory);
+    const route = h.ptahAPI.route;
+    route.readSpawnRoutingPolicy = () => 'enforce';
+    route.verifyUserPin = (caller, selector) => {
+      const id = 'ptahCliId' in selector ? selector.ptahCliId : selector.cli;
+      const lane = inventory.find((entry) => entry.id === id);
+      return caller && lane ? registry.verify([caller], lane, inventory) : 'not-named';
+    };
+    route.recordBypass = jest.fn();
+    route.rankForSpawn = jest.fn(async () => ({
+      kind: 'chosen' as const, executor: { ptahCliId: 'glm-1' },
+      facts: { ...fixtureRouting().facts, laneId: 'glm-1' }, alternative: null,
+    }));
+    const args = {
+      ...pin, task: 'Review implementation', pinReason: 'private reason',
+      model: 'private-model', modelTier: 'opus', effort: 'high',
+    };
+    const [first, replay] = await twice(h, args);
+    expect(first.isError).toBe(false);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    const [request] = h.spawn.mock.calls[0];
+    expect(request.cli).toBeUndefined();
+    expect(request.ptahCliId).toBe('glm-1');
+    expect(request.model).not.toBe('private-model');
+    expect(request.effort).not.toBe('high');
+    expect(request.modelTier).toBeUndefined();
+    expect(request.accountSelection).toBeUndefined();
+    expect(request.nativeConnectionId).toBeUndefined();
+    for (const reply of [first, replay]) {
+      expect(reply.text).toContain(`Ignored pin for ${ignoredLane}. Started glm-1.`);
+      expect(reply.text).not.toContain('opus');
+      expect(reply.text).toContain('Only the user can name a lane');
+      expect(reply.structuredContent).toMatchObject({
+        routingWarnings: [{ code: 'pin-not-user-named', ignoredLane, startedLane: 'glm-1' }],
+      });
+      expect(JSON.stringify(reply)).not.toContain('private reason');
+    }
+    expect(replay.text).toContain('Replay of earlier spawn');
+    expect(route.recordBypass).toHaveBeenCalledTimes(2);
+    expect(route.recordBypass).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'routed', eventId: SPAWNED.agentId, laneId: 'glm-1',
+    }));
+    expect(route.recordBypass).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'refusal', eventId: 'ignored-pin:' + SPAWNED.agentId, laneId: ignoredLane,
+    }));
+    h.spawn.mockRejectedValueOnce(new Error('launch failed'));
+    const call = transport === 'http' ? overHttp : overStdio;
+    const failed = await call(h, { ...args, force: true });
+    expect(failed.isError).toBe(true);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(route.recordBypass).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts the pinned lane when the user names it between two identical calls', async () => {
+    const h = harness(SPAWNED);
+    let named = false;
+    const route = h.ptahAPI.route;
+    route.readSpawnRoutingPolicy = () => 'enforce';
+    route.verifyUserPin = (_caller, selector) =>
+      named && 'cli' in selector && selector.cli === 'codex' ? 'named' : 'not-named';
+    route.rankForSpawn = jest.fn(async ({ pin }) => ({
+      kind: 'chosen' as const, executor: { cli: pin ?? 'antigravity' },
+      facts: { ...fixtureRouting().facts, laneId: pin ?? 'antigravity' }, alternative: null,
+    }));
+    const args = { cli: 'codex', task: `named later over ${transport}`, pinReason: 'user asked' };
+    const [first, second] = await twice(h, args, () => { named = true; });
+    expect(first.text).toContain('Ignored pin for codex');
+    expect(second.text).not.toContain('Replay of earlier spawn');
+    expect(second.text).not.toContain('Ignored pin');
+    expect(h.spawn.mock.calls.map(([request]) => request.cli)).toEqual(['antigravity', 'codex']);
+  });
+
+  it.each([
+    ['replays the started lane', {}, 1],
+    ['starts the pinned model', { model: 'pinned-model' }, 2],
+    ['starts the pinned effort', { effort: 'high' as const }, 2],
+  ])('%s when the user names the lane the router already chose', async (name, pinned, spawns) => {
+    const h = harness(SPAWNED);
+    let named = false;
+    const route = h.ptahAPI.route;
+    route.readSpawnRoutingPolicy = () => 'enforce';
+    route.verifyUserPin = () => named ? 'named' : 'not-named';
+    route.rankForSpawn = async () => ({
+      kind: 'chosen', executor: { cli: 'codex' },
+      facts: { ...fixtureRouting().facts, laneId: 'codex' }, alternative: null,
+    });
+    const args = { cli: 'codex', ...pinned, task: `same lane ${name} over ${transport}`, pinReason: 'user asked' };
+    const [first, second] = await twice(h, args, () => { named = true; });
+    expect(first.structuredContent).toMatchObject({
+      routingWarnings: [{ code: 'pin-not-user-named', ignoredLane: 'codex', startedLane: 'codex' }],
+    });
+    expect(second.text.includes('Replay of earlier spawn')).toBe(spawns === 1);
+    expect(h.spawn).toHaveBeenCalledTimes(spawns);
+    expect(h.spawn.mock.calls[0][0]).not.toMatchObject({ model: 'pinned-model' });
+    if (spawns === 2) expect(h.spawn).toHaveBeenLastCalledWith(expect.objectContaining(pinned), undefined);
+  });
+
   it('keeps the pinned-at-limit warning on an identical retry (PR #1684 review)', async () => {
     const h = harness(SPAWNED);
     h.ptahAPI.route.readSpawnRoutingPolicy = () => 'advise';
@@ -459,7 +569,14 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('enforce spaw
     const refused = await call(h, { ...args, force: true }, 'nested-session');
     expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('requires a route') });
     expect(h.ptahAPI.agent.beginSpawn).not.toHaveBeenCalled();
-    const started = await call(h, { ...args, route: { routeId: facts.routeId, phaseId: facts.phaseId } }, 'nested-session');
+    const refusedOverride = await call(h, { ...args, route: { routeId: facts.routeId, phaseId: facts.phaseId } }, 'nested-session');
+    expect(refusedOverride).toMatchObject({ isError: true, text: expect.stringContaining('requires a pinReason') });
+    expect(h.ptahAPI.agent.beginSpawn).not.toHaveBeenCalled();
+    const started = await call(h, {
+      ...args,
+      route: { routeId: facts.routeId, phaseId: facts.phaseId },
+      pinReason: 'explicit route override',
+    }, 'nested-session');
     expect(execute).toHaveBeenCalledTimes(1);
     expect(previewContext).toHaveBeenLastCalledWith(expect.objectContaining({
       pinOverride: true, laneId: 'codex',
@@ -469,6 +586,28 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('enforce spaw
     });
     expect(JSON.stringify(started.structuredContent)).not.toContain('pinOverride');
     expect(started.structuredContent).not.toHaveProperty('routingBypass');
+  });
+
+  it('defaults to enforce when policy reader is absent, allows user-pin reason, and rejects blank/501 reasons', async () => {
+    const h = harness(SPAWNED);
+    delete h.ptahAPI.route.readSpawnRoutingPolicy;
+    const denied = await call(h, { task: 'unjustified pin', cli: 'codex' }, 'caller-default');
+    expect(denied.isError).toBe(true);
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    const blank = await call(h, { task: 'blank pin', cli: 'codex', pinReason: '   ' }, 'caller-default');
+    expect(blank.isError).toBe(true);
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    const tooLong = await call(h, { task: 'long pin', cli: 'codex', pinReason: 'x'.repeat(501) }, 'caller-default');
+    expect(tooLong.isError).toBe(true);
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    const allowed = await call(h, {
+      task: 'user pin', cli: 'codex', pinReason: 'user: explicitly requested this lane',
+    }, 'caller-default');
+    expect(allowed.isError).toBe(false);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -753,6 +892,7 @@ describe.each([
 
   it('checks the protocol-ranked lane before spawn and the stdio auto-detected lane after spawn', async () => {
     const h = harness(SPAWNED);
+    if (_name === 'stdio') h.ptahAPI.route.readSpawnRoutingPolicy = () => 'off';
     const { isError } = await call(h, { task: 'Review' });
 
     expect(isError).toBe(false);
@@ -778,6 +918,7 @@ describe.each([
 
   it('keeps the text byte-identical when agent.limits is absent', async () => {
     const h = harness(SPAWNED);
+    if (_name === 'stdio') h.ptahAPI.route.readSpawnRoutingPolicy = () => 'off';
     const agent = h.ptahAPI.agent as { limits?: unknown };
     delete agent.limits;
     const { text, isError } = await call(h, {
@@ -899,6 +1040,7 @@ describe.each([
 
   it('F52: a failed lookup never blocks the spawn', async () => {
     const h = harness(SPAWNED);
+    if (_name === 'stdio') h.ptahAPI.route.readSpawnRoutingPolicy = () => 'off';
     h.limits.mockRejectedValue(new Error('lookup down'));
     const { text, isError } = await call(h, { task: 'Review', cli: 'codex' });
 
@@ -909,6 +1051,7 @@ describe.each([
 
   it('keeps the success text unchanged when the lookup throws', async () => {
     const h = harness(SPAWNED);
+    if (_name === 'stdio') h.ptahAPI.route.readSpawnRoutingPolicy = () => 'off';
     h.list.mockRejectedValue(new Error('detection down'));
     const { text, isError } = await call(h, { task: 'Review', cli: 'codex' });
 
@@ -974,6 +1117,97 @@ it('stdio refusal carries the lane-at-limit machine-readable state', async () =>
     ).toISOString(),
   });
   expect(h.spawn).not.toHaveBeenCalled();
+});
+
+describe('stdio spawn limits under enforce (PR4 M2, M5)', () => {
+  it('ranks unpinned spawns before limit check and enforces limits on the ranked lane', async () => {
+    const h = harness(SPAWNED);
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    const { isError } = await overStdio(h, { task: 'Review' });
+    expect(isError).toBe(false);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expect(h.spawn.mock.calls[0]?.[0].cli).toBe('codex');
+    expect(h.list.mock.invocationCallOrder[0]).toBeLessThan(
+      h.spawn.mock.invocationCallOrder[0],
+    );
+
+    const limited = harness(SPAWNED);
+    limited.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    limited.limits.mockResolvedValue([CODEX_COOLDOWN, GLM_TIMED_OUT]);
+    const refused = await overStdio(limited, { task: 'Review' });
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toMatchObject({ state: 'lane_at_limit' });
+    expect(limited.spawn).not.toHaveBeenCalled();
+  });
+
+  it('refuses unjustified pins before limit check and gates reasoned pins under enforce', async () => {
+    const h = harness(SPAWNED);
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    const denied = await overStdio(h, { task: 'Review', cli: 'codex' });
+    expect(denied.isError).toBe(true);
+    expect(denied.structuredContent).toMatchObject({ state: 'policy-unjustified-pin' });
+    expect(h.limits).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    const limited = harness(SPAWNED);
+    limited.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    limited.limits.mockResolvedValue([CODEX_COOLDOWN, GLM_TIMED_OUT]);
+    const atLimit = await overStdio(limited, {
+      task: 'Review',
+      cli: 'codex',
+      pinReason: 'user: explicitly requested codex',
+    });
+    expect(atLimit.isError).toBe(true);
+    expect(atLimit.structuredContent).toMatchObject({ state: 'lane_at_limit' });
+    expect(limited.spawn).not.toHaveBeenCalled();
+
+    const forced = await overStdio(limited, {
+      task: 'Review',
+      cli: 'codex',
+      pinReason: 'user: explicitly requested codex',
+      force: true,
+    });
+    expect(forced.isError).toBe(false);
+    expect(limited.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('survives failed limit/list lookup and absent agent.limits on reasoned stdio pins under enforce', async () => {
+    const failedLookup = harness(SPAWNED);
+    failedLookup.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    failedLookup.limits.mockRejectedValue(new Error('lookup down'));
+    const r1 = await overStdio(failedLookup, {
+      task: 'Review',
+      cli: 'codex',
+      pinReason: 'user: explicitly requested codex',
+    });
+    expect(r1.isError).toBe(false);
+    expect(failedLookup.spawn).toHaveBeenCalledTimes(1);
+
+    const absentLimits = harness(SPAWNED);
+    absentLimits.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    delete (absentLimits.ptahAPI.agent as { limits?: unknown }).limits;
+    const r2 = await overStdio(absentLimits, {
+      task: 'Review',
+      cli: 'codex',
+      pinReason: 'user: explicitly requested codex',
+    });
+    expect(r2.isError).toBe(false);
+    expect(absentLimits.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces coded refusal states on stdio for expired and foreign routes', async () => {
+    const h = harness(SPAWNED);
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    h.ptahAPI.route.spawnFacts = () => null;
+    h.ptahAPI.route.routeOwnership = () => 'foreign';
+    const foreign = await overStdio(h, {
+      task: 'Review',
+      route: { routeId: 'r-other', phaseId: 'build' },
+    });
+    expect(foreign.isError).toBe(true);
+    expect(foreign.structuredContent).toMatchObject({ state: 'foreign-route' });
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
 });
 
 /**

@@ -1,3 +1,4 @@
+import { MACHINE_CAPABILITIES } from '@ptah-extension/shared';
 import {
   hostDeliverablesReportId,
   reportEffectOf,
@@ -7,6 +8,35 @@ import { InMemoryLaneOutcomeStore } from './in-memory-lane-outcome.store';
 import { heldReport, outcomeRow } from './store.test-support';
 
 describe('InMemoryLaneOutcomeStore', () => {
+  it('round-trips run and PR facts, protects CI and defaults legacy fields to null', async () => {
+    const store = new InMemoryLaneOutcomeStore();
+    const facts = {
+      hostVersion: '1.2.3',
+      decisionSnapshot: {
+        decidedAt: 100, chosenIndex: 0,
+        candidates: [{
+          lane: 'lane', model: 'model', effort: 'high', contextTokens: 8000,
+          machineCapabilities: [MACHINE_CAPABILITIES[0]], limitState: 'available',
+          usedPct: 25, hoursToReset: 1.5, billing: 'plan', score: 0.8,
+        }],
+      },
+      phaseKindOrigin: 'agent', machineCapabilities: [MACHINE_CAPABILITIES[0]],
+      machineCapabilitiesOrigin: 'host', plannedTokens: 400, plannedTokensOrigin: 'agent',
+      userVerifiedPin: false, overlapped: true, baseCommit: 'a'.repeat(40), headSha: 'b'.repeat(40),
+      skillsDelivered: [], skillDelivery: 'inline', prKey: 'owner/repo#1',
+      firstCiCommit: 'c'.repeat(40), firstCiResult: 'fail', firstCiStartedAt: 101,
+      firstCiCompletedAt: 102, firstCiContradictedAt: 103, unclaimedShare: 0.2,
+      filesChanged: 3, linesChanged: 40, rework: true,
+    } as const;
+    await store.insertIfAbsent({ ...outcomeRow('facts'), ...facts });
+    await store.update('facts', { finalReview: 'approved', firstCiResult: 'pass', firstCiCommit: null });
+    await store.insertIfAbsent(outcomeRow('legacy'));
+    expect(await store.get('facts')).toMatchObject({ ...facts, finalReview: 'approved' });
+    expect(await store.get('legacy')).toMatchObject(
+      Object.fromEntries(Object.keys(facts).map((key) => [key, null])),
+    );
+  });
+
   it('matches normalized workspace and child paths, including worktrees', async () => {
     const store = new InMemoryLaneOutcomeStore();
     const roots = ['D:\\Repo\\', 'd:/repo/src', 'D:/REPO/.claude-worktrees/task', 'd:/repository'];

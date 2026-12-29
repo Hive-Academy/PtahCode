@@ -33,6 +33,8 @@ export const TASK_END_TOKENS = {
   GIT_READ_RUNNER: Symbol.for('PtahTaskEndGitReadRunner'),
   /** GitCleanupPort — guarded worktree and branch removal. */
   GIT_CLEANUP_PORT: Symbol.for('PtahTaskEndGitCleanupPort'),
+  /** SessionClosePort — closes linked child sessions at task close-out (P6). */
+  SESSION_CLOSE_PORT: Symbol.for('PtahTaskEndSessionClosePort'),
 
   // Library classes (registered by registerTaskEndHook)
   /** ITaskEndStore — the only writer of the migration 0072 tables. */

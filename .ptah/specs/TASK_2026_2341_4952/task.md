@@ -11,8 +11,6 @@ description: >-
   billing-proxy reader; harden agy -p /usage as primary Antigravity source; add
   official Grok CLI usage probe.
 estimate: L
-relates_to:
-  - TASK_2026_2337_6d89
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

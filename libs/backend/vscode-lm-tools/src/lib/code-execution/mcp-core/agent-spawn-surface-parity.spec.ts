@@ -140,6 +140,7 @@ describe('agent spawn surface parity', () => {
     const args = {
       task: 'Review the diff',
       cli: 'codex',
+      pinReason: 'test parity pin',
       role: 'code-logic-reviewer',
       effort: 'high',
       model: 'm-1',
@@ -202,7 +203,7 @@ describe('agent spawn surface parity', () => {
   ])(
     'forwards a %s accountSelection for a claude lane from HTTP and stdio',
     async (_label, accountSelection) => {
-      const args = { task: 't', cli: 'claude', accountSelection };
+      const args = { task: 't', cli: 'claude', pinReason: 'test parity pin', accountSelection };
 
       const http = await spawnOverHttp(args);
       const stdio = await spawnOverStdio(args);
@@ -220,7 +221,7 @@ describe('agent spawn surface parity', () => {
   it.each(['antigravity-cli', 'gemini-api'])(
     'forwards nativeConnectionId %s for an antigravity lane from HTTP and stdio',
     async (nativeConnectionId) => {
-      const args = { task: 't', cli: 'antigravity', nativeConnectionId };
+      const args = { task: 't', cli: 'antigravity', pinReason: 'test parity pin', nativeConnectionId };
 
       const http = await spawnOverHttp(args);
       const stdio = await spawnOverStdio(args);
@@ -235,7 +236,7 @@ describe('agent spawn surface parity', () => {
   );
 
   it('refuses gemini-api on a non-antigravity lane on both surfaces without spawning', async () => {
-    const args = { task: 't', cli: 'codex', nativeConnectionId: 'gemini-api' };
+    const args = { task: 't', cli: 'codex', pinReason: 'test parity pin', nativeConnectionId: 'gemini-api' };
 
     const http = await spawnOverHttp(args);
     const stdio = await spawnOverStdio(args);
@@ -247,8 +248,8 @@ describe('agent spawn surface parity', () => {
   });
 
   it('leaves accountSelection undefined on both surfaces when it is absent', async () => {
-    const http = await spawnOverHttp({ task: 't', cli: 'claude' });
-    const stdio = await spawnOverStdio({ task: 't', cli: 'claude' });
+    const http = await spawnOverHttp({ task: 't', cli: 'claude', pinReason: 'test parity pin' });
+    const stdio = await spawnOverStdio({ task: 't', cli: 'claude', pinReason: 'test parity pin' });
 
     expect(http.spawn.mock.calls[0][0].accountSelection).toBeUndefined();
     expect(stdio.spawn.mock.calls[0][0].accountSelection).toBeUndefined();
@@ -265,12 +266,13 @@ describe('agent spawn surface parity', () => {
     ],
     [
       'a selection on another CLI',
-      { cli: 'codex', accountSelection: { kind: 'ambient' } },
+      { cli: 'codex', pinReason: 'test parity pin', accountSelection: { kind: 'ambient' } },
     ],
     [
       'a named selection on another CLI',
       {
         cli: 'codex',
+        pinReason: 'test parity pin',
         accountSelection: { kind: 'named', profileId: 'profile-0001' },
       },
     ],
@@ -280,7 +282,7 @@ describe('agent spawn surface parity', () => {
     ],
     [
       'a selection on a Ptah CLI agent',
-      { ptahCliId: 'p-1', accountSelection: { kind: 'ambient' } },
+      { ptahCliId: 'p-1', pinReason: 'test parity pin', accountSelection: { kind: 'ambient' } },
     ],
   ])('refuses %s on both surfaces without spawning', async (_label, fields) => {
     const http = await spawnOverHttp({ task: 't', ...fields });

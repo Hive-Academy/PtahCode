@@ -31,7 +31,7 @@
  *    certified route for such a session, so its card lists the proved owner
  *    with ledger evidence and "no open session" when no earlier source
  *    listed it. A failed proof stays unresolved for that session.
- * 5. **Lane owners from detection**: installed `codex` and its API history.
+ * 5. **Lane owners from detection**: installed `codex` subscription and shared API history.
  * 6. **Configured Ollama Cloud**: the provider key or a cloud decision.
  *    A decision without a key is listed as unsupported without a read.
  * 7. **Enabled Ptah CLI agents** on Ollama Cloud (Glm included). A
@@ -101,7 +101,7 @@ import {
   type ApiLaneSpend,
   type CliDetectionResult,
   type PlanLimitOwnerSnapshot,
-  type ProviderSessionProfileId,
+  type ExternalProviderSessionProfileId,
   type PtahCliSummary,
   type QuotaOwnerRef,
 } from '@ptah-extension/shared';
@@ -248,8 +248,13 @@ export class PlanLimitOwnerDiscoveryService {
     // none, no session can carry a named-account binding.
     @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
     private readonly sessionRecords?: DiscoverySessions,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS, { isOptional: true })
-    private readonly usageProfiles?: Pick<ClaudeUsageProfileRoots, 'listSignedInAccounts'>,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS, {
+      isOptional: true,
+    })
+    private readonly usageProfiles?: Pick<
+      ClaudeUsageProfileRoots,
+      'listSignedInAccounts'
+    >,
     /**
      * Ptah-observed spend of API-key owners (issue #1583). Absent: API-key
      * owners keep their window-less status with no usage attached.
@@ -282,7 +287,10 @@ export class PlanLimitOwnerDiscoveryService {
         // An ambient session read of the same owner replaces a stored-directory read: the session
         // can still return usage when the stored directory's OAuth read fails. A named-route session
         // keeps the stored read, which reads that same directory.
-        if (!existing || (isStoredDirRead(existing) && isAmbientSessionRead(entry)))
+        if (
+          !existing ||
+          (isStoredDirRead(existing) && isAmbientSessionRead(entry))
+        )
           listed.set(key, entry);
       }
     };
@@ -313,7 +321,9 @@ export class PlanLimitOwnerDiscoveryService {
     };
     const configuredProvider = this.fromSource(
       'configured-provider',
-      async () => [this.ollamaCloudEntry(await getCloudOwner(), 'configured-provider')],
+      async () => [
+        this.ollamaCloudEntry(await getCloudOwner(), 'configured-provider'),
+      ],
       undefined,
       LIMIT_LOOKUP_DEADLINE_MS,
       deadlineAt,
@@ -364,7 +374,11 @@ export class PlanLimitOwnerDiscoveryService {
       detected.then((results) =>
         this.fromSource(
           'codex-api',
-          async () => isInstalled(results ?? [], 'codex') ? [this.codexApiEntry('lane')] : [],
+          async () =>
+            isInstalled(results ?? [], 'codex-api') ||
+            isInstalled(results ?? [], 'codex')
+              ? [this.codexApiEntry('lane')]
+              : [],
           undefined,
           LIMIT_LOOKUP_DEADLINE_MS,
           deadlineAt,
@@ -407,15 +421,21 @@ export class PlanLimitOwnerDiscoveryService {
     // A session link, active evidence and the selected card can all name
     // one key. Read its spend once, without delaying unrelated owner sources.
     let spendIncomplete = false;
-    const entries = await Promise.all([...listed.values()].map(async (entry) => {
-      const owner = ownerOf(entry);
-      if (!needsSpend(entry)) return entry;
-      const result = await this.fromSource(
-        owner.providerId, () => this.withSpend(entry), undefined, LIMIT_LOOKUP_DEADLINE_MS, deadlineAt,
-      );
-      if (!result) spendIncomplete = true;
-      return result ?? entry;
-    }));
+    const entries = await Promise.all(
+      [...listed.values()].map(async (entry) => {
+        const owner = ownerOf(entry);
+        if (!needsSpend(entry)) return entry;
+        const result = await this.fromSource(
+          owner.providerId,
+          () => this.withSpend(entry),
+          undefined,
+          LIMIT_LOOKUP_DEADLINE_MS,
+          deadlineAt,
+        );
+        if (!result) spendIncomplete = true;
+        return result ?? entry;
+      }),
+    );
     // Ambient native Claude routes in this SDK process use the same config
     // home. Suppress a missing-email route only when exactly one verified
     // ambient account is present. A named account runs in its own directory,
@@ -448,7 +468,9 @@ export class PlanLimitOwnerDiscoveryService {
     // caller this roster needs another pull once its shared promise settles.
     return Object.assign(visible, {
       discoveryIncomplete:
-        cloudIncomplete || spendIncomplete || (await detected) === undefined ||
+        cloudIncomplete ||
+        spendIncomplete ||
+        (await detected) === undefined ||
         (await configuredProvider) === undefined ||
         (this.usageProfiles !== undefined && (await named) === undefined),
     });
@@ -548,7 +570,7 @@ export class PlanLimitOwnerDiscoveryService {
     }
     // The selected provider-session uses the same owner as its CLI lane.
     const profile = getProviderSessionProfile(driver);
-    if (profile !== undefined) {
+    if (profile !== undefined && profile !== 'pi') {
       return this.entryFor(this.providerSessionOwner(profile), origin);
     }
     return this.known(
@@ -561,7 +583,9 @@ export class PlanLimitOwnerDiscoveryService {
   }
 
   /** The owner a provider-session profile bills, as its lane does. */
-  private providerSessionOwner(profile: ProviderSessionProfileId): QuotaOwnerRef {
+  private providerSessionOwner(
+    profile: ExternalProviderSessionProfileId,
+  ): QuotaOwnerRef {
     switch (profile) {
       case 'antigravity':
         return this.owners.ownerForAntigravity();
@@ -606,11 +630,19 @@ export class PlanLimitOwnerDiscoveryService {
   private async namedAccounts(): Promise<DiscoveredPlanOwner[]> {
     const accounts = (await this.usageProfiles?.listSignedInAccounts()) ?? [];
     const entries: DiscoveredPlanOwner[] = [];
-    for (const { profileId, canonicalConfigDir, identityReference } of accounts) {
+    for (const {
+      profileId,
+      canonicalConfigDir,
+      identityReference,
+    } of accounts) {
       const key = claudeOwnerKeyFromIdentityReference(identityReference);
       if (key === null) continue;
       const entry = this.entryFor(quotaOwnerRefFromKey(key), 'named-account', {
-        claudeUsageDir: { kind: 'stored-profile-usage', profileId, canonicalConfigDir },
+        claudeUsageDir: {
+          kind: 'stored-profile-usage',
+          profileId,
+          canonicalConfigDir,
+        },
       });
       if (entry) {
         this.namedEntries.add(entry);
@@ -645,8 +677,15 @@ export class PlanLimitOwnerDiscoveryService {
           const entry = this.codexApiEntry('session');
           return ownerOf(entry).key === owner.key ? entry : undefined;
         }
-        if (owner.providerId === 'openai-codex' && await this.codexBillingMode() !== 'subscription') {
-          return this.known(owner, { status: 'service-unavailable' }, 'session');
+        if (
+          owner.providerId === 'openai-codex' &&
+          (await this.codexBillingMode()) !== 'subscription'
+        ) {
+          return this.known(
+            owner,
+            { status: 'service-unavailable' },
+            'session',
+          );
         }
         return this.entryFor(owner, 'session', { sessionId });
       }),
@@ -717,7 +756,9 @@ export class PlanLimitOwnerDiscoveryService {
 
   private codexApiEntry(origin: PlanOwnerOrigin): DiscoveredPlanOwner {
     return this.spendOnlyEntry(
-      this.owners.ownerForCodexApiHome(), origin, this.owners.codexApiSpendOwnerKey(),
+      this.owners.ownerForCodexApiHome(),
+      origin,
+      this.owners.codexApiSpendOwnerKey(),
     );
   }
 
@@ -729,11 +770,17 @@ export class PlanLimitOwnerDiscoveryService {
     if (mode !== 'subscription') {
       return this.known(
         this.owners.ownerForCodexHome(),
-        { status: mode === 'api-key' ? 'unsupported-auth' : 'service-unavailable' },
+        {
+          status:
+            mode === 'api-key' ? 'unsupported-auth' : 'service-unavailable',
+        },
         origin,
       );
     }
-    return this.entryFor(await this.resolveCodexHomeOwner(cachedCodexHomeOwner), origin);
+    return this.entryFor(
+      await this.resolveCodexHomeOwner(cachedCodexHomeOwner),
+      origin,
+    );
   }
 
   /** The default home's sign-in kind; `undefined` when unknown or failed. */
@@ -761,7 +808,9 @@ export class PlanLimitOwnerDiscoveryService {
     owner: QuotaOwnerRef,
     origin: PlanOwnerOrigin,
   ): Promise<DiscoveredPlanOwner> {
-    return this.withSpend(this.known(owner, { status: 'unsupported-auth' }, origin));
+    return this.withSpend(
+      this.known(owner, { status: 'unsupported-auth' }, origin),
+    );
   }
 
   private spendOnlyEntry(
@@ -770,19 +819,28 @@ export class PlanLimitOwnerDiscoveryService {
     spendOwnerKey?: string,
   ): DiscoveredPlanOwner {
     return {
-      kind: 'known', origin,
+      kind: 'known',
+      origin,
       ...(spendOwnerKey && { spendOwnerKey }),
       snapshot: {
-        owner, status: 'unsupported-auth', windows: [], windowSetEstablished: false, ownerEvidence: [],
+        owner,
+        status: 'unsupported-auth',
+        windows: [],
+        windowSetEstablished: false,
+        ownerEvidence: [],
       },
     };
   }
 
-  private async withSpend(plain: DiscoveredPlanOwner): Promise<DiscoveredPlanOwner> {
+  private async withSpend(
+    plain: DiscoveredPlanOwner,
+  ): Promise<DiscoveredPlanOwner> {
     if (!this.laneSpend || plain.kind !== 'known') return plain;
     let apiKeyUsage: ApiLaneSpend;
     try {
-      apiKeyUsage = await this.laneSpend.readSpend(plain.spendOwnerKey ?? plain.snapshot.owner.key);
+      apiKeyUsage = await this.laneSpend.readSpend(
+        plain.spendOwnerKey ?? plain.snapshot.owner.key,
+      );
     } catch {
       // degradation-audit: reported - the owner stays visible without usage.
       this.logger.debug('[PlanLimitOwnerDiscovery] API-key spend read failed');
@@ -837,12 +895,20 @@ export class PlanLimitOwnerDiscoveryService {
   ): Promise<boolean> {
     for (const [key, entry] of listed) {
       const { origin } = entry;
-      if (origin !== 'configured-provider' && origin !== 'selected-provider') continue;
+      if (origin !== 'configured-provider' && origin !== 'selected-provider')
+        continue;
       const owner = ownerOf(entry);
-      if (owner.providerId !== 'ollama-cloud' || owner.identityKind === 'credential') continue;
+      if (
+        owner.providerId !== 'ollama-cloud' ||
+        owner.identityKind === 'credential'
+      )
+        continue;
       const fresh = await this.fromSource(
-        origin, () => this.owners.ownerForProviderKey('ollama-cloud'),
-        undefined, LIMIT_LOOKUP_DEADLINE_MS, deadlineAt,
+        origin,
+        () => this.owners.ownerForProviderKey('ollama-cloud'),
+        undefined,
+        LIMIT_LOOKUP_DEADLINE_MS,
+        deadlineAt,
       );
       if (!fresh) return true;
       if (fresh.identityKind === 'credential') {
@@ -852,8 +918,11 @@ export class PlanLimitOwnerDiscoveryService {
         // placed this same credentialed owner under a more specific, live origin. Keep that
         // entry. A ledger-only placeholder (owner-key/active-evidence) is not live evidence,
         // so the fresh credentialed read still replaces it.
-        const keepsExisting = existing && fresh.key !== key &&
-          existing.origin !== 'owner-key' && existing.origin !== 'active-evidence';
+        const keepsExisting =
+          existing &&
+          fresh.key !== key &&
+          existing.origin !== 'owner-key' &&
+          existing.origin !== 'active-evidence';
         if (replacement && !keepsExisting) {
           listed.delete(key);
           listed.set(fresh.key, replacement);
@@ -875,9 +944,10 @@ export class PlanLimitOwnerDiscoveryService {
     // before any network call, and only it tells an empty slot
     // (`unsupported-config`) from a recognized sign-in placeholder
     // (`unsupported-auth`).
-    const configured = owner.identityKind === 'credential'
-      || origin === 'selected-provider'
-      || this.decisionModel?.getSelection().kind === 'ollama-cloud';
+    const configured =
+      owner.identityKind === 'credential' ||
+      origin === 'selected-provider' ||
+      this.decisionModel?.getSelection().kind === 'ollama-cloud';
     return configured ? this.entryFor(owner, origin) : undefined;
   }
 
@@ -922,7 +992,8 @@ export class PlanLimitOwnerDiscoveryService {
       }
       if (owner.identityKind === 'unknown') continue;
       if (owner.providerId === 'gemini-api') {
-        if (geminiLaunchOwner(owner)) entries.push(this.spendOnlyEntry(owner, origin));
+        if (geminiLaunchOwner(owner))
+          entries.push(this.spendOnlyEntry(owner, origin));
         continue;
       }
       const plan = planOwnerRead(owner);
@@ -1089,16 +1160,27 @@ export class PlanLimitOwnerDiscoveryService {
 }
 
 function needsSpend(entry: DiscoveredPlanOwner): boolean {
-  return entry.kind === 'known' &&
-    (entry.spendOwnerKey !== undefined || geminiLaunchOwner(entry.snapshot.owner) !== undefined);
+  return (
+    entry.kind === 'known' &&
+    (entry.spendOwnerKey !== undefined ||
+      geminiLaunchOwner(entry.snapshot.owner) !== undefined)
+  );
 }
 
 function isStoredDirRead(entry: DiscoveredPlanOwner): boolean {
-  return entry.kind === 'read' && !!entry.target.claudeUsageDir && !entry.target.sessionHandle;
+  return (
+    entry.kind === 'read' &&
+    !!entry.target.claudeUsageDir &&
+    !entry.target.sessionHandle
+  );
 }
 
 function isAmbientSessionRead(entry: DiscoveredPlanOwner): boolean {
-  return entry.kind === 'read' && !!entry.target.sessionHandle && entry.target.claudeRoute?.kind !== 'named';
+  return (
+    entry.kind === 'read' &&
+    !!entry.target.sessionHandle &&
+    entry.target.claudeRoute?.kind !== 'named'
+  );
 }
 
 function ownerOf(entry: DiscoveredPlanOwner): QuotaOwnerRef {

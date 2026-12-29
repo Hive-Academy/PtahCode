@@ -1,14 +1,22 @@
 /**
- * Batched feature extraction for the embedder worker.
+ * Feature extraction for the embedder worker.
  *
- * One transformers.js pipeline call per chunk of texts instead of one per
- * text: the call returns a single `[rows, dim]` tensor whose `data` is the
- * rows laid end to end, which is split back into one vector per input.
+ * One transformers.js pipeline call per chunk of `EMBED_BATCH_SIZE` texts. A
+ * call returns a single `[rows, dim]` tensor whose `data` is the rows laid end
+ * to end, which is split back into one vector per input.
  * Kept free of worker side effects so it can be tested without a worker.
  */
 
-/** Texts per pipeline call. Symbol texts are short, so padding stays cheap. */
-export const EMBED_BATCH_SIZE = 32;
+import { LOCAL_INFERENCE } from './embedder-worker-protocol';
+
+/**
+ * Texts per pipeline call. One, because the q8 model quantizes each call as a
+ * whole: a text's vector depends on its batch neighbours and their padding, so
+ * a batch only adds noise against the single-text query vectors. It costs the
+ * same CPU per text as 32, and a waiting search waits for one text, not for 32
+ * (TASK_2026_2563_a2c6, bench/layout.mjs and research-1).
+ */
+export const EMBED_BATCH_SIZE = 1;
 
 /** The slice of a transformers.js `Tensor` this split reads. */
 export interface FeatureTensor {
@@ -18,7 +26,7 @@ export interface FeatureTensor {
 
 export type FeatureExtractor = (
   texts: string[],
-  options: { pooling: string; normalize: boolean },
+  options: { pooling: 'cls' | 'mean'; normalize: boolean },
 ) => Promise<FeatureTensor>;
 
 /**
@@ -31,6 +39,7 @@ export async function embedInBatches(
   extract: FeatureExtractor,
   texts: readonly string[],
   batchSize: number = EMBED_BATCH_SIZE,
+  pooling: 'cls' | 'mean' = LOCAL_INFERENCE.embedder.pooling,
 ): Promise<number[][]> {
   if (!Number.isInteger(batchSize) || batchSize < 1) {
     throw new RangeError(
@@ -40,7 +49,10 @@ export async function embedInBatches(
   const out: number[][] = [];
   for (let start = 0; start < texts.length; start += batchSize) {
     const chunk = texts.slice(start, start + batchSize);
-    const tensor = await extract(chunk, { pooling: 'mean', normalize: true });
+    const tensor = await extract(chunk, {
+      pooling,
+      normalize: LOCAL_INFERENCE.embedder.normalize,
+    });
     out.push(...splitRows(tensor, chunk.length));
   }
   return out;

@@ -12,8 +12,7 @@ import type { LimitEvidence } from './contracts/route-decide-result.schema';
 import type { RoutingCandidate } from './ranking/candidate.types';
 
 /**
- * The usage window the host's usage source reports for a lane, the same one
- * `ptah_agent_list` shows (e.g. "weekly 91%"). Never estimated (R9.2).
+ * The applicable window selected for routing. Never estimated (R9.2).
  */
 export interface RouteLimitWindow {
   readonly name: string;
@@ -38,15 +37,20 @@ export interface RouteLimitEvidence extends LimitEvidence {
     readonly owner: QuotaOwnerRef;
     readonly snapshot: PlanLimitOwnerSnapshot;
     readonly context: LaneStateContext;
+    /** Gather disables burn for all subsequent model switches when requested. */
+    readonly burnRatePenalty?: boolean;
     readonly pools: readonly {
       readonly key: string;
       readonly label: string;
       readonly state: LaneLimitState;
+      readonly window?: RouteLimitWindow;
     }[];
   };
 }
 
 interface LimitReadOptions {
+  /** When false, select the fullest window without weighting burn pressure. */
+  readonly burnRatePenalty?: boolean;
   readonly deadlineMs?: number;
   readonly signal?: AbortSignal;
 }

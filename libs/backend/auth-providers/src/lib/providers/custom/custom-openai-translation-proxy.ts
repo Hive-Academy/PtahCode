@@ -99,6 +99,7 @@ export class CustomOpenAiTranslationProxy extends TranslationProxyBase {
       name: customConfig.name,
       modelPrefix: '',
       completionsPath: '/chat/completions',
+      hardenToolCallStreaming: true,
     });
     this.apiRoot = normalizeOpenAiApiRoot(customConfig.baseUrl);
   }

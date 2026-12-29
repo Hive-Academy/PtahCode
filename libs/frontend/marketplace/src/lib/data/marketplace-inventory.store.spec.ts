@@ -2047,4 +2047,60 @@ describe('MarketplaceInventoryStore', () => {
       },
     );
   });
+
+  describe('defensive RPC payload guards', () => {
+    it.each([
+      ['empty object', {}],
+      ['unrelated payload shape', { jobs: [] }],
+    ])(
+      'resolves missing array fields (%s) to empty arrays without throwing in installed() or counts()',
+      async (_label, payload) => {
+        responders.set('mcpDirectory:listInstalled', () => ok(payload));
+        responders.set('skillSynthesis:listClones', () => ok(payload));
+        responders.set('skillsSh:listInstalled', () => ok(payload));
+        responders.set('plugins:list-marketplaces', () => ok(payload));
+
+        // Exercise Electron library-clone path too.
+        TestBed.resetTestingModule();
+        TestBed.configureTestingModule({
+          providers: [
+            provideRouter([]),
+            MarketplaceInventoryStore,
+            { provide: ClaudeRpcService, useValue: rpcMock },
+            { provide: CommandDiscoveryFacade, useValue: { clearCache } },
+            { provide: TabManagerService, useValue: { tabs } },
+            { provide: VSCodeService, useValue: { isElectron: true } },
+            {
+              provide: PluginCatalogService,
+              useValue: {
+                ensureLoaded: () => ensureLoaded(),
+                refresh: () => refresh(),
+                enabledPlugins: enabledPlugins.asReadonly(),
+                error: catalogError.asReadonly(),
+              },
+            },
+          ],
+        });
+        const guardedStore = TestBed.inject(MarketplaceInventoryStore);
+
+        await Promise.all(ALL_SLICES.map((id) => guardedStore.ensure(id)));
+        await settle();
+
+        expect(guardedStore.installed()).toEqual({ state: 'ready', data: [] });
+        expect(guardedStore.plugins()).toEqual({ state: 'ready', data: [] });
+        expect(guardedStore.libraryClones()).toEqual([]);
+        expect(guardedStore.community()).toEqual({ state: 'ready', data: [] });
+        expect(guardedStore.marketplaces()).toEqual({
+          state: 'ready',
+          data: [],
+        });
+        expect(guardedStore.counts()).toEqual({
+          installed: 0,
+          plugins: 0,
+          community: 0,
+          marketplaces: 0,
+        });
+      },
+    );
+  });
 });
