@@ -430,6 +430,24 @@ describe('error report barrier', () => {
       activeProvider: 'claude-cli',
     });
   });
+  it.each([
+    'AuthRpcHandlers.auth:getApiKeyStatus',
+    'AuthRpcHandlers.auth:getAuthStatus',
+    'ChatRpcHandlers.session:list',
+  ])('keeps an RPC method error source (%s)', (errorSource) => {
+    expect(sanitizeTags({ errorSource })).toEqual({ errorSource });
+  });
+  it.each([
+    'Handler.' + ['sk', 'invented'].join('-') + 'x'.repeat(24),
+    'Handler.auth:' + 'a1'.repeat(20),
+    'Handler.auth::getStatus',
+    'Handler.auth:get status',
+    'Handler.auth=getStatus',
+    'Handler.MARKER_HOST',
+    'Handler.MARKER_ACCOUNT',
+  ])('maps an unsafe error source to other (%#)', (errorSource) => {
+    expect(sanitizeTags({ errorSource })).toEqual({ errorSource: 'other' });
+  });
   it('keeps only selected span attributes', () => {
     expect(
       sanitizeSpanAttributes({

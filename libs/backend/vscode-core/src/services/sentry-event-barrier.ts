@@ -140,9 +140,15 @@ export function sanitizeTags(tags: Event['tags'] = {}): Record<string, string> {
           result[key] = value;
         break;
       case 'errorSource':
+        // A colon here separates an RPC namespace from its method name, as in
+        // `auth:getApiKeyStatus`, so the scrubber reads it as a dot. The value
+        // must still be an identifier path that the scrubber leaves unchanged.
         result[key] =
           value.length <= 80 &&
-          safeText(value, /^[A-Za-z][A-Za-z0-9]*(?:[.:_-][A-Za-z0-9]+){0,6}$/)
+          safeText(
+            value.replace(/:/g, '.'),
+            /^[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+){0,6}$/,
+          )
             ? value
             : 'other';
         break;
