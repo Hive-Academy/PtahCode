@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2595_ab03
-status: in_review
+status: done
 type: BUGFIX
 title: Let slow limit reads finish and give routing 5 seconds
 depends_on: []

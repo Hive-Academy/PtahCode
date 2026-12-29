@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2557_72d3
-status: in_review
+status: done
 type: BUGFIX
 title: Fix PtahCode Review never reaching a final state on some PRs
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2471_bf3a
-status: in_review
+status: done
 type: BUGFIX
 title: Voice fence spoken block and dock End Voice control
 depends_on: []

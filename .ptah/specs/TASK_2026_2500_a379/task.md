@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2500_a379
-status: in_review
+status: done
 type: FEATURE
 title: Add cost and headroom to lane ranking
 depends_on: []

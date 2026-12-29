@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2520_0266
-status: in_review
+status: done
 type: BUGFIX
 title: Fix the stale settings-field-info design-preview scenario
 depends_on: []

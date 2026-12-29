@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2575_b9c6
-status: in_review
+status: done
 type: BUGFIX
 title: Separate output-limit from timeout in review command runner
 depends_on: []

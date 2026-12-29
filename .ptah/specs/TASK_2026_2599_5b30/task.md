@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2599_5b30
-status: in_review
+status: done
 type: BUGFIX
 title: Keep values intact across the execute_code process boundary
 depends_on: []

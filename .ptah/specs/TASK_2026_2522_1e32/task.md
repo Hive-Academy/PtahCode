@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2522_1e32
-status: backlog
+status: done
 type: FEATURE
 title: "Router PR4: adoption (enforce agent pins, prompt, real-phase roster)"
 depends_on: []

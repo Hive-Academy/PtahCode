@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2542_267b
-status: in_review
+status: done
 type: BUGFIX
 title: Stop stale and duplicate child session completion signals
 depends_on: []
@@ -12,7 +12,6 @@ description: >-
   auto-resume for stopped children.
 relates_to:
   - TASK_2026_2377_2d42
-  - TASK_2026_2540_7707
   - TASK_2026_2545_2224
 ---
 

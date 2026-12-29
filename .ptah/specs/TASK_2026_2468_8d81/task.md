@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2468_8d81
-status: in_review
+status: done
 type: BUGFIX
 title: Fix POST /api/pair 400 after a successful code match
 depends_on: []

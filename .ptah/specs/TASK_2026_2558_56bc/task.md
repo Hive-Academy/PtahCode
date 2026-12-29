@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2558_56bc
-status: backlog
+status: done
 type: FEATURE
 title: Run the built-in Pi chat on Windows and macOS
 depends_on: []

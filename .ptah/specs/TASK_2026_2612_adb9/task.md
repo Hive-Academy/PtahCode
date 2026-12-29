@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2612_adb9
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix v2.1.5 findings: secret redaction, knowledge commit, decision dialog'
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2569_75d6
-status: backlog
+status: done
 type: BUGFIX
 title: Stop a failed review scan or fingerprint from losing or hiding grades
 depends_on: []

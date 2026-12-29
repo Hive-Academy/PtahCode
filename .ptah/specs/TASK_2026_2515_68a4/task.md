@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2515_68a4
-status: in_review
+status: done
 type: BUGFIX
 title: 'BUGFIX: Symbols bench probe gets compact text and unsettled index'
 depends_on: []
