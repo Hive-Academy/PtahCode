@@ -38,7 +38,12 @@ import { restorePopoverFocus } from '../../overlays/shared/restore-popover-focus
 @Component({
   selector: 'ptah-native-popover',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CdkConnectedOverlay, CdkScrollable, CdkTrapFocus, PtahOverlayFirstPaintDirective],
+  imports: [
+    CdkConnectedOverlay,
+    CdkScrollable,
+    CdkTrapFocus,
+    PtahOverlayFirstPaintDirective,
+  ],
   template: `
     <div #trigger class="popover-trigger inline-block">
       <ng-content select="[trigger]" />
@@ -53,7 +58,11 @@ import { restorePopoverFocus } from '../../overlays/shared/restore-popover-focus
         [cdkConnectedOverlayPush]="keepInViewport() || capActive()"
         [cdkConnectedOverlayMinHeight]="capActive() ? 48 : 0"
         [cdkConnectedOverlayHasBackdrop]="hasBackdrop()"
-        [cdkConnectedOverlayBackdropClass]="backdropClass() === 'dark' ? 'cdk-overlay-dark-backdrop' : 'cdk-overlay-transparent-backdrop'"
+        [cdkConnectedOverlayBackdropClass]="
+          backdropClass() === 'dark'
+            ? 'cdk-overlay-dark-backdrop'
+            : 'cdk-overlay-transparent-backdrop'
+        "
         (attach)="onAttach(trigger)"
         (overlayKeydown)="onKeydown($event)"
         (backdropClick)="onBackdropClick($event)"
@@ -61,7 +70,7 @@ import { restorePopoverFocus } from '../../overlays/shared/restore-popover-focus
         <div
           #panel
           cdkScrollable
-          [cdkTrapFocus]="hasBackdrop()"
+          [cdkTrapFocus]="hasBackdrop() && trapFocus()"
           class="popover-panel surface-3 rounded-xl p-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
           [class.ptah-popover-capped]="capActive()"
           tabindex="-1"
@@ -96,6 +105,8 @@ export class NativePopoverComponent implements OnChanges, OnDestroy {
   readonly anchor = input<HTMLElement | null>(null);
   readonly offset = input(DEFAULT_OVERLAY_OFFSET);
   readonly hasBackdrop = input(true);
+  /** Trap focus within the panel while open when a backdrop is active. */
+  readonly trapFocus = input(true);
   /** Disable when the caller manages focus after closing. */
   readonly restoreFocus = input(true);
   readonly backdropClass = input<'transparent' | 'dark'>('dark');
@@ -111,7 +122,9 @@ export class NativePopoverComponent implements OnChanges, OnDestroy {
   readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
 
   protected readonly overlayPolicy = CONNECTED_OVERLAY_POLICY;
-  protected readonly positions = computed(() => connectedPopoverPositions(this.placement(), this.offset()));
+  protected readonly positions = computed(() =>
+    connectedPopoverPositions(this.placement(), this.offset()),
+  );
   protected readonly capActive = computed(() => {
     this.isOpen();
     return untracked(this.capToViewport);
@@ -131,10 +144,17 @@ export class NativePopoverComponent implements OnChanges, OnDestroy {
       const trigger = this.trigger()?.nativeElement;
       const overlayRef = this.overlay()?.overlayRef;
       const panel = this.panel()?.nativeElement;
-      if (!this.isOpen() || !trigger || !panel || !overlayRef?.hasAttached()) return;
+      if (!this.isOpen() || !trigger || !panel || !overlayRef?.hasAttached())
+        return;
       const updatePosition = () => overlayRef.updatePosition();
-      const stopScroll = watchAncestorScroll(this.connectedAnchor(trigger), updatePosition);
-      const resizeObserver = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(updatePosition);
+      const stopScroll = watchAncestorScroll(
+        this.connectedAnchor(trigger),
+        updatePosition,
+      );
+      const resizeObserver =
+        typeof ResizeObserver === 'undefined'
+          ? undefined
+          : new ResizeObserver(updatePosition);
       resizeObserver?.observe(panel, { box: 'border-box' });
       const stop = () => {
         stopScroll();
@@ -162,26 +182,31 @@ export class NativePopoverComponent implements OnChanges, OnDestroy {
 
   protected onAttach(trigger: HTMLElement): void {
     const active = trigger.ownerDocument.activeElement;
-    this.returnFocus = active instanceof HTMLElement && trigger.contains(active)
-      ? active
-      : trigger.querySelector<HTMLElement>('button, a[href], [tabindex]') ?? this.connectedAnchor(trigger);
+    this.returnFocus =
+      active instanceof HTMLElement && trigger.contains(active)
+        ? active
+        : (trigger.querySelector<HTMLElement>('button, a[href], [tabindex]') ??
+          this.connectedAnchor(trigger));
     // Keep ownership tied to the trigger in the composer.
     this.owned?.unregister();
     this.owned = registerOwnedOverlay(trigger);
-    afterNextRender(() => {
-      const panel = this.panel()?.nativeElement;
-      if (!this.isOpen() || !panel?.isConnected) return;
-      this.attachedPanel = panel;
-      this.owned?.attachPanel(panel);
-      this.unregisterChild?.();
-      this.unregisterChild = registerConnectedChild(trigger, () => {
-        this.releasePanel();
-        this.overlay()?.overlayRef.detach();
-        this.closed.emit();
-      });
-      panel.focus({ preventScroll: true });
-      this.opened.emit();
-    }, { injector: this.injector });
+    afterNextRender(
+      () => {
+        const panel = this.panel()?.nativeElement;
+        if (!this.isOpen() || !panel?.isConnected) return;
+        this.attachedPanel = panel;
+        this.owned?.attachPanel(panel);
+        this.unregisterChild?.();
+        this.unregisterChild = registerConnectedChild(trigger, () => {
+          this.releasePanel();
+          this.overlay()?.overlayRef.detach();
+          this.closed.emit();
+        });
+        panel.focus({ preventScroll: true });
+        this.opened.emit();
+      },
+      { injector: this.injector },
+    );
   }
 
   protected onKeydown(event: KeyboardEvent): void {

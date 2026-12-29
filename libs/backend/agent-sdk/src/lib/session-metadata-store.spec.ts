@@ -25,6 +25,7 @@
 import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { SessionChildLimit } from './permission/child-limit-record';
 import {
   AgentOutputCursorStaleError,
   CodexSessionMetadataError,
@@ -3106,8 +3107,9 @@ describe('SessionMetadataStore', () => {
       expect(run.requestedPolicy).toEqual(requestedPolicy);
     });
 
-    it('fails closed for a malformed effective policy and drops a malformed requested policy', async () => {
+    it.each(['codex', 'codex-api'] as const)('fails closed for malformed %s policies', async (cli) => {
       await seedRun(undefined, {
+        cli,
         effectivePolicy: { permission: 'yolo', unexpected: true },
         requestedPolicy: { network: 'wide-open' },
       });
@@ -3324,6 +3326,376 @@ describe('SessionMetadataStore', () => {
       await Promise.all([store.touch('a'), store.rename('a', 'Renamed')]);
 
       expect((await store.get('a'))?.name).toBe('Renamed');
+    });
+  });
+
+  describe('setChildLimit', () => {
+    const limit = {
+      version: 1,
+      level: 'ask',
+      writableRoot: '/work/tree',
+      parentRoutingId: 'tab-parent',
+      childLabel: 'child',
+      bashAllowlist: ['git status'],
+      denyWindowMs: 0,
+    } as const;
+
+    it('writes the limit on an existing record', async () => {
+      await store.createChild('c', WORKSPACE, 'child');
+
+      expect(await store.setChildLimit('c', limit)).toBe('written');
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+    });
+
+    describe('setChildUserLevel', () => {
+      it('stores the level of the user beside the limit and keeps the limit', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+
+        expect(await store.setChildUserLevel('c', 'yolo')).toBe('written');
+        expect((await store.get('c'))?.childLimit).toEqual({ ...limit, userLevel: 'yolo' });
+        expect(await store.setChildUserLevel('c', 'plan')).toBe('written');
+        expect((await store.get('c'))?.childLimit).toEqual({ ...limit, userLevel: 'plan' });
+      });
+
+      it('stores nothing for a session that is not a child or has no record', async () => {
+        await store.create('plain', WORKSPACE, 'plain');
+        expect(await store.setChildUserLevel('plain', 'plan')).toBe('not-a-child');
+        expect((await store.get('plain'))?.childLimit).toBeUndefined();
+        expect(await store.setChildUserLevel('none', 'plan')).toBe('missing');
+      });
+
+      it('clears the level of the user and keeps the limit', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+        await store.setChildUserLevel('c', 'yolo');
+
+        expect(await store.setChildUserLevel('c', undefined)).toBe('written');
+        const stored = (await store.get('c'))?.childLimit;
+        expect(stored).toEqual(limit);
+        expect(stored).not.toHaveProperty('userLevel');
+      });
+    });
+
+    describe('narrowChildLevel', () => {
+      const stored = async () => (await store.get('c'))?.childLimit;
+      const child = async (level: SessionChildLimit['level']) => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', { ...limit, level });
+      };
+
+      it.each([
+        ['unlimited', 'ask', 'written', 'ask'],
+        ['auto-edit', 'plan', 'written', 'plan'],
+        ['unlimited', 'yolo', 'kept', 'unlimited'],
+        ['ask', 'yolo', 'kept', 'ask'],
+        ['ask', 'auto-edit', 'kept', 'ask'],
+        ['plan', 'plan', 'kept', 'plan'],
+      ] as const)('from %s to %s is %s', async (from, to, outcome, level) => {
+        await child(from);
+        expect(await store.narrowChildLevel('c', to)).toBe(outcome);
+        expect(await stored()).toEqual({ ...limit, level });
+      });
+
+      it('keeps the level of the user, and the user level keeps it', async () => {
+        await child('unlimited');
+        await store.setChildUserLevel('c', 'yolo');
+        await store.narrowChildLevel('c', 'plan');
+        expect(await stored()).toEqual({ ...limit, level: 'plan', userLevel: 'yolo' });
+        await store.setChildUserLevel('c', undefined);
+        expect(await stored()).toEqual({ ...limit, level: 'plan' });
+      });
+
+      it('changes only a session with a usable limit', async () => {
+        await store.create('plain', WORKSPACE, 'plain');
+        expect(await store.narrowChildLevel('plain', 'plan')).toBe('not-a-child');
+        expect((await store.get('plain'))?.childLimit).toBeUndefined();
+        expect(await store.narrowChildLevel('none', 'plan')).toBe('missing');
+
+        const damaged = { ...limit, denyWindowMs: -1 };
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', damaged);
+        expect(await store.narrowChildLevel('c', 'plan')).toBe('kept');
+        expect(await stored()).toEqual(damaged);
+      });
+
+      it('is the only way to change the stored level', async () => {
+        await child('auto-edit');
+        const row = await store.get('c');
+        if (!row) throw new Error('no record');
+        for (const level of ['unlimited', 'plan'] as const) {
+          await store.save({ ...row, childLimit: { ...limit, level } });
+          expect(await store.setChildLimit('c', { ...limit, level })).toBe('kept');
+          await store.createChild('c', WORKSPACE, 'child');
+        }
+        await store.rename('c', 'renamed');
+        await store.touch('c');
+        await store.setChildUserLevel('c', 'yolo');
+        expect(await stored()).toEqual({
+          ...limit, level: 'auto-edit', userLevel: 'yolo',
+        });
+      });
+
+      it('runs in the write queue, so two quick changes keep the narrowest', async () => {
+        await child('unlimited');
+        await Promise.all([
+          store.narrowChildLevel('c', 'plan'),
+          store.narrowChildLevel('c', 'ask'),
+          store.setChildUserLevel('c', 'auto-edit'),
+        ]);
+        expect(await stored()).toEqual({
+          ...limit, level: 'plan', userLevel: 'auto-edit',
+        });
+      });
+    });
+
+    describe('getChildUserLevel', () => {
+      it('reads the level of the user, and nothing for a child without one', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+        expect(await store.getChildUserLevel('c')).toBeUndefined();
+        await store.setChildUserLevel('c', 'plan');
+        expect(await store.getChildUserLevel('c')).toBe('plan');
+      });
+
+      it('reads nothing for an ordinary or unknown session', async () => {
+        await store.create('plain', WORKSPACE, 'plain');
+        expect(await store.getChildUserLevel('plain')).toBeUndefined();
+        expect(await store.getChildUserLevel('none')).toBeUndefined();
+      });
+
+      it('reads ask for a damaged record, the level it resumes at', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', {
+          ...limit,
+          userLevel: 'other',
+        } as unknown as typeof limit);
+        expect(await store.getChildUserLevel('c')).toBe('ask');
+      });
+    });
+
+    describe('when a queued write shares its flush', () => {
+      it.each([
+        ['setChildLimit', () => store.setChildLimit('new-c', limit, { workspaceId: WORKSPACE, name: 'child' })],
+        ['setChildUserLevel', () => store.setChildUserLevel('c', 'plan')],
+        ['narrowChildLevel', () => store.narrowChildLevel('c', 'plan')],
+      ] as const)('%s rejects when the level did not reach storage', async (_name, write) => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+        storage.update.mockRejectedValue(new Error('storage busy'));
+
+        const [first, second] = await Promise.allSettled([
+          write(),
+          store.rename('c', 'renamed'),
+        ]);
+
+        expect(first).toMatchObject({ status: 'rejected', reason: { message: 'storage busy' } });
+        expect(second.status).toBe('rejected');
+      });
+
+      it('resolves both writes and stores both when the flush works', async () => {
+        await store.createChild('c', WORKSPACE, 'child');
+        await store.setChildLimit('c', limit);
+
+        const [outcome] = await Promise.all([
+          store.setChildUserLevel('c', 'plan'),
+          store.rename('c', 'renamed'),
+        ]);
+
+        expect(outcome).toBe('written');
+        expect(storage.__state.entries.get(METADATA_KEY)).toEqual([
+          expect.objectContaining({
+            name: 'renamed',
+            childLimit: { ...limit, userLevel: 'plan' },
+          }),
+        ]);
+      });
+    });
+
+    it('returns missing and creates nothing without a record', async () => {
+      expect(await store.setChildLimit('none', limit)).toBe('missing');
+      expect(await store.get('none')).toBeNull();
+    });
+
+    it('creates the child record with the limit when it is missing and create is given', async () => {
+      const outcome = await store.setChildLimit('new-c', limit, {
+        workspaceId: WORKSPACE,
+        name: 'child',
+        workingDirectory: '/work/tree',
+      });
+
+      expect(outcome).toBe('written');
+      const record = await store.get('new-c');
+      expect(record).toEqual(
+        expect.objectContaining({
+          sessionId: 'new-c',
+          workspaceId: WORKSPACE,
+          name: 'child',
+          workingDirectory: '/work/tree',
+          childLimit: limit,
+        }),
+      );
+      expect(record?.isChildSession).toBeUndefined();
+      const listed = await store.getForWorkspace(WORKSPACE);
+      expect(listed.map((m) => m.sessionId)).toEqual(['new-c']);
+    });
+
+    it('create writes the limit in the first write of a new record', async () => {
+      await store.create('fresh', WORKSPACE, 'child', 'created', undefined,
+        undefined, undefined, undefined, limit);
+      const record = await store.get('fresh');
+      expect(record?.childLimit).toEqual(limit);
+    });
+
+    it.each(['ask', 'unlimited'] as const)(
+      'create with a limit (%s) keeps a new and an existing record in the default list',
+      async (level) => {
+        const stored = { ...limit, level };
+        await store.create('known', WORKSPACE, 'chat');
+        for (const id of ['fresh', 'known']) {
+          await store.create(id, WORKSPACE, 'child', 'created', undefined,
+            undefined, undefined, undefined, stored);
+          const record = await store.get(id);
+          expect(record?.childLimit).toEqual(stored);
+          expect(record?.isChildSession).toBeUndefined();
+        }
+        const listed = await store.getForWorkspace(WORKSPACE);
+        expect(listed.map((m) => m.sessionId).sort()).toEqual(['fresh', 'known']);
+      },
+    );
+
+    it('create with a limit does not list a record that is marked as a child', async () => {
+      await store.createChild('lane', WORKSPACE, 'lane');
+      await store.create('lane', WORKSPACE, 'lane', 'created', undefined,
+        undefined, undefined, undefined, limit);
+
+      expect((await store.get('lane'))?.childLimit).toEqual(limit);
+      expect(await store.getForWorkspace(WORKSPACE)).toEqual([]);
+      const all = await store.getForWorkspace(WORKSPACE, true);
+      expect(all.map((m) => m.sessionId)).toEqual(['lane']);
+    });
+
+    it('keeps the limit when a plain create runs at the same time as setChildLimit', async () => {
+      // The create's read is slow and the limit write is queued right behind
+      // it. Were the read made before the write queue, the limit write would
+      // create the record in between, and the create would write a second
+      // fresh record over it and announce it as created a second time.
+      const realGet = store.get.bind(store);
+      let slowed = false;
+      jest.spyOn(store, 'get').mockImplementation(async (id: string) => {
+        const record = await realGet(id);
+        if (!slowed) {
+          slowed = true;
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        }
+        return record;
+      });
+      const kinds: string[] = [];
+      const stop = store.onMetadataChanged((payload) =>
+        kinds.push(`${payload.kind}:${payload.sessionId}`),
+      );
+      const [created, outcome] = await Promise.all([
+        store.create('race', WORKSPACE, 'chat'),
+        store.setChildLimit('race', limit, {
+          workspaceId: WORKSPACE,
+          name: 'child',
+        }),
+      ]);
+      stop();
+      jest.restoreAllMocks();
+      // The create ran first, so the limit write found its record and kept
+      // the name; one record was created, once.
+      expect(outcome).toBe('written');
+      expect(kinds).toEqual(['created:race']);
+      const record = await store.get('race');
+      expect(record?.childLimit).toEqual(limit);
+      expect(record?.name).toBe('chat');
+      expect(record?.createdAt).toBe(created.createdAt);
+    });
+
+    it('create adds a given limit to a record that has none, and keeps an existing one', async () => {
+      await store.create('plain', WORKSPACE, 'chat');
+      await store.create('plain', WORKSPACE, 'chat', 'created', undefined,
+        undefined, undefined, undefined, limit);
+      expect((await store.get('plain'))?.childLimit).toEqual(limit);
+      await store.create('plain', WORKSPACE, 'chat', 'created', undefined,
+        undefined, undefined, undefined, { ...limit, level: 'plan' });
+      expect((await store.get('plain'))?.childLimit).toEqual(limit);
+    });
+
+    it('keeps the first limit when create is given and a record has one', async () => {
+      await store.setChildLimit('c', limit, {
+        workspaceId: WORKSPACE,
+        name: 'child',
+      });
+      const outcome = await store.setChildLimit(
+        'c',
+        { ...limit, level: 'plan' },
+        { workspaceId: WORKSPACE, name: 'other' },
+      );
+
+      expect(outcome).toBe('kept');
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+    });
+
+    it('keeps the limit when the chat flow later creates the same session', async () => {
+      await store.setChildLimit('c', limit, {
+        workspaceId: WORKSPACE,
+        name: 'child',
+      });
+
+      await store.create('c', WORKSPACE, 'Chat name');
+
+      const record = await store.get('c');
+      expect(record?.childLimit).toEqual(limit);
+      expect(record?.isChildSession).toBeUndefined();
+      const listed = await store.getForWorkspace(WORKSPACE);
+      expect(listed.map((m) => m.sessionId)).toEqual(['c']);
+    });
+
+    it('keeps the first limit and leaves the record unchanged', async () => {
+      await store.createChild('c', WORKSPACE, 'child');
+      await store.setChildLimit('c', limit);
+      const before = await store.get('c');
+
+      const outcome = await store.setChildLimit('c', {
+        ...limit,
+        level: 'plan',
+        writableRoot: '/elsewhere',
+      });
+
+      expect(outcome).toBe('kept');
+      expect(await store.get('c')).toEqual(before);
+    });
+
+    it('keeps the limit across save without it, rename and touch', async () => {
+      await store.createChild('c', WORKSPACE, 'child');
+      await store.setChildLimit('c', limit);
+      const current = (await store.get('c')) as NonNullable<
+        Awaited<ReturnType<typeof store.get>>
+      >;
+
+      await store.save({ ...current, childLimit: undefined, name: 'saved' });
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+      await store.rename('c', 'Renamed');
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+      await store.touch('c');
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
+    });
+
+    it('does not replace the limit through save with a different one', async () => {
+      await store.createChild('c', WORKSPACE, 'child');
+      await store.setChildLimit('c', limit);
+      const current = (await store.get('c')) as NonNullable<
+        Awaited<ReturnType<typeof store.get>>
+      >;
+
+      await store.save({
+        ...current,
+        childLimit: { ...limit, level: 'unlimited' },
+      });
+
+      expect((await store.get('c'))?.childLimit).toEqual(limit);
     });
   });
 });

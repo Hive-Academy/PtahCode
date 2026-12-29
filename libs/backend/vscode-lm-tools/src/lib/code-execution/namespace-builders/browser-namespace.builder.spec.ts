@@ -11,6 +11,8 @@
  *     localhost toggling.
  */
 
+import 'reflect-metadata';
+import { promises as dns } from 'node:dns';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -54,6 +56,18 @@ function createCapabilities(): jest.Mocked<IBrowserCapabilities> {
   };
 }
 
+// Host checks resolve DNS names. No spec here may reach a real resolver.
+let dnsLookup: jest.SpyInstance;
+
+beforeEach(() => {
+  dnsLookup = jest.spyOn(dns, 'lookup');
+  dnsLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+});
+
+afterEach(() => {
+  dnsLookup.mockRestore();
+});
+
 // ---------------------------------------------------------------------------
 // validateBrowserUrl
 // ---------------------------------------------------------------------------
@@ -77,8 +91,12 @@ describe('validateBrowserUrl', () => {
   });
 
   it('accepts http/https URLs and returns undefined', async () => {
-    await expect(validateBrowserUrl('https://example.com')).resolves.toBeUndefined();
-    await expect(validateBrowserUrl('http://example.com')).resolves.toBeUndefined();
+    await expect(
+      validateBrowserUrl('https://example.com'),
+    ).resolves.toBeUndefined();
+    await expect(
+      validateBrowserUrl('http://example.com'),
+    ).resolves.toBeUndefined();
   });
 
   it('accepts a file URL whose real path is inside a workspace root', async () => {
@@ -115,10 +133,7 @@ describe('validateBrowserUrl', () => {
     await expect(validateBrowserUrl(parent, false, [root])).resolves.toMatch(
       /inside the workspace/,
     );
-    const encoded = base.replace(
-      '/page.html',
-      '/%2e%2e/%2Fsecret.html',
-    );
+    const encoded = base.replace('/page.html', '/%2e%2e/%2Fsecret.html');
     const encodedDecision = await validateBrowserUrl(encoded, false, [root]);
     expect(encodedDecision).toMatch(/inside the workspace/);
     expect(encodedDecision).not.toContain('secret');
@@ -141,7 +156,9 @@ describe('validateBrowserUrl', () => {
         (_match, letter: string) =>
           `file:///${letter.toLowerCase() === letter ? letter.toUpperCase() : letter.toLowerCase()}:`,
       );
-      await expect(validateBrowserUrl(href, false, [root])).resolves.toBeUndefined();
+      await expect(
+        validateBrowserUrl(href, false, [root]),
+      ).resolves.toBeUndefined();
     },
   );
 
@@ -172,8 +189,29 @@ describe('validateBrowserUrl', () => {
     ).resolves.toMatch(/127\.0\.0\.1/);
   });
 
+  it.each(['http://2130706433/', 'http://0x7f.1/', 'http://[::ffff:a00:1]/'])(
+    'blocks the alternative address form %p',
+    async (url) => {
+      await expect(validateBrowserUrl(url)).resolves.toMatch(
+        /ptah\.browser\.allowLocalhost/,
+      );
+    },
+  );
+
+  it('blocks a public name that resolves to a private address', async () => {
+    dnsLookup.mockResolvedValue([
+      { address: '93.184.216.34', family: 4 },
+      { address: '10.0.0.5', family: 4 },
+    ]);
+    await expect(validateBrowserUrl('https://example.com')).resolves.toMatch(
+      /private network/,
+    );
+  });
+
   it('returns "Invalid URL" for malformed input', async () => {
-    await expect(validateBrowserUrl('not a url')).resolves.toMatch(/Invalid URL/);
+    await expect(validateBrowserUrl('not a url')).resolves.toMatch(
+      /Invalid URL/,
+    );
   });
 });
 
@@ -241,6 +279,33 @@ describe('buildBrowserNamespace — capability-backed', () => {
     expect(out.success).toBe(false);
     expect(out.error).toMatch(/inside the workspace/);
     expect(out.error).not.toContain('evil.html');
+    expect(capabilities.navigate).not.toHaveBeenCalled();
+    expect(capabilities.configureSession).not.toHaveBeenCalled();
+  });
+
+  it('navigate() refuses a private network address unless allowLocalhost is set', async () => {
+    const url = 'http://192.168.1.10';
+    const refused = await buildBrowserNamespace(deps).navigate({ url });
+    expect(refused.success).toBe(false);
+    expect(refused.error).toMatch(/ptah\.browser\.allowLocalhost/);
+    expect(capabilities.navigate).not.toHaveBeenCalled();
+    expect(capabilities.configureSession).not.toHaveBeenCalled();
+
+    const allowed = await buildBrowserNamespace({
+      ...deps,
+      getAllowLocalhost: () => true,
+    }).navigate({ url });
+    expect(allowed.success).toBe(true);
+    expect(capabilities.navigate).toHaveBeenCalledWith(url, true);
+  });
+
+  it('navigate() refuses the metadata address even with allowLocalhost', async () => {
+    const out = await buildBrowserNamespace({
+      ...deps,
+      getAllowLocalhost: () => true,
+    }).navigate({ url: 'http://169.254.169.254/latest/meta-data/' });
+    expect(out.success).toBe(false);
+    expect(out.error).toMatch(/metadata/);
     expect(capabilities.navigate).not.toHaveBeenCalled();
     expect(capabilities.configureSession).not.toHaveBeenCalled();
   });

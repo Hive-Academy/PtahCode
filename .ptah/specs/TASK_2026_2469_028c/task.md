@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2469_028c
-status: in_review
+status: done
 type: BUGFIX
 title: Close out a merged task from caller PR evidence
 depends_on: []

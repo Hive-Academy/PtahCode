@@ -85,6 +85,7 @@ export {
 } from './plan-limit-format';
 // Status reason text shared by the dashboard and the chat sidebar
 export {
+  MISSING_API_KEY_LABEL,
   NO_OPEN_SESSION_LABEL,
   PLAN_LIMIT_REASON_LABELS,
   planLimitReasonLabel,

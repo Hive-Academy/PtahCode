@@ -392,6 +392,7 @@ describe('TeamBuilderRunCoordinator', () => {
     expect(sendOrQueueMessage).toHaveBeenCalledWith('Build a QA team', {
       files: ['/ws/a.md'],
       images: undefined,
+      authoredText: 'Build a QA team',
       tabId: 'tab-handoff-1',
       workspacePath: '/ws',
     });
@@ -417,7 +418,7 @@ describe('TeamBuilderRunCoordinator', () => {
       installed: [],
       guidanceAnalysis: { projectType: 'unknown', frameworks: [] },
       guidanceFacts: [],
-      ownerDecision: null,
+      ownerDecision: 'match',
       attachmentSnapshot: makeSnapshot(),
     });
 
@@ -434,6 +435,11 @@ describe('TeamBuilderRunCoordinator', () => {
       false,
     );
     expect(setCurrentView).not.toHaveBeenCalled();
+    // The brief adds project guidance. Only the intent is the user's text.
+    expect(sendOrQueueMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Project guidance:'),
+      expect.objectContaining({ authoredText: 'Build a team' }),
+    );
   });
 
   it('aborts and cleans up an uncommitted chat tab without sending when cancelled during deferred canvas adoption', async () => {

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_858_f7b9
-status: in_progress
+status: done
 type: FEATURE
 title: Remote workers and a mobile-first Ptah PWA
 description: >-

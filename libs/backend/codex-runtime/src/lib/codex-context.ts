@@ -2,6 +2,7 @@ import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import { CodexContextStateError } from './codex-context-state-error';
 import {
+  CodexApiOpenError,
   CodexAppServerProcess,
   CodexHomeMismatchError,
   CodexRequestRejectedError,
@@ -39,6 +40,7 @@ import type {
 import type {
   AppliedSettings,
   CodexContext,
+  CodexApiLaunchCredentialPort,
   CodexApprovalRequest,
   CodexModelInfo,
   CodexExecutionProfile,
@@ -68,6 +70,8 @@ export interface CodexRuntimeOptions {
 
 export interface CodexContextProcessOptions extends CodexRuntimeOptions {
   readonly executable: CodexExecutableSource;
+  readonly apiCredential?: CodexApiLaunchCredentialPort;
+  readonly modelProvider?: 'ptah-api';
 }
 
 interface Subscriber {
@@ -83,7 +87,9 @@ export function childEventParent(
   rootThreadId: string,
   childTools: ReadonlyMap<string, string>,
 ): string | null | undefined {
-  return threadId === rootThreadId ? undefined : childTools.get(threadId) ?? null;
+  return threadId === rootThreadId
+    ? undefined
+    : (childTools.get(threadId) ?? null);
 }
 
 const MAX_EARLY_CHILD_EVENTS = 512;
@@ -92,29 +98,62 @@ const MAX_ORPHAN_EVENTS_PER_CHILD = 128;
 const MAX_NATIVE_CHILDREN = 256;
 // The card can only settle as failed with a message, so the text must say
 // that Ptah stopped tracking the child, not that the child failed.
-const NATIVE_CHILD_LIMIT_MESSAGE =
-  `Not tracked: native child limit (${MAX_NATIVE_CHILDREN}) reached; the child may still be running.`;
-const TERMINAL_TURN_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'interrupted']);
-const PASSIVE_ITEM_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'contextCompaction']);
-const BACKGROUND_TERMINAL_CODES = new Set(['unauthorized', 'usageLimitExceeded', 'rateLimitExceeded', 'modelNotFound']);
+const NATIVE_CHILD_LIMIT_MESSAGE = `Not tracked: native child limit (${MAX_NATIVE_CHILDREN}) reached; the child may still be running.`;
+const TERMINAL_TURN_STATUSES: ReadonlySet<string> = new Set([
+  'completed',
+  'failed',
+  'interrupted',
+]);
+const PASSIVE_ITEM_TYPES = new Set([
+  'userMessage',
+  'agentMessage',
+  'reasoning',
+  'contextCompaction',
+]);
+const BACKGROUND_TERMINAL_CODES = new Set([
+  'unauthorized',
+  'usageLimitExceeded',
+  'rateLimitExceeded',
+  'modelNotFound',
+]);
 const backgroundHttpError = z.union([
-  z.object({ httpConnectionFailed: z.object({ httpStatusCode: z.number() }) }).transform(error => error.httpConnectionFailed),
-  z.object({ responseStreamConnectionFailed: z.object({ httpStatusCode: z.number() }) }).transform(error => error.responseStreamConnectionFailed),
-  z.object({ responseStreamDisconnected: z.object({ httpStatusCode: z.number() }) }).transform(error => error.responseStreamDisconnected),
-  z.object({ responseTooManyFailedAttempts: z.object({ httpStatusCode: z.number() }) }).transform(error => error.responseTooManyFailedAttempts),
+  z
+    .object({ httpConnectionFailed: z.object({ httpStatusCode: z.number() }) })
+    .transform((error) => error.httpConnectionFailed),
+  z
+    .object({
+      responseStreamConnectionFailed: z.object({ httpStatusCode: z.number() }),
+    })
+    .transform((error) => error.responseStreamConnectionFailed),
+  z
+    .object({
+      responseStreamDisconnected: z.object({ httpStatusCode: z.number() }),
+    })
+    .transform((error) => error.responseStreamDisconnected),
+  z
+    .object({
+      responseTooManyFailedAttempts: z.object({ httpStatusCode: z.number() }),
+    })
+    .transform((error) => error.responseTooManyFailedAttempts),
 ]);
 
 function backgroundTerminalCode(info: unknown): string | undefined {
-  if (typeof info === 'string' && BACKGROUND_TERMINAL_CODES.has(info)) return info;
+  if (typeof info === 'string' && BACKGROUND_TERMINAL_CODES.has(info))
+    return info;
   if (typeof info !== 'object' || info === null) return undefined;
   const parsed = backgroundHttpError.safeParse(info);
-  if (parsed.success && parsed.data.httpStatusCode === 401) return 'unauthorized';
-  if (parsed.success && parsed.data.httpStatusCode === 429) return 'rateLimitExceeded';
+  if (parsed.success && parsed.data.httpStatusCode === 401)
+    return 'unauthorized';
+  if (parsed.success && parsed.data.httpStatusCode === 429)
+    return 'rateLimitExceeded';
   return undefined;
 }
 
 interface BackgroundProcessObserver {
-  onBackgroundProcess?(process: { readonly exited: Promise<void>; forceKill(): Promise<void> }): void;
+  onBackgroundProcess?(process: {
+    readonly exited: Promise<void>;
+    forceKill(): Promise<void>;
+  }): void;
 }
 
 interface NativeChildState {
@@ -134,6 +173,7 @@ interface NativeChildState {
 class RuntimeContext implements CodexContext {
   /** The live thread identity, also kept in memory for ephemeral threads. */
   private committedIdentity?: CodexThreadIdentity;
+  private verifiedModelProvider?: string;
   private readonly process: CodexAppServerProcess;
   private readonly translator: CodexEventTranslator;
   private bridge?: CodexApprovalBridge;
@@ -198,8 +238,11 @@ class RuntimeContext implements CodexContext {
     private readonly options: CodexContextProcessOptions,
     private readonly rules: CodexPermissionRuleStore,
     private readonly profile: CodexExecutionProfile & {
-      /** Bound by the chat host. Other runtime consumers own their admission. */
-      readonly admitChatDispatch?: (home: string, providerId: string) => Promise<boolean>;
+      /** Required for every API consumer and for subscription chat. */
+      readonly admitChatDispatch?: (
+        home: string,
+        providerId: string,
+      ) => Promise<boolean>;
     },
     private readonly generation: number,
     /** Consumer-specific thread config; dropped once the start/resume frame is sent. */
@@ -242,14 +285,19 @@ class RuntimeContext implements CodexContext {
             (this.state !== 'running' && this.state !== 'interrupting')
           )
             throw new Error('Codex approval has no live turn');
-          const requestedTurn = z.object({
-            threadId: z.string(), turnId: z.string(),
-          }).safeParse(frame.params);
-          const approvalTurnId = requestedTurn.success &&
+          const requestedTurn = z
+            .object({
+              threadId: z.string(),
+              turnId: z.string(),
+            })
+            .safeParse(frame.params);
+          const approvalTurnId =
+            requestedTurn.success &&
             this.childTools.has(requestedTurn.data.threadId) &&
             this.childTurns.get(requestedTurn.data.threadId) ===
               requestedTurn.data.turnId
-            ? requestedTurn.data.turnId : this.activeTurn;
+              ? requestedTurn.data.turnId
+              : this.activeTurn;
           const result = await this.bridge.handle(
             frame,
             approvalTurnId,
@@ -264,8 +312,10 @@ class RuntimeContext implements CodexContext {
               this.followUps.delete(handle);
               if (this.state === 'closed' || signal.aborted) return;
               void this.steer({ text }).catch((error: unknown) => {
-                if (error instanceof CodexRequestRejectedError ||
-                    error instanceof CodexUnsupportedMethodError) {
+                if (
+                  error instanceof CodexRequestRejectedError ||
+                  error instanceof CodexUnsupportedMethodError
+                ) {
                   this.emitFollowUpRejected(turnId);
                 } else this.onFailure();
               });
@@ -294,9 +344,13 @@ class RuntimeContext implements CodexContext {
         },
       },
       options.logger,
+      undefined,
+      undefined,
+      options.apiCredential,
     );
     if (this.ephemeral) {
-      const observer = profile as CodexExecutionProfile & BackgroundProcessObserver;
+      const observer = profile as CodexExecutionProfile &
+        BackgroundProcessObserver;
       observer.onBackgroundProcess?.(this.process);
     }
   }
@@ -353,6 +407,22 @@ class RuntimeContext implements CodexContext {
     return { model: this.reportedModel, effort: this.reportedEffort };
   }
 
+  effectiveRoute() {
+    if (this.state !== 'idle' || this.ephemeral || !this.settings.model)
+      return undefined;
+    const sandbox = this.levelPolicy.sandboxPolicy;
+    return {
+      target: this.identity.providerId,
+      model: this.settings.model,
+      permission: this.turnPermissionLevel,
+      network:
+        sandbox.mode === 'danger-full-access' ||
+        (sandbox.mode === 'workspace-write' && sandbox.networkAccess)
+          ? ('allow' as const)
+          : ('deny' as const),
+    };
+  }
+
   get turnPermissionLevel(): CodexPermissionLevel {
     if (this.state === 'running' || this.state === 'interrupting')
       return (
@@ -371,8 +441,13 @@ class RuntimeContext implements CodexContext {
     return this.ephemeral && this.profile.background?.toolPolicy === 'none';
   }
 
-  private checkBackgroundItems(items: readonly { readonly type: string }[]): void {
-    if (this.toolsOff && items.some(item => !PASSIVE_ITEM_TYPES.has(item.type))) {
+  private checkBackgroundItems(
+    items: readonly { readonly type: string }[],
+  ): void {
+    if (
+      this.toolsOff &&
+      items.some((item) => !PASSIVE_ITEM_TYPES.has(item.type))
+    ) {
       throw new Error('Codex tools-off thread reported tool activity');
     }
   }
@@ -391,13 +466,26 @@ class RuntimeContext implements CodexContext {
     resume?: CodexThreadIdentity,
     preserveTurnSettings = false,
   ): Promise<void> {
+    const api = this.profile.providerId === 'codex-api';
+    if (
+      resume &&
+      (resume.providerId !== this.profile.providerId ||
+        resume.apiTransport !== (api ? 'env-key' : undefined))
+    )
+      throw new Error(
+        'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
+      );
+    if (this.options.modelProvider !== (api ? 'ptah-api' : undefined))
+      throw new CodexApiOpenError('codexApiProviderUnsupported');
     if (resume && this.ephemeral)
       throw new Error('Codex background threads require a fresh open');
     this.turnHistory = resume !== undefined;
     this.preserveTurnSettings = this.turnHistory && preserveTurnSettings;
     await this.process.start();
-    if (this.process.verifiedCodexHome !== this.profile.normalizedHome)
+    if (this.process.verifiedCodexHome !== this.profile.normalizedHome) {
+      if (api) this.onFailure();
       throw new CodexHomeMismatchError();
+    }
     const instructions = [
       this.profile.developerPrompt,
       this.profile.outputStyle,
@@ -411,7 +499,12 @@ class RuntimeContext implements CodexContext {
       : this.profile;
     const params = codexRequestSchemas['thread/start'].params.parse({
       cwd: this.profile.cwd,
-      ...(this.profile.model === undefined ? {} : { model: this.profile.model }),
+      ...(this.profile.model === undefined
+        ? {}
+        : { model: this.profile.model }),
+      ...(this.options.modelProvider
+        ? { modelProvider: this.options.modelProvider }
+        : {}),
       approvalPolicy: threadPolicy.approvalPolicy,
       approvalsReviewer: 'user',
       sandbox: threadPolicy.sandboxPolicy.mode,
@@ -424,15 +517,26 @@ class RuntimeContext implements CodexContext {
         : {}),
       ...(this.ephemeral ? { ephemeral: true } : {}),
     });
-    if (this.profile.admitChatDispatch) await this.requireChatPayer();
+    this.threadConfig = undefined;
+    if (this.requiresAdmission) await this.requireChatPayer();
     const result = resume
       ? await this.process.request('thread/resume', {
           ...params,
           threadId: resume.threadId,
         })
       : await this.process.request('thread/start', params);
-    // The sent frame was the secrets' only destination; the context drops them.
-    this.threadConfig = undefined;
+    // The protocol requires modelProvider. API admission additionally needs
+    // positive confirmation even if a transport omits that field.
+    if (
+      (api && result.modelProvider !== 'ptah-api') ||
+      (this.profile.providerId === 'openai-codex' &&
+        result.modelProvider !== undefined &&
+        result.modelProvider !== 'openai')
+    ) {
+      this.onFailure();
+      throw new CodexApiOpenError('codexApiProviderUnsupported');
+    }
+    this.verifiedModelProvider = result.modelProvider;
     if (resume && result.thread.id !== resume.threadId)
       throw new Error('Codex resumed a different thread');
     if (this.isClosed()) throw new Error('Codex context closed');
@@ -446,6 +550,7 @@ class RuntimeContext implements CodexContext {
       normalizedHome: this.profile.normalizedHome,
       workspaceId: this.profile.workspaceId,
       providerId: this.profile.providerId,
+      ...(api ? { apiTransport: 'env-key' as const } : {}),
       profileFingerprint: this.profile.profileFingerprint,
     });
     if (this.ephemeral) {
@@ -457,9 +562,11 @@ class RuntimeContext implements CodexContext {
       await this.persistence;
     }
     if (this.isClosed()) throw new Error('Codex context closed');
-    if (resume) this.seedSubagentActivity({
-      rootThreadId: result.thread.id, threads: [result.thread],
-    });
+    if (resume)
+      this.seedSubagentActivity({
+        rootThreadId: result.thread.id,
+        threads: [result.thread],
+      });
     this.bridge = new CodexApprovalBridge({
       identity,
       sink: this.options.sink,
@@ -537,12 +644,19 @@ class RuntimeContext implements CodexContext {
 
   private emit(event: CodexRuntimeEvent): void {
     const ordered = { ...event, sequence: ++this.sequence };
-    if (event.type === 'terminal' && event.native && this.subscribers.size === 0) {
-      if (this.pendingNativeTerminals.length < 64) this.pendingNativeTerminals.push(ordered);
+    if (
+      event.type === 'terminal' &&
+      event.native &&
+      this.subscribers.size === 0
+    ) {
+      if (this.pendingNativeTerminals.length < 64)
+        this.pendingNativeTerminals.push(ordered);
       else if (!this.pendingNativeOverflowLogged) {
         this.pendingNativeOverflowLogged = true;
-        this.options.logger.error('Codex pending native terminal overflow',
-          { reason: 'No subscriber received a native child terminal within the buffer limit' });
+        this.options.logger.error('Codex pending native terminal overflow', {
+          reason:
+            'No subscriber received a native child terminal within the buffer limit',
+        });
       }
     }
     for (const subscriber of this.subscribers) {
@@ -569,21 +683,36 @@ class RuntimeContext implements CodexContext {
     frame: Parameters<CodexAppServerHandlers['onNotification']>[0],
   ): void {
     if (this.state === 'closed') return;
-    if (this.toolsOff && (frame.method === 'item/started' || frame.method === 'item/completed')) {
-      this.checkBackgroundItems([codexNotificationSchemas[frame.method].parse(frame.params).item]);
+    if (
+      this.toolsOff &&
+      (frame.method === 'item/started' || frame.method === 'item/completed')
+    ) {
+      this.checkBackgroundItems([
+        codexNotificationSchemas[frame.method].parse(frame.params).item,
+      ]);
     }
-    const backgroundTurn = this.ephemeral &&
+    const backgroundTurn =
+      this.ephemeral &&
       (frame.method === 'turn/started' || frame.method === 'turn/completed')
-      ? codexNotificationSchemas[frame.method].parse(frame.params).turn
-      : undefined;
+        ? codexNotificationSchemas[frame.method].parse(frame.params).turn
+        : undefined;
     if (backgroundTurn) this.checkBackgroundItems(backgroundTurn.items);
     if (!this.committedIdentity) return;
     if (frame.method === 'thread/started') {
-      const started = z.object({ thread: z.object({
-        id: z.string(), parentThreadId: z.string().nullish(), model: z.string().nullish(),
-      }) }).safeParse(frame.params);
+      const started = z
+        .object({
+          thread: z.object({
+            id: z.string(),
+            parentThreadId: z.string().nullish(),
+            model: z.string().nullish(),
+          }),
+        })
+        .safeParse(frame.params);
       if (started.success && started.data.thread.model)
-        this.translator.setThreadModel(started.data.thread.id, started.data.thread.model);
+        this.translator.setThreadModel(
+          started.data.thread.id,
+          started.data.thread.model,
+        );
       if (started.success && started.data.thread.parentThreadId) {
         const parentId = started.data.thread.parentThreadId;
         if (this.pendingChildParents.size >= 256) {
@@ -599,42 +728,65 @@ class RuntimeContext implements CodexContext {
       }
     }
     const params = frame.params;
-    if (typeof params === 'object' && params !== null && !Array.isArray(params) &&
+    if (
+      typeof params === 'object' &&
+      params !== null &&
+      !Array.isArray(params) &&
       typeof params['threadId'] === 'string' &&
-      params['threadId'] !== this.identity.threadId) {
+      params['threadId'] !== this.identity.threadId
+    ) {
       const threadId = params['threadId'];
-      const trailingUsage = frame.method === 'thread/tokenUsage/updated' &&
-        typeof params['turnId'] === 'string' && this.terminalTurns.has(params['turnId']);
+      const trailingUsage =
+        frame.method === 'thread/tokenUsage/updated' &&
+        typeof params['turnId'] === 'string' &&
+        this.terminalTurns.has(params['turnId']);
       const native = this.nativeChildren?.get(threadId);
       if (native && !this.childTools.has(threadId))
         this.linkChild(threadId, native.cardToolCallId, native.parentThreadId);
       // A parent hint means the native activity can still provide the card id.
-      if (!this.childTools.has(threadId) && !trailingUsage &&
+      if (
+        !this.childTools.has(threadId) &&
+        !trailingUsage &&
         !this.pendingChildParents.has(threadId) &&
-        (!this.activeTurn || this.pendingSpawns.get(this.identity.threadId)?.size))
+        (!this.activeTurn ||
+          this.pendingSpawns.get(this.identity.threadId)?.size)
+      )
         this.linkChild(threadId, threadId);
-      if (this.unlinkedMethodsLogged.size < 32 &&
-        !this.unlinkedMethodsLogged.has(frame.method)) {
+      if (
+        this.unlinkedMethodsLogged.size < 32 &&
+        !this.unlinkedMethodsLogged.has(frame.method)
+      ) {
         this.unlinkedMethodsLogged.add(frame.method);
         this.options.logger.debug('Codex child thread notification', {
-          method: frame.method, fields: Object.keys(params).sort().join(','),
+          method: frame.method,
+          fields: Object.keys(params).sort().join(','),
         });
       }
     }
     if (frame.method === 'thread/settings/updated') {
-      const settings = z.object({ threadId: z.string(), threadSettings: z.object({
-        model: z.string().min(1),
-        effort: z.string().nullish(),
-        reasoningEffort: z.string().nullish(),
-      }) }).safeParse(frame.params);
+      const settings = z
+        .object({
+          threadId: z.string(),
+          threadSettings: z.object({
+            model: z.string().min(1),
+            effort: z.string().nullish(),
+            reasoningEffort: z.string().nullish(),
+          }),
+        })
+        .safeParse(frame.params);
       if (settings.success) {
         const { threadId, threadSettings } = settings.data;
         this.translator.setThreadModel(threadId, threadSettings.model);
         if (threadId === this.identity.threadId) {
           this.reportedModel = threadSettings.model;
-          if ('effort' in threadSettings || 'reasoningEffort' in threadSettings) {
+          if (
+            'effort' in threadSettings ||
+            'reasoningEffort' in threadSettings
+          ) {
             this.reportedEffort =
-              threadSettings.effort?.trim() || threadSettings.reasoningEffort?.trim() || null;
+              threadSettings.effort?.trim() ||
+              threadSettings.reasoningEffort?.trim() ||
+              null;
           }
         }
       }
@@ -650,9 +802,7 @@ class RuntimeContext implements CodexContext {
     )
       this.resetCompactWatchdog();
     if (frame.method === 'item/started' || frame.method === 'item/completed') {
-      const parsed = codexNotificationSchemas[frame.method].parse(
-        frame.params,
-      );
+      const parsed = codexNotificationSchemas[frame.method].parse(frame.params);
       // Native activity links its child after admission, under the canonical
       // card id; a pending spawn guess could flush buffered events to a wrong card.
       if (
@@ -697,7 +847,9 @@ class RuntimeContext implements CodexContext {
     }
     for (let event of this.translator.translate(frame)) {
       if (event.type === 'terminal' && event.error && backgroundTurn?.error) {
-        const code = backgroundTerminalCode(backgroundTurn.error.codexErrorInfo);
+        const code = backgroundTerminalCode(
+          backgroundTurn.error.codexErrorInfo,
+        );
         if (code) event = { ...event, error: { ...event.error, code } };
       }
       // Events of an untracked child are dropped; its card says so.
@@ -708,14 +860,20 @@ class RuntimeContext implements CodexContext {
         if (!activity) continue;
         event = activity;
         // A limited child is not tracked, so its own events stay unlinked.
-        linkNative = activity.limitMessage === undefined &&
+        linkNative =
+          activity.limitMessage === undefined &&
           this.childTools.get(event.agentThreadId) !== event.cardToolCallId;
       }
       let parentToolUseId = childEventParent(
-        event.threadId, this.identity.threadId, this.childTools,
+        event.threadId,
+        this.identity.threadId,
+        this.childTools,
       );
-      if (parentToolUseId === null && event.type === 'usage' &&
-        this.terminalTurns.has(event.turnId))
+      if (
+        parentToolUseId === null &&
+        event.type === 'usage' &&
+        this.terminalTurns.has(event.turnId)
+      )
         parentToolUseId = this.knownChildParents.get(event.threadId) ?? null;
       if (parentToolUseId === null) {
         this.bufferEarlyChild(event);
@@ -724,7 +882,8 @@ class RuntimeContext implements CodexContext {
       if (parentToolUseId === undefined && this.terminalTurns.has(event.turnId))
         continue;
       if (event.type === 'toolStarted' && event.toolName === 'spawnAgent') {
-        const pending = this.pendingSpawns.get(event.threadId) ?? new Set<string>();
+        const pending =
+          this.pendingSpawns.get(event.threadId) ?? new Set<string>();
         pending.add(event.toolId);
         this.pendingSpawns.set(event.threadId, pending);
         for (const [childId, parentId] of this.pendingChildParents)
@@ -735,9 +894,15 @@ class RuntimeContext implements CodexContext {
         this.pendingSpawns.get(event.threadId)?.delete(event.toolId);
       this.admitEvent(event, parentToolUseId);
       if (linkNative && event.type === 'subagentActivity')
-        this.linkChild(event.agentThreadId, event.cardToolCallId, event.threadId);
-      if ((event.type === 'toolStarted' || event.type === 'toolCompleted') &&
-        event.agentThreadIds) {
+        this.linkChild(
+          event.agentThreadId,
+          event.cardToolCallId,
+          event.threadId,
+        );
+      if (
+        (event.type === 'toolStarted' || event.type === 'toolCompleted') &&
+        event.agentThreadIds
+      ) {
         for (const childId of event.agentThreadIds) {
           if (childId !== this.identity.threadId && childId !== event.threadId)
             this.linkChild(childId, event.toolId);
@@ -748,32 +913,52 @@ class RuntimeContext implements CodexContext {
 
   /** Prime canonical child links before admitting resumed child notifications. */
   seedSubagentActivity(history: CodexSessionHistory): void {
-    const root = history.threads.find((thread) => thread.id === history.rootThreadId);
+    const root = history.threads.find(
+      (thread) => thread.id === history.rootThreadId,
+    );
     if (!root) return;
     const cycles = new Map<string, string[]>();
-    for (const thread of history.threads) for (const turn of thread.turns) {
-      for (const item of turn.items) {
-        const parsed = knownItem.safeParse(item);
-        if (!parsed.success || parsed.data.type !== 'subAgentActivity') continue;
-        const nativeItem = parsed.data;
-        const activity: Extract<CodexRuntimeEvent, { type: 'subagentActivity' }> = {
-          type: 'subagentActivity', contextId: this.profile.contextId,
-          processGeneration: this.generation, threadId: thread.id, turnId: turn.id,
-          sequence: 0, activityId: nativeItem.id, cardToolCallId: nativeItem.id,
-          agentThreadId: nativeItem.agentThreadId, agentPath: nativeItem.agentPath,
-          kind: nativeItem.kind, cycleOrdinal: 0, cycleId: '',
-          ...(nativeItem.model == null ? {} : { model: nativeItem.model }),
-          ...(nativeItem.reasoningEffort == null ? {} : { reasoningEffort: nativeItem.reasoningEffort }),
-        };
-        const applied = this.applyNativeActivity(activity);
-        if (applied && applied.limitMessage === undefined &&
-          (applied.kind === 'started' || applied.kind === 'interacted')) {
-          const childCycles = cycles.get(applied.agentThreadId) ?? [];
-          childCycles.push(applied.cycleId);
-          cycles.set(applied.agentThreadId, childCycles);
+    for (const thread of history.threads)
+      for (const turn of thread.turns) {
+        for (const item of turn.items) {
+          const parsed = knownItem.safeParse(item);
+          if (!parsed.success || parsed.data.type !== 'subAgentActivity')
+            continue;
+          const nativeItem = parsed.data;
+          const activity: Extract<
+            CodexRuntimeEvent,
+            { type: 'subagentActivity' }
+          > = {
+            type: 'subagentActivity',
+            contextId: this.profile.contextId,
+            processGeneration: this.generation,
+            threadId: thread.id,
+            turnId: turn.id,
+            sequence: 0,
+            activityId: nativeItem.id,
+            cardToolCallId: nativeItem.id,
+            agentThreadId: nativeItem.agentThreadId,
+            agentPath: nativeItem.agentPath,
+            kind: nativeItem.kind,
+            cycleOrdinal: 0,
+            cycleId: '',
+            ...(nativeItem.model == null ? {} : { model: nativeItem.model }),
+            ...(nativeItem.reasoningEffort == null
+              ? {}
+              : { reasoningEffort: nativeItem.reasoningEffort }),
+          };
+          const applied = this.applyNativeActivity(activity);
+          if (
+            applied &&
+            applied.limitMessage === undefined &&
+            (applied.kind === 'started' || applied.kind === 'interacted')
+          ) {
+            const childCycles = cycles.get(applied.agentThreadId) ?? [];
+            childCycles.push(applied.cycleId);
+            cycles.set(applied.agentThreadId, childCycles);
+          }
         }
       }
-    }
     for (const child of history.threads) {
       const state = this.nativeChildren.get(child.id);
       if (!state) continue;
@@ -787,7 +972,12 @@ class RuntimeContext implements CodexContext {
       // not mark a later active cycle terminal.
       if (current)
         state.lastTerminalKey = TERMINAL_TURN_STATUSES.has(current.status)
-          ? JSON.stringify([child.id, state.cycleId, current.status, current.id])
+          ? JSON.stringify([
+              child.id,
+              state.cycleId,
+              current.status,
+              current.id,
+            ])
           : undefined;
       this.linkChild(child.id, state.cardToolCallId, state.parentThreadId);
     }
@@ -799,35 +989,57 @@ class RuntimeContext implements CodexContext {
   private applyNativeActivity(
     event: Extract<CodexRuntimeEvent, { type: 'subagentActivity' }>,
   ): Extract<CodexRuntimeEvent, { type: 'subagentActivity' }> | undefined {
-    const key = JSON.stringify([event.threadId, event.turnId, event.activityId, event.kind]);
+    const key = JSON.stringify([
+      event.threadId,
+      event.turnId,
+      event.activityId,
+      event.kind,
+    ]);
     // The card of a limited child already settled as not tracked; later
     // activity must not reopen it as a tracked cycle.
     if (this.limitedNativeChildren.has(event.agentThreadId)) return undefined;
     let state = this.nativeChildren.get(event.agentThreadId);
     if (!state) {
       if (event.kind !== 'started') {
-        this.options.logger.debug('Codex native activity for unknown child',
-          { agentThreadId: event.agentThreadId, kind: event.kind });
+        this.options.logger.debug('Codex native activity for unknown child', {
+          agentThreadId: event.agentThreadId,
+          kind: event.kind,
+        });
         return undefined;
       }
       if (this.nativeChildren.size >= MAX_NATIVE_CHILDREN) {
-        const oldest = [...this.nativeChildren].find(([, child]) => child.lastTerminalKey)?.[0];
+        const oldest = [...this.nativeChildren].find(
+          ([, child]) => child.lastTerminalKey,
+        )?.[0];
         if (!oldest) {
           // Every tracked child is active. Keep them, and show the new child
           // as limited instead of dropping it without a card.
           this.options.logger.warn('Codex native child cache overflow', {
             agentThreadId: event.agentThreadId,
-            reason: 'All tracked children are active; the new child is shown as limited',
+            reason:
+              'All tracked children are active; the new child is shown as limited',
           });
           this.markNativeChildLimited(event.agentThreadId);
-          return { ...event, cardToolCallId: event.activityId, cycleOrdinal: 1,
-            cycleId: `${event.agentThreadId}:1`, limitMessage: NATIVE_CHILD_LIMIT_MESSAGE };
+          return {
+            ...event,
+            cardToolCallId: event.activityId,
+            cycleOrdinal: 1,
+            cycleId: `${event.agentThreadId}:1`,
+            limitMessage: NATIVE_CHILD_LIMIT_MESSAGE,
+          };
         }
         this.nativeChildren.delete(oldest);
       }
-      state = { cardToolCallId: event.activityId, parentThreadId: event.threadId,
-        agentPath: event.agentPath, lastActivityKind: event.kind, cycleOrdinal: 0, cycleId: '',
-        seenActivityKeys: new Set(), turnCycleByTurnId: new Map() };
+      state = {
+        cardToolCallId: event.activityId,
+        parentThreadId: event.threadId,
+        agentPath: event.agentPath,
+        lastActivityKind: event.kind,
+        cycleOrdinal: 0,
+        cycleId: '',
+        seenActivityKeys: new Set(),
+        turnCycleByTurnId: new Map(),
+      };
       this.nativeChildren.set(event.agentThreadId, state);
     }
     if (state.seenActivityKeys.has(key)) return undefined;
@@ -841,9 +1053,17 @@ class RuntimeContext implements CodexContext {
     }
     state.agentPath = event.agentPath;
     if (event.kind === 'completed' || event.kind === 'interrupted')
-      state.lastTerminalKey = JSON.stringify([event.agentThreadId, state.cycleId, event.kind]);
-    return { ...event, cardToolCallId: state.cardToolCallId,
-      cycleOrdinal: state.cycleOrdinal, cycleId: state.cycleId };
+      state.lastTerminalKey = JSON.stringify([
+        event.agentThreadId,
+        state.cycleId,
+        event.kind,
+      ]);
+    return {
+      ...event,
+      cardToolCallId: state.cardToolCallId,
+      cycleOrdinal: state.cycleOrdinal,
+      cycleId: state.cycleId,
+    };
   }
 
   /** Remove any tentative link of an untracked child and block later links. */
@@ -873,7 +1093,8 @@ class RuntimeContext implements CodexContext {
   }
 
   private linkChild(
-    threadId: string, toolId: string,
+    threadId: string,
+    toolId: string,
     parentThreadId = this.identity.threadId,
   ): void {
     if (threadId === this.identity.threadId) return;
@@ -882,14 +1103,19 @@ class RuntimeContext implements CodexContext {
     if (native && toolId === threadId) return;
     if (!this.knownChildParents.has(threadId))
       this.options.logger.info('Codex child linked', {
-        parentThreadId, childThreadId: threadId,
+        parentThreadId,
+        childThreadId: threadId,
       });
     else if (!this.childParentThreads.has(threadId))
-      this.options.logger.debug('Codex child relinked', { childThreadId: threadId });
+      this.options.logger.debug('Codex child relinked', {
+        childThreadId: threadId,
+      });
     this.childParentThreads.set(threadId, parentThreadId);
     this.pendingChildParents.delete(threadId);
-    if (!this.knownChildParents.has(threadId) &&
-      this.knownChildParents.size >= 256) {
+    if (
+      !this.knownChildParents.has(threadId) &&
+      this.knownChildParents.size >= 256
+    ) {
       const oldest = this.knownChildParents.keys().next().value;
       if (oldest) {
         this.knownChildParents.delete(oldest);
@@ -918,20 +1144,25 @@ class RuntimeContext implements CodexContext {
   private bufferEarlyChild(event: CodexRuntimeEvent): void {
     // High-volume deltas are superseded by completed items; keep the bounded
     // buffer for terminal, usage and complete item events needed for accounting.
-    if (event.type === 'textDelta' ||
-      (event.type === 'reasoning' && event.phase === 'delta')) return;
+    if (
+      event.type === 'textDelta' ||
+      (event.type === 'reasoning' && event.phase === 'delta')
+    )
+      return;
     const current = this.earlyChildEvents.get(event.threadId);
-    if ((current?.length ?? 0) >= MAX_ORPHAN_EVENTS_PER_CHILD ||
+    if (
+      (current?.length ?? 0) >= MAX_ORPHAN_EVENTS_PER_CHILD ||
       this.earlyChildCount >= MAX_EARLY_CHILD_EVENTS ||
-      (!current && this.earlyChildEvents.size >= MAX_EARLY_CHILD_THREADS)) {
+      (!current && this.earlyChildEvents.size >= MAX_EARLY_CHILD_THREADS)
+    ) {
       // One report per root turn: a still-running unlinked child keeps
       // dropping events, and per-event logging would flood the log.
       if (!this.earlyChildOverflowLogged) {
         this.earlyChildOverflowLogged = true;
-        this.options.logger.error(
-          'Codex early child event buffer overflow',
-          { reason: 'Native child linkage was not reported within the buffer limit' },
-        );
+        this.options.logger.error('Codex early child event buffer overflow', {
+          reason:
+            'Native child linkage was not reported within the buffer limit',
+        });
       }
       return;
     }
@@ -942,7 +1173,9 @@ class RuntimeContext implements CodexContext {
   }
 
   private dropUnlinkedOrphans(): void {
-    const dropped = [...this.earlyChildEvents].filter(([id]) => !this.childTools.has(id));
+    const dropped = [...this.earlyChildEvents].filter(
+      ([id]) => !this.childTools.has(id),
+    );
     if (dropped.length)
       this.options.logger.warn('Codex unlinked child events dropped', {
         threadIds: JSON.stringify(dropped.map(([id]) => id)),
@@ -959,84 +1192,130 @@ class RuntimeContext implements CodexContext {
     event: CodexRuntimeEvent,
     parentToolUseId: string | undefined,
   ): void {
-      const parentThreadId = this.childParentThreads.get(event.threadId);
-      if (parentThreadId) event = { ...event, parentThreadId };
-      if (parentThreadId && (event.type === 'usage' || event.type === 'terminal') &&
-        event.evidence)
-        event = { ...event, evidence: { ...event.evidence, parentThreadId } };
-      if (event.type === 'terminal') {
-        if (parentToolUseId !== undefined) {
-          const native = this.nativeChildren?.get(event.threadId);
-          if (native) {
-            const cycle = native.turnCycleByTurnId.get(event.turnId);
-            if (!cycle || cycle !== native.cycleId) {
-              this.options.logger.debug('Codex stale or unknown native child terminal',
-                { agentThreadId: event.threadId, turnId: event.turnId,
-                  cycleId: cycle ?? 'unknown' });
-              return;
-            }
-            const key = JSON.stringify([event.threadId, cycle, event.status, event.turnId]);
-            if (native.lastTerminalKey === key) return;
-            if (native.lastTerminalKey && event.status !== 'failed' &&
-              native.lastTerminalKey.startsWith(JSON.stringify([event.threadId, cycle]).slice(0, -1))) return;
-            native.lastTerminalKey = key;
-            this.emit({ ...event, parentToolUseId, native: {
-              agentThreadId: event.threadId, activityId: native.cardToolCallId,
-              cycleId: native.cycleId, cycleOrdinal: native.cycleOrdinal,
-              kind: native.lastActivityKind,
-            } });
-            this.terminalTurns.add(event.turnId);
+    const parentThreadId = this.childParentThreads.get(event.threadId);
+    if (parentThreadId) event = { ...event, parentThreadId };
+    if (
+      parentThreadId &&
+      (event.type === 'usage' || event.type === 'terminal') &&
+      event.evidence
+    )
+      event = { ...event, evidence: { ...event.evidence, parentThreadId } };
+    if (event.type === 'terminal') {
+      if (parentToolUseId !== undefined) {
+        const native = this.nativeChildren?.get(event.threadId);
+        if (native) {
+          const cycle = native.turnCycleByTurnId.get(event.turnId);
+          if (!cycle || cycle !== native.cycleId) {
+            this.options.logger.debug(
+              'Codex stale or unknown native child terminal',
+              {
+                agentThreadId: event.threadId,
+                turnId: event.turnId,
+                cycleId: cycle ?? 'unknown',
+              },
+            );
             return;
           }
-          this.emit({ ...event, parentToolUseId });
+          const key = JSON.stringify([
+            event.threadId,
+            cycle,
+            event.status,
+            event.turnId,
+          ]);
+          if (native.lastTerminalKey === key) return;
+          if (
+            native.lastTerminalKey &&
+            event.status !== 'failed' &&
+            native.lastTerminalKey.startsWith(
+              JSON.stringify([event.threadId, cycle]).slice(0, -1),
+            )
+          )
+            return;
+          native.lastTerminalKey = key;
+          this.emit({
+            ...event,
+            parentToolUseId,
+            native: {
+              agentThreadId: event.threadId,
+              activityId: native.cardToolCallId,
+              cycleId: native.cycleId,
+              cycleOrdinal: native.cycleOrdinal,
+              kind: native.lastActivityKind,
+            },
+          });
           this.terminalTurns.add(event.turnId);
-          this.childTools.delete(event.threadId);
-          this.childParentThreads.delete(event.threadId);
-          this.childTurns.delete(event.threadId);
-          this.pendingSpawns.delete(event.threadId);
-          if (this.rootTerminalPending &&
-            ![...this.childTools.keys()].some((id) => !this.nativeChildren.has(id)))
-            this.finishActiveTurn();
           return;
         }
+        this.emit({ ...event, parentToolUseId });
         this.terminalTurns.add(event.turnId);
-        if (event.turnId === this.activeTurn) {
-          if ([...this.childTools.keys()].some((id) => !this.nativeChildren?.has(id)) &&
-            event.status === 'completed') {
-            this.rootTerminalPending = true;
-            this.rootTerminalTimer = setTimeout(() => this.finishActiveTurn(), 30_000);
-          } else this.finishActiveTurn();
-        }
-        this.finishCompact?.();
-        this.dropUnlinkedOrphans();
-        this.earlyChildOverflowLogged = false;
+        this.childTools.delete(event.threadId);
+        this.childParentThreads.delete(event.threadId);
+        this.childTurns.delete(event.threadId);
+        this.pendingSpawns.delete(event.threadId);
+        if (
+          this.rootTerminalPending &&
+          ![...this.childTools.keys()].some(
+            (id) => !this.nativeChildren.has(id),
+          )
+        )
+          this.finishActiveTurn();
+        return;
       }
-      if (parentToolUseId === undefined && event.type === 'compaction' &&
-        event.phase !== 'started')
-        this.finishCompact?.();
-      if (
-        event.type === 'userInputAsync' &&
-        (this.profile.consumer === 'chat' || this.profile.consumer === 'gateway')
-      ) {
-        const questionKey = `${event.threadId}:${event.itemId}`;
-        if (this.asyncQuestionItems.has(questionKey)) {
-          this.warnAsyncQuestion('duplicate');
-          return;
-        }
-        this.asyncQuestionItems.add(questionKey);
-        const card = event.presentation !== 'text' && this.askAsyncUserInput(event);
-        if (!card)
-          this.warnAsyncQuestion(
-            event.presentation === 'text' ? 'already-streamed' : 'card-unavailable',
+      this.terminalTurns.add(event.turnId);
+      if (event.turnId === this.activeTurn) {
+        if (
+          [...this.childTools.keys()].some(
+            (id) => !this.nativeChildren?.has(id),
+          ) &&
+          event.status === 'completed'
+        ) {
+          this.rootTerminalPending = true;
+          this.rootTerminalTimer = setTimeout(
+            () => this.finishActiveTurn(),
+            30_000,
           );
-        this.emit({
-          ...event,
-          ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
-          presentation: card ? 'card' : 'text',
-          text: event.text || event.questions.map((question) => question.title).join('\n'),
-        });
-       } else this.emit(parentToolUseId === undefined ? event :
-         { ...event, parentToolUseId });
+        } else this.finishActiveTurn();
+      }
+      this.finishCompact?.();
+      this.dropUnlinkedOrphans();
+      this.earlyChildOverflowLogged = false;
+    }
+    if (
+      parentToolUseId === undefined &&
+      event.type === 'compaction' &&
+      event.phase !== 'started'
+    )
+      this.finishCompact?.();
+    if (
+      event.type === 'userInputAsync' &&
+      (this.profile.consumer === 'chat' || this.profile.consumer === 'gateway')
+    ) {
+      const questionKey = `${event.threadId}:${event.itemId}`;
+      if (this.asyncQuestionItems.has(questionKey)) {
+        this.warnAsyncQuestion('duplicate');
+        return;
+      }
+      this.asyncQuestionItems.add(questionKey);
+      const card =
+        event.presentation !== 'text' && this.askAsyncUserInput(event);
+      if (!card)
+        this.warnAsyncQuestion(
+          event.presentation === 'text'
+            ? 'already-streamed'
+            : 'card-unavailable',
+        );
+      this.emit({
+        ...event,
+        ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
+        presentation: card ? 'card' : 'text',
+        text:
+          event.text ||
+          event.questions.map((question) => question.title).join('\n'),
+      });
+    } else
+      this.emit(
+        parentToolUseId === undefined ? event : { ...event, parentToolUseId },
+      );
   }
 
   private finishActiveTurn(): void {
@@ -1086,28 +1365,58 @@ class RuntimeContext implements CodexContext {
     const token = command.trimStart().split(/\s/, 1)[0];
     if (!token?.startsWith('/') || token.length < 2) return undefined;
     const name = token.slice(1).toLowerCase();
-    const entry = (await this.skillCommands(this.profile.cwd, options?.timeoutMs, options?.forceReload)).find(({ names }) =>
-      names.some((alias) => alias.toLowerCase() === name),
-    );
+    const entry = (
+      await this.skillCommands(
+        this.profile.cwd,
+        options?.timeoutMs,
+        options?.forceReload,
+      )
+    ).find(({ names }) => names.some((alias) => alias.toLowerCase() === name));
     return entry?.skill;
   }
 
-  async listSkillCommands(cwd?: string, timeoutMs?: number): Promise<readonly string[]> {
-    return [...new Set((await this.skillCommands(cwd, timeoutMs)).flatMap(({ names }) => names))];
+  async listSkillCommands(
+    cwd?: string,
+    timeoutMs?: number,
+  ): Promise<readonly string[]> {
+    return [
+      ...new Set(
+        (await this.skillCommands(cwd, timeoutMs)).flatMap(
+          ({ names }) => names,
+        ),
+      ),
+    ];
   }
 
-  private async skillCommands(cwd = this.profile.cwd, timeoutMs?: number, forceReload = false): Promise<{ names: string[]; skill: NonNullable<CodexTurnInput['skill']> }[]> {
+  private async skillCommands(
+    cwd = this.profile.cwd,
+    timeoutMs?: number,
+    forceReload = false,
+  ): Promise<
+    { names: string[]; skill: NonNullable<CodexTurnInput['skill']> }[]
+  > {
     this.assertOpen();
     try {
-      const { data } = await this.process.request('skills/list', {
-        cwds: [cwd],
-        ...(forceReload ? { forceReload: true } : {}),
-      }, timeoutMs);
-      return data.flatMap(({ skills }) => skills).filter(({ enabled }) => enabled).map(({ name, path, pluginId }) => {
-        const names = [name];
-        if (pluginId) names.push(`${pluginId}:${name}`, `${pluginId.split('@')[0]}:${name}`);
-        return { names, skill: { type: 'skill', name, path } };
-      });
+      const { data } = await this.process.request(
+        'skills/list',
+        {
+          cwds: [cwd],
+          ...(forceReload ? { forceReload: true } : {}),
+        },
+        timeoutMs,
+      );
+      return data
+        .flatMap(({ skills }) => skills)
+        .filter(({ enabled }) => enabled)
+        .map(({ name, path, pluginId }) => {
+          const names = [name];
+          if (pluginId)
+            names.push(
+              `${pluginId}:${name}`,
+              `${pluginId.split('@')[0]}:${name}`,
+            );
+          return { names, skill: { type: 'skill', name, path } };
+        });
     } catch (error) {
       // Older app-server binaries may lack skill discovery.
       if (error instanceof CodexUnsupportedMethodError) return [];
@@ -1150,7 +1459,9 @@ class RuntimeContext implements CodexContext {
     ];
   }
 
-  private async start(input: CodexTurnInput): Promise<CodexTurnReceipt> {
+  private async start(
+    input: CodexTurnInput & { checkBeforeDispatch?: () => void },
+  ): Promise<CodexTurnReceipt> {
     if (this.state !== 'idle') throw new Error('Codex turn is already active');
     const level = this.settings.permissionLevel ?? this.profile.permissionLevel;
     const levelPolicy = this.ephemeral
@@ -1159,7 +1470,9 @@ class RuntimeContext implements CodexContext {
     const params = codexRequestSchemas['turn/start'].params.parse({
       threadId: this.identity.threadId,
       input: this.wireInput(input, !this.sentInitialInput),
-      ...(this.settings.model === undefined ? {} : { model: this.settings.model }),
+      ...(this.settings.model === undefined
+        ? {}
+        : { model: this.settings.model }),
       // A lookup-only resume inherits thread effort until a turn selects one.
       ...(this.preserveTurnSettings && this.settings.effort === undefined
         ? {}
@@ -1167,7 +1480,9 @@ class RuntimeContext implements CodexContext {
       approvalPolicy: levelPolicy.approvalPolicy,
       approvalsReviewer: 'user',
       cwd: this.profile.cwd,
-      ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+      ...(input.outputSchema === undefined
+        ? {}
+        : { outputSchema: input.outputSchema }),
       sandboxPolicy:
         levelPolicy.sandboxPolicy.mode === 'workspace-write'
           ? {
@@ -1182,17 +1497,35 @@ class RuntimeContext implements CodexContext {
             ? { type: 'dangerFullAccess' }
             : { type: 'readOnly', networkAccess: false },
     });
-    if (this.profile.admitChatDispatch) {
+    if (this.requiresAdmission) {
       await this.requireChatPayer();
       this.assertOpen();
       if (input.signal?.aborted) throw new Error('Codex turn aborted');
     }
+    const checkDispatch:
+      | ((actual: {
+          target: string;
+          model?: string;
+          cwd?: string;
+          permission: string;
+          network: boolean;
+        }) => void)
+      | undefined = input.checkBeforeDispatch;
+    checkDispatch?.({
+      target: this.identity.providerId,
+      model: params.model ?? undefined,
+      cwd: params.cwd ?? undefined,
+      permission: level,
+      network: levelPolicy.sandboxPolicy.networkAccess,
+    });
     const previousWirePermissionLevel = this.wirePermissionLevel;
     this.activeTurnPermissionLevel = level;
     this.state = 'running';
     this.turnController = new AbortController();
     this.turnRevision = this.revision;
-    const previousThreadModel = this.translator.threadModel(this.identity.threadId);
+    const previousThreadModel = this.translator.threadModel(
+      this.identity.threadId,
+    );
     try {
       this.wirePermissionLevel = level;
       // Usage notifications may arrive before the turn/start response. The
@@ -1203,7 +1536,12 @@ class RuntimeContext implements CodexContext {
       this.checkBackgroundItems(result.turn.items);
       if (!input.preservePendingUserInput) this.cancelPendingUserInput();
       const turnId = result.turn.id;
-      if (params.model) this.translator.setTurnModel(this.identity.threadId, turnId, params.model);
+      if (params.model)
+        this.translator.setTurnModel(
+          this.identity.threadId,
+          turnId,
+          params.model,
+        );
       this.sentInitialInput = true;
       this.turnHistory = true;
       this.assertOpen();
@@ -1222,12 +1560,17 @@ class RuntimeContext implements CodexContext {
         revision: this.turnRevision,
       };
     } catch (error) {
-      if (error instanceof CodexRequestRejectedError ||
-          error instanceof CodexUnsupportedMethodError) {
+      if (
+        error instanceof CodexRequestRejectedError ||
+        error instanceof CodexUnsupportedMethodError
+      ) {
         if (!this.activeTurn) {
           // The rejected turn never ran, so later usage must not use its model.
           if (params.model)
-            this.translator.restoreThreadModel(this.identity.threadId, previousThreadModel);
+            this.translator.restoreThreadModel(
+              this.identity.threadId,
+              previousThreadModel,
+            );
           this.wirePermissionLevel = previousWirePermissionLevel;
           this.state = 'idle';
           this.activeTurnPermissionLevel = undefined;
@@ -1242,8 +1585,7 @@ class RuntimeContext implements CodexContext {
   /** Report a refused live follow-up once to the event stream. */
   private emitFollowUpRejected(turnId: string): void {
     // A late rejection must not follow the turn's terminal event.
-    if (this.state === 'closed' || this.terminalTurns.has(turnId))
-      return;
+    if (this.state === 'closed' || this.terminalTurns.has(turnId)) return;
     this.emit({
       ...this.identity,
       turnId,
@@ -1273,7 +1615,7 @@ class RuntimeContext implements CodexContext {
         return false;
       }
       try {
-        if (this.profile.admitChatDispatch) {
+        if (this.requiresAdmission) {
           await this.requireChatPayer();
           if (this.activeTurn !== turnId) return false;
         }
@@ -1291,12 +1633,16 @@ class RuntimeContext implements CodexContext {
         // degradation-audit: reported - A failed steer is logged without exposing the user's text.
         this.warnDenialFeedback(
           error instanceof CodexRequestRejectedError ||
-            error instanceof CodexUnsupportedMethodError ? 'refused' : 'failed',
+            error instanceof CodexUnsupportedMethodError
+            ? 'refused'
+            : 'failed',
           kind,
         );
-        if (kind === 'user-input' &&
-            (error instanceof CodexRequestRejectedError ||
-              error instanceof CodexUnsupportedMethodError))
+        if (
+          kind === 'user-input' &&
+          (error instanceof CodexRequestRejectedError ||
+            error instanceof CodexUnsupportedMethodError)
+        )
           this.emitFollowUpRejected(turnId);
         return true;
       }
@@ -1343,7 +1689,9 @@ class RuntimeContext implements CodexContext {
       },
     };
     const signal = this.asyncQuestionSignal();
-    let response: ReturnType<NonNullable<CodexRuntimeOptions['requestUserInput']>>;
+    let response: ReturnType<
+      NonNullable<CodexRuntimeOptions['requestUserInput']>
+    >;
     try {
       response = ask(request, signal);
     } catch {
@@ -1352,35 +1700,37 @@ class RuntimeContext implements CodexContext {
       this.warnDenialFeedback('failed', 'user-input');
       return false;
     }
-    void response.then((answers) => {
-      if (signal.aborted || this.isClosed()) {
-        this.warnDenialFeedback('turn-ended', 'user-input');
-        return;
-      }
-      if (!answers) {
-        this.warnDenialFeedback('dismissed', 'user-input');
-        return;
-      }
-      const pairs = event.questions.flatMap((question, index) => {
-        const answer = answers[ids[index]]?.answers[0];
-        return answer === undefined
-          ? []
-          : [`${JSON.stringify(question.title)}=${JSON.stringify(answer)}`];
+    void response
+      .then((answers) => {
+        if (signal.aborted || this.isClosed()) {
+          this.warnDenialFeedback('turn-ended', 'user-input');
+          return;
+        }
+        if (!answers) {
+          this.warnDenialFeedback('dismissed', 'user-input');
+          return;
+        }
+        const pairs = event.questions.flatMap((question, index) => {
+          const answer = answers[ids[index]]?.answers[0];
+          return answer === undefined
+            ? []
+            : [`${JSON.stringify(question.title)}=${JSON.stringify(answer)}`];
+        });
+        if (!pairs.length) {
+          this.warnDenialFeedback('dismissed', 'user-input');
+          return;
+        }
+        const text = `User has answered your questions: ${pairs.join(', ')}. You can now continue with the user's answers in mind.`;
+        void this.deliverAsyncUserInputAnswer({
+          threadId: event.threadId,
+          turnId: event.turnId,
+          itemId: event.itemId,
+          text,
+        });
+      })
+      .catch(() => {
+        if (!signal.aborted) this.warnDenialFeedback('failed', 'user-input');
       });
-      if (!pairs.length) {
-        this.warnDenialFeedback('dismissed', 'user-input');
-        return;
-      }
-      const text = `User has answered your questions: ${pairs.join(', ')}. You can now continue with the user's answers in mind.`;
-      void this.deliverAsyncUserInputAnswer({
-        threadId: event.threadId,
-        turnId: event.turnId,
-        itemId: event.itemId,
-        text,
-      });
-    }).catch(() => {
-      if (!signal.aborted) this.warnDenialFeedback('failed', 'user-input');
-    });
     return true;
   }
 
@@ -1410,7 +1760,14 @@ class RuntimeContext implements CodexContext {
       activeTurnId !== undefined &&
       !this.terminalTurns.has(activeTurnId)
     ) {
-      if (await this.deliverDenialFeedback(answer.text, activeTurnId, 'user-input')) return;
+      if (
+        await this.deliverDenialFeedback(
+          answer.text,
+          activeTurnId,
+          'user-input',
+        )
+      )
+        return;
     }
     if (this.isClosed()) {
       this.warnDenialFeedback('turn-ended', 'user-input');
@@ -1433,40 +1790,64 @@ class RuntimeContext implements CodexContext {
     }
   }
 
-  private warnAsyncQuestion(cause: 'duplicate' | 'already-streamed' | 'card-unavailable'): void {
-    this.options.logger.warn('Codex async question used text presentation or was already presented.', {
-      code: 'codex-user-input-text-fallback', cause,
-    });
+  private warnAsyncQuestion(
+    cause: 'duplicate' | 'already-streamed' | 'card-unavailable',
+  ): void {
+    this.options.logger.warn(
+      'Codex async question used text presentation or was already presented.',
+      {
+        code: 'codex-user-input-text-fallback',
+        cause,
+      },
+    );
   }
 
   private warnDenialFeedback(
     cause: 'turn-ended' | 'refused' | 'failed' | 'dismissed',
     kind: 'denial' | 'user-input' = 'denial',
   ): void {
-    this.options.logger.warn(kind === 'denial'
-      ? 'Codex denial feedback was not delivered.'
-      : 'Codex user answer was not delivered.', {
-      code: kind === 'denial'
-        ? 'codex-denial-feedback-undelivered'
-        : 'codex-user-input-undelivered',
-      cause,
-    });
+    this.options.logger.warn(
+      kind === 'denial'
+        ? 'Codex denial feedback was not delivered.'
+        : 'Codex user answer was not delivered.',
+      {
+        code:
+          kind === 'denial'
+            ? 'codex-denial-feedback-undelivered'
+            : 'codex-user-input-undelivered',
+        cause,
+      },
+    );
   }
 
-  steer(input: CodexTurnInput, expectedTurnId?: string): Promise<CodexTurnReceipt> {
+  steer(
+    input: CodexTurnInput,
+    expectedTurnId?: string,
+  ): Promise<CodexTurnReceipt> {
     return this.serialize(async () => {
-      if (expectedTurnId && (this.state !== 'running' || this.activeTurn !== expectedTurnId))
-        throw new CodexRequestRejectedError('turn/steer', -1, 'codexTurnNoLongerActive');
+      if (
+        expectedTurnId &&
+        (this.state !== 'running' || this.activeTurn !== expectedTurnId)
+      )
+        throw new CodexRequestRejectedError(
+          'turn/steer',
+          -1,
+          'codexTurnNoLongerActive',
+        );
       if (this.state === 'idle') return this.start(input);
       if (this.state !== 'running' || !this.activeTurn)
         throw new Error('Codex turn cannot be steered');
       const activeTurnId = this.activeTurn;
       const wireInput = this.wireInput(input);
-      if (this.profile.admitChatDispatch) {
+      if (this.requiresAdmission) {
         await this.requireChatPayer();
         if (input.signal?.aborted) throw new Error('Codex turn aborted');
         if (this.activeTurn !== activeTurnId)
-          throw new CodexRequestRejectedError('turn/steer', -1, 'codexTurnNoLongerActive');
+          throw new CodexRequestRejectedError(
+            'turn/steer',
+            -1,
+            'codexTurnNoLongerActive',
+          );
       }
       try {
         const result = await this.process.request('turn/steer', {
@@ -1486,8 +1867,11 @@ class RuntimeContext implements CodexContext {
           revision: this.turnRevision,
         };
       } catch (error) {
-        if (error instanceof CodexRequestRejectedError ||
-            error instanceof CodexUnsupportedMethodError) throw error;
+        if (
+          error instanceof CodexRequestRejectedError ||
+          error instanceof CodexUnsupportedMethodError
+        )
+          throw error;
         this.onFailure();
         throw new Error('Codex steer failed');
       }
@@ -1501,8 +1885,11 @@ class RuntimeContext implements CodexContext {
     if (!signal) return;
     const abort = () => {
       void this.interrupt(turnId).catch((error: unknown) => {
-        if (!(error instanceof CodexRequestRejectedError ||
-              error instanceof CodexUnsupportedMethodError)) this.onFailure();
+        if (!(
+          error instanceof CodexRequestRejectedError ||
+          error instanceof CodexUnsupportedMethodError
+        ))
+          this.onFailure();
       });
     };
     signal.addEventListener('abort', abort, { once: true });
@@ -1527,8 +1914,10 @@ class RuntimeContext implements CodexContext {
         // An RPC acknowledgement is not proof of terminal state. Admission remains blocked.
         return true;
       } catch (error) {
-        if (error instanceof CodexRequestRejectedError ||
-            error instanceof CodexUnsupportedMethodError) {
+        if (
+          error instanceof CodexRequestRejectedError ||
+          error instanceof CodexUnsupportedMethodError
+        ) {
           clearTimeout(this.interruptTimer);
           this.interruptTimer = undefined;
           if (this.activeTurn === turnId) {
@@ -1562,6 +1951,7 @@ class RuntimeContext implements CodexContext {
         const nextIdentity: CodexThreadIdentity = Object.freeze({
           ...this.identity,
           profileFingerprint: codexProfileFingerprint({
+            providerId: this.profile.providerId,
             permissionLevel: level,
             codexSandboxMode: this.profile.codexSandboxMode,
             ...nextPolicy,
@@ -1583,19 +1973,21 @@ class RuntimeContext implements CodexContext {
         if (this.ephemeral) {
           applySettings();
         } else {
-          this.persistence = this.options.store.persist(nextIdentity).then(async () => {
-            if (this.isClosed()) {
-              try {
-                await this.options.store.markInactive(nextIdentity);
-              } catch {
-                this.options.logger.error(
-                  'Codex identity could not be marked inactive',
-                );
+          this.persistence = this.options.store
+            .persist(nextIdentity)
+            .then(async () => {
+              if (this.isClosed()) {
+                try {
+                  await this.options.store.markInactive(nextIdentity);
+                } catch {
+                  this.options.logger.error(
+                    'Codex identity could not be marked inactive',
+                  );
+                }
+                throw new Error('Codex context closed');
               }
-              throw new Error('Codex context closed');
-            }
-            applySettings();
-          });
+              applySettings();
+            });
           await this.persistence;
           if (this.isClosed()) throw new Error('Codex context closed');
         }
@@ -1613,32 +2005,93 @@ class RuntimeContext implements CodexContext {
     });
   }
 
+  private get requiresAdmission(): boolean {
+    return (
+      this.profile.providerId === 'codex-api' ||
+      !!this.profile.admitChatDispatch
+    );
+  }
+
   private async requireChatPayer(): Promise<void> {
     const { normalizedHome, providerId, admitChatDispatch } = this.profile;
+    if (providerId === 'codex-api') {
+      // Before start/resume only the host and initialized child can be checked.
+      const admitted =
+        this.state === 'opening'
+          ? await this.admitApiDispatch(true)
+          : (await this.readBillingMode()) === 'api-key';
+      if (admitted && !this.isClosed()) return;
+      this.onFailure();
+      throw new CodexApiOpenError('codexApiKeyUnavailable');
+    }
     let admitted = false;
     try {
       // Probe the actual child first. A transition during the probe must
       // still be refused by the host immediately before submitting.
       const mode = await this.readBillingMode();
-      const matches = (providerId === 'codex-api' && mode === 'api-key') ||
-        (providerId === 'openai-codex' && mode === 'subscription');
+      const matches = providerId === 'openai-codex' && mode === 'subscription';
       if (matches && admitChatDispatch && !this.isClosed())
         admitted = await admitChatDispatch(normalizedHome, providerId);
     } catch {
       // Never propagate account probe or admission diagnostics to chat.
     }
     const identity = this.committedIdentity;
-    if (admitted && !this.isClosed() && this.process.verifiedCodexHome === normalizedHome &&
-        (identity ? identity.processGeneration === this.generation &&
-          identity.normalizedHome === normalizedHome && identity.providerId === providerId
-          : this.state === 'opening')) return;
+    if (
+      admitted &&
+      !this.isClosed() &&
+      this.process.verifiedCodexHome === normalizedHome &&
+      (identity
+        ? identity.processGeneration === this.generation &&
+          identity.normalizedHome === normalizedHome &&
+          identity.providerId === providerId
+        : this.state === 'opening')
+    )
+      return;
     this.onFailure();
     throw new Error('Codex account unavailable for the selected connection.');
   }
 
+  private async admitApiDispatch(opening: boolean): Promise<boolean> {
+    const { normalizedHome, providerId, admitChatDispatch } = this.profile;
+    const current = () => {
+      if (this.isClosed() || this.process.verifiedCodexHome !== normalizedHome)
+        return false;
+      if (opening) return this.state === 'opening' && !this.committedIdentity;
+      const identity = this.committedIdentity;
+      return (
+        this.state !== 'opening' &&
+        this.verifiedModelProvider === 'ptah-api' &&
+        identity?.processGeneration === this.generation &&
+        identity.normalizedHome === normalizedHome &&
+        identity.providerId === providerId &&
+        identity.apiTransport === 'env-key'
+      );
+    };
+    try {
+      return (
+        !!admitChatDispatch &&
+        current() &&
+        (await admitChatDispatch(normalizedHome, providerId)) &&
+        current()
+      );
+    } catch {
+      // degradation-audit: reported - host errors may include private data; they are treated as revocation.
+      // Host errors may include sensitive details. Treat them as revocation.
+      return false;
+    }
+  }
+
   async readBillingMode(): Promise<'api-key' | 'subscription' | 'unknown'> {
+    if (this.profile?.providerId === 'codex-api') {
+      if (await this.admitApiDispatch(false)) return 'api-key';
+      if (this.state !== 'opening') this.onFailure();
+      return 'unknown';
+    }
     const { account } = await this.process.request(
-      'account/read', { refreshToken: false }, 10_000, { timeoutScope: 'request' },
+      'account/read',
+      { refreshToken: false },
+      10_000,
+      { timeoutScope: 'request' },
     );
     if (account?.type === 'apiKey') return 'api-key';
     if (account?.type === 'chatgpt') return 'subscription';
@@ -1665,14 +2118,18 @@ class RuntimeContext implements CodexContext {
               displayName: model.displayName || model.model,
               description: model.description,
               isDefault: model.isDefault ?? false,
-              ...(model.supportedReasoningEfforts === undefined ? {} : {
-                supportedEfforts: model.supportedReasoningEfforts.map(
-                  (effort) => effort.reasoningEffort,
-                ),
-              }),
-              ...(model.defaultReasoningEffort === undefined ? {} : {
-                defaultEffort: model.defaultReasoningEffort,
-              }),
+              ...(model.supportedReasoningEfforts === undefined
+                ? {}
+                : {
+                    supportedEfforts: model.supportedReasoningEfforts.map(
+                      (effort) => effort.reasoningEffort,
+                    ),
+                  }),
+              ...(model.defaultReasoningEffort === undefined
+                ? {}
+                : {
+                    defaultEffort: model.defaultReasoningEffort,
+                  }),
             })),
           );
           if (result.nextCursor == null) return models;
@@ -1699,7 +2156,7 @@ class RuntimeContext implements CodexContext {
     this.compacting = this.serialize(async () => {
       if (this.state !== 'idle')
         throw new Error('Codex compaction requires an idle context');
-      if (this.profile.admitChatDispatch) await this.requireChatPayer();
+      if (this.requiresAdmission) await this.requireChatPayer();
       const completed = new Promise<void>((resolve) => {
         this.finishCompact = resolve;
       });
@@ -1711,8 +2168,11 @@ class RuntimeContext implements CodexContext {
         await completed;
         this.assertOpen();
       } catch (error) {
-        if (error instanceof CodexRequestRejectedError ||
-            error instanceof CodexUnsupportedMethodError) throw error;
+        if (
+          error instanceof CodexRequestRejectedError ||
+          error instanceof CodexUnsupportedMethodError
+        )
+          throw error;
         this.onFailure();
         throw new Error('Codex compaction failed');
       } finally {

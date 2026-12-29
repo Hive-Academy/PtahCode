@@ -667,7 +667,6 @@ const NATIVE_STATE_LOOKS: Readonly<
 const NATIVE_ACTION_LABELS: Readonly<
   Partial<Record<ConnectionCardAction, string>>
 > = {
-  'activate-key': 'Activate key',
   'save-key': 'Save key',
   'add-key': 'Add key',
   'replace-key': 'Replace key',
@@ -812,239 +811,53 @@ function nativeCard(
   };
 }
 
-/** What `ptah-sibling-key-hint` needs; the component supplies its variant. */
 export interface CodexApiCardInput extends NativeApiCardInput {
-  readonly codexHome?: CodexHomeSnapshot;
-  /** Keep check evidence tied to the account and slot it actually probed. */
+  /** The parent filters checks by the Ptah key revision before passing them to either view. */
   readonly check?: {
     readonly revision: number;
     readonly checking: boolean;
     readonly lastCheck: ConnectionCheckRecord | null;
   };
+  /** Legacy drawer inputs. Neither determines the API connection state. */
+  readonly codexHome?: CodexHomeSnapshot;
   readonly command?: Pick<CodexCommandResult, 'codexHome' | 'activation'>;
-  /** Time of consent E, when observed by this renderer. */
-  readonly confirmedAt?: string;
 }
 
-const INACTIVE_KEY: NativeStateLook = {
-  statusText: 'Key not active',
-  dot: MUTED_DOT,
-  tone: 'neutral',
-  spine: false,
-  action: 'activate-key',
-  pickerReason: 'Activate the key first',
-};
-
-/**
- * `homeAccount: 'homeMissing'` / `reason: 'home-missing'` (`CodexHomeAuthService.kind`/`reconcile`):
- * the Codex home directory does not exist yet.
- */
-function isCodexHomeMissing(home: CodexHomeSnapshot): boolean {
-  return home.homeAccount === 'homeMissing' || home.reason === 'home-missing';
-}
-
-/** §6.2. Only the current host observation can establish either API binding. */
 export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardState {
-  const home = input.codexHome;
-  const saved = input.keyStatus === 'saved';
-  const hint = saved && /^•••• \S{4}$/u.test(input.keyHint ?? '') ? input.keyHint : null;
-  const savedKey: NativeCredential = { key: 'saved', hint, payer: false, inactive: false };
-  const stored = saved
-    ? savedKey
-    : input.keyStatus === 'unreadable'
-      ? UNREADABLE_KEY
-      : input.keyStatus === 'unavailable'
-        ? UNAVAILABLE_KEY
-        : NO_KEY;
-  const check = home && input.check?.revision === home.revision ? input.check : undefined;
-  const record = check?.lastCheck;
-  const last =
-    record?.codexHome && record.codexHome.revision !== home?.revision ? null : record;
-  const previous =
-    last?.status === 'verified'
-      ? `Checked${elapsed(last.checkedAt, input.now)}`
-      : last?.reason === 'credential-rejected'
-        ? 'Failed: OpenAI rejected the key'
-        : last?.reason === 'timeout'
-          ? 'Timed out'
-          : last
-            ? 'The check did not complete'
-            : 'Never';
   const looks = NATIVE_STATE_LOOKS;
   const row = (
-    state: NativeCardStateKind,
-    look: NativeStateLook,
+    state: GeminiStateKind,
     credential: NativeCredential,
-    time: string,
-  ) =>
-    nativeCard(
-      input,
-      state,
-      look,
-      credential,
-      time,
-      input.isDriver && look.pickerReason !== null && state !== 'host-unsupported',
-    );
-  const ready = (
-    state: 'connected' | 'api-active-confirmed',
-    credential: NativeCredential,
-    time: string,
-  ) =>
-    input.isDriver
-      ? row('active', looks.active, credential, time)
-      : row(
-          state,
-          state === 'connected'
-            ? looks.connected
-            : { ...looks.connected, statusText: 'Using active account' },
-          credential,
-          time,
-        );
+    lastCheck: string,
+    look = looks[state],
+  ) => nativeCard(input, state, look, credential, lastCheck,
+    input.isDriver && BLOCKING_STATES.has(state));
 
   if (!input.hostSupported)
-    return row('host-unsupported', looks.disabled, { ...NO_KEY, key: 'hidden' }, '—');
-  if (home?.busy)
-    return row(
-      'activating',
-      {
-        ...looks.checking,
-        statusText: 'Switching home…',
-        pickerReason: 'Switching home…',
-      },
-      stored,
-      '—',
-    );
-  if (input.keyStatus === 'unreadable' || home?.reason === 'slot')
-    return row(
-      'key-unreadable',
-      looks['key-unreadable'],
-      UNREADABLE_KEY,
-      previous,
-    );
-  if (input.keyStatus === 'unavailable')
-    return row(
-      'check-unavailable',
-      looks['check-unavailable'],
-      UNAVAILABLE_KEY,
-      '—',
-    );
-  if (home && !home.installed)
-    return row(
-      'not-installed',
-      { ...looks['not-installed'], pickerReason: 'Install Codex' },
-      stored,
-      'Codex not found',
-    );
-  // A missing Codex home is a neutral first-run state. A saved key still needs a check,
-  // and the real usage count includes assignments that do not depend on the Codex home.
-  if (home && isCodexHomeMissing(home))
-    return nativeCard(
-      input,
-      saved ? 'not-checked' : 'needs-key',
-      saved
-        ? { ...looks['not-checked'], pickerReason: 'Check connection' }
-        : looks['needs-key'],
-      stored,
-      '—',
-      input.isDriver,
-    );
-  if (
-    !home ||
-    home.homeAccount === 'unknown' ||
-    home.reason === 'stale' ||
-    home.reason === 'unknown' ||
-    !Number.isSafeInteger(home.revision) ||
-    home.revision < 0
-  )
-    return row('home-unknown', looks['check-failed'], stored, 'Could not read the Codex home');
+    return nativeCard(input, 'host-unsupported', looks.disabled, { ...NO_KEY, key: 'hidden' }, '—', false);
+  if (input.keyStatus === 'unreadable') return row('key-unreadable', UNREADABLE_KEY, '—');
+  if (input.keyStatus === 'unavailable') return row('check-unavailable', UNAVAILABLE_KEY, '—');
+  if (input.keyStatus === 'missing') return row('needs-key', NO_KEY, '—');
 
-  const api = home.homeAccount === 'apiKey';
-  const confirmed = api && !saved && home.activeAccountConfirmed;
-  const activated = api && saved && home.ptahActivated;
-  const external: NativeCredential = { ...NO_KEY, key: 'external', payer: true };
-  const paid: NativeCredential = { ...savedKey, payer: true };
-  const command = input.command;
-  if (home.reason === 'storage')
-    return row(
-      'check-failed',
-      looks['check-failed'],
-      stored,
-      'Could not read the Codex activation state',
-    );
-  if (saved && last?.reason === 'credential-rejected')
-    return row(
-      'credential-rejected',
-      looks['credential-rejected'],
-      savedKey,
-      previous,
-    );
-  if (
-    saved &&
-    command?.codexHome.revision === home.revision &&
-    (command.activation === 'failed' || command.activation === 'unconfirmed')
-  )
-    return row(
-      'activation-failed',
-      {
-        ...looks['check-failed'],
-        statusText: 'Activation failed',
-        pickerReason: 'Activation failed',
-      },
-      savedKey,
-      'Failed: Codex could not switch to this key',
-    );
-  if (activated || confirmed) {
-    const credential = confirmed ? external : paid;
-    const time = input.confirmedAt
-      ? `Confirmed${elapsed(input.confirmedAt, input.now)}`
-      : 'Confirmed';
-    if (last?.status === 'failed')
-      return row('check-failed', looks['check-failed'], credential, previous);
-    if (check?.checking)
-      return row('checking', looks.checking, credential, confirmed ? time : previous);
-    if (confirmed) return ready('api-active-confirmed', external, time);
-    if (last?.status === 'verified') return ready('connected', paid, previous);
-    return row(
-      'not-checked',
-      { ...looks['not-checked'], pickerReason: 'Check connection' },
-      paid,
-      previous,
-    );
-  }
-  if (api && !saved)
-    return row(
-      'api-active-unsaved',
-      {
-        ...looks['needs-key'],
-        statusText: 'Key active, not saved in Ptah',
-        statesKeyAbsence: false,
-        action: 'save-key',
-        pickerReason: 'Save a key or confirm the active account',
-      },
-      external,
-      'Home uses an API key',
-    );
-  const signedOut = home.homeAccount === 'signedOut';
-  const signedOutText = 'Codex home is signed out';
-  if (!saved)
-    return nativeCard(
-      { ...input, usedByCount: 0 },
-      signedOut ? 'home-signed-out' : 'needs-key',
-      looks['needs-key'],
-      stored,
-      signedOut ? signedOutText : '—',
-      input.isDriver,
-    );
-  return row(
-    signedOut ? 'home-signed-out' : api ? 'home-other-account' : 'key-inactive',
-    INACTIVE_KEY,
-    { ...savedKey, inactive: true },
-    signedOut
-      ? signedOutText
-      : api
-        ? 'Home uses another API account'
-        : 'Home signed in with ChatGPT',
-  );
+  const saved: NativeCredential = {
+    key: 'saved',
+    hint: /^•••• \S{4}$/u.test(input.keyHint ?? '') ? input.keyHint : null,
+    payer: true,
+    inactive: false,
+  };
+  if (input.check?.checking) return row('checking', saved, '—');
+  const last = input.check?.lastCheck;
+  if (!last || last.reason === 'cancelled' || last.reason === 'no-stored-credential')
+    return row('not-checked', saved, 'Never');
+  if (last.reason === 'credential-rejected')
+    return row('credential-rejected', { ...saved, payer: false }, 'OpenAI rejected the key.');
+  if (last.reason === 'not-installed')
+    return row('not-installed', saved, 'Codex not found', {
+      ...looks['not-installed'], pickerReason: 'Install Codex',
+    });
+  if (last.status === 'verified')
+    return row(input.isDriver ? 'active' : 'connected', saved, `Checked${elapsed(last.checkedAt, input.now)}`);
+  return row('check-failed', saved, last.reason === 'timeout' ? 'Timed out' : 'The check did not complete.');
 }
 
 export interface SiblingKeyHint {

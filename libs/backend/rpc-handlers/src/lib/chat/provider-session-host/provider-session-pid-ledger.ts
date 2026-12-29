@@ -1,9 +1,9 @@
-import type { ProviderSessionProfileId } from '@ptah-extension/shared';
+import type { ExternalProviderSessionProfileId } from '@ptah-extension/shared';
 
 /** One live provider-session process, as the crash sweep needs it. */
 export interface ProviderSessionPidEntry {
   readonly pid: number;
-  readonly profile: ProviderSessionProfileId;
+  readonly profile: ExternalProviderSessionProfileId;
   /** Epoch milliseconds when the pool recorded the process. */
   readonly startedAt: number;
   /**

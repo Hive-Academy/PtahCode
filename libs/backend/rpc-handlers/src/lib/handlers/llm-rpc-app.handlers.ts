@@ -38,6 +38,7 @@ import {
   nativeApiProviderIdForSlot,
   normalizeAuthMethod,
   providerSessionNativeRuntimeRequiredMessage,
+  UNSLOTH_PROVIDER_ENTRY,
   validateProviderBaseUrl,
 } from '@ptah-extension/shared';
 import type { IModelDiscovery } from '@ptah-extension/platform-core';
@@ -214,7 +215,10 @@ function providerSessionRefusal(
   provider: string | undefined,
 ): { success: false; error: string } | null {
   return provider && isProviderSessionProviderId(provider)
-    ? { success: false, error: providerSessionNativeRuntimeRequiredMessage(provider) }
+    ? {
+        success: false,
+        error: providerSessionNativeRuntimeRequiredMessage(provider),
+      }
     : null;
 }
 
@@ -382,7 +386,10 @@ export class LlmRpcHandlers {
                   entry.id === ANTHROPIC_DIRECT_PROVIDER_ID
                     ? await this.authSecrets.hasCredential('apiKey')
                     : await this.authSecrets.hasProviderKey(entry.id);
-                hasApiKey = !!legacyStored || sdkStored;
+                // Only the secrets service knows the address of the Unsloth key.
+                hasApiKey =
+                  sdkStored ||
+                  (!!legacyStored && entry.id !== UNSLOTH_PROVIDER_ENTRY.id);
               }
 
               return {
@@ -518,7 +525,9 @@ export class LlmRpcHandlers {
     const configManager = this.getConfigManager();
     const direct = provider === ANTHROPIC_DIRECT_PROVIDER_ID;
     const method = direct ? 'apiKey' : 'thirdParty';
-    const previousMethod = normalizeAuthMethod(configManager.get<string>('authMethod'));
+    const previousMethod = normalizeAuthMethod(
+      configManager.get<string>('authMethod'),
+    );
     if (direct) {
       await this.authSecrets.setCredential('apiKey', key);
     } else {
@@ -526,7 +535,8 @@ export class LlmRpcHandlers {
     }
     this.connectionChecks.clear(provider);
     await configManager.set('authMethod', method);
-    if (previousMethod !== method) this.connectionChecks.clearClaudeConnections();
+    if (previousMethod !== method)
+      this.connectionChecks.clearClaudeConnections();
     if (!direct) await configManager.set('anthropicProviderId', provider);
   }
 

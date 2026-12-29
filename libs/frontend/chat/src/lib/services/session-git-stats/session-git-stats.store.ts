@@ -6,20 +6,18 @@ import {
   effect,
   untracked,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import type { TabState } from '@ptah-extension/chat-types';
 import { sameGitState, type CompactGitState } from '@ptah-extension/chat-ui';
 import {
   VSCodeService,
-  LoggingService,
   UnavailableGitRootsStore,
   rpcCall,
   type MessageHandler,
 } from '@ptah-extension/core';
 import {
-  GIT_ROOT_MISSING_MESSAGE,
   GIT_ROOT_PROBE_FAILED_MESSAGE,
-  GIT_ROOT_UNAVAILABLE_MESSAGE,
   MESSAGE_TYPES,
   resolveSessionWorkingRoot,
   type GitInfoResult,
@@ -32,7 +30,6 @@ const DEBOUNCE_MS = 1_000;
 const FRESHNESS_MS = 5_000;
 const RPC_TIMEOUT_MS = 75_000;
 const TIMEOUT_BACKOFF_MS = 30_000;
-const MISSING_REPROBE_MS = 180_000;
 
 /**
  * The store's git state: the card-facing `CompactGitState` whose `known`
@@ -142,7 +139,6 @@ interface RootEntry {
   inFlight: boolean;
   rerun: boolean;
   backoffUntil?: number;
-  unavailable?: boolean;
   latest?: GitInfoResult;
   explicit?: boolean;
 }
@@ -178,11 +174,7 @@ export class SessionGitStatsStore implements MessageHandler {
   private readonly vscode = inject(VSCodeService);
   private readonly unavailableRoots = inject(UnavailableGitRootsStore);
   private readonly tabManager = inject(TabManagerService);
-  private readonly logger = inject(LoggingService);
   private readonly entries = new Map<string, RootEntry>();
-  /** Missing roots remain quiet across a release/re-track of the same session. */
-  private readonly missingSessions = new Map<string, { sessionId: string | null; retryAfter: number }>();
-  private readonly loggedMissingRoots = new Set<string>();
   private readonly pendingRoots = new Set<string>();
   private readonly queue: RootEntry[] = [];
   private readonly states = signal<ReadonlyMap<string, SessionGitState>>(
@@ -198,11 +190,20 @@ export class SessionGitStatsStore implements MessageHandler {
   ] as const;
 
   constructor() {
+    this.unavailableRoots.resumed$.pipe(takeUntilDestroyed()).subscribe((path) => {
+      const entry = this.entries.get(normalizeWorkspaceRoot(path));
+      if (!entry) return;
+      entry.backoffUntil = undefined;
+      entry.readAt = 0;
+      this.request(entry, true);
+    });
     effect(() => {
       this.tabManager.activeTabSessionId?.();
       untracked(() => {
         for (const entry of this.entries.values()) {
-          if (this.isVisible(entry) && (entry.readAt === 0 || Date.now() - entry.readAt >= FRESHNESS_MS)) this.request(entry, false);
+          if (this.isVisible(entry) && (entry.readAt === 0 || Date.now() - entry.readAt >= FRESHNESS_MS)) {
+            this.request(entry, false);
+          }
         }
       });
     });
@@ -218,8 +219,6 @@ export class SessionGitStatsStore implements MessageHandler {
         if (entry.timer !== null) clearTimeout(entry.timer);
       }
       this.entries.clear();
-      this.missingSessions.clear();
-      this.loggedMissingRoots.clear();
       this.pendingRoots.clear();
       this.queue.length = 0;
       this.states.set(new Map());
@@ -230,9 +229,6 @@ export class SessionGitStatsStore implements MessageHandler {
     const key = normalizeWorkspaceRoot(root);
     let entry = this.entries.get(key);
     if (!entry) {
-      const sessionId = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ?? null;
-      const missingFor = this.missingSessions.get(key);
-      if (missingFor && (missingFor.sessionId !== sessionId || Date.now() >= missingFor.retryAfter)) this.missingSessions.delete(key);
       entry = {
         root,
         tabs: new Map(),
@@ -242,18 +238,11 @@ export class SessionGitStatsStore implements MessageHandler {
         queued: false,
         inFlight: false,
         rerun: false,
-        unavailable: this.missingSessions.has(key),
       };
       this.entries.set(key, entry);
     }
     entry.tabs.set(tabId, (entry.tabs.get(tabId) ?? 0) + 1);
-    if (entry.readAt === 0 && !entry.unavailable && !this.pendingRoots.has(key)) this.request(entry, false);
-    const trackedSession = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ?? null;
-    if (entry.unavailable && this.missingSessions.get(key)?.sessionId !== trackedSession) {
-      this.missingSessions.delete(key);
-      entry.unavailable = false;
-      this.request(entry, true);
-    }
+    if (entry.readAt === 0 && !this.pendingRoots.has(key)) this.request(entry, false);
     const captured = entry;
     return () => {
       if (this.entries.get(key) !== captured) return;
@@ -290,8 +279,13 @@ export class SessionGitStatsStore implements MessageHandler {
   private isVisible(entry: RootEntry): boolean {
     if (document.visibilityState === 'hidden') return false;
     const active = this.tabManager.activeTabSessionId?.();
-    if (!active) return true;
-    return [...entry.tabs.keys()].some((id) => this.tabManager.findTabByIdAcrossWorkspaces(id)?.tab.claudeSessionId === active);
+    return !active || this.hasSession(entry, active);
+  }
+
+  private hasSession(entry: RootEntry, session: string): boolean {
+    return [...entry.tabs.keys()].some(
+      (id) => this.tabManager.findTabByIdAcrossWorkspaces(id)?.tab.claudeSessionId === session,
+    );
   }
 
   handleMessage(message: { type: string; payload?: unknown }): void {
@@ -304,9 +298,10 @@ export class SessionGitStatsStore implements MessageHandler {
           : this.vscode.config().workspaceRoot;
       const entry = this.entries.get(normalizeWorkspaceRoot(root ?? ''));
       if (!entry) return;
-      entry.unavailable = false;
-      this.missingSessions.delete(normalizeWorkspaceRoot(entry.root));
-      this.loggedMissingRoots.delete(normalizeWorkspaceRoot(entry.root));
+      if (this.unavailableRoots.isPaused(entry.root)) {
+        if (!isGitInfo(payload) || !payload.isGitRepo || payload.statusUnavailable) return;
+        this.unavailableRoots.clear(entry.root);
+      }
       entry.backoffUntil = undefined;
       entry.generation++;
       entry.rerun = false;
@@ -343,9 +338,9 @@ export class SessionGitStatsStore implements MessageHandler {
   }
 
   private request(entry: RootEntry, forced: boolean, explicit = false): void {
+    if (untracked(() => this.unavailableRoots.isPaused(entry.root))) return;
     if (explicit) entry.explicit = true;
     if (!explicit && !this.isVisible(entry)) return;
-    if (entry.unavailable && !explicit) return;
     if (this.pendingRoots.has(normalizeWorkspaceRoot(entry.root)) && !entry.inFlight) return;
     if (!explicit && (entry.backoffUntil ?? 0) > Date.now()) return;
     if (!forced && Date.now() - entry.readAt < FRESHNESS_MS) return;
@@ -385,7 +380,7 @@ export class SessionGitStatsStore implements MessageHandler {
       entry.queued = false;
       if (this.entries.get(normalizeWorkspaceRoot(entry.root)) !== entry)
         continue;
-      if ((entry.unavailable || !this.isVisible(entry)) && !entry.explicit) continue;
+      if (this.unavailableRoots.isPaused(entry.root) || (!this.isVisible(entry) && !entry.explicit)) continue;
       entry.explicit = false;
       void this.read(entry);
     }
@@ -408,37 +403,23 @@ export class SessionGitStatsStore implements MessageHandler {
         entry.generation === generation
       ) {
         if (result.success && isGitInfo(result.data)) {
-          entry.unavailable = false;
-          this.missingSessions.delete(normalizeWorkspaceRoot(entry.root));
+          if (this.unavailableRoots.isPaused(entry.root)) return;
           entry.latest = result.data;
-          this.loggedMissingRoots.delete(normalizeWorkspaceRoot(entry.root));
           this.unavailableRoots.clear(entry.root);
           entry.backoffUntil = undefined;
           if (result.data.statusUnavailable) this.markFailed(entry, 'unavailable');
           else this.setState(entry, toState(result.data));
         } else {
-          if (result.error === GIT_ROOT_MISSING_MESSAGE) {
-            const key = normalizeWorkspaceRoot(entry.root);
-            if (!this.loggedMissingRoots.has(key)) {
-              this.loggedMissingRoots.add(key);
-              this.logger.warn(LOG_PREFIX, 'Git read failed.', result.error);
-            }
-            const tabId = [...entry.tabs.keys()].at(-1);
-            this.missingSessions.set(key, {
-              sessionId: tabId === undefined ? null : this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ?? null,
-              retryAfter: Date.now() + MISSING_REPROBE_MS,
-            });
-            entry.unavailable = true;
-            this.unavailableRoots.mark(entry.root);
+          if (
+            this.unavailableRoots.isPaused(entry.root) ||
+            this.unavailableRoots.pauseIfUnavailable(entry.root, result)
+          ) {
             this.markFailed(entry, 'unavailable');
             entry.readAt = Date.now();
             return;
           }
           console.warn(`${LOG_PREFIX} Git read failed.`, result.error);
-          if (result.error === GIT_ROOT_UNAVAILABLE_MESSAGE) {
-            this.unavailableRoots.mark(entry.root);
-          }
-          if (result.error === GIT_ROOT_PROBE_FAILED_MESSAGE) {
+          if (result.errorCode === 'GIT_ROOT_PROBE_FAILED' || result.error === GIT_ROOT_PROBE_FAILED_MESSAGE) {
             entry.backoffUntil = Date.now() + TIMEOUT_BACKOFF_MS;
             entry.readAt = Date.now();
             this.markFailed(entry);
@@ -469,7 +450,7 @@ export class SessionGitStatsStore implements MessageHandler {
       this.pendingRoots.delete(key);
       this.activeReads--;
       const replacement = this.entries.get(key);
-      if (replacement && replacement !== entry && !replacement.unavailable) {
+      if (replacement && replacement !== entry) {
         this.request(replacement, true);
       }
       if (

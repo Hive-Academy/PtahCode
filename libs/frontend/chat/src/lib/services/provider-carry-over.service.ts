@@ -37,7 +37,9 @@
  * for a tab still on the refused session is the expired launch's and is
  * aborted; one for a tab that started a new chat binds as usual.
  *
- * The renderer never holds transcript text: the host reads and renders it.
+ * The host reads and renders the transcript. A launch also sends the prose the
+ * tab shows (`carry-over-visible-turns.ts`); the host uses it only when its own
+ * read of the old chat fails. This service stores no transcript text.
  * The launch path (offer check, both triggers, the launch RPC) lives in
  * `provider-carry-over-launch.ts`, loaded with a dynamic `import()` on first
  * use so it stays out of the initial bundle; this file keeps the state and
@@ -63,12 +65,11 @@ import {
   type AuthRequiredBanner,
   type AuthRequiredBannerOrigin,
 } from '@ptah-extension/core';
-import {
-  CARRY_OVER_LATE_RESOLUTION_MS,
-  type SessionId,
-} from '@ptah-extension/shared';
+import type { SessionId } from '@ptah-extension/shared';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { ActionBannerService } from './action-banner.service';
+import { PromptDeliveryStore } from './prompt-delivery.store';
+import type { CarryOverVisibleTurns } from './carry-over-visible-turns';
 
 /** Cap on the `/compact` eligibility check before today's path runs. */
 export const CARRY_OVER_CHECK_TIMEOUT_MS = 5_000;
@@ -98,16 +99,32 @@ export const CARRY_OVER_START_FAILED_TEXT =
 /** Notice when an indeterminate launch was released after the deadline. */
 export const CARRY_OVER_EXPIRED_TEXT = "The new chat didn't start. Try again.";
 
-/** Notice when the host refused the launch while an earlier one may start. */
+/** The host refused: the old chat runs a turn, or an earlier launch may start. */
 export const CARRY_OVER_IN_FLIGHT_TEXT =
-  'The previous new chat may still be starting. Try again in a moment.';
+  'This chat is still working, or an earlier new chat is still starting. Wait until it is complete, then try again.';
+
+/** Added to the notice when the new chat does not hold the whole old chat. */
+export const CARRY_OVER_PARTIAL_HISTORY_TEXT =
+  'Some older messages remain only in the original conversation.';
+
+/** The same place in the notice while the host has not answered. */
+export const CARRY_OVER_UNKNOWN_HISTORY_TEXT =
+  'Some older messages may remain only in the original conversation.';
 
 /** The one-line notice shown after the new chat is bound (AC 4.3, 8.4). */
-export function carryOverNotice(providerName: string): string {
+export function carryOverNotice(
+  providerName: string,
+  historyComplete: boolean | null,
+): string {
   return (
     `Continued with ${providerName} in a new chat from a summary of this ` +
     `conversation. The original conversation is unchanged. This ` +
-    `conversation's text was sent to ${providerName}.`
+    `conversation's text was sent to ${providerName}.` +
+    (historyComplete === null
+      ? ` ${CARRY_OVER_UNKNOWN_HISTORY_TEXT}`
+      : historyComplete
+        ? ''
+        : ` ${CARRY_OVER_PARTIAL_HISTORY_TEXT}`)
   );
 }
 
@@ -127,6 +144,16 @@ export interface CarryOverCompactOrigin {
   readonly tabId: string;
   readonly workspacePath: string;
   readonly name?: string;
+  /**
+   * The tab's prose, captured by a caller that changes the provider before
+   * the launch. Absent: the launch reads it from the tab.
+   */
+  readonly visibleTurns?: CarryOverVisibleTurns;
+  /**
+   * Asked after the eligibility check. False (new work started in the chat
+   * during the check) answers `'busy'` and launches nothing.
+   */
+  readonly canLaunch?: () => boolean;
 }
 
 /** Result of a launch, shaped like `SendOutcome`. */
@@ -161,6 +188,8 @@ export interface PendingCarryOver {
   readonly bannerProviderId: string | null;
   /** The owning banner's error code, or null when no banner owns this launch. */
   readonly bannerErrorCode: AuthRequiredBanner['errorCode'] | null;
+  /** The provider the new chat runs on; stored on the tab once it is bound. */
+  readonly providerId: string;
   readonly providerName: string;
   readonly trigger: 'button' | 'compact';
   /**
@@ -168,6 +197,11 @@ export interface PendingCarryOver {
    * at most `CARRY_OVER_RESOLUTION_DEADLINE_MS`.
    */
   readonly rpcSettled: boolean;
+  /**
+   * Whether the new chat has the whole old one, as the host said. Null until
+   * it answers, and for good when its answer is lost.
+   */
+  readonly historyComplete: boolean | null;
 }
 
 /**
@@ -198,6 +232,8 @@ export interface CarryOverLaunchContext {
   readonly pending: Signal<ReadonlyMap<string, PendingCarryOver>>;
   readonly recoveryTimers: Map<string, ReturnType<typeof setTimeout>>;
   readonly expired: Map<string, ExpiredCarryOver>;
+  /** False for a prompt the backend never accepted. */
+  isDelivered(messageId: string): boolean;
   isPending(tabId: string): boolean;
   isBusy(sessionId: string): boolean;
   setPending(tabId: string, entry: PendingCarryOver): void;
@@ -234,11 +270,14 @@ export class ProviderCarryOverService implements OnDestroy {
   private readonly authState = inject(AuthStateService);
   private readonly tabs = inject(TabManagerService);
   private readonly actionBanner = inject(ActionBannerService);
+  private readonly delivery = inject(PromptDeliveryStore);
 
   private readonly _offer = signal<CarryOverOffer | null>(null);
   private readonly _pending = signal<ReadonlyMap<string, PendingCarryOver>>(
     new Map(),
   );
+  /** Tabs with a provider switch in progress, before its launch is pending. */
+  private readonly switching = signal<ReadonlySet<string>>(new Set());
   /** Deadline of a tab's unresolved launch (Finding 2, R2). */
   private readonly recoveryTimers = new Map<
     string,
@@ -257,6 +296,7 @@ export class ProviderCarryOverService implements OnDestroy {
     pending: this._pending,
     recoveryTimers: this.recoveryTimers,
     expired: this.expired,
+    isDelivered: (messageId) => this.delivery.isDelivered(messageId),
     isPending: (tabId) => this.isPending(tabId),
     isBusy: (sessionId) => this.isBusy(sessionId),
     setPending: (tabId, entry) => this.setPending(tabId, entry),
@@ -278,7 +318,26 @@ export class ProviderCarryOverService implements OnDestroy {
       : null;
   });
 
-  /** Whether a carry-over holds this tab (sends and launches are refused). */
+  /**
+   * Whether the tab moves to a new chat: a provider switch or a carry-over
+   * holds it. Every send to the tab is refused with `CARRY_OVER_BUSY_TEXT`.
+   */
+  holdsSends(tabId: string): boolean {
+    return this.isPending(tabId) || this.switching().has(tabId);
+  }
+
+  /** Set by `ProviderSwitchService` only, which is not in the initial bundle. */
+  setSwitching(tabId: string, active: boolean): void {
+    if (this.switching().has(tabId) === active) return;
+    this.switching.update((current) => {
+      const next = new Set(current);
+      if (active) next.add(tabId);
+      else next.delete(tabId);
+      return next;
+    });
+  }
+
+  /** Whether a carry-over launch holds this tab. */
   isPending(tabId: string): boolean {
     return this._pending().has(tabId);
   }
@@ -423,12 +482,19 @@ export class ProviderCarryOverService implements OnDestroy {
     const entry = this._pending().get(tabId);
     if (!entry) return;
     this.deletePending(tabId, entry);
+    // The attach keeps the old chat's stored provider on the tab. Replace it,
+    // or the new chat would be taken for one of the old provider.
+    const bound =
+      this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId;
+    if (bound && bound !== entry.sessionId) {
+      this.tabs.setSessionProvider(tabId, bound, entry.providerId);
+    }
     if (entry.generation !== null) {
       this.authState.clearAuthRequiredBanner(entry.generation);
       this.clearOffer(entry.generation);
     }
     this.actionBanner.showInfo(
-      carryOverNotice(entry.providerName),
+      carryOverNotice(entry.providerName, entry.historyComplete),
       tabId,
       CARRY_OVER_NOTICE_MS,
     );

@@ -23,6 +23,7 @@ export interface SessionChildSettings {
   readonly runtimeWarnLeadMinutes: number;
   readonly handoffGraceMinutes: number;
   readonly maxSuccessions: number;
+  readonly autoClearFinished: boolean;
   /** How long a prompt outside the policy waits in the child's tab before it is denied. */
   readonly permissionDenyWindowMs: number;
   /** Bash command prefixes a child may run without asking. */
@@ -107,6 +108,11 @@ export function readSessionChildSettings(
       readInteger(workspace, SESSION_CHILD_RUNTIME_WARN_LEAD_MINUTES))),
     handoffGraceMinutes: readInteger(workspace, SESSION_CHILD_HANDOFF_GRACE_MINUTES),
     maxSuccessions: readInteger(workspace, SESSION_CHILD_MAX_SUCCESSIONS),
+    autoClearFinished: workspace.getConfiguration<unknown>(
+      SESSION_CHILD_SETTINGS_SECTION,
+      'agentSessions.autoClearFinished',
+      false,
+    ) === true,
     permissionDenyWindowMs: readInteger(
       workspace,
       SESSION_CHILD_PERMISSION_DENY_WINDOW_MS,

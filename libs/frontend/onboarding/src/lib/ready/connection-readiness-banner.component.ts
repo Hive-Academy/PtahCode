@@ -75,7 +75,10 @@ const COPY: Record<
       homeIcon: RefreshCw,
     },
   },
-  'antigravity-cli': sessionCopy('Antigravity', CONNECTION_DISPLAY_NAMES['antigravity-cli']),
+  'antigravity-cli': sessionCopy(
+    'Antigravity',
+    CONNECTION_DISPLAY_NAMES['antigravity-cli'],
+  ),
   'copilot-cli': sessionCopy('GitHub Copilot'),
   'kimi-cli': sessionCopy('Kimi Code'),
 };
@@ -85,12 +88,24 @@ function sessionCopy(
   product: string,
   name = product,
 ): Record<'missing' | 'signed-out' | 'stale' | 'error', BannerCopy> {
-  const signIn = { lead: `${name} is not signed in.`, homeAction: 'Sign in', homeIcon: LogIn };
+  const signIn = {
+    lead: `${name} is not signed in.`,
+    homeAction: 'Sign in',
+    homeIcon: LogIn,
+  };
   return {
-    missing: { lead: `${product} is not installed.`, homeAction: `Install ${product}`, homeIcon: Download },
+    missing: {
+      lead: `${product} is not installed.`,
+      homeAction: `Install ${product}`,
+      homeIcon: Download,
+    },
     'signed-out': signIn,
     stale: signIn,
-    error: { lead: `Ptah could not check ${name}.`, homeAction: 'Check again', homeIcon: RefreshCw },
+    error: {
+      lead: `Ptah could not check ${name}.`,
+      homeAction: 'Check again',
+      homeIcon: RefreshCw,
+    },
   };
 }
 
@@ -122,12 +137,14 @@ function sessionCopy(
         </span>
         <p class="min-w-0 flex-1">
           <strong class="font-semibold">{{ copy.lead }}</strong>
-          {{ chosen().name }} is your main connection.
-          {{
-            placement() === 'home'
-              ? 'You can still pick a path.'
-              : 'You can keep going.'
-          }}
+          @if (placement() !== 'project') {
+            {{ chosen().name }} is your main connection.
+            {{
+              placement() === 'home'
+                ? 'You can still pick a path.'
+                : 'You can keep going.'
+            }}
+          }
         </p>
         <a
           ptahButton
@@ -146,8 +163,8 @@ function sessionCopy(
   `,
 })
 export class ConnectionReadinessBannerComponent {
-  readonly chosen = input.required<ChosenConnectionView>();
-  readonly placement = input.required<'home' | 'settings'>();
+  public readonly chosen = input.required<ChosenConnectionView>();
+  public readonly placement = input.required<'home' | 'settings' | 'project'>();
   protected readonly icons = { alert: TriangleAlert } as const;
   protected readonly copy = computed<BannerCopy | null>(() => {
     const { provider, readiness } = this.chosen();

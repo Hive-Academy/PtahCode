@@ -2,7 +2,7 @@
  * Lane family key (TASK_2026_646, SC-5).
  *
  * The family is the grouping the outcome pipeline reports and the router
- * scores by: one key per system CLI, and one per Ptah CLI provider. A Ptah
+ * scores by: one key per system CLI family, and one per Ptah CLI provider. A Ptah
  * CLI agent groups under its provider id, falling back to a synthetic
  * `ptah-cli:<id>` key when the provider is unknown, then to `ptah-cli`
  * itself. The notifier calls this at write time with
@@ -24,7 +24,7 @@ export const SUBAGENT_FAMILY = 'claude';
 
 /**
  * providerId for cli === 'ptah-cli' (fallback 'ptah-cli:' + ptahCliId, then
- * 'ptah-cli'); else cli.
+ * 'ptah-cli'). Both Codex lanes share a family for review exclusion.
  *
  * A blank `providerId` or `ptahCliId` (empty string) counts as unset, so a
  * corrupt row groups under the next key instead of a degenerate empty one.
@@ -33,7 +33,7 @@ export function laneFamilyOf(input: LaneFamilyInput): string {
   const { cli, ptahCliId, providerId } = input;
 
   if (cli !== 'ptah-cli') {
-    return cli;
+    return cli === 'codex-api' ? 'codex' : cli;
   }
   if (providerId) {
     return providerId;

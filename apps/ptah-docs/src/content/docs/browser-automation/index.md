@@ -38,7 +38,7 @@ Install Google Chrome or Chromium to use the browser tools. If PtahCode cannot f
 
 - `http:` and `https:` URLs are allowed.
 - `file:` URLs are allowed only for files inside the workspace.
-- `localhost`, `127.0.0.1`, `0.0.0.0`, and `[::1]` are blocked by default.
+- By default, `ptah_browser_navigate` does not open `localhost`, `127.0.0.1`, `0.0.0.0`, or `[::1]` addresses.
 - `chrome:`, `about:`, `data:`, and `javascript:` URLs are blocked.
 
 To let agents open local dev servers, open **Settings → Advanced → MCP & Browser** and turn on **Allow localhost**. The setting key is `browser.allowLocalhost`.

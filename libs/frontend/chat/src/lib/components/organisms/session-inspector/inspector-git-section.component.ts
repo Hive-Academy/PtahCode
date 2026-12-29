@@ -1,10 +1,12 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
   input,
+  output,
   signal,
 } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
@@ -22,7 +24,10 @@ import {
   LucideAngularModule,
   TriangleAlert,
 } from 'lucide-angular';
-import { ChangeSetActionsService } from '../../../services/change-set/change-set-actions.service';
+import {
+  ChangeSetActionsService,
+  StaleReviewRequestError,
+} from '../../../services/change-set/change-set-actions.service';
 import { SessionWorktreeLookup } from '../../../services/session-git-scope/session-worktree-lookup.service';
 import {
   SessionGitStatsStore,
@@ -61,12 +66,24 @@ let nextGitId = 0;
       class="block border-t border-surface-border [&>section]:gap-1 [&>section]:px-3 [&>section]:py-2"
       [attr.aria-labelledby]="headingId"
     >
-      <div section-header class="flex min-h-6 items-center justify-between gap-2">
-        <h3 [id]="headingId" class="sec-label text-[10.5px] font-semibold uppercase">GIT</h3>
+      <div
+        section-header
+        class="flex min-h-6 items-center justify-between gap-2"
+      >
+        <h3
+          [id]="headingId"
+          class="sec-label text-[10.5px] font-semibold uppercase"
+        >
+          GIT
+        </h3>
         @if (git.kind === 'known') {
           <button
             type="button"
-            ptahButton variant="link" size="xs" density="compact" noPadding
+            ptahButton
+            variant="link"
+            size="xs"
+            density="compact"
+            noPadding
             (click)="reviewChanges()"
           >
             Review changes
@@ -74,6 +91,11 @@ let nextGitId = 0;
         }
       </div>
       @switch (git.kind) {
+        @case ('root-unavailable') {
+          <p role="status" class="text-xs text-base-content-muted">
+            This worktree is no longer available. Ptah will check again.
+          </p>
+        }
         @case ('known') {
           @let branchName = branch();
           <ptah-description-list density="compact" [divided]="false">
@@ -82,13 +104,18 @@ let nextGitId = 0;
               term="Branch"
               class="min-h-0 py-0 [grid-template-columns:minmax(0,1fr)_auto] [&>dt]:sr-only [&_[data-ptah-description-slot]]:flex [&_[data-ptah-description-slot]]:flex-nowrap"
             >
-              <lucide-angular [img]="GitBranchIcon" class="size-3.5 shrink-0 text-base-content-muted" aria-hidden="true" />
+              <lucide-angular
+                [img]="GitBranchIcon"
+                class="size-3.5 shrink-0 text-base-content-muted"
+                aria-hidden="true"
+              />
               <span
                 class="min-w-0 truncate font-mono text-xs"
                 [class.text-base-content-muted]="!branchName"
                 [attr.title]="branchName"
                 [attr.aria-hidden]="branchName ? null : 'true'"
-              >{{ branchName ?? '—' }}</span>
+                >{{ branchName ?? '—' }}</span
+              >
               @if (!branchName) {
                 <span class="sr-only">Unknown branch</span>
               }
@@ -103,39 +130,67 @@ let nextGitId = 0;
               <span
                 actions
                 class="flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums"
-                [attr.title]="git.partial ? 'Some files could not be counted' : 'Uncommitted changes'"
+                [attr.title]="
+                  git.partial
+                    ? 'Some files could not be counted'
+                    : 'Uncommitted changes'
+                "
               >
-                <span class="diff-add-text">+{{ git.additions }}{{ git.partial ? '+' : '' }}</span>
-                <span class="diff-del-text">&#8722;{{ git.deletions }}{{ git.partial ? '+' : '' }}</span>
+                <span class="diff-add-text"
+                  >+{{ git.additions }}{{ git.partial ? '+' : '' }}</span
+                >
+                <span class="diff-del-text"
+                  >&#8722;{{ git.deletions }}{{ git.partial ? '+' : '' }}</span
+                >
               </span>
             </div>
           </ptah-description-list>
         }
         @case ('unknown') {
           @if (git.reason === 'failed') {
-            <div role="alert" class="flex items-center gap-1.5 text-xs text-state-err">
-              <lucide-angular [img]="TriangleAlertIcon" class="size-3.5 shrink-0" aria-hidden="true" />
+            <div
+              role="alert"
+              class="flex items-center gap-1.5 text-xs text-state-err"
+            >
+              <lucide-angular
+                [img]="TriangleAlertIcon"
+                class="size-3.5 shrink-0"
+                aria-hidden="true"
+              />
               <span class="min-w-0 flex-1">Could not read git status</span>
               <button
                 type="button"
-                ptahButton variant="ghost" size="xs" density="compact"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                density="compact"
                 aria-label="Retry reading git status"
                 [busy]="retrying()"
                 (click)="retry()"
               >
                 @if (retrying()) {
-                  <lucide-angular [img]="LoaderIcon" class="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  <lucide-angular
+                    [img]="LoaderIcon"
+                    class="size-3 animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
                 }
                 Retry
               </button>
             </div>
           } @else {
-            <p class="text-xs text-base-content-muted"><span aria-hidden="true">—</span> Git changes unavailable</p>
+            <p class="text-xs text-base-content-muted">
+              <span aria-hidden="true">—</span> Git changes unavailable
+            </p>
           }
         }
         @default {
           <p class="flex items-center gap-2 text-xs text-base-content-muted">
-            <lucide-angular [img]="GitBranchIcon" class="size-3.5 shrink-0" aria-hidden="true" />
+            <lucide-angular
+              [img]="GitBranchIcon"
+              class="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
             Not a git repository
           </p>
         }
@@ -152,6 +207,7 @@ export class InspectorGitSectionComponent {
   private readonly worktrees = inject(SessionWorktreeLookup);
 
   readonly tabId = input.required<string>();
+  readonly reviewRequested = output<void>();
 
   protected readonly GitBranchIcon = GitBranch;
   protected readonly TriangleAlertIcon = TriangleAlert;
@@ -161,6 +217,7 @@ export class InspectorGitSectionComponent {
   /** Bumped by `Retry` so the tracking effect untracks and tracks again. */
   private readonly retryNonce = signal(0);
   protected readonly retrying = signal(false);
+  private destroyed = false;
 
   private readonly lookup = computed(() =>
     this.tabs.findTabByIdAcrossWorkspaces(this.tabId()),
@@ -168,29 +225,45 @@ export class InspectorGitSectionComponent {
 
   private readonly gitRoot = computed(() => {
     const found = this.lookup();
-    return found
-      ? sessionWorkingRoot(
-          found.tab,
-          found.workspacePath ?? null,
-          this.vscode.config().workspaceRoot,
-          // Same organization read as the git dock scope (TASK_2026_855).
-          this.worktrees.worktreeFor(found.tab.claudeSessionId).worktreePath,
-          this.unavailableRoots.roots().map((entry) => entry.path),
-        )
-      : null;
+    if (!found) return null;
+    const worktree = this.worktrees.worktreeFor(
+      found.tab.claudeSessionId,
+    ).worktreePath;
+    const workspace = this.vscode.config().workspaceRoot;
+    const preferred = sessionWorkingRoot(
+      found.tab,
+      found.workspacePath ?? null,
+      workspace,
+      worktree,
+    );
+    // Keep this tab bound to its missing worktree instead of showing the parent repo.
+    if (preferred && this.unavailableRoots.isPaused(preferred))
+      return preferred;
+    return sessionWorkingRoot(
+      found.tab,
+      found.workspacePath ?? null,
+      workspace,
+      worktree,
+      this.unavailableRoots.roots().map((entry) => entry.path),
+    );
   });
 
-  // Default equality: the store publishes a new object only on a real
-  // change, including a branch-only checkout.
-  protected readonly state = computed(() =>
-    this.gitStore.stateFor(this.gitRoot()),
-  );
+  protected readonly state = computed(() => {
+    const root = this.gitRoot();
+    return root && this.unavailableRoots.isPaused(root)
+      ? ({ kind: 'root-unavailable' } as const)
+      : this.gitStore.stateFor(root);
+  });
 
-  protected readonly branch = computed(() =>
-    sessionBranch(this.lookup()?.tab, this.state()),
-  );
+  protected readonly branch = computed(() => {
+    const git = this.state();
+    return sessionBranch(this.lookup()?.tab, git.kind === 'known' ? git : null);
+  });
 
   constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+    });
     effect((onCleanup) => {
       const root = this.gitRoot();
       const tabId = this.tabId();
@@ -212,9 +285,24 @@ export class InspectorGitSectionComponent {
   }
 
   protected reviewChanges(): void {
-    this.changeSetActions.openScm().catch((error: unknown) => {
-      // openScm already logs and restores the dock; nothing else to undo.
-      console.error('[SessionInspector] Could not open the review', error);
-    });
+    // The inspector is reused when the focused session changes, so a request
+    // belongs to the session it started from, not only to a live component.
+    const requestedTabId = this.tabId();
+    const isCurrent = () => !this.destroyed && this.tabId() === requestedTabId;
+    this.changeSetActions
+      .openScm({
+        returnToDetailsTrigger: true,
+        isCurrent,
+      })
+      .then(() => {
+        if (isCurrent()) {
+          this.reviewRequested.emit();
+        }
+      })
+      .catch((error: unknown) => {
+        if (error instanceof StaleReviewRequestError) return;
+        // openScm already logs and restores the dock; nothing else to undo.
+        console.error('[SessionInspector] Could not open the review', error);
+      });
   }
 }

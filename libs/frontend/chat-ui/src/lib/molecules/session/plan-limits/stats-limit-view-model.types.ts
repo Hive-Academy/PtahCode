@@ -54,7 +54,8 @@ export interface StatsLimitLaneRun {
 }
 
 export interface StatsLimitViewModelInput {
-  readonly sessionId: string;
+  /** `null` before the first turn: account limits do not need a session. */
+  readonly sessionId: string | null;
   /** The session's current owner key; `null` while unresolved. */
   readonly sessionOwnerKey: string | null;
   /** The session's resolved model scope; `null` when unknown. */
@@ -105,6 +106,8 @@ export interface PlanWindowDetailModel {
   readonly usedText: string;
   /** Percent for window comparison; absent when the value cannot be compared. */
   readonly percent?: number;
+  /** Paid overage lets use go on past the limit: the percent is shown as it is. */
+  readonly overageAllowed?: boolean;
   readonly amount?: { readonly value: number; readonly max: number };
   /** Structured group on the inspector projection. */
   readonly group?: string | null;
@@ -316,6 +319,19 @@ export interface InspectorLaneRunDetail {
   readonly windows: readonly PlanWindowDetailModel[];
 }
 
+/** A per-account window reading or a short status note. */
+export interface OwnerLimitDetailRow {
+  readonly owner: string;
+  readonly group: string;
+  readonly label: string;
+  readonly value: string;
+  readonly reset: string;
+  readonly source: string;
+  readonly note: string;
+  /** The whole reading with its state and every source, for assistive text. */
+  readonly full?: string;
+}
+
 /** One CLI family, regardless of run count or role. */
 export interface ProviderLaneLimitModel {
   readonly id: string;
@@ -326,7 +342,7 @@ export interface ProviderLaneLimitModel {
   readonly indicator?: StatsLimitIndicator;
   readonly windows: readonly PlanLimitTileModel[];
   readonly message: string;
-  readonly ownerDetails: readonly string[];
+  readonly ownerDetails: readonly OwnerLimitDetailRow[];
   /**
    * Dense plan-limit card of the provider (design-spec §5.5). Every provider
    * has one, with or without an owner snapshot: one rail renders one card

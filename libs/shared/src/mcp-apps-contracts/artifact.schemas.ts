@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isSafeExternalUrl } from '../lib/utils/safe-external-url';
 import type {
   ArtifactHostToPageMessage,
   ArtifactListResponse,
@@ -93,10 +94,7 @@ export const ArtifactHeightMessageSchema = z.strictObject({
 });
 export const ArtifactOpenLinkMessageSchema = z.strictObject({
   type: z.literal('open-link'),
-  url: z.url().refine((value) => {
-    const protocol = new URL(value).protocol;
-    return protocol === 'http:' || protocol === 'https:';
-  }, 'Only HTTP(S) links are allowed'),
+  url: z.url().refine(isSafeExternalUrl, 'Only HTTP(S) links are allowed'),
   nonce,
 });
 export const ArtifactPageToHostMessageSchema = z.discriminatedUnion('type', [

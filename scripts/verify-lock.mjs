@@ -48,7 +48,7 @@ const POLL_MS = 1000;
 const TICKET_TTL_MS = 5 * 60_000;
 const UNREADABLE_GRACE_MS = 30_000;
 const DEFAULT_MAX_AGE_MIN = 120;
-const DEFAULT_SLOTS = 3;
+const DEFAULT_SLOTS = 2;
 const DEFAULT_MIN_FREE_GB = 5;
 const DEFAULT_SETTLE_SEC = 30;
 const GB = 1024 ** 3;
@@ -82,7 +82,7 @@ function envNumber(name) {
   return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-/** Number of slots: PTAH_VERIFY_SLOTS, an integer >= 1 (default 3). */
+/** Number of slots: PTAH_VERIFY_SLOTS, an integer >= 1 (default 2). */
 export function slotCount() {
   const value = envNumber('PTAH_VERIFY_SLOTS');
   return Number.isInteger(value) && value >= 1 ? value : DEFAULT_SLOTS;
@@ -380,6 +380,7 @@ const isOldTicket = (ticket) => !ticket.unreadable && ticket.format !== FORMAT;
  * Whether `ticket` at queue index `index` can take one of the `free` slots
  * now. An old client takes only slot 0, and only from the head of the queue.
  * A new client takes only slots below its own PTAH_VERIFY_SLOTS (`slots`).
+ * A waiter that needs fewer holders blocks later tickets so the lock can drain.
  */
 function canTakeNow(ticket, index, free) {
   if (isOldTicket(ticket)) return index === 0 && free.includes(0);
@@ -412,7 +413,7 @@ export function admission({
   if (position < 0)
     return { wait: 'waiting until our queue ticket is visible' };
 
-  if (!free.length) {
+  if (holders.length >= slots || !free.length) {
     return {
       wait: `waiting for a slot: ${holders.length}/${slots} held by ${heldBy} (queue position ${position + 1})`,
     };

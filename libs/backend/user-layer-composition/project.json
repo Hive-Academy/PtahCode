@@ -5,6 +5,7 @@
   "sourceRoot": "libs/backend/user-layer-composition/src",
   "tags": ["scope:extension", "type:feature"],
   "targets": {
+    "typecheck-spec": {},
     "build": {
       "executor": "@nx/esbuild:esbuild",
       "outputs": ["{options.outputPath}"],

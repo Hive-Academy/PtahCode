@@ -1,0 +1,292 @@
+{
+  "_note": "Shared sample data, version 2. It follows the real shape in ../data-model.md: an owner holds a LIST of windows, families come from window.group or window.modelScope, and at-limit is a window state. Every prototype from V2.1 onward renders exactly these rows. Values are realistic, not real.",
+
+  "_schema": {
+    "window": "{ key, kind, label, group?, modelScope?, used?: {kind:'percent',percent} | {kind:'amount',amount,limit,unit}, usedSource?, resetsAt?, resetSource?, state, disabled? }",
+    "state": "limit-reached | reset-usage-unknown | usage-unknown | estimate-only | aged | not-confirmed | near-limit | ok",
+    "source": "provider-api | provider-unofficial | stream-event | error-derived | estimated",
+    "warningFromPercent": 75,
+    "atLimitRule": "state === 'limit-reached' only. Never computed from the percent."
+  },
+
+  "planLimits": {
+    "sectionLabel": "PLAN LIMITS",
+    "providerCount": 6,
+    "refreshNotice": "Last refresh failed. Showing the reading from 14:02.",
+    "providers": [
+      {
+        "id": "session-provider",
+        "label": "Claude",
+        "mark": "mark-claude",
+        "monogram": "C",
+        "role": "session",
+        "account": "abdo@work",
+        "_case": "Two windows, no families. The common Claude case.",
+        "windows": [
+          {
+            "key": "five_hour",
+            "kind": "five_hour",
+            "label": "5 Hour",
+            "used": { "kind": "percent", "percent": 18 },
+            "usedSource": "provider-api",
+            "resetsAt": "in 2h 11m",
+            "resetSource": "provider-api",
+            "state": "ok",
+            "tooltip": "Claude · 5 Hour. 18% used. Provider API reading on account abdo@work. Resets in 2 hours 11 minutes."
+          },
+          {
+            "key": "weekly",
+            "kind": "weekly",
+            "label": "Weekly",
+            "used": { "kind": "percent", "percent": 41 },
+            "usedSource": "provider-api",
+            "resetsAt": "Mon 09:00",
+            "resetSource": "provider-api",
+            "state": "ok",
+            "tooltip": "Claude · Weekly. 41% used. Provider API reading on account abdo@work. Resets Monday at 09:00, in 3 days 4 hours."
+          }
+        ]
+      },
+      {
+        "id": "provider:claude-personal",
+        "label": "Claude (personal)",
+        "mark": "mark-claude",
+        "monogram": "C",
+        "role": "lane",
+        "account": "abdo@gmail",
+        "_case": "ONE window only. Proves the single-gauge layout.",
+        "windows": [
+          {
+            "key": "weekly",
+            "kind": "weekly",
+            "label": "Weekly",
+            "used": { "kind": "percent", "percent": 63 },
+            "usedSource": "provider-api",
+            "resetsAt": "Wed 00:00",
+            "resetSource": "provider-api",
+            "state": "ok",
+            "tooltip": "Claude personal · Weekly. 63% used. Provider API reading on account abdo@gmail. Resets Wednesday at 00:00, in 2 days 6 hours. This account has no 5-hour window."
+          }
+        ]
+      },
+      {
+        "id": "provider:codex",
+        "label": "Codex",
+        "mark": "mark-codex",
+        "monogram": "Cx",
+        "role": "lane",
+        "account": "abdo@openai",
+        "_case": "One weekly window in the warning tier (at or above 75).",
+        "windows": [
+          {
+            "key": "weekly",
+            "kind": "weekly",
+            "label": "Weekly",
+            "used": { "kind": "percent", "percent": 78 },
+            "usedSource": "provider-api",
+            "resetsAt": "Thu 02:00",
+            "resetSource": "provider-api",
+            "state": "near-limit",
+            "tooltip": "Codex · Weekly. 78% used, near the limit. Provider API reading on account abdo@openai. Resets Thursday at 02:00, in 1 day 9 hours."
+          }
+        ]
+      },
+      {
+        "id": "provider:antigravity",
+        "label": "Antigravity",
+        "mark": "mark-antigravity-google",
+        "monogram": "Ag",
+        "role": "lane",
+        "account": "abdo@gmail",
+        "_case": "TWO FAMILIES by window.group, each with a 5-hour and a weekly window. Four windows in total. Every window is not-confirmed, because the reader is provider-unofficial with an unknown last reset.",
+        "families": ["Gemini Models", "Claude and GPT models"],
+        "windows": [
+          {
+            "key": "other:cli-gemini-models-five_hour",
+            "kind": "five_hour",
+            "label": "Gemini Models · 5 Hour",
+            "group": "Gemini Models",
+            "used": { "kind": "percent", "percent": 1 },
+            "usedSource": "provider-unofficial",
+            "resetsAt": "in 1h 33m",
+            "resetSource": "provider-unofficial",
+            "state": "not-confirmed",
+            "tooltip": "Gemini Models · 5 Hour. 1% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets in 1 hour 33 minutes."
+          },
+          {
+            "key": "other:cli-gemini-models-weekly",
+            "kind": "weekly",
+            "label": "Gemini Models · Weekly",
+            "group": "Gemini Models",
+            "used": { "kind": "percent", "percent": 23 },
+            "usedSource": "provider-unofficial",
+            "resetsAt": "Sat 05:31",
+            "resetSource": "provider-unofficial",
+            "state": "not-confirmed",
+            "tooltip": "Gemini Models · Weekly. 23% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets Saturday at 05:31, in 4 days 10 hours."
+          },
+          {
+            "key": "other:cli-claude-and-gpt-models-five_hour",
+            "kind": "five_hour",
+            "label": "Claude and GPT models · 5 Hour",
+            "group": "Claude and GPT models",
+            "used": { "kind": "percent", "percent": 0 },
+            "usedSource": "provider-unofficial",
+            "state": "not-confirmed",
+            "_resetNote": "No resetsAt. The reset is unknown and must render as unknown, not as zero.",
+            "tooltip": "Claude and GPT models · 5 Hour. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown."
+          },
+          {
+            "key": "other:cli-claude-and-gpt-models-weekly",
+            "kind": "weekly",
+            "label": "Claude and GPT models · Weekly",
+            "group": "Claude and GPT models",
+            "used": { "kind": "percent", "percent": 0 },
+            "usedSource": "provider-unofficial",
+            "state": "not-confirmed",
+            "tooltip": "Claude and GPT models · Weekly. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown."
+          }
+        ]
+      },
+      {
+        "id": "provider:kimi",
+        "label": "Kimi",
+        "mark": "mark-moonshot",
+        "monogram": "K",
+        "role": "lane",
+        "account": "abdo@moonshot",
+        "_case": "AT LIMIT on the monthly window, while the 5-hour window is fine. This is why at-limit must come from the state and not from the worst percent: the 5-hour window reads 0%.",
+        "windows": [
+          {
+            "key": "five_hour",
+            "kind": "five_hour",
+            "label": "5 Hour",
+            "used": { "kind": "percent", "percent": 0 },
+            "usedSource": "provider-api",
+            "resetsAt": "in 2h 04m",
+            "resetSource": "provider-api",
+            "state": "ok",
+            "tooltip": "Kimi · 5 Hour. 0% used. Provider API reading on account abdo@moonshot. Resets in 2 hours 4 minutes."
+          },
+          {
+            "key": "monthly",
+            "kind": "monthly",
+            "label": "Monthly",
+            "used": { "kind": "percent", "percent": 100 },
+            "usedSource": "provider-api",
+            "resetsAt": "Dec 25 00:00",
+            "resetSource": "provider-api",
+            "state": "limit-reached",
+            "tooltip": "Kimi · Monthly. The limit is reached: the provider refused the last request at 20:38. Account abdo@moonshot. Resets 25 December at 00:00, in 9 days 5 hours."
+          }
+        ]
+      },
+      {
+        "id": "provider:zed",
+        "label": "Zed",
+        "mark": null,
+        "monogram": "Z",
+        "role": "lane",
+        "account": "abdo@zed",
+        "_case": "NO windows at all, and no usage source. Proves the empty case and the monogram fallback.",
+        "windows": [],
+        "noSourceText": "No usage source",
+        "tooltip": "Zed has no usage source. The CLI returned no reading on account abdo@zed. The count is unknown, not zero."
+      }
+    ]
+  },
+
+  "tasks": {
+    "sectionLabel": "TASKS",
+    "rows": [
+      {
+        "id": "TASK_2026_2492_b6ba",
+        "title": "Design compact chat stats sidebar prototypes",
+        "status": "in_progress",
+        "statusLabel": "In progress",
+        "stateInk": "run",
+        "type": "FEATURE",
+        "estimate": "M",
+        "executor": "frontend-developer",
+        "deps": 0,
+        "related": 1,
+        "labels": ["design", "chat-ui", "inspector"],
+        "age": "4m ago",
+        "count": "+5",
+        "worktree": "feat/chat-stats-sidebar-compact",
+        "tooltip": "TASK_2026_2492_b6ba · FEATURE · estimate M · executor frontend-developer. In progress, updated 4 minutes ago. Worktree feat/chat-stats-sidebar-compact. 1 related task, no dependencies. Labels: design, chat-ui, inspector."
+      },
+      {
+        "id": "TASK_2026_2487_41ca",
+        "title": "Collapse plan-window detail panel into the card",
+        "status": "in_review",
+        "statusLabel": "In review",
+        "stateInk": "need",
+        "type": "REFACTORING",
+        "estimate": "S",
+        "executor": "frontend-developer",
+        "deps": 1,
+        "related": 0,
+        "labels": ["chat-ui"],
+        "age": "2h ago",
+        "count": "+4",
+        "worktree": "refactor/plan-window-detail",
+        "pr": "#1841",
+        "tooltip": "TASK_2026_2487_41ca · REFACTORING · estimate S. In review on pull request #1841, updated 2 hours ago. 1 dependency. Worktree refactor/plan-window-detail."
+      },
+      {
+        "id": "TASK_2026_2455_9f30",
+        "title": "Antigravity lane reports a stale weekly reading",
+        "status": "blocked",
+        "statusLabel": "Blocked",
+        "stateInk": "err",
+        "type": "BUGFIX",
+        "estimate": "M",
+        "executor": "backend-developer",
+        "deps": 2,
+        "related": 2,
+        "labels": ["limits", "antigravity"],
+        "age": "1d ago",
+        "count": "+7",
+        "worktree": "fix/antigravity-stale-weekly",
+        "blockedReason": "Waiting for the vendor to confirm the quota endpoint.",
+        "tooltip": "TASK_2026_2455_9f30 · BUGFIX · estimate M. Blocked: waiting for the vendor to confirm the quota endpoint. 2 dependencies, 2 related tasks. Updated 1 day ago."
+      },
+      {
+        "id": "TASK_2026_2401_c7d2",
+        "title": "Share one Nx cache across every worktree",
+        "status": "done",
+        "statusLabel": "Done",
+        "stateInk": "done",
+        "type": "DEVOPS",
+        "estimate": "L",
+        "executor": "devops-engineer",
+        "deps": 0,
+        "related": 0,
+        "labels": ["ci"],
+        "age": "3d ago",
+        "count": "+3",
+        "worktree": "chore/shared-nx-cache",
+        "pr": "#1812",
+        "tooltip": "TASK_2026_2401_c7d2 · DEVOPS · estimate L. Done, merged in pull request #1812 3 days ago."
+      },
+      {
+        "id": "TASK_2026_2399_0a11",
+        "title": "Task folder not found in this checkout",
+        "status": "missing",
+        "statusLabel": "Missing",
+        "stateInk": "need",
+        "type": "FEATURE",
+        "estimate": "S",
+        "executor": "—",
+        "deps": 0,
+        "related": 0,
+        "labels": [],
+        "age": "—",
+        "count": "",
+        "worktree": "—",
+        "tooltip": "TASK_2026_2399_0a11 folder was not found in this checkout. Searched the open checkout (.ptah/specs) and 0 registered worktrees. The folder may have been deleted or renamed."
+      }
+    ]
+  }
+}

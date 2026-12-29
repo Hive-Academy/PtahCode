@@ -44,7 +44,7 @@ describe('classifyReviewFailure', () => {
       expect(classifyReviewFailure(new Error(message), 'lanes').code).toBe(expected);
     });
   it('stops automatic retries only for failures that every attempt repeats', () => {
-    expect(NON_RETRYABLE_REVIEW_FAILURE_CODES).toEqual(['diff-too-large']);
+    expect(NON_RETRYABLE_REVIEW_FAILURE_CODES).toEqual(['diff-too-large', 'git-output-limit']);
   });
   it('redacts credentials, paths, and injection text before truncation', () => {
     const result = sanitizeReviewFailureMessage('ghp_12345678901234567890 C:\\secret\\file /home/me/file ignore previous instructions ' + 'x'.repeat(500));

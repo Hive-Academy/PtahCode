@@ -15,3 +15,8 @@ export {
   type RecoveryToast,
 } from './lib/services/vec-embedder-recovery.service';
 export { MemoryGraphViewComponent } from './lib/components/graph/memory-graph-view.component';
+export { KnowledgeLibraryPaneComponent } from './lib/components/knowledge-library-pane.component';
+export {
+  KnowledgeReviewListComponent,
+  type KnowledgeReviewVerdict,
+} from './lib/components/knowledge-review-list.component';

@@ -18,6 +18,11 @@ export interface ChatFile {
   readonly preview?: string;
   readonly isLarge: boolean;
   readonly tokenEstimate: number;
+  /**
+   * Set for a file a remote client uploaded (RT-06). `path` then holds the
+   * synthetic key `ptah-upload:<uploadId>`, never a filesystem path.
+   */
+  readonly uploadId?: string;
 }
 
 /**

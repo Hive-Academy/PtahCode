@@ -16,6 +16,7 @@ import { constants as fsConstants } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { urlBlockedReason } from './private-network';
 
 export const FILE_URL_BLOCKED_MESSAGE =
   'Blocked: file URLs are allowed only for an existing file inside the workspace.';
@@ -29,8 +30,6 @@ export const MAX_CONTAINED_FILE_BYTES = 25 * 1024 * 1024;
 const FILE_SCHEME = /^file:/i;
 const MAX_FILE_URL_LENGTH = 32768;
 const WINDOWS_DEVICE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
-/** Same hosts as validateBrowserUrl. A follow-on http(s) URL uses this list. */
-const LOCAL_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'];
 
 export interface FileUrlDecision {
   allowed: boolean;
@@ -147,10 +146,10 @@ export async function evaluateFileUrl(
 }
 
 /**
- * Follow-on top-level URL policy. http(s) keeps the localhost rule,
- * file: must stay inside the roots, and about:blank is the blank page
- * this tool navigates to after a refusal. data:, javascript:, blob:,
- * filesystem:, view-source:, chrome:, and devtools: are refused.
+ * Follow-on top-level URL policy. http(s) keeps the host rule of
+ * validateBrowserUrl, file: must stay inside the roots, and about:blank is
+ * the blank page this tool navigates to after a refusal. data:, javascript:,
+ * blob:, filesystem:, view-source:, chrome:, and devtools: are refused.
  */
 export async function toolMayReadPage(
   rawUrl: string,
@@ -177,10 +176,7 @@ export async function toolMayReadPage(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return false;
   }
-  if (!allowLocalhost && LOCAL_HOSTS.includes(parsed.hostname)) {
-    return false;
-  }
-  return true;
+  return (await urlBlockedReason(parsed, allowLocalhost)) === undefined;
 }
 
 /**
@@ -471,7 +467,11 @@ function decodeFilePath(pathPart: string): string | undefined {
     // refused (fail closed).
     return undefined;
   }
-  if (decoded.includes('\\') || decoded.includes('\0') || !decoded.startsWith('/')) {
+  if (
+    decoded.includes('\\') ||
+    decoded.includes('\0') ||
+    !decoded.startsWith('/')
+  ) {
     return undefined;
   }
   if (decoded.split('/').some((segment) => segment === '..')) {

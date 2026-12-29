@@ -4,6 +4,7 @@ export type MemoryCuratorEventKind =
   | 'idle-trigger'
   | 'turn-trigger'
   | 'boot-scan'
+  | 'backlog-recovery'
   | 'manual-run'
   | 'user-cue-trigger'
   | 'commit-detect'
@@ -108,6 +109,7 @@ export interface MemoryStorageHealthDto {
     readonly pendingRows: number | null; // live, idx_obs_queue_drain
     readonly pendingBytes: number | null; // live, octet_length over pending rows
     readonly oldestPendingAt: number | null; // live
+    readonly pendingSessions: number | null; // live: distinct sessions with a pending row
     readonly stuckEligibleRows: number | null; // live: pending and older than stuckDays
     readonly processedRows: number | null; // as of the last run (not polled)
     readonly processedBytesEstimate: number | null; // processedRows × avg freed bytes per purged row
