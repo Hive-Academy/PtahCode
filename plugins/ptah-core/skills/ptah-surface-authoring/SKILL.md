@@ -20,6 +20,8 @@ Use the first row that fits. The "Visual reports" switch text carries the same t
 | 6 | the same status that changes during long work | panel (`display <id>`) |
 | 7 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |
 
+A yes-or-no or one-fact answer has 1 or 2 sentences. "Should I merge?" asks for a verdict: row 7.
+
 A page is one attractive self-contained HTML artifact, published with `ptah_artifact_publish`. Do not answer a page request with `ptah-ui` blocks alone. Before a page, also load a design or data-visualization skill when one is available (`frontend-design`, `dataviz`). Gather verified data, publish the page, then describe it in one sentence in chat.
 
 The page is one `index.html` of at most 2 MiB UTF-8. Keep CSS and JavaScript inline. Do not use the network, a CDN, a remote font or a remote image. Respond to the host light/dark theme message. The theme bridge in the HTML artifacts section below is required.

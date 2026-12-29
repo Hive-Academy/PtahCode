@@ -21,6 +21,10 @@ describe('OutputStyleVisualReportsToggleComponent', () => {
     root().querySelector<HTMLInputElement>(
       '[data-testid="output-style-visual-reports-toggle"]',
     ) as HTMLInputElement;
+  const label = (): HTMLElement =>
+    root().querySelector<HTMLElement>(
+      '#output-style-visual-reports-label',
+    ) as HTMLElement;
   const byTestId = (id: string): HTMLElement | null =>
     root().querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
@@ -76,6 +80,35 @@ describe('OutputStyleVisualReportsToggleComponent', () => {
     box().click();
 
     expect(emitted).toEqual([true]);
+    expect(box().checked).toBe(false);
+  });
+
+  it('a click on the label text asks for the other value, one time per click', () => {
+    render({ enabled: false });
+    expect(label().textContent?.trim()).toBe('Visual reports');
+
+    label().click();
+
+    expect(emitted).toEqual([true]);
+    expect(box().checked).toBe(false);
+
+    render({ enabled: true });
+    label().click();
+
+    expect(emitted).toEqual([true, false]);
+    expect(box().checked).toBe(true);
+  });
+
+  it.each([
+    ['blocked', { enabled: true, blocked: true }],
+    ['not ready', { enabled: false, ready: false }],
+    ['busy', { enabled: false, saving: true }],
+  ])('a click on the label text emits nothing while %s', (_state, inputs) => {
+    render(inputs);
+
+    label().click();
+
+    expect(emitted).toEqual([]);
     expect(box().checked).toBe(false);
   });
 
@@ -176,10 +209,10 @@ describe('OutputStyleVisualReportsToggleComponent', () => {
     render({ enabled: true });
 
     expect(box().getAttribute('role')).toBe('switch');
-    const label = root().querySelector(
+    const name = root().querySelector(
       `#${box().getAttribute('aria-labelledby')}`,
     );
-    expect(label?.textContent?.trim()).toBe('Visual reports');
+    expect(name?.textContent?.trim()).toBe('Visual reports');
     expect(box().getAttribute('aria-describedby')).toBe(
       'output-style-visual-reports-description',
     );

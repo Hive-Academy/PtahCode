@@ -91,7 +91,9 @@ function measure(card: Element) {
       )
       .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
   const texts = [
-    ...card.querySelectorAll('ptah-output-style-visual-reports-toggle span'),
+    ...card.querySelectorAll(
+      'ptah-output-style-visual-reports-toggle :is(label, span)',
+    ),
   ].map((span) => {
     const backgrounds: string[] = [];
     for (let node: Element | null = span; node; node = node.parentElement) {

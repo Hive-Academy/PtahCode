@@ -3,7 +3,8 @@
  *
  * Presentational: the parent owns the stored value and the write. The switch is a native checkbox
  * (`ptahToggle` gives it `role="switch"`). It is controlled: a click sets the box back to the bound value at
- * once and emits the requested value, so a refused or failed write never leaves the box flipped.
+ * once and emits the requested value, so a refused or failed write never leaves the box flipped. A click on the
+ * label text is a click on the switch.
  *
  * - Blocked (the "Visual Reports" style is selected): natively disabled, shown off, with the reason in
  *   `aria-describedby`. The stored value is not changed, so it shows again when another style is selected.
@@ -27,6 +28,7 @@ export const VISUAL_REPORTS_BLOCKED_REASON =
 export const VISUAL_REPORTS_FAILED =
   'Could not change the Visual reports setting.';
 
+const TOGGLE_ID = 'output-style-visual-reports-toggle';
 const LABEL_ID = 'output-style-visual-reports-label';
 const DESCRIPTION_ID = 'output-style-visual-reports-description';
 const REASON_ID = 'output-style-visual-reports-blocked';
@@ -45,6 +47,7 @@ const REASON_ID = 'output-style-visual-reports-blocked';
       <input
         type="checkbox"
         ptahToggle
+        [id]="toggleId"
         size="sm"
         [checked]="shownOn()"
         [disabled]="blocked() || !ready()"
@@ -54,8 +57,11 @@ const REASON_ID = 'output-style-visual-reports-blocked';
         [attr.aria-describedby]="describedBy()"
         data-testid="output-style-visual-reports-toggle"
       />
-      <span [id]="labelId" class="min-w-0 text-sm font-medium text-base-content"
-        >Visual reports</span
+      <label
+        [id]="labelId"
+        [attr.for]="toggleId"
+        class="min-w-0 justify-self-start text-sm font-medium text-base-content"
+        >Visual reports</label
       >
       <span
         [id]="descriptionId"
@@ -97,6 +103,7 @@ export class OutputStyleVisualReportsToggleComponent {
   /** The value the user asked for. */
   readonly toggled = output<boolean>();
 
+  protected readonly toggleId = TOGGLE_ID;
   protected readonly labelId = LABEL_ID;
   protected readonly descriptionId = DESCRIPTION_ID;
   protected readonly reasonId = REASON_ID;
