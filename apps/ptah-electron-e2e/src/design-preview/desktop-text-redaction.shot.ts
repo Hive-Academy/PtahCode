@@ -109,13 +109,19 @@ function makeSession(): SessionFixture {
 async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   const html = page.locator('html');
   if ((await html.getAttribute('data-theme-mode')) !== theme) {
+    const name = theme === 'dark' ? 'Dark' : 'Light';
     await page.getByRole('button', { name: 'Change theme' }).click();
-    await page
-      .getByRole('tab', {
-        name: theme === 'dark' ? 'Dark' : 'Light',
-        exact: true,
-      })
-      .click();
+    await page.getByRole('tab', { name, exact: true }).click();
+    // The tab only opens the panel when the mode is not applied at once.
+    await expect(html)
+      .toHaveAttribute('data-theme-mode', theme, { timeout: 3_000 })
+      .catch(async () => {
+        await page
+          .getByRole('tabpanel', { name, exact: true })
+          .getByRole('button')
+          .first()
+          .click();
+      });
     await page.keyboard.press('Escape');
   }
   await expect(html).toHaveAttribute('data-theme-mode', theme);
@@ -137,6 +143,7 @@ test('tool card of a desktop text tool shows no typed text', async ({
     .filter({ hasText: session.marker });
   const cards = area.locator('ptah-tool-call-item');
   await expect(cards).toHaveCount(2);
+  await area.getByRole('button', { name: /Worked for .*2 tools/ }).click();
   for (const card of await cards.all()) {
     await card.locator('ptah-tool-call-header').click();
   }
