@@ -319,6 +319,8 @@ describe('SqliteMigrationRunner', () => {
     expect(result.finalVersion).toBe(107);
     expect(db.tables.has('t105')).toBe(true);
     expect(db.tables.has('t106')).toBe(true);
+    // The late 105 and 106 must not move user_version back down from 107.
+    expect(db.getUserVersion()).toBe(107);
   });
 
   it('refuses to start when the DB version exceeds the bundled max', async () => {
