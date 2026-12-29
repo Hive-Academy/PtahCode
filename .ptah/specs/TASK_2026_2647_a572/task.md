@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2647_a572
-status: in_progress
+status: in_review
 type: FEATURE
 title: Make the remote browser client live and keep its state
 depends_on: []
 created: '2026-12-28T21:35:34.588Z'
-updated: '2026-12-28T22:39:13.613Z'
+updated: '2026-12-28T22:47:55.291Z'
 description: >-
   Remote client continuity: wake/network reconnect, resume protocol, state
   restore, calm indicator; PWA design for later choice.
