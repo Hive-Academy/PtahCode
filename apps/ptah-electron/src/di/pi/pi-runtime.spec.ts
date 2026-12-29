@@ -686,6 +686,50 @@ describe('Pi session supervision', () => {
     );
     await runtime.dispose();
   });
+  it('stops a worker that does not acknowledge a cancel within 2 seconds', async () => {
+    const child = new Child(),
+      { runtime } = fixture(child);
+    child.autoCancel = false;
+    const session = await runtime.open(request());
+    const events = session.events(new AbortController().signal);
+    const turn = await session.prompt({ text: 'cancel' });
+    await session.interrupt(turn.turnId);
+    await tick();
+    const closes = () => child.messages.filter((m) => m.type === 'close');
+    await jest.advanceTimersByTimeAsync(1999);
+    await tick();
+    expect(closes()).toHaveLength(0);
+    await jest.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(closes()).toHaveLength(1);
+    expect((await events.next()).value).toMatchObject({
+      type: 'terminal',
+      status: 'interrupted',
+      disposition: 'broken',
+    });
+    await runtime.dispose();
+  });
+  it('keeps the session reusable when the worker acknowledges a cancel inside the window', async () => {
+    const child = new Child(),
+      { runtime, ports } = fixture(child);
+    ports.cancelAckMs = 30_000;
+    child.autoCancel = false;
+    const session = await runtime.open(request());
+    const events = session.events(new AbortController().signal);
+    const turn = await session.prompt({ text: 'cancel' });
+    await session.interrupt(turn.turnId);
+    await tick();
+    // Past the 2 second product default: the wider window still holds.
+    await jest.advanceTimersByTimeAsync(10_000);
+    child.send({ type: 'settled', turnId: turn.turnId, status: 'interrupted' });
+    expect((await events.next()).value).toMatchObject({
+      type: 'terminal',
+      status: 'interrupted',
+      disposition: 'reusable',
+    });
+    expect(child.kill).not.toHaveBeenCalled();
+    await runtime.dispose();
+  });
   it('refuses a full journal before sending a prompt', async () => {
     const child = new Child(),
       { runtime, ports } = fixture(child);

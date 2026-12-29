@@ -945,6 +945,10 @@ describe('pinned Pi worker', () => {
       journal,
       generation: () => 1,
       selection: () => request,
+      // The worker answers the cancel over IPC. Give a slow runner the time to
+      // acknowledge it: this test proves that an acknowledged cancel leaves the
+      // session reusable, so the stop deadline must not decide the outcome.
+      cancelAckMs: 30_000,
       describe: async () => ({
         instructions: request.instructions ?? '',
         toolProfile: request.toolProfile,

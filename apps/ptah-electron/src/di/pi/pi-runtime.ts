@@ -158,6 +158,12 @@ export interface PiRuntimePorts {
     onChunk: (sanitizedText: string) => Promise<void>,
   ): Promise<PiTokenCounts | undefined>;
   compacted?(native: string): void;
+  /**
+   * How long a cancelled turn waits for the worker to acknowledge before the
+   * worker is stopped (default 2000 ms). A test on a slow runner can widen it;
+   * the product keeps the default.
+   */
+  cancelAckMs?: number;
   journal: PiJournalPort;
   /** Remove stored keys from tool output before the chat shows it. */
   redact?(text: string): string;
@@ -1589,7 +1595,7 @@ export class PiLiveSession implements ProviderSession {
     clearTimeout(this.deadline);
     this.deadline = setTimeout(() => {
       if (this.turn === turn) this.stop('cancelled');
-    }, 2000);
+    }, this.ports.cancelAckMs ?? 2000);
     return this.send({ type: 'cancel', turnId });
   }
 }
