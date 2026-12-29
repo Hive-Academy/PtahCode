@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2527_e8fa
-status: in_review
+status: done
 type: FEATURE
 title: Gemini Decision as first-class decision-model endpoint
 depends_on: []

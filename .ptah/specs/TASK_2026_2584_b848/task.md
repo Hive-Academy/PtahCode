@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2584_b848
-status: in_review
+status: done
 type: BUGFIX
 title: Stop curator queue saturation and wait timeouts
 depends_on: []

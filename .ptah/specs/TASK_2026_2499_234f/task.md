@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2499_234f
-status: in_review
+status: done
 type: FEATURE
 title: Make lane effort depend on the model tier
 depends_on: []

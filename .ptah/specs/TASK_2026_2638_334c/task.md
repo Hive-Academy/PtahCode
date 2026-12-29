@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2638_334c
-status: in_review
+status: done
 type: BUGFIX
 title: Fix Antigravity pool workspace-root compare before v2.1.5
 depends_on: []

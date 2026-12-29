@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2636_ccb4
-status: in_review
+status: done
 type: BUGFIX
 title: Accept only YAML frontmatter in workspace files
 depends_on: []

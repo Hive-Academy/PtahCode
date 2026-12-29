@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2576_66a5
-status: in_review
+status: done
 type: FEATURE
 title: Make New Project flow act as a SaaS architect
 depends_on: []

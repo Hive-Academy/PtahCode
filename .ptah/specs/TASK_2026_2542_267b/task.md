@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2542_267b
-status: in_review
+status: done
 type: BUGFIX
 title: Stop stale and duplicate child session completion signals
 depends_on: []
