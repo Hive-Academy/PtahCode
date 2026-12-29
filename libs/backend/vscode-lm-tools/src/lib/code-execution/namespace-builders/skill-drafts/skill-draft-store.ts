@@ -730,6 +730,22 @@ function skillDraftSlotKey(input: {
   return JSON.stringify([input.scope, input.skillId, workspaceKey]);
 }
 
+/**
+ * Timestamp for a new draft. It is later than every draft it replaces, so the
+ * newest save wins a slot even when two saves share a millisecond or the clock
+ * steps back.
+ */
+function nextCreatedAt(superseded: readonly SkillDraftRecord[]): string {
+  let ms = Date.now();
+  for (const older of superseded) {
+    const olderMs = Date.parse(older.createdAt);
+    if (Number.isFinite(olderMs) && olderMs >= ms) {
+      ms = olderMs + 1;
+    }
+  }
+  return new Date(ms).toISOString();
+}
+
 function compareDraftsNewestFirst(
   a: SkillDraftRecord,
   b: SkillDraftRecord,
@@ -942,7 +958,7 @@ export class SkillDraftStore {
         pluginId: input.pluginId,
         content: input.content,
         proposedBy: { kind: 'agent', sessionId: input.sessionId },
-        createdAt: new Date().toISOString(),
+        createdAt: nextCreatedAt(superseded),
         contentHash,
       }) as SkillDraftRecord;
 
@@ -1061,10 +1077,12 @@ export class SkillDraftStore {
       knownTarget !== undefined
         ? knownTarget
         : await this.readDraftFile(filePath, `${draftId}.json`);
-    const removed = await this.discardFileUnlocked(draftId);
-    if (!removed || !target) {
-      return removed;
+    if (!target) {
+      return this.discardFileUnlocked(draftId);
     }
+    // Retire the older records of the slot first. If one cannot be removed the
+    // error is returned and the target stays, so a hidden older version never
+    // comes back after a discard that reported success.
     const targetSlotKey = skillDraftSlotKey(target);
     const remaining = await this.readAllDrafts();
     for (const other of remaining) {
@@ -1073,10 +1091,10 @@ export class SkillDraftStore {
         skillDraftSlotKey(other) === targetSlotKey &&
         compareDraftsNewestFirst(target, other) < 0
       ) {
-        await this.discardBestEffortUnlocked(other.draftId, 'superseded');
+        await this.discardFileUnlocked(other.draftId);
       }
     }
-    return true;
+    return this.discardFileUnlocked(draftId);
   }
 
   private async discardBestEffortUnlocked(

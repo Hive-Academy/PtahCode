@@ -1001,6 +1001,8 @@ export class HarnessRpcHandlers {
           draft.skillId,
           written.skillMdPath,
         );
+        // The projection passes only when the user layer was refreshed, which
+        // copies the skill again; a failed earlier mirror is repaired by it.
         projection = { ok: true };
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);

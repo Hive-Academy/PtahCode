@@ -415,6 +415,32 @@ describe('SkillDraftsReviewComponent', () => {
     expect(inventoryMock.notifyContentChanged).toHaveBeenCalledTimes(1);
   });
 
+  it('shows no banner for an accept that finished after a workspace switch, but still refreshes the inventory', async () => {
+    const draft = makeDraft({ draftId: 'draft-switch' });
+    let currentDrafts: HarnessSkillDraftView[] = [draft];
+    responders.set('harness:skill-drafts-list', () =>
+      ok({ drafts: currentDrafts }),
+    );
+    responders.set('harness:skill-draft-accept', () => {
+      currentDrafts = [];
+      workspaceGeneration.set(workspaceGeneration() + 1);
+      return ok({
+        skillId: 'ptah-harness-switch',
+        skillPath: '/repo/ptah/.ptah/plugins/ptah-harness-switch',
+        scope: 'workspace',
+      });
+    });
+
+    await mount();
+    await click(must(q('[data-testid="skill-draft-toggle-content"]')));
+    await click(must(q('[data-testid="skill-draft-accept"]')));
+    await settle();
+
+    expect(q('[data-testid="skill-draft-success"]')).toBeNull();
+    expect(q('[data-testid="skill-drafts-section-error"]')).toBeNull();
+    expect(inventoryMock.notifyContentChanged).toHaveBeenCalledTimes(1);
+  });
+
   it('reloads and asks the user to review again on SKILL_DRAFT_CHANGED', async () => {
     const v1 = makeDraft({ draftId: 'draft-1', contentHash: 'hash-v1' });
     const v2 = makeDraft({

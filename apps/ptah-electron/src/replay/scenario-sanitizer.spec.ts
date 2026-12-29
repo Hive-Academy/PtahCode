@@ -1227,9 +1227,10 @@ describe('skill drafts replay sanitization', () => {
     );
 
     const listed = scenario.rpc['harness:skill-drafts-list'] as {
-      drafts: Array<{ content: string }>;
+      drafts: Array<{ content: string; workspaceName: string }>;
     };
     expect(listed.drafts).toHaveLength(1);
     expect(listed.drafts[0].content).toBe(PLACEHOLDER_FILE_CONTENT);
+    expect(listed.drafts[0].workspaceName).toBe('acme-app');
   });
 });

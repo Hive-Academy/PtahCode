@@ -1032,6 +1032,98 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
     expect(readFileSync(draft.destinationPath, 'utf8')).toBe('# keep existing');
   });
 
+  it('keeps the newest save as the winner when two saves share a millisecond and the old file cannot be removed', async () => {
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    try {
+      const first = await store.saveWithReplaced(
+        makeSaveInput({
+          skillId: 'tie-slot',
+          name: 'Tie Slot',
+          workspaceRoot: workspaceA,
+          content: '# v1\n',
+        }),
+      );
+      const failingStore = new SkillDraftStore({
+        draftsDir,
+        logger,
+        unlink: async (targetPath) => {
+          if (String(targetPath).endsWith(`${first.draft.draftId}.json`)) {
+            throw Object.assign(new Error('EBUSY: resource busy'), {
+              code: 'EBUSY',
+            });
+          }
+          return fsUnlink(targetPath);
+        },
+      });
+      const second = await failingStore.saveWithReplaced(
+        makeSaveInput({
+          skillId: 'tie-slot',
+          name: 'Tie Slot',
+          workspaceRoot: workspaceA,
+          content: '# v2\n',
+        }),
+      );
+
+      expect(second.draft.createdAt > first.draft.createdAt).toBe(true);
+      const listed = await failingStore.list(workspaceA);
+      expect(listed.map((draft) => draft.draftId)).toEqual([
+        second.draft.draftId,
+      ]);
+      expect(await failingStore.get(second.draft.draftId)).not.toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('keeps the newest draft and rejects the discard when an older same-slot draft cannot be removed', async () => {
+    const first = await store.saveWithReplaced(
+      makeSaveInput({
+        skillId: 'retire-slot',
+        name: 'Retire Slot',
+        workspaceRoot: workspaceA,
+        content: '# v1\n',
+      }),
+    );
+    // Keep the older file on disk by making its removal fail during the second save.
+    let blockOlder = true;
+    const failingStore = new SkillDraftStore({
+      draftsDir,
+      logger,
+      unlink: async (targetPath) => {
+        if (
+          blockOlder &&
+          String(targetPath).endsWith(`${first.draft.draftId}.json`)
+        ) {
+          throw Object.assign(new Error('EBUSY: resource busy'), {
+            code: 'EBUSY',
+          });
+        }
+        return fsUnlink(targetPath);
+      },
+    });
+    const second = await failingStore.saveWithReplaced(
+      makeSaveInput({
+        skillId: 'retire-slot',
+        name: 'Retire Slot',
+        workspaceRoot: workspaceA,
+        content: '# v2\n',
+      }),
+    );
+
+    await expect(failingStore.discard(second.draft.draftId)).rejects.toThrow(
+      'EBUSY',
+    );
+    expect(
+      (await failingStore.list(workspaceA)).map((draft) => draft.draftId),
+    ).toEqual([second.draft.draftId]);
+
+    blockOlder = false;
+    await expect(failingStore.discard(second.draft.draftId)).resolves.toBe(
+      true,
+    );
+    expect(await failingStore.list(workspaceA)).toEqual([]);
+  });
+
   it('removes older same-slot records on discard and accept while never removing newer ones', async () => {
     mkdirSync(draftsDir, { recursive: true });
     const skillId = 'cleanup-slot';

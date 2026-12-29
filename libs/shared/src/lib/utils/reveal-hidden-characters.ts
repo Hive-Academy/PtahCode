@@ -14,7 +14,7 @@ export interface RevealHiddenCharactersResult {
   readonly hidden: HiddenCharacterOccurrence[];
 }
 
-const FORMAT_CHARACTER_RE = /\p{Cf}/u;
+const FORMAT_CHARACTER_RE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
 const SPACE_SEPARATOR_RE = /\p{Zs}/u;
 
 function isHiddenCodePoint(char: string, cp: number): boolean {

@@ -722,12 +722,21 @@ export class SkillDraftsReviewComponent {
     this.sectionError.set(null);
     this.successMessage.set(null);
     this.setBusyAction(draft.draftId, 'accept');
+    const generation = this.scope?.generation() ?? 0;
     try {
       const outcome = await this.store.accept({
         draftId: draft.draftId,
         contentHash: draft.contentHash,
       });
       if (this.destroyed) return;
+      if ((this.scope?.generation() ?? 0) !== generation) {
+        // The workspace changed while the host worked. A banner or card error
+        // would describe this draft in the wrong workspace.
+        if (outcome.status === 'accepted') {
+          this.inventory?.notifyContentChanged();
+        }
+        return;
+      }
       if (outcome.status === 'accepted') {
         this.clearReviewStateForDraft(draft.draftId);
         if (outcome.projection && !outcome.projection.ok) {

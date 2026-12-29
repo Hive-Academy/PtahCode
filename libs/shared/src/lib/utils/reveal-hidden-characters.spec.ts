@@ -112,4 +112,18 @@ describe('revealHiddenCharacters', () => {
       { codePoint: 'U+DFFF', count: 1 },
     ]);
   });
+
+  it('reveals default-ignorable code points that are not format characters', () => {
+    const input = 'a\uFFF0b\u{E0080}c\u{E01F0}d\u115Fe';
+
+    const result = revealHiddenCharacters(input);
+
+    expect(result.text).toBe('a⟦U+FFF0⟧b⟦U+E0080⟧c⟦U+E01F0⟧d⟦U+115F⟧e');
+    expect(result.hidden).toEqual([
+      { codePoint: 'U+FFF0', count: 1 },
+      { codePoint: 'U+E0080', count: 1 },
+      { codePoint: 'U+E01F0', count: 1 },
+      { codePoint: 'U+115F', count: 1 },
+    ]);
+  });
 });

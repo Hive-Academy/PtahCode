@@ -1674,6 +1674,25 @@ export function sanitizeScenario(
       name: SYNTHETIC_WORKSPACE_NAME,
     };
   }
+  if ('harness:skill-drafts-list' in sanitizedRpc) {
+    // `workspaceName` is the folder name of a real workspace and is not a path,
+    // so the path scrubbing leaves it alone.
+    const list = sanitizedRpc['harness:skill-drafts-list'];
+    const drafts = (list as { drafts?: unknown } | null)?.drafts;
+    if (Array.isArray(drafts)) {
+      for (const draft of drafts) {
+        if (
+          draft !== null &&
+          typeof draft === 'object' &&
+          typeof (draft as { workspaceName?: unknown }).workspaceName ===
+            'string'
+        ) {
+          (draft as { workspaceName: string }).workspaceName =
+            SYNTHETIC_WORKSPACE_NAME;
+        }
+      }
+    }
+  }
   if ('attention:getSnapshot' in sanitizedRpc) {
     const snap = sanitizedRpc['attention:getSnapshot'];
     if (
