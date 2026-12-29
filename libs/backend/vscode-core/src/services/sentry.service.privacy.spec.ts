@@ -271,6 +271,7 @@ describe('error report content', () => {
     expect(carriers).toEqual([{}, {}, {}]);
     expect(spotlightRequests).toBe(0);
     expect(raw).not.toContain(inheritedTraceId);
+    expect(raw).not.toMatch(/\bacct\b/);
     for (const text of [
       'MARKER free text name',
       '@invented-scope',
