@@ -402,8 +402,10 @@
   let cancelSessionCheckFn = null;
   let nextPingId = 1;
   let probeInFlight = null;
+  let deferredProbeTimer = null;
   let lastProbe = null;
   let lastPingSentAt = -Infinity;
+  let lastPongAt = -Infinity;
   let lastRttMs = null;
   let lastWakeAt = -Infinity;
   let fastReconnectCooldownUntil = -Infinity;
@@ -431,8 +433,7 @@
     stoppedByOutage = false;
     wakeWindowDeadline = null;
     supportsPing = false;
-    clearProbeDeadline();
-    lastProbe = null;
+    clearProbeState();
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
@@ -447,8 +448,7 @@
     stoppedByOutage = false;
     wakeWindowDeadline = null;
     supportsPing = false;
-    clearProbeDeadline();
-    lastProbe = null;
+    clearProbeState();
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
@@ -724,8 +724,7 @@
     socket = ws;
     authed = false;
     supportsPing = false;
-    clearProbeDeadline();
-    lastProbe = null;
+    clearProbeState();
     ws.addEventListener('open', function () {
       if (socket !== ws) return;
       ws.send(
@@ -785,8 +784,7 @@
   function onClose(code, reason, token, wasAuthed) {
     authed = false;
     supportsPing = false;
-    clearProbeDeadline();
-    lastProbe = null;
+    clearProbeState();
     failPendingCalls();
     if (stopped) return;
     // An intervening successful upgrade ends a run of failed upgrades.
@@ -853,8 +851,7 @@
     stoppedByOutage = false;
     wakeWindowDeadline = null;
     supportsPing = false;
-    clearProbeDeadline();
-    lastProbe = null;
+    clearProbeState();
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
@@ -894,8 +891,7 @@
   /** Abandon any attempt in flight and show O4, allowing one bounded wake window on wake. */
   function expireOutage() {
     if (stopped) return;
-    clearProbeDeadline();
-    lastProbe = null;
+    clearProbeState();
     cancelSessionCheck();
     const ws = socket;
     socket = null;
@@ -1076,8 +1072,7 @@
   function retryNow() {
     stopped = false;
     supportsPing = false;
-    clearProbeDeadline();
-    lastProbe = null;
+    clearProbeState();
     fastReconnectCooldownUntil = -Infinity;
     cancelSessionCheck();
     clearTimers();
@@ -1152,6 +1147,29 @@
     probeInFlight = null;
   }
 
+  function clearDeferredProbe() {
+    if (deferredProbeTimer === null) return;
+    clearTimeout(deferredProbeTimer);
+    deferredProbeTimer = null;
+  }
+
+  function clearProbeState() {
+    clearProbeDeadline();
+    clearDeferredProbe();
+    lastProbe = null;
+  }
+
+  function scheduleDeferredProbe(delayMs) {
+    if (deferredProbeTimer !== null) return;
+    deferredProbeTimer = setTimeout(
+      function () {
+        deferredProbeTimer = null;
+        sendProbe();
+      },
+      Math.max(0, delayMs),
+    );
+  }
+
   function onPongFrame(frame) {
     if (
       Array.isArray(frame) ||
@@ -1164,8 +1182,16 @@
     ) {
       return;
     }
-    lastRttMs = Math.max(0, Date.now() - lastProbe.sentAt);
+    const now = Date.now();
+    lastRttMs = Math.max(0, now - lastProbe.sentAt);
+    lastPongAt = now;
     lastProbe = null;
+    if (deferredProbeTimer !== null) {
+      clearDeferredProbe();
+      const earliestAt =
+        Math.max(lastPingSentAt, lastPongAt) + REMOTE_PING.minIntervalMs;
+      scheduleDeferredProbe(earliestAt - now);
+    }
   }
 
   function nextProbeTimeoutMs() {
@@ -1180,6 +1206,7 @@
   function onProbeFailed(entry, isSendError) {
     if (probeInFlight !== entry) return;
     clearProbeDeadline();
+    clearDeferredProbe();
     const ws = entry.socket;
     if (socket !== ws || !authed || stopped) return;
     if (!isSendError && ws.readyState !== 1) return;
@@ -1217,7 +1244,25 @@
     const ws = socket;
     if (!ws || !authed || ws.readyState !== 1 || !supportsPing) return;
     const now = Date.now();
-    if (now - lastPingSentAt < REMOTE_PING.minIntervalMs) return;
+    if (lastProbe !== null) {
+      if (lastProbe.socket !== ws) {
+        lastProbe = null;
+      } else if (now - lastProbe.sentAt < REMOTE_PING.timeoutMaxMs) {
+        scheduleDeferredProbe(
+          lastProbe.sentAt + REMOTE_PING.timeoutMaxMs - now,
+        );
+        return;
+      } else {
+        lastProbe = null;
+      }
+    }
+    const earliestAt =
+      Math.max(lastPingSentAt, lastPongAt) + REMOTE_PING.minIntervalMs;
+    if (now < earliestAt) {
+      scheduleDeferredProbe(earliestAt - now);
+      return;
+    }
+    clearDeferredProbe();
     const id = nextPingId;
     nextPingId += 1;
     lastPingSentAt = now;
@@ -1243,7 +1288,9 @@
   function onWake() {
     if (!started || document.visibilityState === 'hidden') return;
     const now = Date.now();
-    if (now - lastWakeAt < REMOTE_PING.wakeBurstMs) return;
+    const recoveryIdle =
+      socket === null && retryTimer === null && cancelSessionCheckFn === null;
+    if (!recoveryIdle && now - lastWakeAt < REMOTE_PING.wakeBurstMs) return;
     lastWakeAt = now;
     if (stopped || !socket) {
       reconnectNow();
@@ -1261,9 +1308,10 @@
 
   function onFreeze() {
     if (!started) return;
-    clearProbeDeadline();
-    lastProbe = null;
+    clearProbeState();
     lastRttMs = null;
+    lastPongAt = -Infinity;
+    lastWakeAt = -Infinity;
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();

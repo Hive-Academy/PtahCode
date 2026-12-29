@@ -1976,7 +1976,8 @@ describe('wake probe (A1)', () => {
     expect(sentPings(sock)).toEqual([{ type: 'remote:ping', id: 1 }]);
     jest.advanceTimersByTime(2_000);
     sock.dispatchEvent(new MessageEvent('message', { data: 'not-json{' }));
-    jest.advanceTimersByTime(5_000);
+    // Past both the 5 s deadline and 8 s timeoutMaxMs so the un-ponged probe expires.
+    jest.advanceTimersByTime(6_000);
     expect(FakeSocket.instances).toHaveLength(1);
 
     window.dispatchEvent(new Event('focus'));
@@ -1990,6 +1991,146 @@ describe('wake probe (A1)', () => {
     );
     jest.advanceTimersByTime(5_000);
     expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it('reconnects on resume even when freeze follows a wake within the 250 ms burst window', () => {
+    load();
+    authOkPing();
+
+    setVisibilityState('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    jest.advanceTimersByTime(50);
+    document.dispatchEvent(new Event('freeze'));
+    jest.advanceTimersByTime(50);
+    document.dispatchEvent(new Event('resume'));
+
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('defers a wake inside the min-interval window and reconnects if the deferred probe times out', () => {
+    load();
+    authOkPing();
+    const sock1 = lastSocket();
+
+    window.dispatchEvent(new Event('focus'));
+    expect(sentPings(sock1)).toEqual([{ type: 'remote:ping', id: 1 }]);
+    sock1.receive({ type: 'remote:pong', id: 1 });
+
+    jest.advanceTimersByTime(500);
+    window.dispatchEvent(new Event('focus'));
+    expect(sentPings(sock1)).toHaveLength(1);
+
+    jest.advanceTimersByTime(749);
+    expect(sentPings(sock1)).toHaveLength(1);
+
+    jest.advanceTimersByTime(1);
+    expect(sentPings(sock1)).toEqual([
+      { type: 'remote:ping', id: 1 },
+      { type: 'remote:ping', id: 2 },
+    ]);
+
+    jest.advanceTimersByTime(3_999);
+    expect(FakeSocket.instances).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('spaces the next probe from pong receipt time when latency shrinks between probes', () => {
+    load();
+    authOkPing();
+    const sock = lastSocket();
+
+    window.dispatchEvent(new Event('focus'));
+    expect(sentPings(sock)).toEqual([{ type: 'remote:ping', id: 1 }]);
+    jest.advanceTimersByTime(400);
+    sock.receive({ type: 'remote:pong', id: 1 });
+
+    jest.advanceTimersByTime(900);
+    window.dispatchEvent(new Event('focus'));
+    expect(sentPings(sock)).toHaveLength(1);
+
+    jest.advanceTimersByTime(349);
+    expect(sentPings(sock)).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    expect(sentPings(sock)).toEqual([
+      { type: 'remote:ping', id: 1 },
+      { type: 'remote:ping', id: 2 },
+    ]);
+  });
+
+  it('defers when a prior probe deadline was cleared by another frame and unblocks by timeoutMaxMs if pong never arrives', () => {
+    load();
+    authOkPing();
+    const sock = lastSocket();
+
+    window.dispatchEvent(new Event('focus'));
+    expect(sentPings(sock)).toEqual([{ type: 'remote:ping', id: 1 }]);
+    jest.advanceTimersByTime(200);
+    sock.receive({
+      type: 'rpc:response',
+      correlationId: 'c1',
+      success: true,
+      result: {},
+    });
+
+    jest.advanceTimersByTime(1_300);
+    window.dispatchEvent(new Event('focus'));
+    expect(sentPings(sock)).toHaveLength(1);
+
+    jest.advanceTimersByTime(6_499);
+    expect(sentPings(sock)).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    expect(sentPings(sock)).toEqual([
+      { type: 'remote:ping', id: 1 },
+      { type: 'remote:ping', id: 2 },
+    ]);
+  });
+
+  it('cancels a pending deferred probe on freeze so nothing is sent after freeze', () => {
+    load();
+    authOkPing();
+    const sock = lastSocket();
+    const sendSpy = jest.spyOn(sock, 'send');
+
+    window.dispatchEvent(new Event('focus'));
+    sock.receive({ type: 'remote:pong', id: 1 });
+    jest.advanceTimersByTime(500);
+    window.dispatchEvent(new Event('focus'));
+    expect(sentPings(sock)).toHaveLength(1);
+
+    sendSpy.mockClear();
+    document.dispatchEvent(new Event('freeze'));
+    jest.advanceTimersByTime(10_000);
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  it('reschedules a waiting deferred probe to lastPongAt + minIntervalMs when the outstanding pong arrives', () => {
+    load();
+    authOkPing();
+    const sock = lastSocket();
+
+    window.dispatchEvent(new Event('focus'));
+    jest.advanceTimersByTime(200);
+    sock.receive({
+      type: 'rpc:response',
+      correlationId: 'c1',
+      success: true,
+      result: {},
+    });
+    jest.advanceTimersByTime(300);
+    window.dispatchEvent(new Event('focus'));
+    expect(sentPings(sock)).toHaveLength(1);
+
+    jest.advanceTimersByTime(100);
+    sock.receive({ type: 'remote:pong', id: 1 });
+
+    jest.advanceTimersByTime(1_249);
+    expect(sentPings(sock)).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    expect(sentPings(sock)).toEqual([
+      { type: 'remote:ping', id: 1 },
+      { type: 'remote:ping', id: 2 },
+    ]);
   });
 
   describe('two-tab continuity sharing storage', () => {
