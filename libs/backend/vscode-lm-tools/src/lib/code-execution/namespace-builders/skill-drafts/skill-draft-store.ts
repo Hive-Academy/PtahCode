@@ -751,14 +751,15 @@ function compareDraftsNewestFirst(
   a: SkillDraftRecord,
   b: SkillDraftRecord,
 ): number {
+  // An unparseable value counts as the oldest, so the order stays consistent.
   const aMs = Date.parse(a.createdAt);
   const bMs = Date.parse(b.createdAt);
-  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
-    // Compare as times, so a stored value without milliseconds orders right.
-    if (aMs !== bMs) {
-      return aMs > bMs ? -1 : 1;
-    }
-  } else if (a.createdAt !== b.createdAt) {
+  const aKey = Number.isFinite(aMs) ? aMs : Number.NEGATIVE_INFINITY;
+  const bKey = Number.isFinite(bMs) ? bMs : Number.NEGATIVE_INFINITY;
+  if (aKey !== bKey) {
+    return aKey > bKey ? -1 : 1;
+  }
+  if (aKey === Number.NEGATIVE_INFINITY && a.createdAt !== b.createdAt) {
     return a.createdAt > b.createdAt ? -1 : 1;
   }
   return a.draftId.localeCompare(b.draftId);
@@ -1125,8 +1126,8 @@ export class SkillDraftStore {
       return await this.discardFileUnlocked(draftId);
     } catch (error: unknown) {
       // degradation-audit: optional-capability - older slot cleanup is best
-      // effort once the winning draft is in place; read-back filtering hides
-      // older slot records.
+      // effort once the winning draft is in place; while that draft exists,
+      // read-back filtering hides older slot records.
       this.logger?.warn(
         `[SkillDraftStore] Failed to delete ${label} draft ${draftId}`,
         {
