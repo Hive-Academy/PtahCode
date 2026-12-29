@@ -6,7 +6,11 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  LoggingService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import type { AgentGetCapabilityMatrixParams } from '@ptah-extension/shared';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import { DecisionMatrixDashboardStore } from './decision-matrix-dashboard.store';
@@ -67,7 +71,11 @@ type SetAnswer = 'acknowledged' | 'refused' | 'unknown';
           compactSplit
           [label]="label"
           hint="Take turns when two lanes have close scores."
-          [controlId]="load() === 'ready' && stored() !== null ? 'lane-rotation-toggle' : null"
+          [controlId]="
+            load() === 'ready' && stored() !== null
+              ? 'lane-rotation-toggle'
+              : null
+          "
         >
           @if (load() === 'ready' && stored() !== null) {
             <input
@@ -100,15 +108,18 @@ type SetAnswer = 'acknowledged' | 'refused' | 'unknown';
                 <span
                   ptahBadge
                   [title]="names.route(pick.key).text + ': ' + pick.candidateId"
-                  >{{ chipRoute(pick.key) }}: {{ names.executor(pick.candidateId).text }}</span
+                  >{{ chipRoute(pick.key) }}:
+                  {{ names.executor(pick.candidateId).text }}</span
                 >
               </li>
             }
           </ul>
-        } @else if (load() === 'ready' && !lastPicksUnavailable() && dashboard?.ratings() !== 'loading') {
-          <p class="text-xs text-base-content-muted">
-            No recent picks yet
-          </p>
+        } @else if (
+          (load() === 'ready' || load() === 'desktop-only') &&
+          !lastPicksUnavailable() &&
+          dashboard?.ratings() !== 'loading'
+        ) {
+          <p class="text-xs text-base-content-muted">No recent picks yet</p>
         }
         @if (lastPicksUnavailable()) {
           <ptah-alert tone="warning" [compact]="true" live="polite">
@@ -164,7 +175,9 @@ type SetAnswer = 'acknowledged' | 'refused' | 'unknown';
 })
 export class LaneRotationSettingComponent implements OnInit {
   private readonly rpc = inject(ClaudeRpcService);
-  protected readonly dashboard = inject(DecisionMatrixDashboardStore, { optional: true });
+  protected readonly dashboard = inject(DecisionMatrixDashboardStore, {
+    optional: true,
+  });
   private readonly logger = inject(LoggingService);
   protected readonly feedback = inject(SettingsSaveFeedbackService);
   protected readonly names = inject(RoutingDisplayNamesStore);
@@ -175,10 +188,19 @@ export class LaneRotationSettingComponent implements OnInit {
   protected chipRoute(key: string): string {
     const text = this.names.route(key).text;
     const [first, second] = text.split(' · ');
-    return second !== undefined && first.toLowerCase() === second.toLowerCase() ? first : text;
+    return second !== undefined && first.toLowerCase() === second.toLowerCase()
+      ? first
+      : text;
   }
   protected readonly stored = signal<boolean | null>(null);
-  protected readonly load = signal<'loading' | 'ready' | 'error'>('loading');
+  private readonly vscode = inject(VSCodeService);
+  /** A paired phone can neither read nor write this setting; the page says so once, above the rows. */
+  private readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('settings:set'),
+  );
+  protected readonly load = signal<
+    'loading' | 'ready' | 'error' | 'desktop-only'
+  >('loading');
   protected readonly saving = signal(false);
   private readonly standalonePicks = signal<
     readonly { key: string; candidateId: string }[]
@@ -187,12 +209,16 @@ export class LaneRotationSettingComponent implements OnInit {
   protected readonly lastPicks = computed(() => {
     if (!this.dashboard) return this.standalonePicks();
     const result = this.dashboard.ratings();
-    return typeof result === 'string' ? [] : [...(result.lastPicks ?? [])].reverse();
+    return typeof result === 'string'
+      ? []
+      : [...(result.lastPicks ?? [])].reverse();
   });
   protected readonly lastPicksUnavailable = computed(() => {
     if (!this.dashboard) return this.standalonePicksUnavailable();
     const result = this.dashboard.ratings();
-    return typeof result === 'string' ? result === 'error' : result.lastPicksUnavailable === true;
+    return typeof result === 'string'
+      ? result === 'error'
+      : result.lastPicksUnavailable === true;
   });
 
   ngOnInit(): void {
@@ -201,6 +227,11 @@ export class LaneRotationSettingComponent implements OnInit {
 
   protected async reload(): Promise<void> {
     if (this.saving()) return;
+    if (!this.canChange()) {
+      this.load.set('desktop-only');
+      if (!this.dashboard) await this.readLastPicks();
+      return;
+    }
     this.saving.set(true);
     this.load.set('loading');
     try {
@@ -222,8 +253,12 @@ export class LaneRotationSettingComponent implements OnInit {
         { timeout: RPC_TIMEOUT_MS },
       );
       if (response.isSuccess()) {
-        this.standalonePicks.set([...(response.data.lastPicks ?? [])].reverse());
-        this.standalonePicksUnavailable.set(response.data.lastPicksUnavailable === true);
+        this.standalonePicks.set(
+          [...(response.data.lastPicks ?? [])].reverse(),
+        );
+        this.standalonePicksUnavailable.set(
+          response.data.lastPicksUnavailable === true,
+        );
       } else {
         this.standalonePicksUnavailable.set(true);
       }

@@ -17,9 +17,18 @@ import {
 } from '@angular/core';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { LucideAngularModule, Terminal } from 'lucide-angular';
-import { CliSetupService, ProvidersSettingsStateService } from '@ptah-extension/core';
-import { cliSetupEntry, PTAH_CLI_PERMISSION_CAPABILITIES, resolveCliLaneDefaultPair } from '@ptah-extension/shared';
+import {
+  CliSetupService,
+  ProvidersSettingsStateService,
+  VSCodeService,
+} from '@ptah-extension/core';
+import {
+  cliSetupEntry,
+  PTAH_CLI_PERMISSION_CAPABILITIES,
+  resolveCliLaneDefaultPair,
+} from '@ptah-extension/shared';
 import type { CliLaneDefaults, SystemCliType } from '@ptah-extension/shared';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import {
   CLI_TEST_NOT_RUN,
@@ -44,7 +53,10 @@ import { AgentOrchestrationConfigComponent } from './agent-orchestration-config.
 import { CliLaneDefaultsStore } from './cli-lane-defaults.store';
 import { CliProviderGridComponent } from './cli-provider-grid.component';
 import { LaneModelEffortCellComponent } from './lane-model-effort-cell.component';
-import { LANE_NETWORK_LABELS, LANE_PERMISSION_LABELS } from './lane-option-labels';
+import {
+  LANE_NETWORK_LABELS,
+  LANE_PERMISSION_LABELS,
+} from './lane-option-labels';
 import { laneFocusKey, type LaneTableRow } from './lanes-table.component';
 import { LanesAddMoreStripComponent } from './lanes-add-more-strip.component';
 import {
@@ -136,6 +148,7 @@ const SAVE_SCOPE = 'global';
   standalone: true,
   providers: [CliLaneDefaultsStore],
   imports: [
+    DesktopOnlyNoticeComponent,
     AgentOrchestrationConfigComponent,
     LucideAngularModule,
     AddCliInstanceModalComponent,
@@ -167,6 +180,12 @@ const SAVE_SCOPE = 'global';
         >
           <ptah-lanes-max-concurrent controls />
         </ptah-lanes-section-header>
+        @if (!canManageInstances()) {
+          <ptah-desktop-only-notice
+            id="lanes-desktop-only"
+            text="Manage instances, credentials, installation and full-access permissions in the desktop app."
+          />
+        }
         @if (!orderMode()) {
           <ptah-agent-orchestration-config />
         }
@@ -208,10 +227,26 @@ const SAVE_SCOPE = 'global';
             (ptahDefaultResetRequested)="resetPtahDefault()"
           />
           @if (needsCodexUpdate()) {
-            <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)] text-sm">
-              <span>Codex (API) needs Codex CLI 0.177.3 or newer. Update Codex, then check again.</span>
-              <a [href]="codexDocs" target="_blank" rel="noopener noreferrer">Install guide</a>
-              <button ptahButton type="button" size="sm" [disabled]="guideDetecting()" (click)="redetectFromGuide('codex-api')">Check again</button>
+            <div
+              class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)] text-sm"
+            >
+              <span
+                >Codex (API) needs Codex CLI 0.177.3 or newer. Update Codex,
+                then check again.</span
+              >
+              <a [href]="codexDocs" target="_blank" rel="noopener noreferrer"
+                >Install guide</a
+              >
+              <button
+                class="compact:!min-h-11 compact:!min-w-11"
+                ptahButton
+                type="button"
+                size="sm"
+                [disabled]="guideDetecting()"
+                (click)="redetectFromGuide('codex-api')"
+              >
+                Check again
+              </button>
             </div>
           }
           @if (confirmedEmpty()) {
@@ -247,7 +282,9 @@ const SAVE_SCOPE = 'global';
     >
       <ng-container instanceEditFields>
         @if (editRow(); as row) {
-          <div class="col-span-2 flex min-w-0 flex-col gap-[var(--ptah-gap-label)] lg:col-span-1">
+          <div
+            class="col-span-2 flex min-w-0 flex-col gap-[var(--ptah-gap-label)] lg:col-span-1"
+          >
             <span class="block font-semibold">Model / Effort</span>
             <ptah-lane-model-effort-cell
               class="h-[var(--ptah-control-h-sm)] max-w-full"
@@ -263,22 +300,32 @@ const SAVE_SCOPE = 'global';
             />
           </div>
           <div class="flex min-w-0 flex-col gap-[var(--ptah-gap-label)]">
-            <span id="cli-instance-edit-permission-label" class="block font-semibold">Permission</span>
+            <span
+              id="cli-instance-edit-permission-label"
+              class="block font-semibold"
+              >Permission</span
+            >
             <output
               class="flex h-[var(--ptah-control-h-sm)] items-center"
               aria-labelledby="cli-instance-edit-permission-label"
               title="From Ptah CLI defaults"
               data-testid="cli-instance-edit-permission"
-            >{{ inheritedEditDefaults().permission }}</output>
+              >{{ inheritedEditDefaults().permission }}</output
+            >
           </div>
           <div class="flex min-w-0 flex-col gap-[var(--ptah-gap-label)]">
-            <span id="cli-instance-edit-network-label" class="block font-semibold">Network</span>
+            <span
+              id="cli-instance-edit-network-label"
+              class="block font-semibold"
+              >Network</span
+            >
             <output
               class="flex h-[var(--ptah-control-h-sm)] items-center"
               aria-labelledby="cli-instance-edit-network-label"
               title="From Ptah CLI defaults"
               data-testid="cli-instance-edit-network"
-            >{{ inheritedEditDefaults().network }}</output>
+              >{{ inheritedEditDefaults().network }}</output
+            >
           </div>
         }
       </ng-container>
@@ -322,6 +369,10 @@ export class CliOrchestrationMatrixComponent {
       this.state.cliDetection().status === 'loading',
   );
 
+  private readonly vscode = inject(VSCodeService);
+  protected readonly canManageInstances = computed(() =>
+    this.vscode.isAvailableRemotely('ptahCli:update'),
+  );
   protected readonly state = inject(ProvidersSettingsStateService);
   private readonly cliSetup = inject(CliSetupService);
   private readonly installStore = inject(CliInstallStateStore);
@@ -372,7 +423,10 @@ export class CliOrchestrationMatrixComponent {
   );
   /** Not installed, but a key makes them work (keyless Cursor): they stay in the CLI agents group, unnumbered. */
   protected readonly recoveryRows = computed(() =>
-    this.rows().uninstalled.filter((row) => row.status.kind === 'needs-key' || row.status.kind === 'update-codex'),
+    this.rows().uninstalled.filter(
+      (row) =>
+        row.status.kind === 'needs-key' || row.status.kind === 'update-codex',
+    ),
   );
   /** Not installed: the Add more strip lists them (decision 8). */
   protected readonly stripRows = computed(() =>
@@ -587,15 +641,19 @@ export class CliOrchestrationMatrixComponent {
     const defaults = this.ptahDefaults();
     const pair = resolveCliLaneDefaultPair(
       defaults?.manifest ?? PTAH_CLI_PERMISSION_CAPABILITIES,
-      defaults?.saved ?? this.state.orchestration().data?.cliLaneDefaults?.['ptah-cli'] ?? {},
+      defaults?.saved ??
+        this.state.orchestration().data?.cliLaneDefaults?.['ptah-cli'] ??
+        {},
     );
     return {
-      permission: 'unsupported' in pair || !pair.permission
-        ? 'Default'
-        : LANE_PERMISSION_LABELS[pair.permission],
-      network: 'unsupported' in pair || !pair.network
-        ? 'Default'
-        : LANE_NETWORK_LABELS[pair.network],
+      permission:
+        'unsupported' in pair || !pair.permission
+          ? 'Default'
+          : LANE_PERMISSION_LABELS[pair.permission],
+      network:
+        'unsupported' in pair || !pair.network
+          ? 'Default'
+          : LANE_NETWORK_LABELS[pair.network],
     };
   });
   protected readonly tierTarget = signal<CliTierMappingTarget | null>(null);
@@ -604,12 +662,14 @@ export class CliOrchestrationMatrixComponent {
   private addOrigin: 'header' | 'empty' = 'header';
 
   protected openAdd(origin: 'header' | 'empty'): void {
+    if (!this.vscode.isAvailableRemotely('ptahCli:create')) return;
     this.addOrigin = origin;
     this.editTarget.set(null);
     this.addOpen.set(true);
   }
 
   protected openEdit(row: InstanceCliMatrixRow): void {
+    if (!this.canManageInstances()) return;
     this.editTarget.set({
       id: row.id,
       name: row.name,
@@ -621,7 +681,7 @@ export class CliOrchestrationMatrixComponent {
 
   protected toggleEditModelField(field: 'model' | 'effort'): void {
     if (this.busy()) return;
-    this.editModelField.update((open) => open === field ? null : field);
+    this.editModelField.update((open) => (open === field ? null : field));
   }
 
   protected closeAdd(): void {
@@ -657,6 +717,7 @@ export class CliOrchestrationMatrixComponent {
   }
 
   protected openTiers(row: InstanceCliMatrixRow): void {
+    if (!this.canManageInstances()) return;
     this.tiersOpener = this.element.nativeElement.ownerDocument
       .activeElement as HTMLElement | null;
     this.tierTarget.set({
@@ -695,7 +756,10 @@ export class CliOrchestrationMatrixComponent {
    * takes focus (its toggle, or the matrix region when the toggle is disabled or absent). An incomplete read-back
    * is not "still missing": the page toast says which one it is.
    */
-  protected async redetectFromGuide(rowId: string, afterInstall = false): Promise<void> {
+  protected async redetectFromGuide(
+    rowId: string,
+    afterInstall = false,
+  ): Promise<void> {
     if (this.guideDetecting()) {
       if (afterInstall) {
         this.queuedInstallRechecks.add(rowId);
@@ -735,16 +799,24 @@ export class CliOrchestrationMatrixComponent {
         this.addMoreStrip()?.closeGuide(rowId);
         if (afterInstall) {
           if (allowInstallFocus) {
-            afterNextRender(() => {
-              const doc = this.element.nativeElement.ownerDocument;
-              const active = doc.activeElement;
-              if (active && active !== doc.body && active.isConnected) return;
-              const expander = this.element.nativeElement.querySelector<HTMLButtonElement>(
-                `[data-testid="cli-provider-card-${rowId}"] ptah-table-row-expander button`,
-              );
-              if (expander?.getAttribute('aria-expanded') === 'false') expander.click();
-              this.focusAfterRender(`#lane-detail-${rowId} .test-action button`, '[data-testid="cli-matrix"]');
-            }, { injector: this.injector });
+            afterNextRender(
+              () => {
+                const doc = this.element.nativeElement.ownerDocument;
+                const active = doc.activeElement;
+                if (active && active !== doc.body && active.isConnected) return;
+                const expander =
+                  this.element.nativeElement.querySelector<HTMLButtonElement>(
+                    `[data-testid="cli-provider-card-${rowId}"] ptah-table-row-expander button`,
+                  );
+                if (expander?.getAttribute('aria-expanded') === 'false')
+                  expander.click();
+                this.focusAfterRender(
+                  `#lane-detail-${rowId} .test-action button`,
+                  '[data-testid="cli-matrix"]',
+                );
+              },
+              { injector: this.injector },
+            );
           }
           return;
         }
@@ -803,7 +875,11 @@ export class CliOrchestrationMatrixComponent {
     afterNextRender(
       () => {
         const active = this.element.nativeElement.ownerDocument.activeElement;
-        if (active && active !== active.ownerDocument.body && active.isConnected)
+        if (
+          active &&
+          active !== active.ownerDocument.body &&
+          active.isConnected
+        )
           return;
         const root = this.element.nativeElement;
         (
@@ -914,6 +990,7 @@ export class CliOrchestrationMatrixComponent {
       });
       return;
     }
+    if (!this.canManageInstances()) return;
     const write = (value: boolean) => () =>
       this.state.saveSettings(
         { cli: [{ action: 'update', params: { id: row.id, enabled: value } }] },
@@ -948,6 +1025,7 @@ export class CliOrchestrationMatrixComponent {
 
   /** Delete after the inline confirm (#55). No Undo: a deleted instance's stored key cannot be written back. */
   protected async remove(row: InstanceCliMatrixRow): Promise<void> {
+    if (!this.vscode.isAvailableRemotely('ptahCli:delete')) return;
     const context = this.state.reviewContext();
     if (!context || this.busy()) return;
     await this.feedback.save({

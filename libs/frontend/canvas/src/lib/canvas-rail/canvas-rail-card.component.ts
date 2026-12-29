@@ -109,9 +109,9 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
     '[attr.data-attention-extra]': 'attentionExtra()',
     '[attr.data-state]': 'state()',
     '[style.height.px]':
-      'breakpoints?.isCompact() ? null : (collapsed() ? 56 : cardHeight() + (tab()?.workflow ? 20 : 0) + attentionExtra())',
+      'breakpoints?.isBelowExpanded() ? null : (collapsed() ? 56 : cardHeight() + (tab()?.workflow ? 20 : 0) + attentionExtra())',
     '[style.min-height.px]':
-      'breakpoints?.isCompact() ? (collapsed() ? 56 : cardHeight() + (tab()?.workflow ? 20 : 0) + attentionExtra()) : null',
+      'breakpoints?.isBelowExpanded() ? (collapsed() ? 56 : cardHeight() + (tab()?.workflow ? 20 : 0) + attentionExtra()) : null',
     class: 'flex relative cursor-pointer',
     '[class.flex-col]':
       '!collapsed() && (!!tab()?.workflow || !!attentionItems().length)',
@@ -520,7 +520,7 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
               class="[&>.popover-trigger]:block"
               [isOpen]="menuOpen()"
               [placement]="
-                breakpoints?.isCompact() ? 'bottom-end' : 'right-start'
+                breakpoints?.isBelowExpanded() ? 'bottom-end' : 'right-start'
               "
               [hasBackdrop]="true"
               backdropClass="transparent"
@@ -554,7 +554,7 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
                 class="flex w-60 flex-col gap-0.5"
                 (keydown)="onMenuKeydown($event)"
               >
-                @if (!breakpoints?.isCompact()) {
+                @if (!breakpoints?.isBelowExpanded()) {
                   <button
                     type="button"
                     role="menuitem"

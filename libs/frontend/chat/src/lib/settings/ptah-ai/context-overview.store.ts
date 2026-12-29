@@ -9,6 +9,7 @@ import {
 import {
   ClaudeRpcService,
   ProvidersSettingsStateService,
+  VSCodeService,
 } from '@ptah-extension/core';
 import {
   SESSION_BUDGET_SETTINGS,
@@ -32,6 +33,11 @@ function unavailable(id: string, label: string): Segment {
   return { id, label, value: 'Unavailable', tone: 'warn' };
 }
 
+/** A paired phone cannot read these stored settings, so the band says where they are. */
+function desktopOnly(id: string, label: string): Segment {
+  return { id, label, value: 'Desktop only', tone: 'idle' };
+}
+
 function effectiveNumber(
   setting: SessionBudgetNumberSetting,
   value: unknown,
@@ -50,6 +56,7 @@ function effectiveNumber(
 export class ContextOverviewStore {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly tasks = inject(PendingTasks);
+  private readonly vscode = inject(VSCodeService);
   private readonly state = inject(ProvidersSettingsStateService);
   private readonly feedback = inject(SettingsSaveFeedbackService, {
     optional: true,
@@ -121,6 +128,16 @@ export class ContextOverviewStore {
   }
 
   async reload(): Promise<void> {
+    if (!this.vscode.isAvailableRemotely('settings:set')) {
+      this.values.set([
+        desktopOnly('session-budget', 'Session budget'),
+        desktopOnly('routing', 'Routing'),
+        desktopOnly('close-rotation', 'Close rotation'),
+        desktopOnly('limits', 'Limits'),
+      ]);
+      this.pending.set(false);
+      return;
+    }
     const done = this.tasks.add();
     this.pending.set(true);
     try {

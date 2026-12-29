@@ -1,5 +1,10 @@
 import { signal } from '@angular/core';
-import { DeferBlockBehavior, DeferBlockState, TestBed, type ComponentFixture } from '@angular/core/testing';
+import {
+  DeferBlockBehavior,
+  DeferBlockState,
+  TestBed,
+  type ComponentFixture,
+} from '@angular/core/testing';
 import {
   ClaudeRpcService,
   EffortStateService,
@@ -95,7 +100,10 @@ describe('AgentBehaviourSectionComponent', () => {
       deferBlockBehavior: DeferBlockBehavior.Manual,
       providers: [
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: WorkspaceScopeService, useValue: { activeWorkspacePath: workspace, generation: signal(0) } },
+        {
+          provide: WorkspaceScopeService,
+          useValue: { activeWorkspacePath: workspace, generation: signal(0) },
+        },
         {
           provide: EffortStateService,
           useValue: { currentEffort: effort, setEffort },
@@ -108,7 +116,10 @@ describe('AgentBehaviourSectionComponent', () => {
           provide: ProvidersSettingsStateService,
           useValue: { commit: signal({ status: 'idle' }) },
         },
-        { provide: VSCodeService, useValue: { isElectron: true } },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true, isElectron: true },
+        },
         SettingsSaveFeedbackService,
         AdvancedOverviewStore,
       ],
@@ -126,13 +137,17 @@ describe('AgentBehaviourSectionComponent', () => {
     await render();
     const overview = TestBed.inject(AdvancedOverviewStore);
     expect(overview.segments()[0]).toMatchObject({
-      value: 'Ultracode off', meta: 'Medium effort', tone: 'info',
+      value: 'Ultracode off',
+      meta: 'Medium effort',
+      tone: 'info',
     });
     effort.set('high');
     ultracodeEnabled.set(true);
     fixture.detectChanges();
     expect(overview.segments()[0]).toMatchObject({
-      value: 'Ultracode on', meta: 'High effort', tone: 'info',
+      value: 'Ultracode on',
+      meta: 'High effort',
+      tone: 'info',
     });
   });
 
@@ -140,16 +155,20 @@ describe('AgentBehaviourSectionComponent', () => {
     handlers['agent:getConfig'] = () => rpcError('unavailable');
     await render();
     expect(TestBed.inject(AdvancedOverviewStore).segments()[0]).toMatchObject({
-      value: 'Not loaded', tone: 'idle',
+      value: 'Not loaded',
+      tone: 'idle',
     });
   });
 
   it('labels the shared effort select from the setting row', async () => {
     await render();
     const select = element.querySelector('ptah-select');
-    expect(select?.getAttribute('data-testid')).toBe('agent-behaviour-effort-value');
-    expect(select?.querySelector('button')?.getAttribute('aria-labelledby'))
-      .toBe('agent-behaviour-effort-title');
+    expect(select?.getAttribute('data-testid')).toBe(
+      'agent-behaviour-effort-value',
+    );
+    expect(
+      select?.querySelector('button')?.getAttribute('aria-labelledby'),
+    ).toBe('agent-behaviour-effort-title');
     expect(element.querySelector('select')).toBeNull();
   });
 
@@ -221,8 +240,12 @@ describe('AgentBehaviourSectionComponent', () => {
         'agent-behaviour-prompt-note',
       );
       expect(
-        element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
-      ).toBe('New sessions use the Claude Code preset. Run Setup to generate the project prompt first.');
+        element
+          .querySelector('#agent-behaviour-prompt-note')
+          ?.textContent?.trim(),
+      ).toBe(
+        'New sessions use the Claude Code preset. Run Setup to generate the project prompt first.',
+      );
 
       call.mockClear();
       await click('Toggle Enhanced System Prompt');
@@ -240,13 +263,24 @@ describe('AgentBehaviourSectionComponent', () => {
       expect(toggle.tabIndex).toBe(0);
       toggle.focus();
       expect(document.activeElement).toBe(toggle);
-      const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+      const tab = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      });
       expect(toggle.dispatchEvent(tab)).toBe(true);
-      const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+      const space = new KeyboardEvent('keydown', {
+        key: ' ',
+        bubbles: true,
+        cancelable: true,
+      });
       expect(toggle.dispatchEvent(space)).toBe(false);
       expect(space.defaultPrevented).toBe(true);
       expect(toggle.checked).toBe(false);
-      expect(call).not.toHaveBeenCalledWith('enhancedPrompts:setEnabled', expect.anything());
+      expect(call).not.toHaveBeenCalledWith(
+        'enhancedPrompts:setEnabled',
+        expect.anything(),
+      );
     });
 
     it('invalidates A immediately when switching to B and drops a late read for A', async () => {
@@ -257,15 +291,22 @@ describe('AgentBehaviourSectionComponent', () => {
       const toggle = checkbox('Toggle Enhanced System Prompt');
       expect(toggle.checked).toBe(true);
 
-      let finishA: (status: unknown) => void = () => { throw new Error('A read never started'); };
-      const lateA = new Promise((resolve) => { finishA = resolve; });
+      let finishA: (status: unknown) => void = () => {
+        throw new Error('A read never started');
+      };
+      const lateA = new Promise((resolve) => {
+        finishA = resolve;
+      });
       handlers['enhancedPrompts:getStatus'] = (params) =>
         (params as { workspacePath: string }).workspacePath === '/a'
           ? lateA
           : rpcSuccess({ enabled: false, hasGeneratedPrompt: false });
       toggle.click(); // The acknowledged write starts a read-back for A.
       await settle();
-      expect(call).toHaveBeenCalledWith('enhancedPrompts:setEnabled', { workspacePath: '/a', enabled: false });
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:setEnabled', {
+        workspacePath: '/a',
+        enabled: false,
+      });
       workspace.set('/b');
       expect(component.promptToggleDisabled()).toBe(true);
       expect(component.promptEnabled()).toBe(false);
@@ -280,8 +321,14 @@ describe('AgentBehaviourSectionComponent', () => {
       expect(isDisabledControl(toggle)).toBe(true);
       call.mockClear();
       await feedback.undo();
-      expect(call).toHaveBeenCalledWith('enhancedPrompts:setEnabled', { workspacePath: '/a', enabled: true });
-      expect(call).not.toHaveBeenCalledWith('enhancedPrompts:getStatus', expect.anything());
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:setEnabled', {
+        workspacePath: '/a',
+        enabled: true,
+      });
+      expect(call).not.toHaveBeenCalledWith(
+        'enhancedPrompts:getStatus',
+        expect.anything(),
+      );
       expect(toggle.checked).toBe(false);
     });
 
@@ -294,8 +341,12 @@ describe('AgentBehaviourSectionComponent', () => {
       expect(isDisabledControl(toggle)).toBe(true);
       expect(toggle.getAttribute('aria-disabled')).toBe('true');
       expect(
-        element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
-      ).toBe('New sessions use the Claude Code preset. Run Setup to generate the project prompt first.');
+        element
+          .querySelector('#agent-behaviour-prompt-note')
+          ?.textContent?.trim(),
+      ).toBe(
+        'New sessions use the Claude Code preset. Run Setup to generate the project prompt first.',
+      );
     });
 
     it('shows loading hint and keeps toggle off and disabled while initial status is loading', async () => {
@@ -315,7 +366,9 @@ describe('AgentBehaviourSectionComponent', () => {
       expect(isDisabledControl(toggle)).toBe(true);
       expect(toggle.getAttribute('aria-disabled')).toBe('true');
       expect(
-        element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
+        element
+          .querySelector('#agent-behaviour-prompt-note')
+          ?.textContent?.trim(),
       ).toBe('Loading system prompt status… Changes apply to new sessions.');
 
       toggle.click();
@@ -332,7 +385,9 @@ describe('AgentBehaviourSectionComponent', () => {
       expect(isDisabledControl(toggle)).toBe(false);
       expect(toggle.getAttribute('aria-disabled')).toBeNull();
       expect(
-        element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
+        element
+          .querySelector('#agent-behaviour-prompt-note')
+          ?.textContent?.trim(),
       ).toBe(
         "On: Ptah's own system prompt replaces the Claude Code preset. Applies to new sessions.",
       );
@@ -347,7 +402,9 @@ describe('AgentBehaviourSectionComponent', () => {
       expect(toggle.checked).toBe(true);
       expect(isDisabledControl(toggle)).toBe(false);
       expect(
-        element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
+        element
+          .querySelector('#agent-behaviour-prompt-note')
+          ?.textContent?.trim(),
       ).toBe(
         "On: Ptah's own system prompt replaces the Claude Code preset. Applies to new sessions.",
       );
@@ -361,7 +418,9 @@ describe('AgentBehaviourSectionComponent', () => {
       });
       expect(toggle.checked).toBe(false);
       expect(
-        element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
+        element
+          .querySelector('#agent-behaviour-prompt-note')
+          ?.textContent?.trim(),
       ).toBe(
         "Off: Claude Code preset with Ptah additions. Turn on to replace the preset with Ptah's prompt. Applies to new sessions.",
       );
@@ -373,7 +432,9 @@ describe('AgentBehaviourSectionComponent', () => {
       expect(toggle.checked).toBe(false);
       expect(isDisabledControl(toggle)).toBe(false);
       expect(
-        element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
+        element
+          .querySelector('#agent-behaviour-prompt-note')
+          ?.textContent?.trim(),
       ).toBe(
         "Off: Claude Code preset with Ptah additions. Turn on to replace the preset with Ptah's prompt. Applies to new sessions.",
       );
@@ -390,7 +451,9 @@ describe('AgentBehaviourSectionComponent', () => {
       });
       expect(checkbox('Toggle Enhanced System Prompt').checked).toBe(true);
       expect(
-        element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
+        element
+          .querySelector('#agent-behaviour-prompt-note')
+          ?.textContent?.trim(),
       ).toBe(
         "On: Ptah's own system prompt replaces the Claude Code preset. Applies to new sessions.",
       );
@@ -489,8 +552,12 @@ describe('AgentBehaviourSectionComponent', () => {
         'agent-behaviour-prompt-note',
       );
       expect(
-        element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
-      ).toBe('The system prompt status is not loaded yet. Changes apply to new sessions.');
+        element
+          .querySelector('#agent-behaviour-prompt-note')
+          ?.textContent?.trim(),
+      ).toBe(
+        'The system prompt status is not loaded yet. Changes apply to new sessions.',
+      );
       const alert = element.querySelector(
         '[data-testid="agent-behaviour-load-error"]',
       );
@@ -579,17 +646,20 @@ describe('AgentBehaviourSectionComponent', () => {
     it.each([
       [true, 'Ptah Enhanced'],
       [false, 'Default'],
-    ])('describes new-session timing in the screen-reader status when enabled is %s', async (enabled, label) => {
-      handlers['enhancedPrompts:getStatus'] = () =>
-        rpcSuccess({ enabled, hasGeneratedPrompt: true });
-      await render();
-      const status = element.querySelector(
-        '[data-testid="agent-behaviour-prompt-status"]',
-      );
-      expect(status?.textContent).toContain(label);
-      expect(status?.textContent).toContain('Applies to new sessions');
-      expect(status?.closest('[class*="opacity-"]')).toBeNull();
-    });
+    ])(
+      'describes new-session timing in the screen-reader status when enabled is %s',
+      async (enabled, label) => {
+        handlers['enhancedPrompts:getStatus'] = () =>
+          rpcSuccess({ enabled, hasGeneratedPrompt: true });
+        await render();
+        const status = element.querySelector(
+          '[data-testid="agent-behaviour-prompt-status"]',
+        );
+        expect(status?.textContent).toContain(label);
+        expect(status?.textContent).toContain('Applies to new sessions');
+        expect(status?.closest('[class*="opacity-"]')).toBeNull();
+      },
+    );
   });
 
   describe('row descriptions (F9)', () => {
@@ -606,7 +676,9 @@ describe('AgentBehaviourSectionComponent', () => {
         expect(note.textContent?.trim()).not.toBe('');
         expect(note.closest('ptah-setting-row')).not.toBeNull();
       }
-      expect(notes[3].textContent).toContain('Plan each message with X-High effort.');
+      expect(notes[3].textContent).toContain(
+        'Plan each message with X-High effort.',
+      );
       expect(
         checkbox('Toggle Ultracode mode').getAttribute('aria-describedby'),
       ).toBe('agent-behaviour-ultracode-note');
@@ -834,29 +906,45 @@ describe('AgentBehaviourSectionComponent', () => {
   describe('row layout (F3, F4, decision 29)', () => {
     it('aligns each control to the right edge, trims the edge padding and has no row border class', async () => {
       await render();
-      const rows = Array.from(element.querySelectorAll<HTMLElement>('ptah-setting-row'));
+      const rows = Array.from(
+        element.querySelectorAll<HTMLElement>('ptah-setting-row'),
+      );
       expect(rows).toHaveLength(4);
       for (const row of rows) {
         expect(row.className).not.toContain('border-bottom');
         expect(row.classList).toContain('first:[&>div]:pt-0');
         expect(row.classList).toContain('last:[&>div]:pb-0');
-        expect(row.querySelector('[data-ptah-setting-control]')?.classList).toContain('justify-end');
+        expect(
+          row.querySelector('[data-ptah-setting-control]')?.classList,
+        ).toContain('justify-end');
       }
-      expect(element.querySelector('[data-testid="form-section-icon"]')).not.toBeNull();
+      expect(
+        element.querySelector('[data-testid="form-section-icon"]'),
+      ).not.toBeNull();
     });
 
     it('keeps the four rows in one container with the load alerts outside it (review minor 2)', async () => {
       handlers['enhancedPrompts:getStatus'] = () =>
         rpcError('status unavailable');
       await render();
-      const rows = element.querySelector<HTMLElement>('[data-testid="agent-behaviour-rows"]');
-      expect(rows).not.toBeNull();
-      expect(Array.from(rows?.children ?? []).map((row) => row.tagName.toLowerCase())).toEqual(
-        Array(4).fill('ptah-setting-row'),
+      const rows = element.querySelector<HTMLElement>(
+        '[data-testid="agent-behaviour-rows"]',
       );
-      expect(rows?.firstElementChild?.getAttribute('data-testid')).toBe('agent-behaviour-row-prompt');
-      expect(rows?.lastElementChild?.getAttribute('data-testid')).toBe('agent-behaviour-row-effort');
-      const alert = element.querySelector('[data-testid="agent-behaviour-load-error"]');
+      expect(rows).not.toBeNull();
+      expect(
+        Array.from(rows?.children ?? []).map((row) =>
+          row.tagName.toLowerCase(),
+        ),
+      ).toEqual(Array(4).fill('ptah-setting-row'));
+      expect(rows?.firstElementChild?.getAttribute('data-testid')).toBe(
+        'agent-behaviour-row-prompt',
+      );
+      expect(rows?.lastElementChild?.getAttribute('data-testid')).toBe(
+        'agent-behaviour-row-effort',
+      );
+      const alert = element.querySelector(
+        '[data-testid="agent-behaviour-load-error"]',
+      );
       expect(alert).not.toBeNull();
       expect(rows?.contains(alert)).toBe(false);
     });
@@ -864,12 +952,20 @@ describe('AgentBehaviourSectionComponent', () => {
     it('puts the details and info buttons in the action slot and the toggle after it', async () => {
       await render();
       const slot = (row: string): HTMLElement | null =>
-        element.querySelector(`[data-testid="agent-behaviour-row-${row}"] [data-ptah-setting-action]`);
-      expect(slot('prompt')?.querySelector('[aria-label="System prompt details"]')).not.toBeNull();
-      expect(slot('ultracode')?.querySelector('[aria-label="About Ultracode"]')).not.toBeNull();
+        element.querySelector(
+          `[data-testid="agent-behaviour-row-${row}"] [data-ptah-setting-action]`,
+        );
+      expect(
+        slot('prompt')?.querySelector('[aria-label="System prompt details"]'),
+      ).not.toBeNull();
+      expect(
+        slot('ultracode')?.querySelector('[aria-label="About Ultracode"]'),
+      ).not.toBeNull();
       expect(slot('workflows')?.children).toHaveLength(0);
       expect(slot('prompt')?.querySelector('input')).toBeNull();
-      expect(slot('prompt')?.nextElementSibling).toBe(checkbox('Toggle Enhanced System Prompt'));
+      expect(slot('prompt')?.nextElementSibling).toBe(
+        checkbox('Toggle Enhanced System Prompt'),
+      );
     });
   });
 
@@ -879,7 +975,9 @@ describe('AgentBehaviourSectionComponent', () => {
     it('opens and closes from the action slot button; Esc closes it and focus is on the button', async () => {
       await render();
       document.body.appendChild(element);
-      const info = element.querySelector<HTMLButtonElement>('[aria-label="About Ultracode"]');
+      const info = element.querySelector<HTMLButtonElement>(
+        '[aria-label="About Ultracode"]',
+      );
       expect(info).not.toBeNull();
       expect(info?.closest('[data-ptah-setting-action]')).not.toBeNull();
 
@@ -888,8 +986,12 @@ describe('AgentBehaviourSectionComponent', () => {
       fixture.detectChanges();
       expect(component.ultracodeInfoOpen()).toBe(true);
       expect(
-        document.querySelector('[data-testid="agent-behaviour-ultracode-info-text"]')?.textContent,
-      ).toContain('Turning Ultracode off restores your previous reasoning effort.');
+        document.querySelector(
+          '[data-testid="agent-behaviour-ultracode-info-text"]',
+        )?.textContent,
+      ).toContain(
+        'Turning Ultracode off restores your previous reasoning effort.',
+      );
 
       info?.click();
       fixture.detectChanges();
@@ -898,7 +1000,9 @@ describe('AgentBehaviourSectionComponent', () => {
       info?.click();
       fixture.detectChanges();
       expect(component.ultracodeInfoOpen()).toBe(true);
-      info?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      info?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
       fixture.detectChanges();
       await fixture.whenStable();
       expect(component.ultracodeInfoOpen()).toBe(false);
@@ -915,7 +1019,9 @@ describe('AgentBehaviourSectionComponent', () => {
         '[aria-label="System prompt details"]',
       );
       expect(detailsBtn).not.toBeNull();
-      expect(detailsBtn?.getAttribute('data-testid')).toBe('agent-behaviour-prompt-details');
+      expect(detailsBtn?.getAttribute('data-testid')).toBe(
+        'agent-behaviour-prompt-details',
+      );
       detailsBtn?.click();
       fixture.detectChanges();
 
@@ -923,7 +1029,11 @@ describe('AgentBehaviourSectionComponent', () => {
     });
 
     async function openDrawer(): Promise<void> {
-      element.querySelector<HTMLButtonElement>('[aria-label="System prompt details"]')?.click();
+      element
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="System prompt details"]',
+        )
+        ?.click();
       fixture.detectChanges();
       const [block] = await fixture.getDeferBlocks();
       await block.render(DeferBlockState.Complete);
@@ -940,9 +1050,10 @@ describe('AgentBehaviourSectionComponent', () => {
             enabled: generated,
             hasGeneratedPrompt: generated,
             generatedAt: generated ? '2026-10-02T09:00:00.000Z' : null,
-            regenerationStartedAt: !generated && trigger === 'generation completion'
-              ? '2026-10-02T08:59:00.000Z'
-              : null,
+            regenerationStartedAt:
+              !generated && trigger === 'generation completion'
+                ? '2026-10-02T08:59:00.000Z'
+                : null,
           });
         await render();
         const toggle = checkbox('Toggle Enhanced System Prompt');
@@ -968,7 +1079,9 @@ describe('AgentBehaviourSectionComponent', () => {
           await openDrawer();
         }
 
-        expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', { workspacePath: '/project' });
+        expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', {
+          workspacePath: '/project',
+        });
         expect(isDisabledControl(toggle)).toBe(false);
         expect(toggle.checked).toBe(true);
       },

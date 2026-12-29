@@ -213,6 +213,15 @@ export class ChangeSetActionsService {
     await this.executeCommand(REVIEW_COMMANDS.openScm);
   }
 
+  /** Whether the current viewport opens Git in an overlay (compact sheet or medium drawer). */
+  private isOverlayBreakpoint(): boolean {
+    return (
+      this.breakpoints?.isBelowExpanded?.() ??
+      this.breakpoints?.isCompact() ??
+      false
+    );
+  }
+
   /**
    * Reveal the dock first and synchronously (it starts the shell's lazy dock
    * load, so the dock chunk and git-ui fetch in parallel), then point the
@@ -225,12 +234,14 @@ export class ChangeSetActionsService {
     navigate: (navigation: ReviewNavigation) => void,
     compactOptions?: CompactGitOpenOptions,
   ): Promise<void> {
-    if (this.breakpoints?.isCompact()) {
+    if (this.isOverlayBreakpoint()) {
       const compactGit = this.compactGit;
       if (!compactGit?.hasHandler) {
         throw new Error(failureText);
       }
       const epoch = compactGit.epoch;
+      // Compact and medium use different surfaces: crossing between them makes the request stale.
+      const startedBreakpoint = this.breakpoints?.breakpoint();
       let navigation: ReviewNavigation;
       try {
         const git = await import('@ptah-extension/git-ui');
@@ -238,10 +249,11 @@ export class ChangeSetActionsService {
       } catch (error: unknown) {
         throwCompactOpenFailure(failureText, error);
       }
-      // The user may have gone Back, changed view or left compact mode while the
-      // chunk loaded: such a request is stale and must not open or navigate.
+      // The user may have gone Back, changed view or left the overlay breakpoint while
+      // the chunk loaded: such a request is stale and must not open or navigate.
       const isStale = () =>
-        !this.breakpoints?.isCompact() ||
+        !this.isOverlayBreakpoint() ||
+        this.breakpoints?.breakpoint() !== startedBreakpoint ||
         compactGit.epoch !== epoch ||
         compactOptions?.isCurrent?.() === false;
       if (isStale()) throw new StaleReviewRequestError(failureText);
