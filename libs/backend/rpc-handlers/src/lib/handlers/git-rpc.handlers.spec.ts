@@ -36,6 +36,12 @@
  */
 
 import 'reflect-metadata';
+import type { GitDiffFileResult } from '@ptah-extension/shared';
+import fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { tmpdir } from 'node:os';
+import { runWithRpcSource } from '../remote-access/rpc-caller-context';
+import { REMOTE_FILE_REFUSAL_MESSAGE } from '../remote-access/remote-file-access-policy';
 
 import type {
   Logger,
@@ -58,7 +64,10 @@ import {
   type MockWorkspaceProvider,
   type MockFileSystemProvider,
 } from '@ptah-extension/platform-core/testing';
-import type { GitWorktreeInfo } from '@ptah-extension/shared';
+import {
+  GIT_DIFF_MAX_SIDE_BYTES,
+  type GitWorktreeInfo,
+} from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
@@ -91,6 +100,7 @@ type MockGitInfo = jest.Mocked<
     | 'stashPop'
     | 'stashDrop'
     | 'stashShow'
+    | 'showFile'
     | 'diffFile'
     | 'applyHunks'
     | 'getWorktrees'
@@ -100,6 +110,7 @@ type MockGitInfo = jest.Mocked<
     | 'invalidateProbeReadCache'
     | 'addWorktree'
     | 'removeWorktree'
+    | 'resolveRepositoryRoot'
   >
 >;
 
@@ -158,6 +169,7 @@ function createMockGitInfo(): MockGitInfo {
       success: true,
       files: [{ path: 'a.txt', status: 'M' }],
     }),
+    showFile: jest.fn().mockResolvedValue({ content: 'example-file-content' }),
     diffFile: jest.fn().mockResolvedValue({
       path: 'src/a.ts',
       originalPath: 'src/a.ts',
@@ -194,6 +206,7 @@ function createMockGitInfo(): MockGitInfo {
       .mockResolvedValue({ success: true, worktreePath: '/wt/feature' }),
     removeWorktree: jest.fn().mockResolvedValue({ success: true }),
     discardChanges: jest.fn().mockResolvedValue({ success: true }),
+    resolveRepositoryRoot: jest.fn(async (dir: string) => dir),
   };
 }
 
@@ -233,7 +246,12 @@ function buildSuite(wsRoot: string | null = '/workspace'): Suite {
   const gitInfo = createMockGitInfo();
   const webviewManager = createMockWebviewManager();
   const fileSystem = createMockFileSystemProvider();
-  fileSystem.stat.mockResolvedValue({ type: FileType.Directory, ctime: 0, mtime: 0, size: 0 });
+  fileSystem.stat.mockResolvedValue({
+    type: FileType.Directory,
+    ctime: 0,
+    mtime: 0,
+    size: 0,
+  });
 
   const handlers = new GitRpcHandlers(
     logger as unknown as Logger,
@@ -1901,5 +1919,849 @@ describe('git:commit live output (TASK_2026_576 Component 30)', () => {
         message === '[GitRpc] Failed to broadcast git:operationOutput',
     );
     expect(failureLogs).toHaveLength(1);
+  });
+});
+
+describe('remote git file reads', () => {
+  const remote = {
+    kind: 'remote',
+    deviceId: 'device-a',
+    clientId: 'client-a',
+  } as const;
+  let root: string;
+  let suite: Suite;
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(tmpdir(), 'git-policy-'));
+    await fs.mkdir(path.join(root, '.git'));
+    await fs.writeFile(path.join(root, '.git/config'), 'example-config-value');
+    await fs.writeFile(path.join(root, 'notes.md'), 'example-notes');
+    suite = buildSuite(root);
+    suite.handlers.register();
+  });
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const request = { path: 'notes.md', comparison: 'worktree' } as const;
+  function expectDiffRefusal(result: unknown) {
+    expect(result).toMatchObject({
+      original: { outcome: 'error', message: REMOTE_FILE_REFUSAL_MESSAGE },
+      modified: { outcome: 'error', message: REMOTE_FILE_REFUSAL_MESSAGE },
+      patch: null,
+      hunks: [],
+      snapshotToken: '',
+    });
+  }
+  function useReader() {
+    suite.gitInfo.diffFile.mockImplementation(
+      async (workspace, params, _provider, options) => {
+        const bytes = await options?.readWorktreeFile(
+          path.join(workspace, params.path),
+          workspace,
+        );
+        return {
+          path: params.path,
+          originalPath: params.originalPath ?? params.path,
+          comparison: params.comparison,
+          original: { outcome: 'content', content: 'example-original' },
+          modified: {
+            outcome: 'content',
+            content: Buffer.isBuffer(bytes) ? bytes.toString() : '',
+          },
+          originalRef: { kind: 'index' },
+          modifiedRef: { kind: 'worktree' },
+          patch: null,
+          hunks: [],
+          snapshotToken: 'example-snapshot',
+        };
+      },
+    );
+  }
+  it('refuses a derived root linked to a listed directory', async () => {
+    const linkedRoot = path.join(root, 'derived');
+    await fs.symlink(path.join(root, '.git'), linkedRoot);
+    const roots = (
+      suite.handlers as unknown as {
+        roots: { resolve: (...args: unknown[]) => Promise<string> };
+      }
+    ).roots;
+    jest.spyOn(roots, 'resolve').mockResolvedValue(linkedRoot);
+    expectDiffRefusal(
+      await runWithRpcSource(remote, () =>
+        getHandler(
+          suite.rpc,
+          'git:diffFile',
+        )({ path: 'config', comparison: 'worktree' }),
+      ),
+    );
+    expect(suite.gitInfo.diffFile).not.toHaveBeenCalled();
+    await runWithRpcSource({ kind: 'desktop' }, () =>
+      getHandler(
+        suite.rpc,
+        'git:diffFile',
+      )({ path: 'config', comparison: 'worktree' }),
+    );
+    expect(suite.gitInfo.diffFile).toHaveBeenCalled();
+  });
+  it('returns an absent worktree side for an ordinary deleted file', async () => {
+    await fs.unlink(path.join(root, 'notes.md'));
+    suite.gitInfo.diffFile.mockImplementation(
+      async (workspace, params, _provider, options) => {
+        expect(
+          await options?.readWorktreeFile(
+            path.join(workspace, params.path),
+            workspace,
+          ),
+        ).toBeNull();
+        return {
+          path: params.path,
+          originalPath: params.path,
+          patch: null,
+        } as GitDiffFileResult;
+      },
+    );
+    const result = await runWithRpcSource(remote, () =>
+      getHandler(suite.rpc, 'git:diffFile')(request),
+    );
+    expect(result).toMatchObject({ path: 'notes.md' });
+    expect(suite.gitInfo.diffFile).toHaveBeenCalled();
+  });
+  it('refuses a worktree file with multiple links', async () => {
+    try {
+      await fs.link(path.join(root, 'notes.md'), path.join(root, 'second.md'));
+    } catch (error) {
+      if (
+        ['EPERM', 'ENOSYS', 'EOPNOTSUPP', 'ENOTSUP'].includes(
+          (error as NodeJS.ErrnoException).code ?? '',
+        )
+      )
+        return;
+      throw error;
+    }
+    useReader();
+    expectDiffRefusal(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(request),
+      ),
+    );
+  });
+  it.each([
+    { ...request, path: '.env' },
+    { ...request, path: '.git/config' },
+    { ...request, path: '.env', comparison: 'staged' },
+    { ...request, originalPath: '.env' },
+    { ...request, path: '.ptah/session.txt' },
+  ])('refuses a listed diff pair %j before calling git', async (params) => {
+    expectDiffRefusal(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(params),
+      ),
+    );
+    expect(suite.gitInfo.diffFile).not.toHaveBeenCalled();
+    await runWithRpcSource({ kind: 'desktop' }, () =>
+      getHandler(suite.rpc, 'git:diffFile')(params),
+    );
+    expect(suite.gitInfo.diffFile).toHaveBeenCalledWith(
+      root,
+      params,
+      suite.fileSystem,
+    );
+  });
+  it('uses the same refusal for existing and absent listed files', async () => {
+    const invoke = () =>
+      runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')({ ...request, path: '.env' }),
+      );
+    const absent = await invoke();
+    await fs.writeFile(path.join(root, '.env'), 'example-token-value');
+    expect(await invoke()).toEqual(absent);
+    expect(suite.gitInfo.diffFile).not.toHaveBeenCalled();
+  });
+  it('refuses a link to a listed real path before calling git', async () => {
+    await fs.unlink(path.join(root, 'notes.md'));
+    await fs.symlink('.git/config', path.join(root, 'notes.md'));
+    expectDiffRefusal(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(request),
+      ),
+    );
+    expect(suite.gitInfo.diffFile).not.toHaveBeenCalled();
+  });
+  it('reads a normal worktree file through its verified handle', async () => {
+    useReader();
+    expect(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(request),
+      ),
+    ).toMatchObject({
+      modified: { outcome: 'content', content: 'example-notes' },
+    });
+    expect(suite.fileSystem.readFileBytes).not.toHaveBeenCalled();
+  });
+  it('refuses a link introduced after the initial path check', async () => {
+    useReader();
+    const open = fs.open;
+    jest
+      .spyOn(fs, 'open')
+      .mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
+        await fs.unlink(path.join(root, 'notes.md'));
+        await fs.symlink('.git/config', path.join(root, 'notes.md'));
+        return open(...args);
+      });
+    expectDiffRefusal(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(request),
+      ),
+    );
+  });
+  it('refuses an identity mismatch and closes the opened handle without reading', async () => {
+    useReader();
+    const open = fs.open;
+    let close: jest.SpyInstance | undefined;
+    let read: jest.SpyInstance | undefined;
+    jest
+      .spyOn(fs, 'open')
+      .mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
+        const handle = await open(...args);
+        close = jest.spyOn(handle, 'close');
+        read = jest.spyOn(handle, 'read');
+        await fs.rename(
+          path.join(root, 'notes.md'),
+          path.join(root, 'previous.md'),
+        );
+        await fs.writeFile(path.join(root, 'notes.md'), 'example-replacement');
+        return handle;
+      });
+    expectDiffRefusal(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(request),
+      ),
+    );
+    expect(close).toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+  it('preserves the worktree size cap without reading oversized bytes', async () => {
+    const handle = await fs.open(path.join(root, 'notes.md'), 'r+');
+    await handle.truncate(GIT_DIFF_MAX_SIDE_BYTES + 1);
+    await handle.close();
+    const open = fs.open;
+    let read: jest.SpyInstance | undefined;
+    jest
+      .spyOn(fs, 'open')
+      .mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
+        const opened = await open(...args);
+        read = jest.spyOn(opened, 'read');
+        return opened;
+      });
+    suite.gitInfo.diffFile.mockImplementationOnce(
+      async (workspace, params, _provider, options) => {
+        expect(
+          await options?.readWorktreeFile(
+            path.join(workspace, params.path),
+            workspace,
+          ),
+        ).toEqual({
+          outcome: 'too-large',
+          byteLength: GIT_DIFF_MAX_SIDE_BYTES + 1,
+        });
+        return {
+          path: params.path,
+          originalPath: params.path,
+          comparison: params.comparison,
+          original: { outcome: 'absent' },
+          modified: {
+            outcome: 'too-large',
+            byteLength: GIT_DIFF_MAX_SIDE_BYTES + 1,
+          },
+          originalRef: { kind: 'absent' },
+          modifiedRef: { kind: 'worktree' },
+          patch: null,
+          hunks: [],
+          snapshotToken: 'example-snapshot',
+        };
+      },
+    );
+    expect(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(request),
+      ),
+    ).toMatchObject({ modified: { outcome: 'too-large' }, patch: null });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('checks the paths reported by git before returning a diff', async () => {
+    const result = await suite.gitInfo.diffFile(
+      root,
+      request,
+      suite.fileSystem,
+    );
+    suite.gitInfo.diffFile.mockResolvedValue({
+      ...result,
+      originalPath: '.env',
+    });
+    expectDiffRefusal(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(request),
+      ),
+    );
+  });
+  it.each(['.ENV', '.Git/config', 'a\\.env'])(
+    'refuses showFile for %s on remote callers only',
+    async (file) => {
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(suite.rpc, 'git:showFile')({ path: file }),
+        ),
+      ).toEqual({ content: '', error: REMOTE_FILE_REFUSAL_MESSAGE });
+      expect(suite.gitInfo.showFile).not.toHaveBeenCalled();
+      expect(
+        await runWithRpcSource({ kind: 'desktop' }, () =>
+          getHandler(suite.rpc, 'git:showFile')({ path: file }),
+        ),
+      ).toEqual({ content: 'example-file-content' });
+    },
+  );
+  it('allows showFile for an ordinary object path', async () => {
+    expect(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:showFile')({ path: 'notes.md' }),
+      ),
+    ).toEqual({ content: 'example-file-content' });
+  });
+  it('refuses a review rename with a listed original path on remote callers only', async () => {
+    const params = {
+      path: 'notes.md',
+      originalPath: '.env',
+      baseSha: 'a'.repeat(40),
+      headSha: 'b'.repeat(40),
+    };
+    expect(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:reviewFile')(params),
+      ),
+    ).toMatchObject({ success: false, error: REMOTE_FILE_REFUSAL_MESSAGE });
+    expect(suite.gitInfo.reviewFile).not.toHaveBeenCalled();
+    const desktop = await runWithRpcSource({ kind: 'desktop' }, () =>
+      getHandler(suite.rpc, 'git:reviewFile')(params),
+    );
+    expect(desktop).toEqual(await suite.gitInfo.reviewFile(root, params));
+  });
+
+  it('refuses non-canonical repository-relative paths remotely while keeping ordinary paths and desktop unchanged', async () => {
+    await fs.mkdir(path.join(root, 'src'), { recursive: true });
+    await fs.writeFile(path.join(root, 'src/a.ts'), 'example-ts');
+
+    const nonCanonical = [
+      { path: './notes.txt', originalPath: 'notes.txt', comparison: 'staged' },
+      { path: 'src/.', comparison: 'worktree' },
+    ] as const;
+    for (const params of nonCanonical) {
+      expectDiffRefusal(
+        await runWithRpcSource(remote, () =>
+          getHandler(suite.rpc, 'git:diffFile')(params),
+        ),
+      );
+      expect(suite.gitInfo.diffFile).not.toHaveBeenCalled();
+      await runWithRpcSource({ kind: 'desktop' }, () =>
+        getHandler(suite.rpc, 'git:diffFile')(params),
+      );
+      expect(suite.gitInfo.diffFile).toHaveBeenCalledWith(
+        root,
+        expect.objectContaining({ path: params.path }),
+        suite.fileSystem,
+      );
+      suite.gitInfo.diffFile.mockClear();
+    }
+
+    expect(
+      await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:showFile')({ path: './notes.txt' }),
+      ),
+    ).toEqual({ content: '', error: REMOTE_FILE_REFUSAL_MESSAGE });
+    expect(suite.gitInfo.showFile).not.toHaveBeenCalled();
+
+    expect(
+      await runWithRpcSource(remote, () =>
+        getHandler(
+          suite.rpc,
+          'git:reviewFile',
+        )({
+          path: './notes.txt',
+          baseSha: 'a'.repeat(40),
+          headSha: 'b'.repeat(40),
+        }),
+      ),
+    ).toMatchObject({ success: false, error: REMOTE_FILE_REFUSAL_MESSAGE });
+    expect(suite.gitInfo.reviewFile).not.toHaveBeenCalled();
+
+    useReader();
+    expect(
+      await runWithRpcSource(remote, () =>
+        getHandler(
+          suite.rpc,
+          'git:diffFile',
+        )({
+          path: 'src/a.ts',
+          comparison: 'worktree',
+        }),
+      ),
+    ).toMatchObject({
+      path: 'src/a.ts',
+      modified: { outcome: 'content', content: 'example-ts' },
+    });
+  });
+
+  it('allows non-ASCII and bracketed filenames remotely on git:diffFile', async () => {
+    await fs.mkdir(path.join(root, 'app/[id]'), { recursive: true });
+    await fs.writeFile(path.join(root, 'café.txt'), 'example-cafe');
+    await fs.writeFile(path.join(root, 'app/[id]/page.tsx'), 'example-page');
+    useReader();
+
+    for (const [file, content] of [
+      ['café.txt', 'example-cafe'],
+      ['app/[id]/page.tsx', 'example-page'],
+    ] as const) {
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(
+            suite.rpc,
+            'git:diffFile',
+          )({
+            path: file,
+            comparison: 'worktree',
+          }),
+        ),
+      ).toMatchObject({
+        path: file,
+        modified: { outcome: 'content', content },
+      });
+    }
+  });
+
+  it('enforces multi-segment rules on derived roots while preserving ordinary worktrees and registered workspaces under .config', async () => {
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(tmpdir(), 'git-derived-root-')),
+    );
+    try {
+      const configDir = path.join(base, 'store', '.config');
+      const codexDir = path.join(base, 'store', '.codex');
+      const ordinaryWt = path.join(base, 'ordinary-wt');
+      const registeredUnderConfig = path.join(base, '.config', 'my-repo');
+
+      await fs.mkdir(path.join(configDir, 'gh'), { recursive: true });
+      await fs.writeFile(
+        path.join(configDir, 'gh', 'hosts.yml'),
+        'example-token-value',
+      );
+      await fs.mkdir(codexDir, { recursive: true });
+      await fs.writeFile(
+        path.join(codexDir, 'auth.json'),
+        'example-token-value',
+      );
+      await fs.mkdir(ordinaryWt, { recursive: true });
+      await fs.writeFile(path.join(ordinaryWt, 'notes.md'), 'example-notes');
+      await fs.mkdir(registeredUnderConfig, { recursive: true });
+      await fs.writeFile(
+        path.join(registeredUnderConfig, 'notes.md'),
+        'example-notes',
+      );
+
+      const wtConfig = path.join(base, 'wt-config');
+      const wtCodex = path.join(base, 'wt-codex');
+      await fs.symlink(configDir, wtConfig);
+      await fs.symlink(codexDir, wtCodex);
+
+      const roots = (
+        suite.handlers as unknown as {
+          roots: { resolve: (...args: unknown[]) => Promise<string> };
+        }
+      ).roots;
+      useReader();
+
+      jest.spyOn(roots, 'resolve').mockResolvedValue(wtConfig);
+      expectDiffRefusal(
+        await runWithRpcSource(remote, () =>
+          getHandler(
+            suite.rpc,
+            'git:diffFile',
+          )({
+            path: 'gh/hosts.yml',
+            comparison: 'worktree',
+          }),
+        ),
+      );
+      await runWithRpcSource({ kind: 'desktop' }, () =>
+        getHandler(
+          suite.rpc,
+          'git:diffFile',
+        )({
+          path: 'gh/hosts.yml',
+          comparison: 'worktree',
+        }),
+      );
+      expect(suite.gitInfo.diffFile).toHaveBeenCalledTimes(1);
+
+      jest.spyOn(roots, 'resolve').mockResolvedValue(wtCodex);
+      expectDiffRefusal(
+        await runWithRpcSource(remote, () =>
+          getHandler(
+            suite.rpc,
+            'git:diffFile',
+          )({
+            path: 'auth.json',
+            comparison: 'worktree',
+          }),
+        ),
+      );
+
+      jest.spyOn(roots, 'resolve').mockResolvedValue(ordinaryWt);
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(
+            suite.rpc,
+            'git:diffFile',
+          )({
+            path: 'notes.md',
+            comparison: 'worktree',
+          }),
+        ),
+      ).toMatchObject({
+        modified: { outcome: 'content', content: 'example-notes' },
+      });
+
+      const configSuite = buildSuite(registeredUnderConfig);
+      configSuite.handlers.register();
+      configSuite.gitInfo.diffFile.mockImplementation(
+        async (workspace, params, _provider, options) => {
+          const bytes = await options?.readWorktreeFile(
+            path.join(workspace, params.path),
+            workspace,
+          );
+          return {
+            path: params.path,
+            originalPath: params.originalPath ?? params.path,
+            comparison: params.comparison,
+            original: { outcome: 'content', content: 'example-original' },
+            modified: {
+              outcome: 'content',
+              content: Buffer.isBuffer(bytes) ? bytes.toString() : '',
+            },
+            originalRef: { kind: 'index' },
+            modifiedRef: { kind: 'worktree' },
+            patch: null,
+            hunks: [],
+            snapshotToken: 'example-snapshot',
+          };
+        },
+      );
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(
+            configSuite.rpc,
+            'git:diffFile',
+          )({
+            path: 'notes.md',
+            comparison: 'worktree',
+          }),
+        ),
+      ).toMatchObject({
+        modified: { outcome: 'content', content: 'example-notes' },
+      });
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('allows task documents remotely in nested and sibling worktrees on git:diffFile while refusing listed names', async () => {
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(tmpdir(), 'git-worktree-docs-')),
+    );
+    try {
+      const mainRoot = path.join(base, 'main');
+      const nestedWt = path.join(mainRoot, '.claude-worktrees', 'wt');
+      const siblingWt = path.join(base, 'sibling-wt');
+      for (const wt of [nestedWt, siblingWt]) {
+        await fs.mkdir(path.join(wt, '.ptah', 'specs', 'T'), {
+          recursive: true,
+        });
+        await fs.mkdir(path.join(wt, 'pkg', '.ptah', 'specs', 'T'), {
+          recursive: true,
+        });
+        await fs.writeFile(
+          path.join(wt, '.ptah', 'specs', 'T', 'context.md'),
+          'example-context',
+        );
+        await fs.writeFile(
+          path.join(wt, 'pkg', '.ptah', 'specs', 'T', 'context.md'),
+          'example-context',
+        );
+        await fs.writeFile(path.join(wt, '.env'), 'example-token-value');
+      }
+
+      const wtSuite = buildSuite(mainRoot);
+      wtSuite.handlers.register();
+      wtSuite.gitInfo.diffFile.mockImplementation(
+        async (workspace, params, _provider, options) => {
+          const bytes = await options?.readWorktreeFile(
+            path.join(workspace, params.path),
+            workspace,
+          );
+          return {
+            path: params.path,
+            originalPath: params.originalPath ?? params.path,
+            comparison: params.comparison,
+            original: { outcome: 'content', content: 'example-original' },
+            modified: {
+              outcome: 'content',
+              content: Buffer.isBuffer(bytes) ? bytes.toString() : '',
+            },
+            originalRef: { kind: 'index' },
+            modifiedRef: { kind: 'worktree' },
+            patch: null,
+            hunks: [],
+            snapshotToken: 'example-snapshot',
+          };
+        },
+      );
+      const roots = (
+        wtSuite.handlers as unknown as {
+          roots: { resolve: (...args: unknown[]) => Promise<string> };
+        }
+      ).roots;
+
+      for (const wt of [nestedWt, siblingWt]) {
+        jest.spyOn(roots, 'resolve').mockResolvedValue(wt);
+        expect(
+          await runWithRpcSource(remote, () =>
+            getHandler(
+              wtSuite.rpc,
+              'git:diffFile',
+            )({
+              path: '.ptah/specs/T/context.md',
+              comparison: 'worktree',
+            }),
+          ),
+        ).toMatchObject({
+          path: '.ptah/specs/T/context.md',
+          modified: { outcome: 'content', content: 'example-context' },
+        });
+        for (const denied of ['.env', 'pkg/.ptah/specs/T/context.md']) {
+          expectDiffRefusal(
+            await runWithRpcSource(remote, () =>
+              getHandler(
+                wtSuite.rpc,
+                'git:diffFile',
+              )({
+                path: denied,
+                comparison: 'worktree',
+              }),
+            ),
+          );
+        }
+      }
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses multi-segment paths across derived root boundaries on git:showFile and git:reviewFile remotely while leaving desktop unchanged', async () => {
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(tmpdir(), 'git-object-derived-root-')),
+    );
+    try {
+      const registered = path.join(base, 'registered');
+      const configDir = path.join(base, 'store', '.config');
+      const codexDir = path.join(base, 'store', '.codex');
+      await fs.mkdir(registered, { recursive: true });
+      await fs.mkdir(configDir, { recursive: true });
+      await fs.mkdir(codexDir, { recursive: true });
+      const wtConfig = path.join(base, 'wt-config');
+      const wtCodex = path.join(base, 'wt-codex');
+      await fs.symlink(configDir, wtConfig);
+      await fs.symlink(codexDir, wtCodex);
+
+      const objectSuite = buildSuite(registered);
+      objectSuite.handlers.register();
+      const roots = (
+        objectSuite.handlers as unknown as {
+          roots: { resolve: (...args: unknown[]) => Promise<string> };
+        }
+      ).roots;
+
+      for (const [derivedRoot, objectPath] of [
+        [wtConfig, 'gh/hosts.yml'],
+        [wtCodex, 'auth.json'],
+      ] as const) {
+        jest.spyOn(roots, 'resolve').mockResolvedValue(derivedRoot);
+
+        objectSuite.gitInfo.showFile.mockClear();
+        expect(
+          await runWithRpcSource(remote, () =>
+            getHandler(objectSuite.rpc, 'git:showFile')({ path: objectPath }),
+          ),
+        ).toEqual({ content: '', error: REMOTE_FILE_REFUSAL_MESSAGE });
+        expect(objectSuite.gitInfo.showFile).not.toHaveBeenCalled();
+        expect(
+          await runWithRpcSource({ kind: 'desktop' }, () =>
+            getHandler(objectSuite.rpc, 'git:showFile')({ path: objectPath }),
+          ),
+        ).toEqual({ content: 'example-file-content' });
+
+        objectSuite.gitInfo.reviewFile.mockClear();
+        const reviewParams = {
+          path: objectPath,
+          baseSha: 'a'.repeat(40),
+          headSha: 'b'.repeat(40),
+        };
+        expect(
+          await runWithRpcSource(remote, () =>
+            getHandler(objectSuite.rpc, 'git:reviewFile')(reviewParams),
+          ),
+        ).toMatchObject({ success: false, error: REMOTE_FILE_REFUSAL_MESSAGE });
+        expect(objectSuite.gitInfo.reviewFile).not.toHaveBeenCalled();
+        await runWithRpcSource({ kind: 'desktop' }, () =>
+          getHandler(objectSuite.rpc, 'git:reviewFile')(reviewParams),
+        );
+        expect(objectSuite.gitInfo.reviewFile).toHaveBeenCalledWith(
+          derivedRoot,
+          reviewParams,
+        );
+      }
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('judges git object paths from the repository top level when the open folder is a subfolder of it', async () => {
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(tmpdir(), 'git-object-top-level-')),
+    );
+    try {
+      const topLevel = path.join(base, 'home', '.config');
+      const openFolder = path.join(topLevel, 'nvim');
+      await fs.mkdir(path.join(topLevel, 'gh'), { recursive: true });
+      await fs.mkdir(openFolder, { recursive: true });
+      await fs.writeFile(path.join(topLevel, 'gh', 'hosts.yml'), 'example');
+
+      const suite = buildSuite(openFolder);
+      suite.handlers.register();
+      suite.gitInfo.resolveRepositoryRoot.mockResolvedValue(topLevel);
+      const diffParams = {
+        path: 'gh/hosts.yml',
+        comparison: 'staged' as const,
+      };
+
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(suite.rpc, 'git:showFile')({ path: 'gh/hosts.yml' }),
+        ),
+      ).toEqual({ content: '', error: REMOTE_FILE_REFUSAL_MESSAGE });
+      const diffResult = await runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(diffParams),
+      );
+      expect(JSON.stringify(diffResult)).toContain(REMOTE_FILE_REFUSAL_MESSAGE);
+      expect(suite.gitInfo.showFile).not.toHaveBeenCalled();
+      expect(suite.gitInfo.diffFile).not.toHaveBeenCalled();
+
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(suite.rpc, 'git:showFile')({ path: 'init.lua' }),
+        ),
+      ).toEqual({ content: 'example-file-content' });
+
+      const reviewParams = {
+        path: 'gh/hosts.yml',
+        baseSha: 'a'.repeat(40),
+        headSha: 'b'.repeat(40),
+      };
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(suite.rpc, 'git:reviewFile')(reviewParams),
+        ),
+      ).toMatchObject({ success: false, error: REMOTE_FILE_REFUSAL_MESSAGE });
+      expect(suite.gitInfo.reviewFile).not.toHaveBeenCalled();
+
+      // A detected rename source is named from the repository top level.
+      suite.gitInfo.diffFile.mockImplementation(
+        async (_root, params, _fs, options) => {
+          if (options?.acceptPath && !options.acceptPath('gh/hosts.yml'))
+            throw new Error('example refusal');
+          return {
+            path: params.path,
+            originalPath: params.originalPath ?? params.path,
+            comparison: params.comparison,
+            original: { outcome: 'content', content: 'old' },
+            modified: { outcome: 'content', content: 'new' },
+            originalRef: { kind: 'index' },
+            modifiedRef: { kind: 'worktree' },
+            patch: null,
+            hunks: [],
+            snapshotToken: 'token',
+          };
+        },
+      );
+      const renamed = { path: 'safe.yml', comparison: 'staged' as const };
+      expect(
+        JSON.stringify(
+          await runWithRpcSource(remote, () =>
+            getHandler(suite.rpc, 'git:diffFile')(renamed),
+          ),
+        ),
+      ).toContain(REMOTE_FILE_REFUSAL_MESSAGE);
+      expect(
+        await runWithRpcSource({ kind: 'desktop' }, () =>
+          getHandler(suite.rpc, 'git:diffFile')(renamed),
+        ),
+      ).toMatchObject({ path: 'safe.yml', modified: { content: 'new' } });
+
+      suite.gitInfo.resolveRepositoryRoot.mockClear();
+      expect(
+        await runWithRpcSource({ kind: 'desktop' }, () =>
+          getHandler(suite.rpc, 'git:showFile')({ path: 'gh/hosts.yml' }),
+        ),
+      ).toEqual({ content: 'example-file-content' });
+      expect(suite.gitInfo.resolveRepositoryRoot).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses remote git object reads when the repository top level is unknown', async () => {
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(tmpdir(), 'git-object-no-top-level-')),
+    );
+    try {
+      const suite = buildSuite(base);
+      suite.handlers.register();
+      suite.gitInfo.resolveRepositoryRoot.mockResolvedValue(null);
+
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(suite.rpc, 'git:showFile')({ path: 'src/a.ts' }),
+        ),
+      ).toEqual({ content: '', error: REMOTE_FILE_REFUSAL_MESSAGE });
+      expect(
+        JSON.stringify(
+          await runWithRpcSource(remote, () =>
+            getHandler(
+              suite.rpc,
+              'git:diffFile',
+            )({
+              path: 'src/a.ts',
+              comparison: 'staged',
+            }),
+          ),
+        ),
+      ).toContain(REMOTE_FILE_REFUSAL_MESSAGE);
+      expect(suite.gitInfo.showFile).not.toHaveBeenCalled();
+      expect(suite.gitInfo.diffFile).not.toHaveBeenCalled();
+      expect(
+        await runWithRpcSource({ kind: 'desktop' }, () =>
+          getHandler(suite.rpc, 'git:showFile')({ path: 'src/a.ts' }),
+        ),
+      ).toEqual({ content: 'example-file-content' });
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
   });
 });

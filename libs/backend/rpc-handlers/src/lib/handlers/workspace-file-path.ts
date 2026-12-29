@@ -113,8 +113,7 @@ export async function resolveWorkspaceFilePath(
 
 /** Result of the pure, filesystem-free form gate. */
 export type LinkedPathForm =
-  | { ok: true }
-  | { ok: false; reason: 'unsupported-path' };
+  { ok: true } | { ok: false; reason: 'unsupported-path' };
 
 const REJECTED_FORM: LinkedPathForm = { ok: false, reason: 'unsupported-path' };
 
@@ -192,6 +191,7 @@ export interface LinkedFileRootSource {
 /** The `realpath` + `stat` surface this resolver needs. Injectable for specs. */
 export interface LinkedPathFsApi {
   realpath(target: string): Promise<string>;
+  lstat?(target: string): Promise<unknown>;
   stat(target: string): Promise<{
     isDirectory(): boolean;
     isFile(): boolean;
@@ -200,6 +200,21 @@ export interface LinkedPathFsApi {
 }
 
 export interface LinkedFileResolveOptions {
+  readonly rootCheck?: (
+    root: string,
+    registered: readonly string[],
+  ) => Promise<boolean>;
+  readonly realCheck?: (
+    realTarget: string,
+    realRoot: string,
+    realRegisteredRoots?: readonly string[],
+  ) => boolean;
+  readonly lexicalCheck?: (
+    lexicalPath: string,
+    root: string,
+    registeredRoots?: readonly string[],
+  ) => boolean;
+  readonly refuseUnresolvedLinks?: boolean;
   /** Size ceiling in bytes. Omit or pass `Infinity` for no cap. */
   readonly maxBytes?: number;
   /** Resolve a directory to `kind: 'directory'` instead of `not-a-file`. */
@@ -221,9 +236,16 @@ export type LinkedFileResolution =
       lexicalPath: string;
       realPath: string;
       root: string;
+      realRegisteredRoots?: readonly string[];
       sizeBytes: number;
     }
-  | { kind: 'directory'; lexicalPath: string; realPath: string; root: string }
+  | {
+      kind: 'directory';
+      lexicalPath: string;
+      realPath: string;
+      root: string;
+      realRegisteredRoots?: readonly string[];
+    }
   | {
       kind: 'rejected';
       reason: FileViewFailureReason;
@@ -240,6 +262,7 @@ export type LinkedFileResolution =
 const DEFAULT_FS: LinkedPathFsApi = {
   realpath: (target) => nodeFs.realpath(target),
   stat: (target) => nodeFs.stat(target),
+  lstat: (target) => nodeFs.lstat(target),
 };
 
 function rejected(
@@ -277,9 +300,9 @@ export function realpathFailureReason(error: unknown): FileViewFailureReason {
   return 'unreadable';
 }
 
-async function realpathAll(
+export async function realpathAll(
   roots: readonly string[],
-  fs: LinkedPathFsApi,
+  fs: Pick<LinkedPathFsApi, 'realpath'> = DEFAULT_FS,
 ): Promise<string[]> {
   const resolved = await Promise.all(
     roots.map(async (root) => {
@@ -389,11 +412,45 @@ export async function resolveLinkedFilePath(
     return rejected('outside-roots', { lexicalPath: lexical });
   }
 
+  if (options.rootCheck && !(await options.rootCheck(root, roots.registered)))
+    return rejected('not-available-remotely');
+
+  if (options.lexicalCheck && !options.lexicalCheck(lexical, root)) {
+    if (!worktreesLoaded) {
+      await loadWorktrees();
+      const widenedRoot = matchRoot(lexical, authorized, platform);
+      if (widenedRoot !== undefined && widenedRoot !== root) {
+        root = widenedRoot;
+        if (
+          options.rootCheck &&
+          !(await options.rootCheck(root, roots.registered))
+        ) {
+          return rejected('not-available-remotely');
+        }
+        if (!options.lexicalCheck(lexical, root)) {
+          return rejected('not-available-remotely');
+        }
+      } else {
+        return rejected('not-available-remotely');
+      }
+    } else {
+      return rejected('not-available-remotely');
+    }
+  }
+
   // --- 5. Realpath containment, re-checked AFTER resolution ----------------
   let realTarget: string;
   try {
     realTarget = await fs.realpath(lexical);
   } catch (error: unknown) {
+    if (options.refuseUnresolvedLinks) {
+      try {
+        await (fs.lstat ?? nodeFs.lstat)(lexical);
+        return rejected('not-available-remotely');
+      } catch {
+        // A missing lexical entry keeps the normal filesystem refusal.
+      }
+    }
     return rejected(realpathFailureReason(error));
   }
 
@@ -401,12 +458,43 @@ export async function resolveLinkedFilePath(
   // form was clean, so the form rule is re-applied to the RESOLVED target.
   if (isUncOrDeviceForm(realTarget)) return rejected('outside-roots');
 
-  const realRoots = await realpathAll(authorized, fs);
+  const realRegistered = await realpathAll(registered, fs);
+  const realExtraAndWorktrees = await realpathAll(
+    authorized.slice(registered.length),
+    fs,
+  );
+  const realRoots = [...realRegistered, ...realExtraAndWorktrees];
   const realRoot = matchRoot(realTarget, realRoots, platform);
   if (realRoot === undefined) {
     // No `lexicalPath`: a symlink escape must not be offered for external
     // open, and the escaped target must not be disclosed.
     return rejected('outside-roots');
+  }
+
+  if (
+    options.realCheck &&
+    !options.realCheck(realTarget, realRoot, realRegistered)
+  ) {
+    if (!worktreesLoaded) {
+      await loadWorktrees();
+      const widenedExtra = await realpathAll(
+        authorized.slice(registered.length),
+        fs,
+      );
+      const widenedRealRoots = [...realRegistered, ...widenedExtra];
+      const widenedRealRoot = matchRoot(realTarget, widenedRealRoots, platform);
+      if (
+        widenedRealRoot !== undefined &&
+        widenedRealRoot !== realRoot &&
+        options.realCheck(realTarget, widenedRealRoot, realRegistered)
+      ) {
+        root = matchRoot(lexical, authorized, platform) ?? root;
+      } else {
+        return rejected('not-available-remotely');
+      }
+    } else {
+      return rejected('not-available-remotely');
+    }
   }
 
   // --- 6. Kind and size ----------------------------------------------------
@@ -419,7 +507,13 @@ export async function resolveLinkedFilePath(
 
   if (stat.isDirectory()) {
     return options.allowDirectory
-      ? { kind: 'directory', lexicalPath: lexical, realPath: realTarget, root }
+      ? {
+          kind: 'directory',
+          lexicalPath: lexical,
+          realPath: realTarget,
+          root,
+          realRegisteredRoots: realRegistered,
+        }
       : rejected('not-a-file');
   }
   // FIFOs, sockets and character devices are not files. Reading one can block
@@ -438,6 +532,7 @@ export async function resolveLinkedFilePath(
     lexicalPath: lexical,
     realPath: realTarget,
     root,
+    realRegisteredRoots: realRegistered,
     sizeBytes: stat.size,
   };
 }

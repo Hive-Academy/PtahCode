@@ -37,6 +37,10 @@ jest.mock('@ptah-extension/memory-curator', () => ({
 }));
 
 import 'reflect-metadata';
+import * as probeFs from 'node:fs';
+import * as nodeFs from 'node:fs/promises';
+import * as os from 'node:os';
+import { runWithRpcSource } from '../remote-access/rpc-caller-context';
 import * as path from 'path';
 
 import type { IDisposable } from '@ptah-extension/platform-core';
@@ -52,6 +56,7 @@ import {
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
 import {
+  userOutputStyleDirectory,
   ClaudeSettingsWriter,
   OutputStyleActivationResolver,
   OutputStyleDiscoveryService,
@@ -102,10 +107,19 @@ function makeLogger(): Logger {
   } as unknown as Logger;
 }
 
-function makeWorkspace(root: string | undefined): IWorkspaceProvider {
+function makeWorkspace(
+  root: string | undefined,
+  registeredFolders?: readonly string[],
+): IWorkspaceProvider {
   return {
     getWorkspaceRoot: jest.fn(() => root),
-    getWorkspaceFolders: jest.fn(() => (root === undefined ? [] : [root])),
+    getWorkspaceFolders: jest.fn(() =>
+      registeredFolders
+        ? [...registeredFolders]
+        : root === undefined
+          ? []
+          : [root],
+    ),
   } as unknown as IWorkspaceProvider;
 }
 
@@ -140,6 +154,7 @@ interface Harness {
   readonly fs: MockFileSystemProvider;
   readonly settings: ReturnType<typeof makeSettingsStore>;
   readonly discovery: OutputStyleDiscoveryService;
+  readonly activation: OutputStyleActivationResolver;
   /** The REAL parity writer over the same mock filesystem, not a stub. */
   readonly settingsWriter: ClaudeSettingsWriter;
   call<T>(method: RpcMethodName, params: unknown): Promise<T>;
@@ -149,6 +164,7 @@ interface HarnessOptions {
   readonly selected?: string;
   readonly workspaceRoot?: string | null;
   readonly baseUrl?: string;
+  readonly registeredFolders?: readonly string[];
 }
 
 function makeHarness(options: HarnessOptions = {}): Harness {
@@ -157,6 +173,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     options.workspaceRoot === null
       ? undefined
       : (options.workspaceRoot ?? WORKSPACE_ROOT),
+    options.registeredFolders,
   );
   const logger = makeLogger();
   const rpc = createMockRpcHandler();
@@ -188,6 +205,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     settings,
     undefined,
     activeAuthView,
+    options.registeredFolders ? workspace : undefined,
   );
   handlers.register();
 
@@ -197,6 +215,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     fs,
     settings,
     discovery,
+    activation,
     settingsWriter,
     call: <T>(method: RpcMethodName, params: unknown): Promise<T> => {
       const handler = rpc.__handlers().get(method);
@@ -1115,5 +1134,369 @@ describe('OutputStyleRpcHandlers', () => {
         harness.call('outputStyle:list', { workspaceRoot: WORKSPACE_ROOT }),
       ).rejects.toThrow('Failed to list output styles.');
     });
+  });
+});
+
+function supportsPolicyFileLinks(): boolean {
+  const directory = probeFs.mkdtempSync(
+    path.join(os.tmpdir(), 'policy-link-probe-'),
+  );
+  try {
+    const target = path.join(directory, 'target.md');
+    probeFs.writeFileSync(target, 'example-note');
+    probeFs.symlinkSync(target, path.join(directory, 'linked.md'), 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    probeFs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+const policyLinkTest = supportsPolicyFileLinks() ? it : it.skip;
+
+describe('remote output style response copies', () => {
+  policyLinkTest.each(['outputStyle:list', 'outputStyle:get'] as const)(
+    'filters project bodies without changing discovery for %s',
+    async (method) => {
+      const root = await nodeFs.realpath(
+        await nodeFs.mkdtemp(path.join(os.tmpdir(), 'style-policy-')),
+      );
+      try {
+        const directory = path.join(root, '.claude/output-styles');
+        await nodeFs.mkdir(directory, { recursive: true });
+        await nodeFs.mkdir(path.join(root, '.git'));
+        await nodeFs.writeFile(
+          path.join(root, '.git/config'),
+          'example-token-value',
+        );
+        await nodeFs.symlink(
+          path.join(root, '.git/config'),
+          path.join(directory, 'linked.md'),
+          'file',
+        );
+        const h = makeHarness({ workspaceRoot: root });
+        await h.fs.writeFile(
+          path.join(directory, 'linked.md'),
+          '---\nname: linked\n---\n\nexample-token-value\n',
+        );
+        const cached = await h.discovery.discover({ workspaceRoot: root });
+        const original = JSON.parse(JSON.stringify(cached));
+        jest.spyOn(h.discovery, 'discover').mockResolvedValue(cached);
+        const params = { workspaceRoot: root, name: 'linked', tier: 'project' };
+        const call = (remote: boolean) =>
+          runWithRpcSource(
+            remote
+              ? { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' }
+              : { kind: 'desktop' },
+            () =>
+              h.call<OutputStyleGetResult | OutputStyleListResult>(
+                method,
+                params,
+              ),
+          );
+        const style = (result: OutputStyleGetResult | OutputStyleListResult) =>
+          'styles' in result
+            ? result.styles.find((entry) => entry.name === 'linked')
+            : result.style;
+        expect(style(await call(false))).toMatchObject({
+          body: 'example-token-value',
+          description: 'example-token-value',
+        });
+        const remote = await call(true);
+        expect(style(remote)).toMatchObject({
+          name: 'linked',
+          description: '',
+          body: '',
+          contentHidden: true,
+        });
+        expect(style(remote)).not.toBe(
+          cached.styles.find((entry) => entry.name === 'linked'),
+        );
+        if ('styles' in remote) {
+          expect(
+            remote.styles.filter((entry) => entry.tier === 'builtin'),
+          ).toEqual(cached.styles.filter((entry) => entry.tier === 'builtin'));
+        }
+        expect(cached).toEqual(original);
+        expect(style(await call(false))?.body).toBe('example-token-value');
+      } finally {
+        jest.restoreAllMocks();
+        await nodeFs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  policyLinkTest.each([
+    'outputStyle:activate',
+    'outputStyle:diagnose',
+  ] as const)(
+    'blanks remote decision body for linked project style without mutating service result on %s',
+    async (method) => {
+      const root = await nodeFs.realpath(
+        await nodeFs.mkdtemp(path.join(os.tmpdir(), 'style-decision-')),
+      );
+      try {
+        const directory = path.join(root, '.claude/output-styles');
+        await nodeFs.mkdir(directory, { recursive: true });
+        await nodeFs.mkdir(path.join(root, '.git'));
+        await nodeFs.writeFile(
+          path.join(root, '.git/config'),
+          'example-token-value',
+        );
+        await nodeFs.symlink(
+          path.join(root, '.git/config'),
+          path.join(directory, 'linked.md'),
+          'file',
+        );
+        const h = makeHarness({ workspaceRoot: root, selected: 'linked' });
+        await h.fs.writeFile(
+          path.join(directory, 'linked.md'),
+          '---\nname: linked\n---\n\nexample-token-value\n',
+        );
+        const cached = await h.discovery.discover({
+          workspaceRoot: root,
+          activeName: 'linked',
+        });
+        const original = JSON.parse(JSON.stringify(cached));
+        jest.spyOn(h.discovery, 'discover').mockResolvedValue(cached);
+        const serviceDecision = {
+          path: 'inject' as const,
+          styleName: 'linked',
+          body: 'example-token-value',
+        };
+        jest.spyOn(h.activation, 'resolve').mockReturnValue(serviceDecision);
+        const params =
+          method === 'outputStyle:activate'
+            ? { workspaceRoot: root, name: 'linked' }
+            : { workspaceRoot: root };
+        const call = (remote: boolean) =>
+          runWithRpcSource(
+            remote
+              ? { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' }
+              : { kind: 'desktop' },
+            () =>
+              h.call<OutputStyleActivateResult | OutputStyleDiagnoseResult>(
+                method,
+                params,
+              ),
+          );
+
+        const before = await call(false);
+        expect(before.decision).toEqual(serviceDecision);
+
+        const remote = await call(true);
+        expect(remote.decision).toEqual({
+          path: 'inject',
+          styleName: 'linked',
+          body: '',
+        });
+        expect(remote.decision).not.toBe(serviceDecision);
+        expect(serviceDecision.body).toBe('example-token-value');
+        expect(cached).toEqual(original);
+
+        const after = await call(false);
+        expect(after.decision).toEqual(serviceDecision);
+      } finally {
+        jest.restoreAllMocks();
+        await nodeFs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe('remote user output styles', () => {
+  it.each(['outputStyle:activate', 'outputStyle:diagnose'] as const)(
+    'blanks remote decision body for linked user style on %s',
+    async (method) => {
+      const directory = userOutputStyleDirectory();
+      const target = path.join(directory, 'linked.md');
+      const h = makeHarness({
+        selected: 'linked',
+        baseUrl: 'http://127.0.0.1:4000',
+      });
+      await h.fs.writeFile(target, styleFile('linked', 'example-token-value'));
+      const cached = await h.discovery.discover({ activeName: 'linked' });
+      jest.spyOn(h.discovery, 'discover').mockResolvedValue(cached);
+      const filesystem =
+        jest.requireActual<typeof import('node:fs/promises')>(
+          'node:fs/promises',
+        );
+      jest
+        .spyOn(filesystem, 'realpath')
+        .mockImplementation((async (value: string) =>
+          value === target
+            ? path.join(directory, '.git/config')
+            : value) as typeof filesystem.realpath);
+      try {
+        const params =
+          method === 'outputStyle:activate' ? { name: 'linked' } : {};
+        const desktop = await runWithRpcSource({ kind: 'desktop' }, () =>
+          h.call<OutputStyleActivateResult | OutputStyleDiagnoseResult>(
+            method,
+            params,
+          ),
+        );
+        expect(desktop.decision).toEqual({
+          path: 'inject',
+          styleName: 'linked',
+          body: 'example-token-value',
+        });
+
+        const remote = await runWithRpcSource(
+          { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+          () =>
+            h.call<OutputStyleActivateResult | OutputStyleDiagnoseResult>(
+              method,
+              params,
+            ),
+        );
+        expect(remote.decision).toEqual({
+          path: 'inject',
+          styleName: 'linked',
+          body: '',
+        });
+        expect(
+          cached.styles.find((style) => style.name === 'linked')?.body,
+        ).toBe('example-token-value');
+      } finally {
+        jest.restoreAllMocks();
+      }
+    },
+  );
+  it.each(['outputStyle:list', 'outputStyle:get'] as const)(
+    'checks the user tier directory for %s',
+    async (method) => {
+      const directory = userOutputStyleDirectory();
+      const target = path.join(directory, 'linked.md');
+      const h = makeHarness();
+      await h.fs.writeFile(target, styleFile('linked', 'example-token-value'));
+      const cached = await h.discovery.discover();
+      jest.spyOn(h.discovery, 'discover').mockResolvedValue(cached);
+      const filesystem =
+        jest.requireActual<typeof import('node:fs/promises')>(
+          'node:fs/promises',
+        );
+      const realpath = jest
+        .spyOn(filesystem, 'realpath')
+        .mockImplementation((async (value: string) =>
+          value === target
+            ? path.join(directory, '.git/config')
+            : value) as typeof filesystem.realpath);
+      try {
+        const result = await runWithRpcSource(
+          { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+          () =>
+            h.call<OutputStyleGetResult | OutputStyleListResult>(method, {
+              name: 'linked',
+              tier: 'user',
+            }),
+        );
+        const entry =
+          'styles' in result
+            ? result.styles.find((style) => style.name === 'linked')
+            : result.style;
+        expect(entry).toMatchObject({
+          body: '',
+          description: '',
+          contentHidden: true,
+        });
+        expect(realpath).toHaveBeenCalledWith(directory);
+        expect(realpath).toHaveBeenCalledWith(target);
+        expect(
+          cached.styles.find((style) => style.name === 'linked')?.body,
+        ).toBe('example-token-value');
+      } finally {
+        jest.restoreAllMocks();
+      }
+    },
+  );
+});
+
+describe('remote output style roots', () => {
+  policyLinkTest.each([
+    'outputStyle:list',
+    'outputStyle:get',
+    'outputStyle:activate',
+    'outputStyle:diagnose',
+  ] as const)('checks the root before discovery for %s', async (method) => {
+    const root = await nodeFs.mkdtemp(path.join(os.tmpdir(), 'style-root-'));
+    try {
+      const target = path.join(root, '.aws');
+      const linked = path.join(root, 'derived');
+      await nodeFs.mkdir(target);
+      await nodeFs.symlink(target, linked);
+      const h = makeHarness({ workspaceRoot: linked });
+      const discover = jest.spyOn(h.discovery, 'discover');
+      await expect(
+        runWithRpcSource(
+          {
+            kind: 'remote',
+            deviceId: 'device-example',
+            clientId: 'client-example',
+          },
+          () =>
+            h.call(method, {
+              workspaceRoot: linked,
+              name: 'example',
+              tier: 'project',
+            }),
+        ),
+      ).rejects.toThrow('This file is not available on a remote device.');
+      expect(discover).not.toHaveBeenCalled();
+      await runWithRpcSource({ kind: 'desktop' }, () =>
+        h.call(method, {
+          workspaceRoot: linked,
+          name: 'example',
+          tier: 'project',
+        }),
+      );
+      expect(discover).toHaveBeenCalled();
+    } finally {
+      await nodeFs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps ordinary project styles visible remotely when the workspace lives below a listed parent segment', async () => {
+    const base = await nodeFs.realpath(
+      await nodeFs.mkdtemp(path.join(os.tmpdir(), 'style-parent-')),
+    );
+    try {
+      const workspaceRoot = path.join(base, '.docker-projects', 'my-workspace');
+      const styleDir = path.join(workspaceRoot, '.claude', 'output-styles');
+      await nodeFs.mkdir(styleDir, { recursive: true });
+      await nodeFs.writeFile(
+        path.join(styleDir, 'concise.md'),
+        '---\nname: concise\ndescription: example-desc\n---\n\nexample-body\n',
+      );
+      const h = makeHarness({
+        workspaceRoot,
+        registeredFolders: [workspaceRoot],
+      });
+      await h.fs.writeFile(
+        path.join(styleDir, 'concise.md'),
+        '---\nname: concise\ndescription: example-desc\n---\n\nexample-body\n',
+      );
+      const remote = await runWithRpcSource(
+        {
+          kind: 'remote',
+          deviceId: 'device-example',
+          clientId: 'client-example',
+        },
+        () =>
+          h.call<OutputStyleGetResult>('outputStyle:get', {
+            workspaceRoot,
+            name: 'concise',
+            tier: 'project',
+          }),
+      );
+      expect(remote.style).toMatchObject({
+        name: 'concise',
+        description: 'example-desc',
+        body: 'example-body',
+      });
+      expect(remote.style?.contentHidden).toBeUndefined();
+    } finally {
+      await nodeFs.rm(base, { recursive: true, force: true });
+    }
   });
 });

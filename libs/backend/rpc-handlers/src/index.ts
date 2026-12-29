@@ -287,3 +287,9 @@ export {
 } from './lib/handlers/bots-rpc.handlers';
 
 export * from './lib/remote-access';
+export {
+  REMOTE_GUARDED_CONTENT_METHODS,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+  isRemoteCaller,
+  isRemoteRestrictedPath,
+} from './lib/remote-access/remote-file-access-policy';

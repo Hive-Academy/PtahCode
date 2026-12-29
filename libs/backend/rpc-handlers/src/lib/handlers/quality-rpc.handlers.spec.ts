@@ -1,3 +1,6 @@
+import 'reflect-metadata';
+import { runWithRpcSource } from '../remote-access/rpc-caller-context';
+import { REMOTE_FILE_REFUSAL_MESSAGE } from '../remote-access/remote-file-access-policy';
 /**
  * QualityRpcHandlers — unit specs.
  *
@@ -39,8 +42,6 @@
  * Source-under-test:
  *   `libs/backend/rpc-handlers/src/lib/handlers/quality-rpc.handlers.ts`
  */
-
-import 'reflect-metadata';
 
 import type {
   Logger,
@@ -546,4 +547,53 @@ describe('QualityRpcHandlers', () => {
       expect(h.sentry.captureException).toHaveBeenCalled();
     });
   });
+});
+
+it('returns remote assessment copies while preserving the intelligence service result', async () => {
+  const h = makeHarness();
+  h.handlers.register();
+  const value = makeIntelligence();
+  value.qualityAssessment.antiPatterns = [
+    '.env',
+    'src/example.ts',
+    '/fake/workspace/src/example.ts',
+    '/fake/workspace/.env',
+  ].map((file) => ({
+    type: 'typescript-explicit-any',
+    severity: 'warning',
+    location: { file, line: 1 },
+    message: 'example-token-value',
+    suggestion: 'Review the value.',
+    frequency: 1,
+  })) as typeof value.qualityAssessment.antiPatterns;
+  const snapshot = structuredClone(value);
+  h.intelligence.getIntelligence.mockResolvedValue(value);
+  const invoke = () =>
+    call<{ intelligence: typeof value }>(h, 'quality:getAssessment');
+  const before = await runWithRpcSource({ kind: 'desktop' }, invoke);
+  const remote = await runWithRpcSource(
+    { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+    invoke,
+  );
+  const after = await runWithRpcSource({ kind: 'desktop' }, invoke);
+  expect(remote.intelligence.qualityAssessment.antiPatterns[0].message).toBe(
+    REMOTE_FILE_REFUSAL_MESSAGE,
+  );
+  expect(
+    remote.intelligence.qualityAssessment.antiPatterns.map(
+      (item) => item.message,
+    ),
+  ).toEqual([
+    REMOTE_FILE_REFUSAL_MESSAGE,
+    'example-token-value',
+    'example-token-value',
+    REMOTE_FILE_REFUSAL_MESSAGE,
+  ]);
+  expect(value).toEqual(snapshot);
+  expect(remote.intelligence).not.toBe(value);
+  expect(before.intelligence).toBe(value);
+  expect(after.intelligence).toBe(value);
+  expect(value.qualityAssessment.antiPatterns[0].message).toBe(
+    'example-token-value',
+  );
 });

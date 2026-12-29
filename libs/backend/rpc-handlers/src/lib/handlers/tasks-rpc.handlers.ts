@@ -1,3 +1,9 @@
+import {
+  isRemoteCaller,
+  isRemoteRestrictedPath,
+  checkRemoteRoot,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+} from '../remote-access/remote-file-access-policy';
 /**
  * Tasks RPC Handlers — the `tasks:` namespace (TASK_2026_157).
  *
@@ -173,8 +179,7 @@ interface TaskRootAdmission {
 }
 
 type RoutedTaskRootAdmission =
-  | { readonly root: string; readonly scope: 'open' }
-  | SiblingRootAdmission;
+  { readonly root: string; readonly scope: 'open' } | SiblingRootAdmission;
 
 interface SiblingRootAdmission extends TaskRootAdmission {
   readonly scope: 'sibling';
@@ -791,7 +796,8 @@ export class TasksRpcHandlers {
       'tasks:get',
       async (params) => {
         const parsed = this.parse(TasksGetParamsSchema, params);
-        const { root, scope, assertCurrent } = await this.resolveTaskRoot(parsed);
+        const { root, scope, assertCurrent } =
+          await this.resolveTaskRoot(parsed);
         try {
           // A sibling worktree is read from disk only: starting its index
           // would watch it and write a README into a checkout we only read.
@@ -812,7 +818,8 @@ export class TasksRpcHandlers {
       'tasks:getDigest',
       async (params) => {
         const parsed = this.parse(TasksGetDigestParamsSchema, params);
-        const { root, scope, assertCurrent } = await this.resolveTaskRoot(parsed);
+        const { root, scope, assertCurrent } =
+          await this.resolveTaskRoot(parsed);
         try {
           assertCurrent?.();
           if (scope === 'open') await this.index.ensureStarted(root);
@@ -820,8 +827,17 @@ export class TasksRpcHandlers {
           const digest = await this.digest.getDigest(root, parsed.taskId);
           return { digest };
         } catch (error: unknown) {
-          const invalidCarrier = error instanceof Error && 'code' in error && error.code === 'INVALID_TASK_CARRIER';
-          throw this.sanitize(error, 'tasks:getDigest', invalidCarrier ? 'Invalid task carrier.' : 'Failed to read task digest.');
+          const invalidCarrier =
+            error instanceof Error &&
+            'code' in error &&
+            error.code === 'INVALID_TASK_CARRIER';
+          throw this.sanitize(
+            error,
+            'tasks:getDigest',
+            invalidCarrier
+              ? 'Invalid task carrier.'
+              : 'Failed to read task digest.',
+          );
         }
       },
     );
@@ -843,8 +859,23 @@ export class TasksRpcHandlers {
       TasksGetArtifactParams,
       TasksGetArtifactResult
     >('tasks:getArtifact', async (params) => {
+      const remote = isRemoteCaller();
+      if (
+        remote &&
+        typeof params?.file === 'string' &&
+        isRemoteRestrictedPath(`.ptah/specs/${params.taskId}/${params.file}`)
+      )
+        throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
       const parsed = this.parse(TasksGetArtifactParamsSchema, params);
       const { root, scope, assertCurrent } = await this.resolveTaskRoot(parsed);
+      if (
+        remote &&
+        (isRemoteRestrictedPath(
+          `.ptah/specs/${parsed.taskId}/${parsed.file}`,
+        ) ||
+          !(await checkRemoteRoot(root, this.workspace.getWorkspaceFolders())))
+      )
+        throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
       try {
         assertCurrent?.();
         if (scope === 'open') await this.index.ensureStarted(root);
@@ -866,25 +897,40 @@ export class TasksRpcHandlers {
   }
 
   private registerReadFolderMarkdown(): void {
-    this.rpcHandler.registerMethod<TasksReadFolderMarkdownParams, TasksReadFolderMarkdownResult>(
-      'tasks:readFolderMarkdown', async (params) => {
-        const parsed = this.parse(TasksReadFolderMarkdownParamsSchema, params);
-        const { root, assertCurrent } = await this.resolveTaskRoot(parsed);
-        assertCurrent?.();
-        return this.index.readFolderMarkdown(root, parsed.taskId, parsed.file);
-      },
-    );
+    this.rpcHandler.registerMethod<
+      TasksReadFolderMarkdownParams,
+      TasksReadFolderMarkdownResult
+    >('tasks:readFolderMarkdown', async (params) => {
+      const remote = isRemoteCaller();
+      const parsed = this.parse(TasksReadFolderMarkdownParamsSchema, params);
+      const { root, assertCurrent } = await this.resolveTaskRoot(parsed);
+      if (
+        remote &&
+        (isRemoteRestrictedPath(
+          `.ptah/specs/${parsed.taskId}/${parsed.file}`,
+        ) ||
+          !(await checkRemoteRoot(root, this.workspace.getWorkspaceFolders())))
+      )
+        throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
+      assertCurrent?.();
+      return this.index.readFolderMarkdown(root, parsed.taskId, parsed.file);
+    });
   }
 
   private registerListFolderEntries(): void {
-    this.rpcHandler.registerMethod<TasksListFolderEntriesParams, TasksListFolderEntriesResult>(
-      'tasks:listFolderEntries', async (params) => {
-        const parsed = this.parse(TasksListFolderEntriesParamsSchema, params);
-        const { root, assertCurrent } = await this.resolveTaskRoot(parsed);
-        assertCurrent?.();
-        return this.index.listFolderEntries(root, parsed.taskId, parsed.directory);
-      },
-    );
+    this.rpcHandler.registerMethod<
+      TasksListFolderEntriesParams,
+      TasksListFolderEntriesResult
+    >('tasks:listFolderEntries', async (params) => {
+      const parsed = this.parse(TasksListFolderEntriesParamsSchema, params);
+      const { root, assertCurrent } = await this.resolveTaskRoot(parsed);
+      assertCurrent?.();
+      return this.index.listFolderEntries(
+        root,
+        parsed.taskId,
+        parsed.directory,
+      );
+    });
   }
 
   /**
@@ -970,7 +1016,9 @@ export class TasksRpcHandlers {
       TasksUpdateStatusResult
     >('tasks:updateStatus', async (params) => {
       const parsed = this.parse(TasksUpdateStatusParamsSchema, params);
-        const admission = await this.resolveRegisteredTaskRoot(parsed.workspaceRoot);
+      const admission = await this.resolveRegisteredTaskRoot(
+        parsed.workspaceRoot,
+      );
       const { root } = admission;
       try {
         if (admission.scope === 'sibling') {
@@ -1033,7 +1081,9 @@ export class TasksRpcHandlers {
    * Refresh each admitting board's worktree list before notifying its webviews
    * to refetch `tasks:board` with siblings. Events use the open board roots.
    */
-  private async afterSiblingWrite(admission: SiblingRootAdmission): Promise<void> {
+  private async afterSiblingWrite(
+    admission: SiblingRootAdmission,
+  ): Promise<void> {
     await Promise.all(
       Array.from(admission.openRoots, async (openRoot) => {
         try {
@@ -1041,9 +1091,12 @@ export class TasksRpcHandlers {
         } catch (error: unknown) {
           // degradation-audit: reported - the write already landed, so still
           // notify the board if a binding throws while refreshing its list.
-          this.logger.warn('[TasksRpc] worktree refresh after a sibling write failed', {
-            error: error instanceof Error ? error.message : String(error),
-          });
+          this.logger.warn(
+            '[TasksRpc] worktree refresh after a sibling write failed',
+            {
+              error: error instanceof Error ? error.message : String(error),
+            },
+          );
         }
         await this.broadcastChanged({
           workspaceRoot: openRoot,
@@ -1063,9 +1116,12 @@ export class TasksRpcHandlers {
   }
 
   private logBoardInvalidationFailure(error: unknown): void {
-    this.logger.warn('[TasksRpc] sibling board invalidation after an open write failed', {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    this.logger.warn(
+      '[TasksRpc] sibling board invalidation after an open write failed',
+      {
+        error: error instanceof Error ? error.message : String(error),
+      },
+    );
   }
 
   private async refreshOtherBoards(root: string): Promise<void> {
@@ -1084,17 +1140,30 @@ export class TasksRpcHandlers {
         try {
           if ((await canonicalPath(board)) === target) return;
           if (visibility.findWorktreeRegistration) {
-            let candidate = await visibility.findWorktreeRegistration(board, target);
+            let candidate = await visibility.findWorktreeRegistration(
+              board,
+              target,
+            );
             if (candidate?.branch?.startsWith(HYGIENE_BRANCH_PREFIX)) {
               // A cached hygiene registration can outlive a branch switch.
-              candidate = await visibility.findWorktreeRegistration(board, target, { refresh: true });
+              candidate = await visibility.findWorktreeRegistration(
+                board,
+                target,
+                { refresh: true },
+              );
             }
-            if (!candidate || (candidate.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX)) {
+            if (
+              !candidate ||
+              (candidate.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX)
+            ) {
               return;
             }
           } else {
             const cached = await visibility.describeWorktrees(board);
-            if (!cached.listed || !(await this.boardListsSibling(cached.worktrees, target))) {
+            if (
+              !cached.listed ||
+              !(await this.boardListsSibling(cached.worktrees, target))
+            ) {
               return;
             }
           }
@@ -1102,7 +1171,10 @@ export class TasksRpcHandlers {
           const refreshed = await visibility.describeWorktrees(board, {
             refresh: true,
           });
-          if (!refreshed.listed || !(await this.boardListsSibling(refreshed.worktrees, target))) {
+          if (
+            !refreshed.listed ||
+            !(await this.boardListsSibling(refreshed.worktrees, target))
+          ) {
             return;
           }
           await this.broadcastChanged({
@@ -1153,7 +1225,9 @@ export class TasksRpcHandlers {
       TasksUpdateMetadataResult
     >('tasks:updateMetadata', async (params) => {
       const parsed = this.parse(TasksUpdateMetadataParamsSchema, params);
-        const admission = await this.resolveRegisteredTaskRoot(parsed.workspaceRoot);
+      const admission = await this.resolveRegisteredTaskRoot(
+        parsed.workspaceRoot,
+      );
       const { root } = admission;
       try {
         if (admission.scope === 'sibling') {
@@ -1167,7 +1241,10 @@ export class TasksRpcHandlers {
           );
           if (!result.success) return { success: false, error: result.error };
           await this.afterSiblingWrite(admission);
-          return { success: true, task: this.asSiblingRow(result.task, admission) };
+          return {
+            success: true,
+            task: this.asSiblingRow(result.task, admission),
+          };
         }
         await this.index.ensureStarted(root);
         const result = await this.writer.updateMetadata(
