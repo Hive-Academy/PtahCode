@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2533_90cd
-status: in_review
+status: done
 type: FEATURE
 title: 'Router PR3: base-knowledge layer, user sources, settings UI'
 depends_on: []

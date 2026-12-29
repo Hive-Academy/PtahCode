@@ -545,7 +545,7 @@ describe('PtahUiBlockComponent', () => {
       ).componentInstance;
       expect(after).toBe(before);
       expect(native().textContent).toContain('No files changed this turn');
-      expect(native().textContent).toContain('No tests ran this turn');
+      expect(native().textContent).toContain('No test run detected this turn');
       expect(native().textContent).toContain('$0.01');
       expect(native().textContent).not.toContain('pending');
     });

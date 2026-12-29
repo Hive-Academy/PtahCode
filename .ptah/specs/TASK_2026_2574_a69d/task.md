@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2574_a69d
-status: in_review
+status: done
 type: BUGFIX
 title: Give the provider-hang guard one grace window before it stops a turn
 depends_on: []

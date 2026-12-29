@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2495_dd2f
-status: backlog
+status: done
 type: RESEARCH
 title: Build Stage A tool-call pilot dataset for intern LoRA training
 depends_on: []

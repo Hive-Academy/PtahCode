@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2590_8bf5
-status: in_review
+status: done
 type: BUGFIX
 title: Tighten the execution context of execute_code
 depends_on: []

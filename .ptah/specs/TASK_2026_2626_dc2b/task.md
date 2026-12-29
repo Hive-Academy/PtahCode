@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2626_dc2b
-status: in_review
+status: done
 type: FEATURE
 title: >-
   Switch provider inside a chat and carry its context for every main-chat

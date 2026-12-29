@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2606_022c
-status: in_review
+status: done
 type: BUGFIX
 title: Fix null front matter values stored as the string "null"
 depends_on: []

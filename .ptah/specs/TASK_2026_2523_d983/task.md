@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2523_d983
-status: in_review
+status: done
 type: REFACTORING
 title: Backfill invalid task carriers
 depends_on: []

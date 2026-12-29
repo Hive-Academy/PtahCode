@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2517_aee2
-status: in_progress
+status: done
 type: FEATURE
 title: Make lane routing a model-aware second brain across all CLIs
 depends_on: []

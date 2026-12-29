@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2637_65b1
-status: backlog
+status: done
 type: BUGFIX
 title: Make CI tests independent of runner speed
 depends_on: []

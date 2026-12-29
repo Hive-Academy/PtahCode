@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2494_c03c
-status: in_review
+status: done
 type: BUGFIX
 title: Harden OpenAI proxy tool-call streaming and Ptah CLI lane liveness
 depends_on: []

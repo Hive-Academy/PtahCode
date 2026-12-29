@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_636_0add
-status: backlog
+status: in_progress
 type: FEATURE
 title: "Memory quality, measured: better recall and a cleaner corpus"
 depends_on: []

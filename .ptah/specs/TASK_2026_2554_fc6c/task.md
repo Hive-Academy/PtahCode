@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2554_fc6c
-status: in_progress
+status: done
 type: RESEARCH
 title: Audit the Ptah skills learning loop end to end
 depends_on: []

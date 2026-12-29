@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2593_c4d5
-status: in_review
+status: done
 type: DEVOPS
 title: Reduce memory use of local Jest runs
 depends_on: []
