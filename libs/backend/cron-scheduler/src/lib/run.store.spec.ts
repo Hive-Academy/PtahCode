@@ -21,7 +21,11 @@ import { MIGRATIONS } from '@ptah-extension/persistence-sqlite';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { JobId } from '@ptah-extension/shared';
-import { RunStore, SlotAlreadyClaimedError } from './run.store';
+import {
+  LIST_TRACE_CHAR_BUDGET,
+  RunStore,
+  SlotAlreadyClaimedError,
+} from './run.store';
 
 const JOB_ID = JobId.from('01ARZ3NDEKTSV4RRFFQ69G5FAV');
 
@@ -376,7 +380,7 @@ it('round trips output metadata and warns on corrupt JSON', () => {
   const connection = { db } as unknown as SqliteConnectionService;
   try {
     for (const migration of MIGRATIONS.filter((m) =>
-      [4, 76, 81, 98].includes(m.version),
+      [4, 76, 81, 106].includes(m.version),
     )) {
       if (migration.sql) db.exec(migration.sql);
     }
@@ -457,5 +461,57 @@ describe('RunStore.markFailed', () => {
       missingOutputs: null,
       resultSummary: null,
     });
+  });
+});
+
+describe('RunStore.list trace budget', () => {
+  it('bounds total toolTrace size across multi-run lists and keeps full trace for limit 1', () => {
+    const db = new DatabaseSync(':memory:');
+    const logger = { debug: jest.fn(), warn: jest.fn() };
+    const connection = { db } as unknown as SqliteConnectionService;
+    try {
+      for (const migration of MIGRATIONS.filter((m) =>
+        [4, 76, 81, 106].includes(m.version),
+      )) {
+        if (migration.sql) db.exec(migration.sql);
+      }
+      db.prepare(
+        `INSERT INTO scheduled_jobs (id,name,cron_expr,prompt,created_at,updated_at)
+        VALUES (?,'n','* * * * *','p',0,0)`,
+      ).run(JOB_ID);
+      const store = new RunStore(connection, logger as unknown as Logger);
+      const entries = Array.from({ length: 40 }, (_, i) => ({
+        tool: 'Bash',
+        toolUseId: `tu-${i}`,
+        input: 'a'.repeat(120),
+        result: 'b'.repeat(120),
+      }));
+      const serialized = JSON.stringify(entries);
+      expect(serialized.length).toBeGreaterThan(LIST_TRACE_CHAR_BUDGET);
+
+      const older = store.tryClaim(JOB_ID, 1_000);
+      store.setToolTrace(older.id, serialized);
+      const newer = store.tryClaim(JOB_ID, 2_000);
+      store.setToolTrace(newer.id, serialized);
+
+      const listed = store.list(JOB_ID);
+      expect(listed).toHaveLength(2);
+      expect(listed[0].id).toBe(newer.id);
+      const latestTrace = listed[0].toolTrace;
+      expect(latestTrace).not.toBeNull();
+      if (!latestTrace) throw new Error('expected bounded trace');
+      expect(latestTrace.length).toBeLessThan(entries.length);
+      expect(latestTrace[latestTrace.length - 1].toolUseId).toBe('tu-39');
+      expect(JSON.stringify(latestTrace).length).toBeLessThanOrEqual(
+        LIST_TRACE_CHAR_BUDGET,
+      );
+      expect(listed[1].toolTrace).toBeNull();
+
+      const single = store.list(JOB_ID, { limit: 1 });
+      expect(single).toHaveLength(1);
+      expect(single[0].toolTrace).toHaveLength(40);
+    } finally {
+      db.close();
+    }
   });
 });

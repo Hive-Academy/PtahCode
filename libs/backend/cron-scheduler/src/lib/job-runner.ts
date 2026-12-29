@@ -46,7 +46,7 @@ import { CRON_JOB_MAX_TURNS_CEILING } from './cron-job.service';
 import type { IJobStore } from './job.store';
 import type { IRunStore } from './run.store';
 import { SlotAlreadyClaimedError } from './run.store';
-import { ToolTrace } from './tool-trace';
+import { serializeRedactedJson, ToolTrace } from './tool-trace';
 import type {
   RunId,
   ScheduledModelCapPort,
@@ -84,6 +84,8 @@ interface IInternalQueryService {
 
 const HANDLER_PREFIX = 'handler:';
 const SUMMARY_CAP = 500;
+/** High safety cap on full stored run summaries (32 KB). */
+export const STORED_SUMMARY_CAP = 32_768;
 /** One refusal reason inside the stopped-early error message. */
 const REFUSAL_REASON_CAP = 300;
 const MCP_WARNING_CAP = 300;
@@ -267,6 +269,13 @@ function redactRunOutput(text: string): string {
   );
 }
 
+function storedSummary(text: string): string {
+  const redacted = redactRunOutput(text);
+  return redacted.length > STORED_SUMMARY_CAP
+    ? redacted.slice(0, STORED_SUMMARY_CAP)
+    : redacted;
+}
+
 function redactedTail(text: string): string | undefined {
   if (!text) return undefined;
   const redacted = redactRunOutput(text);
@@ -361,7 +370,11 @@ function readResultDenials(result: {
     let input: string | undefined;
     if (e.tool_input !== undefined) {
       try {
-        input = refusalReasonText(JSON.stringify(e.tool_input));
+        const serialized = serializeRedactedJson(e.tool_input, redactRunOutput);
+        input =
+          serialized !== undefined
+            ? serialized.slice(0, SUMMARY_CAP)
+            : undefined;
       } catch {
         // degradation-audit: reported - a non-serializable input drops only
         // the input text; the refusal itself is still recorded and logged.
@@ -432,6 +445,7 @@ class RunStoppedEarlyError extends Error {
   constructor(
     readonly refusals: readonly ToolRefusal[],
     readonly summary: string | undefined,
+    readonly missingOutputs?: string[],
   ) {
     super(
       'run stopped early after ' +
@@ -443,7 +457,10 @@ class RunStoppedEarlyError extends Error {
               ? `${refusal.toolName} (${refusalReasonText(reason).slice(0, REFUSAL_REASON_CAP)})`
               : refusal.toolName;
           })
-          .join('; '),
+          .join('; ') +
+        (missingOutputs?.length
+          ? `; missing required outputs: ${missingOutputs.join(', ')}`
+          : ''),
     );
     this.name = 'RunStoppedEarlyError';
   }
@@ -656,7 +673,7 @@ export class JobRunner {
             runId,
             error.message,
             undefined,
-            undefined,
+            error.missingOutputs,
             error.summary,
           );
         } else {
@@ -868,7 +885,6 @@ export class JobRunner {
 
     let sawResult = false;
     let summary: string | undefined;
-    let stoppedEarly: RunStoppedEarlyError | undefined;
     let sessionRecorded = false;
     const unavailable: UnavailableMcpServer[] = [];
     // What the run actually did, kept bounded and persisted even when it ends
@@ -885,9 +901,12 @@ export class JobRunner {
       const { key, refusal, isNew } = mergeRefusal(refusals, next);
       if (isNew) reportRefusal(key, refusal);
       const reason = refusal.message ?? refusal.decisionReason;
-      if (reason !== undefined) {
-        trace.recordRefusal(refusal.toolUseId, refusal.toolName, reason);
-      }
+      trace.recordRefusal(
+        refusal.toolUseId,
+        refusal.toolName,
+        reason,
+        refusal.input,
+      );
     };
     try {
       for await (const msg of handle.stream) {
@@ -966,12 +985,6 @@ export class JobRunner {
             );
           }
           if (typeof r.result === 'string') summary = r.result;
-          if (refusals.size > 0) {
-            stoppedEarly = new RunStoppedEarlyError(
-              [...refusals.values()],
-              summary,
-            );
-          }
         }
       }
     } catch (err) {
@@ -988,15 +1001,34 @@ export class JobRunner {
       throw new Error(
         withMcpWarning('stream ended without a terminal result', unavailable),
       );
-    if (job.requiredOutputs?.length)
-      await verifyOutputs(job, summary ?? '', runStartedAt);
-    if (stoppedEarly) throw stoppedEarly;
+    let missingOutputs: string[] | undefined;
+    if (job.requiredOutputs?.length) {
+      try {
+        await verifyOutputs(job, summary ?? '', runStartedAt);
+      } catch (err) {
+        if (refusals.size > 0 && err instanceof MissingOutputsError) {
+          missingOutputs = err.outputs;
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (refusals.size > 0) {
+      throw new RunStoppedEarlyError(
+        [...refusals.values()],
+        summary !== undefined ? storedSummary(summary) : undefined,
+        missingOutputs,
+      );
+    }
     return {
-      // The full summary, not a 500-character slice (issue #1687): the run
-      // history is where a stopped run is investigated, and a summary cut
-      // mid-sentence is what made it unreadable. The MCP warning and the model
-      // cap note keep their own caps.
-      summary: (summary ?? 'ok') + mcpWarningLine(unavailable) + modelCapNote,
+      // The full summary (redacted and safety-capped), not a 500-character
+      // slice (issue #1687): the run history is where a stopped run is
+      // investigated, and a summary cut mid-sentence is what made it
+      // unreadable. The MCP warning and the model cap note keep their own caps.
+      summary:
+        storedSummary(summary ?? 'ok') +
+        mcpWarningLine(unavailable) +
+        modelCapNote,
     };
   }
 

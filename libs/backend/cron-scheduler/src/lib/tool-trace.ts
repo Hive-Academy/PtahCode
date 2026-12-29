@@ -48,13 +48,53 @@ export function toolResultText(content: unknown): string {
   return parts.join('\n');
 }
 
-function jsonText(value: unknown): string {
+function redactJsonLeaves(
+  value: unknown,
+  redact: ToolTraceRedactor,
+  seen: WeakMap<object, unknown>,
+): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Date) return value;
+  const cached = seen.get(value);
+  if (cached !== undefined) return cached;
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    seen.set(value, copy);
+    for (const item of value) {
+      copy.push(redactJsonLeaves(item, redact, seen));
+    }
+    return copy;
+  }
+  const copy: Record<string, unknown> = {};
+  seen.set(value, copy);
+  for (const [key, entry] of Object.entries(value)) {
+    copy[key] = redactJsonLeaves(entry, redact, seen);
+  }
+  return copy;
+}
+
+/**
+ * Redacts every string leaf before `JSON.stringify`, then redacts the
+ * serialized text so both quoted values inside strings and JSON key/value
+ * pairs are masked. Returns `undefined` when `JSON.stringify` does.
+ */
+export function serializeRedactedJson(
+  value: unknown,
+  redact: ToolTraceRedactor,
+): string | undefined {
+  const redacted = redactJsonLeaves(value, redact, new WeakMap());
+  const serialized = JSON.stringify(redacted);
+  return serialized === undefined ? undefined : redact(serialized);
+}
+
+function jsonText(value: unknown, redact: ToolTraceRedactor): string {
   try {
-    return JSON.stringify(value) ?? String(value);
+    return serializeRedactedJson(value, redact) ?? redact(String(value));
   } catch {
     // degradation-audit: reported - a cyclic input keeps its type name in the
     // trace instead of dropping the whole entry.
-    return String(value);
+    return redact(String(value));
   }
 }
 
@@ -89,26 +129,34 @@ export class ToolTrace {
 
   /**
    * Attaches a refusal reason to the call it refused, or keeps it as a
-   * tool-less entry when the call itself already left the window.
+   * tool-less entry when the call itself already left the window. Refusals
+   * without a reason (e.g. `permission_denials` alone) still keep an error
+   * entry so the refused call is visible in the trace.
    */
   recordRefusal(
     toolUseId: string | undefined,
     toolName: string,
-    reason: string,
+    reason?: string,
+    input?: string,
   ): void {
-    const redacted = capped(this.redact(reason));
+    const redacted =
+      reason !== undefined ? capped(this.redact(reason)) : undefined;
     const entry = toolUseId
       ? [...this.entries].reverse().find((e) => e.toolUseId === toolUseId)
       : undefined;
     if (entry) {
-      entry.result = redacted;
+      if (redacted !== undefined) entry.result = redacted;
+      if (entry.input === undefined && input !== undefined) {
+        entry.input = capped(input);
+      }
       entry.isError = true;
       return;
     }
     this.push({
       tool: toolName,
       ...(toolUseId ? { toolUseId } : {}),
-      result: redacted,
+      ...(input !== undefined ? { input: capped(input) } : {}),
+      ...(redacted !== undefined ? { result: redacted } : {}),
       isError: true,
     });
   }
@@ -128,7 +176,7 @@ export class ToolTrace {
       this.push({
         tool: b.name,
         ...(typeof b.id === 'string' ? { toolUseId: b.id } : {}),
-        input: capped(this.redact(jsonText(b.input ?? {}))),
+        input: capped(jsonText(b.input ?? {}, this.redact)),
       });
     }
   }

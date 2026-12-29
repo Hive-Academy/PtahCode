@@ -4,10 +4,13 @@
  * the row) and the pairing (a result attached to the wrong call would make a
  * stopped run read backwards).
  */
+import 'reflect-metadata';
+import { redactMcpErrorText } from '@ptah-extension/agent-sdk';
 import {
   ToolTrace,
   TOOL_TRACE_MAX_ENTRIES,
   TOOL_TRACE_TEXT_CAP,
+  serializeRedactedJson,
   toolResultText,
 } from './tool-trace';
 
@@ -115,6 +118,46 @@ describe('ToolTrace', () => {
     });
   });
 
+  it('redacts quoted env assignments and nested JSON bodies before JSON serialization', () => {
+    const trace = new ToolTrace(redactMcpErrorText);
+    trace.record(
+      assistantToolUse('tu-1', 'Bash', {
+        command: 'export DB_PASSWORD="fake-pw-alpha-99"',
+      }),
+    );
+    trace.record(
+      assistantToolUse('tu-2', 'Bash', {
+        command: 'curl -d \'{"password":"fake-pw-beta-88"}\'',
+      }),
+    );
+    trace.record(
+      assistantToolUse('tu-3', 'Http', {
+        body: {
+          password: 'fake-pw-gamma-77',
+          nested: { api_key: 'fake-key-delta-66' },
+        },
+      }),
+    );
+
+    const entries = trace.snapshot();
+    expect(entries[0].input).not.toContain('fake-pw-alpha-99');
+    expect(entries[1].input).not.toContain('fake-pw-beta-88');
+    expect(entries[2].input).not.toContain('fake-pw-gamma-77');
+    expect(entries[2].input).not.toContain('fake-key-delta-66');
+    expect(entries[0].input).toContain('***redacted***');
+    expect(entries[1].input).toContain('***redacted***');
+    expect(entries[2].input).toContain('***redacted***');
+  });
+
+  it('returns undefined when serializeRedactedJson receives undefined and rejects cycles', () => {
+    expect(
+      serializeRedactedJson(undefined, redactMcpErrorText),
+    ).toBeUndefined();
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(() => serializeRedactedJson(cyclic, redactMcpErrorText)).toThrow();
+  });
+
   it('records a refusal on the call it refused', () => {
     const trace = new ToolTrace(identity);
     trace.record(assistantToolUse('tu-1', 'Bash', {}));
@@ -135,6 +178,31 @@ describe('ToolTrace', () => {
 
     expect(trace.snapshot()).toEqual([
       { tool: 'Bash', toolUseId: 'tu-gone', result: 'denied', isError: true },
+    ]);
+  });
+
+  it('keeps a refusal without a reason in the trace without overwriting existing results', () => {
+    const trace = new ToolTrace(identity);
+    trace.record(assistantToolUse('tu-1', 'Bash', { command: 'rm' }));
+    trace.record(userToolResult('tu-1', 'existing result', true));
+
+    trace.recordRefusal('tu-1', 'Bash', undefined, '{"command":"rm"}');
+    trace.recordRefusal('tu-2', 'Write', undefined, '{"path":"a"}');
+
+    expect(trace.snapshot()).toEqual([
+      {
+        tool: 'Bash',
+        toolUseId: 'tu-1',
+        input: '{"command":"rm"}',
+        result: 'existing result',
+        isError: true,
+      },
+      {
+        tool: 'Write',
+        toolUseId: 'tu-2',
+        input: '{"path":"a"}',
+        isError: true,
+      },
     ]);
   });
 

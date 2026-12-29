@@ -33,7 +33,7 @@ Task: GitHub issue #1687. Branch `fix/scheduled-run-success`.
 
 ## D3. Transcript: persist the last N tool calls, not the SDK session transcript
 
-- What was implemented: `job_runs.tool_trace` (migration 0098), written by
+- What was implemented: `job_runs.tool_trace` (migration 0106), written by
   `JobRunner` from the SDK stream: the last 50 tool calls with redacted,
   500-character-capped input and result, and the refusal text on the refused
   call. It is exposed through `JobRunDto.toolTrace` and `ptah_cron_runs`

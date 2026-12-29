@@ -45,7 +45,7 @@ import {
   AuthRequiredError,
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
 } from '@ptah-extension/agent-sdk';
-import { JobRunner, lineMatchesMarker } from './job-runner';
+import { JobRunner, STORED_SUMMARY_CAP, lineMatchesMarker } from './job-runner';
 import type { IJobStore } from './job.store';
 import type { IRunStore } from './run.store';
 import { SlotAlreadyClaimedError } from './run.store';
@@ -1090,7 +1090,7 @@ describe('JobRunner prompt jobs — refused tool calls (issue #1687)', () => {
     expect(input).not.toContain('sk-ant-abcdef123456');
   });
 
-  it('a refusal reported only on the terminal result is still logged and failed', async () => {
+  it('a refusal reported only on the terminal result is still logged, traced and failed', async () => {
     const h = makeHarness(null);
     h.internalQuery.execute.mockResolvedValue(
       handleOf([
@@ -1113,6 +1113,16 @@ describe('JobRunner prompt jobs — refused tool calls (issue #1687)', () => {
       '[cron-scheduler] tool call refused under bypassPermissions',
       expect.objectContaining({ tool: 'Write', toolUseId: 'tu-9' }),
     );
+    expect(h.runs.setToolTrace).toHaveBeenCalledTimes(1);
+    const [, rawTrace] = h.runs.setToolTrace.mock.calls[0] as [unknown, string];
+    expect(JSON.parse(rawTrace)).toEqual([
+      {
+        tool: 'Write',
+        toolUseId: 'tu-9',
+        input: '{}',
+        isError: true,
+      },
+    ]);
     expect(h.runs.markSucceeded).not.toHaveBeenCalled();
     expect(h.runs.markFailed).toHaveBeenCalledWith(
       RUN_ID,
@@ -1120,6 +1130,229 @@ describe('JobRunner prompt jobs — refused tool calls (issue #1687)', () => {
       undefined,
       undefined,
       'stopped',
+    );
+  });
+
+  it('redacts quoted env assignments and nested JSON in both trace and refusal inputs', async () => {
+    const h = makeHarness(null);
+    const secretInput = {
+      command:
+        'export DB_PASSWORD="fake-pw-alpha-99" && curl -d \'{"password":"fake-pw-beta-88"}\'',
+      nested: { api_key: 'fake-key-gamma-77' },
+    };
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'assistant',
+          message: {
+            content: [
+              {
+                type: 'tool_use',
+                id: 'tu-sec',
+                name: 'Bash',
+                input: secretInput,
+              },
+            ],
+          },
+        },
+        {
+          type: 'result',
+          subtype: 'success',
+          result: 'stopped',
+          permission_denials: [
+            {
+              tool_name: 'Bash',
+              tool_use_id: 'tu-sec',
+              tool_input: secretInput,
+            },
+          ],
+        },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    const [, rawTrace] = h.runs.setToolTrace.mock.calls[0] as [unknown, string];
+    for (const secret of [
+      'fake-pw-alpha-99',
+      'fake-pw-beta-88',
+      'fake-key-gamma-77',
+    ]) {
+      expect(rawTrace).not.toContain(secret);
+    }
+    const refusalLog = h.logger.warn.mock.calls.find(
+      (call) =>
+        call[0] ===
+        '[cron-scheduler] tool call refused under bypassPermissions',
+    )?.[1] as { input?: string };
+    expect(refusalLog?.input).toBeDefined();
+    for (const secret of [
+      'fake-pw-alpha-99',
+      'fake-pw-beta-88',
+      'fake-key-gamma-77',
+    ]) {
+      expect(refusalLog.input).not.toContain(secret);
+    }
+  });
+
+  it('keeps both refusal text, missingOutputs and full redacted summary when requiredOutputs are missing', async () => {
+    const h = makeHarness(null);
+    const root = await mkdtemp(join(tmpdir(), 'cron-refusal-output-'));
+    const longSummary =
+      'A'.repeat(700) + ' stopped because Bearer fake-tok-delta-55 failed';
+    try {
+      h.internalQuery.execute.mockResolvedValue(
+        handleOf(refusalMessages({ result: longSummary })),
+      );
+
+      await h.runner.run(
+        {
+          ...promptJob(),
+          workspaceRoot: root,
+          requiredOutputs: [{ kind: 'file', path: 'report' }],
+        },
+        1_700_000_000_000,
+      );
+
+      expect(h.runs.markFailed).toHaveBeenCalledTimes(1);
+      const [, message, , missingOutputs, summary] =
+        h.runs.markFailed.mock.calls[0];
+      expect(message).toContain('run stopped early');
+      expect(message).toContain('Permission to use Bash');
+      expect(message).toContain('missing required outputs: report');
+      expect(missingOutputs).toEqual(['report']);
+      expect(summary).toHaveLength(
+        ('A'.repeat(700) + ' stopped because Bearer ***redacted*** failed')
+          .length,
+      );
+      expect(summary).not.toContain('fake-tok-delta-55');
+      expect(summary).toContain('***redacted***');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('redacts and caps stored summaries on both succeeded and stopped-early runs', async () => {
+    const raw =
+      'Authorization: Bearer fake-bearer-11\nsk-ant-fake000001\n' +
+      'x'.repeat(STORED_SUMMARY_CAP + 500);
+
+    const hOk = makeHarness(null);
+    hOk.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: raw }]),
+    );
+    await hOk.runner.run(promptJob(), 1_700_000_000_000);
+    const okSummary = hOk.runs.markSucceeded.mock.calls[0][1] as string;
+    expect(okSummary).toHaveLength(STORED_SUMMARY_CAP);
+    expect(okSummary).not.toContain('fake-bearer-11');
+    expect(okSummary).not.toContain('sk-ant-fake000001');
+    expect(okSummary).toContain('***redacted***');
+
+    const hFail = makeHarness(null);
+    hFail.internalQuery.execute.mockResolvedValue(
+      handleOf(refusalMessages({ result: raw })),
+    );
+    await hFail.runner.run(promptJob(), 1_700_000_000_000);
+    const failSummary = hFail.runs.markFailed.mock.calls[0][4] as string;
+    expect(failSummary).toHaveLength(STORED_SUMMARY_CAP);
+    expect(failSummary).not.toContain('fake-bearer-11');
+    expect(failSummary).not.toContain('sk-ant-fake000001');
+    expect(failSummary).toContain('***redacted***');
+  });
+
+  it('keeps an aborted run skipped even after a refusal occurred', async () => {
+    const h = makeHarness(null);
+    const caller = new AbortController();
+    h.internalQuery.execute.mockResolvedValue({
+      stream: (async function* () {
+        yield {
+          type: 'system',
+          subtype: 'permission_denied',
+          tool_name: 'Bash',
+          tool_use_id: 'tu-1',
+          message: REJECTION,
+        };
+        caller.abort();
+        yield { type: 'result', subtype: 'success', result: 'done' };
+      })(),
+      close: jest.fn(),
+      abort: jest.fn(),
+    });
+
+    await h.runner.run(promptJob(), 1_700_000_000_000, {
+      signal: caller.signal,
+    });
+
+    expect(h.runs.markSkipped).toHaveBeenCalledWith(
+      RUN_ID,
+      'aborted',
+      undefined,
+      'caller-signal',
+    );
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('persists the tool trace even when the stream throws', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue({
+      stream: (async function* () {
+        yield {
+          type: 'assistant',
+          message: {
+            content: [
+              {
+                type: 'tool_use',
+                id: 'tu-throw',
+                name: 'Read',
+                input: { file: 'a.ts' },
+              },
+            ],
+          },
+        };
+        throw new Error('stream failed');
+      })(),
+      close: jest.fn(),
+      abort: jest.fn(),
+    });
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.setToolTrace).toHaveBeenCalledTimes(1);
+    const [, rawTrace] = h.runs.setToolTrace.mock.calls[0] as [unknown, string];
+    expect(JSON.parse(rawTrace)).toEqual([
+      { tool: 'Read', toolUseId: 'tu-throw', input: '{"file":"a.ts"}' },
+    ]);
+    expect(h.runs.markFailed).toHaveBeenCalledWith(RUN_ID, 'stream failed');
+  });
+
+  it('logs a throwing setToolTrace without changing the run verdict', async () => {
+    const h = makeHarness(null);
+    h.runs.setToolTrace.mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'assistant',
+          message: {
+            content: [
+              { type: 'tool_use', id: 'tu-1', name: 'Read', input: {} },
+            ],
+          },
+        },
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+    expect(h.logWithContext).toHaveBeenCalledWith(
+      'warn',
+      '[cron-scheduler] could not record the run tool trace',
+      expect.objectContaining({
+        metadata: { jobId: JOB_ID, runId: RUN_ID },
+      }),
     );
   });
 
