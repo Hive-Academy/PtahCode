@@ -666,6 +666,22 @@ describe('ChatVoiceRegistry', () => {
       ]);
     });
 
+    it('speaks all openings of a message in one call and records each block', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      const loop = harness.registry.activeFor('a')?.loop;
+      if (!loop) throw new Error('live voice is off');
+      const speakOpening = jest.spyOn(loop, 'speakOpening');
+      stream(harness, [
+        { text: '<!-- spoken: First plan. --> <!-- spoken: Second plan. -->' },
+        { tool: 't1' },
+      ]);
+      await flush();
+      expect(speakOpening).toHaveBeenCalledTimes(1);
+      expect(speakOpening).toHaveBeenCalledWith('First plan. Second plan.');
+      expect(harness.spoken().join(' ')).toBe('First plan. Second plan.');
+    });
+
     it('does not repeat the opening for a new session of the same tab', async () => {
       const harness = setup();
       await harness.registry.turnOn('a', () => '');
