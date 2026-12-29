@@ -62,7 +62,12 @@ export interface SessionChildRecord extends Omit<
    */
   readonly endCause?: SessionChildEndCause;
   readonly heldCompletion?: SessionChildHeldCompletion;
-  /** Quiet completion carry text kept off the public snapshot. */
+  /**
+   * Text of quiet completions that the parent did not get yet. Like a held
+   * completion it is undelivered: `takeHeldCompletions` or the next notice
+   * batch hands it over, and the child is not closed or cleared before that.
+   * Kept off the public snapshot.
+   */
   readonly quietCarry?: string;
   /**
    * The SDK id was inferred from the worktree path, not from the child's own

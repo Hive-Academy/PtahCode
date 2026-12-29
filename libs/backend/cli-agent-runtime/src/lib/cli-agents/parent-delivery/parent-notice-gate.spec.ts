@@ -379,8 +379,13 @@ describe('ParentNoticeGate', () => {
     const takeQuietCarried = jest
       .fn()
       .mockReturnValueOnce([
-        { childLabel: 'auth-fix', text: 'Paraphrased summary' },
         {
+          childSessionId: 'auth-fix',
+          childLabel: 'auth-fix',
+          text: 'Paraphrased summary',
+        },
+        {
+          childSessionId: 'bad',
           childLabel: 'bad',
           text: {
             toString: () => {
@@ -418,7 +423,13 @@ describe('ParentNoticeGate', () => {
   it('parses two notices plus a carried-note section cleanly', async () => {
     const gate = new ParentNoticeGate();
     gate.setCarrySource({
-      takeQuietCarried: () => [{ childLabel: 'auth-fix', text: 'Paraphrase' }],
+      takeQuietCarried: () => [
+        {
+          childSessionId: 'auth-fix',
+          childLabel: 'auth-fix',
+          text: 'Paraphrase',
+        },
+      ],
     });
     const { adapter, flushNextTurn } = createFakeAdapter();
 
@@ -447,7 +458,13 @@ describe('ParentNoticeGate', () => {
   it('caches rendered joined text when the delivery hook is called a second time on handoff replay', async () => {
     const takeQuietCarried = jest
       .fn()
-      .mockReturnValueOnce([{ childLabel: 'auth-fix', text: 'Quiet note' }])
+      .mockReturnValueOnce([
+        {
+          childSessionId: 'auth-fix',
+          childLabel: 'auth-fix',
+          text: 'Quiet note',
+        },
+      ])
       .mockReturnValue([]);
     const gate = new ParentNoticeGate();
     gate.setCarrySource({ takeQuietCarried });
@@ -481,7 +498,13 @@ describe('ParentNoticeGate', () => {
   });
 
   it('restores consumed quiet carried items when the head send rejects after rendering', async () => {
-    const carried = [{ childLabel: 'auth-fix', text: 'Quiet note' }];
+    const carried = [
+      {
+        childSessionId: 'auth-fix',
+        childLabel: 'auth-fix',
+        text: 'Quiet note',
+      },
+    ];
     const takeQuietCarried = jest
       .fn()
       .mockReturnValueOnce(carried)
@@ -526,7 +549,13 @@ describe('ParentNoticeGate', () => {
   });
 
   it('restores consumed quiet carried items when a batch renders before being found dead without queuing', async () => {
-    const carried = [{ childLabel: 'auth-fix', text: 'Quiet note' }];
+    const carried = [
+      {
+        childSessionId: 'auth-fix',
+        childLabel: 'auth-fix',
+        text: 'Quiet note',
+      },
+    ];
     const takeQuietCarried = jest.fn().mockReturnValueOnce(carried);
     const restoreQuietCarried = jest.fn();
     const gate = new ParentNoticeGate();

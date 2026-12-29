@@ -193,7 +193,7 @@ describe('LaneCompletionNotifier.signal', () => {
       deliverStandalone: jest.fn().mockResolvedValue(undefined),
       markEnqueued,
     };
-    coalescer.hold(AGENT_ID, held, jest.fn());
+    coalescer.hold(AGENT_ID, held);
     const notifier = new LaneCompletionNotifier(
       h.logger,
       { exists: h.exists, stat: h.stat } as never,
@@ -235,17 +235,13 @@ describe('LaneCompletionNotifier.signal', () => {
     );
     const coalescer = new AgentReportCoalescer();
     const deliverStandalone = jest.fn().mockResolvedValue(undefined);
-    coalescer.hold(
-      AGENT_ID,
-      {
-        message: 'large',
-        envelopeBody: 'x'.repeat(1_048_476),
-        heldAt: Date.now(),
-        deliverStandalone,
-        markEnqueued: jest.fn(),
-      },
-      jest.fn(),
-    );
+    coalescer.hold(AGENT_ID, {
+      message: 'large',
+      envelopeBody: 'x'.repeat(1_048_476),
+      heldAt: Date.now(),
+      deliverStandalone,
+      markEnqueued: jest.fn(),
+    });
     const notifier = new LaneCompletionNotifier(
       h.logger,
       { exists: h.exists, stat: h.stat } as never,
@@ -282,17 +278,13 @@ describe('LaneCompletionNotifier.signal', () => {
     );
     const coalescer = new AgentReportCoalescer();
     const standalone = jest.fn().mockResolvedValue(undefined);
-    coalescer.hold(
-      AGENT_ID,
-      {
-        message: 'Done',
-        envelopeBody: '<agent-report>Done</agent-report>',
-        heldAt: Date.now(),
-        deliverStandalone: standalone,
-        markEnqueued: jest.fn(),
-      },
-      jest.fn(),
-    );
+    coalescer.hold(AGENT_ID, {
+      message: 'Done',
+      envelopeBody: '<agent-report>Done</agent-report>',
+      heldAt: Date.now(),
+      deliverStandalone: standalone,
+      markEnqueued: jest.fn(),
+    });
     const notifier = new LaneCompletionNotifier(
       h.logger,
       { exists: h.exists, stat: h.stat } as never,
@@ -326,7 +318,7 @@ describe('LaneCompletionNotifier.signal', () => {
     const info = createInfo({
       agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174999'),
     });
-    coalescer.hold(info.agentId, held, jest.fn());
+    coalescer.hold(info.agentId, held);
     const notifier = new LaneCompletionNotifier(
       h.logger,
       { exists: h.exists, stat: h.stat } as never,
@@ -345,7 +337,7 @@ describe('LaneCompletionNotifier.signal', () => {
       delivered: false,
       reason: 'already-signalled',
     });
-    expect(coalescer.peek(info.agentId)).toBe(held);
+    expect(coalescer.pending(info.agentId)).toEqual([held]);
     await coalescer.dispose();
   });
 
@@ -358,17 +350,13 @@ describe('LaneCompletionNotifier.signal', () => {
       agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174111'),
       parentSessionId: undefined,
     });
-    coalescer.hold(
-      infoNoParent.agentId,
-      {
-        message: 'Closing no parent',
-        envelopeBody: '<agent-report>Closing no parent</agent-report>',
-        heldAt: Date.now(),
-        deliverStandalone: deliverOk,
-        markEnqueued: jest.fn(),
-      },
-      jest.fn(),
-    );
+    coalescer.hold(infoNoParent.agentId, {
+      message: 'Closing no parent',
+      envelopeBody: '<agent-report>Closing no parent</agent-report>',
+      heldAt: Date.now(),
+      deliverStandalone: deliverOk,
+      markEnqueued: jest.fn(),
+    });
     const notifierNoAdapter = new LaneCompletionNotifier(
       h.logger,
       { exists: h.exists, stat: h.stat } as never,
@@ -385,23 +373,19 @@ describe('LaneCompletionNotifier.signal', () => {
       reason: 'no-parent-recorded',
     });
     expect(deliverOk).toHaveBeenCalledTimes(1);
-    expect(coalescer.peek(infoNoParent.agentId)).toBeUndefined();
+    expect(coalescer.pending(infoNoParent.agentId)).toEqual([]);
 
     const deliverFail = jest.fn().mockRejectedValue(new Error('inbox missing'));
     const infoNoAdapter = createInfo({
       agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174222'),
     });
-    coalescer.hold(
-      infoNoAdapter.agentId,
-      {
-        message: 'Closing no adapter',
-        envelopeBody: '<agent-report>Closing no adapter</agent-report>',
-        heldAt: Date.now(),
-        deliverStandalone: deliverFail,
-        markEnqueued: jest.fn(),
-      },
-      jest.fn(),
-    );
+    coalescer.hold(infoNoAdapter.agentId, {
+      message: 'Closing no adapter',
+      envelopeBody: '<agent-report>Closing no adapter</agent-report>',
+      heldAt: Date.now(),
+      deliverStandalone: deliverFail,
+      markEnqueued: jest.fn(),
+    });
 
     const noAdapterResult = await notifierNoAdapter.signal(infoNoAdapter);
     expect(noAdapterResult).toMatchObject({
@@ -409,8 +393,8 @@ describe('LaneCompletionNotifier.signal', () => {
       reason: 'chat-runtime-unavailable',
     });
     expect(deliverFail).toHaveBeenCalledTimes(1);
-    expect(h.logger.error).toHaveBeenCalledWith(
-      '[LaneCompletionNotifier] Standalone report delivery failed',
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('not accepted; retry in'),
       expect.objectContaining({ message: 'inbox missing' }),
     );
 
@@ -2072,7 +2056,7 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       const h = createHarness();
       const ledger = new ChildNoticeLedger();
       const now = Date.parse(SETTLED);
-      ledger.recordReportSent(CHILD, 'Working on it', now - 1_000);
+      ledger.recordReportSent(CHILD, 'Working on it', 1, now - 1_000);
       const notifier = new LaneCompletionNotifier(
         h.logger,
         { exists: h.exists, stat: h.stat } as never,
@@ -2107,7 +2091,7 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       const h = createHarness();
       const ledger = new ChildNoticeLedger();
       const now = Date.parse(SETTLED);
-      ledger.recordReportSent(CHILD, 'Report sent', now - 1_000);
+      ledger.recordReportSent(CHILD, 'Report sent', 1, now - 1_000);
       const notifier = new LaneCompletionNotifier(
         h.logger,
         { exists: h.exists, stat: h.stat } as never,
@@ -2141,7 +2125,7 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       const h = createHarness();
       const ledger = new ChildNoticeLedger();
       const now = Date.parse(SETTLED);
-      ledger.recordReportSent(CHILD, 'Blocker', now - 1_000);
+      ledger.recordReportSent(CHILD, 'Blocker', 1, now - 1_000);
       const notifier = new LaneCompletionNotifier(
         h.logger,
         { exists: h.exists, stat: h.stat } as never,

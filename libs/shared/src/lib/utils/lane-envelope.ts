@@ -187,18 +187,24 @@ export const JOINED_CARRIED_SECTION_HEADER =
 
 const JOINED_NOTICE_HEADER_PATTERN =
   /^\s*Notices while you were busy \((\d+)\):[ \t]*(?:\r?\n|$)/;
-const JOINED_NOTICE_PART_PATTERN =
-  /^--- Notice (\d+) of (\d+): [^\r\n]+ ---$/gm;
-const JOINED_CARRIED_SECTION_PATTERN =
-  /^--- Not new, written after the report ---[ \t]*(?:\r?\n|$)/m;
+const JOINED_FIRST_PART_PATTERN =
+  /^\s*--- Notice 1 of (\d+): [^\r\n]+ ---[ \t]*\r?\n/;
+// A report body is verbatim, so a delimiter line alone proves nothing. It
+// frames the batch only between two complete envelopes: directly after a
+// closing tag and directly before the next opening tag.
+const JOINED_PART_BOUNDARY_PATTERN =
+  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(--- Notice (\d+) of (\d+): [^\r\n]+ ---[ \t]*\r?\n)(?=<(?:agent-report|agent-lane-completed)\s)/g;
+const JOINED_CARRIED_BOUNDARY_PATTERN =
+  /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(?=--- Not new, written after the report ---[ \t]*(?:\r?\n|$))/;
 
 /**
  * Parse a joined peer-notice batch produced by `ParentNoticeGate`. Returns
  * `null` unless the text starts with `Notices while you were busy (N):`,
  * contains exactly `N` ordered `--- Notice i of N: <label> ---` parts with
  * no preamble text before part 1, and every part parses via `parseLaneEnvelope`.
- * An optional trailing `--- Not new, written after the report ---` section is
- * stripped before parsing the envelope parts.
+ * A delimiter-like line inside a report body is body text. An optional trailing
+ * `--- Not new, written after the report ---` section is stripped before
+ * parsing the envelope parts.
  */
 export function parseJoinedLaneNotices(
   text: string,
@@ -209,26 +215,29 @@ export function parseJoinedLaneNotices(
   if (!Number.isInteger(count) || count < 1) return null;
 
   const rawRest = text.slice(headerMatch[0].length);
-  const carriedMatch = JOINED_CARRIED_SECTION_PATTERN.exec(rawRest);
-  const rest = carriedMatch ? rawRest.slice(0, carriedMatch.index) : rawRest;
-  const partMatches = [...rest.matchAll(JOINED_NOTICE_PART_PATTERN)];
-  if (partMatches.length !== count) return null;
+  const carried = JOINED_CARRIED_BOUNDARY_PATTERN.exec(rawRest);
+  const rest = carried
+    ? rawRest.slice(0, carried.index + carried[0].length)
+    : rawRest;
+  const first = JOINED_FIRST_PART_PATTERN.exec(rest);
+  if (!first || Number(first[1]) !== count) return null;
 
-  const firstStart = partMatches[0]?.index ?? 0;
-  if (rest.slice(0, firstStart).trim().length > 0) return null;
+  const boundaries = [...rest.matchAll(JOINED_PART_BOUNDARY_PATTERN)];
+  if (boundaries.length !== count - 1) return null;
 
   const envelopes: LaneEnvelope[] = [];
+  let start = first[0].length;
   for (let i = 0; i < count; i++) {
-    const match = partMatches[i];
-    if (Number(match[1]) !== i + 1 || Number(match[2]) !== count) {
+    const next = boundaries[i];
+    if (next && (Number(next[2]) !== i + 2 || Number(next[3]) !== count)) {
       return null;
     }
-    const bodyStart = (match.index ?? 0) + match[0].length;
-    const bodyEnd =
-      i + 1 < count ? (partMatches[i + 1].index ?? rest.length) : rest.length;
-    const envelope = parseLaneEnvelope(rest.slice(bodyStart, bodyEnd));
+    const nextStart = next ? next.index + next[0].length : rest.length;
+    const end = next ? nextStart - next[1].length : rest.length;
+    const envelope = parseLaneEnvelope(rest.slice(start, end));
     if (!envelope) return null;
     envelopes.push(envelope);
+    start = nextStart;
   }
   return envelopes;
 }

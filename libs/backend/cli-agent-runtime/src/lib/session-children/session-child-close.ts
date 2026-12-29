@@ -308,6 +308,7 @@ export class SessionChildCloseController {
     child: SessionChildRecord,
   ): SessionChildCloseResult | null {
     return child.heldCompletion ||
+      child.quietCarry ||
       this.host.hasPendingDelivery(child.childSessionId)
       ? refuse('held-completion', 'The child has an undelivered completion.')
       : null;

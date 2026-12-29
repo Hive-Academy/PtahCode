@@ -46,6 +46,8 @@ import type { SessionChildRecord } from '../session-children/session-child.regis
 import { SessionChildRegistry } from '../session-children/session-child.registry';
 import {
   AgentReportCoalescer,
+  PermanentReportRefusal,
+  reportBody,
   type HeldReport,
 } from './agent-report-coalescer';
 import { ParentNoticeGate } from './parent-delivery/parent-notice-gate';
@@ -237,26 +239,55 @@ function firstLine(message: string, limit: number): string {
   return trimmed.length > limit ? `${trimmed.slice(0, limit)}…` : trimmed;
 }
 
-/**
- * The envelope body. The summary is emitted only when it ADDS information.
- * Callers that have no separate summary pass the message itself (the report
- * RPC allows `summary === message`), and a byte-identical repeat renders the
- * same text twice inside the envelope — the parent's model reads it twice and
- * the parent chat shows it twice (TASK_2026_466 defect 3). Any other
- * difference, however small, is kept: only an exact repeat is provably
- * redundant.
- */
-function reportBody(message: string, summary?: string): string {
-  const trimmedSummary = summary?.trim();
-  const summaryAddsInformation =
-    !!trimmedSummary && trimmedSummary !== message.trim();
-  return summaryAddsInformation ? `${trimmedSummary}\n\n${message}` : message;
-}
-
 type SessionChildReportInput = Extract<
   AgentReportInput,
   { readonly childSessionId: string }
 >;
+
+interface SessionChildReportOptions {
+  /** A flush of a held report: never held again and not counted twice. */
+  readonly skipHold?: boolean;
+  /** The child turn the report was written in. */
+  readonly turn: number;
+}
+
+/** Refusals of a held report that no later attempt can change. */
+const PERMANENT_FLUSH_REASONS: ReadonlySet<AgentReportRefusalReason> = new Set([
+  'unattributed-caller',
+  'no-parent-recorded',
+  'parent-session-deleted',
+  'report-too-large',
+]);
+
+/** The inbox has a row for the report that is being sent or may have arrived. */
+const INBOX_OWNS_REPORT: ReadonlySet<AgentReportRefusalReason> = new Set([
+  'delivery-in-progress',
+  'delivery-outcome-unknown',
+]);
+
+/** The error of a held report that was not accepted, or `null` when it was. */
+function heldReportFailure(result: AgentReportDelivery): Error | null {
+  const { reason } = result;
+  if (result.delivered || result.queued) return null;
+  if (reason && INBOX_OWNS_REPORT.has(reason)) return null;
+  const message = `Held report refused: ${reason ?? 'unknown'}`;
+  // A cancelled row stays cancelled for the same owner.
+  return result.receiptState === 'cancelled' ||
+    (reason && PERMANENT_FLUSH_REASONS.has(reason))
+    ? new PermanentReportRefusal(message)
+    : new Error(message);
+}
+
+/** The same text from another turn is another report. */
+function isAlreadyHeld(
+  held: readonly HeldReport[],
+  message: string,
+  turn: number,
+): boolean {
+  return held.some(
+    (report) => report.message === message && report.turn === turn,
+  );
+}
 
 function isSessionChildInput(
   input: AgentReportInput,
@@ -356,6 +387,21 @@ export class AgentReportRouter {
     );
   }
 
+  /** The session that owns the lane now, or `undefined` when none is recorded. */
+  private async laneParent(
+    info: AgentProcessInfo,
+  ): Promise<string | undefined> {
+    // `safeParse`, not `from`: an unresolved parent is a MODELLED state, not an
+    // exception. `parentSessionId` holds the frontend tab id until the real SDK
+    // uuid arrives and `resolveParentSessionId` backfills it, so a value that
+    // is not a session id means the parent never resolved one — there is no
+    // session to deliver into, and saying so is the honest answer.
+    const recorded =
+      SessionId.safeParse(info.parentSessionId?.trim()) ??
+      info.parentSessionId?.trim();
+    return recorded ? this.forwardTarget(recorded) : undefined;
+  }
+
   /**
    * Deliver one report, or refuse it with a reason.
    *
@@ -415,17 +461,7 @@ export class AgentReportRouter {
       });
     }
 
-    // `safeParse`, not `from`: an unresolved parent is a MODELLED state, not an
-    // exception. `parentSessionId` holds the frontend tab id until the real SDK
-    // uuid arrives and `resolveParentSessionId` backfills it, so a value that
-    // is not a session id means the parent never resolved one — there is no
-    // session to deliver into, and saying so is the honest answer.
-    const recordedParent =
-      SessionId.safeParse(info.parentSessionId?.trim()) ??
-      info.parentSessionId?.trim();
-    const parentSessionId = recordedParent
-      ? await this.forwardTarget(recordedParent)
-      : undefined;
+    const parentSessionId = await this.laneParent(info);
     if (!parentSessionId) {
       return this.refuse('no-parent-recorded', agentId, {
         detail: info.parentSessionId
@@ -466,7 +502,12 @@ export class AgentReportRouter {
         deliveryId: previous.id,
         parentSessionId,
       };
-    if (this.recentDeliveryCount(agentId, now) >= AGENT_REPORT_BURST_LIMIT) {
+    const held = this.coalescer?.pending(agentId) ?? [];
+    // A held lane report is counted here: it spends budget only when it leaves.
+    if (
+      this.recentDeliveryCount(agentId, now) + held.length >=
+      AGENT_REPORT_BURST_LIMIT
+    ) {
       return this.refuse('rate-limited', agentId, {
         limit: AGENT_REPORT_BURST_LIMIT,
         windowMs: AGENT_REPORT_BURST_WINDOW_MS,
@@ -486,48 +527,35 @@ export class AgentReportRouter {
         length: envelope.length,
         cap: 1_048_476,
       });
-    if (final === true && this.coalescer && this.parentDelivery) {
+    // A report without `final` must not pass a held one: it goes behind it.
+    if (
+      (final === true || held.length > 0) &&
+      this.coalescer &&
+      this.parentDelivery
+    ) {
+      const turn = info.turnSeq ?? 0;
       // An identical repeat leaves the held report in place: flushing it first
       // would wake the parent standalone and again with the completion.
-      if (this.coalescer.peek(agentId)?.message === message) {
+      if (isAlreadyHeld(held, message, turn)) {
         return this.refuse('duplicate-report', agentId, {
           detail:
             'an identical final report is already held for the completion signal',
         });
       }
-      const older = this.coalescer.take(agentId);
-      if (older) {
-        try {
-          await older.deliverStandalone();
-        } catch (error: unknown) {
-          this.logger.error(
-            '[AgentReportRouter] Older held report delivery failed',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          this.coalescer.hold(agentId, older, (expired) =>
-            expired
-              .deliverStandalone()
-              .catch((retryError: unknown) =>
-                this.logger.error(
-                  '[AgentReportRouter] Report retry failed',
-                  retryError instanceof Error
-                    ? retryError
-                    : new Error(String(retryError)),
-                ),
-              ),
-          );
-          return this.refuse('delivery-failed', agentId, { parentSessionId });
-        }
-      }
-      const held: HeldReport = {
+      const laneInfo = () => this.agents.findAgentInfo(agentId) ?? info;
+      // A host crash during the window loses this in-memory report; the lane
+      // process also dies, while its deliverable file and completion replay remain.
+      const report: HeldReport = {
         message,
         summary,
         envelopeBody: envelope,
         heldAt: now,
+        turn,
         deliverStandalone: async () => {
           await this.enqueueStandalone(
             info,
-            parentSessionId,
+            // A handoff can move the lane to another parent while it waits.
+            (await this.laneParent(laneInfo())) ?? parentSessionId,
             key,
             envelope,
             message,
@@ -545,24 +573,13 @@ export class AgentReportRouter {
           });
         },
       };
-      // A host crash during the window loses this in-memory report; the lane
-      // process also dies, while its deliverable file and completion replay remain.
-      this.coalescer.hold(agentId, held, (expired) =>
-        expired
-          .deliverStandalone()
-          .catch((error: unknown) =>
-            this.logger.error(
-              '[AgentReportRouter] Held report delivery failed',
-              error instanceof Error ? error : new Error(String(error)),
-            ),
-          ),
-      );
-      return {
-        delivered: false,
-        pending: true,
-        reason: 'held-for-completion',
+      return AgentReportRouter.queueReport(
+        this.coalescer,
+        agentId,
+        report,
+        final === true,
         parentSessionId,
-      };
+      );
     }
     if (this.parentDelivery) {
       const saved = await this.parentDelivery.enqueue(
@@ -686,10 +703,33 @@ export class AgentReportRouter {
         });
       },
     );
-    if ('refused' in saved)
-      throw new Error(`Standalone report enqueue: ${saved.refused}`);
+    const failure =
+      'refused' in saved &&
+      heldReportFailure({ delivered: false, reason: saved.refused });
+    if (failure) throw failure;
     this.remember(info.agentId, { at: Date.now(), message });
     await this.parentDelivery.drain(parentSessionId);
+  }
+
+  /** Hold a final report; send any other one behind the reports that are held. */
+  private static queueReport(
+    coalescer: AgentReportCoalescer,
+    key: string,
+    report: HeldReport,
+    final: boolean,
+    parentSessionId: string,
+  ): AgentReportDelivery {
+    if (!final) {
+      coalescer.sendBehind(key, report);
+      return { delivered: false, pending: true, parentSessionId };
+    }
+    coalescer.hold(key, report);
+    return {
+      delivered: false,
+      pending: true,
+      reason: 'held-for-completion',
+      parentSessionId,
+    };
   }
 
   private static buildEnvelope(
@@ -728,7 +768,7 @@ export class AgentReportRouter {
    */
   private async deliverFromSessionChild(
     input: SessionChildReportInput,
-    options: { readonly skipHold?: boolean } = {},
+    options: Partial<SessionChildReportOptions> = {},
   ): Promise<AgentReportDelivery> {
     const { message } = input;
     const reportedId = input.childSessionId.trim();
@@ -751,19 +791,49 @@ export class AgentReportRouter {
     // One report per child at a time: the rate and duplicate bounds read
     // history that only a finished report writes, so parallel calls from one
     // child would otherwise all pass them.
-    // The record is read again inside the chain: an earlier report can move
-    // the child to a verified successor while this one waits its turn.
-    return this.serializeSessionChild(childSessionId, () => {
+    // The turn is read before the wait: this report belongs to the turn that
+    // is open now, also when that turn settles while the report is queued.
+    const turn = options.turn ?? child.turnsSettled + 1;
+    return this.serializeSessionChild(childSessionId, async () => {
+      // An earlier report can move the child to a verified successor while this
+      // one waits, so the current record is read when its turn comes.
       const current = this.sessionChildren?.get(childSessionId);
       if (!current) {
-        return Promise.resolve(
-          this.refuseSessionChild('unattributed-caller', childSessionId, {
-            detail: 'this session was not started with ptah_session_start',
-          }),
-        );
+        return this.refuseSessionChild('unattributed-caller', childSessionId, {
+          detail: 'this session was not started with ptah_session_start',
+        });
       }
-      return this.deliverSessionChildReport(input, current, options);
+      return this.deliverSessionChildReport(input, current, {
+        ...options,
+        turn,
+      });
     });
+  }
+
+  /**
+   * Deliver a held report without its completion. `input` names the recorded
+   * child, not the tab that sent the report. Rejects when it was not accepted.
+   * Must not run inside the serialized chain of the child: it queues on that
+   * chain.
+   */
+  private async deliverHeldSessionReport(
+    input: SessionChildReportInput,
+    turn: number,
+  ): Promise<void> {
+    const { childSessionId } = input;
+    const attempt = () =>
+      this.deliverFromSessionChild(input, { skipHold: true, turn });
+    const child = this.sessionChildren?.get(childSessionId);
+    let failure = heldReportFailure(await attempt());
+    // A handoff moved the child during the attempt: any refusal is about the old
+    // owner, and at shutdown there is no later attempt for the new one.
+    if (
+      failure &&
+      child &&
+      !this.ownerBindingHolds(childSessionId, sessionOwnerBinding(child))
+    )
+      failure = heldReportFailure(await attempt());
+    if (failure) throw failure;
   }
 
   /**
@@ -821,7 +891,7 @@ export class AgentReportRouter {
   private async deliverSessionChildReport(
     input: SessionChildReportInput,
     child: SessionChildRecord,
-    options: { readonly skipHold?: boolean } = {},
+    options: SessionChildReportOptions,
   ): Promise<AgentReportDelivery> {
     const { message, summary } = input;
     const childSessionId = child.childSessionId;
@@ -962,86 +1032,45 @@ export class AgentReportRouter {
     }
     const originName = `session · ${child.label}`;
 
+    const held = this.coalescer?.pending(rateKey) ?? [];
+    // A report without `final` must not pass a held one: it goes behind it.
     if (
-      input.final === true &&
+      (input.final === true || held.length > 0) &&
       this.coalescer &&
       this.parentDelivery &&
       !options.skipHold
     ) {
-      if (this.coalescer.peek(rateKey)?.message === message) {
+      if (isAlreadyHeld(held, message, options.turn)) {
         return this.refuseSessionChild('duplicate-report', childSessionId, {
           detail:
             'an identical final report is already held for the completion signal',
         });
       }
-      const older = this.coalescer.take(rateKey);
-      if (older) {
-        try {
-          await older.deliverStandalone();
-        } catch (error: unknown) {
-          this.logger.error(
-            '[AgentReportRouter] Older held session report delivery failed',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          this.coalescer.hold(rateKey, older, (expired) =>
-            expired
-              .deliverStandalone()
-              .catch((retryError: unknown) =>
-                this.logger.error(
-                  '[AgentReportRouter] Held session report retry failed',
-                  retryError instanceof Error
-                    ? retryError
-                    : new Error(String(retryError)),
-                ),
-              ),
-          );
-          return this.refuseSessionChild('delivery-failed', childSessionId, {
-            parentSessionId,
-          });
-        }
-      }
-      const held: HeldReport = {
+      this.remember(rateKey, { at: now, message });
+      const report: HeldReport = {
         message,
         summary,
         envelopeBody: envelope,
         heldAt: now,
-        deliverStandalone: async () => {
-          const flushed = await this.deliverFromSessionChild(input, {
-            skipHold: true,
-          });
-          if (
-            !flushed.delivered &&
-            !flushed.queued &&
-            flushed.reason !== 'unattributed-caller' &&
-            flushed.reason !== 'parent-session-not-active' &&
-            flushed.reason !== 'no-parent-recorded'
-          ) {
-            throw new Error(
-              `Standalone session report delivery failed: ${flushed.reason ?? 'unknown'}`,
-            );
-          }
-        },
+        turn: options.turn,
+        // Under the child verified above: the lifecycle can lose or reuse the
+        // tab id of the caller while the report is held.
+        deliverStandalone: () =>
+          this.deliverHeldSessionReport(
+            { ...input, childSessionId },
+            options.turn,
+          ),
         markEnqueued: () => {
           this.sessionChildren?.markReportDelivered(childSessionId);
         },
       };
-      this.remember(rateKey, { at: now, message });
-      this.coalescer.hold(rateKey, held, (expired) =>
-        expired
-          .deliverStandalone()
-          .catch((error: unknown) =>
-            this.logger.error(
-              '[AgentReportRouter] Held session report delivery failed',
-              error instanceof Error ? error : new Error(String(error)),
-            ),
-          ),
-      );
-      return {
-        delivered: false,
-        pending: true,
-        reason: 'held-for-completion',
+      return AgentReportRouter.queueReport(
+        this.coalescer,
+        rateKey,
+        report,
+        input.final === true,
         parentSessionId,
-      };
+      );
     }
 
     const activeParent = adapter.isSessionActive(parentSessionId);
@@ -1078,6 +1107,7 @@ export class AgentReportRouter {
         envelope,
         originName,
         message,
+        turn: options.turn,
         refusedSummary,
         candidates,
         skipRemember: options.skipHold,
@@ -1113,7 +1143,7 @@ export class AgentReportRouter {
       this.remember(rateKey, { at: now, message });
     }
     this.sessionChildren?.markReportDelivered(childSessionId);
-    this.noticeLedger?.recordReportSent(childSessionId, message);
+    this.noticeLedger?.recordReportSent(childSessionId, message, options.turn);
 
     this.logger.info('[AgentReportRouter] Session child report delivered', {
       childSessionId,
@@ -1149,6 +1179,7 @@ export class AgentReportRouter {
     readonly envelope: string;
     readonly originName: string;
     readonly message: string;
+    readonly turn: number;
     readonly refusedSummary: string;
     readonly candidates: readonly string[];
     readonly skipRemember?: boolean;
@@ -1207,7 +1238,11 @@ export class AgentReportRouter {
         (!existing || ownsRow(existing)),
       () => {
         this.sessionChildren?.markReportDelivered(childSessionId);
-        this.noticeLedger?.recordReportSent(childSessionId, report.message);
+        this.noticeLedger?.recordReportSent(
+          childSessionId,
+          report.message,
+          report.turn,
+        );
       },
     );
     if ('refused' in saved) {

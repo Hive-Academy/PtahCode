@@ -52,6 +52,8 @@ import { laneChangesEvent, laneEndedEvent } from './lane-terminal-event';
 import {
   AgentReportCoalescer,
   attachFinalReport,
+  reportBody,
+  type ClaimedReports,
   type HeldReport,
 } from './agent-report-coalescer';
 import { buildLaneCompletionEnvelope } from './lane-completion-envelope';
@@ -66,6 +68,7 @@ import {
   phaseKindFromAgentInfo,
 } from './lane-completion-result';
 import { ParentDeliveryDrainerService } from './parent-delivery/parent-delivery-drainer.service';
+import { PARENT_ENVELOPE_MAX_BODY_CHARS } from './parent-delivery/parent-envelope.schema';
 import { ParentNoticeGate } from './parent-delivery/parent-notice-gate';
 import { ChildNoticeLedger } from './child-notice-ledger';
 import {
@@ -120,7 +123,7 @@ const TASK_HEADLINE_LENGTH = 120;
 const SIGNALLED_HISTORY_SIZE = 256;
 
 /** XML attribute values are model-facing text; a stray quote must not reshape the envelope. */
-function escapeAttribute(value: string): string {
+export function escapeAttribute(value: string): string {
   return value
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -452,6 +455,10 @@ export interface LaneCompletionContext {
   readonly repeatedCalls?: number;
 }
 
+function markEnqueued(reports: readonly HeldReport[]): void {
+  for (const report of reports) report.markEnqueued();
+}
+
 @injectable()
 export class LaneCompletionNotifier {
   /**
@@ -470,7 +477,10 @@ export class LaneCompletionNotifier {
   private readonly inFlightKeys = new Set<string>();
   /** An outcome can already be queued when durable delivery needs a retry. */
   private readonly outcomeKeys = new Set<string>();
-  private readonly pendingReportMarks = new Map<string, HeldReport>();
+  private readonly pendingReportMarks = new Map<
+    string,
+    readonly HeldReport[]
+  >();
   /** Completions with no durable record anywhere; retried on the drainer tick. */
   private readonly pendingReplays: PendingCompletionReplays;
   private checkpointMissingLogged = false;
@@ -506,8 +516,13 @@ export class LaneCompletionNotifier {
     void this.scheduleStartupOutboxReplay();
   }
 
-  /** Flush held coalesced reports durably on shutdown. */
+  /**
+   * Shutdown: save the held reports. The drainer stops first, so a saved report
+   * stays pending for the next start. A send now would mark it delivered in a
+   * parent session that ends before it reads the message.
+   */
   dispose(): Promise<void> {
+    this.parentDelivery?.dispose();
     return this.coalescer ? this.coalescer.dispose() : Promise.resolve();
   }
 
@@ -644,6 +659,7 @@ export class LaneCompletionNotifier {
       !this.signalledKeys.includes(key) && !this.inFlightKeys.has(key);
     if (firstSignal && !this.parentDelivery) this.remember(key);
     if (firstSignal) this.inFlightKeys.add(key);
+    let claim: ClaimedReports | undefined;
     try {
       return await this.signalOnce(
         info,
@@ -651,8 +667,15 @@ export class LaneCompletionNotifier {
         completedAt,
         key,
         firstSignal,
+        async () =>
+          (claim = await this.coalescer?.claim(
+            info.agentId,
+            info.turnSeq ?? 0,
+          )),
       );
     } finally {
+      // Reports that the completion did not take over go alone.
+      await claim?.release();
       if (firstSignal) this.inFlightKeys.delete(key);
     }
   }
@@ -663,6 +686,7 @@ export class LaneCompletionNotifier {
     completedAt: string,
     key: string,
     firstSignal: boolean,
+    claimReports: () => Promise<ClaimedReports | undefined>,
   ): Promise<LaneCompletionResult> {
     let signal = await this.buildSignal(info, completedAt, context);
     const parentSessionId = await this.resolveParent(info);
@@ -689,22 +713,29 @@ export class LaneCompletionNotifier {
       }
       return { delivered: false, reason: 'already-signalled', signal };
     }
-    const held = this.coalescer?.take(info.agentId);
-    const withReport = held
-      ? { ...signal, reportsDelivered: signal.reportsDelivered + 1 }
-      : signal;
-    const candidate = held
-      ? attachFinalReport(
-          this.completionEnvelope(withReport, info),
-          held.envelopeBody,
-        )
-      : undefined;
+    const claim = await claimReports();
+    const held = claim?.reports ?? [];
+    const withReport = {
+      ...signal,
+      reportsDelivered: signal.reportsDelivered + held.length,
+    };
+    const candidate =
+      held.length > 0
+        ? attachFinalReport(
+            this.completionEnvelope(withReport, info),
+            held.map((report) => report.envelopeBody).join('\n'),
+          )
+        : undefined;
     const fits = candidate !== undefined && candidate.length <= 1_048_476;
     let completionSignal = fits ? withReport : signal;
     let completionBody =
       fits && candidate ? candidate : this.completionEnvelope(signal, info);
-    if (held && !fits && (await this.releaseStandalone(info.agentId, held))) {
-      signal = { ...signal, reportsDelivered: signal.reportsDelivered + 1 };
+    if (claim && !fits) {
+      const accepted = await claim.release();
+      signal = {
+        ...signal,
+        reportsDelivered: signal.reportsDelivered + accepted,
+      };
       completionSignal = signal;
       completionBody = this.completionEnvelope(signal, info);
     }
@@ -745,9 +776,6 @@ export class LaneCompletionNotifier {
       !parentSessionId ||
       (!this.parentDelivery && !SessionId.safeParse(parentSessionId))
     ) {
-      if (held && fits) {
-        await this.releaseStandalone(info.agentId, held);
-      }
       queueReviewCapture();
       if (firstSignal) this.remember(key);
       return {
@@ -761,9 +789,6 @@ export class LaneCompletionNotifier {
     }
 
     if (!this.agentAdapter) {
-      if (held && fits) {
-        await this.releaseStandalone(info.agentId, held);
-      }
       queueReviewCapture();
       if (firstSignal) this.remember(key);
       return {
@@ -813,21 +838,23 @@ export class LaneCompletionNotifier {
       }
       const checkpoint = await this.checkpoint(entry);
       if (this.skipAcknowledged(key, info.agentId)) {
-        if (held && fits) {
-          await this.releaseStandalone(info.agentId, held);
-        }
         await this.consumeAcknowledged(parentSessionId, key);
         return { delivered: false, reason: 'already-signalled', signal };
       }
       // A durable checkpoint owns the report even when envelope indexing fails.
-      if (held && fits && checkpoint === 'durable') held.markEnqueued();
+      if (fits && checkpoint === 'durable') {
+        claim?.accept();
+        markEnqueued(held);
+      }
       const saved = await this.parentDelivery.enqueue(
         completionEnqueueInput(entry),
       );
-      if (held && fits && checkpoint !== 'durable' && !('refused' in saved))
-        held.markEnqueued();
-      if (held && fits && checkpoint !== 'durable' && 'refused' in saved)
-        this.pendingReportMarks.set(key, held);
+      if (fits && checkpoint !== 'durable') {
+        // A refused completion keeps its text, with the reports, for the replay.
+        claim?.accept();
+        if ('refused' in saved) this.pendingReportMarks.set(key, held);
+        else markEnqueued(held);
+      }
       queueReviewCapture();
       const result = await this.settleEnqueue(
         entry,
@@ -937,34 +964,6 @@ export class LaneCompletionNotifier {
     return { delivered: true, parentSessionId, signal, completion };
   }
 
-  private async releaseStandalone(
-    agentId: string,
-    report: HeldReport,
-  ): Promise<boolean> {
-    try {
-      await report.deliverStandalone();
-      return true;
-    } catch (error: unknown) {
-      this.logger.error(
-        '[LaneCompletionNotifier] Standalone report delivery failed',
-        error instanceof Error ? error : new Error(String(error)),
-      );
-      this.coalescer?.hold(agentId, report, (expired) =>
-        expired
-          .deliverStandalone()
-          .catch((retryError: unknown) =>
-            this.logger.error(
-              '[LaneCompletionNotifier] Report retry failed',
-              retryError instanceof Error
-                ? retryError
-                : new Error(String(retryError)),
-            ),
-          ),
-      );
-      return false;
-    }
-  }
-
   /**
    * Re-enqueue a durable or pending completion without rebuilding its signal,
    * rerunning the outcome recorder or the review capture. A key already in the
@@ -1004,11 +1003,7 @@ export class LaneCompletionNotifier {
       };
     }
     if (satisfied) {
-      const report = this.pendingReportMarks.get(entry.dedupeKey);
-      if (report) {
-        report.markEnqueued();
-        this.pendingReportMarks.delete(entry.dedupeKey);
-      }
+      this.settleReportMarks(entry.dedupeKey);
       return this.settleSatisfied(entry);
     }
     if (this.skipAcknowledged(entry.dedupeKey, entry.agentId)) {
@@ -1017,13 +1012,15 @@ export class LaneCompletionNotifier {
     }
     const saved = await parentDelivery.enqueue(completionEnqueueInput(entry));
     if (!('refused' in saved)) {
-      const report = this.pendingReportMarks.get(entry.dedupeKey);
-      if (report) {
-        report.markEnqueued();
-        this.pendingReportMarks.delete(entry.dedupeKey);
-      }
+      this.settleReportMarks(entry.dedupeKey);
     }
     return this.settleEnqueue(entry, saved, true);
+  }
+
+  /** The completion that carries these reports is saved now. */
+  private settleReportMarks(key: string): void {
+    markEnqueued(this.pendingReportMarks.get(key) ?? []);
+    this.pendingReportMarks.delete(key);
   }
 
   /** Replays every durable outbox entry; throws while any entry is still unsaved. */
@@ -1179,6 +1176,7 @@ export class LaneCompletionNotifier {
     if ('refused' in saved) {
       if (saved.refused === 'parent-session-deleted') {
         this.pendingReplays.delete(entry.dedupeKey);
+        this.pendingReportMarks.delete(entry.dedupeKey);
         this.logger.warn(
           '[LaneCompletionNotifier] Completion dropped for a deleted parent',
           {
@@ -1242,12 +1240,25 @@ export class LaneCompletionNotifier {
     }
     this.remember(key);
 
-    const held = !settle.correction
-      ? this.coalescer?.take(`session:${subject.childSessionId}`)
-      : undefined;
-    let joinedSent = false;
+    const claim = settle.correction
+      ? undefined
+      : await this.coalescer?.claim(
+          `session:${subject.childSessionId}`,
+          settle.turn,
+        );
 
     try {
+      let held = claim?.reports ?? [];
+      let reportsDelivered = subject.reportsDelivered + held.length;
+      let closingReport = held
+        .map((report) => reportBody(report.message, report.summary))
+        .join('\n\n');
+      if (claim && closingReport.length > PARENT_ENVELOPE_MAX_BODY_CHARS) {
+        // Each report fits into one turn, but all of them together do not.
+        reportsDelivered = subject.reportsDelivered + (await claim.release());
+        held = [];
+        closingReport = '';
+      }
       const startedMs = Date.parse(subject.startedAt);
       const measured = await this.checkDeliverables(
         {
@@ -1284,20 +1295,16 @@ export class LaneCompletionNotifier {
         latestSettle,
         checks,
       );
-      const joinedSubject: SessionChildCompletionSubject = held
-        ? {
-            ...subject,
-            closingReport: held.message,
-            reportsDelivered: subject.reportsDelivered + 1,
-          }
-        : subject;
-      let envelope = held
-        ? buildSessionChildCompletionEnvelope(
-            joinedSubject,
-            latestSettle,
-            checks,
-          )
-        : plainEnvelope;
+      const joinedSubject: SessionChildCompletionSubject = {
+        ...subject,
+        closingReport,
+        reportsDelivered,
+      };
+      let envelope = buildSessionChildCompletionEnvelope(
+        joinedSubject,
+        latestSettle,
+        checks,
+      );
 
       const candidates = subject.parentSessionIds
         .map((id) => SessionId.safeParse(id?.trim()))
@@ -1335,7 +1342,7 @@ export class LaneCompletionNotifier {
       const recapText =
         subject.turnRecap?.trim() || subject.lastRecap?.trim() || '';
 
-      if (!held && this.noticeLedger) {
+      if (held.length === 0 && this.noticeLedger) {
         const ledgerSnapshot = this.noticeLedger.snapshot(
           subject.childSessionId,
         );
@@ -1353,6 +1360,7 @@ export class LaneCompletionNotifier {
           ? parsedSettleMs
           : nowMs;
         const decision = decideCompletionWake({
+          turn: settle.turn,
           status: settle.status,
           verdict: plainEnvelope.verdict,
           correction: !!settle.correction,
@@ -1375,8 +1383,8 @@ export class LaneCompletionNotifier {
           this.noticeLedger.recordQuietCompletion(
             subject.childSessionId,
             facts,
+            settle.turn,
             quietCarryText || undefined,
-            nowMs,
           );
           const quietBase = subject.carriedQuietNote?.trim()
             ? buildSessionChildCompletionEnvelope(
@@ -1466,18 +1474,19 @@ export class LaneCompletionNotifier {
         });
       }
 
-      if (held) {
-        held.markEnqueued();
-        joinedSent = true;
+      claim?.accept();
+      markEnqueued(held);
+      for (const report of held)
         this.noticeLedger?.recordReportSent(
           subject.childSessionId,
-          held.message,
+          report.message,
+          report.turn ?? settle.turn,
         );
-      }
       this.noticeLedger?.recordCompletionTold(
         subject.childSessionId,
         facts,
         recapText,
+        settle.turn,
       );
 
       this.logger.info(
@@ -1494,9 +1503,8 @@ export class LaneCompletionNotifier {
 
       return { delivered: true, parentSessionId, envelope };
     } finally {
-      if (held && !joinedSent) {
-        await this.releaseStandalone(`session:${subject.childSessionId}`, held);
-      }
+      // Reports that the completion did not carry go alone.
+      await claim?.release();
     }
   }
 

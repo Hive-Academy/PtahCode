@@ -21,6 +21,7 @@ function makeInput(
   overrides: Partial<CompletionWakeInput> = {},
 ): CompletionWakeInput {
   return {
+    turn: 1,
     status: 'completed',
     verdict: 'delivered',
     correction: false,
@@ -112,10 +113,13 @@ describe('decideCompletionWake', () => {
           ledger: {
             lastToldText: 'Blocked on permission',
             lastToldAtMs: 5_000,
-            reportSinceCompletion: {
-              text: 'Blocked on permission',
-              atMs: 5_000,
-            },
+            openReports: [
+              {
+                text: 'Blocked on permission',
+                atMs: 5_000,
+                turn: 1,
+              },
+            ],
             toldTexts: ['Blocked on permission'],
           },
           nowMs: 6_000,
@@ -132,7 +136,7 @@ describe('decideCompletionWake', () => {
           ledger: {
             lastToldText: 'PR opened',
             lastToldAtMs: 5_000,
-            reportSinceCompletion: { text: 'PR opened', atMs: 5_000 },
+            openReports: [{ text: 'PR opened', atMs: 5_000, turn: 1 }],
             lastParentMessageAtMs: 6_000,
             toldTexts: ['PR opened'],
           },
@@ -152,7 +156,13 @@ describe('decideCompletionWake', () => {
           ledger: {
             lastToldText: 'Opened PR #42',
             lastToldAtMs: 5_000,
-            reportSinceCompletion: { text: 'Opened PR #42', atMs: 5_000 },
+            openReports: [
+              {
+                text: 'Opened PR #42',
+                atMs: 5_000,
+                turn: 1,
+              },
+            ],
             toldTexts: ['Opened PR #42'],
           },
           nowMs: 15_000,
@@ -169,7 +179,13 @@ describe('decideCompletionWake', () => {
           ledger: {
             lastToldText: 'Implemented fix',
             lastToldAtMs: 5_000,
-            reportSinceCompletion: { text: 'Implemented fix', atMs: 5_000 },
+            openReports: [
+              {
+                text: 'Implemented fix',
+                atMs: 5_000,
+                turn: 1,
+              },
+            ],
             toldTexts: ['Implemented fix'],
           },
           nowMs: 10_000,
@@ -188,7 +204,7 @@ describe('decideCompletionWake', () => {
           ledger: {
             lastToldText: 'PR opened',
             lastToldAtMs: 5_000,
-            reportSinceCompletion: { text: 'PR opened', atMs: 5_000 },
+            openReports: [{ text: 'PR opened', atMs: 5_000, turn: 1 }],
             toldTexts: ['PR opened'],
           },
           nowMs: 5_000 + QUIET_AFTER_REPORT_MAX_MS + 50_000,
@@ -205,7 +221,13 @@ describe('decideCompletionWake', () => {
           ledger: {
             lastToldText: 'Report sent',
             lastToldAtMs: 10_500,
-            reportSinceCompletion: { text: 'Report sent', atMs: 10_500 },
+            openReports: [
+              {
+                text: 'Report sent',
+                atMs: 10_500,
+                turn: 1,
+              },
+            ],
             toldTexts: ['Report sent'],
           },
           nowMs: 11_000,
@@ -222,7 +244,7 @@ describe('decideCompletionWake', () => {
           ledger: {
             lastToldText: 'PR opened',
             lastToldAtMs: 5_000,
-            reportSinceCompletion: { text: 'PR opened', atMs: 5_000 },
+            openReports: [{ text: 'PR opened', atMs: 5_000, turn: 1 }],
             toldTexts: ['PR opened'],
           },
           nowMs: 5_000 + QUIET_AFTER_REPORT_MAX_MS + 1,
@@ -366,7 +388,7 @@ describe('decideCompletionWake', () => {
       const newRecap = 'Received scope X and completed the auth migration.';
 
       // 1. Child sends a report (wakes parent once).
-      ledger.recordReportSent(childKey, reportText, 10_000);
+      ledger.recordReportSent(childKey, reportText, 1, 10_000);
 
       // 2. Completion turn 1 with a paraphrase -> quiet (Rule A), carried.
       const turn1Decision = decideCompletionWake(
@@ -382,12 +404,7 @@ describe('decideCompletionWake', () => {
         wake: false,
         reason: 'quiet-after-report',
       });
-      ledger.recordQuietCompletion(
-        childKey,
-        BASE_FACTS,
-        paraphraseRecap,
-        40_000,
-      );
+      ledger.recordQuietCompletion(childKey, BASE_FACTS, 1, paraphraseRecap);
 
       // 3. Completion turn 2 with empty recap -> quiet (Rule B).
       const turn2Decision = decideCompletionWake(
@@ -403,7 +420,7 @@ describe('decideCompletionWake', () => {
         wake: false,
         reason: 'quiet-duplicate-completion',
       });
-      ledger.recordQuietCompletion(childKey, BASE_FACTS, undefined, 70_000);
+      ledger.recordQuietCompletion(childKey, BASE_FACTS, 2);
 
       // 4. Completion turn 3 with the old paraphrase recap again -> quiet (Rule B).
       const turn3Decision = decideCompletionWake(
@@ -419,12 +436,7 @@ describe('decideCompletionWake', () => {
         wake: false,
         reason: 'quiet-duplicate-completion',
       });
-      ledger.recordQuietCompletion(
-        childKey,
-        BASE_FACTS,
-        paraphraseRecap,
-        90_000,
-      );
+      ledger.recordQuietCompletion(childKey, BASE_FACTS, 3, paraphraseRecap);
 
       // 5. Completion turn 4 with a NEW recap and no report -> wakes.
       const turn4Decision = decideCompletionWake(
@@ -440,7 +452,7 @@ describe('decideCompletionWake', () => {
         wake: true,
         reason: 'new-recap-or-facts',
       });
-      ledger.recordCompletionTold(childKey, BASE_FACTS, newRecap, 120_000);
+      ledger.recordCompletionTold(childKey, BASE_FACTS, newRecap, 4, 120_000);
 
       // 6. Failed completion -> wakes.
       const failedFacts: ChildNoticeFacts = {

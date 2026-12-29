@@ -145,8 +145,10 @@ import {
 import { CLI_AGENT_RUNTIME_TOKENS, PI_CHILD_ERRORS } from '../di/tokens';
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
-import { AgentReportCoalescer } from '../cli-agents/agent-report-coalescer';
-import { LaneCompletionNotifier } from '../cli-agents/lane-completion-notifier.service';
+import {
+  escapeAttribute,
+  LaneCompletionNotifier,
+} from '../cli-agents/lane-completion-notifier.service';
 import { resolveChildSettings } from './child-setting-resolution';
 import { childSettingSources } from './session-spawner.port';
 import type {
@@ -241,6 +243,8 @@ import type {
   SessionChildSuccessionRequest,
   SessionChildSuccessionResult,
   SessionSpawnRefusalCode,
+  SessionChildLastCompletion,
+  SessionChildQuietNote,
 } from './session-spawner.port';
 
 const LOG_PREFIX = '[SessionSpawner]';
@@ -649,8 +653,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       SessionMetadataStore,
       'get' | 'setChildLimit' | 'setChildUserLevel' | 'narrowChildLevel'
     > | null = null,
-    @inject(AgentReportCoalescer, { isOptional: true })
-    private readonly coalescer: AgentReportCoalescer | null = null,
   ) {
     const admissionSettings = () => readSessionChildSettings(this.workspace);
     this.memoryAdmission = new SessionMemoryAdmission(
@@ -3264,7 +3266,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     const envelopes: SessionChildCompletionEnvelope[] = [];
     for (const child of this.registry.childrenOf(this.ownerIds(caller))) {
       const held = child.heldCompletion;
-      if (!held) continue;
+      if (!held && !child.quietCarry) continue;
       // A held envelope is built once, at signal time. The child may have
       // stopped since then; read that from the live record now, at hand-off
       // time, the same way `deliverSettle`'s `endState` closure does.
@@ -3275,9 +3277,8 @@ export class SessionSpawnerService implements ISessionSpawner {
               reason: child.endReason ?? 'unknown',
             }
           : undefined;
-      let envelope = stopped
-        ? markEnvelopeStale(held.envelope, stopped)
-        : held.envelope;
+      const kept = held?.envelope ?? quietNoteEnvelope(child);
+      let envelope = stopped ? markEnvelopeStale(kept, stopped) : kept;
       if (child.quietCarry) {
         const existingNote = extractQuietCarriedText(envelope.text);
         const combinedNote = existingNote
@@ -3289,75 +3290,44 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.registry.update(child.childSessionId, {
         heldCompletion: undefined,
         quietCarry: undefined,
-        lastCompletion: {
-          turn: held.envelope.turn,
-          verdict: held.envelope.verdict,
-          delivered: true,
-          ...(held.quiet ? { quiet: true } : {}),
-          ...(held.envelope.cause ? { cause: held.envelope.cause } : {}),
-        },
+        ...(held
+          ? { lastCompletion: afterHandOver(child.lastCompletion, held) }
+          : {}),
       });
       this.log(
-        `held completion of ${child.childSessionId} (turn ${held.envelope.turn}) handed to ${caller}` +
+        `held completion of ${child.childSessionId} (turn ${envelope.turn}) handed to ${caller}` +
           (stopped ? ' (marked stale: child already stopped)' : ''),
       );
     }
     return envelopes;
   }
 
-  takeQuietCarried(
-    parentSessionId: string,
-  ): readonly { readonly childLabel: string; readonly text: string }[] {
+  takeQuietCarried(parentSessionId: string): readonly SessionChildQuietNote[] {
     const caller = SessionId.safeParse(parentSessionId?.trim());
     if (!caller) return [];
-    const carried: Array<{
-      readonly childLabel: string;
-      readonly text: string;
-    }> = [];
+    const carried: SessionChildQuietNote[] = [];
     for (const child of this.registry.childrenOf(this.ownerIds(caller))) {
-      const held = child.heldCompletion;
-      const fromHeld = held?.quiet
-        ? extractQuietCarriedText(held.envelope.text)
+      const held = child.heldCompletion?.quiet
+        ? child.heldCompletion
         : undefined;
-      const fromCarry = child.quietCarry?.trim() || undefined;
-      if (!held?.quiet && !fromCarry) continue;
-      const text =
-        fromHeld && fromCarry
-          ? combineQuietCarriedTexts(fromHeld, fromCarry)
-          : (fromCarry ?? fromHeld);
+      const text = undeliveredQuietText(child);
+      if (!held && !text) continue;
       if (text) {
         carried.push({
+          childSessionId: child.childSessionId,
           childLabel: child.label,
           text,
         });
       }
-      if (held?.quiet) {
-        const existingLast = child.lastCompletion;
-        this.registry.update(child.childSessionId, {
-          heldCompletion: undefined,
-          quietCarry: undefined,
-          lastCompletion:
-            existingLast && existingLast.turn > held.envelope.turn
-              ? {
-                  ...existingLast,
-                  delivered: true,
-                  quiet: true,
-                }
-              : {
-                  turn: held.envelope.turn,
-                  verdict: held.envelope.verdict,
-                  delivered: true,
-                  quiet: true,
-                  ...(held.envelope.cause
-                    ? { cause: held.envelope.cause }
-                    : {}),
-                },
-        });
-      } else {
-        this.registry.update(child.childSessionId, {
-          quietCarry: undefined,
-        });
-      }
+      this.registry.update(child.childSessionId, {
+        quietCarry: undefined,
+        ...(held
+          ? {
+              heldCompletion: undefined,
+              lastCompletion: afterHandOver(child.lastCompletion, held),
+            }
+          : {}),
+      });
       this.log(
         `quiet carried completion of ${child.childSessionId} handed to ${caller}`,
       );
@@ -3367,28 +3337,23 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   restoreQuietCarried(
     parentSessionId: string,
-    items: readonly { readonly childLabel: string; readonly text: string }[],
+    items: readonly SessionChildQuietNote[],
   ): void {
     const caller = SessionId.safeParse(parentSessionId?.trim());
     if (!caller || items.length === 0) return;
     const children = this.registry.childrenOf(this.ownerIds(caller));
-    const restoredIds = new Set<string>();
     for (const item of items) {
-      const text = typeof item.text === 'string' ? item.text.trim() : '';
+      const text = item.text.trim();
       if (!text) continue;
-      const candidates = children.filter(
-        (child) => child.label === item.childLabel,
+      const target = children.find(
+        (child) => child.childSessionId === item.childSessionId,
       );
-      const target =
-        candidates.find(
-          (child) =>
-            !restoredIds.has(child.childSessionId) &&
-            (child.lastCompletion?.quiet || child.heldCompletion !== undefined),
-        ) ??
-        candidates.find((child) => !restoredIds.has(child.childSessionId)) ??
-        candidates[0];
-      if (!target) continue;
-      restoredIds.add(target.childSessionId);
+      if (!target) {
+        this.log(
+          `quiet note of ${item.childSessionId} not restored: ${caller} no longer owns that child`,
+        );
+        continue;
+      }
       this.restorePriorQuietState(target.childSessionId, undefined, text);
       this.log(
         `quiet carried completion of ${target.childSessionId} restored for ${caller}`,
@@ -3408,13 +3373,11 @@ export class SessionSpawnerService implements ISessionSpawner {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.shutdownFlush = (
-      this.coalescer?.dispose() ??
-      this.notifier.dispose?.() ??
-      Promise.resolve()
-    ).catch((error: unknown) => {
-      this.log(`coalescer dispose failed: ${errorMessage(error)}`);
-    });
+    this.shutdownFlush = (this.notifier.dispose?.() ?? Promise.resolve()).catch(
+      (error: unknown) => {
+        this.log(`held report flush failed: ${errorMessage(error)}`);
+      },
+    );
     this.sessionCloser?.dispose();
     if (this.retirementTimer) clearTimeout(this.retirementTimer);
     for (const controller of this.recoveryControllers) controller.abort();
@@ -4416,13 +4379,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       ? child.heldCompletion
       : undefined;
     const priorQuietCarry = child.quietCarry;
-    const priorHeldQuietText = priorQuietHeld
-      ? extractQuietCarriedText(priorQuietHeld.envelope.text)
-      : undefined;
-    const carriedQuietNote =
-      priorHeldQuietText && priorQuietCarry
-        ? combineQuietCarriedTexts(priorHeldQuietText, priorQuietCarry)
-        : (priorQuietCarry ?? priorHeldQuietText);
+    const carriedQuietNote = undeliveredQuietText(child);
     if (priorQuietHeld || priorQuietCarry !== undefined) {
       this.registry.update(childSessionId, {
         ...(priorQuietHeld ? { heldCompletion: undefined } : {}),
@@ -4782,10 +4739,15 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       return;
     }
+    // The notes known at the start of this delivery travelled inside its
+    // envelope. A note that is stored now arrived meanwhile and stays.
+    const arrivedNote = undeliveredQuietText(
+      this.registry.get(childSessionId) ?? {},
+    );
     if (delivery.delivered) {
       this.registry.update(childSessionId, {
         heldCompletion: undefined,
-        quietCarry: undefined,
+        quietCarry: arrivedNote,
         lastCompletion: {
           turn,
           verdict: delivery.envelope.verdict,
@@ -4817,7 +4779,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         heldSince: new Date().toISOString(),
         envelope: delivery.envelope,
       },
-      quietCarry: undefined,
+      quietCarry: arrivedNote,
       lastCompletion: {
         turn,
         verdict: delivery.envelope.verdict,
@@ -6683,6 +6645,59 @@ export function extractQuietCarriedText(
     if (extracted.length > 0) return extracted;
   }
   return undefined;
+}
+
+/** The quiet text of `child` that the parent did not get yet, oldest first. */
+function undeliveredQuietText(
+  child: Pick<SessionChildRecord, 'heldCompletion' | 'quietCarry'>,
+): string | undefined {
+  const held = child.heldCompletion?.quiet
+    ? extractQuietCarriedText(child.heldCompletion.envelope.text)
+    : undefined;
+  const carry = child.quietCarry?.trim() || undefined;
+  return held && carry
+    ? combineQuietCarriedTexts(held, carry)
+    : (carry ?? held);
+}
+
+/** The last completion after `held` was handed over; it never goes back to an older turn. */
+function afterHandOver(
+  last: SessionChildLastCompletion | undefined,
+  held: SessionChildHeldCompletion,
+): SessionChildLastCompletion {
+  if (last && last.turn > held.envelope.turn) return last;
+  return {
+    turn: held.envelope.turn,
+    verdict: held.envelope.verdict,
+    delivered: true,
+    ...(held.quiet ? { quiet: true } : {}),
+    ...(held.envelope.cause ? { cause: held.envelope.cause } : {}),
+  };
+}
+
+/** An envelope for a quiet note whose own completion envelope is gone. */
+function quietNoteEnvelope(
+  child: SessionChildRecord,
+): SessionChildCompletionEnvelope {
+  const turn = child.lastCompletion?.turn ?? child.turnsSettled;
+  const verdict = child.lastCompletion?.verdict ?? 'unverified';
+  const attrs = [
+    `agent-id="${escapeAttribute(child.childSessionId)}"`,
+    `agent="${escapeAttribute(child.label)}"`,
+    'cli="ptah-session"',
+    'status="completed"',
+    `verdict="${verdict}"`,
+    `turn="${turn}"`,
+  ].join(' ');
+  return {
+    childSessionId: child.childSessionId,
+    turn,
+    verdict,
+    text:
+      `<agent-lane-completed ${attrs}>\n` +
+      `Child session ${child.label} settled earlier (turn ${turn}); its note did not reach you then.` +
+      QUIET_CARRIED_CLOSING,
+  };
 }
 
 function combineQuietCarriedTexts(older: string, newer: string): string {

@@ -20,6 +20,8 @@ export const JOINED_CARRIED_SECTION_HEADER =
   '--- Not new, written after the report ---';
 
 export interface QuietCarryItem {
+  /** Identity for a restore; labels are not unique. */
+  readonly childSessionId: string;
   readonly childLabel: string;
   readonly text: string;
 }

@@ -472,6 +472,9 @@ export function registerCliAgentRuntimeServices(
         ),
     ),
   });
+  container.register(CLI_AGENT_RUNTIME_TOKENS.LANE_COMPLETION_NOTIFIER, {
+    useToken: LaneCompletionNotifier,
+  });
   // A cached factory, not a class: the gate's constructor takes the output
   // channel plus spec-only seams the container cannot resolve by type. The
   // process manager below injects it.

@@ -37,10 +37,18 @@ import {
   spawnRouteContext,
 } from '../mcp-core/spawn-route-resolver';
 import { markTransportDispatch } from '../namespace-builders/agent-namespace.builder';
-import { auditSpawnRefusal, auditSpawnStart, owningSpawnWorkspace } from '../mcp-core/spawn-bypass-audit';
+import {
+  auditSpawnRefusal,
+  auditSpawnStart,
+  owningSpawnWorkspace,
+} from '../mcp-core/spawn-bypass-audit';
 import { z } from 'zod';
 import type { EvaluatedSpawnGate } from '../mcp-core/agent-spawn-limit-gate';
-import { admitAndRaceSpawn, raceSpawnReply, SPAWN_REPLY_DEADLINE_MS } from '../mcp-core/agent-spawn-deadline';
+import {
+  admitAndRaceSpawn,
+  raceSpawnReply,
+  SPAWN_REPLY_DEADLINE_MS,
+} from '../mcp-core/agent-spawn-deadline';
 import type { IOutputChannel } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { CliDetectionResult } from '@ptah-extension/shared';
@@ -348,7 +356,9 @@ export class AgentToolDispatcher {
   }
 
   private routeOwner(): string | undefined {
-    return this.callerAgentId?.trim() || this.callerSessionId?.trim() || undefined;
+    return (
+      this.callerAgentId?.trim() || this.callerSessionId?.trim() || undefined
+    );
   }
 
   private async handleRouteDecide(
@@ -513,12 +523,20 @@ export class AgentToolDispatcher {
             route: this.ptahAPI.route ?? {},
             resumeRecord: this.ptahAPI.agent.resumeRecord,
             spawnLimitModel: this.ptahAPI.agent.spawnLimitModel,
-            limitedByChild: this.ptahAPI.agent.isLimitedChildCaller?.(callerSessionId),
+            limitedByChild:
+              this.ptahAPI.agent.isLimitedChildCaller?.(callerSessionId),
             callerSessionId: routeOwner,
             transport: 'stdio',
             debug: (message) => this.logger.debug(message),
           });
-          const { spawnArgs: p, routing, routingBypass, routingWarnings, refusal, audit } = resolution;
+          const {
+            spawnArgs: p,
+            routing,
+            routingBypass,
+            routingWarnings,
+            refusal,
+            audit,
+          } = resolution;
           if (refusal) throw new SpawnRouteRefusal(refusal, audit);
           target = spawnRequestTarget(p);
           resolvedTier = p.modelTier;
@@ -550,71 +568,99 @@ export class AgentToolDispatcher {
           };
           const force = p.force;
           const admitted = typeof this.ptahAPI.agent.beginSpawn === 'function';
-          const ticket = admitted ? this.ptahAPI.agent.beginSpawn(spawnRequest) : undefined;
-          const pipeline = (): ReturnType<PtahAPI['agent']['spawn']> => spawnRouteContext.run(routing, async () => {
-            try {
-              const model = this.ptahAPI.agent.spawnLimitModel
-                ? this.ptahAPI.agent.spawnLimitModel(spawnRequest)
-                : spawnRequest.model;
-              gate = await evaluateSpawnLimitGate(
-                target,
-                p.force,
-                (namedTarget) =>
-                  this.lookupAgentLimits(
-                    undefined,
-                    { target: namedTarget, model },
-                    { includeLocalEvidence: true },
-                  ),
-                { model, alternative: routing?.alternative },
-              );
-              if (gate.refusal) throw new StdioSpawnGateRefusal(gate.refusal);
-              markTransportDispatch(
-                ticket ? this.ptahAPI.agent.executeSpawn : this.ptahAPI.agent.spawn,
-                this.ptahAPI.route, routeOwner, spawnRequest,
-              );
-              const spawned = await (ticket
-                ? this.ptahAPI.agent.executeSpawn(ticket, spawnRequest, force)
-                : this.ptahAPI.agent.spawn(spawnRequest, force));
-              if (spawned.status === 'running') {
-                auditSpawnStart(this.ptahAPI.route, auditContext, audit, spawned.agentId, spawned.ptahCliId ?? spawned.cli, routingWarnings);
+          const ticket = admitted
+            ? this.ptahAPI.agent.beginSpawn(spawnRequest)
+            : undefined;
+          const pipeline = (): ReturnType<PtahAPI['agent']['spawn']> =>
+            spawnRouteContext.run(routing, async () => {
+              try {
+                const model = this.ptahAPI.agent.spawnLimitModel
+                  ? this.ptahAPI.agent.spawnLimitModel(spawnRequest)
+                  : spawnRequest.model;
+                gate = await evaluateSpawnLimitGate(
+                  target,
+                  p.force,
+                  (namedTarget) =>
+                    this.lookupAgentLimits(
+                      undefined,
+                      { target: namedTarget, model },
+                      { includeLocalEvidence: true },
+                    ),
+                  { model, alternative: routing?.alternative },
+                );
+                if (gate.refusal) throw new StdioSpawnGateRefusal(gate.refusal);
+                markTransportDispatch(
+                  ticket
+                    ? this.ptahAPI.agent.executeSpawn
+                    : this.ptahAPI.agent.spawn,
+                  this.ptahAPI.route,
+                  routeOwner,
+                  spawnRequest,
+                );
+                const spawned = await (ticket
+                  ? this.ptahAPI.agent.executeSpawn(ticket, spawnRequest, force)
+                  : this.ptahAPI.agent.spawn(spawnRequest, force));
+                if (spawned.status === 'running') {
+                  auditSpawnStart(
+                    this.ptahAPI.route,
+                    auditContext,
+                    audit,
+                    spawned.agentId,
+                    spawned.ptahCliId ?? spawned.cli,
+                    routingWarnings,
+                  );
+                }
+                return {
+                  ...spawned,
+                  routing: spawned.routing ?? publicSpawnRouting(routing),
+                  routingBypass:
+                    spawned.status === 'running' ? routingBypass : undefined,
+                  routingWarnings:
+                    spawned.status === 'running' ? routingWarnings : undefined,
+                };
+              } catch (error: unknown) {
+                if (
+                  ticket &&
+                  (gate === undefined || error instanceof StdioSpawnGateRefusal)
+                ) {
+                  this.ptahAPI.agent.failSpawn(ticket, error);
+                }
+                // Callers that share this attempt need the gate of the caller that
+                // started it, so each failure reply has the same limit text.
+                throw new StdioSpawnAttemptError(error, gate);
               }
-              return {
-                ...spawned,
-                routing: spawned.routing ?? publicSpawnRouting(routing),
-                routingBypass: spawned.status === 'running' ? routingBypass : undefined,
-                routingWarnings: spawned.status === 'running' ? routingWarnings : undefined,
-              };
-            } catch (error: unknown) {
-              if (ticket && (gate === undefined || error instanceof StdioSpawnGateRefusal)) {
-                this.ptahAPI.agent.failSpawn(ticket, error);
-              }
-              // Callers that share this attempt need the gate of the caller that
-              // started it, so each failure reply has the same limit text.
-              throw new StdioSpawnAttemptError(error, gate);
-            }
-          });
-          const spawned = ticket ? await admitAndRaceSpawn(
-            () => ticket,
-            () => pipeline(),
-            (admission) => this.ptahAPI.agent.markSpawnReplied(admission),
-            (admission): Awaited<ReturnType<PtahAPI['agent']['spawn']>> => ({
-              agentId: admission.agentId,
-              cli: spawnRequest.cli ?? (p.ptahCliId ? 'ptah-cli' : 'codex'),
-              cliDetectionPending: !spawnRequest.cli && !p.ptahCliId,
-              ptahCliId: spawnRequest.ptahCliId,
-              routing: publicSpawnRouting(routing),
-              routingBypass,
-              routingWarnings,
-              status: 'starting' as const,
-              startedAt: admission.startedAt,
-              ...(admission.waitingForMemory && { waitingForMemory: true }),
-            }),
-          ) : await pipeline();
+            });
+          const spawned = ticket
+            ? await admitAndRaceSpawn(
+                () => ticket,
+                () => pipeline(),
+                (admission) => this.ptahAPI.agent.markSpawnReplied(admission),
+                (
+                  admission,
+                ): Awaited<ReturnType<PtahAPI['agent']['spawn']>> => ({
+                  agentId: admission.agentId,
+                  cli: spawnRequest.cli ?? (p.ptahCliId ? 'ptah-cli' : 'codex'),
+                  cliDetectionPending: !spawnRequest.cli && !p.ptahCliId,
+                  ptahCliId: spawnRequest.ptahCliId,
+                  routing: publicSpawnRouting(routing),
+                  routingBypass,
+                  routingWarnings,
+                  status: 'starting' as const,
+                  startedAt: admission.startedAt,
+                  ...(admission.waitingForMemory && { waitingForMemory: true }),
+                }),
+              )
+            : await pipeline();
           replyGate = gate;
           return spawned;
         },
         (spawned) =>
-          !droppedPinIsNowNamed(parsed.data, spawned, this.ptahAPI.route, routeOwner) &&
+          !droppedPinIsNowNamed(
+            parsed.data,
+            spawned,
+            this.ptahAPI.route,
+            routeOwner,
+          ) &&
           isSpawnReplayValid(
             spawned.agentId,
             (id) => this.ptahAPI.agent.status(id),
@@ -644,7 +690,9 @@ export class AgentToolDispatcher {
           {
             agentId: result.agentId,
             // A lost first reply must not lose its warning (e.g. pinned-at-limit).
-            ...(result.routingWarnings && { routingWarnings: result.routingWarnings }),
+            ...(result.routingWarnings && {
+              routingWarnings: result.routingWarnings,
+            }),
           },
         );
       }
@@ -655,16 +703,30 @@ export class AgentToolDispatcher {
           agentId: result.agentId,
         });
       }
-      const remainingMs = Math.max(0, SPAWN_REPLY_DEADLINE_MS - (Date.now() - replyStartedAt));
-      const limitRace = result.status === 'starting' || remainingMs === 0
-        ? undefined
-        : replyGate && await raceSpawnReply(null, replyGate.resolveLimits(() => this.lookupAgentLimits()), remainingMs);
-      const limits = limitRace?.kind === 'settled' ? limitRace.value : replyGate?.peekLimits();
+      const remainingMs = Math.max(
+        0,
+        SPAWN_REPLY_DEADLINE_MS - (Date.now() - replyStartedAt),
+      );
+      const limitRace =
+        result.status === 'starting' || remainingMs === 0
+          ? undefined
+          : replyGate &&
+            (await raceSpawnReply(
+              null,
+              replyGate.resolveLimits(() => this.lookupAgentLimits()),
+              remainingMs,
+            ));
+      const limits =
+        limitRace?.kind === 'settled'
+          ? limitRace.value
+          : replyGate?.peekLimits();
       const formattedSpawn = appendPendingSpawnLimits(
         formatAgentSpawn(
           result,
           {
-            modelTier: result.ptahCliId ? (resolvedTier ?? 'sonnet') : undefined,
+            modelTier: result.ptahCliId
+              ? (resolvedTier ?? 'sonnet')
+              : undefined,
             forced,
           },
           settledAgentLimits(limits),
@@ -685,7 +747,9 @@ export class AgentToolDispatcher {
           startedAt: result.startedAt,
           ...(result.routing && { routing: result.routing }),
           ...(result.routingBypass && { routingBypass: result.routingBypass }),
-          ...(result.routingWarnings && { routingWarnings: result.routingWarnings }),
+          ...(result.routingWarnings && {
+            routingWarnings: result.routingWarnings,
+          }),
           ...(result.cliSessionId ? { cliSessionId: result.cliSessionId } : {}),
           ...(result.ptahCliId ? { ptahCliId: result.ptahCliId } : {}),
           ...(result.ptahCliName ? { ptahCliName: result.ptahCliName } : {}),
@@ -700,7 +764,13 @@ export class AgentToolDispatcher {
       const replyGate =
         caught instanceof StdioSpawnAttemptError ? caught.gate : undefined;
       if (err instanceof SpawnRouteRefusal) {
-        auditSpawnRefusal(this.ptahAPI.route, auditContext, err.audit, err.refusal, p);
+        auditSpawnRefusal(
+          this.ptahAPI.route,
+          auditContext,
+          err.audit,
+          err.refusal,
+          p,
+        );
         return toolError(request, err.message, 'mcp_tool_failed', {
           tool: 'agent_spawn',
           state: err.refusal.code,
@@ -716,7 +786,10 @@ export class AgentToolDispatcher {
         return toolError(request, err.refusal.text, 'mcp_tool_failed', {
           tool: 'agent_spawn',
           state: 'lane_at_limit',
-          lane: { cli: verdict.limit.row.cli, ptahCliId: verdict.limit.row.ptahCliId },
+          lane: {
+            cli: verdict.limit.row.cli,
+            ptahCliId: verdict.limit.row.ptahCliId,
+          },
           reason: verdict.block.kind,
           ...(verdict.block.resetsAt !== undefined
             ? { resetsAt: new Date(verdict.block.resetsAt).toISOString() }
@@ -1011,15 +1084,15 @@ export class AgentToolDispatcher {
     }
     try {
       const { message, summary, final } = parsed.data;
+      const report = {
+        message,
+        summary,
+        ...(final !== undefined ? { final } : {}),
+      };
       const delivery = await this.ptahAPI.agent.report(
         hasAgentId
-          ? {
-              agentId: callerAgentId,
-              message,
-              summary,
-              ...(final !== undefined ? { final } : {}),
-            }
-          : { childSessionId: callerSessionId as string, message, summary },
+          ? { agentId: callerAgentId, ...report }
+          : { childSessionId: callerSessionId as string, ...report },
       );
       return await this.toolSuccess(
         request,

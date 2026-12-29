@@ -8,12 +8,15 @@ import {
 
 export const CHILD_NOTICE_LEDGER_MAX_CHILDREN = 500;
 export const CHILD_NOTICE_LEDGER_MAX_TOLD_TEXTS = 8;
+/** Turns whose report is kept while their completion did not come yet. */
+export const CHILD_NOTICE_LEDGER_MAX_OPEN_TURNS = 8;
 
 interface MutableChildNoticeRecord {
   lastToldText?: string;
   lastToldAtMs?: number;
   lastSeenFacts?: ChildNoticeFacts;
-  reportSinceCompletion?: ChildReportRecord;
+  /** The latest report of each turn without a recorded completion, by turn. */
+  readonly openReports: Map<number, ChildReportRecord>;
   lastParentMessageAtMs?: number;
   toldTexts: string[];
 }
@@ -32,20 +35,20 @@ export class ChildNoticeLedger {
 
   /**
    * Record a report that truly left for the parent (direct send resolved or
-   * durable drainer marked delivered).
+   * durable drainer marked delivered). `turn` is the child turn it was written in.
    */
   recordReportSent(
     childKey: string,
     text: string,
+    turn: number,
     atMs: number = Date.now(),
   ): void {
     const record = this.touch(childKey);
-    if (
-      !record.reportSinceCompletion ||
-      atMs >= record.reportSinceCompletion.atMs
-    ) {
-      record.reportSinceCompletion = { text, atMs };
-    }
+    const known = record.openReports.get(turn);
+    if (!known || atMs >= known.atMs)
+      record.openReports.set(turn, { text, atMs, turn });
+    if (record.openReports.size > CHILD_NOTICE_LEDGER_MAX_OPEN_TURNS)
+      record.openReports.delete(Math.min(...record.openReports.keys()));
     if (record.lastToldAtMs === undefined || atMs >= record.lastToldAtMs) {
       record.lastToldText = text;
       record.lastToldAtMs = atMs;
@@ -57,6 +60,7 @@ export class ChildNoticeLedger {
     childKey: string,
     facts: ChildNoticeFacts,
     text: string,
+    turn: number,
     atMs: number = Date.now(),
   ): void {
     const record = this.touch(childKey);
@@ -64,21 +68,21 @@ export class ChildNoticeLedger {
     record.lastToldText = text;
     record.lastToldAtMs = atMs;
     this.appendToldText(record, text);
-    record.reportSinceCompletion = undefined;
+    this.consumeReports(record, turn);
   }
 
   recordQuietCompletion(
     childKey: string,
     facts: ChildNoticeFacts,
+    turn: number,
     carriedText?: string,
-    _atMs?: number,
   ): void {
     const record = this.touch(childKey);
     record.lastSeenFacts = { ...facts };
     if (carriedText !== undefined) {
       this.appendToldText(record, carriedText);
     }
-    record.reportSinceCompletion = undefined;
+    this.consumeReports(record, turn);
   }
 
   markParentMessage(childKey: string, atMs: number = Date.now()): void {
@@ -104,8 +108,8 @@ export class ChildNoticeLedger {
       ...(record.lastSeenFacts !== undefined && {
         lastSeenFacts: { ...record.lastSeenFacts },
       }),
-      ...(record.reportSinceCompletion !== undefined && {
-        reportSinceCompletion: { ...record.reportSinceCompletion },
+      ...(record.openReports.size > 0 && {
+        openReports: [...record.openReports.values()],
       }),
       ...(record.lastParentMessageAtMs !== undefined && {
         lastParentMessageAtMs: record.lastParentMessageAtMs,
@@ -118,6 +122,15 @@ export class ChildNoticeLedger {
 
   forget(childKey: string): void {
     this.records.delete(childKey);
+  }
+
+  /** Turns can settle out of order: a report of a later turn stays. */
+  private consumeReports(
+    record: MutableChildNoticeRecord,
+    completedTurn: number,
+  ): void {
+    for (const turn of record.openReports.keys())
+      if (turn <= completedTurn) record.openReports.delete(turn);
   }
 
   private appendToldText(record: MutableChildNoticeRecord, text: string): void {
@@ -145,7 +158,10 @@ export class ChildNoticeLedger {
       this.records.set(childKey, existing);
       return existing;
     }
-    const created: MutableChildNoticeRecord = { toldTexts: [] };
+    const created: MutableChildNoticeRecord = {
+      openReports: new Map(),
+      toldTexts: [],
+    };
     this.records.set(childKey, created);
     while (this.records.size > CHILD_NOTICE_LEDGER_MAX_CHILDREN) {
       const oldest = this.records.keys().next().value;

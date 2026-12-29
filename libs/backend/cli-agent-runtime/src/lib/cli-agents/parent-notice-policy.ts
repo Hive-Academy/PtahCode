@@ -9,18 +9,23 @@ export interface ChildNoticeFacts {
 export interface ChildReportRecord {
   readonly text: string;
   readonly atMs: number;
+  /** The child turn the report was written in. */
+  readonly turn: number;
 }
 
 export interface ChildNoticeSnapshot {
   readonly lastToldText?: string;
   readonly lastToldAtMs?: number;
   readonly lastSeenFacts?: ChildNoticeFacts;
-  readonly reportSinceCompletion?: ChildReportRecord;
+  /** The latest report of each turn whose completion is not recorded yet. */
+  readonly openReports?: readonly ChildReportRecord[];
   readonly lastParentMessageAtMs?: number;
   readonly toldTexts?: readonly string[];
 }
 
 export interface CompletionWakeInput {
+  /** The settled turn this completion reports. */
+  readonly turn: number;
   readonly status: string;
   readonly verdict: string;
   readonly correction: boolean;
@@ -159,7 +164,8 @@ export function decideCompletionWake(
     return { wake: true, reason: 'parent-messaged-since' };
   }
 
-  const report = ledger.reportSinceCompletion;
+  // Only a report of this same turn can stand in for its completion.
+  const report = ledger.openReports?.find(({ turn }) => turn === input.turn);
   if (report) {
     const gapMs = Math.max(0, input.settleMs - report.atMs);
     if (gapMs <= QUIET_AFTER_REPORT_MAX_MS) {

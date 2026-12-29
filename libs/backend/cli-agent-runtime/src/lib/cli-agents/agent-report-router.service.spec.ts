@@ -169,9 +169,16 @@ describe('AgentReportRouter.deliver', () => {
       agentId: AGENT_ID,
       message: 'Need a decision',
     });
-    expect(urgent.delivered).toBe(true);
-    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
-    coalescer.dispose();
+    // It goes at once, but not before the held report.
+    expect(urgent).toMatchObject({ delivered: false, pending: true });
+    expect(urgent.reason).toBeUndefined();
+    await coalescer.dispose();
+    await drainer.drain(PARENT);
+    expect(h.sendMessageToSession.mock.calls.map((call) => call[1])).toEqual([
+      expect.stringContaining('finished'),
+      expect.stringContaining('Need a decision'),
+    ]);
+    expect(h.markReportDelivered).toHaveBeenCalledTimes(2);
     drainer.dispose();
   });
 
@@ -222,9 +229,11 @@ describe('AgentReportRouter.deliver', () => {
         reason: 'duplicate-report',
       });
       expect(h.sendMessageToSession).not.toHaveBeenCalled();
-      expect(coalescer.peek(AGENT_ID)?.message).toBe('closing');
+      expect(coalescer.pending(AGENT_ID)).toMatchObject([
+        { message: 'closing' },
+      ]);
     } finally {
-      coalescer.take(AGENT_ID);
+      (await coalescer.claim(AGENT_ID, 1))?.accept();
       drainer.dispose();
     }
   });
@@ -2100,9 +2109,8 @@ describe('AgentReportRouter.deliver — session child', () => {
         reason: 'duplicate-report',
       });
 
-      const held = coalescer.take(`session:${CHILD}`);
-      expect(held).toBeDefined();
-      await held?.deliverStandalone();
+      const claim = await coalescer.claim(`session:${CHILD}`, 1);
+      expect(await claim?.release()).toBe(1);
       expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
       expect(store.list(PARENT)).toHaveLength(1);
       expect(h.registry.get(CHILD)?.reportsDelivered).toBe(1);
@@ -2163,7 +2171,7 @@ describe('AgentReportRouter.deliver — session child', () => {
         // Advance past retry backoff and drain again: drainer recordDelivered invokes onAccepted and stamps the ledger.
         jest.advanceTimersByTime(10_000);
         await drainer.drain(PARENT_SDK);
-        expect(ledger.snapshot(CHILD)?.reportSinceCompletion?.text).toBe(
+        expect(ledger.snapshot(CHILD)?.openReports?.[0]?.text).toBe(
           'Queued child report',
         );
 

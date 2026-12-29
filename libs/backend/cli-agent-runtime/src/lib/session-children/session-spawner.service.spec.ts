@@ -90,6 +90,7 @@ import {
   type PermissionLevel,
   type SessionEndCause,
   type SessionTurnPhase,
+  parseLaneEnvelope,
 } from '@ptah-extension/shared';
 import { resolveWorktreePath, type Logger } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
@@ -418,7 +419,6 @@ export function makeHarness(
       mcpStatus?: unknown;
       container?: DependencyContainer | null;
       router?: unknown;
-      coalescer?: unknown;
     } = {},
   ) =>
     new SessionSpawnerService(
@@ -459,7 +459,6 @@ export function makeHarness(
             setChildLimit: jest.fn().mockResolvedValue('written'),
           }
         : options.metadataStore) as never,
-      ('coalescer' in overrides ? overrides.coalescer : null) as never,
     );
   const scope = containerWith(host);
   const spawner = build({ container: scope });
@@ -1822,7 +1821,11 @@ describe('SessionSpawnerService.start — guards in order', () => {
       expect(h.spawner.listStartup(ROOT).rows).toHaveLength(1);
 
       expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
-        { childLabel: 'parser fix', text: 'Orphan quiet note' },
+        {
+          childSessionId: result.childSessionId,
+          childLabel: 'parser fix',
+          text: 'Orphan quiet note',
+        },
       ]);
       expect(
         await h.spawner.dismissFailedStart(ROOT, result.childSessionId),
@@ -4415,7 +4418,11 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
       envelope: quietEnvelope,
     });
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
-      { childLabel: child.label, text: 'Carried paraphrase' },
+      {
+        childSessionId: child.childSessionId,
+        childLabel: child.label,
+        text: 'Carried paraphrase',
+      },
     ]);
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
     expect(
@@ -4608,7 +4615,11 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
 
     // Path A: takeQuietCarried consumes quietCarry without dropping the non-quiet heldCompletion.
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
-      { childLabel: child.label, text: 'Quiet note after held' },
+      {
+        childSessionId: child.childSessionId,
+        childLabel: child.label,
+        text: 'Quiet note after held',
+      },
     ]);
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
     expect(h.registry.get(child.childSessionId)?.quietCarry).toBeUndefined();
@@ -4646,6 +4657,131 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
   });
 
+  describe('undelivered quiet notes', () => {
+    const quietEnvelope = (
+      childSessionId: string,
+      turn: number,
+      note?: string,
+    ): SessionChildCompletionEnvelope => ({
+      childSessionId,
+      turn,
+      verdict: 'delivered',
+      text:
+        `<agent-lane-completed agent-id="c" agent="a" cli="ptah-session" status="completed" verdict="delivered" turn="${turn}">\nsettled` +
+        (note ? `\nNot new, written after the report: ${note}` : '') +
+        '\n</agent-lane-completed>',
+    });
+
+    it('collecting an older held completion keeps the newer lastCompletion', async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+      h.registry.update(child.childSessionId, {
+        heldCompletion: {
+          heldSince: '2026-10-01T10:00:00.000Z',
+          envelope: quietEnvelope(child.childSessionId, 1),
+        },
+        lastCompletion: {
+          turn: 2,
+          verdict: 'delivered',
+          delivered: true,
+          quiet: true,
+        },
+      });
+      expect(h.spawner.takeHeldCompletions(PARENT)).toHaveLength(1);
+      expect(h.registry.get(child.childSessionId)).toMatchObject({
+        lastCompletion: { turn: 2, quiet: true },
+      });
+      expect(
+        h.registry.get(child.childSessionId)?.heldCompletion,
+      ).toBeUndefined();
+    });
+
+    it('collects a note that has no held completion, once, and lets the child be cleared', async () => {
+      const h = makeHarness();
+      const child = await h.startChild({ label: 'carry-only' });
+      h.registry.update(child.childSessionId, {
+        quietCarry: 'Only a note',
+        lastCompletion: {
+          turn: 3,
+          verdict: 'delivered',
+          delivered: true,
+          quiet: true,
+        },
+      });
+      const [handed, ...others] = h.spawner.takeHeldCompletions(PARENT);
+      expect(others).toEqual([]);
+      expect(handed).toMatchObject({
+        childSessionId: child.childSessionId,
+        turn: 3,
+        verdict: 'delivered',
+      });
+      expect(parseLaneEnvelope(handed.text)).toMatchObject({
+        agent: 'carry-only',
+        status: 'completed',
+      });
+      expect(handed.text).toContain(
+        'Not new, written after the report: Only a note',
+      );
+      expect(h.registry.get(child.childSessionId)?.quietCarry).toBeUndefined();
+      expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([]);
+    });
+
+    it('restores a note to its own child when two children share a label', async () => {
+      const h = makeHarness();
+      const a = await h.startChild({ label: 'same' });
+      const b = await h.startChild({
+        label: 'same',
+        branch: 'fix/other-branch',
+      });
+      h.registry.update(a.childSessionId, {
+        heldCompletion: {
+          heldSince: '2026-10-01T10:00:00.000Z',
+          envelope: quietEnvelope(a.childSessionId, 1),
+        },
+      });
+      h.registry.update(b.childSessionId, { quietCarry: 'Note of b' });
+      const items = h.spawner.takeQuietCarried(PARENT);
+      h.spawner.restoreQuietCarried(PARENT, items);
+      expect(h.registry.get(a.childSessionId)?.quietCarry).toBeUndefined();
+      expect(h.registry.get(b.childSessionId)?.quietCarry).toBe('Note of b');
+    });
+
+    it('keeps a note that is restored while a newer completion is being delivered', async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+      h.notifier.signalSessionChild.mockImplementationOnce(async () => {
+        h.registry.update(child.childSessionId, {
+          quietCarry: 'Restored meanwhile',
+        });
+        return {
+          delivered: true,
+          parentSessionId: PARENT,
+          envelope: quietEnvelope(child.childSessionId, 1),
+        };
+      });
+      h.turnEnded(child.childSessionId, { timestamp: 1, turnRevision: 1 });
+      await flush();
+      expect(h.registry.get(child.childSessionId)?.quietCarry).toBe(
+        'Restored meanwhile',
+      );
+    });
+
+    it('refuses to close a child whose note was not handed over', async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+      h.registry.update(child.childSessionId, { quietCarry: 'Unread note' });
+      expect(
+        await h.spawner.close({
+          callerSessionId: PARENT,
+          childSessionId: child.childSessionId,
+        }),
+      ).toMatchObject({ ok: false, reason: 'held-completion' });
+      expect(h.registry.get(child.childSessionId)?.quietCarry).toBe(
+        'Unread note',
+      );
+    });
+  });
+
   it('re-stores quiet carried notes via restoreQuietCarried so a failed render batch does not drop them', async () => {
     const h = makeHarness();
     const child = await h.startChild({ label: 'worker-a' });
@@ -4666,7 +4802,11 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
 
     const consumed = h.spawner.takeQuietCarried(PARENT);
     expect(consumed).toEqual([
-      { childLabel: 'worker-a', text: 'Restored note' },
+      {
+        childSessionId: child.childSessionId,
+        childLabel: 'worker-a',
+        text: 'Restored note',
+      },
     ]);
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
 
@@ -4675,7 +4815,11 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
       'Restored note',
     );
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
-      { childLabel: 'worker-a', text: 'Restored note' },
+      {
+        childSessionId: child.childSessionId,
+        childLabel: 'worker-a',
+        text: 'Restored note',
+      },
     ]);
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
   });
@@ -4946,29 +5090,29 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
     ).toContain('Quiet turn 10');
   });
 
-  it('starts coalescer flush in dispose before closing children and awaits it in flushPendingNotices', async () => {
+  it('starts the held-report flush in dispose before closing children and awaits it in flushPendingNotices', async () => {
     const h = makeHarness();
     const events: string[] = [];
     let finishFlush!: () => void;
-    const coalescer = {
+    const spawner = h.build();
+    Object.assign(h.notifier, {
       dispose: jest.fn(() => {
-        events.push('coalescer-dispose-started');
+        events.push('flush-started');
         return new Promise<void>((resolve) => {
           finishFlush = () => {
-            events.push('coalescer-dispose-finished');
+            events.push('flush-finished');
             resolve();
           };
         });
       }),
-    };
-    const spawner = h.build({ coalescer });
+    });
     const started = await spawner.start(h.request());
     if (!started.ok || !('child' in started)) {
       throw new Error('expected child start');
     }
 
     spawner.dispose();
-    expect(events).toEqual(['coalescer-dispose-started']);
+    expect(events).toEqual(['flush-started']);
     expect(h.registry.get(started.child.childSessionId)?.terminalStatus).toBe(
       'stopped',
     );
@@ -4983,10 +5127,7 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
     finishFlush();
     await pending;
     expect(flushSettled).toBe(true);
-    expect(events).toEqual([
-      'coalescer-dispose-started',
-      'coalescer-dispose-finished',
-    ]);
+    expect(events).toEqual(['flush-started', 'flush-finished']);
   });
 
   it('sets pendingInput and hasNotice on the completion subject when applicable', async () => {
@@ -7022,7 +7163,11 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
       ],
     });
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
-      { childLabel: 'quiet-orphan', text: 'Orphan carry note' },
+      {
+        childSessionId: child.childSessionId,
+        childLabel: 'quiet-orphan',
+        text: 'Orphan carry note',
+      },
     ]);
     expect(h.spawner.clearFinished({ callerSessionId: PARENT })).toEqual({
       ok: true,

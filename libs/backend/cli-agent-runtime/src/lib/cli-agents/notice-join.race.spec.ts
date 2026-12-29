@@ -24,6 +24,7 @@ import type { AgentProcessManager } from './agent-process-manager.service';
 import {
   AGENT_REPORT_COALESCE_WINDOW_MS,
   AgentReportCoalescer,
+  HELD_REPORT_RETRY_DELAYS_MS,
 } from './agent-report-coalescer';
 import { AgentReportRouter } from './agent-report-router.service';
 import { ChildNoticeLedger } from './child-notice-ledger';
@@ -47,8 +48,13 @@ import type {
 
 const PARENT = '11111111-2222-4333-8444-555555555555';
 const PARENT_SDK = '22222222-2222-4333-8444-555555555555';
+const NEW_PARENT = '33333333-2222-4333-8444-555555555555';
+const LANE = '44444444-2222-4333-8444-555555555555';
 const CHILD_1 = 'aaaaaaaa-2222-4333-8444-555555555555';
 const CHILD_2 = 'bbbbbbbb-2222-4333-8444-555555555555';
+const CHILD_1_SDK = 'cccccccc-2222-4333-8444-555555555555';
+const CHILD_2_SDK = 'dddddddd-2222-4333-8444-555555555555';
+const RESUMED_TAB = 'eeeeeeee-2222-4333-8444-555555555555';
 const STARTED_AT = '2026-10-01T10:00:00.000Z';
 
 interface QueuedTurn {
@@ -153,6 +159,8 @@ async function createRaceHarness(
   options: {
     activeIds?: readonly string[];
     existingFiles?: Record<string, { size: number; mtimeMs?: number }>;
+    /** Session lifecycle records: tab id → SDK session id. */
+    lifecycleSessions?: ReadonlyMap<string, string>;
   } = {},
 ) {
   const logger = createLogger();
@@ -173,7 +181,11 @@ async function createRaceHarness(
         if (!held?.quiet) continue;
         const text = extractQuietCarriedText(held.envelope.text);
         if (text) {
-          items.push({ childLabel: child.label, text });
+          items.push({
+            childSessionId: child.childSessionId,
+            childLabel: child.label,
+            text,
+          });
         }
         const last = child.lastCompletion;
         registry.update(child.childSessionId, {
@@ -238,7 +250,14 @@ async function createRaceHarness(
     drainer,
     coalescer,
     null,
-    null,
+    options.lifecycleSessions
+      ? ({
+          find: (id: string) => {
+            const realSessionId = options.lifecycleSessions?.get(id);
+            return realSessionId ? { realSessionId } : undefined;
+          },
+        } as never)
+      : null,
     gate,
     ledger,
   );
@@ -256,6 +275,12 @@ async function createRaceHarness(
     gate,
     ledger,
   );
+  // The spawner counts the turn as settled in the same tick as its signal.
+  const signal = notifier.signalSessionChild.bind(notifier);
+  notifier.signalSessionChild = (subject, settle) => {
+    registry.update(subject.childSessionId, { turnsSettled: settle.turn });
+    return signal(subject, settle);
+  };
 
   function addChild(
     childSessionId: string,
@@ -390,6 +415,7 @@ async function createRaceHarness(
     ledger,
     gate,
     drainer,
+    manager,
     router,
     notifier,
     files,
@@ -966,5 +992,638 @@ describe('notice-join race & replay', () => {
     expect(h.pump.releaseTurn()).toContain('Standalone durable report');
 
     await h.cleanup();
+  });
+
+  it('(A) a second different final report flushes the held one without deadlock, each exactly once', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(Date.parse(STARTED_AT));
+    const h = await createRaceHarness();
+    h.addChild(CHILD_1, 'two-finals');
+    const deliver = (message: string) =>
+      h.router.deliver({ childSessionId: CHILD_1, message, final: true });
+
+    await deliver('First closing report');
+    let second: unknown;
+    void deliver('Second closing report').then((result) => {
+      second = result;
+    });
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(second).toMatchObject({
+      pending: true,
+      reason: 'held-for-completion',
+    });
+
+    // The timer flush does not own the chain; it must still complete.
+    await jest.advanceTimersByTimeAsync(AGENT_REPORT_COALESCE_WINDOW_MS);
+    await flushMicrotasks();
+    const sent: string[] = [];
+    for (let text = h.pump.releaseTurn(); text; text = h.pump.releaseTurn())
+      sent.push(text);
+    const all = sent.join('\n');
+    expect(all.split('First closing report')).toHaveLength(2);
+    expect(all.split('Second closing report')).toHaveLength(2);
+    expect(h.registry.get(CHILD_1)?.reportsDelivered).toBe(2);
+
+    await h.cleanup();
+  });
+
+  it('(B) keeps a held child report when the inbox refuses it and delivers it on the retry', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(Date.parse(STARTED_AT));
+    const h = await createRaceHarness();
+    h.addChild(CHILD_1, 'inbox-refusal');
+    jest
+      .spyOn(h.drainer, 'enqueueAdmitted')
+      .mockResolvedValueOnce({ refused: 'storage-unavailable' });
+    await h.router.deliver({
+      childSessionId: CHILD_1,
+      message: 'Report the inbox refused once',
+      final: true,
+    });
+    await jest.advanceTimersByTimeAsync(AGENT_REPORT_COALESCE_WINDOW_MS);
+    expect(h.pump.sendMessageToSession).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(HELD_REPORT_RETRY_DELAYS_MS[0]);
+    await flushMicrotasks();
+    expect(h.pump.sendMessageToSession).toHaveBeenCalledTimes(1);
+    expect(h.pump.releaseTurn()).toContain('Report the inbox refused once');
+    await h.cleanup();
+  });
+
+  it('(D) a joined closing report keeps its summary', async () => {
+    const h = await createRaceHarness();
+    h.addChild(CHILD_1, 'with-summary');
+    await h.router.deliver({
+      childSessionId: CHILD_1,
+      message: 'See result.md',
+      summary: 'Review is blocked',
+      final: true,
+    });
+    await h.notifier.signalSessionChild(
+      h.subjectFor(CHILD_1),
+      h.settleFor({ turn: 1 }),
+    );
+    expect(h.pump.releaseTurn()).toContain(
+      'Closing report:\nReview is blocked\n\nSee result.md',
+    );
+    await h.cleanup();
+  });
+
+  it('(E) a report of the next turn neither joins, quiets nor is cleared by the completion of this turn', async () => {
+    const h = await createRaceHarness();
+    h.addChild(CHILD_1, 'two-turns');
+    // Turn 1 settled; its completion is late and turn 2 already reports.
+    h.registry.update(CHILD_1, { turnsSettled: 1 });
+    await h.router.deliver({ childSessionId: CHILD_1, message: 'Turn 2 news' });
+    h.pump.releaseTurn();
+    await h.router.deliver({
+      childSessionId: CHILD_1,
+      message: 'Turn 2 closing',
+      final: true,
+    });
+
+    const turn1 = await h.notifier.signalSessionChild(
+      h.subjectFor(CHILD_1, { turnRecap: 'Turn 1 recap' }),
+      h.settleFor({ turn: 1 }),
+    );
+    expect(turn1).toMatchObject({ delivered: true });
+    expect(turn1).not.toHaveProperty('quiet');
+    expect(h.pump.releaseTurn()).not.toContain('Turn 2 closing');
+    expect(h.ledger.snapshot(CHILD_1)?.openReports).toMatchObject([
+      { text: 'Turn 2 news', turn: 2 },
+    ]);
+
+    await h.notifier.signalSessionChild(
+      h.subjectFor(CHILD_1, { turnRecap: 'Turn 2 recap' }),
+      h.settleFor({ turn: 2 }),
+    );
+    expect(h.pump.releaseTurn()).toContain('Closing report:\nTurn 2 closing');
+    expect(h.ledger.snapshot(CHILD_1)?.openReports).toBeUndefined();
+    await h.cleanup();
+  });
+
+  it('(H) shutdown saves a held report as pending and sends nothing into the parent that still runs', async () => {
+    const h = await createRaceHarness();
+    h.addChild(CHILD_1, 'quit-child');
+    await h.router.deliver({
+      childSessionId: CHILD_1,
+      message: 'Saved for the next start',
+      final: true,
+    });
+    expect(h.pump.adapter.isSessionActive(PARENT as never)).toBe(true);
+
+    await h.notifier.dispose();
+    await flushMicrotasks();
+    expect(h.pump.sendMessageToSession).not.toHaveBeenCalled();
+    expect(h.store.list().map((row) => row.state)).toEqual(['pending']);
+    await h.cleanup();
+  });
+
+  describe('round 2: one ordered queue per child', () => {
+    type Harness = Awaited<ReturnType<typeof createRaceHarness>>;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.setSystemTime(Date.parse(STARTED_AT));
+    });
+
+    const final = (h: Harness, message: string) =>
+      h.router.deliver({ childSessionId: CHILD_1, message, final: true });
+
+    const refuseNextSave = (h: Harness) =>
+      jest
+        .spyOn(h.drainer, 'enqueueAdmitted')
+        .mockResolvedValueOnce({ refused: 'storage-unavailable' });
+
+    async function sentTexts(h: Harness): Promise<string[]> {
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      const sent: string[] = [];
+      for (let text = h.pump.releaseTurn(); text; text = h.pump.releaseTurn())
+        sent.push(text);
+      return sent;
+    }
+
+    /** The gate can join more than one notice into one turn. */
+    const noticeCount = (sent: readonly string[]): number =>
+      sent.join('\n').match(/<agent-(?:report|lane-completed) /g)?.length ?? 0;
+
+    const laneInfo = {
+      agentId: LANE,
+      cli: 'codex',
+      task: 'Lane task',
+      status: 'running',
+      startedAt: STARTED_AT,
+      parentSessionId: PARENT,
+      turnSeq: 1,
+    };
+
+    it('(1a) the completion takes a report that waits for a retry: one notice', async () => {
+      const h = await createRaceHarness();
+      h.addChild(CHILD_1, 'retry-join');
+      refuseNextSave(h);
+      await final(h, 'Waiting closing report');
+      await jest.advanceTimersByTimeAsync(AGENT_REPORT_COALESCE_WINDOW_MS);
+
+      await h.notifier.signalSessionChild(
+        h.subjectFor(CHILD_1),
+        h.settleFor({ turn: 1 }),
+      );
+      const sent = await sentTexts(h);
+      expect(noticeCount(sent)).toBe(1);
+      expect(sent[0]).toContain('Closing report:\nWaiting closing report');
+      await h.cleanup();
+    });
+
+    it('(1b) a newer final report does not pass an older one that waits for a retry', async () => {
+      const h = await createRaceHarness();
+      h.addChild(CHILD_1, 'retry-order');
+      jest
+        .spyOn(h.drainer, 'enqueueAdmitted')
+        .mockResolvedValueOnce({ refused: 'storage-unavailable' })
+        .mockResolvedValueOnce({ refused: 'storage-unavailable' })
+        .mockResolvedValueOnce({ refused: 'storage-unavailable' });
+      await final(h, 'Older report');
+      // The older report now waits 300 s for its last attempt.
+      await jest.advanceTimersByTimeAsync(
+        AGENT_REPORT_COALESCE_WINDOW_MS +
+          HELD_REPORT_RETRY_DELAYS_MS[0] +
+          HELD_REPORT_RETRY_DELAYS_MS[1],
+      );
+      expect(await final(h, 'Newer report')).toMatchObject({ pending: true });
+
+      const all = (await sentTexts(h)).join('\n');
+      expect(all.match(/Older report|Newer report/g)).toEqual([
+        'Older report',
+        'Newer report',
+      ]);
+      await h.cleanup();
+    });
+
+    it('(1c) the completion joins every report of its turn, in order', async () => {
+      const h = await createRaceHarness();
+      h.addChild(CHILD_1, 'two-reports');
+      await final(h, 'First closing report');
+      await final(h, 'Second closing report');
+      await h.notifier.signalSessionChild(
+        h.subjectFor(CHILD_1),
+        h.settleFor({ turn: 1 }),
+      );
+      const sent = await sentTexts(h);
+      expect(noticeCount(sent)).toBe(1);
+      expect(sent[0]).toContain(
+        'Closing report:\nFirst closing report\n\nSecond closing report',
+      );
+      expect(sent[0]).toContain('Reports sent by this child so far: 2.');
+      expect(h.registry.get(CHILD_1)?.reportsDelivered).toBe(2);
+      await h.cleanup();
+    });
+
+    it('(1d) a completion that arrives during the window flush waits for it: one notice', async () => {
+      const h = await createRaceHarness();
+      h.addChild(CHILD_1, 'flush-running');
+      let finishSave!: () => void;
+      const enqueue = h.drainer.enqueueAdmitted.bind(h.drainer);
+      jest
+        .spyOn(h.drainer, 'enqueueAdmitted')
+        .mockImplementationOnce(async (...args) => {
+          await new Promise<void>((resolve) => (finishSave = resolve));
+          return enqueue(...args);
+        });
+      await final(h, 'Report in flight');
+      await jest.advanceTimersByTimeAsync(AGENT_REPORT_COALESCE_WINDOW_MS);
+      const completion = h.notifier.signalSessionChild(
+        h.subjectFor(CHILD_1),
+        h.settleFor({ turn: 1, completedAt: new Date().toISOString() }),
+      );
+      await flushMicrotasks(20);
+      finishSave();
+      expect(await completion).toMatchObject({ delivered: true, quiet: true });
+      const sent = await sentTexts(h);
+      expect(noticeCount(sent)).toBe(1);
+      expect(sent[0]).toContain('Report in flight');
+      await h.cleanup();
+    });
+
+    it('(1e) reports that are too large together go alone before the completion', async () => {
+      const h = await createRaceHarness();
+      h.addChild(CHILD_1, 'large-reports');
+      await final(h, `First ${'x'.repeat(600_000)}`);
+      await final(h, `Second ${'x'.repeat(600_000)}`);
+      await h.notifier.signalSessionChild(
+        h.subjectFor(CHILD_1),
+        h.settleFor({ turn: 1 }),
+      );
+      const all = (await sentTexts(h)).join('\n');
+      expect(all.match(/First|Second/g)).toEqual(['First', 'Second']);
+      expect(all).not.toContain('Closing report:');
+      await h.cleanup();
+    });
+
+    it('(1f) a lane completion does not take the report of the next lane turn', async () => {
+      const h = await createRaceHarness();
+      (h.manager.findAgentInfo as jest.Mock).mockReturnValue({
+        ...laneInfo,
+        turnSeq: 2,
+      });
+      await h.router.deliver({ agentId: LANE, message: 'Next', final: true });
+      await h.notifier.signal({
+        ...laneInfo,
+        status: 'completed',
+        completedAt: STARTED_AT,
+      } as never);
+      expect(h.pump.releaseTurn()).not.toContain('Closing report:');
+      expect(h.coalescer.pending(LANE)).toHaveLength(1);
+      await h.cleanup();
+    });
+
+    it('(2) a failed completion puts its report back before the report of the next turn', async () => {
+      const h = await createRaceHarness();
+      h.addChild(CHILD_1, 'failed-send');
+      await final(h, 'Turn 1 report');
+      const send = h.pump.deferNextSend();
+      const completion = h.notifier.signalSessionChild(
+        h.subjectFor(CHILD_1),
+        h.settleFor({ turn: 1 }),
+      );
+      await flushMicrotasks(20);
+      await final(h, 'Turn 2 report');
+      refuseNextSave(h);
+      send.reject(new Error('adapter send failed'));
+      expect(await completion).toMatchObject({ reason: 'delivery-failed' });
+      await flushMicrotasks(20);
+      // Neither report went out: turn 2 keeps its window, turn 1 its retry.
+      expect(h.store.list()).toHaveLength(0);
+
+      const all = (await sentTexts(h)).join('\n');
+      expect(all.match(/Turn \d report/g)).toEqual([
+        'Turn 1 report',
+        'Turn 2 report',
+      ]);
+      await h.cleanup();
+    });
+
+    it('(3) a handoff during the flush: the report reaches the new owner one time', async () => {
+      const h = await createRaceHarness({ activeIds: [PARENT, NEW_PARENT] });
+      h.addChild(CHILD_1, 'handed-off');
+      const enqueue = h.drainer.enqueueAdmitted.bind(h.drainer);
+      jest
+        .spyOn(h.drainer, 'enqueueAdmitted')
+        .mockImplementationOnce((...args) => {
+          h.registry.reparent(CHILD_1, NEW_PARENT, undefined);
+          return enqueue(...args);
+        });
+      await final(h, 'Report during the handoff');
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(h.pump.queue.map((turn) => turn.target)).toEqual([NEW_PARENT]);
+      expect(h.pump.releaseTurn()).toContain('Report during the handoff');
+      await h.cleanup();
+    });
+
+    it('(3) a handoff during the shutdown flush saves the report for the new owner', async () => {
+      const h = await createRaceHarness({ activeIds: [PARENT, NEW_PARENT] });
+      h.addChild(CHILD_1, 'handed-off-at-quit');
+      const enqueue = h.drainer.enqueueAdmitted.bind(h.drainer);
+      jest
+        .spyOn(h.drainer, 'enqueueAdmitted')
+        .mockImplementationOnce((...args) => {
+          h.registry.reparent(CHILD_1, NEW_PARENT, undefined);
+          return enqueue(...args);
+        });
+      await final(h, 'Report at quit');
+      await h.notifier.dispose();
+      expect(h.store.list().map((row) => row.parentSessionId)).toEqual([
+        NEW_PARENT,
+      ]);
+      await h.cleanup();
+    });
+
+    it('(4) a report of the next turn does not wake the parent again for this turn', async () => {
+      const h = await createRaceHarness();
+      h.addChild(CHILD_1, 'two-direct');
+      await h.router.deliver({ childSessionId: CHILD_1, message: 'Turn 1' });
+      h.registry.update(CHILD_1, { turnsSettled: 1 });
+      await h.router.deliver({ childSessionId: CHILD_1, message: 'Turn 2' });
+      const complete = (turn: number) =>
+        h.notifier.signalSessionChild(
+          h.subjectFor(CHILD_1),
+          h.settleFor({ turn }),
+        );
+      expect(await complete(1)).toMatchObject({ quiet: true });
+      expect(await complete(2)).toMatchObject({ quiet: true });
+      expect(noticeCount(await sentTexts(h))).toBe(2);
+      await h.cleanup();
+    });
+
+    it('(5) a deleted parent ends a held child report at once with one error', async () => {
+      const h = await createRaceHarness();
+      h.addChild(CHILD_1, 'deleted-parent');
+      const save = jest
+        .spyOn(h.drainer, 'enqueueAdmitted')
+        .mockResolvedValue({ refused: 'parent-session-deleted' });
+      await final(h, 'No parent left');
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(h.logger.error).toHaveBeenCalledTimes(1);
+      await h.cleanup();
+    });
+
+    it('(5) a deleted parent ends a held lane report at once with one log line', async () => {
+      const h = await createRaceHarness();
+      (h.manager.findAgentInfo as jest.Mock).mockReturnValue(laneInfo);
+      const save = jest
+        .spyOn(h.drainer, 'enqueue')
+        .mockResolvedValue({ refused: 'parent-session-deleted' });
+      await h.router.deliver({ agentId: LANE, message: 'Done', final: true });
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(h.logger.warn).not.toHaveBeenCalled();
+      expect(h.logger.error).toHaveBeenCalledTimes(1);
+      await h.cleanup();
+    });
+
+    it('(3) a held lane report goes to the parent that owns the lane at the flush', async () => {
+      const h = await createRaceHarness({ activeIds: [PARENT, NEW_PARENT] });
+      const find = h.manager.findAgentInfo as jest.Mock;
+      find.mockReturnValue(laneInfo);
+      await h.router.deliver({ agentId: LANE, message: 'Done', final: true });
+      find.mockReturnValue({ ...laneInfo, parentSessionId: NEW_PARENT });
+      await jest.advanceTimersByTimeAsync(AGENT_REPORT_COALESCE_WINDOW_MS);
+      expect(h.pump.queue.map((turn) => turn.target)).toEqual([NEW_PARENT]);
+      await h.cleanup();
+    });
+
+    describe('round 3: a held report of a child resumed in a new tab', () => {
+      /** The report is held for the child; then its tab leaves the lifecycle. */
+      async function heldThenTabGone() {
+        const tabs = new Map([[RESUMED_TAB, CHILD_1_SDK]]);
+        const h = await createRaceHarness({ lifecycleSessions: tabs });
+        h.addChild(CHILD_1, 'resumed');
+        h.addChild(CHILD_2, 'sibling');
+        h.registry.update(CHILD_1, { sdkSessionId: CHILD_1_SDK });
+        h.registry.update(CHILD_2, { sdkSessionId: CHILD_2_SDK });
+        expect(
+          await h.router.deliver({
+            childSessionId: RESUMED_TAB,
+            message: 'Resumed report',
+            final: true,
+          }),
+        ).toMatchObject({ pending: true });
+        tabs.clear();
+        return { h, tabs };
+      }
+
+      const expectSentOnce = (h: Harness, text: string) => {
+        expect(text.match(/Resumed report/g)).toHaveLength(1);
+        expect(text).toContain(`agent-id="${CHILD_1}"`);
+        expect(h.logger.error).not.toHaveBeenCalled();
+      };
+
+      it('(F1) reaches the parent at the end of the window', async () => {
+        const { h } = await heldThenTabGone();
+        expectSentOnce(h, (await sentTexts(h)).join('\n'));
+        await h.cleanup();
+      });
+
+      it('(F1) is saved by the shutdown flush', async () => {
+        const { h } = await heldThenTabGone();
+        await h.notifier.dispose();
+        const rows = h.store.list(PARENT);
+        expect(rows).toHaveLength(1);
+        expectSentOnce(h, (await h.store.getBody(rows[0].id)) ?? '');
+        await h.cleanup();
+      });
+
+      it('(F1) goes alone when its completion is refused', async () => {
+        const { h } = await heldThenTabGone();
+        h.pump.sendMessageToSession.mockRejectedValueOnce(
+          new Error('adapter send failed'),
+        );
+        expect(
+          await h.notifier.signalSessionChild(
+            h.subjectFor(CHILD_1),
+            h.settleFor({ turn: 1 }),
+          ),
+        ).toMatchObject({ reason: 'delivery-failed' });
+        expectSentOnce(h, (await sentTexts(h)).join('\n'));
+        await h.cleanup();
+      });
+
+      it('(F1) stays with its child when the tab later runs another child', async () => {
+        const { h, tabs } = await heldThenTabGone();
+        tabs.set(RESUMED_TAB, CHILD_2_SDK);
+        expectSentOnce(h, (await sentTexts(h)).join('\n'));
+        expect(h.registry.get(CHILD_1)?.reportsDelivered).toBe(1);
+        expect(h.registry.get(CHILD_2)?.reportsDelivered).toBe(0);
+        await h.cleanup();
+      });
+
+      it('(F1) a new report from the unknown tab is still refused', async () => {
+        const { h } = await heldThenTabGone();
+        for (const final of [true, false])
+          expect(
+            await h.router.deliver({
+              childSessionId: RESUMED_TAB,
+              message: 'From an unknown tab',
+              final,
+            }),
+          ).toMatchObject({ delivered: false, reason: 'unattributed-caller' });
+        expect(h.coalescer.pending(`session:${CHILD_1}`)).toHaveLength(1);
+        await h.cleanup();
+      });
+    });
+
+    describe('round 3: a report without final behind a held final report', () => {
+      const kinds = [
+        ['lane', { agentId: LANE }, LANE],
+        ['child session', { childSessionId: CHILD_1 }, `session:${CHILD_1}`],
+      ] as const;
+
+      async function harness() {
+        const h = await createRaceHarness();
+        h.addChild(CHILD_1, 'plain-after-final');
+        (h.manager.findAgentInfo as jest.Mock).mockImplementation(
+          (id: string) => (id === LANE ? laneInfo : undefined),
+        );
+        return h;
+      }
+
+      const order = (sent: readonly string[]) =>
+        sent.join('\n').match(/Final report|Plain report/g);
+
+      it.each(kinds)(
+        '(F2) %s: both go at once, in order, each one time',
+        async (_kind, caller, key) => {
+          const h = await harness();
+          await h.router.deliver({
+            ...caller,
+            message: 'Final report',
+            final: true,
+          });
+          const plain = await h.router.deliver({
+            ...caller,
+            message: 'Plain report',
+          });
+          expect(plain).toMatchObject({ delivered: false, pending: true });
+          expect(plain.reason).toBeUndefined();
+
+          // Far less than the hold window.
+          await jest.advanceTimersByTimeAsync(1_000);
+          expect(h.coalescer.pending(key)).toEqual([]);
+          expect(order(await sentTexts(h))).toEqual([
+            'Final report',
+            'Plain report',
+          ]);
+          await h.cleanup();
+        },
+      );
+
+      it.each(kinds)(
+        '(F2) %s: the shutdown flush saves both in order',
+        async (_kind, caller) => {
+          const h = await harness();
+          await h.router.deliver({
+            ...caller,
+            message: 'Final report',
+            final: true,
+          });
+          await h.router.deliver({ ...caller, message: 'Plain report' });
+          await h.notifier.dispose();
+          const bodies = await Promise.all(
+            h.store.list(PARENT).map((row) => h.store.getBody(row.id)),
+          );
+          expect(order(bodies.map((body) => body ?? ''))).toEqual([
+            'Final report',
+            'Plain report',
+          ]);
+          await h.cleanup();
+        },
+      );
+
+      it('(F2) a plain report waits for the completion that carries the final one', async () => {
+        const h = await harness();
+        await final(h, 'Final report');
+        const send = h.pump.deferNextSend();
+        const completion = h.notifier.signalSessionChild(
+          h.subjectFor(CHILD_1),
+          h.settleFor({ turn: 1 }),
+        );
+        await flushMicrotasks(20);
+        await h.router.deliver({
+          childSessionId: CHILD_1,
+          message: 'Plain report',
+        });
+        await jest.advanceTimersByTimeAsync(1_000);
+        expect(h.pump.queue).toHaveLength(0);
+        send.resolve();
+        expect(await completion).toMatchObject({ delivered: true });
+        expect(order(await sentTexts(h))).toEqual([
+          'Final report',
+          'Plain report',
+        ]);
+        await h.cleanup();
+      });
+
+      it('(F2) a plain report does not use up the retries of the final one', async () => {
+        const h = await harness();
+        const save = refuseNextSave(h);
+        await final(h, 'Final report');
+        await jest.advanceTimersByTimeAsync(AGENT_REPORT_COALESCE_WINDOW_MS);
+        await h.router.deliver({
+          childSessionId: CHILD_1,
+          message: 'Plain report',
+        });
+        await jest.advanceTimersByTimeAsync(1_000);
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(order(await sentTexts(h))).toEqual([
+          'Final report',
+          'Plain report',
+        ]);
+        await h.cleanup();
+      });
+    });
+
+    describe('round 3: the same final text from a later turn', () => {
+      it('(F3) child session: each completion carries the report of its turn', async () => {
+        const h = await createRaceHarness();
+        h.addChild(CHILD_1, 'same-text');
+        await final(h, 'Done.');
+        const send = h.pump.deferNextSend();
+        const first = h.notifier.signalSessionChild(
+          h.subjectFor(CHILD_1),
+          h.settleFor({ turn: 1 }),
+        );
+        // Past the window of the separate check for a recent identical report.
+        await jest.advanceTimersByTimeAsync(61_000);
+        expect(await final(h, 'Done.')).toMatchObject({ pending: true });
+        expect(await final(h, 'Done.')).toMatchObject({
+          reason: 'duplicate-report',
+        });
+        send.resolve();
+        await first;
+        await h.notifier.signalSessionChild(
+          h.subjectFor(CHILD_1),
+          h.settleFor({ turn: 2 }),
+        );
+        const all = (await sentTexts(h)).join('\n');
+        expect(all.match(/Closing report:\nDone\./g)).toHaveLength(2);
+        await h.cleanup();
+      });
+
+      it('(F3) lane: a repeat in the same turn is refused, one of the next turn is held', async () => {
+        const h = await createRaceHarness();
+        const find = h.manager.findAgentInfo as jest.Mock;
+        const report = () =>
+          h.router.deliver({ agentId: LANE, message: 'Done.', final: true });
+        find.mockReturnValue(laneInfo);
+        await report();
+        expect(await report()).toMatchObject({ reason: 'duplicate-report' });
+        find.mockReturnValue({ ...laneInfo, turnSeq: 2 });
+        expect(await report()).toMatchObject({ pending: true });
+        expect(h.coalescer.pending(LANE).map((held) => held.turn)).toEqual([
+          1, 2,
+        ]);
+        await h.cleanup();
+      });
+    });
   });
 });

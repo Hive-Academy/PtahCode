@@ -653,6 +653,13 @@ export interface SessionChildCompletionEnvelope {
   readonly cause?: SessionEndCause;
 }
 
+/** A quiet completion note of one child, not yet handed to the parent. */
+export interface SessionChildQuietNote {
+  readonly childSessionId: string;
+  readonly childLabel: string;
+  readonly text: string;
+}
+
 /** Why a child completion was not delivered (the lane refusal reasons, unchanged). */
 export type SessionChildCompletionRefusalReason = Exclude<
   LaneCompletionRefusalReason,
@@ -792,16 +799,14 @@ export interface ISessionSpawner {
    * Quiet carried completion notes of `parentSessionId`'s children, returned
    * and cleared once when a notice batch is rendered for that parent.
    */
-  takeQuietCarried?(
-    parentSessionId: string,
-  ): readonly { readonly childLabel: string; readonly text: string }[];
+  takeQuietCarried?(parentSessionId: string): readonly SessionChildQuietNote[];
   /**
    * Re-store quiet carried completion notes when a rendered notice batch fails
    * before delivery.
    */
   restoreQuietCarried?(
     parentSessionId: string,
-    items: readonly { readonly childLabel: string; readonly text: string }[],
+    items: readonly SessionChildQuietNote[],
   ): void;
   /** Await any in-flight durable notice flush started by `dispose()`. */
   flushPendingNotices?(): Promise<void>;

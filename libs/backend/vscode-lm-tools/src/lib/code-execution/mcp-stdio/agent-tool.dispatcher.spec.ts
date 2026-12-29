@@ -78,7 +78,11 @@ function createHarness(
       ...admission,
     },
   } as unknown as PtahAPI;
-  return { dispatcher: new AgentToolDispatcher(ptahAPI, logger), spawn, logger };
+  return {
+    dispatcher: new AgentToolDispatcher(ptahAPI, logger),
+    spawn,
+    logger,
+  };
 }
 
 describe('AgentToolDispatcher — agent_spawn schema', () => {
@@ -94,13 +98,18 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
         markSpawnReplied,
       });
       const response = dispatcher.dispatch('agent_spawn', request, {
-        task: 'Slow review', cli: 'codex', pinReason: 'stdio justification',
+        task: 'Slow review',
+        cli: 'codex',
+        pinReason: 'stdio justification',
       });
       await jest.advanceTimersByTimeAsync(2_000);
       expect(markSpawnReplied).toHaveBeenCalledWith(ticket);
       expect(executeSpawn).toHaveBeenCalledTimes(1);
       expect(toolResult(await response)).toMatchObject({
-        structuredContent: { status: 'starting', routingBypass: { pinReason: 'stdio justification' } },
+        structuredContent: {
+          status: 'starting',
+          routingBypass: { pinReason: 'stdio justification' },
+        },
       });
     } finally {
       jest.useRealTimers();
@@ -111,48 +120,91 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     const first = { agentId: 'first', startedAt: '2026-01-01T00:00:00.000Z' };
     const second = { ...first, agentId: 'second' };
     const error = new Error('model preview failed');
-    const beginSpawn = jest.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
-    const executeSpawn = jest.fn().mockResolvedValue({ ...first, cli: 'codex', status: 'running' });
+    const beginSpawn = jest
+      .fn()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second);
+    const executeSpawn = jest
+      .fn()
+      .mockResolvedValue({ ...first, cli: 'codex', status: 'running' });
     const failSpawn = jest.fn();
-    const spawnLimitModel = jest.fn().mockReturnValueOnce(undefined).mockImplementationOnce(() => {
-      throw error;
+    const spawnLimitModel = jest
+      .fn()
+      .mockReturnValueOnce(undefined)
+      .mockImplementationOnce(() => {
+        throw error;
+      });
+    const { dispatcher } = createHarness(undefined, {
+      beginSpawn,
+      executeSpawn,
+      failSpawn,
+      spawnLimitModel,
     });
-    const { dispatcher } = createHarness(undefined, { beginSpawn, executeSpawn, failSpawn, spawnLimitModel });
-    jest.spyOn(dispatcher['spawnDedupe'], 'run').mockImplementationOnce(async (_scope, _root, _args, start) => ({
-      // Invoke the same start callback twice to exercise its attempt scope.
-      promise: start().then(() => start()),
-      replay: false,
-    }));
+    jest
+      .spyOn(dispatcher['spawnDedupe'], 'run')
+      .mockImplementationOnce(async (_scope, _root, _args, start) => ({
+        // Invoke the same start callback twice to exercise its attempt scope.
+        promise: start().then(() => start()),
+        replay: false,
+      }));
 
     const response = await dispatcher.dispatch('agent_spawn', request, {
-      task: 'Retry', cli: 'codex', pinReason: 'retry justification',
+      task: 'Retry',
+      cli: 'codex',
+      pinReason: 'retry justification',
     });
     expect(toolResult(response).isError).toBe(true);
-    expect(toolResult(response).structuredContent).not.toHaveProperty('routingBypass');
+    expect(toolResult(response).structuredContent).not.toHaveProperty(
+      'routingBypass',
+    );
     expect(beginSpawn).toHaveBeenCalledTimes(2);
     expect(executeSpawn).toHaveBeenCalledTimes(1);
     expect(failSpawn).toHaveBeenCalledTimes(1);
     expect(failSpawn).toHaveBeenCalledWith(second, error);
   });
 
-  it.each(['off', 'advise', 'enforce'] as const)('keeps unpinned stdio native with no ranking in %s', async (policy) => {
-    const rankForSpawn = jest.fn().mockResolvedValue({ kind: 'unavailable', reason: 'no eligible lane' });
-    if (policy === 'off') rankForSpawn.mockImplementation(() => { throw new Error('must not rank'); });
-    const { dispatcher, spawn } = createHarness({ readSpawnRoutingPolicy: () => policy, rankForSpawn });
-    const result = await dispatcher.dispatch('agent_spawn', request, { task: 'native' });
-    expect(toolResult(result).isError).toBeUndefined();
-    expect(spawn.mock.calls[0]?.[0].cli).toBeUndefined();
-    expect(rankForSpawn).toHaveBeenCalledTimes(policy === 'off' ? 0 : 1);
-    expect(toolResult(result).structuredContent).not.toHaveProperty('routingBypass');
-  });
+  it.each(['off', 'advise', 'enforce'] as const)(
+    'keeps unpinned stdio native with no ranking in %s',
+    async (policy) => {
+      const rankForSpawn = jest
+        .fn()
+        .mockResolvedValue({ kind: 'unavailable', reason: 'no eligible lane' });
+      if (policy === 'off')
+        rankForSpawn.mockImplementation(() => {
+          throw new Error('must not rank');
+        });
+      const { dispatcher, spawn } = createHarness({
+        readSpawnRoutingPolicy: () => policy,
+        rankForSpawn,
+      });
+      const result = await dispatcher.dispatch('agent_spawn', request, {
+        task: 'native',
+      });
+      expect(toolResult(result).isError).toBeUndefined();
+      expect(spawn.mock.calls[0]?.[0].cli).toBeUndefined();
+      expect(rankForSpawn).toHaveBeenCalledTimes(policy === 'off' ? 0 : 1);
+      expect(toolResult(result).structuredContent).not.toHaveProperty(
+        'routingBypass',
+      );
+    },
+  );
 
   it('uses a chosen route in one deduped stdio attempt', async () => {
     const facts = {
-      routeId: 'ranked', phaseId: 'spawn', laneId: 'codex', model: 'default',
-      effort: 'medium', source: 'ranking', decisionModel: null, proposalConfidence: null,
+      routeId: 'ranked',
+      phaseId: 'spawn',
+      laneId: 'codex',
+      model: 'default',
+      effort: 'medium',
+      source: 'ranking',
+      decisionModel: null,
+      proposalConfidence: null,
     };
     const rankForSpawn = jest.fn().mockResolvedValue({
-      kind: 'chosen', executor: { cli: 'codex' }, facts, alternative: null,
+      kind: 'chosen',
+      executor: { cli: 'codex' },
+      facts,
+      alternative: null,
     });
     const { dispatcher, spawn } = createHarness({ rankForSpawn });
     const args = { task: 'choose' };
@@ -162,23 +214,43 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     ]);
     expect(rankForSpawn).toHaveBeenCalledTimes(1);
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ cli: 'codex', route: { routeId: 'ranked' } });
-    expect(toolResult(first).structuredContent?.['routing']).toEqual({ facts, alternative: null });
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({
+      cli: 'codex',
+      route: { routeId: 'ranked' },
+    });
+    expect(toolResult(first).structuredContent?.['routing']).toEqual({
+      facts,
+      alternative: null,
+    });
   });
 
   it('refuses an unjustified enforce pin and exposes a reason only in the bypass', async () => {
-    const { dispatcher, spawn, logger } = createHarness({ readSpawnRoutingPolicy: () => 'enforce' });
+    const { dispatcher, spawn, logger } = createHarness({
+      readSpawnRoutingPolicy: () => 'enforce',
+    });
     const args = { task: 'nested', cli: 'codex' };
-    const refused = await dispatcher.dispatch('agent_spawn', request, { ...args, force: true });
+    const refused = await dispatcher.dispatch('agent_spawn', request, {
+      ...args,
+      force: true,
+    });
     expect(toolResult(refused).isError).toBe(true);
     expect(spawn).not.toHaveBeenCalled();
     const reason = 'stdio private justification';
-    const started = await dispatcher.dispatch('agent_spawn', request, { ...args, pinReason: ' ' + reason + ' ' });
-    expect(toolResult(started).structuredContent?.['routingBypass']).toMatchObject({ pinReason: reason });
+    const started = await dispatcher.dispatch('agent_spawn', request, {
+      ...args,
+      pinReason: ' ' + reason + ' ',
+    });
+    expect(
+      toolResult(started).structuredContent?.['routingBypass'],
+    ).toMatchObject({ pinReason: reason });
     expect(JSON.stringify(spawn.mock.calls)).not.toContain(reason);
-    expect(JSON.stringify([logger.debug, logger.info, logger.warn, logger.error].map(
-      (log) => (log as jest.Mock).mock.calls,
-    ))).not.toContain(reason);
+    expect(
+      JSON.stringify(
+        [logger.debug, logger.info, logger.warn, logger.error].map(
+          (log) => (log as jest.Mock).mock.calls,
+        ),
+      ),
+    ).not.toContain(reason);
   });
 
   it('replays retries, shares concurrent calls, and lets force start another lane', async () => {
@@ -215,7 +287,11 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     spawn.mockRejectedValue(
       new AgentRoleError('role_read_failed', 'cannot read roles'),
     );
-    const args = { task: 'shared failure', cli: 'codex', pinReason: 'test shared failure' };
+    const args = {
+      task: 'shared failure',
+      cli: 'codex',
+      pinReason: 'test shared failure',
+    };
     const [first, follower] = await Promise.all([
       dispatcher.dispatch('agent_spawn', request, args),
       dispatcher.dispatch('agent_spawn', request, args),
@@ -255,28 +331,66 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
   });
 
   it('uses the launching lane for decide, spawn verification and the dispatch mark', async () => {
-    const decide = jest.fn().mockResolvedValue({ taskType: 'FEATURE', depth: 'Full' });
+    const decide = jest
+      .fn()
+      .mockResolvedValue({ taskType: 'FEATURE', depth: 'Full' });
     const verifyUserPin = jest.fn().mockReturnValue('not-named');
     const markPrimaryDispatched = jest.fn();
     const rankForSpawn = jest.fn().mockResolvedValue({
-      kind: 'chosen', executor: { cli: 'cursor' }, alternative: null,
-      facts: { routeId: 'ranked', phaseId: 'spawn', laneId: 'cursor', source: 'ranking',
-        model: 'default', effort: 'medium', decisionModel: null, proposalConfidence: null },
+      kind: 'chosen',
+      executor: { cli: 'cursor' },
+      alternative: null,
+      facts: {
+        routeId: 'ranked',
+        phaseId: 'spawn',
+        laneId: 'cursor',
+        source: 'ranking',
+        model: 'default',
+        effort: 'medium',
+        decisionModel: null,
+        proposalConfidence: null,
+      },
     });
     const { logger, spawn } = createHarness();
-    const api = { agent: { spawn }, route: {
-      decide, verifyUserPin, rankForSpawn, markPrimaryDispatched, readSpawnRoutingPolicy: () => 'enforce',
-    } } as unknown as PtahAPI;
-    const dispatcher = new AgentToolDispatcher(api, logger, 'parent-session', 'child-lane');
+    const api = {
+      agent: { spawn },
+      route: {
+        decide,
+        verifyUserPin,
+        rankForSpawn,
+        markPrimaryDispatched,
+        readSpawnRoutingPolicy: () => 'enforce',
+      },
+    } as unknown as PtahAPI;
+    const dispatcher = new AgentToolDispatcher(
+      api,
+      logger,
+      'parent-session',
+      'child-lane',
+    );
     const args = { stage: 'pre-flight', request: 'review the parser' };
     await dispatcher.dispatch('route_decide', request, args);
-    expect(decide).toHaveBeenCalledWith(args, { sessionKey: 'child-lane', deadlineAtMs: expect.any(Number) });
+    expect(decide).toHaveBeenCalledWith(args, {
+      sessionKey: 'child-lane',
+      deadlineAtMs: expect.any(Number),
+    });
     await dispatcher.dispatch('agent_spawn', request, {
-      task: 'review the parser', cli: 'claude', modelTier: 'opus', pinReason: 'the parent named Claude',
+      task: 'review the parser',
+      cli: 'claude',
+      modelTier: 'opus',
+      pinReason: 'the parent named Claude',
     });
     expect(verifyUserPin).toHaveBeenCalledWith('child-lane', { cli: 'claude' });
-    expect(markPrimaryDispatched).toHaveBeenCalledWith('ranked', 'spawn', 'child-lane', { cli: 'cursor' });
-    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli: 'cursor', modelTier: undefined }), undefined);
+    expect(markPrimaryDispatched).toHaveBeenCalledWith(
+      'ranked',
+      'spawn',
+      'child-lane',
+      { cli: 'cursor' },
+    );
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ cli: 'cursor', modelTier: undefined }),
+      undefined,
+    );
   });
 
   it('serves valid route and outcome calls', async () => {
@@ -959,11 +1073,11 @@ describe('AgentToolDispatcher — agent_report', () => {
       summary: 's',
       final: true,
     });
-    // No `final`: children ignore it.
     expect(report).toHaveBeenCalledWith({
       childSessionId: 'child-session',
       message: 'm',
       summary: 's',
+      final: true,
     });
   });
 
@@ -1179,7 +1293,10 @@ describe('AgentToolDispatcher — oversized replies (review r3: R3-01, R3-05)', 
       error: jest.fn(),
       debug: jest.fn(),
     } as unknown as Logger;
-    const ptahAPI = { agent, route: { readSpawnRoutingPolicy: () => 'off' } } as unknown as PtahAPI;
+    const ptahAPI = {
+      agent,
+      route: { readSpawnRoutingPolicy: () => 'off' },
+    } as unknown as PtahAPI;
     return {
       dispatcher: new AgentToolDispatcher(
         ptahAPI,
