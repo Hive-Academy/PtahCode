@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2490_307f
-status: backlog
+status: in_progress
 type: BUGFIX
 title: "Fix automatic handoff edge cases left open on PR #1831"
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2547_9da2
-status: in_review
+status: done
 type: CREATIVE
 title: Redesign the Analytics plan limits section
 depends_on: []

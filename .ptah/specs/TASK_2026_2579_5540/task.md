@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2579_5540
-status: in_review
+status: done
 type: BUGFIX
 title: Fix memory injector score floor above real RRF ceiling
 depends_on: []

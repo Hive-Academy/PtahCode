@@ -638,7 +638,7 @@ function folderName(root: string): string {
               @if (layoutCompact() && isCompact()) {
                 <div
                   compactAction
-                  class="flex flex-shrink-0 items-center gap-0.5"
+                  class="flex min-w-0 items-center gap-0.5"
                   data-testid="composer-compact-status-controls"
                 >
                   <ptah-mcp-status-chip
@@ -1218,6 +1218,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   /** The composer is folded into its one-row bar. */
   readonly isCompact = this.compactStore.compact;
 
+  /** The peer dialog draft; provided by this component (see providers). */
+  private readonly peerSendState = inject(PeerSessionSendState);
+
   /**
    * The compact viewport layout (phone width). Not the streaming fold above:
    * it moves the MCP and peer-send controls into the card's top strip.
@@ -1287,7 +1290,10 @@ export class ChatInputComponent implements OnInit, OnDestroy {
           this.voiceSession()?.store.captureOpen() === true ||
           this.draftSession()?.isSettling === true ||
           (this.attachMenu()?.isOpen() ?? false) ||
-          (this.composerActivity()?.popoverOpen() ?? false),
+          (this.composerActivity()?.popoverOpen() ?? false) ||
+          // An open peer dialog is a composer overlay: the composer must not
+          // fold under it, or the fold would make the dialog inert.
+          this.peerSendState.isOpen(),
       ),
       dragging: this.composerInput.dragging,
     });

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2582_3190
-status: in_review
+status: done
 type: BUGFIX
 title: Record per-session outcomes in close-out memory step
 depends_on: []

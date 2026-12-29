@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2524_f5ce
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix deferred-findings backlog (close-out, picker summary, plan-limit cards)'
 depends_on: []

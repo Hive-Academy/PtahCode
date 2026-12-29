@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2514_1997
-status: in_review
+status: done
 type: BUGFIX
 title: 'BUGFIX: ptah_search_files hides .ptah/specs even when asked'
 depends_on: []

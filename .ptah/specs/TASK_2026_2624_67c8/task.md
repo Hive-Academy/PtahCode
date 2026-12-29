@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2624_67c8
-status: in_review
+status: done
 type: BUGFIX
 title: Reduce the Linux package size and correct its metadata and update link
 depends_on: []

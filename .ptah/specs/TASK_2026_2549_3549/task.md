@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2549_3549
-status: in_review
+status: done
 type: FEATURE
 title: Add Pi as a built-in harness with native Ptah tools
 depends_on: []

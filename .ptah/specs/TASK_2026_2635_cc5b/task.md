@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2635_cc5b
-status: in_review
+status: done
 type: BUGFIX
 title: "Ask before Pi changes npm, Git hook and agent settings files"
 depends_on: []
