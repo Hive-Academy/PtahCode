@@ -393,8 +393,14 @@ export class ReviewLaneRunner {
             request.attemptRoot,
             request.headSha,
           )) !== before
-        )
+        ) {
+          this.logger.warn('Review lane deadline salvage skipped', {
+            attemptId: request.attemptId,
+            role: request.kind,
+            reason: 'source-mutated',
+          });
           return { kind: 'none' };
+        }
       }
       const raw = (
         await this.files.readOutput(request.attemptRoot, 'lane-output.json')

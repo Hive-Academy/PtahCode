@@ -65,6 +65,12 @@ const ResultSchema = z.discriminatedUnion('status', [
   }),
 ]);
 
+function findingCount(result: ReviewLaneResult): number {
+  return result.output && 'findings' in result.output
+    ? result.output.findings.length
+    : 0;
+}
+
 /** Families of lenses that already ran or were reused (requirements 2.7, 3.2). */
 function usedFamilies(results: LensStageResult): string[] {
   return results.flatMap(({ result }) => {
@@ -99,22 +105,9 @@ export class LensStageRunner {
       const stages = (await this.repository.getStages(claim.attemptId)).filter(
         (row) => row.stage === name,
       );
-      const prior = stages.find(
-        (row) =>
-          row.state === 'completed' ||
-          (row.ordinal === MAX_LENS_FAILOVERS && row.outcome === 'partial'),
-      );
+      const prior = await this.reusableResult(claim.attemptId, name, stages);
       if (prior) {
-        results.push({
-          lens,
-          result: ResultSchema.parse(
-            await this.repository.getCheckpoint(
-              claim.attemptId,
-              name,
-              prior.ordinal,
-            ),
-          ),
-        });
+        results.push({ lens, result: prior });
         await onCompleted?.(results.length, lenses.length);
         continue;
       }
@@ -166,9 +159,14 @@ export class LensStageRunner {
           { ...request, failoverFrom: result.lane },
           result.reason,
         );
+        // Keep a first salvage that carries more findings than a second one.
         if (
           next.status === 'completed' ||
-          next.deadlinePublished ||
+          (next.deadlinePublished &&
+            !(
+              result.deadlinePublished &&
+              findingCount(result) > findingCount(next)
+            )) ||
           !result.deadlinePublished
         )
           result = next;
@@ -192,22 +190,49 @@ export class LensStageRunner {
     const results: LensStageResult = [];
     for (const [lens] of lenses) {
       const name = `lens:${lens}`;
-      const prior = stages
-        .filter((row) => row.stage === name)
-        .find(
-          (row) =>
-            row.state === 'completed' ||
-            (row.ordinal === MAX_LENS_FAILOVERS && row.outcome === 'partial'),
-        );
-      if (prior)
-        results.push({
-          lens,
-          result: ResultSchema.parse(
-            await this.repository.getCheckpoint(attemptId, name, prior.ordinal),
-          ),
-        });
+      const result = await this.reusableResult(
+        attemptId,
+        name,
+        stages.filter((row) => row.stage === name),
+      );
+      if (result) results.push({ lens, result });
     }
     return results;
+  }
+
+  /**
+   * The saved result a resumed or repeated read reuses for one lens, or null when the lens must run.
+   * A completed row wins. Otherwise the failover row (ordinal `MAX_LENS_FAILOVERS`) is final, except
+   * that a first try salvaged at its window is kept when the failover published nothing or fewer
+   * findings: a failed failover must not lose findings the first try had written.
+   */
+  private async reusableResult(
+    attemptId: string,
+    name: string,
+    stages: readonly ReviewStageRecord[],
+  ): Promise<ReviewLaneResult | null> {
+    const prior = stages.find(
+      (row) =>
+        row.state === 'completed' ||
+        (row.ordinal === MAX_LENS_FAILOVERS && row.outcome === 'partial'),
+    );
+    if (!prior) return null;
+    const result = ResultSchema.parse(
+      await this.repository.getCheckpoint(attemptId, name, prior.ordinal),
+    );
+    if (
+      prior.state === 'completed' ||
+      !stages.some((row) => row.ordinal === 0 && row.outcome === 'partial')
+    )
+      return result;
+    const firstTry = ResultSchema.parse(
+      await this.repository.getCheckpoint(attemptId, name, 0),
+    );
+    return firstTry.deadlinePublished &&
+      (!result.deadlinePublished ||
+        findingCount(firstTry) > findingCount(result))
+      ? firstTry
+      : result;
   }
 
   private async runTry(

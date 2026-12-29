@@ -1843,6 +1843,66 @@ describe('ReviewOrchestratorService', () => {
     );
   });
 
+  it('posts the verdicts of a salvaged verifier batch and keeps the run partial', async () => {
+    const f = fixture();
+    const finding = CandidateFindingSchema.parse({
+      schemaVersion: 1,
+      lens: 'security-privacy',
+      title: 'Unsafe output',
+      failureMode: 'Leaks a token',
+      affectedBehavior: 'Preview contains token',
+      scenario: 'Open preview',
+      path: 'src/a.ts',
+      line: 1,
+      evidence: [{ path: 'src/a.ts', line: 1, excerpt: 'token' }],
+      affectedCaller: null,
+      severity: 'Major',
+      category: 'security',
+      confidence: 0.9,
+      suggestedDiff: null,
+      fixPrompt: 'Remove token',
+    });
+    f.verificationRun.mockResolvedValue([
+      {
+        lens: 'security-privacy',
+        finding,
+        verification: 'cross-family',
+        result: {
+          status: 'completed',
+          family: 'claude',
+          evidenceStrength: 'strong',
+          deadlinePublished: true,
+          output: {
+            schemaVersion: 1,
+            candidateId: 'security-privacy-0',
+            headSha: sha,
+            verdict: 'accepted',
+            checkedEvidence: [
+              { path: 'src/a.ts', line: 1, observation: 'Confirmed' },
+            ],
+            reason: 'Confirmed',
+            confidence: 0.9,
+            verifierFamily: 'claude',
+          },
+        },
+      },
+    ]);
+    await f.coordinator.drain('worker', Date.now() + 10_000);
+    expect(f.publicationRun).toHaveBeenCalled();
+    expect(f.checkpoints.get('verification:3')).toEqual([
+      expect.objectContaining({
+        verification: 'cross-family',
+        result: expect.objectContaining({ deadlinePublished: true }),
+      }),
+    ]);
+    expect(f.release).toHaveBeenCalledWith(
+      claim.attemptId,
+      claim.lease.owner,
+      'partial',
+      { generation: claim.generation },
+    );
+  });
+
   it.each([
     ['no room', 'no-confirmed-room'],
     ['deadline', 'deadline'],

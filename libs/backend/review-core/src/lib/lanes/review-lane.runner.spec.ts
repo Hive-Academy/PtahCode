@@ -640,6 +640,29 @@ describe('ReviewLaneRunner', () => {
     );
   });
 
+  it('logs a warning and keeps the deadline result when the source changed during the salvage', async () => {
+    gateway.spawn = async () => {
+      now = 1000;
+      return ended;
+    };
+    files.prepare = jest.fn().mockResolvedValue('before');
+    files.sourceChecksum = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('Review snapshot aborted'))
+      .mockResolvedValue('after');
+    expect(await runner.run(request)).toMatchObject({
+      status: 'partial',
+      reason: 'deadline',
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'Review lane deadline salvage skipped',
+      expect.objectContaining({
+        attemptId: request.attemptId,
+        reason: 'source-mutated',
+      }),
+    );
+  });
+
   it('publishes the output a lane had written when its deadline passes', async () => {
     gateway.spawn = async () => {
       now = 1000;

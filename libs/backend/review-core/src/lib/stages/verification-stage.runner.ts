@@ -40,6 +40,8 @@ export interface VerificationResult {
         family: string;
         evidenceStrength?: 'strong' | 'weaker';
         output: VerifierVerdict;
+        /** The verifier window expired and these verdicts were salvaged from its written output. */
+        deadlinePublished?: true;
       };
   identity?: VerifierIdentityRelation;
 }
@@ -233,15 +235,23 @@ ${text}`,
       batch.lane ?? null,
       batch.run,
     );
-    if (batch.status === 'partial')
+    // A batch stopped at its window keeps its verdicts when the lane had written a valid array; the
+    // marker lets the orchestrator keep the run partial. Any other partial batch verifies nothing.
+    const salvaged =
+      batch.status === 'partial' &&
+      batch.deadlinePublished === true &&
+      Array.isArray(batch.output) &&
+      !!batch.family;
+    if (batch.status === 'partial' && !salvaged)
       return candidates.map(({ lens, finding }) => ({
         lens,
         finding,
         verification: 'unavailable',
         result: batch,
       }));
-    if (!Array.isArray(batch.output))
+    if (!Array.isArray(batch.output) || !batch.family)
       throw new Error('Verifier batch output missing');
+    const batchFamily = batch.family;
     const byId = new Map(
       batch.output.map((verdict) => [verdict.candidateId, verdict]),
     );
@@ -266,7 +276,7 @@ ${text}`,
             }
           : verdict.identity;
       const verification =
-        batch.family === authorFamily
+        batchFamily === authorFamily
           ? ('same-family-weaker' as const)
           : ('cross-family' as const);
       repository?.recordVerifierIdentity(
@@ -274,7 +284,7 @@ ${text}`,
         id,
         ReviewFindingSchema.parse({ ...finding, verification }),
         relation,
-        batch.family,
+        batchFamily,
       );
       return {
         lens,
@@ -283,9 +293,10 @@ ${text}`,
         verification,
         result: {
           status: 'completed' as const,
-          family: batch.family,
+          family: batchFamily,
+          ...(salvaged ? { deadlinePublished: true as const } : {}),
           evidenceStrength:
-            batch.family === authorFamily
+            batchFamily === authorFamily
               ? ('weaker' as const)
               : ('strong' as const),
           output: verdict,

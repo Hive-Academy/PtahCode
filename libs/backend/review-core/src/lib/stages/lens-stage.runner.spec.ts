@@ -1074,6 +1074,92 @@ describe('LensStageRunner lane usage and abort (M6) on in-memory SQLite', () => 
     }
   });
 
+  const salvagedFinding: CandidateFinding = {
+    schemaVersion: 1,
+    lens: 'correctness-lifecycle',
+    title: 'Missing handler',
+    failureMode: 'A call fails',
+    affectedBehavior: 'Saving fails',
+    scenario: 'A caller saves',
+    path: 'src/file.ts',
+    line: 1,
+    evidence: [{ path: 'src/file.ts', line: 1, excerpt: 'save()' }],
+    affectedCaller: null,
+    severity: 'Major',
+    category: 'functional',
+    confidence: 0.9,
+    suggestedDiff: null,
+    fixPrompt: 'Register the handler',
+  };
+
+  it('keeps the salvaged findings when the failover finds no lane and the lens is read again', async () => {
+    const store = await sqlite();
+    try {
+      let now = 0;
+      let calls = 0;
+      const h = harness({
+        repository: store.repository,
+        now: () => now,
+        lists: [[lane('codex'), lane('claude')], [lane('codex')]],
+        spawn: async () => {
+          if (++calls === 1) {
+            now = 480_000;
+            throw new Error('timeout');
+          }
+          return { usage: usage(1) };
+        },
+        findings: () => [salvagedFinding],
+      });
+      const salvaged = {
+        status: 'partial',
+        reason: 'deadline',
+        deadlinePublished: true,
+        output: { findings: [salvagedFinding] },
+      };
+      expect((await h.run(store.target))[0].result).toMatchObject(salvaged);
+      // A resumed attempt or a repeated stage call reads the saved rows again.
+      expect((await h.run(store.target))[0].result).toMatchObject(salvaged);
+      const lensRunner = new LensStageRunner(h.runner, store.repository);
+      const recovered = await lensRunner.readCheckpointedResults(
+        store.target.attemptId,
+      );
+      expect(recovered[0].result).toMatchObject(salvaged);
+    } finally {
+      store.db.close();
+    }
+  });
+
+  it('keeps a first salvage with findings when the failover is salvaged with none', async () => {
+    const store = await sqlite();
+    try {
+      let now = 0;
+      let calls = 0;
+      const h = harness({
+        repository: store.repository,
+        now: () => now,
+        spawn: async () => {
+          now = 480_000 * ++calls;
+          throw new Error('timeout');
+        },
+        findings: () => (calls === 1 ? [salvagedFinding] : []),
+      });
+      const first = (await h.run(store.target))[0].result;
+      expect(first).toMatchObject({
+        status: 'partial',
+        deadlinePublished: true,
+        output: { findings: [salvagedFinding] },
+      });
+      expect(first.lane?.lane).toBe('codex');
+      const again = (await h.run(store.target))[0].result;
+      expect(again).toMatchObject({
+        deadlinePublished: true,
+        output: { findings: [salvagedFinding] },
+      });
+    } finally {
+      store.db.close();
+    }
+  });
+
   /** A gateway spawn that aborts the caller mid-lane and still reports the usage read so far. */
   const abortingSpawn =
     (

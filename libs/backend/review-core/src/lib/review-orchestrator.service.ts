@@ -104,6 +104,7 @@ const VerificationSchema = z.array(
         family: z.string(),
         evidenceStrength: z.enum(['strong', 'weaker']).optional(),
         output: VerifierVerdictSchema,
+        deadlinePublished: z.literal(true).optional(),
       }),
     ]),
   }),
@@ -900,7 +901,15 @@ export class ReviewOrchestratorService {
           status = 'partial';
           return;
         }
-        if (verdicts.some((entry) => entry.verification === 'unavailable'))
+        // A verifier batch salvaged at its window keeps its verdicts, but the run stays partial.
+        if (
+          verdicts.some(
+            (entry) =>
+              entry.verification === 'unavailable' ||
+              (entry.result.status === 'completed' &&
+                entry.result.deadlinePublished),
+          )
+        )
           status = 'partial';
         acceptedSeverities = verdicts
           .filter(
