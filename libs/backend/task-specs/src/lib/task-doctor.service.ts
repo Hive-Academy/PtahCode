@@ -188,6 +188,15 @@ export interface DoctorPlan {
   warnings: DoctorWarning[];
 }
 
+export interface DoctorPlanOptions {
+  /**
+   * Whether the caller may see the `task.md` of this folder. A refused carrier
+   * is reported as one that could not be read, and its fields take no part in
+   * the warnings of other tasks. Omit to read every carrier.
+   */
+  canReadCarrier?: (folderName: string) => Promise<boolean>;
+}
+
 export type DoctorPlanResult =
   | { ok: true; plan: DoctorPlan }
   | { ok: false; error: { code: DoctorErrorCode; message: string } };
@@ -302,7 +311,9 @@ function crossFileWarnings(tasks: readonly TaskSpecSummary[]): DoctorWarning[] {
  * valid carrier (0e.10), so a pointer at an archived task never dangles
  * (0e.8).
  */
-function supersededByWarnings(tasks: readonly TaskSpecSummary[]): DoctorWarning[] {
+function supersededByWarnings(
+  tasks: readonly TaskSpecSummary[],
+): DoctorWarning[] {
   const known = new Set(tasks.map((task) => task.folderName));
   const warnings: DoctorWarning[] = [];
   for (const task of tasks) {
@@ -414,9 +425,11 @@ const BOM = '\uFEFF';
 const FRONTMATTER_BLOCK_RE = /^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/;
 const FRONTMATTER_STATUS_RE = /^status:[ \t]*["']?([^"'\r\n#]*)/m;
 /** `**Status:** x`, `- status: x`, `status: x` at the start of a body line. */
-const BODY_STATUS_LINE_RE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?status(?:\*\*:|:(?:\*\*)?)[ \t]*(.+)$/im;
+const BODY_STATUS_LINE_RE =
+  /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?status(?:\*\*:|:(?:\*\*)?)[ \t]*(.+)$/im;
 /** `## Status` heading followed by its value on the next non-blank line. */
-const BODY_STATUS_HEADING_RE = /^#{1,6}[ \t]+status[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*(.+)$/im;
+const BODY_STATUS_HEADING_RE =
+  /^#{1,6}[ \t]+status[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*(.+)$/im;
 const FIRST_HEADING_RE = /^#[ \t]+(.+?)[ \t]*$/m;
 
 /**
@@ -506,7 +519,10 @@ export function proposeCarrierRepair(
     const statusInferred = narrowed === null;
     if (statusInferred) defects.push('status-missing');
     const status = narrowed?.status ?? 'backlog';
-    const statusPatch = { status, ...(statusInferred ? { status_inferred: true } : {}) };
+    const statusPatch = {
+      status,
+      ...(statusInferred ? { status_inferred: true } : {}),
+    };
     // Re-parse with the status fixed: the parser checks status before title,
     // so only now is it known whether the declared title is usable. A usable
     // one is kept (and is the proposal's title); a missing or invalid one is
@@ -589,7 +605,10 @@ export class TaskDoctorService {
    * Callers can show the result verbatim and let a human decide; `apply()` takes
    * the returned plan back unchanged.
    */
-  async plan(workspaceRoot: string): Promise<DoctorPlanResult> {
+  async plan(
+    workspaceRoot: string,
+    options?: DoctorPlanOptions,
+  ): Promise<DoctorPlanResult> {
     const root = normalizeWorkspaceRoot(workspaceRoot);
     const specsDir = path.join(root, '.ptah', 'specs');
 
@@ -630,7 +649,11 @@ export class TaskDoctorService {
       const docs = await this.listFileNames(folderPath);
 
       if (docs.includes(CARRIER_FILE)) {
-        const inspection = await this.inspectCarrier(folderPath, folderName);
+        const inspection = await this.inspectCarrier(
+          folderPath,
+          folderName,
+          options,
+        );
         warnings.push(...inspection.warnings);
         if (inspection.task !== undefined) {
           parsed.push(inspection.task);
@@ -687,8 +710,14 @@ export class TaskDoctorService {
    * whose YAML is unparseable is left to the existing warning path: there is
    * no byte-preserving repair for it.
    */
-  async planCarrierRepairs(workspaceRoot: string): Promise<CarrierRepairProposal[]> {
-    const specsDir = path.join(normalizeWorkspaceRoot(workspaceRoot), '.ptah', 'specs');
+  async planCarrierRepairs(
+    workspaceRoot: string,
+  ): Promise<CarrierRepairProposal[]> {
+    const specsDir = path.join(
+      normalizeWorkspaceRoot(workspaceRoot),
+      '.ptah',
+      'specs',
+    );
     const folders = await this.listTaskFolders(specsDir);
 
     const proposals: CarrierRepairProposal[] = [];
@@ -702,19 +731,25 @@ export class TaskDoctorService {
         // degradation-audit: reported - an unreadable carrier gets no repair
         // proposal; the warn names the folder and plan() still reports it as
         // `unparseable_carrier`.
-        this.logger.warn('[task-specs] doctor could not read a carrier for repair', {
-          folderName,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        this.logger.warn(
+          '[task-specs] doctor could not read a carrier for repair',
+          {
+            folderName,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
         continue;
       }
       const proposal = proposeCarrierRepair(folderName, raw);
       if (proposal === null) continue;
       if (parseTaskFile(folderName, proposal.proposedText).kind !== 'task') {
-        this.logger.warn('[task-specs] doctor repair proposal does not parse; dropped', {
-          folderName,
-          defects: proposal.defects,
-        });
+        this.logger.warn(
+          '[task-specs] doctor repair proposal does not parse; dropped',
+          {
+            folderName,
+            defects: proposal.defects,
+          },
+        );
         continue;
       }
       proposals.push(proposal);
@@ -989,7 +1024,9 @@ export class TaskDoctorService {
 
     const folder = path.join(specsDir, folderName);
     const entries = await this.fs.readDirectory(folder);
-    const carrier = entries.find((entry) => entry.name.toLowerCase() === CARRIER_FILE);
+    const carrier = entries.find(
+      (entry) => entry.name.toLowerCase() === CARRIER_FILE,
+    );
     if (carrier) {
       if (carrier.type !== FileType.File) return null;
       const raw = await this.fs.readFile(path.join(folder, carrier.name));
@@ -1003,7 +1040,9 @@ export class TaskDoctorService {
     if (isResidueFolder(entries.map((entry) => entry.name))) return null;
     if (
       entries.some(
-        (entry) => entry.name.toLowerCase() === CONTEXT_FILE && entry.type !== FileType.File,
+        (entry) =>
+          entry.name.toLowerCase() === CONTEXT_FILE &&
+          entry.type !== FileType.File,
       )
     ) {
       return null;
@@ -1063,20 +1102,25 @@ export class TaskDoctorService {
   private async inspectCarrier(
     folderPath: string,
     folderName: string,
+    options?: DoctorPlanOptions,
   ): Promise<CarrierInspection> {
+    const unreadable: CarrierInspection = {
+      warnings: [
+        {
+          folderName,
+          code: 'unparseable_carrier',
+          message: `${folderName} has a carrier that could not be read.`,
+        },
+      ],
+    };
+    if (options?.canReadCarrier && !(await options.canReadCarrier(folderName)))
+      return unreadable;
+
     let raw: string;
     try {
       raw = await this.fs.readFile(path.join(folderPath, CARRIER_FILE));
     } catch {
-      return {
-        warnings: [
-          {
-            folderName,
-            code: 'unparseable_carrier',
-            message: `${folderName} has a carrier that could not be read.`,
-          },
-        ],
-      };
+      return unreadable;
     }
 
     const parsed = parseTaskFile(folderName, raw);

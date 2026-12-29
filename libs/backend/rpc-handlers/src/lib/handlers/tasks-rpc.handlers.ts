@@ -1,6 +1,7 @@
 import {
   isRemoteCaller,
   isRemoteRestrictedPath,
+  checkRemoteReadable,
   checkRemoteRoot,
   REMOTE_FILE_REFUSAL_MESSAGE,
 } from '../remote-access/remote-file-access-policy';
@@ -735,7 +736,19 @@ export class TasksRpcHandlers {
       const parsed = this.parse(TasksDoctorPlanParamsSchema, params);
       const root = this.resolveRoot(parsed.workspaceRoot);
       try {
-        const result = await this.doctor.plan(root);
+        const result = remote
+          ? await this.doctor.plan(root, {
+              canReadCarrier: async (folderName) =>
+                (
+                  await checkRemoteReadable(
+                    root,
+                    [`.ptah/specs/${folderName}/task.md`],
+                    undefined,
+                    this.workspace.getWorkspaceFolders(),
+                  )
+                ).ok,
+            })
+          : await this.doctor.plan(root);
         if (!result.ok) {
           return { ok: false, error: result.error };
         }
@@ -829,6 +842,7 @@ export class TasksRpcHandlers {
         const parsed = this.parse(TasksGetParamsSchema, params);
         const { root, scope, assertCurrent } =
           await this.resolveTaskRoot(parsed);
+        if (remote) await this.requireRemoteRoot(root);
         try {
           // A sibling worktree is read from disk only: starting its index
           // would watch it and write a README into a checkout we only read.
@@ -856,6 +870,7 @@ export class TasksRpcHandlers {
         const parsed = this.parse(TasksGetDigestParamsSchema, params);
         const { root, scope, assertCurrent } =
           await this.resolveTaskRoot(parsed);
+        if (remote) await this.requireRemoteRoot(root);
         try {
           assertCurrent?.();
           if (scope === 'open') await this.index.ensureStarted(root);
@@ -966,8 +981,10 @@ export class TasksRpcHandlers {
       TasksListFolderEntriesParams,
       TasksListFolderEntriesResult
     >('tasks:listFolderEntries', async (params) => {
+      const remote = isRemoteCaller();
       const parsed = this.parse(TasksListFolderEntriesParamsSchema, params);
       const { root, assertCurrent } = await this.resolveTaskRoot(parsed);
+      if (remote) await this.requireRemoteRoot(root);
       assertCurrent?.();
       return this.index.listFolderEntries(
         root,
@@ -2062,6 +2079,12 @@ export class TasksRpcHandlers {
       'Access denied: workspace path is not an open folder.',
       'UNAUTHORIZED_WORKSPACE',
     );
+  }
+
+  /** Refuse a remote per-task read below a restricted folder. */
+  private async requireRemoteRoot(root: string): Promise<void> {
+    if (!(await checkRemoteRoot(root, this.workspace.getWorkspaceFolders())))
+      throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
   }
 
   /** Whether `requested` names an open folder itself (not a path inside one). */

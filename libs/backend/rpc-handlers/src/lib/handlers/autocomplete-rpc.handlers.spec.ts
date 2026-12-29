@@ -55,6 +55,7 @@ import {
   AutocompleteRpcHandlers,
   type AntigravityCommandLookup,
 } from './autocomplete-rpc.handlers';
+import { runWithRpcSource } from '../remote-access/rpc-caller-context';
 
 // ---------------------------------------------------------------------------
 // Narrow mock surfaces — only what the handler touches.
@@ -66,7 +67,7 @@ interface AgentDiscoveryService {
     maxResults?: number;
     /** TASK_2026_200 — explicit workspace scoping. */
     workspaceRoot?: string;
-  }): Promise<unknown>;
+  }): Promise<{ agents?: { name: string; prompt?: string }[] }>;
 }
 
 interface CommandDiscoveryService {
@@ -75,7 +76,7 @@ interface CommandDiscoveryService {
     maxResults?: number;
     /** TASK_2026_200 — explicit workspace scoping. */
     workspaceRoot?: string;
-  }): Promise<unknown>;
+  }): Promise<{ commands?: { name: string; template?: string }[] }>;
 }
 
 type MockAgentDiscovery = jest.Mocked<AgentDiscoveryService>;
@@ -173,6 +174,46 @@ describe('AutocompleteRpcHandlers', () => {
       );
     });
   });
+
+  it.each([
+    ['autocomplete:agents', 'agents', 'prompt'],
+    ['autocomplete:commands', 'commands', 'template'],
+  ] as const)(
+    '%s sends no file body to a remote caller and leaves the shared entry unchanged',
+    async (method, list, body) => {
+      const h = makeHarness();
+      const entry = {
+        name: 'example',
+        description: 'Example entry',
+        scope: 'project',
+        [body]: 'File body.',
+      };
+      const discovered =
+        list === 'agents'
+          ? { success: true, agents: [entry] }
+          : { success: true, commands: [entry] };
+      h.agentDiscovery.searchAgents.mockResolvedValue(discovered);
+      h.commandDiscovery.searchCommands.mockResolvedValue(discovered);
+      h.handlers.register();
+
+      const remote = await runWithRpcSource(
+        { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+        () => call(h, method),
+      );
+      expect(remote).toStrictEqual({
+        success: true,
+        [list]: [
+          { name: 'example', description: 'Example entry', scope: 'project' },
+        ],
+      });
+
+      const desktop = await runWithRpcSource({ kind: 'desktop' }, () =>
+        call(h, method),
+      );
+      expect(desktop).toBe(discovered);
+      expect(entry).toHaveProperty(body, 'File body.');
+    },
+  );
 
   // -------------------------------------------------------------------------
   // autocomplete:agents

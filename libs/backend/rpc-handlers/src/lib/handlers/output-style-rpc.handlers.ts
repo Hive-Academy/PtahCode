@@ -202,9 +202,11 @@ export class OutputStyleRpcHandlers {
       const remote = isRemoteCaller();
       const parsed = this.parse(OutputStyleListParamsSchema, params);
       try {
-        if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
+        const workspaceRoot = remote
+          ? await this.checkRemoteStyleRoots(parsed.workspaceRoot)
+          : parsed.workspaceRoot;
         const listed = await this.discovery.discover({
-          workspaceRoot: parsed.workspaceRoot,
+          workspaceRoot,
           activeName: this.readSelectedName(),
         });
         const visualReports = {
@@ -215,12 +217,12 @@ export class OutputStyleRpcHandlers {
           ...listed,
           styles: await Promise.all(
             listed.styles.map((style) =>
-              this.remoteStyle(style, parsed.workspaceRoot),
+              this.remoteStyle(style, workspaceRoot),
             ),
           ),
           invalid: await Promise.all(
             listed.invalid.map((entry) =>
-              this.remoteInvalidStyle(entry, parsed.workspaceRoot),
+              this.remoteInvalidStyle(entry, workspaceRoot),
             ),
           ),
           visualReports,
@@ -254,9 +256,11 @@ export class OutputStyleRpcHandlers {
         const remote = isRemoteCaller();
         const parsed = this.parse(OutputStyleGetParamsSchema, params);
         try {
-          if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
+          const workspaceRoot = remote
+            ? await this.checkRemoteStyleRoots(parsed.workspaceRoot)
+            : parsed.workspaceRoot;
           const { styles } = await this.discovery.discover({
-            workspaceRoot: parsed.workspaceRoot,
+            workspaceRoot,
             activeName: this.readSelectedName(),
           });
 
@@ -272,14 +276,14 @@ export class OutputStyleRpcHandlers {
           if (remote) {
             // Hidden content gets no stamp: nothing was read that a save could
             // be based on.
-            const visible = await this.remoteStyle(entry, parsed.workspaceRoot);
+            const visible = await this.remoteStyle(entry, workspaceRoot);
             if (visible.contentHidden) return { style: visible };
           }
 
           const stamped = await this.fileWriter.stat({
             tier: parsed.tier,
             name: parsed.name,
-            workspaceRoot: parsed.workspaceRoot,
+            workspaceRoot,
           });
 
           const style = stamped.ok
@@ -301,7 +305,15 @@ export class OutputStyleRpcHandlers {
     );
   }
 
-  private async checkRemoteStyleRoots(explicitRoot?: string): Promise<void> {
+  /**
+   * Resolve the workspace root of a remote request and check the style roots.
+   * The caller passes the returned root to every later step: the active
+   * workspace can change during a request, and a second lookup would then check
+   * another file than the one that was read.
+   */
+  private async checkRemoteStyleRoots(
+    explicitRoot?: string,
+  ): Promise<string | undefined> {
     const workspaceRoot = this.discovery.resolveWorkspaceRoot(explicitRoot);
     const userRoot = outputStyleDirectoryFor('user', workspaceRoot);
     for (const [root, registered] of [
@@ -323,16 +335,16 @@ export class OutputStyleRpcHandlers {
       if (!(await checkRemoteRoot(root, registered)))
         throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
     }
+    return workspaceRoot;
   }
 
   private async isRemoteStyleFileReadable(
     tier: OutputStyleTier,
     fileName: string | undefined,
-    explicitRoot?: string,
+    workspaceRoot: string | undefined,
     absolutePath?: string,
   ): Promise<boolean> {
     if (tier !== 'project' && tier !== 'user') return true;
-    const workspaceRoot = this.discovery.resolveWorkspaceRoot(explicitRoot);
     const directory = outputStyleDirectoryFor(tier, workspaceRoot);
     const root = tier === 'project' ? workspaceRoot : directory;
     const registeredFolders =
@@ -354,32 +366,47 @@ export class OutputStyleRpcHandlers {
 
   /**
    * The check a remote save or delete applies to each file it would touch. It
-   * reads the writer's own path: when the active workspace changed after the
-   * writer chose the file, that path is outside the new root and is refused.
+   * reads the writer's own path: a file outside the root that was checked at
+   * the start of the request is refused.
    */
   private remoteWriteCheck(
     tier: WritableOutputStyleTier,
-    explicitRoot?: string,
+    workspaceRoot: string | undefined,
   ): (
     location: OutputStyleFileLocation,
   ) => Promise<OutputStyleOperationError | null> {
+    const refusal: OutputStyleOperationError = {
+      code: 'IMMUTABLE',
+      message: REMOTE_FILE_REFUSAL_MESSAGE,
+    };
     return async ({ fileName, absolutePath }) => {
       if (
         tier === 'user' &&
         (await this.isAbsent(path.dirname(absolutePath)))
       ) {
         // The first user style creates the directory, so no file is replaced.
-        return null;
+        // An existing parent can still be a link to a restricted folder.
+        return (await this.isNearestParentAllowed(path.dirname(absolutePath)))
+          ? null
+          : refusal;
       }
       return (await this.isRemoteStyleFileReadable(
         tier,
         fileName,
-        explicitRoot,
+        workspaceRoot,
         absolutePath,
       ))
         ? null
-        : { code: 'IMMUTABLE', message: REMOTE_FILE_REFUSAL_MESSAGE };
+        : refusal;
     };
+  }
+
+  /** Whether the closest existing parent of an absent directory is allowed. */
+  private async isNearestParentAllowed(directory: string): Promise<boolean> {
+    let parent = path.dirname(directory);
+    while (parent !== path.dirname(parent) && (await this.isAbsent(parent)))
+      parent = path.dirname(parent);
+    return checkRemoteRoot(parent, []);
   }
 
   private async isAbsent(target: string): Promise<boolean> {
@@ -395,13 +422,13 @@ export class OutputStyleRpcHandlers {
 
   private async remoteStyle(
     entry: OutputStyleEntry,
-    explicitRoot?: string,
+    workspaceRoot: string | undefined,
   ): Promise<OutputStyleEntry> {
     if (
       await this.isRemoteStyleFileReadable(
         entry.tier,
         entry.fileName,
-        explicitRoot,
+        workspaceRoot,
       )
     )
       return entry;
@@ -418,13 +445,13 @@ export class OutputStyleRpcHandlers {
 
   private async remoteInvalidStyle(
     entry: InvalidOutputStyle,
-    explicitRoot?: string,
+    workspaceRoot: string | undefined,
   ): Promise<InvalidOutputStyle> {
     if (
       await this.isRemoteStyleFileReadable(
         entry.tier,
         entry.fileName,
-        explicitRoot,
+        workspaceRoot,
       )
     )
       return entry;
@@ -441,10 +468,10 @@ export class OutputStyleRpcHandlers {
   private async remoteDecision(
     decision: ActivationDecision,
     winner: OutputStyleEntry,
-    explicitRoot?: string,
+    workspaceRoot: string | undefined,
   ): Promise<ActivationDecision> {
     if (decision.path !== 'inject') return decision;
-    const checked = await this.remoteStyle(winner, explicitRoot);
+    const checked = await this.remoteStyle(winner, workspaceRoot);
     return checked.contentHidden ? { ...decision, body: '' } : decision;
   }
 
@@ -511,7 +538,7 @@ export class OutputStyleRpcHandlers {
    */
   private async applySelection(
     requested: string | null,
-    workspaceRoot: string | undefined,
+    requestedRoot: string | undefined,
     remote: boolean,
   ): Promise<OutputStyleActivateResult> {
     if (requested === null) {
@@ -519,7 +546,9 @@ export class OutputStyleRpcHandlers {
       return { success: true, decision: { path: 'none' } };
     }
 
-    if (remote) await this.checkRemoteStyleRoots(workspaceRoot);
+    const workspaceRoot = remote
+      ? await this.checkRemoteStyleRoots(requestedRoot)
+      : requestedRoot;
     const { styles } = await this.discovery.discover({
       workspaceRoot,
       activeName: requested,
@@ -628,7 +657,9 @@ export class OutputStyleRpcHandlers {
       const remote = isRemoteCaller();
       const parsed = this.parse(OutputStyleSaveParamsSchema, params);
       try {
-        if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
+        const workspaceRoot = remote
+          ? await this.checkRemoteStyleRoots(parsed.workspaceRoot)
+          : parsed.workspaceRoot;
         const result = await this.fileWriter.save({
           tier: parsed.tier,
           name: parsed.name,
@@ -639,9 +670,9 @@ export class OutputStyleRpcHandlers {
           expectedMtime: parsed.expectedMtime,
           expectedByteLength: parsed.expectedByteLength,
           overwrite: parsed.overwrite,
-          workspaceRoot: parsed.workspaceRoot,
+          workspaceRoot,
           checkWrite: remote
-            ? this.remoteWriteCheck(parsed.tier, parsed.workspaceRoot)
+            ? this.remoteWriteCheck(parsed.tier, workspaceRoot)
             : undefined,
         });
 
@@ -682,13 +713,15 @@ export class OutputStyleRpcHandlers {
       const remote = isRemoteCaller();
       const parsed = this.parse(OutputStyleDeleteParamsSchema, params);
       try {
-        if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
+        const workspaceRoot = remote
+          ? await this.checkRemoteStyleRoots(parsed.workspaceRoot)
+          : parsed.workspaceRoot;
         const result = await this.fileWriter.delete({
           tier: parsed.tier,
           name: parsed.name,
-          workspaceRoot: parsed.workspaceRoot,
+          workspaceRoot,
           checkWrite: remote
-            ? this.remoteWriteCheck(parsed.tier, parsed.workspaceRoot)
+            ? this.remoteWriteCheck(parsed.tier, workspaceRoot)
             : undefined,
         });
 
@@ -727,9 +760,11 @@ export class OutputStyleRpcHandlers {
       const activeName = this.readSelectedName();
 
       try {
-        if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
+        const workspaceRoot = remote
+          ? await this.checkRemoteStyleRoots(parsed.workspaceRoot)
+          : parsed.workspaceRoot;
         const { styles } = await this.discovery.discover({
-          workspaceRoot: parsed.workspaceRoot,
+          workspaceRoot,
           activeName,
         });
 
@@ -740,11 +775,7 @@ export class OutputStyleRpcHandlers {
         return {
           decision:
             remote && winner !== null
-              ? await this.remoteDecision(
-                  decision,
-                  winner,
-                  parsed.workspaceRoot,
-                )
+              ? await this.remoteDecision(decision, winner, workspaceRoot)
               : decision,
           visibleTiers: this.visibleTiers(),
           activeName,

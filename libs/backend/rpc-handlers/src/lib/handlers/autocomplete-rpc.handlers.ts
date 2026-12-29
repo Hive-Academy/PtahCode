@@ -35,6 +35,7 @@ import {
   type AntigravitySlashTemplateRef,
   type ProviderAvailableCommand,
 } from '@ptah-extension/provider-session-contracts';
+import { isRemoteCaller } from '../remote-access/remote-file-access-policy';
 import { isAuthorizedRealWorkspace } from '../utils/workspace-authorization';
 import {
   parseAutocompleteAgentsParams,
@@ -62,13 +63,22 @@ export interface AntigravityCommandLookup {
   }): Promise<readonly AntigravitySlashTemplateRef[]>;
 }
 
+/** Discovery entries can carry the file body, which no picker shows. */
+interface DiscoveredAgents {
+  readonly agents?: readonly { readonly prompt?: string }[];
+}
+
+interface DiscoveredCommands {
+  readonly commands?: readonly { readonly template?: string }[];
+}
+
 interface AgentDiscoveryService {
   searchAgents(request: {
     query: string;
     maxResults?: number;
     /** Explicit workspace; omitted → process-global active folder. */
     workspaceRoot?: string;
-  }): Promise<unknown>;
+  }): Promise<DiscoveredAgents>;
 }
 
 interface CommandDiscoveryService {
@@ -77,7 +87,7 @@ interface CommandDiscoveryService {
     maxResults?: number;
     /** Explicit workspace; omitted → process-global active folder. */
     workspaceRoot?: string;
-  }): Promise<unknown>;
+  }): Promise<DiscoveredCommands>;
 }
 
 /**
@@ -130,6 +140,7 @@ export class AutocompleteRpcHandlers {
     this.rpcHandler.registerMethod<AutocompleteAgentsParams, unknown>(
       'autocomplete:agents',
       async (params) => {
+        const remote = isRemoteCaller();
         // Validate BEFORE the try: a malformed payload is a caller fault, not
         // a discovery failure, so it must not be wrapped as one or reported to
         // Sentry as a backend error.
@@ -153,7 +164,12 @@ export class AutocompleteRpcHandlers {
             maxResults,
             workspaceRoot,
           });
-          return result;
+          if (!remote || !result.agents) return result;
+          // The entries are shared with the discovery cache: copy, never edit.
+          return {
+            ...result,
+            agents: result.agents.map(({ prompt: _prompt, ...agent }) => agent),
+          };
         } catch (error) {
           this.logger.error(
             'RPC: autocomplete:agents failed',
@@ -180,6 +196,7 @@ export class AutocompleteRpcHandlers {
     this.rpcHandler.registerMethod<AutocompleteCommandsParams, unknown>(
       'autocomplete:commands',
       async (params) => {
+        const remote = isRemoteCaller();
         // Validate BEFORE the try — see registerAgents.
         const parsed = parseAutocompleteCommandsParams(params);
         if (!parsed) {
@@ -239,7 +256,14 @@ export class AutocompleteRpcHandlers {
             maxResults,
             workspaceRoot,
           });
-          return result;
+          if (!remote || !result.commands) return result;
+          // The entries are shared with the discovery cache: copy, never edit.
+          return {
+            ...result,
+            commands: result.commands.map(
+              ({ template: _template, ...command }) => command,
+            ),
+          };
         } catch (error) {
           if (error instanceof RpcUserError) {
             throw error;
