@@ -31,7 +31,10 @@ import type {
   PermissionLevel,
   QueuedFollowUpSnapshot,
 } from '@ptah-extension/shared';
-import { blankToUndefined, formatExplicitUserStopContext } from '@ptah-extension/shared';
+import {
+  blankToUndefined,
+  formatExplicitUserStopContext,
+} from '@ptah-extension/shared';
 
 import type { Query, SDKUserMessage } from '../session-lifecycle-manager';
 import { notifyRootBoundary } from './root-quiet';
@@ -48,6 +51,8 @@ import {
   type HostStopCause,
 } from './false-cancellation-guard';
 import type { UsageCostSource } from '../../session-stats/session-stats-owner.service';
+import type { BotRunPolicyLookupIds } from '../../permission/bot-run-policy.provider';
+import { readBotId } from './bot-send-admission';
 
 /**
  * A single session record held in the dual-index registry.
@@ -64,6 +69,11 @@ export type SessionAccountBinding = Readonly<
   >
 >;
 
+export interface SessionBotMarker {
+  readonly botId: string;
+  readonly getLookupIds: () => BotRunPolicyLookupIds;
+}
+
 export interface QueuedUserTurn {
   readonly renderAtDelivery?: () => string | undefined;
   readonly message: SDKUserMessage;
@@ -73,9 +83,12 @@ export interface QueuedUserTurn {
   readonly sessionId?: SessionId;
   readonly recordToken?: string;
   readonly automaticContinuation?: ContinuationAdmission;
+  readonly botRunId?: string;
 }
 
 export interface SessionRecord {
+  /** Bot identity and live policy lookup ids when this session belongs to a bot. */
+  bot?: SessionBotMarker;
   /** Admitted launch identity. Contains no config directory or credentials. */
   readonly accountBinding?: SessionAccountBinding;
   /**
@@ -314,8 +327,13 @@ export class SessionRegistry {
   private readonly realSessionIdReboundListeners =
     new Set<SessionRealSessionIdReboundListener>();
 
-  constructor(private readonly logger: Logger, private readonly onTurnStarted?: (id: string) => void) {
-    this.falseCancellation = new FalseCancellationGuard(logger, () => this._now());
+  constructor(
+    private readonly logger: Logger,
+    private readonly onTurnStarted?: (id: string) => void,
+  ) {
+    this.falseCancellation = new FalseCancellationGuard(logger, () =>
+      this._now(),
+    );
   }
 
   recordAbort(
@@ -324,7 +342,13 @@ export class SessionRegistry {
     stopCause: HostStopCause = 'internal-abort',
     operation?: AbortDiagnostic,
   ): AbortDiagnostic {
-    return this.falseCancellation.recordAbort(rec, rec.realSessionId ?? rec.tabId, origin, stopCause, operation);
+    return this.falseCancellation.recordAbort(
+      rec,
+      rec.realSessionId ?? rec.tabId,
+      origin,
+      stopCause,
+      operation,
+    );
   }
 
   /**
@@ -392,7 +416,19 @@ export class SessionRegistry {
     capacityRoute: ContextCapacityRoute = { kind: 'proxy', providerId: null },
   ): SessionRecord {
     const cancellationGuard = this.falseCancellation;
+    const configBotId = readBotId(config);
     const rec: SessionRecord = {
+      ...(configBotId
+        ? {
+            bot: {
+              botId: configBotId,
+              getLookupIds: () => ({
+                routingId: rec.tabId,
+                sessionId: rec.realSessionId ?? realSessionId ?? rec.tabId,
+              }),
+            },
+          }
+        : {}),
       token: randomUUID(),
       usageCostSource: accounting.usageCostSource,
       accountingAuthEnv: accounting.authEnv,
@@ -533,10 +569,14 @@ export class SessionRegistry {
    */
   findMatches(idOrTabId: string): SessionRecord[] {
     const byTab = this.byTabId.get(idOrTabId);
-    const matches = byTab && !byTab.abortController.signal.aborted ? [byTab] : [];
+    const matches =
+      byTab && !byTab.abortController.signal.aborted ? [byTab] : [];
     for (const record of this.byTabId.values()) {
-      if (record !== byTab && !record.abortController.signal.aborted &&
-          record.realSessionId === idOrTabId) {
+      if (
+        record !== byTab &&
+        !record.abortController.signal.aborted &&
+        record.realSessionId === idOrTabId
+      ) {
         matches.push(record);
       }
     }
@@ -637,7 +677,9 @@ export class SessionRegistry {
         binding.routeFingerprint === route.routeFingerprint &&
         binding.authEpoch < route.authEpoch
       ) {
-        recordAbortSafely(this.logger, () => this.recordAbort(rec, 'registry.invalidate-account-route'));
+        recordAbortSafely(this.logger, () =>
+          this.recordAbort(rec, 'registry.invalidate-account-route'),
+        );
         rec.abortController.abort();
       }
     }
@@ -733,7 +775,10 @@ export class SessionRegistry {
     }
   }
 
-  recordProviderTurnEnd(rec: SessionRecord, error: ProviderTurnEndError): boolean {
+  recordProviderTurnEnd(
+    rec: SessionRecord,
+    error: ProviderTurnEndError,
+  ): boolean {
     if (rec.ending || this.find(rec.tabId) !== rec) return false;
     if (rec.activityHold instanceof NoActivityWatchdog) {
       rec.activityHold.recordFailure(error);
@@ -883,7 +928,9 @@ export class SessionRegistry {
       this.recomputeLastActiveOnRemoval(rec.tabId);
       // No teardown can find an evicted record. Abort it, so a pending
       // initialization stops and its MCP credential is revoked.
-      recordAbortSafely(this.logger, () => this.recordAbort(rec, 'registry.evict-stale'));
+      recordAbortSafely(this.logger, () =>
+        this.recordAbort(rec, 'registry.evict-stale'),
+      );
       rec.abortController.abort();
       evicted += 1;
       this.logger.warn(
@@ -1014,7 +1061,9 @@ export class SessionRegistry {
         'aborting its query so the restart leaves no orphan process',
     );
     try {
-      recordAbortSafely(this.logger, () => this.recordAbort(previous, 'registry.displace-existing'));
+      recordAbortSafely(this.logger, () =>
+        this.recordAbort(previous, 'registry.displace-existing'),
+      );
       previous.abortController.abort();
     } catch (error: unknown) {
       this.logger.warn(

@@ -76,6 +76,7 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'harness:extract-facts': 'approval',
   'harness:generate-document': 'approval',
   'harness:generate-skills': 'approval',
+  'harness:skill-draft-accept': 'skill-draft',
   'harness:start-new-project': 'approval',
   'harness:suggest-config': 'approval',
   'machines:session.continue': 'approval',
@@ -483,6 +484,9 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'harness:load-presets': 'allowed',
   'harness:remove': 'allowed',
   'harness:search-skills': 'allowed',
+  // Discarding a draft removes it; listing drafts only reads.
+  'harness:skill-draft-discard': 'allowed',
+  'harness:skill-drafts-list': 'allowed',
   'harness:workflow-prompt': 'allowed',
   'indexing:cancel': 'allowed',
   'indexing:dismissStale': 'allowed',

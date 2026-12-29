@@ -298,6 +298,7 @@ export {
   SdkError,
   SessionNotActiveError,
   SessionAdmissionRefusedError,
+  type SessionAdmissionRefusedReason,
   ModelNotAvailableError,
   AuthRequiredError,
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
@@ -429,6 +430,10 @@ export {
 } from './lib/helpers';
 export { SessionLifecycleManager } from './lib/helpers';
 export { SessionRegistry } from './lib/helpers/session-lifecycle/session-registry.service';
+export type {
+  BotTurnDispatch,
+  BotTurnDispatchListener,
+} from './lib/helpers/session-lifecycle/session-stream-pump.service';
 export {
   isRootBusy,
   whenRootQuiet,

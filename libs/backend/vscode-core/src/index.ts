@@ -116,7 +116,6 @@ export type {
   SentryInitOptions,
   SentryErrorContext,
 } from './services/sentry.service';
-export { SentryTracerAdapter } from './services/sentry-tracer.adapter';
 export { NoopTracer } from './services/noop-tracer';
 export { NullSessionAttachmentGuard } from './services/null-session-attachment-guard';
 export { GitInfoService } from './services/git-info.service';

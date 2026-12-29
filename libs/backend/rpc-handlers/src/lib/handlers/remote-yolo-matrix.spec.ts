@@ -180,6 +180,12 @@ function harness(
       {},
       permission,
       {},
+      null,
+      null,
+      null,
+      undefined,
+      undefined,
+      { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
     ] as unknown as ConstructorParameters<typeof ChatRpcHandlers>),
   ).register();
   function unchanged() {

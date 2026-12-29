@@ -105,7 +105,8 @@ export const PENDING_APPROVAL_METHOD_NAMES: Readonly<
 > = Object.freeze({
   'bots:draft-accept': 'bot-draft',
   'bots:draft-enable': 'bot-draft',
-  'harness:skill-draft-accept': 'skill-draft',
+  // Opens a bot session. The host calls it; the renderer never does.
+  'bots:open': 'approval',
   'desktopControl:setEnabled': 'settings',
   'desktopControl:grant': 'approval',
 });

@@ -146,16 +146,16 @@ describe('boot-trace', () => {
       expect(exit).toHaveBeenCalledWith(1);
     });
 
-    it('lets a later listener (Sentry) run before it exits (round 2, D1)', () => {
+    it('lets a later listener run before it exits (round 2, D1)', () => {
       const order: string[] = [];
       const events = arm(() => order.push('exit'));
-      events.on('uncaughtException', () => order.push('sentry'));
+      events.on('uncaughtException', () => order.push('later listener'));
 
       events.emit('uncaughtException', new Error('handler threw'));
-      expect(order).toEqual(['sentry']);
+      expect(order).toEqual(['later listener']);
 
       jest.runOnlyPendingTimers();
-      expect(order).toEqual(['sentry', 'exit']);
+      expect(order).toEqual(['later listener', 'exit']);
     });
 
     it('still exits when stderr is gone', () => {

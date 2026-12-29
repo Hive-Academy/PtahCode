@@ -1369,6 +1369,12 @@ export interface QueryConfig {
   readonly toolProfileApplied?: true;
   /** Initial permission level dictated by the bot policy when active. */
   readonly botInitialLevel?: 'ask' | 'yolo';
+  /** Resolved bot identity and lookup ids when the session is a bot session. */
+  readonly botSession?: {
+    readonly botId: string;
+    readonly runId: string;
+    readonly getBotLookupIds: () => BotRunPolicyLookupIds;
+  };
   /** Prompt for SDK: async iterable of user messages */
   prompt: AsyncIterable<SDKUserMessage>;
   /** SDK query options (typed directly as SDK's Options) */
@@ -2572,7 +2578,14 @@ export class SdkQueryOptionsBuilder {
         ? { toolProfileApplied: true as const }
         : {}),
       ...(botSession.isBotSession
-        ? { botInitialLevel: botPolicyInitialLevel(botSession.policy) }
+        ? {
+            botInitialLevel: botPolicyInitialLevel(botSession.policy),
+            botSession: {
+              botId: botSession.botId,
+              runId: botSession.runId,
+              getBotLookupIds: botSession.getBotLookupIds,
+            },
+          }
         : {}),
       options: {
         abortController,

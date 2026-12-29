@@ -894,6 +894,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         provider: this.botRunPolicies,
         ids: botLookupIds,
         toolName,
+        toolInput: input,
         seam: 'can-use-tool',
         isBotSession,
         onError: (error, tool) =>

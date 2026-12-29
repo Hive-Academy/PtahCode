@@ -780,4 +780,56 @@ describe('SdkPermissionHandler — bot run policy gate', () => {
       invoke(cb, 'mcp__other__ptah_desktop_click', {}),
     ).resolves.toMatchObject({ behavior: 'allow' });
   });
+
+  it('denies Monitor and background Bash/PowerShell in canUseTool while preserving plain Bash', async () => {
+    const h = makeHarness({
+      lookup: () => ({
+        kind: 'active',
+        botId: 'bot-1',
+        runId: 'run-1',
+        policy: makePolicy({
+          mode: 'auto',
+          initialLevel: 'yolo',
+          allow: ['Monitor', 'Bash', 'PowerShell'],
+        }),
+      }),
+    });
+    handlers.push(h.handler);
+
+    const cb = h.callbackFor(BOT_TAB, { isBotSession: true });
+    await expect(
+      invoke(cb, 'Monitor', { command: 'watch' }),
+    ).resolves.toMatchObject({
+      behavior: 'deny',
+    });
+    for (const flag of [true, 'true', ' TRUE ', 1, 'yes']) {
+      await expect(
+        invoke(cb, 'Bash', { command: 'sleep 10', run_in_background: flag }),
+      ).resolves.toMatchObject({
+        behavior: 'deny',
+        message: expect.stringContaining('run_in_background=true'),
+      });
+    }
+    for (const flag of [false, 'false', ' False ']) {
+      await expect(
+        invoke(cb, 'Bash', { command: 'pwd', run_in_background: flag }),
+      ).resolves.toEqual({
+        behavior: 'allow',
+        updatedInput: { command: 'pwd', run_in_background: flag },
+      });
+    }
+    await expect(
+      invoke(cb, 'PowerShell', {
+        command: 'Start-Sleep 10',
+        run_in_background: true,
+      }),
+    ).resolves.toMatchObject({
+      behavior: 'deny',
+      message: expect.stringContaining('run_in_background=true'),
+    });
+    await expect(invoke(cb, 'Bash', { command: 'pwd' })).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { command: 'pwd' },
+    });
+  });
 });

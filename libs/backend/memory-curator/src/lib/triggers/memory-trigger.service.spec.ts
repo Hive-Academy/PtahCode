@@ -2286,7 +2286,11 @@ describe('MemoryTriggerService — observation queue side effects', () => {
     );
   });
 
-  it.each(['turn body content', '<!-- spoken: omitted -->\nturn body content'])(
+  it.each([
+    'turn body content',
+    '<!-- spoken: omitted -->\nturn body content',
+    '<!-- spoken: opening -->\nturn body content<!-- spoken: closing -->',
+  ])(
     'onStop captures only the visible assistant message (%#)',
     (lastAssistantMessage) => {
       const { service, stop, queue } = buildService();

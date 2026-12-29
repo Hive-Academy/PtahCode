@@ -293,10 +293,19 @@ describe('desktop approval guard registry', () => {
     expect(Object.keys(PENDING_APPROVAL_METHOD_NAMES).sort()).toEqual([
       'bots:draft-accept',
       'bots:draft-enable',
+      'bots:open',
       'desktopControl:grant',
       'desktopControl:setEnabled',
-      'harness:skill-draft-accept',
     ]);
+    expect(DESKTOP_GRANT_RPC_POLICY['harness:skill-draft-accept']).toBe(
+      'skill-draft',
+    );
+    expect(DESKTOP_GRANT_RPC_POLICY['harness:skill-draft-discard']).toBe(
+      'allowed',
+    );
+    expect(DESKTOP_GRANT_RPC_POLICY['harness:skill-drafts-list']).toBe(
+      'allowed',
+    );
     for (const name of [
       'bots:draft-get',
       'bots:draft-check-name',
