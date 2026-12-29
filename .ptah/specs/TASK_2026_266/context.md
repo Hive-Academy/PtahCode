@@ -135,6 +135,10 @@ no generic SQLite GUI can read the `vec0` tables without explicitly loading
 
 ## Cancelled (2026-12-29)
 
-Rated low value; it has no issue. Parent epic TASK_2026_637_e30b is cancelled. Checked against the active memory page task TASK_2026_2645_4836: a memory graph view already exists, and graph grouping is planned as its PR 2, so that part is absorbed there. The 2-D vector-space projection is not covered by TASK_2026_2645_4836 and is dropped.
+Rated low value; it has no issue. Parent epic TASK_2026_637_e30b is cancelled. The scope splits three ways:
+
+- Memory graph: exists. TASK_2026_2273_b41e is done, and the graph view is in `libs/frontend/memory-curator-ui/src/lib/components/graph/`.
+- Graph grouping: carried by the active memory page task TASK_2026_2645_4836 as its PR 2 (step 3 of its plan and its grouping-ideas.md).
+- 2-D vector-space projection: not covered by any task. Dropped as low value.
 
 Issue and task sync (goal G7). It can be opened again when there is new evidence.
