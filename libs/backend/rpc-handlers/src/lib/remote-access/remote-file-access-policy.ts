@@ -54,6 +54,13 @@ const DOCUMENT_EXTENSIONS = new Set([
   '.ogg',
 ]);
 
+/**
+ * Generated task documents below the opened root that stay restricted. The
+ * registry holds the title of every task, also of one whose own document is
+ * refused. Remote task lists come from the `tasks:*` methods.
+ */
+const GENERATED_TASK_DOCUMENTS = new Set(['.ptah/specs/registry.md']);
+
 function segmentMatches(segment: string, entry: string): boolean {
   return (
     segment === entry ||
@@ -64,8 +71,25 @@ function segmentMatches(segment: string, entry: string): boolean {
   );
 }
 
-function parseSegments(value: string): string[] | undefined {
-  const normalized = value.replace(/\\/g, '/');
+/**
+ * How a backslash is read. It always separates on Windows. Elsewhere it is an
+ * ordinary character of a name, but a listed name must not pass because of it,
+ * so a path is refused when either reading is listed.
+ */
+type BackslashReading = 'separator' | 'character';
+
+function backslashReadings(): readonly BackslashReading[] {
+  return process.platform === 'win32'
+    ? ['separator']
+    : ['separator', 'character'];
+}
+
+function parseSegments(
+  value: string,
+  reading: BackslashReading,
+): string[] | undefined {
+  const normalized =
+    reading === 'separator' ? value.replace(/\\/g, '/') : value;
   if (normalized.startsWith('/') || /^[a-z]:/i.test(normalized))
     return undefined;
   const segments: string[] = [];
@@ -86,20 +110,40 @@ function parseSegments(value: string): string[] | undefined {
   return segments;
 }
 
+/**
+ * `documentRoot` is the part of `value` that leads to the opened root, where
+ * the task documents are readable; null when there is no such root.
+ */
 function restricted(
   value: string,
   directory = false,
-  documentBoundary = 0,
+  documentRoot: string | null = '',
 ): boolean {
-  const segments = parseSegments(value);
+  return backslashReadings().some((reading) =>
+    restrictedIn(reading, value, directory, documentRoot),
+  );
+}
+
+function restrictedIn(
+  reading: BackslashReading,
+  value: string,
+  directory: boolean,
+  documentRoot: string | null,
+): boolean {
+  const segments = parseSegments(value, reading);
   if (!segments || !segments.length) return true;
+  const documentBoundary =
+    documentRoot === null
+      ? -1
+      : (parseSegments(documentRoot, reading)?.length ?? -1);
   const leaf = segments[segments.length - 1];
   const document =
     documentBoundary >= 0 &&
     documentBoundary + 1 < segments.length &&
     segments[documentBoundary] === '.ptah' &&
     ['specs', 'analysis', 'tmp'].includes(segments[documentBoundary + 1]) &&
-    DOCUMENT_EXTENSIONS.has(path.posix.extname(leaf));
+    DOCUMENT_EXTENSIONS.has(path.posix.extname(leaf)) &&
+    !GENERATED_TASK_DOCUMENTS.has(segments.slice(documentBoundary).join('/'));
   for (const { value: entry } of CREDENTIAL_DENY_LIST.directories) {
     const run = entry.toLowerCase().split('/');
     for (let start = 0; start + run.length <= segments.length; start++) {
@@ -151,15 +195,15 @@ export function isCanonicalRepoRelativePath(
 
 export function isRemoteRestrictedPath(
   rootRelativePath: string,
-  documentBoundary = 0,
+  documentRoot: string | null = '',
 ): boolean {
-  if (restricted(rootRelativePath, false, documentBoundary)) return true;
+  if (restricted(rootRelativePath, false, documentRoot)) return true;
   if (!rootRelativePath.includes('%')) return false;
   try {
     return restricted(
       decodeURIComponent(rootRelativePath),
       false,
-      documentBoundary,
+      documentRoot,
     );
   } catch {
     // degradation-audit: reported - a path that does not decode counts as
@@ -189,7 +233,9 @@ function isContainedRelative(relative: string): boolean {
 
 function stripPathRoot(absolutePath: string): string {
   const rootLength = path.parse(absolutePath).root.length;
-  return absolutePath.slice(rootLength).replace(/^[\\/]+/, '');
+  return absolutePath
+    .slice(rootLength)
+    .replace(process.platform === 'win32' ? /^[\\/]+/ : /^\/+/, '');
 }
 
 function relativeToRegisteredRoot(
@@ -210,12 +256,6 @@ function relativeToRegisteredRoot(
   return bestMatch;
 }
 
-function rootBoundaryIndex(prefix: string | undefined): number {
-  if (prefix === undefined) return -1;
-  const segments = parseSegments(prefix);
-  return segments ? segments.length : -1;
-}
-
 function isRestrictedRealTarget(
   realTarget: string,
   realRegisteredFolders: readonly string[],
@@ -225,23 +265,21 @@ function isRestrictedRealTarget(
   const matched = relativeToRegisteredRoot(realTarget, realRegisteredFolders);
   if (matched !== undefined) {
     if (directory && matched.relative === '') return false;
-    let boundary = 0;
+    let documentRoot: string | null = '';
     if (!directory && realRoot !== undefined) {
       const prefix = path.relative(matched.folder, canonicalPath(realRoot));
-      boundary = isContainedRelative(prefix) ? rootBoundaryIndex(prefix) : -1;
+      documentRoot = isContainedRelative(prefix) ? prefix : null;
     }
     return directory
       ? restricted(matched.relative, true)
-      : isRemoteRestrictedPath(matched.relative, boundary);
+      : isRemoteRestrictedPath(matched.relative, documentRoot);
   }
   const stripped = stripPathRoot(realTarget);
-  const boundary =
-    !directory && realRoot !== undefined
-      ? rootBoundaryIndex(stripPathRoot(realRoot))
-      : -1;
+  const documentRoot =
+    !directory && realRoot !== undefined ? stripPathRoot(realRoot) : null;
   return directory
     ? restricted(stripped, true)
-    : isRemoteRestrictedPath(stripped, boundary);
+    : isRemoteRestrictedPath(stripped, documentRoot);
 }
 
 export async function resolveRemoteRegisteredRoots(
@@ -334,7 +372,7 @@ export async function checkRemoteReadable(
         ? path.relative(root, normalized)
         : normalized;
       return {
-        relative: relative.replace(/\\/g, '/'),
+        relative,
         absolute: path.resolve(root, normalized),
       };
     });

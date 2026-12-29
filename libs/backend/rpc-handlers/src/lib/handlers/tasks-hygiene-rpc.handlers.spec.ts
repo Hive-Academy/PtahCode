@@ -331,7 +331,11 @@ it('returns remote content copies while preserving the hygiene service result', 
   const value = {
     files: [
       { path: '.env', patch: 'example-token-value' },
-      { path: 'notes.md', patch: 'example text' },
+      {
+        path: 'notes.md',
+        patch:
+          'diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -0,0 +1 @@\n+example text\n',
+      },
     ],
     truncated: false,
   };
@@ -359,12 +363,12 @@ it('hides the remote patch of a section whose rename source is a listed path', a
   const renamed = {
     path: 'notes.md',
     patch:
-      'diff --git a/.env b/notes.md\nrename from .env\nrename to notes.md\n+example text',
+      'diff --git a/.env b/notes.md\nrename from .env\nrename to notes.md\n@@ -1 +1 @@\n+example text',
   };
   const plain = {
     path: 'docs/readme.md',
     patch:
-      'diff --git a/docs/readme.md b/docs/readme.md\n--- a/docs/readme.md\n+++ b/docs/readme.md\n+example text',
+      'diff --git a/docs/readme.md b/docs/readme.md\n--- a/docs/readme.md\n+++ b/docs/readme.md\n@@ -0,0 +1 @@\n+example text',
   };
   hygiene.diff.mockResolvedValue({
     ok: true,
@@ -386,6 +390,85 @@ it('hides the remote patch of a section whose rename source is a listed path', a
     ok: true,
     files: [renamed, plain],
     truncated: false,
+  });
+});
+
+describe('remote tasks:hygieneDiff section names', () => {
+  async function remoteFile(file: { path: string; patch: string }) {
+    const { call, hygiene } = makeHarness();
+    hygiene.diff.mockResolvedValue({
+      ok: true,
+      value: { files: [file], truncated: false },
+    });
+    const invoke = () =>
+      call('tasks:hygieneDiff', { batchId: '20261206-101112' });
+    const desktop = await runWithRpcSource({ kind: 'desktop' }, invoke);
+    expect(desktop).toMatchObject({ files: [file] });
+    const remote = (await runWithRpcSource(
+      { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+      invoke,
+    )) as { files: unknown[] };
+    return remote.files[0];
+  }
+  const hidden = { path: 'notes.md', patch: '', contentHidden: true };
+  const renamed = (from: string) => ({
+    path: 'notes.md',
+    patch: `diff --git "a/x" b/notes.md\nsimilarity index 90%\nrename from ${from}\nrename to notes.md\nindex 1111111..2222222 100644\n--- ${from.replace('"', '"a/')}\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+example text\n`,
+  });
+
+  it.each([
+    ['non-ASCII bytes', '".env.caf\\303\\251"'],
+    ['a tab', '".env.a\\tb"'],
+    ['a quote', '".env.say \\"hi\\""'],
+    ['a backslash', '".ssh/a\\\\b"'],
+    ['a backslash in a restricted name', '".env.a\\\\b"'],
+  ])(
+    'hides a section whose quoted source is a restricted file: %s',
+    async (_, from) => {
+      expect(await remoteFile(renamed(from))).toEqual(hidden);
+    },
+  );
+
+  it('keeps a section whose quoted source is an ordinary file', async () => {
+    const file = renamed('"docs/caf\\303\\251 \\"1\\".md"');
+    expect(await remoteFile(file)).toEqual(file);
+  });
+
+  it.each([
+    ['no header', '+example text\n'],
+    ['an open quote', renamed('"docs/readme.md').patch],
+    ['an unknown escape', renamed('"docs/\\q.md"').patch],
+    [
+      'a missing rename target',
+      'diff --git a/a.md b/notes.md\nrename from a.md\n@@ -1 +1 @@\n+example text\n',
+    ],
+    [
+      'an unknown header line',
+      'diff --git a/notes.md b/notes.md\nexample header\n@@ -1 +1 @@\n+example text\n',
+    ],
+    [
+      'two different names without a rename',
+      'diff --git a/a.md b/notes.md\nindex 1..2 100644\n@@ -1 +1 @@\n+example text\n',
+    ],
+    [
+      'a second section',
+      'diff --git a/notes.md b/notes.md\nold mode 100644\nnew mode 100755\ndiff --git a/.env b/.env\n@@ -1 +1 @@\n+example text\n',
+    ],
+  ])('hides a section with %s', async (_, patch) => {
+    expect(await remoteFile({ path: 'notes.md', patch })).toEqual(hidden);
+  });
+
+  it.each([
+    ['deleted line', '--- a/.env'],
+    ['added line', '+++ b/.env'],
+    ['line after a carriage return', '+text\rrename from .env'],
+    ['line after a line separator', '+text\u2028--- a/.env'],
+  ])('does not read a name from the body: %s', async (_, line) => {
+    const file = {
+      path: 'my b/notes.md',
+      patch: `diff --git a/my b/notes.md b/my b/notes.md\nindex 1111111..2222222 100644\n--- a/my b/notes.md\t\n+++ b/my b/notes.md\t\n@@ -1 +1 @@\n${line}\n`,
+    };
+    expect(await remoteFile(file)).toEqual(file);
   });
 });
 

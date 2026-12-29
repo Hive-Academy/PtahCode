@@ -37,6 +37,8 @@
 
 import 'reflect-metadata';
 import type { GitDiffFileResult } from '@ptah-extension/shared';
+import { execFileSync } from 'node:child_process';
+import { closeSync, constants, openSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { tmpdir } from 'node:os';
@@ -49,6 +51,7 @@ import type {
   GitInfoService,
   WebviewManager,
 } from '@ptah-extension/vscode-core';
+import { GitFileRefusedError } from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   type MockRpcHandler,
@@ -2187,6 +2190,131 @@ describe('remote git file reads', () => {
       ),
     ).toMatchObject({ modified: { outcome: 'too-large' }, patch: null });
     expect(read).not.toHaveBeenCalled();
+  });
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'refuses a named pipe without waiting for a writer',
+    async () => {
+      const pipe = path.join(root, 'pipe.md');
+      execFileSync('mkfifo', [pipe]);
+      useReader();
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        expectDiffRefusal(
+          await Promise.race([
+            runWithRpcSource(remote, () =>
+              getHandler(
+                suite.rpc,
+                'git:diffFile',
+              )({ path: 'pipe.md', comparison: 'worktree' }),
+            ),
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve('timed out'), 2_000);
+            }),
+          ]),
+        );
+      } finally {
+        clearTimeout(timer);
+        // A short-lived writer releases a reader that is still waiting.
+        closeSync(openSync(pipe, constants.O_RDWR | constants.O_NONBLOCK));
+      }
+    },
+  );
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'still reads a link to an ordinary file inside the folder',
+    async () => {
+      await fs.symlink('notes.md', path.join(root, 'link.md'));
+      useReader();
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(
+            suite.rpc,
+            'git:diffFile',
+          )({ path: 'link.md', comparison: 'worktree' }),
+        ),
+      ).toMatchObject({ modified: { content: 'example-notes' } });
+    },
+  );
+
+  it('refuses a remote diff of the task registry but not of its neighbour', async () => {
+    const specs = path.join(root, '.ptah', 'specs');
+    await fs.mkdir(specs, { recursive: true });
+    await fs.writeFile(path.join(specs, 'registry.md'), 'example-title');
+    await fs.writeFile(path.join(specs, 'README.md'), 'example-readme');
+    useReader();
+    const diff = (kind: typeof remote | { kind: 'desktop' }, name: string) =>
+      runWithRpcSource(kind, () =>
+        getHandler(
+          suite.rpc,
+          'git:diffFile',
+        )({ path: `.ptah/specs/${name}`, comparison: 'worktree' }),
+      );
+    expectDiffRefusal(await diff(remote, 'registry.md'));
+    expect(suite.gitInfo.diffFile).not.toHaveBeenCalled();
+    expect(await diff(remote, 'README.md')).toMatchObject({
+      modified: { outcome: 'content', content: 'example-readme' },
+    });
+    suite.gitInfo.diffFile.mockClear();
+    await diff({ kind: 'desktop' }, 'registry.md');
+    expect(suite.gitInfo.diffFile).toHaveBeenCalledTimes(1);
+  });
+
+  describe('logging of a failed remote diff', () => {
+    const diff = () =>
+      runWithRpcSource(remote, () =>
+        getHandler(suite.rpc, 'git:diffFile')(request),
+      );
+    const failure = () =>
+      Object.assign(
+        new Error(`EIO: example-notes, open '${path.join(root, 'notes.md')}'`),
+        { code: 'EIO' },
+      );
+    function expectOneFixedLog() {
+      expect(suite.logger.error.mock.calls).toEqual([
+        ['[GitRpc] git:diffFile failed for a remote caller', { code: 'EIO' }],
+      ]);
+      expect(suite.logger.warn).not.toHaveBeenCalled();
+    }
+
+    it('logs an unexpected git error once without its text', async () => {
+      suite.gitInfo.diffFile.mockRejectedValue(failure());
+      expectDiffRefusal(await diff());
+      expectOneFixedLog();
+    });
+
+    it('logs an unexpected worktree read error once without its text', async () => {
+      useReader();
+      jest.spyOn(fs, 'open').mockRejectedValueOnce(failure());
+      expectDiffRefusal(await diff());
+      expectOneFixedLog();
+    });
+
+    it('names an error without a system code as unknown', async () => {
+      suite.gitInfo.diffFile.mockRejectedValue(new Error(root));
+      expectDiffRefusal(await diff());
+      expect(suite.logger.error.mock.calls).toEqual([
+        [
+          '[GitRpc] git:diffFile failed for a remote caller',
+          { code: 'unknown' },
+        ],
+      ]);
+    });
+
+    it('does not log a policy refusal as an error', async () => {
+      suite.gitInfo.diffFile.mockRejectedValueOnce(new GitFileRefusedError());
+      expectDiffRefusal(await diff());
+      useReader();
+      jest.spyOn(fs, 'open').mockImplementationOnce(async (target) => {
+        // The entry becomes a folder between the first check and the open.
+        await fs.unlink(target as string);
+        await fs.mkdir(target as string);
+        return fs.open(target, 'r');
+      });
+      expectDiffRefusal(await diff());
+      expect(suite.logger.error).not.toHaveBeenCalled();
+      expect(suite.logger.warn).not.toHaveBeenCalled();
+    });
   });
 
   it('checks the paths reported by git before returning a diff', async () => {

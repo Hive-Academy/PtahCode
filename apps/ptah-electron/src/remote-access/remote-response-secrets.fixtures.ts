@@ -1031,8 +1031,17 @@ function completions(h: SweepHarness) {
   );
 }
 const fileList = { files: ['src/save.ts'] };
-// A non-empty patch tells a served row from a hidden one.
-const hygieneFiles = { files: [{ path: 'src/save.ts', patch: '+save()' }] };
+// A non-empty patch tells a served row from a hidden one. It needs the git
+// header lines: a patch whose file name cannot be read is hidden.
+const hygieneFiles = {
+  files: [
+    {
+      path: 'src/save.ts',
+      patch:
+        'diff --git a/src/save.ts b/src/save.ts\n--- a/src/save.ts\n+++ b/src/save.ts\n@@ -0,0 +1 @@\n+save()\n',
+    },
+  ],
+};
 function context(h: SweepHarness) {
   h.register(
     handlers.ContextRpcHandlers,

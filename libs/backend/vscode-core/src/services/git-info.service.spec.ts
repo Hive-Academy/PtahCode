@@ -106,6 +106,7 @@ jest.mock('os', () => ({
 }));
 
 import {
+  GitFileRefusedError,
   GitInfoService,
   chunkPathsByLength,
   isMutatingGitCommand,
@@ -3859,6 +3860,41 @@ describe('GitInfoService literal diff paths', () => {
       expect(mockSpawn).not.toHaveBeenCalled();
     },
   );
+  it.each([
+    ['a failed index listing', [{ stdout: '', exitCode: 128 }], false],
+    [
+      'a failed name listing',
+      [
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: '', exitCode: 128 },
+      ],
+      false,
+    ],
+    [
+      'a refused rename source',
+      [
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: 'notes.txt\0', exitCode: 0 },
+        { stdout: 'R100\0.env\0notes.txt\0', exitCode: 0 },
+      ],
+      true,
+    ],
+  ])('tells a refusal from a git failure: %s', async (_, rest, refusal) => {
+    queueSpawn([{ stdout: 'blob', exitCode: 0 }, ...rest]);
+    const error = await new GitInfoService(makeLogger() as never)
+      .diffFile(
+        '/fake/workspace',
+        { path: 'notes.txt', comparison: 'worktree' },
+        makeFileReader({}),
+        options,
+      )
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error instanceof GitFileRefusedError).toBe(refusal);
+  });
   it('checks staged rename sources on both staged and worktree comparisons', async () => {
     queueSpawn([
       { stdout: 'blob', exitCode: 0 },

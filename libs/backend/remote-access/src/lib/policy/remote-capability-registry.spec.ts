@@ -242,4 +242,23 @@ describe('remote capability registry', () => {
       [...REMOTE_GUARDED_CONTENT_METHODS].sort(),
     );
   });
+
+  it('lists every method that returns fields parsed from checked files', () => {
+    expect(
+      Object.entries(REMOTE_CONTENT_CLASSIFICATION)
+        .filter(([, kind]) => kind === 'file-metadata')
+        .map(([method]) => method)
+        .sort(),
+    ).toEqual([
+      'autocomplete:agents',
+      'autocomplete:commands',
+      'tasks:board',
+      'tasks:gitReconcileReport',
+      'tasks:list',
+      'tasks:rows',
+      'tasks:sweepFinished',
+      'tasks:updateMetadata',
+      'tasks:updateStatus',
+    ]);
+  });
 });

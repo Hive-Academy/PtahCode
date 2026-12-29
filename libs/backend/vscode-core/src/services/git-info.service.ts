@@ -105,6 +105,7 @@ import {
   type GitConflictStagesResult,
 } from './git/git-operation-actions';
 import { classifyBlobBytes } from './git/git-blob-classifier';
+import { parseGitQuotedPath, parsePatchPathToken } from './git/git-patch-paths';
 import { thrownOutcome, writeOutcome } from './git/git-mutation-outcome';
 import { assertSafeRef, assertSafeRevision } from './git/git-ref-guard';
 import {
@@ -114,59 +115,6 @@ import {
 } from './git/git-change-set-numstat.reader';
 
 const literalDiffContext = new AsyncLocalStorage<boolean>();
-
-function parseGitQuotedPath(
-  input: string,
-): { value: string; nextIndex: number } | null {
-  if (!input.startsWith('"')) return null;
-  const bytes: number[] = [];
-  let i = 1;
-  while (i < input.length) {
-    const ch = input[i];
-    if (ch === '"') {
-      return {
-        value: Buffer.from(bytes).toString('utf8'),
-        nextIndex: i + 1,
-      };
-    }
-    if (ch === '\\') {
-      i++;
-      if (i >= input.length) return null;
-      const esc = input[i];
-      const simpleEscapes: Record<string, number> = {
-        a: 0x07,
-        b: 0x08,
-        t: 0x09,
-        n: 0x0a,
-        v: 0x0b,
-        f: 0x0c,
-        r: 0x0d,
-        '"': 0x22,
-        '\\': 0x5c,
-      };
-      if (esc in simpleEscapes) {
-        bytes.push(simpleEscapes[esc]);
-        i++;
-      } else if (/^[0-7]{3}/.test(input.slice(i, i + 3))) {
-        const octal = parseInt(input.slice(i, i + 3), 8);
-        if (octal > 0xff) return null;
-        bytes.push(octal);
-        i += 3;
-      } else {
-        return null;
-      }
-      continue;
-    }
-    const codePoint = input.codePointAt(i);
-    if (codePoint === undefined) return null;
-    const char = String.fromCodePoint(codePoint);
-    for (const byte of Buffer.from(char, 'utf8')) {
-      bytes.push(byte);
-    }
-    i += char.length;
-  }
-  return null;
-}
 
 /**
  * The two names of a `diff --git` line. Without quotes the line has no unique
@@ -224,17 +172,6 @@ function parseDiffGitHeader(
     rightPath = rightRest.slice(2);
   }
   return [leftPath, rightPath];
-}
-
-function parsePatchPathToken(token: string): string | null {
-  if (!token) return null;
-  if (token.startsWith('"')) {
-    const parsed = parseGitQuotedPath(token);
-    if (!parsed || parsed.nextIndex !== token.length) return null;
-    return parsed.value;
-  }
-  if (/["\\]/.test(token)) return null;
-  return token;
 }
 
 /** Working-tree status: NUL-terminated, verbatim paths, no C-quoting. */
@@ -693,6 +630,14 @@ export interface DiffFileRequest {
   comparison: GitDiffComparison;
   /** Pre-rename source path for staged renames; falls back to `path`. */
   originalPath?: string;
+}
+
+/** A remote diff refused by the file policy, as opposed to a failed read. */
+export class GitFileRefusedError extends Error {
+  constructor() {
+    super('File is not available.');
+    this.name = 'GitFileRefusedError';
+  }
 }
 
 /** Optional identity-bound reader for worktree diffs. */
@@ -2054,7 +1999,7 @@ export class GitInfoService {
     const comparison = request.comparison;
     if (options?.literalPathspecs) {
       const refuse = () => {
-        throw new Error('File is not available.');
+        throw new GitFileRefusedError();
       };
       const isCanonical = (value: string) => {
         if (!value) return false;
@@ -2099,8 +2044,9 @@ export class GitInfoService {
               ['ls-files', '-z', '--', value],
               workspacePath,
             );
+            if (entries.exitCode !== 0)
+              throw new Error('Git could not list the index entries.');
             if (
-              entries.exitCode !== 0 ||
               entries.stdout
                 .split('\0')
                 .some((entry) =>
@@ -2127,7 +2073,8 @@ export class GitInfoService {
           ],
           workspacePath,
         );
-        if (names.exitCode !== 0) refuse();
+        if (names.exitCode !== 0)
+          throw new Error('Git could not list the changed names.');
         const fields = names.stdout.split('\0');
         for (let i = 0; i < fields.length && fields[i];) {
           const status = fields[i++];
@@ -2223,13 +2170,13 @@ export class GitInfoService {
           let names: string[] = [];
           if (line.startsWith('diff --git ')) {
             const parsed = parseDiffGitHeader(line, allowed);
-            if (!parsed) throw new Error('File is not available.');
+            if (!parsed) throw new GitFileRefusedError();
             names = parsed;
           } else if (/^(rename|copy) (from|to) /.test(line)) {
             const parsed = parsePatchPathToken(
               line.replace(/^(rename|copy) (from|to) /, ''),
             );
-            if (parsed === null) throw new Error('File is not available.');
+            if (parsed === null) throw new GitFileRefusedError();
             names = [parsed];
           }
           if (
@@ -2238,7 +2185,7 @@ export class GitInfoService {
                 !allowed.has(value) || options.acceptPath?.(value) === false,
             )
           )
-            throw new Error('File is not available.');
+            throw new GitFileRefusedError();
         }
       }
       return {

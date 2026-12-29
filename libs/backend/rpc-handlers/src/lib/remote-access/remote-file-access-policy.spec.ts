@@ -431,3 +431,161 @@ describe('remote containment on a case-sensitive volume', () => {
     ).toBe(true);
   });
 });
+
+describe('backslashes in names', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const usePlatform = (value: NodeJS.Platform): void => {
+    Object.defineProperty(process, 'platform', { ...platform, value });
+  };
+  afterEach(() => {
+    if (platform) Object.defineProperty(process, 'platform', platform);
+  });
+  const posix = ['linux', 'darwin'] as const;
+  const onPosix = process.platform === 'win32' ? it.skip : it;
+
+  it.each(posix)('refuses a name listed as one segment on %s', (value) => {
+    usePlatform(value);
+    for (const name of [
+      '.env.a\\b',
+      'docs/.env.a\\b',
+      '%2eenv.a%5cb',
+      'id_rsa.old\\b',
+      '.npmrc.bak\\b',
+      // The folder is `.ptah`, but no folder below it is named `specs`.
+      '.ptah/specs\\a.md',
+    ])
+      expect([name, isRemoteRestrictedPath(name)]).toEqual([name, true]);
+  });
+
+  it.each([...posix, 'win32'] as const)(
+    'refuses a name listed when a backslash separates on %s',
+    (value) => {
+      usePlatform(value);
+      for (const name of [
+        'x\\.env',
+        '.git\\config',
+        '.ssh.old\\b',
+        'x\\..\\..',
+      ])
+        expect([name, isRemoteRestrictedPath(name)]).toEqual([name, true]);
+    },
+  );
+
+  it.each([...posix, 'win32'] as const)(
+    'allows an ordinary name with a backslash on %s',
+    (value) => {
+      usePlatform(value);
+      for (const name of ['notes\\a.md', '.ptah/specs/T/a\\b.md'])
+        expect([name, isRemoteRestrictedPath(name)]).toEqual([name, false]);
+    },
+  );
+
+  it('reads a backslash only as a separator on Windows', () => {
+    usePlatform('win32');
+    expect(isRemoteRestrictedPath('.env.a\\b')).toBe(false);
+    expect(isRemoteRestrictedPath('.ptah\\specs\\a.md')).toBe(false);
+  });
+
+  onPosix('judges a resolved file by both readings', () => {
+    for (const folders of [['/w'], []]) {
+      expect(checkRemoteOpenedFile('/w/.env.a\\b', '/w', folders)).toBe(false);
+      expect(checkRemoteOpenedFile('/w/x\\.env', '/w', folders)).toBe(false);
+      expect(checkRemoteOpenedFile('/w/notes\\a.md', '/w', folders)).toBe(true);
+      // The root is found in each reading, also when its name has a backslash.
+      const file = '/w/a\\b/.ptah/specs/T/x.md';
+      expect(checkRemoteOpenedFile(file, '/w/a\\b', folders)).toBe(true);
+      expect(checkRemoteOpenedFile(file, '/w', folders)).toBe(false);
+    }
+  });
+
+  onPosix('judges a readable file and a root by both readings', async () => {
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'backslash-policy-')),
+    );
+    try {
+      for (const name of ['.env.a\\b', 'x\\.env', 'notes\\a.md'])
+        await fs.writeFile(path.join(root, name), 'example');
+      const readable = (name: string) =>
+        checkRemoteReadable(root, [name], undefined, [root]);
+      expect(await readable('.env.a\\b')).toEqual({ ok: false });
+      expect(await readable('x\\.env')).toEqual({ ok: false });
+      expect(await readable('notes\\a.md')).toEqual({ ok: true });
+      expect(await readable(path.join(root, 'notes\\a.md'))).toEqual({
+        ok: true,
+      });
+
+      for (const [name, allowed] of [
+        ['.config/gh.a\\b', false],
+        ['x\\.ssh', false],
+        ['notes\\a', true],
+      ] as const) {
+        await fs.mkdir(path.join(root, name), { recursive: true });
+        expect([
+          name,
+          await checkRemoteRoot(path.join(root, name), [root]),
+        ]).toEqual([name, allowed]);
+      }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the generated task registry', () => {
+  it('is refused under every spelling of its path', () => {
+    for (const name of [
+      '.ptah/specs/registry.md',
+      '.ptah/specs/Registry.MD',
+      '.ptah/specs/registry.md.',
+      '.ptah/specs/./registry.md',
+      '.ptah\\specs\\registry.md',
+      '.ptah/specs/registry%2emd',
+    ])
+      expect([name, isRemoteRestrictedPath(name)]).toEqual([name, true]);
+  });
+
+  it('leaves other documents readable', () => {
+    for (const name of [
+      '.ptah/specs/README.md',
+      '.ptah/specs/registry-notes.md',
+      '.ptah/specs/TASK_2026_001/registry.md',
+      '.ptah/analysis/registry.md',
+      'docs/registry.md',
+      'registry.md',
+    ])
+      expect([name, isRemoteRestrictedPath(name)]).toEqual([name, false]);
+  });
+
+  it('is refused as a file, through a link and below a nested root', async () => {
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'registry-policy-')),
+    );
+    try {
+      for (const root of [base, path.join(base, 'nested')]) {
+        const specs = path.join(root, '.ptah', 'specs');
+        await fs.mkdir(specs, { recursive: true });
+        await fs.writeFile(path.join(specs, 'registry.md'), 'example-title');
+        await fs.writeFile(path.join(specs, 'README.md'), 'example-readme');
+        const readable = (name: string) =>
+          checkRemoteReadable(root, [name], undefined, [base]);
+        expect(await readable('.ptah/specs/registry.md')).toEqual({
+          ok: false,
+        });
+        expect(await readable('.ptah/specs/README.md')).toEqual({ ok: true });
+        try {
+          await fs.symlink(
+            path.join(specs, 'registry.md'),
+            path.join(root, 'tasks.md'),
+          );
+        } catch (error) {
+          // Windows without the link privilege.
+          if ((error as NodeJS.ErrnoException).code === 'EPERM') continue;
+          throw error;
+        }
+        expect(await readable('tasks.md')).toEqual({ ok: false });
+      }
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+});

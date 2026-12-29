@@ -35,6 +35,7 @@
  */
 
 import { injectable, inject } from 'tsyringe';
+import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { GIT_DIFF_MAX_SIDE_BYTES } from '@ptah-extension/shared';
@@ -48,7 +49,7 @@ import {
   resolveRemoteRegisteredRoots,
   REMOTE_FILE_REFUSAL_MESSAGE,
 } from '../remote-access/remote-file-access-policy';
-import { TOKENS } from '@ptah-extension/vscode-core';
+import { GitFileRefusedError, TOKENS } from '@ptah-extension/vscode-core';
 import type {
   GitInfoService,
   Logger,
@@ -830,7 +831,7 @@ export class GitRpcHandlers {
           ? await this.remoteRepositoryRoots(wsRoot)
           : null;
         if (remote && repositoryRoots === null) return refusal();
-        let readRefused = false;
+        let readFailure: { error: unknown } | undefined;
         try {
           const args = [
             wsRoot,
@@ -861,25 +862,28 @@ export class GitRpcHandlers {
                       absolutePath,
                       root,
                     );
-                  } catch {
-                    readRefused = true;
-                    throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
+                  } catch (error: unknown) {
+                    readFailure = { error };
+                    throw error;
                   }
                 },
               })
             : await this.gitInfo.diffFile(...args);
+          if (readFailure) throw readFailure.error;
           if (
             remote &&
-            (readRefused ||
-              !(await this.isRemoteGitContentAllowed(wsRoot, [
-                result.path,
-                result.originalPath,
-              ])))
+            !(await this.isRemoteGitContentAllowed(wsRoot, [
+              result.path,
+              result.originalPath,
+            ]))
           )
             return refusal();
           return result;
         } catch (error: unknown) {
-          if (remote) return refusal();
+          if (remote) {
+            this.logRemoteDiffFailure(error);
+            return refusal();
+          }
           // `GitInfoService.diffFile` rejects path traversal before spawning
           // git. Surface that as a structured read error rather than an
           // unmapped transport fault, and keep the detail in the log.
@@ -897,6 +901,24 @@ export class GitRpcHandlers {
         }
       },
     );
+  }
+
+  /**
+   * Log a failed remote diff. The error text can name private paths, so only
+   * its system code is kept. A policy refusal is a normal answer.
+   */
+  private logRemoteDiffFailure(error: unknown): void {
+    if (error instanceof GitFileRefusedError) {
+      this.logger.debug('[GitRpc] git:diffFile refused a remote read');
+      return;
+    }
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    this.logger.error('[GitRpc] git:diffFile failed for a remote caller', {
+      code:
+        typeof code === 'string' && /^[A-Z0-9_]+$/.test(code)
+          ? code
+          : 'unknown',
+    });
   }
 
   private async isRemoteGitContentAllowed(
@@ -946,7 +968,14 @@ export class GitRpcHandlers {
   ): Promise<Buffer | null | { outcome: 'too-large'; byteLength: number }> {
     let handle: fs.FileHandle;
     try {
-      handle = await fs.open(absolutePath, 'r');
+      // Without O_NONBLOCK the open of a named pipe waits for a writer, before
+      // the handle check below can refuse it. Windows has no such flag.
+      handle = await fs.open(
+        absolutePath,
+        process.platform === 'win32'
+          ? 'r'
+          : constants.O_RDONLY | constants.O_NONBLOCK,
+      );
     } catch (error) {
       const absent = (value: unknown) =>
         ['ENOENT', 'ENOTDIR'].includes(
@@ -975,10 +1004,10 @@ export class GitRpcHandlers {
         !opened.isFile() ||
         !checkRemoteOpenedFile(realTarget, realRoot, realRegistered)
       )
-        throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
+        throw new GitFileRefusedError();
       const target = await fs.stat(realTarget, { bigint: true });
       if (target.dev !== opened.dev || target.ino !== opened.ino)
-        throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
+        throw new GitFileRefusedError();
       if (opened.size > BigInt(GIT_DIFF_MAX_SIDE_BYTES))
         return { outcome: 'too-large', byteLength: Number(opened.size) };
       // Bound the read even when the file grows after the handle stat.

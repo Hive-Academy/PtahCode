@@ -19,7 +19,11 @@
 import * as path from 'node:path';
 import { remoteTaskFolderDocumentsReadable } from '../remote-access/remote-task-documents';
 import { injectable, inject } from 'tsyringe';
-import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  RpcUserError,
+  readPatchSectionPaths,
+} from '@ptah-extension/vscode-core';
 import type {
   Logger,
   RpcHandler,
@@ -67,13 +71,21 @@ import {
   REMOTE_FILE_REFUSAL_MESSAGE,
 } from '../remote-access/remote-file-access-policy';
 
-/** Every path a patch section names: its own path and any rename or copy source. */
-function hygienePatchPaths(file: { path: string; patch: string }): string[] {
-  const sources = [
-    ...file.patch.matchAll(/^(?:rename|copy) (?:from|to) (.+)$/gm),
-    ...file.patch.matchAll(/^(?:---|\+\+\+) [ab]\/(.+)$/gm),
-  ].map((match) => match[1].trim());
-  return [file.path, ...sources];
+/**
+ * Whether a remote caller may see this patch section: every name in its header
+ * must be readable and allowed. A header that cannot be read hides the section.
+ */
+function isHygienePatchAllowed(
+  root: string,
+  file: { path: string; patch: string },
+): boolean {
+  const names = file.patch ? readPatchSectionPaths(file.patch)?.names : [];
+  return (
+    names !== undefined &&
+    ![file.path, ...names].some((name) =>
+      isRemoteRestrictedPath(toRootRelative(root, name)),
+    )
+  );
 }
 
 /** Absolute paths are judged relative to the batch root, like the other filters. */
@@ -257,11 +269,9 @@ export class TasksHygieneRpcHandlers {
           ok: true as const,
           files: remote
             ? value.files.map((file) =>
-                hygienePatchPaths(file).some((name) =>
-                  isRemoteRestrictedPath(toRootRelative(root, name)),
-                )
-                  ? { ...file, patch: '', contentHidden: true as const }
-                  : file,
+                isHygienePatchAllowed(root, file)
+                  ? file
+                  : { ...file, patch: '', contentHidden: true as const },
               )
             : value.files,
           truncated: value.truncated,

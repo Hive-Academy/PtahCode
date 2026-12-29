@@ -28,7 +28,7 @@
 
 import 'reflect-metadata';
 import fsPromises from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { Logger, SentryService } from '@ptah-extension/vscode-core';
@@ -214,6 +214,323 @@ describe('AutocompleteRpcHandlers', () => {
       expect(entry).toHaveProperty(body, 'File body.');
     },
   );
+
+  describe('entries that come from a restricted file', () => {
+    const remoteSource = {
+      kind: 'remote',
+      deviceId: 'device-a',
+      clientId: 'client-a',
+    } as const;
+    let workspace: string;
+    let home: string;
+
+    beforeEach(async () => {
+      const base = await fsPromises.realpath(
+        await fsPromises.mkdtemp(join(tmpdir(), 'autocomplete-')),
+      );
+      workspace = join(base, 'workspace');
+      home = join(base, 'home');
+      await fsPromises.mkdir(workspace);
+      await fsPromises.mkdir(home);
+      jest.spyOn(os, 'homedir').mockReturnValue(home);
+    });
+    afterEach(async () => {
+      jest.restoreAllMocks();
+      await fsPromises.rm(join(workspace, '..'), {
+        recursive: true,
+        force: true,
+      });
+    });
+
+    const write = async (file: string): Promise<string> => {
+      await fsPromises.mkdir(join(file, '..'), { recursive: true });
+      await fsPromises.writeFile(file, 'text');
+      return file;
+    };
+    /** A file with a second name is refused by the shared policy. */
+    const writeRestricted = async (file: string): Promise<string> => {
+      await write(file);
+      await fsPromises.link(file, `${file}.second-name`);
+      return file;
+    };
+    const makeRemoteHarness = (
+      lookup?: jest.Mocked<AntigravityCommandLookup>,
+    ) =>
+      makeHarness(
+        undefined,
+        {
+          getWorkspaceRoot: jest.fn().mockReturnValue(workspace),
+          getWorkspaceFolders: jest.fn().mockReturnValue([workspace]),
+        },
+        lookup,
+      );
+    const remoteCall = <T>(h: Harness, method: string, params: unknown = {}) =>
+      runWithRpcSource(remoteSource, () => call<T>(h, method, params));
+    const command = (
+      name: string,
+      scope: string,
+      source: string,
+      filePath: string,
+    ) => ({
+      name,
+      description: `${name} text`,
+      scope,
+      source,
+      filePath,
+      template: 'Body',
+      argumentHint: `${name} hint`,
+      allowedTools: [`${name} tool`],
+      model: `${name} model`,
+    });
+
+    it('autocomplete:commands keeps only the name of a command, skill or user command from a restricted file', async () => {
+      const commands = [
+        {
+          name: 'compact',
+          description: 'Compact conversation',
+          scope: 'builtin',
+          source: 'builtin',
+        },
+        command(
+          'plain',
+          'project',
+          'command',
+          await write(join(workspace, '.claude/commands/plain.md')),
+        ),
+        command(
+          'linked',
+          'project',
+          'command',
+          await writeRestricted(join(workspace, '.claude/commands/linked.md')),
+        ),
+        command(
+          'declared-name',
+          'plugin',
+          'skill',
+          await writeRestricted(
+            join(workspace, '.claude/skills/skill-folder/SKILL.md'),
+          ),
+        ),
+        command(
+          'user-plain',
+          'user',
+          'command',
+          await write(join(home, '.claude/commands/user-plain.md')),
+        ),
+        command(
+          'user-linked',
+          'user',
+          'command',
+          await writeRestricted(join(home, '.claude/commands/user-linked.md')),
+        ),
+      ];
+      const before = structuredClone(commands);
+      const discovered = { success: true, commands };
+      const h = makeRemoteHarness();
+      h.commandDiscovery.searchCommands.mockResolvedValue(discovered);
+      h.handlers.register();
+
+      const result = await remoteCall<{ commands: unknown[] }>(
+        h,
+        'autocomplete:commands',
+      );
+
+      const withoutBody = (index: number) => {
+        const { template: _template, ...rest } = commands[index] as ReturnType<
+          typeof command
+        >;
+        return rest;
+      };
+      const nameOnly = (index: number, name: string) => ({
+        name,
+        description: '',
+        scope: commands[index].scope,
+        source: commands[index].source,
+        filePath: (commands[index] as { filePath: string }).filePath,
+      });
+      expect(result.commands).toStrictEqual([
+        commands[0],
+        withoutBody(1),
+        nameOnly(2, 'linked'),
+        nameOnly(3, 'skill-folder'),
+        withoutBody(4),
+        nameOnly(5, 'user-linked'),
+      ]);
+
+      expect(commands).toStrictEqual(before);
+      expect(
+        await runWithRpcSource({ kind: 'desktop' }, () =>
+          call(h, 'autocomplete:commands'),
+        ),
+      ).toBe(discovered);
+    });
+
+    it('autocomplete:agents keeps only the file name of an agent from a restricted file', async () => {
+      const agent = (name: string, scope: string, filePath: string) => ({
+        name,
+        description: `${name} text`,
+        scope,
+        filePath,
+        prompt: 'Body',
+        tools: [`${name} tool`],
+        model: `${name} model`,
+        permissionMode: 'plan',
+      });
+      const agents = [
+        agent('general', 'builtin', ''),
+        agent(
+          'plain',
+          'project',
+          await write(join(workspace, '.claude/agents/plain.md')),
+        ),
+        agent(
+          'declared-name',
+          'project',
+          await writeRestricted(join(workspace, '.claude/agents/linked.md')),
+        ),
+        agent(
+          'user-declared',
+          'user',
+          await writeRestricted(join(home, '.claude/agents/user-linked.md')),
+        ),
+      ];
+      const h = makeRemoteHarness();
+      h.agentDiscovery.searchAgents.mockResolvedValue({ agents });
+      h.handlers.register();
+
+      const result = await remoteCall<{ agents: unknown[] }>(
+        h,
+        'autocomplete:agents',
+      );
+
+      const withoutBody = (index: number) => {
+        const { prompt: _prompt, ...rest } = agents[index];
+        return rest;
+      };
+      expect(result.agents).toStrictEqual([
+        withoutBody(0),
+        withoutBody(1),
+        {
+          name: 'linked',
+          description: '',
+          scope: 'project',
+          filePath: agents[2].filePath,
+        },
+        {
+          name: 'user-linked',
+          description: '',
+          scope: 'user',
+          filePath: agents[3].filePath,
+        },
+      ]);
+    });
+
+    it.each([
+      ['autocomplete:commands', 'commands'],
+      ['autocomplete:agents', 'agents'],
+    ] as const)(
+      '%s matches the query after the filter and still fills maxResults',
+      async (method, list) => {
+        const folder = join(workspace, '.claude', list);
+        const entries = [
+          command(
+            'first',
+            'project',
+            'command',
+            await writeRestricted(join(folder, 'first.md')),
+          ),
+          command(
+            'second',
+            'project',
+            'command',
+            await write(join(folder, 'second.md')),
+          ),
+          command(
+            'third',
+            'project',
+            'command',
+            await write(join(folder, 'third.md')),
+          ),
+        ];
+        const h = makeRemoteHarness();
+        // The discovery services filter and cut the list like this.
+        const search = (request: { query: string; maxResults?: number }) =>
+          entries
+            .filter((entry) => entry.description.includes(request.query))
+            .slice(0, request.maxResults ?? 20);
+        h.commandDiscovery.searchCommands.mockImplementation(
+          async (request) => ({ commands: search(request) }),
+        );
+        h.agentDiscovery.searchAgents.mockImplementation(async (request) => ({
+          agents: search(request),
+        }));
+        h.handlers.register();
+        const names = async (params: unknown) => {
+          const result = await remoteCall<
+            Record<string, { name: string }[] | undefined>
+          >(h, method, params);
+          return result[list]?.map((entry) => entry.name);
+        };
+
+        expect(await names({ query: 'first text' })).toEqual([]);
+        expect(await names({ query: 'TEXT', maxResults: 2 })).toEqual([
+          'second',
+          'third',
+        ]);
+        expect(await names({ query: 'first' })).toEqual(['first']);
+        expect(await names({ maxResults: 1 })).toEqual(['first']);
+      },
+    );
+
+    it('hides the description of a provider template from a restricted file', async () => {
+      await write(join(workspace, '.claude/commands/plain.md'));
+      await writeRestricted(join(workspace, '.claude/commands/linked.md'));
+      await writeRestricted(join(home, '.claude/commands/user-linked.md'));
+      const template = (name: string, scope: 'project' | 'user') => ({
+        name,
+        folded: name,
+        scope,
+        description: `${name} text`,
+      });
+      const lookup: jest.Mocked<AntigravityCommandLookup> = {
+        peekAvailableCommands: jest.fn().mockReturnValue([]),
+        listTemplates: jest.fn().mockResolvedValue([
+          template('plain', 'project'),
+          template('linked', 'project'),
+          // Listed from a subfolder: the reference does not say which one.
+          template('nested', 'project'),
+          template('user-linked', 'user'),
+        ]),
+      };
+      const h = makeRemoteHarness(lookup);
+      h.handlers.register();
+      const params = { providerId: 'antigravity-cli' };
+      const described = (result: AutocompleteCommandsResult) =>
+        (result.commands ?? [])
+          .filter((entry) => entry.source === 'command')
+          .map((entry) => [entry.name, entry.description]);
+
+      expect(
+        described(await remoteCall(h, 'autocomplete:commands', params)),
+      ).toEqual([
+        ['plain', 'plain text'],
+        ['linked', ''],
+        ['nested', ''],
+        ['user-linked', ''],
+      ]);
+      expect(
+        described(
+          await remoteCall(h, 'autocomplete:commands', {
+            ...params,
+            query: 'linked text',
+          }),
+        ),
+      ).toEqual([]);
+      expect(
+        described(await call(h, 'autocomplete:commands', params)),
+      ).toContainEqual(['linked', 'linked text']);
+    });
+  });
 
   // -------------------------------------------------------------------------
   // autocomplete:agents

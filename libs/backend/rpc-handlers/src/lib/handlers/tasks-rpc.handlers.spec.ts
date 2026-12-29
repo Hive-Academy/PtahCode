@@ -33,6 +33,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import * as fsp from 'node:fs/promises';
+import fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import type {
@@ -110,6 +111,7 @@ import type {
   TaskFilterSpec,
   TaskSpecSummary,
   TasksAdoptResult,
+  TasksBoardResult,
   TasksBulkUpdateStatusResult,
   TasksBulkUpdateLabelResult,
   TasksDoctorPlanResult,
@@ -6510,5 +6512,538 @@ describe('remote tasks:doctorPlan', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('remote task rows from a restricted task.md', () => {
+  const remote = {
+    kind: 'remote',
+    deviceId: 'device-example',
+    clientId: 'client-example',
+  } as const;
+  const HIDDEN = 'TASK_2026_601';
+  const CHILD = 'TASK_2026_602';
+  const PARENT = 'TASK_2026_603';
+  let root: string;
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(tmpdir(), 'task-rows-')));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const row = (
+    id: string,
+    overrides: Partial<TaskSpecSummary> = {},
+  ): TaskSpecSummary => ({
+    id,
+    folderName: id,
+    status: 'in_progress',
+    carrierStatus: 'in_progress',
+    type: 'BUGFIX',
+    title: `Title ${id}`,
+    description: `Description ${id}`,
+    dependsOn: [],
+    labels: [`label-${id}`],
+    duplicates: [],
+    relatesTo: [],
+    created: '2026-01-01',
+    updated: '2026-01-02',
+    frontmatterValid: true,
+    validationIssues: [],
+    ...overrides,
+  });
+  const hiddenRow = (id: string) => ({
+    id,
+    folderName: id,
+    status: 'backlog',
+    type: null,
+    title: id,
+    dependsOn: [],
+    labels: [],
+    duplicates: [],
+    relatesTo: [],
+    created: null,
+    updated: null,
+    frontmatterValid: true,
+    validationIssues: [],
+    contentHidden: true,
+  });
+  const writeCarrier = (id: string, workspaceRoot = root): string => {
+    const file = path.join(workspaceRoot, '.ptah', 'specs', id, 'task.md');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, 'text');
+    return file;
+  };
+  const restrict = (file: string): void =>
+    linkSync(file, `${file}.second-name`);
+
+  /** Three tasks; the first file is restricted and is the parent of the second. */
+  const buildRows = () => {
+    restrict(writeCarrier(HIDDEN));
+    writeCarrier(CHILD);
+    writeCarrier(PARENT);
+    const rows = [
+      row(HIDDEN, { parent: PARENT }),
+      row(CHILD, {
+        parent: HIDDEN,
+        frontmatterValid: false,
+        validationIssues: [
+          {
+            field: 'parent',
+            code: 'parent_depth_exceeded',
+            message: `parent '${HIDDEN}' is itself a child of '${PARENT}'`,
+            ref: HIDDEN,
+          },
+        ],
+      }),
+      row(PARENT),
+    ];
+    const suite = buildRootSuite();
+    suite.index.list.mockResolvedValue({
+      tasks: rows,
+      excluded: [],
+      excludedCount: 0,
+      specsDirExists: true,
+    });
+    return { ...suite, rows };
+  };
+  /** A suite on `root` without any row or file. */
+  const buildRootSuite = () => {
+    const suite = buildSuite(root);
+    const call = <T>(
+      source: Parameters<typeof runWithRpcSource>[0],
+      method: string,
+      params: unknown = {},
+    ) =>
+      runWithRpcSource(source, () =>
+        getHandler(suite.rpc, method)(params),
+      ) as Promise<T>;
+    return { ...suite, call };
+  };
+  const visibleChild = () =>
+    row(CHILD, { parent: HIDDEN, frontmatterValid: true });
+
+  it('tasks:list hides every parsed field remotely and leaves the index rows unchanged', async () => {
+    const { rows, call } = buildRows();
+    const before = structuredClone(rows);
+
+    const result = await call<TasksListResult>(remote, 'tasks:list');
+    expect(result.tasks).toStrictEqual([
+      hiddenRow(HIDDEN),
+      visibleChild(),
+      rows[2],
+    ]);
+    expect(rows).toStrictEqual(before);
+
+    const desktop = await call<TasksListResult>(
+      { kind: 'desktop' },
+      'tasks:list',
+    );
+    expect(desktop.tasks).toBe(rows);
+  });
+
+  it('tasks:list filters on the rows a remote caller can see', async () => {
+    const { index, rows, call } = buildRows();
+    // The index applies the filters itself.
+    index.list.mockImplementation(async (_root: string, filters?: unknown) => ({
+      tasks: filters ? [rows[0]] : rows,
+      excluded: [],
+      excludedCount: 0,
+      specsDirExists: true,
+    }));
+    const ids = async (params: unknown) =>
+      (await call<TasksListResult>(remote, 'tasks:list', params)).tasks.map(
+        (task) => task.id,
+      );
+
+    const text = (value: string) => ({
+      filter: { ...EMPTY_TASK_FILTER, text: value },
+    });
+    expect(await ids(text(`Title ${HIDDEN}`))).toEqual([]);
+    expect(await ids(text(HIDDEN))).toEqual([HIDDEN]);
+    expect(await ids({ status: ['in_progress'] })).toEqual([CHILD, PARENT]);
+    expect(await ids({ type: ['BUGFIX'] })).toEqual([CHILD, PARENT]);
+    expect(
+      await ids({
+        status: ['done'],
+        filter: { ...EMPTY_TASK_FILTER, statuses: ['blocked'] },
+      }),
+    ).toEqual([]);
+  });
+
+  it('tasks:rows hides the same fields', async () => {
+    const { rows, call } = buildRows();
+    expect(
+      await call(remote, 'tasks:rows', {
+        folderNames: [HIDDEN, CHILD, 'TASK_2026_699'],
+      }),
+    ).toStrictEqual({
+      rows: [hiddenRow(HIDDEN), visibleChild()],
+      missing: ['TASK_2026_699'],
+    });
+    expect(
+      await call({ kind: 'desktop' }, 'tasks:rows', { folderNames: [HIDDEN] }),
+    ).toStrictEqual({ rows: [rows[0]], missing: [] });
+  });
+
+  it('tasks:board groups a hidden task without its status and hides sibling rows and exclusion reasons', async () => {
+    const { handlers, index, rows, call } = buildRows();
+    const sibling = realpathSync(
+      mkdtempSync(path.join(tmpdir(), 'task-sibling-')),
+    );
+    try {
+      restrict(writeCarrier('TASK_2026_604', sibling));
+      writeCarrier('TASK_2026_605', sibling);
+      restrict(writeCarrier('TASK_2026_606'));
+      const worktree = { path: sibling, branch: 'feat/example' };
+      const siblings = [
+        row('TASK_2026_604', { worktree }),
+        row('TASK_2026_605', { worktree }),
+      ];
+      const excluded: ExcludedTaskFolder[] = [
+        { folderName: 'TASK_2026_606', reason: 'invalid_status' },
+        { folderName: 'TASK_2026_607', reason: 'no_carrier' },
+      ];
+      index.list.mockResolvedValue({
+        tasks: rows,
+        excluded,
+        excludedCount: 2,
+        specsDirExists: true,
+      });
+      Object.assign(handlers, {
+        siblingReader: {
+          read: async (_root: string, tasks: TaskSpecSummary[]) => ({
+            tasks,
+            siblings,
+          }),
+        },
+      });
+
+      const board = await call<TasksBoardResult>(remote, 'tasks:board');
+      expect(board.columns.backlog).toStrictEqual([hiddenRow(HIDDEN)]);
+      expect(board.columns.in_progress.map((task) => task.id)).toEqual([
+        CHILD,
+        PARENT,
+      ]);
+      expect(board.siblings).toStrictEqual([
+        { ...hiddenRow('TASK_2026_604'), worktree },
+        siblings[1],
+      ]);
+      expect(board.excluded).toEqual([
+        { folderName: 'TASK_2026_606', reason: 'unreadable' },
+        { folderName: 'TASK_2026_607', reason: 'no_carrier' },
+      ]);
+      expect(board.excludedCount).toBe(2);
+
+      const desktop = await call<TasksBoardResult>(
+        { kind: 'desktop' },
+        'tasks:board',
+      );
+      expect(desktop.columns.in_progress).toHaveLength(3);
+      expect(desktop.siblings).toBe(siblings);
+      expect(desktop.excluded).toBe(excluded);
+    } finally {
+      rmSync(sibling, { recursive: true, force: true });
+    }
+  });
+
+  it('hides a task whose folder is a link that leaves the workspace', async () => {
+    const outside = realpathSync(
+      mkdtempSync(path.join(tmpdir(), 'task-outside-')),
+    );
+    try {
+      const target = path.dirname(writeCarrier(HIDDEN, outside));
+      mkdirSync(path.join(root, '.ptah', 'specs'), { recursive: true });
+      symlinkSync(
+        target,
+        path.join(root, '.ptah', 'specs', HIDDEN),
+        'junction',
+      );
+      const { rpc, index } = buildSuite(root);
+      index.list.mockResolvedValue({
+        tasks: [row(HIDDEN)],
+        excluded: [],
+        excludedCount: 0,
+        specsDirExists: true,
+      });
+      const result = (await runWithRpcSource(remote, () =>
+        getHandler(rpc, 'tasks:list')({}),
+      )) as TasksListResult;
+      expect(result.tasks).toStrictEqual([hiddenRow(HIDDEN)]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('tasks:sweepFinished does not judge a hidden task by its hidden status', async () => {
+    const { sweep, rows, call } = buildRows();
+    const params = { olderThanDays: 7, apply: false };
+    await call(remote, 'tasks:sweepFinished', params);
+    expect(sweep.sweep.mock.calls[0][1]).toStrictEqual([
+      hiddenRow(HIDDEN),
+      visibleChild(),
+      rows[2],
+    ]);
+    await call({ kind: 'desktop' }, 'tasks:sweepFinished', params);
+    expect(sweep.sweep.mock.calls[1][1]).toBe(rows);
+  });
+
+  it.each([
+    ['tasks:updateStatus', { status: 'blocked' }],
+    ['tasks:updateMetadata', { patch: { status: 'blocked' } }],
+  ] as const)(
+    '%s refuses a remote write to a restricted task.md',
+    async (method, extra) => {
+      const { writer, call } = buildRows();
+      const write =
+        method === 'tasks:updateStatus'
+          ? writer.updateStatus
+          : writer.updateMetadata;
+
+      await expect(
+        call(remote, method, { taskId: HIDDEN, ...extra }),
+      ).rejects.toThrow(REMOTE_FILE_REFUSAL_MESSAGE);
+      expect(write).not.toHaveBeenCalled();
+
+      await call(remote, method, { taskId: CHILD, ...extra });
+      await call({ kind: 'desktop' }, method, { taskId: HIDDEN, ...extra });
+      expect(write).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    ['tasks:bulkUpdateStatus', { status: 'blocked' }],
+    ['tasks:bulkUpdateLabel', { label: 'example', mode: 'add' }],
+  ] as const)(
+    '%s refuses only the restricted task for a remote caller',
+    async (method, extra) => {
+      const { writer, call } = buildRows();
+      const result = await call<TasksBulkUpdateStatusResult>(remote, method, {
+        taskIds: [HIDDEN, CHILD],
+        ...extra,
+      });
+      expect(result.results).toEqual([
+        {
+          taskId: HIDDEN,
+          ok: false,
+          error: { code: 'WRITE_FAILED', message: REMOTE_FILE_REFUSAL_MESSAGE },
+        },
+        { taskId: CHILD, ok: true },
+      ]);
+      expect(writer.updateMetadata).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  describe('a document that is a link to a file that does not exist', () => {
+    /** The real writer on the real file system. */
+    const useRealWriter = (writer: Suite['writer']): void => {
+      const fs = createMockFileSystemProvider();
+      fs.exists.mockImplementation(async (file) => existsSync(file));
+      fs.realpath.mockImplementation((file) => fsp.realpath(file));
+      fs.writeFile.mockImplementation((file, content) =>
+        fsp.writeFile(file, content),
+      );
+      const service = new TaskWriterServiceClass(
+        fs,
+        createMockLogger() as unknown as Logger,
+        new NoOpTaskIndexNotifier(),
+        new NoOpTaskFolderVisibility(),
+      );
+      writer.adoptFolder.mockImplementation(service.adoptFolder.bind(service));
+    };
+    const linkToMissing = (name: string): string => {
+      const target = path.join(root, '.env.local');
+      const file = path.join(root, '.ptah', 'specs', name);
+      mkdirSync(path.dirname(file), { recursive: true });
+      symlinkSync(path.relative(path.dirname(file), target), file, 'file');
+      return target;
+    };
+    const adopt = {
+      folderName: HIDDEN,
+      title: 'Example',
+      type: 'FEATURE',
+      status: 'backlog',
+    };
+
+    it('tasks:adopt creates nothing for a remote caller', async () => {
+      const target = linkToMissing(`${HIDDEN}/task.md`);
+      const { writer, index, call } = buildRootSuite();
+      useRealWriter(writer);
+
+      await expect(call(remote, 'tasks:adopt', adopt)).rejects.toThrow(
+        REMOTE_FILE_REFUSAL_MESSAGE,
+      );
+      expect(existsSync(target)).toBe(false);
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+
+      expect(
+        await call<TasksAdoptResult>({ kind: 'desktop' }, 'tasks:adopt', adopt),
+      ).toMatchObject({ success: true });
+    });
+
+    it('tasks:adopt still writes an absent task.md for a remote caller', async () => {
+      const file = path.join(root, '.ptah', 'specs', HIDDEN, 'task.md');
+      mkdirSync(path.dirname(file), { recursive: true });
+      const { writer, call } = buildRootSuite();
+      useRealWriter(writer);
+      expect(
+        await call<TasksAdoptResult>(remote, 'tasks:adopt', adopt),
+      ).toMatchObject({ success: true });
+      expect(existsSync(file)).toBe(true);
+    });
+
+    it('tasks:adopt refuses a restricted folder inside an open workspace', async () => {
+      const workspaceRoot = path.join(root, '.ssh');
+      mkdirSync(path.join(workspaceRoot, '.ptah', 'specs', HIDDEN), {
+        recursive: true,
+      });
+      const { writer, call } = buildRootSuite();
+      await expect(
+        call(remote, 'tasks:adopt', { ...adopt, workspaceRoot }),
+      ).rejects.toThrow(REMOTE_FILE_REFUSAL_MESSAGE);
+      expect(writer.adoptFolder).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['tasks:updateStatus', { taskId: HIDDEN, status: 'blocked' }],
+      ['tasks:updateMetadata', { taskId: HIDDEN, patch: { status: 'done' } }],
+      ['tasks:bulkUpdateStatus', { taskIds: [HIDDEN], status: 'blocked' }],
+      [
+        'tasks:bulkUpdateLabel',
+        { taskIds: [HIDDEN], label: 'example', mode: 'add' },
+      ],
+    ] as const)(
+      '%s writes nothing for a remote caller',
+      async (method, params) => {
+        linkToMissing(`${HIDDEN}/task.md`);
+        const { writer, call } = buildRootSuite();
+        const outcome = await call(remote, method, params).catch(
+          (error: unknown) => error,
+        );
+        expect(
+          outcome instanceof Error ? outcome.message : JSON.stringify(outcome),
+        ).toContain(REMOTE_FILE_REFUSAL_MESSAGE);
+        expect(writer.updateStatus).not.toHaveBeenCalled();
+        expect(writer.updateMetadata).not.toHaveBeenCalled();
+      },
+    );
+
+    it('tasks:generateRegistry does not write through a link for a remote caller', async () => {
+      linkToMissing('registry.md');
+      const { registry, call } = buildRootSuite();
+      await expect(call(remote, 'tasks:generateRegistry')).rejects.toThrow(
+        REMOTE_FILE_REFUSAL_MESSAGE,
+      );
+      expect(registry.generate).not.toHaveBeenCalled();
+      await call({ kind: 'desktop' }, 'tasks:generateRegistry');
+      expect(registry.generate).toHaveBeenCalledTimes(1);
+
+      const file = path.join(root, '.ptah', 'specs', 'registry.md');
+      rmSync(file);
+      await call(remote, 'tasks:generateRegistry');
+      writeFileSync(file, 'text');
+      await call(remote, 'tasks:generateRegistry');
+      expect(registry.generate).toHaveBeenCalledTimes(3);
+    });
+
+    it('an excluded folder keeps its reason only when task.md is truly absent', async () => {
+      linkToMissing('TASK_2026_621/task.md');
+      const outside = realpathSync(
+        mkdtempSync(path.join(tmpdir(), 'task-outside-')),
+      );
+      try {
+        // The folder is refused, and it holds no task.md.
+        symlinkSync(
+          outside,
+          path.join(root, '.ptah', 'specs', 'TASK_2026_622'),
+          'junction',
+        );
+        mkdirSync(path.join(root, '.ptah', 'specs', 'TASK_2026_623'));
+        const { index, call } = buildRootSuite();
+        const excluded: ExcludedTaskFolder[] = [
+          'TASK_2026_621',
+          'TASK_2026_622',
+          'TASK_2026_623',
+        ].map((folderName) => ({ folderName, reason: 'no_carrier' }));
+        index.list.mockResolvedValue({
+          tasks: [],
+          excluded,
+          excludedCount: 3,
+          specsDirExists: true,
+        });
+        const board = await call<TasksBoardResult>(remote, 'tasks:board');
+        expect(board.excluded.map((entry) => entry.reason)).toEqual([
+          'unreadable',
+          'no_carrier',
+          'no_carrier',
+        ]);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it.each([
+    ['tasks:list', {}],
+    ['tasks:rows', { folderNames: [HIDDEN] }],
+    ['tasks:board', {}],
+    ['tasks:doctorPlan', {}],
+  ] as const)(
+    '%s refuses a restricted folder inside an open workspace',
+    async (method, params) => {
+      const restricted = path.join(root, '.ssh');
+      mkdirSync(restricted);
+      const { rpc, index, doctor } = buildSuite(root);
+      const call = (source: Parameters<typeof runWithRpcSource>[0]) =>
+        runWithRpcSource(source, () =>
+          getHandler(rpc, method)({ ...params, workspaceRoot: restricted }),
+        );
+      await expect(call(remote)).rejects.toThrow(REMOTE_FILE_REFUSAL_MESSAGE);
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+      expect(doctor.plan).not.toHaveBeenCalled();
+      await expect(call({ kind: 'desktop' })).resolves.toBeDefined();
+    },
+  );
+
+  it('checks 2,000 tasks with a bounded number of file checks at once', async () => {
+    const rows = Array.from({ length: 2000 }, (_, index) =>
+      row(`TASK_2026_${10_000 + index}`),
+    );
+    for (const task of rows) writeCarrier(task.id);
+    const { rpc, index } = buildSuite(root);
+    index.list.mockResolvedValue({
+      tasks: rows,
+      excluded: [],
+      excludedCount: 0,
+      specsDirExists: true,
+    });
+    let active = 0;
+    let peak = 0;
+    let rootResolutions = 0;
+    const realpath = fsPromises.realpath.bind(fsPromises);
+    const spy = jest
+      .spyOn(fsPromises, 'realpath')
+      .mockImplementation(async (target) => {
+        if (String(target) === root) rootResolutions += 1;
+        active += 1;
+        peak = Math.max(peak, active);
+        try {
+          return await realpath(target);
+        } finally {
+          active -= 1;
+        }
+      });
+    try {
+      const result = (await runWithRpcSource(remote, () =>
+        getHandler(rpc, 'tasks:list')({}),
+      )) as TasksListResult;
+      expect(result.tasks).toStrictEqual(rows);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(40);
+    // The workspace is resolved per request, not per task.
+    expect(rootResolutions).toBeLessThanOrEqual(3);
   });
 });
