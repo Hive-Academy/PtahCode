@@ -114,6 +114,13 @@ export interface LaneLimitLookupRow {
    */
   readonly claudeRoute?: ClaudeAccountNamedRoute;
   readonly accountSelection?: ProviderAccountSelection;
+  /**
+   * Set when gating a resume (`resume_session_id`): `'known'` when the host
+   * holds a record for the session, `'unknown'` when it does not. A resume
+   * never reads the workspace's stored selection; an unknown resume yields
+   * no owner.
+   */
+  readonly resumeState?: 'known' | 'unknown';
 }
 
 export interface LaneLimitLookupOptions {
@@ -388,9 +395,11 @@ export class LaneLimitLookupService {
           accountRouteFingerprint: fingerprint,
         });
       }
+      if (row.resumeState === 'unknown') return undefined;
       const explicit = row.accountSelection;
       if (explicit?.kind === 'named') return undefined;
       if (
+        row.resumeState !== 'known' &&
         (!explicit || explicit.kind === 'omitted') &&
         this.accountSelections
       ) {

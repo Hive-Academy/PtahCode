@@ -1756,6 +1756,8 @@ export class AgentProcessManager {
             unrestrictedByChild: true as const,
           }),
           ...(latest.model && { model: latest.model }),
+          ...(latest.quotaOwner && { quotaOwner: latest.quotaOwner }),
+          ...laneAccountFields(latest),
           routeFacts: latest.routeFacts ?? null,
         }
       : null;

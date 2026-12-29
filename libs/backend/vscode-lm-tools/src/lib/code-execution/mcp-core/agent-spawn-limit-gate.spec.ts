@@ -413,6 +413,39 @@ describe('rowsWithSpawnModel', () => {
     ).toEqual([{ ...rows[0], accountSelection }, rows[1]]);
   });
 
+  it('forwards resume binding and owner onto the matching row only', () => {
+    const rows = [cliRow('claude'), cliRow('codex')];
+    const quotaOwner = {
+      providerId: 'anthropic',
+      identityKind: 'account' as const,
+      key: 'anthropic#account:named',
+      label: 'Named',
+    };
+    const accountBinding = { runId: 'run-1' };
+    expect(
+      rowsWithSpawnModel(
+        rows,
+        {
+          cli: 'claude',
+          resumeState: 'known',
+          quotaOwner,
+          accountBinding,
+          accountBindingId: 'run-1',
+        },
+        undefined,
+      ),
+    ).toEqual([
+      {
+        ...rows[0],
+        resumeState: 'known',
+        quotaOwner,
+        accountBinding,
+        accountBindingId: 'run-1',
+      },
+      rows[1],
+    ]);
+  });
+
   it('returns the rows unchanged without a model', () => {
     const rows = [cliRow('opencode')];
     expect(rowsWithSpawnModel(rows, { cli: 'opencode' }, undefined)).toBe(rows);

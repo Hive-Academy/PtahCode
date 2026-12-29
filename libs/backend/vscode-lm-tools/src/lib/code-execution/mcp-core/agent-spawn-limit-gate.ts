@@ -278,7 +278,20 @@ export function rowsWithSpawnModel(
   target: AgentLimitTarget,
   model: string | undefined,
 ): readonly CliDetectionResult[] {
-  if (model === undefined && target.accountSelection === undefined) return rows;
+  const hasBinding =
+    'accountBinding' in target && target.accountBinding !== undefined;
+  const hasBindingId =
+    'accountBindingId' in target && target.accountBindingId !== undefined;
+  if (
+    model === undefined &&
+    target.accountSelection === undefined &&
+    target.quotaOwner === undefined &&
+    !hasBinding &&
+    !hasBindingId &&
+    target.resumeState === undefined
+  ) {
+    return rows;
+  }
   const key = targetRowKey(target);
   const withModel = rows.map((row) =>
     targetRowKey(row) === key
@@ -288,6 +301,10 @@ export function rowsWithSpawnModel(
           ...(target.accountSelection && {
             accountSelection: target.accountSelection,
           }),
+          ...(target.quotaOwner && { quotaOwner: target.quotaOwner }),
+          ...(hasBinding && { accountBinding: target.accountBinding }),
+          ...(hasBindingId && { accountBindingId: target.accountBindingId }),
+          ...(target.resumeState && { resumeState: target.resumeState }),
         }
       : row,
   );

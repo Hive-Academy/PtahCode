@@ -22,6 +22,7 @@ import {
   formatPlanLimitRows,
   formatPlanLimitsSection,
   formatSpawnLimitBlock,
+  resolveSpawnLimitTarget,
   spawnRequestTarget,
   targetRowKey,
   unknownCause,
@@ -297,6 +298,72 @@ describe('agent limit formatter (TASK_2026_596 Batch 14)', () => {
       accountSelection,
     });
     expect(spawnRequestTarget({})).toBeUndefined();
+  });
+
+  it('resolves Claude resume targets from the session record and fails open when unknown', async () => {
+    const quotaOwner = {
+      providerId: 'anthropic',
+      identityKind: 'account' as const,
+      key: 'anthropic#account:named',
+      label: 'Named',
+    };
+    const binding = { profileId: 'p-1', runId: 'run-1' };
+    expect(
+      spawnRequestTarget(
+        { cli: 'claude', resume_session_id: 's-named' },
+        {
+          cli: 'claude',
+          quotaOwner,
+          accountBinding: binding,
+          accountBindingId: 'run-1',
+          routeFacts: null,
+        },
+      ),
+    ).toEqual({
+      cli: 'claude',
+      resumeState: 'known',
+      quotaOwner,
+      accountBinding: binding,
+      accountBindingId: 'run-1',
+    });
+
+    expect(
+      spawnRequestTarget(
+        { cli: 'claude', resume_session_id: 's-ambient' },
+        { cli: 'claude', routeFacts: null },
+      ),
+    ).toEqual({ cli: 'claude', resumeState: 'known' });
+
+    expect(
+      spawnRequestTarget(
+        {
+          cli: 'claude',
+          resume_session_id: 's-ambient',
+          accountSelection: { kind: 'named', profileId: 'p-1' },
+        },
+        { cli: 'claude', quotaOwner, routeFacts: null },
+      ),
+    ).toEqual({
+      cli: 'claude',
+      resumeState: 'known',
+      accountSelection: { kind: 'named', profileId: 'p-1' },
+    });
+
+    await expect(
+      resolveSpawnLimitTarget(
+        { cli: 'claude', resume_session_id: 's-unknown' },
+        async () => null,
+      ),
+    ).resolves.toEqual({ cli: 'claude', resumeState: 'unknown' });
+
+    await expect(
+      resolveSpawnLimitTarget(
+        { cli: 'claude', resume_session_id: 's-err' },
+        async () => {
+          throw new Error('boom');
+        },
+      ),
+    ).resolves.toEqual({ cli: 'claude', resumeState: 'unknown' });
   });
 
   it('F45 snapshots lookup timeout as unknown, never zero', () => {
