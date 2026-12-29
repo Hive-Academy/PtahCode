@@ -31,11 +31,13 @@ import {
   AppStateManager,
   ClaudeRpcService,
   injectWallClock,
+  MIN_COMMAND_ENDPOINT_MS,
 } from '@ptah-extension/core';
 import { CommandCenterStore } from '../model/command-center.store';
 import {
   type DraftSource,
   OpeningLedger,
+  presetFromSendWaitMs,
   replyExcerpt,
   type SubmitDraftResult,
   summarizeVoiceProviders,
@@ -258,20 +260,16 @@ export class CommandCenterVoiceService {
       void this.endVoice();
     });
 
-    // Follows the saved endpoint and send-wait settings, so a change applies to
-    // the next pause with no restart, even while the Command Center page is
-    // closed (this service is root-scoped and outlives the page). The applied
-    // endpoint is capped at the selected send wait, so an endpoint saved before
-    // this setting existed (up to the old 2500 ms maximum) cannot push the real
-    // total wait past the number the settings UI shows.
+    // Hands-free uses the minimum 1000 ms VAD endpoint and maps the saved
+    // send-wait setting to a Fast/Normal/Patient class-wait preset, so a
+    // live settings change applies to the next pause with no restart.
     effect(() => {
       const sendWaitMs = this.appState?.commandCenterSendWaitMs();
-      const rawEndpointMs = this.appState?.commandCenterEndpointMs();
-      if (sendWaitMs === undefined || rawEndpointMs === undefined) return;
-      const endpointMs = Math.min(rawEndpointMs, sendWaitMs);
+      if (sendWaitMs === undefined) return;
+      const preset = presetFromSendWaitMs(sendWaitMs);
       untracked(() => {
-        this.voice.setEndpointMs(endpointMs);
-        this.voice.setContinueWindowMs(Math.max(0, sendWaitMs - endpointMs));
+        this.voice.setEndpointMs(MIN_COMMAND_ENDPOINT_MS);
+        this.voice.setHandsFreePreset(preset);
       });
     });
 

@@ -15,6 +15,7 @@ import type {
 } from '../model/narration-draft';
 import type { CaptureFactories } from './pcm-capture';
 import type { AudioElementFactory } from './tts-playback-queue';
+import type { HandsFreePreset } from './turn-end';
 
 export type SubmitDraftResult =
   'empty' | 'answered' | 'refused' | 'sent' | 'failed';
@@ -73,6 +74,8 @@ export interface VoiceLoopOptions {
   readonly endpointMs?: number;
   /** Extra wait after a clip, in which more speech joins the same draft. Defaults to 2700 ms. */
   readonly continueWindowMs?: number;
+  /** Hands-free speed preset controlling class waits from pause start. Defaults to `'normal'`. */
+  readonly handsFreePreset?: HandsFreePreset;
   readonly now?: () => number;
 }
 

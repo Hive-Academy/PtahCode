@@ -1,10 +1,11 @@
 import {
-  VoiceSessionLoop,
   DEFAULT_CONTINUE_WINDOW_MS,
+  VoiceSessionLoop,
   type SubmitDraftResult,
   type VoiceLoopOptions,
   type VoiceSurfacePort,
 } from './voice-session-loop';
+import { HANDS_FREE_PRESET_WAITS } from './turn-end';
 import type {
   ClipConsent,
   SpeechConsent,
@@ -17,11 +18,7 @@ import type { VadTransition } from './vad';
 import { VoiceSurfaceStore } from '../state/voice-surface.store';
 import type { VoiceMicMode } from '../state/voice-state.types';
 import type { DraftSource } from '../model/narration-draft';
-import {
-  DEFAULT_COMMAND_ENDPOINT_MS,
-  DEFAULT_COMMAND_SEND_WAIT_MS,
-  type ClaudeRpcService,
-} from '@ptah-extension/core';
+import type { ClaudeRpcService } from '@ptah-extension/core';
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -1129,13 +1126,22 @@ describe('VoiceSessionLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledWith('خلصت الشغل دلوقتي.', 'voice');
     });
 
-    it('falls back to a continue window that matches the core default send wait of 4 s', () => {
-      // Production always calls setContinueWindowMs with the live Voice settings value;
-      // this constant is only the fallback used before that call lands. It still has to
-      // sum to the same 4 s the settings control shows as its default.
-      expect(DEFAULT_COMMAND_ENDPOINT_MS + DEFAULT_CONTINUE_WINDOW_MS).toBe(
-        DEFAULT_COMMAND_SEND_WAIT_MS,
-      );
+    it('uses the Normal class-wait table by default when continueWindowMs is unset', async () => {
+      expect(HANDS_FREE_PRESET_WAITS.normal).toEqual({
+        question: 700,
+        statement: 900,
+        none: 1400,
+        openHoldMax: 2500,
+      });
+
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests now');
+      await jest.advanceTimersByTimeAsync(1100);
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(400);
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
     });
 
     it('applies a live continue window to the real total wait, replacing the fallback', async () => {
@@ -1148,33 +1154,27 @@ describe('VoiceSessionLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
     });
 
-    it('sends a complete sentence only after the real default continue window elapses', async () => {
-      const h = createHarness('hands-free', {
-        continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
-      });
+    it('sends a complete statement at the Normal statement wait when continueWindowMs is unset', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
       await h.loop.start();
       say(h, 'a');
-      await h.transcribe('a', 'Run the tests now');
-      await jest.advanceTimersByTimeAsync(DEFAULT_CONTINUE_WINDOW_MS - 400);
-      expect(h.submitDraft).not.toHaveBeenCalled();
+      await h.transcribe('a', 'Run the tests now.');
       await jest.advanceTimersByTimeAsync(800);
-      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(200);
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now.', 'voice');
     });
 
-    it('adds the open-clause hold on top of the real default wait, not inside it', async () => {
-      const h = createHarness('hands-free', {
-        continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
-      });
+    it('holds an open clause up to the Normal hold max when continueWindowMs is unset', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'Run the tests and');
-      // Just past the real default wait: the clause is open, so it must not have sent yet.
-      await jest.advanceTimersByTimeAsync(DEFAULT_CONTINUE_WINDOW_MS + 300);
+      // Past the 1400 ms 'none' wait: the open clause must still hold until 2500 ms.
+      await jest.advanceTimersByTimeAsync(1500);
       expect(h.submitDraft).not.toHaveBeenCalled();
-      // Jump the logical clock past the open-clause hold limit; the next short recheck
-      // then forces the send.
-      h.advance(3000);
-      await jest.advanceTimersByTimeAsync(500);
+      h.advance(1100);
+      await jest.advanceTimersByTimeAsync(1100);
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and', 'voice');
     });
 
@@ -1190,14 +1190,12 @@ describe('VoiceSessionLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and.', 'voice');
     });
 
-    it('sends a manual finish immediately, without waiting for the continue window', async () => {
-      const h = createHarness('hands-free', {
-        continueWindowMs: DEFAULT_CONTINUE_WINDOW_MS,
-      });
+    it('sends a manual finish immediately, without waiting for the class wait', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
       await h.loop.start();
       say(h, 'a');
       await h.transcribe('a', 'Run the tests now');
-      // A manual finish right after the clip must not wait for the continue window.
+      // A manual finish right after the clip must not wait for the class wait.
       await expect(h.loop.finishDraft()).resolves.toBe('sent');
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
     });
@@ -1236,6 +1234,287 @@ describe('VoiceSessionLoop', () => {
       expect(h.loop['vad']['options'].silenceHangoverMs).toBe(1500);
       h.loop.setEndpointMs(10);
       expect(h.loop['vad']['options'].silenceHangoverMs).toBe(1000);
+    });
+
+    it('uses the raw tail of the last clip in draft order when clips settle out of order', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      await h.loop.start();
+      say(h, 'first');
+      say(h, 'second');
+      // Second clip (last in draft order) settles first with a trailing comma (cleaned away).
+      await h.transcribe('second', 'and the rest,');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      // First clip settles second as a completed statement. Class must come from 'second' ('open').
+      await h.transcribe('first', 'First part.');
+      // Past Normal 'statement' (900 ms) and 'none' (1400 ms): must still hold for 'open' (2500 ms).
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      h.advance(1100);
+      await jest.advanceTimersByTimeAsync(1100);
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'First part. and the rest',
+        'voice',
+      );
+    });
+
+    it('preserves the last raw trailing comma across a discarded cough in rearmAutoFinish', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests,');
+      // Cough (< 250 ms) starts and is discarded; rearmAutoFinish must keep the open-clause hold.
+      h.frame('start');
+      h.frame('discard');
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      h.advance(1100);
+      await jest.advanceTimersByTimeAsync(1100);
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests', 'voice');
+    });
+
+    it('does not auto-send at once when retryClip succeeds long after the original pause', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', null);
+      expect(h.store.draft().failedClip).toBe(true);
+      const slot = h.store.draft().segments.find((s) => s.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing failed clip');
+
+      // 10 seconds pass before the user retries the failed clip.
+      h.advance(10_000);
+      await jest.advanceTimersByTimeAsync(10_000);
+      const retried = h.loop.retryClip(slot.id);
+      await h.transcribe('a', 'Recovered after retry.');
+      await retried;
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(h.store.draft().text).toBe('Recovered after retry.');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('waits for earlier in-flight clips before classifying a finished snapshot', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      h.store.setProvider({
+        transcription: true,
+        synthesis: true,
+        stt: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'model',
+          ready: true,
+          status: 'Ready',
+        },
+        tts: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'voice',
+          ready: true,
+          status: 'Ready',
+        },
+      });
+      await h.loop.start();
+      // Clip 1 is still in flight.
+      say(h, 'first');
+      // User starts utterance 2 and pauses; snapshot runs while Clip 1 is still in flight.
+      h.frame('start');
+      jest
+        .spyOn(PcmCapture.prototype, 'snapshot')
+        .mockReturnValueOnce(clip('snap2'));
+      const pauseAt = 1000;
+      h.loop['vad']['pausedSince'] = pauseAt;
+      h.loop['pauseStartedAt'] = pauseAt;
+      h.loop['lastPauseStartedAt'] = pauseAt;
+      h.loop['startSnapshot'](pauseAt);
+      // Snapshot finishes while 'first' is still in flight: must NOT schedule class wait yet.
+      await h.transcribe('snap2', 'and also the part about');
+      expect(h.loop['autoFinishTimer']).toBeNull();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+
+      // Now 'first' settles as a question ('Where is the login').
+      // Combined draft ['Where is the login', 'and also the part about'] -> 'none' (1400 ms), NOT 'question' (700 ms).
+      await h.transcribe('first', 'Where is the login');
+      await jest.advanceTimersByTimeAsync(800);
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      h.advance(700);
+      await jest.advanceTimersByTimeAsync(700);
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'Where is the login and also the part about',
+        'voice',
+      );
+    });
+
+    it('keeps DEFAULT_CONTINUE_WINDOW_MS (2700 ms) as the scheduleAutoFinish fallback', async () => {
+      expect(DEFAULT_CONTINUE_WINDOW_MS).toBe(2700);
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Fallback check');
+      h.loop['scheduleAutoFinish']();
+      await jest.advanceTimersByTimeAsync(2600);
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(150);
+      expect(h.submitDraft).toHaveBeenCalledWith('Fallback check', 'voice');
+    });
+
+    it('treats declined snapshot consent as no snapshot and lets the clip path ask at VAD end', async () => {
+      const beforeSendClip = jest.fn(
+        async (): Promise<ClipConsent> => 'declined',
+      );
+      const h = createHarness(
+        'hands-free',
+        { continueWindowMs: undefined },
+        { beforeSendClip },
+      );
+      h.store.setProvider({
+        transcription: true,
+        synthesis: true,
+        stt: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'model',
+          ready: true,
+          status: 'Ready',
+        },
+        tts: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'voice',
+          ready: true,
+          status: 'Ready',
+        },
+      });
+      await h.loop.start();
+      h.frame('start');
+      jest
+        .spyOn(PcmCapture.prototype, 'snapshot')
+        .mockReturnValueOnce(clip('snap1'));
+      const pauseAt = 1000;
+      h.loop['vad']['pausedSince'] = pauseAt;
+      h.loop['pauseStartedAt'] = pauseAt;
+      h.loop['lastPauseStartedAt'] = pauseAt;
+      h.loop['startSnapshot'](pauseAt);
+      await flush();
+
+      // Snapshot consent declined: no RPC sent, utterance kept open, no toast, mic still listening.
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(h.rpc.call).not.toHaveBeenCalled();
+      expect(PcmCapture.prototype.discardUtterance).not.toHaveBeenCalled();
+      expect(h.loop['utteranceOpen']).toBe(true);
+      expect(h.store.micState()).toBe('hands-free-listening');
+      expect(h.store.toast()).toBeNull();
+
+      // VAD end runs the normal clip path and retains the failed clip with Retry.
+      endUtteranceClip = clip('full1');
+      h.frame('end');
+      await flush();
+      expect(beforeSendClip).toHaveBeenCalledTimes(2);
+      expect(h.rpc.call).not.toHaveBeenCalled();
+      expect(h.store.micState()).toBe('hands-free-paused');
+      expect(h.store.draft().failedClip).toBe(true);
+      expect(h.store.toast()?.tone).toBe('error');
+    });
+
+    it('schedules the send when a newer clip settled while a retried clip was in flight', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', null);
+      const slot = h.store.draft().segments.find((s) => s.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing failed clip');
+
+      // Long pause passes before Retry is clicked.
+      h.advance(10_000);
+      await jest.advanceTimersByTimeAsync(10_000);
+      const retried = h.loop.retryClip(slot.id);
+
+      // Newer clip arrives and settles first while the retry is still in flight.
+      const secondPause = 10_500;
+      h.loop['pauseStartedAt'] = secondPause;
+      h.loop['lastPauseStartedAt'] = secondPause;
+      say(h, 'b');
+      await h.transcribe('b', 'then lint the lib.');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+
+      // Now the retried clip settles: it must schedule the send with full text in draft order.
+      await h.transcribe('a', 'Run the tests');
+      await retried;
+      h.advance(1000);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'Run the tests then lint the lib.',
+        'voice',
+      );
+    });
+
+    it('schedules exactly one send when two parked clips with finished adopted snapshots resume in adjacent microtasks', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      h.store.setProvider({
+        transcription: true,
+        synthesis: true,
+        stt: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'model',
+          ready: true,
+          status: 'Ready',
+        },
+        tts: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'voice',
+          ready: true,
+          status: 'Ready',
+        },
+      });
+      await h.loop.start();
+
+      const firstSend = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => firstSend.promise);
+      say(h, 'zero');
+      await h.transcribe('zero', 'Zero.');
+      await jest.advanceTimersByTimeAsync(900);
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.loop['submitWindow'].isOpen).toBe(true);
+
+      // Two utterances finish their snapshots and get parked while firstSend is open.
+      const snapSpy = jest.spyOn(PcmCapture.prototype, 'snapshot');
+      h.frame('start');
+      snapSpy.mockReturnValueOnce(clip('snap1'));
+      h.loop['vad']['pausedSince'] = 1000;
+      h.loop['pauseStartedAt'] = 1000;
+      h.loop['lastPauseStartedAt'] = 1000;
+      h.loop['startSnapshot'](1000);
+      await h.transcribe('snap1', 'First part.');
+      endUtteranceClip = clip('park1');
+      h.frame('end');
+
+      h.advance(1100);
+      h.frame('start');
+      snapSpy.mockReturnValueOnce(clip('snap2'));
+      h.loop['vad']['pausedSince'] = 2200;
+      h.loop['pauseStartedAt'] = 2200;
+      h.loop['lastPauseStartedAt'] = 2200;
+      h.loop['startSnapshot'](2200);
+      await h.transcribe('snap2', 'Second part.');
+      endUtteranceClip = clip('park2');
+      h.frame('end');
+
+      // Resolving firstSend releases both parked clips, whose adopted snapshots resume in adjacent microtasks.
+      firstSend.resolve('sent');
+      await flush();
+      h.advance(1000);
+      await jest.advanceTimersByTimeAsync(1000);
+
+      expect(h.submitDraft).toHaveBeenCalledTimes(2);
+      expect(h.submitDraft).toHaveBeenLastCalledWith(
+        'First part. Second part.',
+        'voice',
+      );
+      // Only 'zero', 'snap1', and 'snap2' hit STT; neither parked clip re-transcribed.
+      expect(
+        h.rpc.call.mock.calls.filter(([m]) => m === 'voice:transcribe'),
+      ).toHaveLength(3);
     });
   });
 
@@ -1838,15 +2117,36 @@ describe('VoiceSessionLoop', () => {
         expect(h.store.voiceOutputState()).toBe('muted');
       });
 
-      it('sends nothing when the voice settings cannot be read', async () => {
+      it('does not mute when the voice settings cannot be read, offers Retry, and tries again on the next sentence', async () => {
+        const beforeSynthesis = jest
+          .fn<Promise<SpeechConsent>, []>()
+          .mockResolvedValueOnce('unknown')
+          .mockResolvedValueOnce({ providerId: 'local', valid: () => true });
+        const h = createHarness('hands-free', {}, { beforeSynthesis });
+        await h.loop.start();
+        await speakReply(h, 'The build passed.');
+        expect(synthesized(h)).toHaveLength(0);
+        expect(h.store.voiceOutputState()).toBe('silent');
+        expect(h.store.muted()).toBe(false);
+        expect(h.store.toast()?.message).toContain('voice settings');
+        expect(h.store.toast()?.action).toBe('retry-speech');
+
+        // Without unmuting, the next sentence tries consent again and speaks.
+        await speakReply(h, 'The tests passed.');
+        expect(beforeSynthesis).toHaveBeenCalledTimes(2);
+        expect(synthesized(h)).toHaveLength(1);
+      });
+
+      it('mutes on a declined consent without offering retry-speech', async () => {
         const beforeSynthesis = jest.fn(
-          async (): Promise<SpeechConsent> => 'unknown',
+          async (): Promise<SpeechConsent> => 'declined',
         );
         const h = createHarness('hands-free', {}, { beforeSynthesis });
         await h.loop.start();
         await speakReply(h, 'The build passed.');
         expect(synthesized(h)).toHaveLength(0);
-        expect(h.store.toast()?.message).toContain('voice settings');
+        expect(h.store.voiceOutputState()).toBe('muted');
+        expect(h.store.toast()?.action).toBeUndefined();
       });
 
       it('asks again when the host has another provider by then', async () => {

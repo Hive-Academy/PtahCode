@@ -993,50 +993,47 @@ describe('CommandCenterVoiceService', () => {
       localStorage.removeItem(COMMAND_CENTER_SEND_WAIT_MS_KEY);
     });
 
-    it('applies the saved endpoint and derives the continue window from it', async () => {
+    it('applies the 1000 ms hands-free endpoint and maps the default 4000 ms send wait to Normal', async () => {
       localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
       localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
       const setEndpointMs = jest.spyOn(
         VoiceSessionLoop.prototype,
         'setEndpointMs',
       );
-      const setContinueWindowMs = jest.spyOn(
+      const setHandsFreePreset = jest.spyOn(
         VoiceSessionLoop.prototype,
-        'setContinueWindowMs',
+        'setHandsFreePreset',
       );
       await prepare();
-      expect(setEndpointMs).toHaveBeenCalledWith(1300);
-      expect(setContinueWindowMs).toHaveBeenCalledWith(2700);
+      expect(setEndpointMs).toHaveBeenCalledWith(1000);
+      expect(setHandsFreePreset).toHaveBeenCalledWith('normal');
     });
 
-    it('caps the applied endpoint at the selected send wait, so an endpoint saved before this setting existed cannot make the real total exceed the shown value', async () => {
-      // An old saved endpoint (up to the pre-existing 2500 ms maximum) paired
-      // with the new minimum 2 s send wait.
+    it('maps <= 3000 ms to fast and > 5000 ms to patient', async () => {
       localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
-      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '2500');
-      const setEndpointMs = jest.spyOn(
+      const setHandsFreePreset = jest.spyOn(
         VoiceSessionLoop.prototype,
-        'setEndpointMs',
-      );
-      const setContinueWindowMs = jest.spyOn(
-        VoiceSessionLoop.prototype,
-        'setContinueWindowMs',
+        'setHandsFreePreset',
       );
       await prepare();
-      expect(setEndpointMs).toHaveBeenCalledWith(2000);
-      expect(setContinueWindowMs).toHaveBeenCalledWith(0);
+      expect(setHandsFreePreset).toHaveBeenCalledWith('fast');
+
+      TestBed.resetTestingModule();
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '6000');
+      setHandsFreePreset.mockClear();
+      await prepare();
+      expect(setHandsFreePreset).toHaveBeenCalledWith('patient');
     });
 
     it('applies a saved change to the next pause without a restart, even after the Command Center page is closed', async () => {
       localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
-      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
-      const setContinueWindowMs = jest.spyOn(
+      const setHandsFreePreset = jest.spyOn(
         VoiceSessionLoop.prototype,
-        'setContinueWindowMs',
+        'setHandsFreePreset',
       );
       const { h } = await prepare();
       const appState = TestBed.inject(AppStateManager);
-      setContinueWindowMs.mockClear();
+      setHandsFreePreset.mockClear();
 
       // Navigate away: the page (and its now-removed effects) is destroyed,
       // but the root-scoped service must keep following the saved setting.
@@ -1044,7 +1041,7 @@ describe('CommandCenterVoiceService', () => {
       appState.setCommandCenterSendWaitMs(8000);
       TestBed.tick();
 
-      expect(setContinueWindowMs).toHaveBeenCalledWith(6700);
+      expect(setHandsFreePreset).toHaveBeenCalledWith('patient');
     });
   });
 

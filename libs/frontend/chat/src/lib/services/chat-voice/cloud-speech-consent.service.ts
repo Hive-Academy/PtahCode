@@ -133,7 +133,7 @@ export class CloudSpeechConsentService {
   ): Promise<SpeechConsent> {
     for (let attempt = 1; attempt <= MAX_QUESTIONS; attempt++) {
       if (!scope.valid()) return 'cancelled';
-      const provider = await this.readProvider();
+      const provider = await this.readProvider(scope);
       if (!scope.valid()) return 'cancelled';
       const side = provider?.[direction];
       if (!side) return 'unknown';
@@ -144,7 +144,7 @@ export class CloudSpeechConsentService {
       if (outcome.superseded) continue;
       if (!outcome.accepted) return 'declined';
       if (outcome.asked) {
-        const current = await this.readProvider();
+        const current = await this.readProvider(scope);
         if (!scope.valid()) return 'cancelled';
         const question = current ? voicePrivacyOf(current)?.question : null;
         if (question && !this.accepted.has(question)) continue;
@@ -155,7 +155,18 @@ export class CloudSpeechConsentService {
     return 'unknown';
   }
 
-  private async readProvider(): Promise<VoiceProviderReadiness | null> {
+  private async readProvider(
+    scope: SpeechScope,
+  ): Promise<VoiceProviderReadiness | null> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!scope.valid()) return null;
+      const provider = await this.readProviderOnce();
+      if (provider) return provider;
+    }
+    return null;
+  }
+
+  private async readProviderOnce(): Promise<VoiceProviderReadiness | null> {
     try {
       const response = await this.rpc.call(
         'voice:getProviderConfig',

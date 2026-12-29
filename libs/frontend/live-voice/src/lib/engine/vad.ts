@@ -6,6 +6,14 @@ import {
 /** Every start is followed by exactly one end or discard, unless reset() is called. */
 export type VadTransition = 'start' | 'end' | 'discard' | null;
 
+/** Intra-utterance silence/resumption transitions carried alongside `VadTransition`. */
+export type VadPauseKind = 'pause' | 'resume';
+
+export interface VadPauseTransition {
+  readonly kind: VadPauseKind;
+  readonly atMs: number;
+}
+
 /** Onset confirmation time while the agent is not speaking; see `EnergyVadOptions.speechStartMs`. */
 export const DEFAULT_SPEECH_START_MS = 120;
 /**
@@ -33,6 +41,9 @@ export class EnergyVad {
   private belowSince: number | null = null;
   private dipSince: number | null = null;
   private speechSince: number | null = null;
+  private pausedSince: number | null = null;
+  private pauseDirty = false;
+  private pendingPauseTransition: VadPauseTransition | null = null;
   private lastTime = -Infinity;
 
   public constructor(options: EnergyVadOptions = {}) {
@@ -56,9 +67,40 @@ export class EnergyVad {
     this.options.silenceHangoverMs = clampCommandEndpointMs(ms);
   }
 
-  /** Loud audio has begun, but not for long enough to count as speech yet. */
+  /** Loud audio has begun (initially or after a pause), but not for long enough to confirm yet. */
   public get isOnsetPending(): boolean {
-    return this.speechSince === null && this.aboveSince !== null;
+    return (
+      (this.speechSince === null || this.pausedSince !== null) &&
+      this.aboveSince !== null
+    );
+  }
+
+  public get isPaused(): boolean {
+    return this.pausedSince !== null;
+  }
+
+  /** Active audio arrived after a pause without yet confirming a full resume onset. */
+  public get isPauseDirty(): boolean {
+    return this.pauseDirty;
+  }
+
+  public get pausedAt(): number | null {
+    return this.pausedSince;
+  }
+
+  public get speechStartedAt(): number | null {
+    return this.speechSince;
+  }
+
+  public get minUtteranceMs(): number {
+    return this.options.minUtteranceMs;
+  }
+
+  /** Returns and clears any `pause` or `resume` produced by the last `processFrame`. */
+  public consumePauseTransition(): VadPauseTransition | null {
+    const next = this.pendingPauseTransition;
+    this.pendingPauseTransition = null;
+    return next;
   }
 
   public reset(): void {
@@ -66,6 +108,9 @@ export class EnergyVad {
     this.belowSince = null;
     this.dipSince = null;
     this.speechSince = null;
+    this.pausedSince = null;
+    this.pauseDirty = false;
+    this.pendingPauseTransition = null;
     this.lastTime = -Infinity;
   }
 
@@ -74,6 +119,7 @@ export class EnergyVad {
     timeMs: number,
     playbackMode = false,
   ): VadTransition {
+    this.pendingPauseTransition = null;
     if (
       !Number.isFinite(timeMs) ||
       timeMs < this.lastTime ||
@@ -100,7 +146,21 @@ export class EnergyVad {
       this.aboveSince ??= timeMs;
       if (this.speechSince === null && timeMs - this.aboveSince >= onset) {
         this.speechSince = this.aboveSince;
+        this.pausedSince = null;
+        this.pauseDirty = false;
         return 'start';
+      }
+      if (this.pausedSince !== null) {
+        if (timeMs - this.aboveSince >= onset) {
+          this.pausedSince = null;
+          this.pauseDirty = false;
+          this.pendingPauseTransition = {
+            kind: 'resume',
+            atMs: this.aboveSince,
+          };
+        } else {
+          this.pauseDirty = true;
+        }
       }
       return null;
     }
@@ -122,7 +182,17 @@ export class EnergyVad {
       this.dipSince = null;
       this.speechSince = null;
       this.belowSince = null;
+      this.pausedSince = null;
+      this.pauseDirty = false;
       return valid ? 'end' : 'discard';
+    }
+    if (
+      this.speechSince !== null &&
+      (this.pausedSince === null || this.pauseDirty)
+    ) {
+      this.pausedSince = this.belowSince;
+      this.pauseDirty = false;
+      this.pendingPauseTransition = { kind: 'pause', atMs: this.pausedSince };
     }
     return null;
   }
