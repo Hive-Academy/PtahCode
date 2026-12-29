@@ -9,12 +9,17 @@ import { initializeSessionRuntimeIdentityLookup } from '../wiring/session-runtim
 import { createCodexChatMetadataPort } from '../wiring/codex-chat-metadata-port';
 import { SDK_TOKENS } from './tokens';
 import { CodexRuntimeCompositionError } from '../wiring/codex-runtime-composition-error';
-import { SessionMetadataStore } from '../session-metadata-store';
+import {
+  sessionQuestionCards,
+  SessionMetadataStore,
+} from '../session-metadata-store';
 import { RoutingAgentAdapter } from '../codex-app-server/routing-agent-adapter';
 import {
   CodexChatAdapter,
   type CodexChatAdapterPorts,
 } from '../codex-app-server/codex-chat-adapter';
+import type { LegacySessionControls } from '../codex-app-server/legacy-session-controls';
+import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
 
 function mockLogger(): Logger {
@@ -124,6 +129,140 @@ describe('Codex runtime composition', () => {
     expect(persistUsage).toHaveBeenCalledWith(sessionId, {});
   });
 
+  it('wires holdPageQuestions from the permission handler into the Codex adapter', () => {
+    const scope = container.createChildContainer();
+    const release = jest.fn();
+    const holdPageQuestions = jest.fn(() => release);
+    const unused = (): never => {
+      throw new Error('Unexpected call to an unused Codex adapter port');
+    };
+    scope.registerInstance(TOKENS.LOGGER, mockLogger());
+    scope.registerInstance(SDK_TOKENS.SDK_PERMISSION_HANDLER, {
+      holdPageQuestions,
+    });
+    scope.registerInstance(
+      SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+      new SessionTurnStateRegistry(),
+    );
+    scope.registerInstance(SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP, {
+      updateCodexExecution: jest.fn(async () => undefined),
+      incrementCodexMessageCount: jest.fn(async () => undefined),
+    });
+    scope.registerInstance(SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS, {
+      driver: { admit: jest.fn(async () => ({ release: jest.fn() })) },
+      logger: mockLogger(),
+      info: {
+        id: 'ptah-cli',
+        name: 'Codex',
+        vendor: 'OpenAI',
+        version: '1',
+        description: 'Native chat',
+        capabilities: {
+          streaming: true,
+          fileAttachments: true,
+          contextManagement: true,
+          sessionPersistence: true,
+          multiTurn: true,
+          codeGeneration: true,
+          imageAnalysis: true,
+          functionCalling: true,
+        },
+      },
+      checkOptions: unused,
+      profile: unused,
+      createScope: unused,
+      metadata: { save: jest.fn(async () => undefined) },
+      approvals: { register: unused, respond: unused, cancelPrompt: unused },
+      presentation: { present: unused, dismiss: unused, cancelPrompt: unused },
+      replacement: { validateReplacement: unused, failed: unused },
+      callbacks: unused,
+      publish: unused,
+    } satisfies CodexChatAdapterPorts);
+    registerCodexChatServices(scope);
+    const adapter = scope.resolve<CodexChatAdapter>(
+      SDK_TOKENS.CODEX_CHAT_ADAPTER,
+    );
+    const registeredPorts = Reflect.get(adapter, 'ports') as CodexChatAdapterPorts;
+    const unhold = registeredPorts.holdPageQuestions?.('wizard-tab');
+    expect(holdPageQuestions).toHaveBeenCalledWith('wizard-tab');
+    unhold?.();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('round-trips page question mode through the registered metadata wrapper', async () => {
+    const store = new SessionMetadataStore(createMockStateStorage(), mockLogger());
+    const lookup = await initializeSessionRuntimeIdentityLookup(store, mockLogger());
+    const sessionId = SessionId.from('66666666-6666-4666-8666-666666666666');
+    const scope = container.createChildContainer();
+    const unused = (): never => {
+      throw new Error('Unexpected call to an unused Codex adapter port');
+    };
+    scope.registerInstance(TOKENS.LOGGER, mockLogger());
+    scope.registerInstance(SDK_TOKENS.SDK_PERMISSION_HANDLER, {});
+    scope.registerInstance(
+      SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+      new SessionTurnStateRegistry(),
+    );
+    scope.registerInstance(SDK_TOKENS.SESSION_RUNTIME_IDENTITY_LOOKUP, lookup);
+    scope.registerInstance(SDK_TOKENS.CODEX_CHAT_ADAPTER_PORTS, {
+      driver: { admit: jest.fn(async () => ({ release: jest.fn() })) },
+      logger: mockLogger(),
+      info: {
+        id: 'ptah-cli',
+        name: 'Codex',
+        vendor: 'OpenAI',
+        version: '1',
+        description: 'Native chat',
+        capabilities: {
+          streaming: true,
+          fileAttachments: true,
+          contextManagement: true,
+          sessionPersistence: true,
+          multiTurn: true,
+          codeGeneration: true,
+          imageAnalysis: true,
+          functionCalling: true,
+        },
+      },
+      checkOptions: unused,
+      profile: unused,
+      createScope: unused,
+      metadata: createCodexChatMetadataPort(lookup, store),
+      approvals: { register: unused, respond: unused, cancelPrompt: unused },
+      presentation: { present: unused, dismiss: unused, cancelPrompt: unused },
+      replacement: { validateReplacement: unused, failed: unused },
+      callbacks: unused,
+      publish: unused,
+    } satisfies CodexChatAdapterPorts);
+    registerCodexChatServices(scope);
+    const adapter = scope.resolve<CodexChatAdapter>(
+      SDK_TOKENS.CODEX_CHAT_ADAPTER,
+    );
+    const registeredPorts = Reflect.get(adapter, 'ports') as CodexChatAdapterPorts;
+    const persistedIdentity = {
+      threadId: sessionId,
+      contextId: 'context',
+      processGeneration: 1,
+      normalizedHome: '/runtime',
+      workspaceId: workspace,
+      providerId: 'openai-codex',
+      profileFingerprint: 'profile',
+    };
+    try {
+      await registeredPorts.metadata.save(
+        sessionId, persistedIdentity, undefined, 'page',
+      );
+      expect(sessionQuestionCards(await store.get(sessionId))).toBe('page');
+      expect(await registeredPorts.metadata.readQuestionCards?.(sessionId)).toBe('page');
+      expect(lookup.lookup(sessionId)?.persisted?.runtime).toBe('codex-app-server');
+      await registeredPorts.metadata.save(sessionId, persistedIdentity);
+      expect(sessionQuestionCards(await store.get(sessionId))).toBe('page');
+      expect(await registeredPorts.metadata.readQuestionCards?.(sessionId)).toBe('page');
+    } finally {
+      lookup.dispose();
+    }
+  });
+
   it('persists the native adapter title through the initialized lookup', async () => {
     const store = new SessionMetadataStore(
       createMockStateStorage(),
@@ -204,6 +343,55 @@ describe('Codex runtime composition', () => {
       }
     },
   );
+
+  it('stores a user toggle of the SDK controls through the SDK adapter, resolved on use', async () => {
+    const scope = container.createChildContainer();
+    const sessionId = SessionId.from('66666666-6666-4666-8666-666666666666');
+    const recordUserPermissionLevel = jest.fn(async () => undefined);
+    const resolveAdapter = jest.fn(() => ({ recordUserPermissionLevel }));
+    scope.register(SDK_TOKENS.SDK_AGENT_ADAPTER, { useFactory: resolveAdapter });
+    registerCodexChatServices(scope);
+    scope.registerInstance(SDK_TOKENS.LEGACY_SESSION_CONTROL_PORTS, {
+      sessions: { find: () => undefined },
+      persistence: { savePermission: jest.fn(async () => undefined) },
+    });
+    const controls = scope.resolve<LegacySessionControls>(
+      SDK_TOKENS.LEGACY_SESSION_CONTROLS,
+    );
+    expect(resolveAdapter).not.toHaveBeenCalled();
+    await controls.setPermission(sessionId, 'plan', { applyTo: 'global' });
+    expect(recordUserPermissionLevel).toHaveBeenCalledWith(sessionId, 'plan');
+  });
+
+  it('reports a live level change of the SDK controls to the policy registry', async () => {
+    const scope = container.createChildContainer();
+    const sessionId = SessionId.from('66666666-6666-4666-8666-666666666666');
+    const listener = jest.fn();
+    const policies = new UnattendedSessionPolicyRegistry();
+    policies.setLevelChangeListener(listener);
+    scope.registerInstance(
+      SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+      policies,
+    );
+    registerCodexChatServices(scope);
+    scope.registerInstance(SDK_TOKENS.LEGACY_SESSION_CONTROL_PORTS, {
+      sessions: {
+        find: () => ({
+          query: { setPermissionMode: jest.fn(async () => undefined) },
+          permissionLevel: 'ask',
+          config: {},
+        }),
+      },
+      persistence: { savePermission: jest.fn(async () => undefined) },
+    });
+    await scope
+      .resolve<LegacySessionControls>(SDK_TOKENS.LEGACY_SESSION_CONTROLS)
+      .setPermission(sessionId, 'plan', {
+        applyTo: 'global',
+        source: 'live-only',
+      });
+    expect(listener.mock.calls).toEqual([[sessionId, 'plan', 'live-only']]);
+  });
 
   it('preserves host capability bindings inherited from a parent', () => {
     const parent = container.createChildContainer();

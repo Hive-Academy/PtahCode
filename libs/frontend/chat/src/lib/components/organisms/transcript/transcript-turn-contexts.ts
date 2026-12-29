@@ -1,11 +1,13 @@
 import type {
   ExecutionChatMessage,
   ExecutionNode,
+  TurnStallNotice,
 } from '@ptah-extension/shared';
 import type { AgentStatusWord } from '@ptah-extension/chat-ui';
 import {
   buildTurnContexts,
   type TurnContext,
+  type TurnGeneratingStatus,
 } from '../../../utils/turn-facts.utils';
 import type { SessionAgent } from '../../../services/session-agents/session-agent-roster';
 import {
@@ -32,7 +34,11 @@ const NO_IDS: readonly string[] = [];
 /** Agent statuses that keep their turn live (work still in flight). */
 const LIVE_AGENT_STATUSES: ReadonlySet<AgentStatusWord | null> =
   new Set<AgentStatusWord | null>([
-    'starting', 'running', 'waiting', 'queued', 'stopping',
+    'starting',
+    'running',
+    'waiting',
+    'queued',
+    'stopping',
   ]);
 
 function sameIds(a: readonly unknown[], b: readonly unknown[]): boolean {
@@ -40,6 +46,28 @@ function sameIds(a: readonly unknown[], b: readonly unknown[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
+}
+
+function sameStallNotice(
+  a: TurnStallNotice | null,
+  b: TurnStallNotice | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.reason === b.reason && a.silentMs === b.silentMs;
+}
+
+function sameGeneratingStatus(
+  a: TurnGeneratingStatus | undefined,
+  b: TurnGeneratingStatus | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.startedAt === b.startedAt &&
+    a.backgroundWorking === b.backgroundWorking &&
+    sameStallNotice(a.stallNotice, b.stallNotice)
+  );
 }
 
 /**
@@ -57,9 +85,42 @@ function sameContext(a: TurnContext, b: TurnContext): boolean {
     a.isLastAssistant === b.isLastAssistant &&
     a.hasActivity === b.hasActivity &&
     a.settledEndTs === b.settledEndTs &&
+    sameGeneratingStatus(a.generatingStatus, b.generatingStatus) &&
     sameIds(a.assistantIds, b.assistantIds) &&
     sameIds(a.messages, b.messages)
   );
+}
+
+/** Resolution of the single current assistant turn for an in-flight transcript. */
+export interface CurrentTurnResolution {
+  readonly currentTurnId: string | null;
+  readonly hasPendingAssistant: boolean;
+}
+
+/**
+ * Identifies the one current turn of an in-flight transcript.
+ *
+ * Scans from the end past any `system` messages: if the latest message is a
+ * `user` message (initial prompt or a steer with no assistant reply yet), or
+ * the transcript has no non-system messages, `hasPendingAssistant` is `true`
+ * and `currentTurnId` is `null` even when earlier assistant trees remain.
+ */
+export function resolveCurrentAssistantTurn(
+  messages: readonly ExecutionChatMessage[],
+  contexts: TurnContexts,
+): CurrentTurnResolution {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role === 'system') continue;
+    if (msg.role === 'user') {
+      return { currentTurnId: null, hasPendingAssistant: true };
+    }
+    const ctx = contexts.get(msg.id);
+    return ctx
+      ? { currentTurnId: ctx.turnId, hasPendingAssistant: false }
+      : { currentTurnId: null, hasPendingAssistant: true };
+  }
+  return { currentTurnId: null, hasPendingAssistant: true };
 }
 
 /**
@@ -70,19 +131,39 @@ function sameContext(a: TurnContext, b: TurnContext): boolean {
 export class TranscriptTurnContexts {
   private previous: TurnContexts = NO_TURN_CONTEXTS;
 
-  compute(messages: readonly ExecutionChatMessage[]): TurnContexts {
+  compute(
+    messages: readonly ExecutionChatMessage[],
+    generatingStatus?: TurnGeneratingStatus | null,
+  ): TurnContexts {
     const next = new Map(buildTurnContexts(messages));
     // An empty finalized assistant record still has a slot, but no visible
-    // answer or log. Give the first visible assistant the turn header.
+    // answer or log. Give the first visible assistant the turn header, or the
+    // first assistant when no assistant in the turn has visible content yet.
     const byId = new Map(messages.map((message) => [message.id, message]));
     for (const [id, context] of next) {
       const firstVisibleId = context.assistantIds.find((assistantId) => {
         const assistant = byId.get(assistantId);
-        return !!(assistant?.rawContent?.trim() || assistant?.streamingState?.children?.length);
+        return !!(
+          assistant?.rawContent?.trim() ||
+          assistant?.streamingState?.children?.length
+        );
       });
-      const shouldLead = id === firstVisibleId;
+      const shouldLead =
+        firstVisibleId !== undefined
+          ? id === firstVisibleId
+          : context.index === 0;
       if (context.isFirstAssistant !== shouldLead) {
         next.set(id, { ...context, isFirstAssistant: shouldLead });
+      }
+    }
+    if (generatingStatus) {
+      const { currentTurnId } = resolveCurrentAssistantTurn(messages, next);
+      if (currentTurnId !== null) {
+        for (const [id, context] of next) {
+          if (context.turnId === currentTurnId) {
+            next.set(id, { ...context, generatingStatus });
+          }
+        }
       }
     }
     if (next.size === 0) {
@@ -126,9 +207,18 @@ function agentToolCallIds(
 function spawnResultText(output: unknown): string {
   if (typeof output === 'string') return output;
   if (Array.isArray(output)) {
-    return output.map((item: unknown) =>
-      item && typeof item === 'object' && 'type' in item && item.type === 'text' &&
-      'text' in item && typeof item.text === 'string' ? item.text : '').join('\n');
+    return output
+      .map((item: unknown) =>
+        item &&
+        typeof item === 'object' &&
+        'type' in item &&
+        item.type === 'text' &&
+        'text' in item &&
+        typeof item.text === 'string'
+          ? item.text
+          : '',
+      )
+      .join('\n');
   }
   if (output && typeof output === 'object' && 'content' in output) {
     return spawnResultText(output.content);
@@ -137,9 +227,15 @@ function spawnResultText(output: unknown): string {
 }
 
 function collectCliLaneIds(node: ExecutionNode, into: string[]): void {
-  if (node.type === 'tool' && node.status === 'complete' && node.isError !== true &&
-    /(^|__)ptah_agent_spawn$/.test(node.toolName ?? '')) {
-    const id = /\*\*Agent ID:\*\*\s*(\S+)/.exec(spawnResultText(node.toolOutput))?.[1];
+  if (
+    node.type === 'tool' &&
+    node.status === 'complete' &&
+    node.isError !== true &&
+    /(^|__)ptah_agent_spawn$/.test(node.toolName ?? '')
+  ) {
+    const id = /\*\*Agent ID:\*\*\s*(\S+)/.exec(
+      spawnResultText(node.toolOutput),
+    )?.[1];
     if (id) into.push(id);
   }
   for (const child of node.children ?? []) collectCliLaneIds(child, into);
@@ -272,7 +368,12 @@ export function liveTurnIdsOf(
 ): ReadonlySet<string> {
   const live = new Set<string>(streamingTurnIds);
   for (const [turnId, agents] of turnAgents) {
-    if (agents.some((agent) => agent.kind !== 'cli' && LIVE_AGENT_STATUSES.has(agent.status))) {
+    if (
+      agents.some(
+        (agent) =>
+          agent.kind !== 'cli' && LIVE_AGENT_STATUSES.has(agent.status),
+      )
+    ) {
       live.add(turnId);
     }
   }

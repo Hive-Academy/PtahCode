@@ -1,8 +1,20 @@
 const path = require('path');
+const { prepareCache, schedulePrune } = require('./scripts/jest-cache.cjs');
 const nxPreset = require('@nx/jest/preset').default;
+
+// Nx adapters can also load presets through Devkit outside a graph build.
+const fromDevkit = module.parent?.filename?.includes(
+  `${path.sep}@nx${path.sep}devkit${path.sep}`,
+);
+const cacheDirectory =
+  !global.NX_GRAPH_CREATION && !fromDevkit
+    ? prepareCache(undefined, { jestRun: true })
+    : undefined;
+if (cacheDirectory) schedulePrune(path.dirname(cacheDirectory));
 
 module.exports = {
   ...nxPreset,
+  ...(cacheDirectory && { cacheDirectory }),
   // Jest defaults maxWorkers to (cores - 1), and Nx gives every project its own
   // jest invocation, so ONE `nx run-many -t test` took 15 workers on a 16-core
   // host and 11 GB of RSS (measured 2026-09-20: 15 `jest-worker/processChild.js`
@@ -11,8 +23,8 @@ module.exports = {
   //
   // Several agent sessions verify on the same machine, and `nx.json` runs one
   // task at a time, so 2 workers per task is the local cap. The verify lock
-  // (scripts/verify-lock.mjs) runs up to 2 checks at once, so the machine-wide
-  // ceiling is 2 x 2 workers. Measured 2026-10-26 (rpc-handlers, 176 suites,
+  // (scripts/verify-lock.mjs) defaults to 2 slots, so the default
+  // ceiling is 2 checks x 2 workers. Measured 2026-10-26 (rpc-handlers, 176 suites,
   // peak working set of the run's process tree): 2 workers 5.3 GB, 3 workers
   // 6.2 GB. With two runs active the 28 GB host had 4.6 GB free, so 3 workers
   // per run would not leave room for the Electron app. CI passes its own

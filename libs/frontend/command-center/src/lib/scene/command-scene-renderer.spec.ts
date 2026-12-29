@@ -5,6 +5,8 @@ import {
 } from './command-scene-renderer';
 import { VoiceRippleEmitter } from './command-scene-ripples';
 import { SCENE_DOTS } from './command-scene-decoration';
+import { STATE_LOOK } from './node-look';
+import { layoutScene } from './scene-layout';
 
 const root: CommandWorkNode = {
   id: 'root:r',
@@ -175,6 +177,538 @@ describe('CommandSceneRenderer', () => {
     theme: 'dark',
   });
 
+  const frameQueue = () => {
+    const pending = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    let time = 1000;
+    frame.mockImplementation((next) => {
+      pending.set(++id, next);
+      return id;
+    });
+    cancel.mockImplementation((key: number) => pending.delete(key));
+    const step = (elapsed = 30) => {
+      expect(pending.size).toBe(1);
+      const [key, next] = [...pending][0];
+      pending.delete(key);
+      time += elapsed;
+      next(time);
+    };
+    const drain = () => {
+      let frames = 0;
+      while (pending.size && frames < 50) {
+        step();
+        frames++;
+      }
+      expect(pending.size).toBe(0);
+      return frames;
+    };
+    return { step, drain };
+  };
+
+  const populated = (
+    ...states: CommandWorkNode['state'][]
+  ): SceneRenderSnapshot => {
+    const data = snapshot('idle');
+    const children = Array.from({ length: 12 }, (_, i) => ({
+      ...layout.nodes[1],
+      x: 200 + i * 10,
+      node: { ...child, id: 'c' + i, state: states[i % states.length] },
+    }));
+    return {
+      ...data,
+      layout: { ...layout, nodes: [data.layout.nodes[0], ...children] },
+      sprites: children.map(({ node }) => ({ id: node.id, image: canvas })),
+    };
+  };
+
+  it('settles twelve idle children and mixed inactive states after one paint', () => {
+    const queue = frameQueue();
+    for (const data of [
+      populated('idle'),
+      populated('idle', 'completed', 'cancelled', 'queued', 'unknown'),
+    ]) {
+      renderer.setSnapshot(data);
+      expect(queue.drain()).toBe(1);
+      expect(hasTwinkle()).toBe(false);
+    }
+  });
+
+  it.each(['listening', 'thinking', 'speaking'] as const)(
+    'wakes for %s voice and writes FPS idle on the final paint',
+    (voiceState) => {
+      const queue = frameQueue();
+      const meter = document.createElement('div');
+      renderer.setMeter(meter);
+      renderer.setSnapshot(populated('idle'));
+      expect(queue.drain()).toBe(1);
+      renderer.setVoice({ voiceState, inputLevel: 0, outputLevel: 0 });
+      queue.step(600);
+      queue.step();
+      expect(meter.textContent).toContain(' FPS');
+      context.fillRect.mockClear();
+      renderer.setVoice({ voiceState: 'idle', inputLevel: 0, outputLevel: 0 });
+      expect(queue.drain()).toBe(1);
+      expect(hasTwinkle()).toBe(false);
+      expect(meter.textContent).toBe('FPS idle');
+    },
+  );
+
+  it.each(['muted', 'stopped', 'error'] as const)(
+    'paints %s voice once on an idle scene and settles with FPS idle',
+    (voiceState) => {
+      const queue = frameQueue();
+      const meter = document.createElement('div');
+      renderer.setMeter(meter);
+      renderer.setSnapshot(populated('idle'));
+      expect(queue.drain()).toBe(1);
+      context.fillRect.mockClear();
+      context.clearRect.mockClear();
+      renderer.setVoice({ voiceState, inputLevel: 0, outputLevel: 0 });
+      expect(queue.drain()).toBe(1);
+      expect(context.clearRect).toHaveBeenCalledTimes(1);
+      expect(hasTwinkle()).toBe(false);
+      expect(meter.textContent).toBe('FPS idle');
+    },
+  );
+
+  it.each(['starting', 'running', 'awaiting input', 'failed'] as const)(
+    'wakes while one child is %s and settles after completion',
+    (state) => {
+      const queue = frameQueue();
+      const data = populated('idle');
+      renderer.setSnapshot(data);
+      expect(queue.drain()).toBe(1);
+      renderer.setSnapshot({
+        ...data,
+        layout: {
+          ...data.layout,
+          nodes: data.layout.nodes.map((entry, i) =>
+            i === 1 ? { ...entry, node: { ...entry.node, state } } : entry,
+          ),
+        },
+      });
+      queue.step();
+      queue.step();
+      expect(hasTwinkle()).toBe(true);
+      renderer.setSnapshot(populated('completed'));
+      expect(queue.drain()).toBeGreaterThan(0);
+    },
+  );
+
+  const failureScene = () => {
+    const data = populated('idle');
+    const halos = new Map(
+      data.sprites.map(({ id }) => [document.createElement('canvas'), id]),
+    );
+    const alpha = new Map<string, number>();
+    context.drawImage.mockImplementation((image: CanvasImageSource) => {
+      if (image instanceof HTMLCanvasElement) {
+        const id = halos.get(image);
+        if (id) alpha.set(id, context.globalAlpha);
+      }
+    });
+    const sprites = [...halos].map(([halo, id]) => ({
+      halo,
+      id,
+      image: canvas,
+    }));
+    const show = (
+      states: Record<string, CommandWorkNode['state']>,
+      theme: SceneRenderSnapshot['theme'] = 'dark',
+      reducedMotion = false,
+    ) =>
+      renderer.setSnapshot({
+        ...data,
+        theme,
+        reducedMotion,
+        sprites,
+        layout: {
+          ...data.layout,
+          nodes: data.layout.nodes.map((entry) => ({
+            ...entry,
+            node: { ...entry.node, state: states[entry.node.id] ?? 'idle' },
+          })),
+        },
+      });
+    return { show, alpha };
+  };
+
+  it('settles a failed child on its deadline across snapshots, theme and hover paints', () => {
+    const queue = frameQueue();
+    const { show, alpha } = failureScene();
+    show({ c0: 'failed' });
+    queue.step();
+    queue.step(8000);
+    show({ c0: 'failed' }, 'light');
+    renderer.setHoveredId('c1');
+    queue.step(1500);
+    for (let i = 0; i < 10; i++) queue.step();
+    queue.step(170);
+    alpha.clear();
+    context.fillRect.mockClear();
+    expect(queue.drain()).toBe(1);
+    expect(hasTwinkle()).toBe(false);
+    expect(alpha.get('c0')).toBe(
+      STATE_LOOK.failed.lift * STATE_LOOK.failed.reduced,
+    );
+  });
+
+  it.each(['recovers', 'leaves the scene'])(
+    'starts a fresh window when a failed node %s and returns failed',
+    (reason) => {
+      const queue = frameQueue();
+      const { show, alpha } = failureScene();
+      const steady = STATE_LOOK.failed.glow * STATE_LOOK.failed.reduced;
+      show({ c0: 'failed' });
+      queue.step();
+      queue.step(10000);
+      expect(queue.drain()).toBe(0);
+      if (reason === 'recovers') show({});
+      else renderer.setSnapshot(snapshot());
+      // Both snapshots arrive before another paint.
+      show({ c0: 'failed' });
+      queue.step();
+      expect(alpha.get('c0')).not.toBeCloseTo(steady, 6);
+      queue.step(9970);
+      expect(queue.drain()).toBe(1);
+      expect(alpha.get('c0')).toBe(steady);
+    },
+  );
+
+  it('starts the failure window on the first visible paint after a hidden failure', () => {
+    const queue = frameQueue();
+    const { show, alpha } = failureScene();
+    show({});
+    queue.step();
+    renderer.setHidden(true);
+    show({ c0: 'failed' });
+    expect(queue.drain()).toBe(0);
+    renderer.setHidden(false);
+    queue.step(60000);
+    const steady = STATE_LOOK.failed.glow * STATE_LOOK.failed.reduced;
+    expect(alpha.get('c0')).not.toBeCloseTo(steady, 6);
+    queue.step(9970);
+    expect(queue.drain()).toBe(1);
+    expect(alpha.get('c0')).toBe(steady);
+  });
+
+  it.each(['resize', 'cap'] as const)(
+    'retains the first visible failure paint across %s exclusion',
+    (reason) => {
+      const queue = frameQueue();
+      const failed: CommandWorkNode = { ...child, state: 'failed' };
+      const others = Array.from({ length: 23 }, (_, i) => ({
+        ...failed,
+        id: 'other' + i,
+      }));
+      const show = (nodes: CommandWorkNode[], width: number) => {
+        const placement = layoutScene(
+          { nodes, edges: [] },
+          { width, height: width },
+          () => ({ width: 40, height: 20 }),
+        );
+        const data = {
+          ...snapshot(),
+          layout: placement,
+          projectedFailedIds: new Set(
+            nodes.filter((n) => n.state === 'failed').map((n) => n.id),
+          ),
+        };
+        renderer.setSnapshot(data);
+        return placement;
+      };
+      const visible = [root, failed];
+      expect(
+        show(visible, 3000).nodes.some((n) => n.node.id === failed.id),
+      ).toBe(true);
+      queue.step();
+      const excluded =
+        reason === 'resize'
+          ? show(visible, 1)
+          : show([root, ...others, failed], 3000);
+      expect(excluded.nodes.some((n) => n.node.id === failed.id)).toBe(false);
+      expect(excluded.unplaced?.includes(failed.id)).toBe(reason === 'resize');
+      queue.step();
+      if (reason === 'cap') queue.step(10_000);
+      expect(queue.drain()).toBe(0);
+      show(visible, 3000);
+      queue.step(10_000);
+      expect(queue.drain()).toBe(0);
+    },
+  );
+
+  it.each(['resize', 'cap'] as const)(
+    'starts the failure window when a node that failed while excluded by %s becomes visible',
+    (reason) => {
+      const queue = frameQueue();
+      const failed: CommandWorkNode = { ...child, state: 'failed' };
+      const others = Array.from({ length: 23 }, (_, i) => ({
+        ...failed,
+        id: 'other' + i,
+      }));
+      const halo = document.createElement('canvas');
+      let failedAlpha: number | undefined;
+      context.drawImage.mockImplementation((image: CanvasImageSource) => {
+        if (image === halo) failedAlpha = context.globalAlpha;
+      });
+      const show = (nodes: CommandWorkNode[], width: number) => {
+        const placement = layoutScene(
+          { nodes, edges: [] },
+          { width, height: width },
+          () => ({ width: 40, height: 20 }),
+        );
+        renderer.setSnapshot({
+          ...snapshot(),
+          selectedId: null,
+          layout: placement,
+          sprites: placement.nodes.map(({ node }) => ({
+            id: node.id,
+            image: canvas,
+            halo: node.id === failed.id ? halo : undefined,
+          })),
+          projectedFailedIds: new Set(
+            nodes.filter((n) => n.state === 'failed').map((n) => n.id),
+          ),
+        });
+        return placement;
+      };
+      const excluded =
+        reason === 'resize'
+          ? show([root, failed], 1)
+          : show([root, ...others, failed], 3000);
+      expect(excluded.nodes.some((n) => n.node.id === failed.id)).toBe(false);
+      queue.step();
+      if (reason === 'cap') {
+        context.fillRect.mockClear();
+        queue.step(10_000);
+      }
+      expect(queue.drain()).toBe(0);
+      expect(hasTwinkle()).toBe(false);
+      const visible = show([root, failed], 3000);
+      expect(visible.nodes.some((n) => n.node.id === failed.id)).toBe(true);
+      queue.step(60_000);
+      const steady = STATE_LOOK.failed.glow * STATE_LOOK.failed.reduced;
+      expect(failedAlpha).not.toBeCloseTo(steady, 6);
+      queue.step(9970);
+      expect(queue.drain()).toBe(1);
+      expect(failedAlpha).toBe(steady);
+    },
+  );
+
+  it('resumes the remaining failure window when reduced motion turns off and stays settled past the deadline', () => {
+    const queue = frameQueue();
+    const { show, alpha } = failureScene();
+    const steady = STATE_LOOK.failed.glow * STATE_LOOK.failed.reduced;
+    show({ c0: 'failed' }, 'dark', true);
+    expect(queue.drain()).toBe(1);
+    expect(alpha.get('c0')).toBe(steady);
+    show({ c0: 'failed' }, 'dark', false);
+    queue.step(4000);
+    expect(hasTwinkle()).toBe(true);
+    expect(alpha.get('c0')).not.toBeCloseTo(steady, 6);
+    queue.step(5970);
+    alpha.clear();
+    context.fillRect.mockClear();
+    expect(queue.drain()).toBe(1);
+    expect(hasTwinkle()).toBe(false);
+    expect(alpha.get('c0')).toBe(steady);
+    show({ c1: 'failed' }, 'dark', true);
+    expect(queue.drain()).toBe(1);
+    show({ c1: 'failed' }, 'dark', false);
+    alpha.clear();
+    context.fillRect.mockClear();
+    queue.step(15_000);
+    expect(queue.drain()).toBe(0);
+    expect(hasTwinkle()).toBe(false);
+    expect(alpha.get('c1')).toBe(steady);
+  });
+
+  it('shifts the clock base when frame time moves backward without losing paint or extending failure age', () => {
+    const queue = frameQueue();
+    const { show, alpha } = failureScene();
+    const meter = document.createElement('div');
+    renderer.setMeter(meter);
+    const steady = STATE_LOOK.failed.glow * STATE_LOOK.failed.reduced;
+    show({ c0: 'failed', c1: 'running' });
+    queue.step();
+    queue.step(6000);
+    renderer.setHoveredId('c1');
+    queue.step(30);
+    context.clearRect.mockClear();
+    context.arc.mockClear();
+    context.drawImage.mockClear();
+    meter.textContent = '';
+    // Backward ambient frame (!needsPaint): must paint now with dt = 0 and preserve failure age.
+    queue.step(-5000);
+    expect(context.clearRect).toHaveBeenCalledTimes(1);
+    expect(context.arc.mock.calls.every(([, , r]) => r >= 0)).toBe(true);
+    expect(
+      context.drawImage.mock.calls.every(
+        ([, , , w, h]) =>
+          typeof w === 'number' &&
+          typeof h === 'number' &&
+          w > 0 &&
+          h > 0 &&
+          w < 500,
+      ),
+    ).toBe(true);
+    expect(meter.textContent).toBe('');
+    // Backward invalidated frame (needsPaint) during hover easing: dt must stay non-negative.
+    renderer.setHoveredId('c2');
+    context.arc.mockClear();
+    context.drawImage.mockClear();
+    queue.step(-1000);
+    expect(context.arc.mock.calls.every(([, , r]) => r >= 0)).toBe(true);
+    expect(
+      context.drawImage.mock.calls.every(
+        ([, , , w, h]) =>
+          typeof w === 'number' &&
+          typeof h === 'number' &&
+          w > 0 &&
+          h > 0 &&
+          w < 500,
+      ),
+    ).toBe(true);
+    // Meter must recover within 500 ms of the shifted clock base while hover eases out.
+    show({ c0: 'failed' });
+    for (let i = 0; i < 17; i++) queue.step(30);
+    expect(meter.textContent).toContain('33 FPS');
+    // Total elapsed failure age is 6030 + 510 = 6540 ms; 3460 ms remain.
+    queue.step(3430);
+    alpha.clear();
+    context.fillRect.mockClear();
+    expect(queue.drain()).toBe(1);
+    expect(hasTwinkle()).toBe(false);
+    expect(alpha.get('c0')).toBe(steady);
+    expect(meter.textContent).toBe('FPS idle');
+  });
+
+  it('settles staggered failures independently while another child runs', () => {
+    const queue = frameQueue();
+    const { show, alpha } = failureScene();
+    const steady = STATE_LOOK.failed.glow * STATE_LOOK.failed.reduced;
+    show({ c0: 'failed', c2: 'running' });
+    queue.step();
+    show({ c0: 'failed', c1: 'failed', c2: 'running' });
+    queue.step(5000);
+    queue.step(5000);
+    expect(alpha.get('c0')).toBe(steady);
+    expect(alpha.get('c1')).not.toBeCloseTo(steady, 6);
+    queue.step(5000);
+    queue.step();
+    expect(alpha.get('c0')).toBe(steady);
+    expect(alpha.get('c1')).toBe(steady);
+    show({ c0: 'failed', c1: 'failed' });
+    expect(queue.drain()).toBe(1);
+  });
+
+  it('paints each interaction, layout, theme, data and visibility change from idle', () => {
+    const queue = frameQueue();
+    const data = populated('idle');
+    renderer.setSnapshot(data);
+    expect(queue.drain()).toBe(1);
+    const repaint = (change: () => void) => {
+      context.clearRect.mockClear();
+      change();
+      const frames = queue.drain();
+      expect(frames).toBeGreaterThan(0);
+      expect(context.clearRect).toHaveBeenCalledTimes(frames);
+      return frames;
+    };
+    expect(repaint(() => renderer.setHoveredId('c1'))).toBeGreaterThan(1);
+    repaint(() => renderer.setHoveredId(null));
+    expect(repaint(() => renderer.setPlateHoverId('c2'))).toBeGreaterThan(1);
+    repaint(() => renderer.setFocusedId('c3'));
+    repaint(() => renderer.setPinnedId('c4'));
+    const width = canvas.width;
+    try {
+      canvas.width += 20;
+      repaint(() =>
+        renderer.setSnapshot({
+          ...data,
+          layout: {
+            ...data.layout,
+            nodes: data.layout.nodes.map((node) => ({
+              ...node,
+              x: node.x + 20,
+            })),
+          },
+        }),
+      );
+    } finally {
+      canvas.width = width;
+    }
+    repaint(() => renderer.setSnapshot({ ...data, theme: 'light' }));
+    repaint(() => renderer.setSnapshot(populated('completed')));
+    renderer.setHidden(true);
+    repaint(() => renderer.setHidden(false));
+  });
+
+  it('finishes an in-flight pulse and a queued pulse after both children complete', () => {
+    const queue = frameQueue();
+    renderer.setSnapshot(populated('idle'));
+    queue.step();
+    const data = populated('idle');
+    renderer.setSnapshot({
+      ...data,
+      layout: {
+        ...data.layout,
+        nodes: data.layout.nodes.map((entry, i) =>
+          i === 1 || i === 2
+            ? { ...entry, node: { ...entry.node, state: 'running' } }
+            : entry,
+        ),
+      },
+    });
+    queue.step();
+    renderer.setSnapshot(populated('completed'));
+    context.arc.mockClear();
+    queue.step();
+    expect(
+      context.arc.mock.calls.filter(([, , radius]) => radius === 2.6),
+    ).toHaveLength(2);
+    context.arc.mockClear();
+    queue.step(1239);
+    expect(
+      context.arc.mock.calls.some(
+        ([x, , radius]) => x === 210 && radius > 48 && radius < 49,
+      ),
+    ).toBe(true);
+    context.arc.mockClear();
+    expect(queue.drain()).toBe(1);
+    expect(
+      context.arc.mock.calls.some(([, , radius]) => radius > 48 && radius < 49),
+    ).toBe(false);
+  });
+
+  it('drops a queued delegation when its link disappears before paint', () => {
+    const queue = frameQueue();
+    renderer.setSnapshot(snapshot());
+    queue.step();
+    renderer.setSnapshot(snapshot('starting'));
+    renderer.setSnapshot({
+      ...snapshot(),
+      layout: { ...layout, nodes: [layout.nodes[0]] },
+    });
+    expect(queue.drain()).toBe(1);
+  });
+
+  it('settles immediately with reduced motion during delegation and hover', () => {
+    const queue = frameQueue();
+    renderer.setSnapshot(populated('idle'));
+    queue.step();
+    renderer.setSnapshot(populated('running'));
+    queue.step();
+    renderer.setHoveredId('c1');
+    renderer.setSnapshot({
+      ...populated('running'),
+      hoveredId: 'c1',
+      voiceState: 'speaking',
+      reducedMotion: true,
+    });
+    expect(queue.drain()).toBe(1);
+  });
+
   it.each(['completed', 'running'] as const)(
     'AC-P1/P2 bounds warm paints with 25 %s delegates',
     (state) => {
@@ -218,6 +752,7 @@ describe('CommandSceneRenderer', () => {
       });
       callback(1000);
       jest.clearAllMocks();
+      renderer.invalidate();
       callback(1100);
       expect(context.createRadialGradient).toHaveBeenCalledTimes(1);
       expect(context.createLinearGradient).not.toHaveBeenCalled();
@@ -354,24 +889,107 @@ describe('CommandSceneRenderer', () => {
     },
   );
 
-  it('limits ambient paints to one per 33ms while live work paints every frame', () => {
-    renderer.setSnapshot(snapshot());
-    for (const time of [1000, 1016, 1032, 1048, 1064, 1080]) callback(time);
-    expect(context.clearRect).toHaveBeenCalledTimes(2);
-    expect(frame).toHaveBeenCalledTimes(7);
+  it.each(['failed', 'running'] as const)(
+    'paints every second jittered 60 Hz frame with %s nodes',
+    (state) => {
+      renderer.setSnapshot(snapshot(state));
+      const times = [1000, 1016.7, 1031, 1050, 1065.6, 1083.3, 1099.1];
+      times.forEach((time, index) => {
+        callback(time);
+        expect(context.clearRect).toHaveBeenCalledTimes(
+          1 + Math.floor(index / 2),
+        );
+      });
+      expect(frame).toHaveBeenCalledTimes(times.length + 1);
+      renderer.destroy();
+    },
+  );
+
+  it('samples frequent level updates on the next capped paint', () => {
+    renderer.setSnapshot({ ...snapshot(), voiceState: 'speaking' });
+    callback(1000);
+    for (const time of [1008, 1016, 1024, 1033]) {
+      for (const outputLevel of [0.1, 0.3, 1]) {
+        renderer.setVoice({
+          voiceState: 'speaking',
+          inputLevel: 0,
+          outputLevel,
+        });
+      }
+      callback(time);
+      expect(context.clearRect).toHaveBeenCalledTimes(time === 1033 ? 2 : 1);
+    }
+    expect(context.arc).toHaveBeenCalledWith(100, 80, 48, 0, Math.PI * 2);
+    renderer.destroy();
+  });
+
+  it('paints hover on the next frame during live work', () => {
     renderer.setSnapshot(snapshot('running'));
-    for (const time of [1096, 1112, 1128]) callback(time);
-    expect(context.clearRect).toHaveBeenCalledTimes(5);
+    callback(1000);
+    renderer.setHoveredId(child.id);
+    callback(1008);
+    expect(context.clearRect).toHaveBeenCalledTimes(2);
+    renderer.destroy();
+  });
+
+  it('paints the voice state change that stops the loop on the next frame', () => {
+    const data = snapshot();
+    renderer.setSnapshot({
+      ...data,
+      voiceState: 'speaking',
+      layout: {
+        ...data.layout,
+        nodes: data.layout.nodes.filter((n) => n.kind === 'root'),
+      },
+    });
+    callback(1000);
+    renderer.setVoice({ voiceState: 'idle', inputLevel: 0, outputLevel: 0 });
+    callback(1008);
+    expect(context.clearRect).toHaveBeenCalledTimes(2);
+    expect(frame).toHaveBeenCalledTimes(2);
+    renderer.destroy();
+  });
+
+  it('skips repaints for level-only voice updates under reduced motion while repainting state changes', () => {
+    renderer.setSnapshot({
+      ...snapshot(),
+      voiceState: 'speaking',
+      reducedMotion: true,
+    });
+    callback(1000);
+    expect(frame).toHaveBeenCalledTimes(1);
+    expect(context.clearRect).toHaveBeenCalledTimes(1);
+    renderer.setVoice({
+      voiceState: 'speaking',
+      inputLevel: 0,
+      outputLevel: 1,
+    });
+    expect(frame).toHaveBeenCalledTimes(1);
+    renderer.setVoice({
+      voiceState: 'listening',
+      inputLevel: 0.8,
+      outputLevel: 0,
+    });
+    expect(frame).toHaveBeenCalledTimes(2);
+    callback(1008);
+    expect(context.clearRect).toHaveBeenCalledTimes(2);
+    expect(frame).toHaveBeenCalledTimes(2);
+    renderer.setVoice({
+      voiceState: 'listening',
+      inputLevel: 0.2,
+      outputLevel: 0,
+    });
+    expect(frame).toHaveBeenCalledTimes(2);
     renderer.destroy();
   });
 
   it.each(['stopped', 'muted', 'error'] as const)(
     'keeps the ambient frame cap while voice is %s',
     (voiceState) => {
-      renderer.setSnapshot(snapshot());
+      renderer.setSnapshot(snapshot('running'));
       renderer.setVoice({ voiceState, inputLevel: 0, outputLevel: 0 });
       for (const time of [1000, 1016, 1032, 1048, 1064, 1080]) callback(time);
-      expect(context.clearRect).toHaveBeenCalledTimes(2);
+      expect(context.clearRect).toHaveBeenCalledTimes(3);
       renderer.destroy();
     },
   );
@@ -548,20 +1166,22 @@ describe('CommandSceneRenderer', () => {
   });
 
   it('moves link dashes toward work and keeps them static for reduced motion', () => {
+    const queue = frameQueue();
     const offsets: number[] = [];
     Object.defineProperty(context, 'lineDashOffset', {
       configurable: true,
       set(value: number) {
-        offsets.push(value);
+        const dash = context.setLineDash.mock.lastCall?.[0];
+        if (dash?.[0] === 3 && dash[1] === 7) offsets.push(value);
       },
     });
-    renderer.setSnapshot(snapshot());
-    callback(1000);
-    callback(2000);
-    expect(offsets).toContain(-12);
-    expect(offsets).toContain(-24);
+    renderer.setSnapshot(snapshot('failed'));
+    queue.step();
+    offsets.length = 0;
+    queue.step(30);
+    expect(offsets[0]).toBeCloseTo(-0.36);
     expect(context.setLineDash).toHaveBeenCalledWith([3, 7]);
-    const tethered = snapshot();
+    const tethered = snapshot('failed');
     renderer.setSnapshot({
       ...tethered,
       layout: {
@@ -578,16 +1198,82 @@ describe('CommandSceneRenderer', () => {
         ],
       },
     });
-    callback(2500);
-    expect(offsets).toContain(-30);
+    queue.step(30);
+    expect(offsets).toContain(-0.72);
     expect(context.moveTo).toHaveBeenCalledWith(100, 80);
     expect(context.lineTo).toHaveBeenCalledWith(210, 120);
+    renderer.setSnapshot(snapshot());
+    offsets.length = 0;
+    queue.step();
+    expect(offsets[0]).toBe(-0.72);
+    renderer.setFocusedId(child.id);
+    queue.step(5000);
+    renderer.setHoveredId(child.id);
+    const hoverFrames = queue.drain();
+    expect(hoverFrames).toBeGreaterThan(1);
+    expect(offsets).toEqual(Array(2 + hoverFrames).fill(-0.72));
+    renderer.setSnapshot(snapshot('failed'));
+    offsets.length = 0;
+    queue.step(5000);
+    expect(offsets[0]).toBe(-0.72);
+    queue.step();
+    expect(offsets).toContain(-1.08);
     offsets.length = 0;
     renderer.setSnapshot({ ...snapshot(), reducedMotion: true });
-    callback(3000);
+    expect(queue.drain()).toBe(1);
     expect(offsets.every((offset) => offset === 0)).toBe(true);
     renderer.destroy();
     Reflect.deleteProperty(context, 'lineDashOffset');
+  });
+
+  it('advances selected ring dashes only during active paints', () => {
+    const queue = frameQueue();
+    const offsets: number[] = [];
+    Object.defineProperty(context, 'lineDashOffset', {
+      configurable: true,
+      set(value: number) {
+        const dash = context.setLineDash.mock.lastCall?.[0];
+        if (dash?.[0] === 2 && dash[1] === 6) offsets.push(value);
+      },
+    });
+    try {
+      renderer.setSnapshot(snapshot('running'));
+      queue.step();
+      queue.step();
+      expect(offsets[1] - offsets[0]).toBeCloseTo(-30 * 0.004);
+      const phase = offsets[1];
+      offsets.length = 0;
+      renderer.setSnapshot(snapshot());
+      queue.step();
+      renderer.setFocusedId(child.id);
+      queue.step(5000);
+      renderer.setHoveredId(child.id);
+      const frames = queue.drain();
+      expect(frames).toBeGreaterThan(1);
+      expect(offsets).toEqual(Array(2 + frames).fill(phase));
+    } finally {
+      Reflect.deleteProperty(context, 'lineDashOffset');
+    }
+  });
+
+  it('starts hover easing with 16 ms after a long idle gap, then uses elapsed paint time', () => {
+    const queue = frameQueue();
+    renderer.setSnapshot(snapshot());
+    queue.step();
+    const samples: number[] = [];
+    context.arc.mockImplementation((x: number, y: number, r: number) => {
+      if (x === 210 && y === 120 && r === 36) samples.push(context.globalAlpha);
+    });
+    try {
+      renderer.setHoveredId(child.id);
+      queue.step(60000);
+      queue.step(45);
+      expect(samples[0]).toBeCloseTo(1 - Math.exp(-16 / 70));
+      expect(samples[1]).toBeCloseTo(1 - Math.exp(-61 / 70));
+      expect(queue.drain()).toBeGreaterThan(0);
+    } finally {
+      context.arc.mockReset();
+    }
   });
 
   it('draws a leader when a crowded root plate clears the sphere by more than 24px', () => {
@@ -684,7 +1370,7 @@ describe('CommandSceneRenderer', () => {
       'translate3d(80px,120px,0)',
     );
     expect(anchor.style.transform).toBe('translate3d(210px,120px,0)');
-    expect(frame).toHaveBeenCalledTimes(2);
+    expect(frame).toHaveBeenCalledTimes(1);
     renderer.setCardAnchor(anchor, null);
     expect(anchor.style.transform).toBe('');
     renderer.destroy();
@@ -1150,7 +1836,7 @@ describe('CommandSceneRenderer', () => {
   });
 
   it('reuses the backdrop and paints twinkle only after the ambient cap', () => {
-    renderer.setSnapshot(snapshot());
+    renderer.setSnapshot(snapshot('running'));
     callback(1000);
     expect(hasTwinkle()).toBe(true);
     context.fillRect.mockClear();

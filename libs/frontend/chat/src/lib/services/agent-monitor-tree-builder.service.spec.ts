@@ -325,6 +325,66 @@ describe('AgentMonitorTreeBuilderService', () => {
       });
     });
 
+    function thinkingDelta(blockIndex: number, timestamp: number): FlatStreamEventUnion {
+      return event({
+        id: `th${blockIndex}`,
+        eventType: 'thinking_delta',
+        messageId: 'msg-1',
+        blockIndex,
+        delta: `thought ${blockIndex}`,
+        timestamp,
+      });
+    }
+
+    it('keeps thinking and text between the tools they arrived between', () => {
+      const tree = service.buildTree('order', [
+        messageStart('m1', 'msg-1', 1000),
+        thinkingDelta(0, 1000),
+        toolStart('ts1', 'msg-1', 'tc-1', 'Read', 2000),
+        thinkingDelta(1, 3000),
+        toolStart('ts2', 'msg-1', 'tc-2', 'Bash', 4000),
+        event({ ...textDelta('t0', 'msg-1', 0, 'done'), timestamp: 5000 }),
+      ]);
+      expect(tree.map((n) => n.id)).toEqual([
+        'msg-1-thinking-0',
+        'ts1',
+        'msg-1-thinking-1',
+        'ts2',
+        'msg-1-text-0',
+      ]);
+    });
+
+    it('falls back to arrival order when a replay gives every event one timestamp', () => {
+      const tree = service.buildTree('replay', [
+        messageStart('m1', 'msg-1', 1000),
+        toolStart('ts1', 'msg-1', 'tc-1', 'Read', 1000),
+        thinkingDelta(0, 1000),
+        toolStart('ts2', 'msg-1', 'tc-2', 'Bash', 1000),
+      ]);
+      expect(tree.map((n) => n.id)).toEqual(['ts1', 'msg-1-thinking-0', 'ts2']);
+    });
+
+    it('replaces a tool row when its start is sent again', () => {
+      const events = [
+        messageStart('m1', 'msg-1', 1000),
+        toolStart('ts1', 'msg-1', 'tc-1', 'Tool', 1100),
+        toolStart('ts2', 'msg-1', 'tc-2', 'Read', 1100),
+      ];
+      service.buildTree('update', events);
+      const tree = service.buildTree('update', [
+        ...events,
+        event({
+          ...toolStart('ts1', 'msg-1', 'tc-1', 'Bash', 1100),
+          toolInput: { command: 'pwd' },
+        }),
+      ]);
+      expect(tree.map((n) => [n.id, n.toolName])).toEqual([
+        ['ts1', 'Bash'],
+        ['ts2', 'Read'],
+      ]);
+      expect(tree[0].toolInput).toEqual({ command: 'pwd' });
+    });
+
     it('parses each finished tool input once across assemblies', () => {
       const events = nestedRun();
       service.buildTree('parse-once', events);
@@ -462,6 +522,20 @@ describe('AgentMonitorTreeBuilderService', () => {
       ]);
       expect(tree).toHaveLength(1);
       expect(tree[0].toolOutput).toBe('src/a.ts\nsrc/b.ts');
+    });
+
+    it('derives the complete large tool result from the segment', () => {
+      const content = 'ptah_inspect 🧪\n'.repeat(4000);
+      const tree = service.buildTreeFromSegments('agent-1', [
+        {
+          type: 'tool-call',
+          toolCallId: 'call',
+          toolName: 'ptah_inspect',
+          content: '',
+        },
+        { type: 'tool-result', toolCallId: 'call', content },
+      ]);
+      expect(tree[0].toolOutput).toBe(content);
     });
 
     it('pairs a tool-call with a tool-result by toolCallId', () => {

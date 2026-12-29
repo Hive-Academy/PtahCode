@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LaneOutcomeRowSchema } from '../lane-outcome.schema';
+import { LaneOutcomeRecordSchema } from '../lane-outcome.schema';
 import type { OutcomeWriteOp } from './outcome-write-pipeline';
 
 const ReportSchema = z.object({
@@ -12,8 +12,8 @@ const ReportSchema = z.object({
 
 export const OutcomeWriteOpSchema: z.ZodType<OutcomeWriteOp> =
   z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('lane-completion'), row: LaneOutcomeRowSchema }),
-    z.object({ kind: z.literal('subagent-stop'), row: LaneOutcomeRowSchema }),
+    z.object({ kind: z.literal('lane-completion'), row: LaneOutcomeRecordSchema }),
+    z.object({ kind: z.literal('subagent-stop'), row: LaneOutcomeRecordSchema }),
     z.object({ kind: z.literal('budget-stop'), runId: z.string().min(1) }),
     z.object({
       kind: z.literal('deliverables'),

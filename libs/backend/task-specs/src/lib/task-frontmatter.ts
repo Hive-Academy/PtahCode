@@ -11,6 +11,7 @@
  * byte-for-byte (CRLF, trailing bytes, `---` inside code fences all survive).
  */
 import matter from 'gray-matter';
+import { YAML_FRONTMATTER_OPTIONS } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import {
   TASK_ESTIMATES,
@@ -162,12 +163,9 @@ const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/;
  * to a user, so a call-order-dependent diagnosis is a wrong answer, and the
  * cache is also unbounded in a long-lived extension host.
  *
- * `language: 'yaml'` is gray-matter's own default, so this changes nothing
- * about how the block is parsed. It is a typed, explicit way to say "no
- * cache" — the runtime honours a literal `{ cache: false }` too, but that key
- * is absent from the shipped `.d.ts`.
+ * The shared options also parse the header as data only.
  */
-const MATTER_OPTIONS = { language: 'yaml' } as const;
+const MATTER_OPTIONS = YAML_FRONTMATTER_OPTIONS;
 
 /**
  * Strip a single leading UTF-8 BOM (U+FEFF) if present. A BOM at byte 0 is

@@ -84,6 +84,7 @@ import {
   capStreamEventsInPlace,
   trimPendingOutput,
 } from './agent-output-retention';
+import { shareToolText } from './agent-tool-text';
 import {
   type PendingAgentOutput,
   appendMergingProse,
@@ -2610,7 +2611,7 @@ export class AgentMonitorStore implements OnDestroy {
           stdout: capBuffer(ref.stdout ?? '', MAX_FRONTEND_BUFFER),
           stderr: '',
           expanded: false,
-          segments: restoredSegments,
+          segments: shareToolText(restoredSegments, restoredEvents),
           streamEvents: restoredEvents,
           streamRevision: 0,
           restoredHistory:
@@ -2704,7 +2705,12 @@ export class AgentMonitorStore implements OnDestroy {
         capStreamEventsInPlace(nextEvents);
         return {
           ...agent,
-          segments: nextSegments,
+          segments: shareToolText(
+            nextSegments,
+            nextEvents,
+            segments,
+            streamEvents,
+          ),
           streamEvents: nextEvents,
           historyCursor: page.nextCursor,
           historyDone: page.done,

@@ -25,6 +25,7 @@ import { FollowUpQueueService } from './follow-up-queue.service';
 import { ClaudeRpcService } from '@ptah-extension/core';
 import { MessageFinalizationService } from '@ptah-extension/chat-streaming';
 import { SessionLoaderService } from './session-loader.service';
+import { KnowledgeInjectionStore } from '../knowledge-injection.store';
 import type { TabState } from '@ptah-extension/chat-types';
 import type { ExecutionChatMessage } from '@ptah-extension/shared';
 
@@ -867,6 +868,32 @@ describe('ConversationService', () => {
       expect(messageFinalization.clearPendingPrompts).toHaveBeenCalledWith(
         'tab-2',
       );
+    });
+
+    it('forgets the knowledge strips of a closed or cleared tab', () => {
+      const store = TestBed.inject(KnowledgeInjectionStore);
+      const forget = jest.spyOn(store, 'forgetSession');
+
+      for (const listener of Array.from(closedTabListeners)) {
+        listener({ tabId: 'tab-1', sessionId: 'session-1', kind: 'close' });
+        listener({ tabId: 'tab-2', sessionId: 'session-2', kind: 'reset' });
+      }
+
+      expect(forget).toHaveBeenCalledWith('session-1');
+      expect(forget).toHaveBeenCalledWith('session-2');
+    });
+
+    it('keeps them through a pop-out transfer, which keeps the session', () => {
+      const store = TestBed.inject(KnowledgeInjectionStore);
+      const forget = jest.spyOn(store, 'forgetSession');
+
+      for (const listener of Array.from(closedTabListeners)) {
+        listener({ tabId: 'tab-1', sessionId: 'session-1', kind: 'forceClose' });
+        // A tab that never had a session has nothing to forget.
+        listener({ tabId: 'tab-2', sessionId: null, kind: 'close' });
+      }
+
+      expect(forget).not.toHaveBeenCalled();
     });
 
     it('stops listening for tab closes when the service is destroyed', () => {

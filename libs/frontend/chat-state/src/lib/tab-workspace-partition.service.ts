@@ -693,7 +693,7 @@ export class TabWorkspacePartitionService {
       );
       this._lastPersisted.set(workspacePath, {
         key,
-        tabs: tabSet.tabs,
+        tabs: new WeakRef(tabSet.tabs),
         activeTabId: tabSet.activeTabId,
       });
     } catch (error) {

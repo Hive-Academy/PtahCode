@@ -35,6 +35,7 @@ import {
   isBuiltInProviderId,
   isCustomProviderId,
   isProviderSessionProviderId,
+  signsInThroughProviderCli,
   isSubscriptionCoveredProvider,
   providerRuntimeFor,
   setCustomProviderEntries,
@@ -210,28 +211,32 @@ describe('custom provider entries', () => {
   });
 
   describe('id collision with a built-in', () => {
-    it.each(['gemini-api', 'codex-api'])('keeps rejected %s data out of errors, logs and CLI results', (id) => {
-      const sentinel = 'SENTINEL_NATIVE_KEY';
-      const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
-        (level) => jest.spyOn(console, level).mockImplementation(() => undefined),
-      );
-      try {
-        const result = setCustomProviderEntries([
-          makeEntry({ id, name: sentinel }),
-        ]);
-        expect(result.rejected[0].reason).toMatch(/built-in/i);
-        expect(getCustomProviderEntry(id)).toBeUndefined();
-        const outputs = [
-          result,
-          getPtahCliLaneProvider(id),
-          getPtahCliLaneProvider('anthropic-api'),
-          ...logs.map((log) => log.mock.calls),
-        ];
-        expect(JSON.stringify(outputs)).not.toContain(sentinel);
-      } finally {
-        logs.forEach((log) => log.mockRestore());
-      }
-    });
+    it.each(['gemini-api', 'codex-api'])(
+      'keeps rejected %s data out of errors, logs and CLI results',
+      (id) => {
+        const sentinel = 'SENTINEL_NATIVE_KEY';
+        const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+          (level) =>
+            jest.spyOn(console, level).mockImplementation(() => undefined),
+        );
+        try {
+          const result = setCustomProviderEntries([
+            makeEntry({ id, name: sentinel }),
+          ]);
+          expect(result.rejected[0].reason).toMatch(/built-in/i);
+          expect(getCustomProviderEntry(id)).toBeUndefined();
+          const outputs = [
+            result,
+            getPtahCliLaneProvider(id),
+            getPtahCliLaneProvider('anthropic-api'),
+            ...logs.map((log) => log.mock.calls),
+          ];
+          expect(JSON.stringify(outputs)).not.toContain(sentinel);
+        } finally {
+          logs.forEach((log) => log.mockRestore());
+        }
+      },
+    );
 
     it.each(ANTHROPIC_PROVIDERS.map((p) => p.id))(
       'refuses to let a custom entry shadow the built-in "%s"',
@@ -448,6 +453,9 @@ describe('native connections', () => {
       providerSession: 'antigravity',
     });
     expect(getAnthropicProvider('antigravity-cli')?.authType).toBe('oauth');
+    expect(signsInThroughProviderCli('antigravity-cli')).toBe(true);
+    for (const id of ['gemini-api', 'codex-api', 'ptah-pi', 'openrouter'])
+      expect(signsInThroughProviderCli(id)).toBe(false);
     for (const id of ['antigravity-cli', 'gemini-api']) {
       expect(isProviderSessionProviderId(id)).toBe(true);
       expect(getProviderSessionProfile(id)).toBe('antigravity');

@@ -66,6 +66,7 @@ describe('host attention ingress', () => {
       // The per-call Ptah gateway connector prompt (#1526).
       'rpc-handlers/src/lib/chat/codex-host/codex-chat-approval-presentation.ts:PERMISSION_REQUEST',
       'rpc-handlers/src/lib/chat/provider-session-host/provider-session-approval-presentation.ts:PERMISSION_REQUEST',
+      'vscode-lm-tools/src/lib/code-execution/browser-policy/browser-approval-card.ts:PERMISSION_REQUEST',
       'vscode-lm-tools/src/lib/code-execution/mcp-core/approval-prompt.handler.ts:PERMISSION_REQUEST',
     ].sort());
   });

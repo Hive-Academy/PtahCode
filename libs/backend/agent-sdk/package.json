@@ -14,6 +14,7 @@
     "@ptah-extension/memory-contracts": "0.0.1",
     "@ptah-extension/plugin-marketplace": "0.0.1",
     "@ptah-extension/auth-providers-tokens": "0.0.1",
+    "@ptah-extension/knowledge-contracts": "0.0.1",
     "@ptah-extension/tool-output-reducers": "0.0.1",
     "tsyringe": "*",
     "@anthropic-ai/claude-agent-sdk": "*",

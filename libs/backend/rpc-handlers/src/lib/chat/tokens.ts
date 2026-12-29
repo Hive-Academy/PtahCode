@@ -20,6 +20,8 @@ export const CHAT_TOKENS = {
    * (`chat:carry-over-check`, `chat:carry-over`). Injects `SESSION`.
    */
   CARRY_OVER: Symbol.for('ChatCarryOverService'),
+  /** The live old session of a carry-over: busy check and end. */
+  CARRY_OVER_OLD_SESSION: Symbol.for('ChatCarryOverOldSession'),
   HISTORY_READ: Symbol.for('ChatHistoryReadService'),
   STREAM_BROADCASTER: Symbol.for('ChatStreamBroadcaster'),
   STREAM_DELIVERY_COORDINATOR: Symbol.for('ChatStreamDeliveryCoordinator'),

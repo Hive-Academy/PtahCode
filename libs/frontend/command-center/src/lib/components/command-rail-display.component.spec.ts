@@ -162,7 +162,11 @@ describe('CommandRailDisplayComponent', () => {
     focus: jest.fn(async () => undefined),
   };
 
-  function mount(desktop = false, bindingKind: RailBindingKind = 'tab') {
+  function mount(
+    desktop = false,
+    bindingKind: RailBindingKind = 'tab',
+    client?: Pick<VSCodeService, 'openExternalLinkFallback'>,
+  ) {
     dock = new DisplayDockState();
     TestBed.configureTestingModule({
       imports: [CommandRailDisplayComponent],
@@ -172,7 +176,7 @@ describe('CommandRailDisplayComponent', () => {
         { provide: TabManagerService, useValue: { activeTabId: signal(null) } },
         { provide: ClaudeRpcService, useValue: { call } },
         { provide: DisplayWindowSync, useValue: displayWindow },
-        { provide: VSCodeService, useValue: { isElectron: desktop } },
+        { provide: VSCodeService, useValue: { isElectron: desktop, ...client } },
       ],
     });
     TestBed.overrideComponent(CommandRailDisplayComponent, {
@@ -307,6 +311,36 @@ describe('CommandRailDisplayComponent', () => {
     expect(dock.windowRequest()?.sequence).toBe(previous + 1);
     expect(cardButtons(fixture).map((button) => button.getAttribute('aria-current'))).toEqual([null, 'true']);
   });
+
+  it.each([false, true])(
+    'routes remote links with artifacts:openLink available=%s',
+    async (available) => {
+      const openExternalLinkFallback = jest.fn((url: string) => {
+        if (available) return false;
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return true;
+      });
+      const fixture = mount(false, 'tab', { openExternalLinkFallback });
+      dock.setSurfaces('tab-1', { surfaces: [surface('id:chart')], statuses: new Map() });
+      const panel = await settle(fixture);
+      if (available) call.mockResolvedValueOnce({ success: true, data: { opened: true } });
+      const open = jest.spyOn(window, 'open').mockImplementation(() => null);
+      const url = 'https://example.com';
+      try {
+        panel?.openExternal.emit(url);
+        expect(openExternalLinkFallback).toHaveBeenCalledWith(url);
+        if (available) {
+          expect(call).toHaveBeenCalledWith('artifacts:openLink', { url });
+          expect(open).not.toHaveBeenCalled();
+        } else {
+          expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+          expect(call).not.toHaveBeenCalledWith('artifacts:openLink', expect.anything());
+        }
+      } finally {
+        open.mockRestore();
+      }
+    },
+  );
 
   it('keeps the inline panel below the cards on other hosts and selects through it', async () => {
     const fixture = mount();

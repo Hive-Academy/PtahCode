@@ -69,8 +69,14 @@ export class ElectronDIContainer {
    * reconciliation service is never started here, so it is not resolved.
    */
   static stopRepositoryIdentityBackfill(): void {
-    if (ElectronDIContainer._root?.isRegistered(RepositoryIdentityBackfillService)) {
-      ElectronDIContainer._root.resolve(RepositoryIdentityBackfillService).stop();
+    const root = ElectronDIContainer._root;
+    // Same condition as setup(): the service is only started when it is available.
+    if (
+      root &&
+      repositoryBackfillAvailable(root) &&
+      root.isRegistered(RepositoryIdentityBackfillService)
+    ) {
+      root.resolve(RepositoryIdentityBackfillService).stop();
     }
   }
 

@@ -66,6 +66,7 @@ type CliLabelKey = CliType | 'claude';
 const CLI_LABELS: Readonly<Record<CliLabelKey, string>> = {
   claude: 'Claude',
   codex: 'Codex',
+  'codex-api': 'Codex',
   copilot: 'Copilot',
   cursor: 'Cursor',
   antigravity: 'Antigravity',
@@ -156,13 +157,22 @@ export function unresolvedSessionOwnerKey(
   const lastOwner =
     last === null
       ? undefined
-      : owners.find((entry) => entry.owner.key === last)?.owner;
+      : owners.find((entry) => entry.owner.key === last);
   if (mainProviderId === undefined || mainProviderId === null) {
-    return lastOwner?.key ?? null;
+    return lastOwner?.owner.key ?? null;
   }
-  if (lastOwner?.providerId === mainProviderId) return lastOwner.key;
+  if (
+    lastOwner?.owner.providerId === mainProviderId &&
+    lastOwner.configured !== false
+  ) {
+    return lastOwner.owner.key;
+  }
+  // A retired account (known from saved evidence only) is the last choice.
+  const accounts = owners.filter(
+    (entry) => entry.owner.providerId === mainProviderId,
+  );
   return (
-    owners.find((entry) => entry.owner.providerId === mainProviderId)?.owner
+    (accounts.find((entry) => entry.configured !== false) ?? accounts[0])?.owner
       .key ?? null
   );
 }
@@ -281,14 +291,14 @@ export function injectSessionStatsSource(
   const currentModel = computed(() => resolveTabModel(host.tab() ?? tabManager.activeTab(), null).model);
 
   /**
-   * Plan-limit tiles and lane tiles; `null` without a session or before the
-   * first snapshot.
+   * Plan-limit tiles and lane tiles; `null` before the first snapshot. Plan
+   * limits belong to accounts, so they show before the session has an id.
    */
   const limits = computed<StatsLimitViewModel | null>(() => {
     const sessionId = host.sessionId();
     const limitsSnapshot = planLimits.snapshot();
-    if (!sessionId || !limitsSnapshot) return null;
-    const sessionOwner = planLimits.sessionOwner(sessionId);
+    if (!limitsSnapshot) return null;
+    const sessionOwner = sessionId ? planLimits.sessionOwner(sessionId) : null;
     return buildStatsLimitViewModel({
       sessionId,
       sessionOwnerKey: sessionOwnerKey(),

@@ -134,6 +134,36 @@ if (!fs.existsSync(DIST_WORKER_HOST)) {
 //            back to the file master key with a warning, as the CLI does.
 const OPTIONAL_WORKER_HOST_IMPORTS = new Set(['keytar']);
 const externalImports = collectExternalImports(bundle);
+const piWorker = path.join(path.dirname(DIST_MAIN), 'pi-worker.mjs');
+const piImports = collectExternalImports(fs.readFileSync(piWorker, 'utf8'));
+const piPackages = ['pi-ai', 'pi-coding-agent', 'pi-mcp'].map(
+  (name) => '@earendil-works/' + name,
+);
+const rootManifest = JSON.parse(
+  fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'),
+);
+const lock = JSON.parse(
+  fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'),
+);
+for (const name of piPackages) {
+  if (!piImports.has(name) || rootManifest.dependencies[name] !== '1.10.0') {
+    throw new Error('Pi worker requires an external, pinned ' + name);
+  }
+}
+for (const name of [...piPackages, '@earendil-works/pi-agent-core']) {
+  const installed = Object.entries(lock.packages).filter(([key]) =>
+    key.endsWith('node_modules/' + name),
+  );
+  if (
+    !installed.length ||
+    installed.some(([, pkg]) => pkg.version !== '1.10.0')
+  ) {
+    throw new Error('Unexpected Pi lockfile version for ' + name);
+  }
+}
+for (const pkg of piImports) {
+  externalImports.add(pkg);
+}
 for (const pkg of collectExternalImports(
   fs.readFileSync(DIST_WORKER_HOST, 'utf8'),
 )) {

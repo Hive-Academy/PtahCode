@@ -9,7 +9,7 @@
 # a stale manifest and motivated this gate — never triggers ci.yml at all.
 #
 # The check compares `contentHash` and the file lists, never `generatedAt`.
-# The script is dependency-free (fs/path/crypto), so this job needs no install.
+# The manifest and mirror checks use only Node built-ins.
 
 name: Content Manifest
 
@@ -19,6 +19,10 @@ on:
       - main
     paths:
       - 'plugins/**'
+      - '.claude/skills/**'
+      - '.claude/commands/**'
+      - 'scripts/validate-skill-mirrors.mjs'
+      - 'scripts/validate-skill-mirrors.test.mjs'
       - 'libs/backend/agent-generation/templates/agents/**'
       - 'content-manifest.json'
       - 'scripts/generate-content-manifest.js'
@@ -42,6 +46,7 @@ jobs:
           filter: tree:0
 
       - uses: actions/setup-node@v4
+        id: setup
         with:
           node-version: 24
 
@@ -52,3 +57,19 @@ jobs:
 
       - name: Check content-manifest.json for drift
         run: npm run manifest:check
+
+      # Same reason as the manifest self-test above: the mirror gate carries an
+      # allowlist of known drift, so a gate that has stopped comparing anything
+      # would pass the real check below in silence. These fixtures prove a new
+      # drift still fails and an allowlisted one still passes.
+      - name: Self-test the mirror gate
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: node --test scripts/validate-skill-mirrors.test.mjs
+
+      - name: Check skill and command mirrors for drift
+        # Runs even when the manifest check above failed, so one pull request
+        # reports both kinds of drift. Gated on setup succeeding: without that
+        # it would also run after a failed checkout or Node setup and report a
+        # misleading "cannot find plugins" error instead of the real failure.
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: npm run validate-skill-mirrors

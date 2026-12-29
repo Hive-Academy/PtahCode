@@ -13,8 +13,8 @@ import { join } from 'node:path';
  *     workspace path), no `permissionLevel`, and resolves prompts / profile /
  *     style for that path — behaviour unchanged for every existing caller.
  *   - the child method passes `workspaceId = workspaceRoot`,
- *     `projectPath = worktreePath`, the parent's `permissionLevel` (else the
- *     saved autopilot level; `plan` → `ask`, TASK_2026_660), resolves
+ *     `projectPath = worktreePath`, the parent's `permissionLevel` (or
+ *     `ask` when the parent level is unknown), resolves
  *     prompts / profile / style for the ROOT, and derives `mcpServerRunning`
  *     from the server port alone (no `.mcp.json` downgrade).
  *   - the child method skips the slash-command intercept and the Ptah-CLI
@@ -651,6 +651,7 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
         success: false,
         errorCode: 'CODEX_RUNTIME_FAILED',
         error: 'Codex chat could not complete the operation.',
+        attachmentsNeverAdmitted: true,
       });
     });
     it('passes workspaceId === projectPath === the workspace path, without a permission level', async () => {
@@ -671,6 +672,23 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
       expect(config['mcpServerRunning']).toBe(true);
       expect(config['enhancedPromptsContent']).toBe('enhanced prompt body');
       expect('permissionLevel' in config).toBe(false);
+    });
+    it('carries questionCards into the start config only when the request has it', async () => {
+      const withFlag = makeHarness();
+      await withFlag.service.startSession({
+        tabId: 'tab-1',
+        prompt: 'Hello',
+        workspacePath: ROOT,
+        questionCards: 'page',
+      });
+      expect(startConfig(withFlag)['questionCards']).toBe('page');
+      const without = makeHarness();
+      await without.service.startSession({
+        tabId: 'tab-1',
+        prompt: 'Hello',
+        workspacePath: ROOT,
+      });
+      expect('questionCards' in startConfig(without)).toBe(false);
     });
     it('resolves prompts, provider profile and output style for the workspace path', async () => {
       const h = makeHarness();
@@ -887,12 +905,12 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
           expect(startConfig(h)['permissionLevel']).toBe(level);
         },
       );
-      it('starts the child of a plan-mode parent at ask: plan mode is unavailable unattended', async () => {
+      it('starts the child of a plan parent at plan', async () => {
         const h = makeHarness();
         await h.service.startAgentChildSession(
           childParams({ permissionLevel: 'plan' }),
         );
-        expect(startConfig(h)['permissionLevel']).toBe('ask');
+        expect(startConfig(h)['permissionLevel']).toBe('plan');
       });
       it('starts the child at ask when the parent record is missing, even with a saved yolo level', async () => {
         // No parent level reached the service (no lifecycle record, or it

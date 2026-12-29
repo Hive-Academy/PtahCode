@@ -1,26 +1,41 @@
 import 'reflect-metadata';
 import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
-import { EmbedderWorkerClient } from './embedder/embedder-worker-client';
-import { HostRerankBusyError, SearchWorkerHostCalls } from './search-worker-host-calls';
+import {
+  queryScope,
+  searchWorkerOutboundSchema,
+  type SearchWorkerQuery,
+} from './search-worker.protocol';
+import { HostBridgeEmbedder } from './search-worker-host-embedder';
+import type { IReranker } from '@ptah-extension/persistence-sqlite';
+import {
+  HostRerankBusyError,
+  SearchWorkerHostCalls,
+} from './search-worker-host-calls';
 import type { CuratorLogger } from './sqlite-reader-deps.types';
 
 type Ranked = ReadonlyArray<{ id: string; score: number }>;
 
 function makeLogger(): jest.Mocked<CuratorLogger> {
-  return { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  return {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  };
 }
 
 function makeEmbedder(embed: IEmbedder['embed']): IEmbedder {
   return { dim: 1, modelId: 'test', embed, dispose: async () => undefined };
 }
-
-/** A real `EmbedderWorkerClient` prototype with the model calls replaced. */
-function makeWorkerClient(rerank: EmbedderWorkerClient['rerank'], warmup?: () => Promise<void>): EmbedderWorkerClient {
-  const client: EmbedderWorkerClient = Object.create(EmbedderWorkerClient.prototype);
-  client.rerank = rerank;
-  client.embed = async (texts) => texts.map(() => new Float32Array([1]));
-  client.warmup = warmup ?? (async () => undefined);
-  return client;
+function makeWorkerClient(
+  rerank: IReranker['rerank'],
+  warmup?: () => Promise<void>,
+): IEmbedder & IReranker {
+  return {
+    ...makeEmbedder(async (texts) => texts.map(() => new Float32Array([1]))),
+    rerank,
+    warmup: warmup ?? (async () => undefined),
+  };
 }
 
 interface Deferred<T> {
@@ -43,10 +58,180 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
-const candidates = [{ id: '1', text: 'a' }, { id: '2', text: 'b' }];
+const candidates = [
+  { id: '1', text: 'a' },
+  { id: '2', text: 'b' },
+];
 
 describe('SearchWorkerHostCalls', () => {
   afterEach(() => jest.useRealTimers());
+  it('releases an aborted bridge waiter and ignores its late response', async () => {
+    const controller = new AbortController();
+    const bridge = new HostBridgeEmbedder({
+      dim: 32,
+      modelId: 'local',
+      canRerank: false,
+      post: () => undefined,
+    });
+    const pending = bridge.embed(['needle'], {
+      inputType: 'query',
+      signal: controller.signal,
+    });
+    controller.abort();
+    expect(bridge.pendingCalls).toBe(0);
+    bridge.settle({
+      kind: 'embed-result',
+      id: 1,
+      vectors: [Array(32).fill(0)],
+    });
+    await expect(pending).rejects.toThrow('aborted');
+    await bridge.dispose();
+  });
+  const request = (id: number, root: string): SearchWorkerQuery => ({
+    kind: 'memory',
+    id,
+    workspaceRoot: root,
+    query: 'needle',
+    topK: 5,
+  });
+  const route = {
+    namespaceId: 1,
+    generation: 1,
+    dim: 32,
+    selectionRevision: 0,
+  };
+  function scoped(parent: SearchWorkerQuery) {
+    return {
+      kind: 'embed' as const,
+      id: parent.id + 100,
+      texts: ['needle'],
+      budgetMs: 4000,
+      sentAtMs: Date.now(),
+      binding: {
+        requestId: parent.id,
+        scope: queryScope(parent) ?? '',
+        inputType: 'query' as const,
+        route,
+      },
+    };
+  }
+
+  it('isolates concurrent scopes, generation and selection even for equal-width queries', async () => {
+    const embed = jest.fn(async () => [new Float32Array(32)]);
+    const service = new SearchWorkerHostCalls(
+      { ...makeEmbedder(embed), dim: 32 },
+      makeLogger(),
+    );
+    const a = request(1, '/a'),
+      b = request(2, '/b');
+    const both = await Promise.all([
+      service.answer(scoped(a), a),
+      service.answer(scoped(b), b),
+    ]);
+    expect(both.map((reply) => reply.kind)).toEqual([
+      'embed-result',
+      'embed-result',
+    ]);
+    expect(embed).toHaveBeenCalledTimes(2);
+    await service.answer(scoped(a), a);
+    expect(embed).toHaveBeenCalledTimes(2);
+    for (const change of [{ namespaceId: 2 }, { generation: 2 }]) {
+      const call = scoped(a);
+      call.binding.route = { ...route, ...change };
+      expect(await service.answer(call, a)).toMatchObject({
+        kind: 'embed-result',
+        binding: call.binding,
+      });
+    }
+    const forged = scoped(a);
+    forged.binding.route = { ...route, selectionRevision: 2 };
+    expect((await service.answer(forged, a)).kind).toBe('host-call-failed');
+    expect(embed).toHaveBeenCalledTimes(4);
+  });
+
+  it('rejects forged request ids, scope, text, dimensions, input type and expired parents', async () => {
+    const embed = jest.fn(async () => [new Float32Array(32)]);
+    const service = new SearchWorkerHostCalls(
+      { ...makeEmbedder(embed), dim: 32 },
+      makeLogger(),
+    );
+    const a = request(1, '/a');
+    const call = scoped(a);
+    for (const parent of [undefined, request(2, '/a'), request(1, '/b')]) {
+      expect((await service.answer(call, parent)).kind).toBe(
+        'host-call-failed',
+      );
+    }
+    expect(
+      (await service.answer({ ...call, texts: ['foreign'] }, a)).kind,
+    ).toBe('host-call-failed');
+    expect((await service.answer(call, a, performance.now() - 1)).kind).toBe(
+      'host-call-failed',
+    );
+    expect(
+      searchWorkerOutboundSchema.safeParse({
+        ...call,
+        binding: { ...call.binding, inputType: 'document' },
+      }).success,
+    ).toBe(false);
+    call.binding.route = { ...route, dim: 64 };
+    expect((await service.answer(call, a)).kind).toBe('host-call-failed');
+    expect(embed).not.toHaveBeenCalled();
+  });
+
+  it('rejects wrong width, mismatched routes and late bridge replies', async () => {
+    jest.useFakeTimers();
+    const parent = request(1, '/a');
+    const bridge = new HostBridgeEmbedder({
+      dim: 32,
+      modelId: 'test',
+      canRerank: false,
+      lookup: () => route,
+      post: () => undefined,
+    });
+    const start = () =>
+      bridge.withRequest(parent, () =>
+        bridge.query(
+          { kind: 'unowned', root: '/a' },
+          'memory',
+          'needle',
+          performance.now() + 100,
+        ),
+      );
+    const binding = scoped(parent).binding;
+    const wrong = start();
+    bridge.settle({ kind: 'embed-result', id: 1, binding, vectors: [[1]] });
+    await expect(wrong).rejects.toThrow('Invalid embedding');
+    const stale = start();
+    bridge.settle({
+      kind: 'embed-result',
+      id: 2,
+      binding: { ...binding, route: { ...route, generation: 2 } },
+      vectors: [Array(32).fill(1)],
+    });
+    await expect(stale).rejects.toThrow('Unexpected query route');
+    const late = start();
+    jest.advanceTimersByTime(101);
+    bridge.settle({
+      kind: 'embed-result',
+      id: 3,
+      binding,
+      vectors: [Array(32).fill(1)],
+    });
+    await expect(late).rejects.toThrow('timed out');
+    expect(bridge.pendingCalls).toBe(0);
+    await bridge.dispose();
+  });
+
+  it('honors an explicitly unavailable rerank capability', async () => {
+    const rerank = jest.fn(async () => []);
+    const provider = { ...makeWorkerClient(rerank), canRerank: false };
+    const service = new SearchWorkerHostCalls(provider, makeLogger());
+    await expect(service.rerank('q', candidates, 1)).rejects.toThrow(
+      'unavailable',
+    );
+    expect(rerank).not.toHaveBeenCalled();
+  });
 
   it('deducts host-call transit and rejects expired calls without taking an embed slot', async () => {
     const now = jest.spyOn(Date, 'now').mockReturnValue(10_000);
@@ -54,15 +239,45 @@ describe('SearchWorkerHostCalls', () => {
       const embed = jest.fn(async () => [new Float32Array([1])]);
       const logger = makeLogger();
       const service = new SearchWorkerHostCalls(makeEmbedder(embed), logger);
-      const expired = await service.answer({ kind: 'embed', id: 1, texts: ['old'], budgetMs: 100, sentAtMs: 9_800 });
-      expect(expired).toEqual({ kind: 'host-call-failed', id: 1, message: 'host embed deadline expired' });
+      const expired = await service.answer({
+        kind: 'embed',
+        id: 1,
+        texts: ['old'],
+        budgetMs: 100,
+        sentAtMs: 9_800,
+      });
+      expect(expired).toEqual({
+        kind: 'host-call-failed',
+        id: 1,
+        message: 'host embed deadline expired',
+      });
       expect(embed).not.toHaveBeenCalled();
-      expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('expired in transit'), { transitMs: 100 });
-      const active = await service.answer({ kind: 'embed', id: 2, texts: ['new'], budgetMs: 100, sentAtMs: 9_960 });
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining('expired in transit'),
+        { transitMs: 100 },
+      );
+      const active = await service.answer({
+        kind: 'embed',
+        id: 2,
+        texts: ['new'],
+        budgetMs: 100,
+        sentAtMs: 9_960,
+      });
       expect(active.kind).toBe('embed-result');
       expect(embed).toHaveBeenCalledTimes(1);
-      await service.answer({ kind: 'embed', id: 3, texts: ['future'], budgetMs: 100, sentAtMs: 10_050 });
-      await service.answer({ kind: 'embed', id: 4, texts: ['legacy'], budgetMs: 100 });
+      await service.answer({
+        kind: 'embed',
+        id: 3,
+        texts: ['future'],
+        budgetMs: 100,
+        sentAtMs: 10_050,
+      });
+      await service.answer({
+        kind: 'embed',
+        id: 4,
+        texts: ['legacy'],
+        budgetMs: 100,
+      });
       expect(embed).toHaveBeenCalledTimes(3);
     } finally {
       now.mockRestore();
@@ -74,21 +289,40 @@ describe('SearchWorkerHostCalls', () => {
     jest.setSystemTime(10_000);
     const pendingEmbed = deferred<Float32Array[]>();
     const embed = jest.fn(() => pendingEmbed.promise);
-    const service = new SearchWorkerHostCalls(makeEmbedder(embed), makeLogger());
-    const answer = service.answer({ kind: 'embed', id: 5, texts: ['slow'], budgetMs: 100, sentAtMs: 9_960 });
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(embed),
+      makeLogger(),
+    );
+    const answer = service.answer({
+      kind: 'embed',
+      id: 5,
+      texts: ['slow'],
+      budgetMs: 100,
+      sentAtMs: 9_960,
+    });
     jest.advanceTimersByTime(59);
     await flush();
     expect(embed).toHaveBeenCalledTimes(1);
     jest.advanceTimersByTime(1);
-    await expect(answer).resolves.toEqual({ kind: 'host-call-failed', id: 5, message: expect.stringContaining('60 ms') });
+    await expect(answer).resolves.toEqual({
+      kind: 'host-call-failed',
+      id: 5,
+      message: expect.stringContaining('60 ms'),
+    });
     pendingEmbed.resolve([new Float32Array([1])]);
     await flush();
   });
 
   it('coalesces and caches identical embeddings across database changes', async () => {
     const embed = jest.fn(async () => [new Float32Array([1])]);
-    const service = new SearchWorkerHostCalls(makeEmbedder(embed), makeLogger());
-    const [first, second] = await Promise.all([service.embed(['needle']), service.embed(['needle'])]);
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(embed),
+      makeLogger(),
+    );
+    const [first, second] = await Promise.all([
+      service.embed(['needle']),
+      service.embed(['needle']),
+    ]);
     expect(first).toEqual(second);
     await service.embed(['needle']);
     expect(embed).toHaveBeenCalledTimes(1);
@@ -96,8 +330,16 @@ describe('SearchWorkerHostCalls', () => {
 
   it('starts queued distinct calls in FIFO order when capacity opens', async () => {
     const releases: Array<(value: Float32Array[]) => void> = [];
-    const embed = jest.fn(() => new Promise<Float32Array[]>((resolve) => { releases.push(resolve); }));
-    const service = new SearchWorkerHostCalls(makeEmbedder(embed), makeLogger());
+    const embed = jest.fn(
+      () =>
+        new Promise<Float32Array[]>((resolve) => {
+          releases.push(resolve);
+        }),
+    );
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(embed),
+      makeLogger(),
+    );
     const first = service.embed(['a']);
     const second = service.embed(['b']);
     const third = service.embed(['c']);
@@ -106,7 +348,10 @@ describe('SearchWorkerHostCalls', () => {
     releases[0]([new Float32Array([1])]);
     await first;
     await flush();
-    expect(embed).toHaveBeenLastCalledWith(['c']);
+    expect(embed).toHaveBeenLastCalledWith(['c'], {
+      inputType: 'query',
+      deadlineMs: undefined,
+    });
     releases[1]([new Float32Array([2])]);
     releases[2]([new Float32Array([3])]);
     await Promise.all([second, third]);
@@ -120,7 +365,10 @@ describe('SearchWorkerHostCalls', () => {
       calls.push(call);
       return call.promise;
     });
-    const service = new SearchWorkerHostCalls(makeEmbedder(embed), makeLogger());
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(embed),
+      makeLogger(),
+    );
     const first = service.embed(['a']);
     const second = service.embed(['b']);
     await flush();
@@ -142,7 +390,10 @@ describe('SearchWorkerHostCalls', () => {
       calls.push(call);
       return call.promise;
     });
-    const service = new SearchWorkerHostCalls(makeEmbedder(embed), makeLogger());
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(embed),
+      makeLogger(),
+    );
     const first = service.embed(['a']);
     const second = service.embed(['b']);
     await flush();
@@ -159,6 +410,32 @@ describe('SearchWorkerHostCalls', () => {
     await Promise.all([first, second]);
   });
 
+  it('keeps running embed and rerank independent of the first waiter deadline', async () => {
+    jest.useFakeTimers();
+    const vectors = deferred<Float32Array[]>();
+    const ranks = deferred<Ranked>();
+    const embed = jest.fn(() => vectors.promise);
+    const rerank = jest.fn(() => ranks.promise);
+    const service = new SearchWorkerHostCalls(
+      { ...makeWorkerClient(rerank), embed },
+      makeLogger(),
+    );
+    const start = performance.now();
+    const short = service.embed(['q'], start + 50);
+    const first = service.rerank('q', candidates, 2, start + 50);
+    await flush();
+    const long = service.embed(['q'], start + 500);
+    const joined = service.rerank('q', candidates, 2, start + 500);
+    jest.advanceTimersByTime(51);
+    await expect(short).rejects.toThrow();
+    await expect(first).rejects.toThrow();
+    expect(embed).toHaveBeenCalledWith(['q'], { inputType: 'query' });
+    expect(rerank).toHaveBeenCalledWith('q', candidates, 2);
+    vectors.resolve([new Float32Array([1])]);
+    ranks.resolve([]);
+    await expect(long).resolves.toHaveLength(1);
+    await expect(joined).resolves.toEqual([]);
+  });
   it('holds an embed slot until the embedder settles, not until the caller stops waiting', async () => {
     jest.useFakeTimers();
     const calls: Array<Deferred<Float32Array[]>> = [];
@@ -167,13 +444,19 @@ describe('SearchWorkerHostCalls', () => {
       calls.push(call);
       return call.promise;
     });
-    const service = new SearchWorkerHostCalls(makeEmbedder(embed), makeLogger());
-    const first = service.embed(['a']);
-    const second = service.embed(['b']);
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(embed),
+      makeLogger(),
+    );
+    const first = service.embed(['a'], performance.now() + 5000);
+    const second = service.embed(['b'], performance.now() + 5000);
     await flush();
     jest.advanceTimersByTime(5_000);
-    await expect(first).rejects.toThrow('host embed did not finish within 5000 ms');
+    await expect(first).rejects.toThrow(
+      'host embed did not finish within 5000 ms',
+    );
     await expect(second).rejects.toThrow('did not finish');
+    expect(embed).toHaveBeenCalledWith(['a'], { inputType: 'query' });
     // Both embeds are still running in the embedder: a third distinct one waits.
     const third = service.embed(['c']);
     await flush();
@@ -190,14 +473,19 @@ describe('SearchWorkerHostCalls', () => {
     jest.useFakeTimers();
     const call = deferred<Float32Array[]>();
     const embed = jest.fn(() => call.promise);
-    const service = new SearchWorkerHostCalls(makeEmbedder(embed), makeLogger());
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(embed),
+      makeLogger(),
+    );
     const late = service.embed(['needle']);
     await flush();
     jest.advanceTimersByTime(5_000);
     await expect(late).rejects.toThrow('did not finish');
     call.resolve([new Float32Array([0.5])]);
     await flush();
-    await expect(service.embed(['needle'])).resolves.toEqual([new Float32Array([0.5])]);
+    await expect(service.embed(['needle'])).resolves.toEqual([
+      new Float32Array([0.5]),
+    ]);
     expect(embed).toHaveBeenCalledTimes(1);
   });
 
@@ -207,28 +495,42 @@ describe('SearchWorkerHostCalls', () => {
       .mockRejectedValueOnce(new Error('model busy'))
       .mockResolvedValueOnce([new Float32Array([1, 2])])
       .mockResolvedValue([new Float32Array([1])]);
-    const service = new SearchWorkerHostCalls(makeEmbedder(embed), makeLogger());
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(embed),
+      makeLogger(),
+    );
     await expect(service.embed(['q'])).rejects.toThrow('model busy');
     await flush();
-    await expect(service.embed(['q'])).resolves.toEqual([new Float32Array([1, 2])]);
+    await expect(service.embed(['q'])).rejects.toThrow(
+      'Invalid embedding response',
+    );
     await flush();
-    await expect(service.embed(['q'])).resolves.toEqual([new Float32Array([1])]);
+    await expect(service.embed(['q'])).resolves.toEqual([
+      new Float32Array([1]),
+    ]);
     expect(embed).toHaveBeenCalledTimes(3);
   });
 
   it('runs one rerank at a time, sheds distinct ones as busy, joins and caches identical ones', async () => {
     const call = deferred<Ranked>();
     const rerank = jest.fn(() => call.promise);
-    const service = new SearchWorkerHostCalls(makeWorkerClient(rerank), makeLogger());
+    const service = new SearchWorkerHostCalls(
+      makeWorkerClient(rerank),
+      makeLogger(),
+    );
     const first = service.rerank('q', candidates, 2);
     const joined = service.rerank('q', candidates, 2);
-    await expect(service.rerank('other', candidates, 2)).rejects.toThrow(HostRerankBusyError);
+    await expect(service.rerank('other', candidates, 2)).rejects.toThrow(
+      HostRerankBusyError,
+    );
     call.resolve([{ id: '2', score: 0.9 }]);
     await expect(first).resolves.toEqual([{ id: '2', score: 0.9 }]);
     await expect(joined).resolves.toEqual([{ id: '2', score: 0.9 }]);
     await flush();
     // Cached by query, topK and candidates; the slot is free again.
-    await expect(service.rerank('q', candidates, 2)).resolves.toEqual([{ id: '2', score: 0.9 }]);
+    await expect(service.rerank('q', candidates, 2)).resolves.toEqual([
+      { id: '2', score: 0.9 },
+    ]);
     expect(rerank).toHaveBeenCalledTimes(1);
     const changed = deferred<Ranked>();
     rerank.mockImplementationOnce(() => changed.promise);
@@ -241,11 +543,16 @@ describe('SearchWorkerHostCalls', () => {
   it('keeps the rerank slot until the reranker settles, past the caller timeout', async () => {
     jest.useFakeTimers();
     const call = deferred<Ranked>();
-    const service = new SearchWorkerHostCalls(makeWorkerClient(() => call.promise), makeLogger());
+    const service = new SearchWorkerHostCalls(
+      makeWorkerClient(() => call.promise),
+      makeLogger(),
+    );
     const first = service.rerank('q', candidates, 2);
     jest.advanceTimersByTime(5_000);
     await expect(first).rejects.toThrow('host rerank did not finish');
-    await expect(service.rerank('other', candidates, 2)).rejects.toThrow(HostRerankBusyError);
+    await expect(service.rerank('other', candidates, 2)).rejects.toThrow(
+      HostRerankBusyError,
+    );
     call.resolve([]);
     await flush();
     await expect(service.rerank('other', candidates, 2)).resolves.toEqual([]);
@@ -256,18 +563,53 @@ describe('SearchWorkerHostCalls', () => {
     const logger = makeLogger();
     const rerank = jest.fn(() => call.promise);
     const service = new SearchWorkerHostCalls(makeWorkerClient(rerank), logger);
-    const running = service.answer({ kind: 'rerank', id: 1, query: 'q', candidates, topK: 2 });
-    const shed = await service.answer({ kind: 'rerank', id: 2, query: 'other', candidates, topK: 2 });
-    expect(shed).toEqual({ kind: 'host-call-failed', id: 2, message: 'host reranker busy', busy: true });
+    const running = service.answer({
+      kind: 'rerank',
+      id: 1,
+      query: 'q',
+      candidates,
+      topK: 2,
+    });
+    const shed = await service.answer({
+      kind: 'rerank',
+      id: 2,
+      query: 'other',
+      candidates,
+      topK: 2,
+    });
+    expect(shed).toEqual({
+      kind: 'host-call-failed',
+      id: 2,
+      message: 'host reranker busy',
+      busy: true,
+    });
     expect(logger.warn).not.toHaveBeenCalled();
     call.reject(new Error('onnx failed'));
-    expect(await running).toEqual({ kind: 'host-call-failed', id: 1, message: 'onnx failed' });
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('host rerank failed'), { error: 'onnx failed' });
+    expect(await running).toEqual({
+      kind: 'host-call-failed',
+      id: 1,
+      message: 'onnx failed',
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('host rerank failed'),
+      { error: 'onnx failed' },
+    );
   });
 
   it('answers a rerank as unavailable without a worker reranker', async () => {
-    const service = new SearchWorkerHostCalls(makeEmbedder(async () => []), makeLogger());
-    expect(await service.answer({ kind: 'rerank', id: 7, query: 'q', candidates, topK: 1 })).toEqual({
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(async () => []),
+      makeLogger(),
+    );
+    expect(
+      await service.answer({
+        kind: 'rerank',
+        id: 7,
+        query: 'q',
+        candidates,
+        topK: 1,
+      }),
+    ).toEqual({
       kind: 'host-call-failed',
       id: 7,
       message: 'reranker unavailable',
@@ -276,9 +618,17 @@ describe('SearchWorkerHostCalls', () => {
 
   it('warms both models while holding the rerank slot', async () => {
     const warm = deferred<void>();
-    const service = new SearchWorkerHostCalls(makeWorkerClient(async () => [], () => warm.promise), makeLogger());
+    const service = new SearchWorkerHostCalls(
+      makeWorkerClient(
+        async () => [],
+        () => warm.promise,
+      ),
+      makeLogger(),
+    );
     const warming = service.warmup();
-    await expect(service.rerank('q', candidates, 2)).rejects.toThrow(HostRerankBusyError);
+    await expect(service.rerank('q', candidates, 2)).rejects.toThrow(
+      HostRerankBusyError,
+    );
     warm.resolve();
     await warming;
     await flush();
@@ -289,11 +639,14 @@ describe('SearchWorkerHostCalls', () => {
     jest.useFakeTimers();
     const logger = makeLogger();
     const calls: Array<Deferred<Float32Array[]>> = [];
-    const service = new SearchWorkerHostCalls(makeEmbedder(() => {
-      const call = deferred<Float32Array[]>();
-      calls.push(call);
-      return call.promise;
-    }), logger);
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(() => {
+        const call = deferred<Float32Array[]>();
+        calls.push(call);
+        return call.promise;
+      }),
+      logger,
+    );
     const first = service.embed(['a']);
     const second = service.embed(['b']);
     await flush();
@@ -301,7 +654,10 @@ describe('SearchWorkerHostCalls', () => {
     await expect(first).rejects.toThrow('did not finish');
     await expect(second).rejects.toThrow('did not finish');
     expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('has not answered'), { outstandingMs: 30_000 });
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('has not answered'),
+      { outstandingMs: 30_000 },
+    );
     calls[0].resolve([new Float32Array([1])]);
     calls[1].resolve([new Float32Array([1])]);
     await flush();
@@ -315,11 +671,14 @@ describe('SearchWorkerHostCalls', () => {
     jest.useFakeTimers();
     const logger = makeLogger();
     const calls: Array<Deferred<Float32Array[]>> = [];
-    const service = new SearchWorkerHostCalls(makeEmbedder(() => {
-      const call = deferred<Float32Array[]>();
-      calls.push(call);
-      return call.promise;
-    }), logger);
+    const service = new SearchWorkerHostCalls(
+      makeEmbedder(() => {
+        const call = deferred<Float32Array[]>();
+        calls.push(call);
+        return call.promise;
+      }),
+      logger,
+    );
     const first = service.embed(['a']);
     const second = service.embed(['b']);
     await flush();
@@ -346,4 +705,3 @@ describe('SearchWorkerHostCalls', () => {
     expect(logger.warn).toHaveBeenCalledTimes(2);
   });
 });
-

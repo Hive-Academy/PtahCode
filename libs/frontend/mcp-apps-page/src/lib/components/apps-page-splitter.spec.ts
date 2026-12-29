@@ -1,4 +1,4 @@
-import { Component, signal } from '@angular/core';
+import { Component, output, signal } from '@angular/core';
 
 jest.mock('ngx-markdown', () => {
   class MarkdownModule {}
@@ -24,6 +24,7 @@ import {
   AppStateManager,
   ClaudeRpcService,
   ElectronLayoutService,
+  LayoutBreakpointService,
   VSCodeService,
 } from '@ptah-extension/core';
 import { AppsSessionService } from '../services/apps-session.service';
@@ -48,9 +49,12 @@ class StubTranscriptComponent {}
 @Component({
   selector: 'ptah-apps-surface-panel',
   standalone: true,
-  template: '',
+  template:
+    '<button data-testid="apps-back-to-conversation" (click)="compactBack.emit()">Back to conversation</button><iframe data-testid="app-frame"></iframe>',
 })
-class StubSurfacePanelComponent {}
+class StubSurfacePanelComponent {
+  public readonly compactBack = output<void>();
+}
 
 /** A ResizeObserver the test drives by hand. */
 class FakeResizeObserver {
@@ -84,6 +88,8 @@ describe('AppsPageComponent — splitter (B20)', () => {
   let fixture: ComponentFixture<AppsPageComponent>;
   let layout: ElectronLayoutService;
   let setState: jest.Mock;
+  const compact = signal(false);
+  const focusKey = signal<string | null>(null);
   let frames: FrameRequestCallback[];
   const originalResizeObserver = globalThis.ResizeObserver;
 
@@ -102,6 +108,8 @@ describe('AppsPageComponent — splitter (B20)', () => {
       /* frames are flushed by hand */
     });
     setState = jest.fn();
+    compact.set(false);
+    focusKey.set(null);
     TestBed.configureTestingModule({
       imports: [AppsPageComponent],
       providers: [
@@ -110,6 +118,7 @@ describe('AppsPageComponent — splitter (B20)', () => {
           useValue: { isElectron: false, setState, getState: jest.fn() },
         },
         { provide: AppStateManager, useValue: {} },
+        { provide: LayoutBreakpointService, useValue: { isCompact: compact } },
         { provide: ClaudeRpcService, useValue: {} },
         {
           provide: AppsSessionService,
@@ -118,8 +127,8 @@ describe('AppsPageComponent — splitter (B20)', () => {
             isProcessing: signal(false),
             error: signal(null),
             notice: signal(null),
-            lastFocusKey: signal(null),
-            recordFocusKey: jest.fn(),
+            lastFocusKey: focusKey,
+            recordFocusKey: jest.fn((key: string | null) => focusKey.set(key)),
           },
         },
       ],
@@ -387,6 +396,108 @@ describe('AppsPageComponent — splitter (B20)', () => {
     }
   });
 
+  it('keeps the same app frame while switching compact panes without changing split width', async () => {
+    compact.set(true);
+    expect(APPS_PAGE_STYLES).toContain(
+      '(max-height: 499.98px) and (max-width: 1023.98px)',
+    );
+    expect(APPS_PAGE_STYLES).toMatch(
+      /\.apps-layout:not\(\.apps-compact-surface-open\) \.apps-surface,\s*\.apps-layout\.apps-compact-surface-open \.apps-conversation \{ display: none; \}/,
+    );
+    const setWidth = jest.spyOn(layout, 'setAppsSplitWidth');
+    const commitWidth = jest.spyOn(layout, 'commitAppsSplitWidth');
+    const page = mount(390);
+    const frame = page.querySelector('[data-testid="app-frame"]');
+    expect(frame).not.toBeNull();
+    expect(
+      page
+        .querySelector<HTMLElement>('.apps-layout')
+        ?.style.getPropertyValue('--apps-conversation-width'),
+    ).toBe('');
+    page
+      .querySelector<HTMLButtonElement>('[data-testid="apps-open-surface"]')
+      ?.click();
+    fixture.detectChanges();
+    await Promise.resolve();
+    expect((document.activeElement as HTMLElement).dataset['testid']).toBe(
+      'apps-back-to-conversation',
+    );
+    expect(
+      page
+        .querySelector('.apps-layout')
+        ?.classList.contains('apps-compact-surface-open'),
+    ).toBe(true);
+    expect(page.querySelector('[data-testid="app-frame"]')).toBe(frame);
+    page
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="apps-back-to-conversation"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    await Promise.resolve();
+    expect((document.activeElement as HTMLElement).dataset['testid']).toBe(
+      'apps-open-surface',
+    );
+    expect(
+      page
+        .querySelector('.apps-layout')
+        ?.classList.contains('apps-compact-surface-open'),
+    ).toBe(false);
+    expect(page.querySelector('[data-testid="app-frame"]')).toBe(frame);
+    expect(setWidth).not.toHaveBeenCalled();
+    expect(commitWidth).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['apps:switcher:chart', true],
+    ['chart-surface:node-3:input', true],
+    ['apps:composer', false],
+    ['apps:splitter', false],
+    [null, false],
+  ])(
+    'compact pane for remembered focus key %s opens the surface: %s',
+    (key, open) => {
+      compact.set(true);
+      focusKey.set(key);
+      const page = mount(390);
+      expect(
+        page
+          .querySelector('.apps-layout')
+          ?.classList.contains('apps-compact-surface-open'),
+      ).toBe(open);
+    },
+  );
+
+  it('shows the conversation after the focus moved from the app pane back to the Open app button', async () => {
+    compact.set(true);
+    focusKey.set('chart-surface:node-3:input');
+    const page = mount(390);
+    const layout = () => page.querySelector('.apps-layout');
+    expect(layout()?.classList.contains('apps-compact-surface-open')).toBe(
+      true,
+    );
+    page
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="apps-back-to-conversation"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(
+      page.querySelector('[data-testid="apps-open-surface"]'),
+    );
+    // The Open app button records its own key, so the surface key is replaced.
+    expect(focusKey()).toBe('apps:open-surface');
+    fixture.destroy();
+    page.remove();
+    const again = mount(390);
+    expect(
+      again
+        .querySelector('.apps-layout')
+        ?.classList.contains('apps-compact-surface-open'),
+    ).toBe(false);
+  });
+
   it('exposes exactly one separator to assistive technology (R10 moderate)', () => {
     mount(1000);
     const page = fixture.nativeElement as HTMLElement;
@@ -483,6 +594,58 @@ describe('AppsPageComponent — splitter (B20)', () => {
   });
 
   describe('gesture end writes only a changed width', () => {
+    it('restores the starting width when a drag ends after entering compact', () => {
+      mount();
+      press(LEFT + 360);
+      moveTo(LEFT + 420);
+      compact.set(true);
+      fixture.detectChanges();
+      release();
+      expect(layout.appsSplitWidth()).toBe(360);
+      expect(setState).not.toHaveBeenCalled();
+    });
+
+    it('restores the starting width when a key resize ends after entering compact', () => {
+      mount();
+      key('keydown', { key: 'ArrowRight' });
+      compact.set(true);
+      fixture.detectChanges();
+      key('keyup', { key: 'ArrowRight' });
+      expect(layout.appsSplitWidth()).toBe(360);
+      expect(setState).not.toHaveBeenCalled();
+    });
+
+    it('restores a key resize on blur after entering compact', () => {
+      mount();
+      key('keydown', { key: 'ArrowRight' });
+      compact.set(true);
+      fixture.detectChanges();
+      must(separator()).dispatchEvent(new FocusEvent('blur'));
+      expect(layout.appsSplitWidth()).toBe(360);
+      expect(setState).not.toHaveBeenCalled();
+    });
+
+    it('restores a drag on destroy after entering compact', () => {
+      mount();
+      press(LEFT + 360);
+      moveTo(LEFT + 420);
+      compact.set(true);
+      fixture.detectChanges();
+      fixture.destroy();
+      expect(layout.appsSplitWidth()).toBe(360);
+      expect(setState).not.toHaveBeenCalled();
+    });
+
+    it('restores a key resize on destroy after entering compact', () => {
+      mount();
+      key('keydown', { key: 'ArrowRight' });
+      compact.set(true);
+      fixture.detectChanges();
+      fixture.destroy();
+      expect(layout.appsSplitWidth()).toBe(360);
+      expect(setState).not.toHaveBeenCalled();
+    });
+
     it('a window blur cancel writes nothing', () => {
       mount();
       press(LEFT + 360);

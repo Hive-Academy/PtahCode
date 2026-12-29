@@ -8,7 +8,7 @@ import {
 } from '@ptah-extension/review-contracts';
 import { classifyReviewStageStop } from '../lanes/review-stop-cause';
 import { readReviewStatusSync, redactReviewText } from './review-status-sync-read';
-import { ELIGIBLE_REVIEW_QUEUE } from './sqlite-review.repository';
+import { ELIGIBLE_REVIEW_QUEUE, projectReviewTrigger } from './sqlite-review.repository';
 import { readStageLaneRecords } from './review-stage-lane-record';
 import { aggregateReviewUsage, type StoredLaneRun } from '../usage/review-usage-total';
 
@@ -25,7 +25,7 @@ const findingRowSchema = z.object({ finding_id: z.string().min(1), payload_json:
 const titleSchema = z.object({ path: z.string(), line: z.number().nullable(), title: z.string() });
 
 const rowSchema = z.object({ attempt_id: z.string(), owner: z.string(), name: z.string(), pr_number: z.number(),
-  head_sha: z.string(), trigger: z.enum(['automatic', 'manual']), state: z.string(), queued_at: z.number(),
+  head_sha: z.string(), trigger: z.enum(['automatic', 'manual']), mention_attempt_id: z.string().nullable(), state: z.string(), queued_at: z.number(),
   started_at: z.number().nullable(), ended_at: z.number().nullable(), deadline_at: z.number().nullable(),
   config_snapshot_hash: z.string().nullable(), result_status: z.enum(['succeeded', 'partial', 'failed', 'superseded']).nullable(),
   failure_stage: z.string().nullable().optional(), failure_code: z.string().nullable().optional(), failure_message: z.string().nullable().optional(),
@@ -53,9 +53,10 @@ const SELECT = `WITH eligible AS (
   FROM eligible WHERE intent_order = 1
 )
 SELECT a.*, r.owner, r.name, h.failure_count, h.next_eligible_at, q.queue_position, e.generation AS resteer_generation,
-  e.from_head_sha, e.to_head_sha, e.requested_at, e.applied_at, e.phase, e.outcome
+  e.from_head_sha, e.to_head_sha, e.requested_at, e.applied_at, e.phase, e.outcome, m.attempt_id AS mention_attempt_id
 FROM review_attempts a
   JOIN review_repositories r ON r.repo_id = a.repo_id
+  LEFT JOIN review_mention_receipts m ON m.attempt_id = a.attempt_id
   LEFT JOIN review_heads h ON h.repo_id = a.repo_id AND h.pr_number = a.pr_number AND h.head_sha = a.head_sha
   LEFT JOIN queue_positions q ON q.attempt_id = a.attempt_id
   LEFT JOIN review_resteer_events e ON e.attempt_id = a.attempt_id AND e.generation = a.target_generation`;
@@ -104,7 +105,7 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
     if (status === 'completed') throw new Error('Review result status unavailable');
     return ReviewRunSchema.parse({ repo: RepoIdentitySchema.parse({ owner: row.owner, name: row.name }),
       prNumber: row.pr_number, headSha: row.head_sha, attemptId: row.attempt_id,
-      trigger: row.trigger === 'automatic' ? 'poll' : 'manual',
+      trigger: projectReviewTrigger(row.trigger, row.mention_attempt_id),
       configHash: row.config_snapshot_hash,
       firstQueuedAt: iso(row.first_queued_at), queuePosition: row.queue_position,
       targetHeadSha: row.state === 'queued' || row.state === 'running' ? row.target_head_sha ?? undefined : undefined,

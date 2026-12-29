@@ -1,0 +1,13 @@
+# Task Context - TASK_2026_2529_f5c5
+
+## Background
+Phase P6 of epic `TASK_2026_2512_e30c` (task carrier hardening): unify closing a child session into one lifecycle step (`ptah_session_close` / `ptah.session.close`) and run it automatically at task close-out after a PR is reviewed and merged, replacing P5's delivery-time auto-clear trigger (`ptah.agentSessions.autoClearFinished`).
+
+## Key Design Decisions
+1. **Isolated close controller (`session-child-close.ts`)**: All new close, refusal, deferred tab close, and task-matching logic lives in `libs/backend/cli-agent-runtime/src/lib/session-children/session-child-close.ts` to keep `session-spawner.service.ts` changes minimal and avoid merge conflicts with PR #1925.
+2. **Guarded single-step close**: For a live child, checks backend blockers (`starting`, `pending-handoff`, `held-completion`, `pending-permission`, `queued-messages`, `live-turn`) and renderer tab blockers (`unsent-input`, `queued-message`, `permission-prompt`, `live-turn`, `background-work`) before ending the quiet child, removing it from `SessionChildRegistry`, and closing its tab. Never deletes worktrees, branches, or transcripts.
+3. **Deferred tab close**: When an already-finished child's tab reports `{ outcome: 'skipped', reason: 'live-turn' }` (turn still winding down), schedules a deferred tab close woken by `whenRootQuiet` / `onTurnSettled` and a bounded retry timer (`DEFERRED_TAB_CLOSE_RETRY_MS = 500`, `DEFERRED_TAB_CLOSE_MAX_ATTEMPTS = 10`, cleared on `dispose()`).
+4. **Close-out port & status reporting**: Added type-only `SessionClosePort` + `TASK_END_TOKENS.SESSION_CLOSE_PORT` in `task-end-hook` (bound lazily to `ISessionSpawner.closeForTask` in Electron DI) so library boundaries stay clean. `TaskCloseOutService` runs session closure when `autoCloseSessions` is enabled (`ptah.agentSessions.autoClearFinished`, default `false`) and attaches `sessions: { state, reason, closed, deferred, skipped }` to `CloseOutRunRecord` and `ptah_task_close_out_status`.
+5. **Replaced P5 trigger**: Removed delivery-time `maybeAutoClearDelivered` calls in `SessionSpawnerService`; retained `ptah.agentSessions.autoClearFinished` (default `false`) and re-scoped it to task close-out.
+6. **Backward compatibility**. `ptah_session_stop` still ends the running child and retains its finished record and tab. Use `ptah_session_close` to clear both.
+7. **Review safeguards**. A read-only renderer check precedes the ownership check and shutdown. The renderer checks blockers again at close. Only the initial linked run can use a branch alone. Retries use task and session IDs and preserve the earlier session outcomes until restart.

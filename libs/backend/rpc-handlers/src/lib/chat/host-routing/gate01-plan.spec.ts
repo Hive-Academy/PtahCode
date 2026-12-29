@@ -18,19 +18,46 @@ describe('Gate 0.1 plan identity and extraction', () => {
     ].join('\n');
     expect(extractPhases(text, duplicate)).toEqual({
       source: 'plan', form: 'table',
-      phases: [{ id: 'B5', kind: 'review' }, { id: 'B6', kind: 'implement' }],
+      phases: [{ id: 'B5', kind: 'review' }, { id: 'B6', kind: 'batch' }],
     });
     expect(duplicate).toHaveBeenCalledTimes(1);
   });
 
-  it('extracts headings and top-level list items and falls back on plain prose', () => {
+  it('extracts headings and top-level list items and returns empty phases on plain prose (PR4 A3)', () => {
     expect(extractPhases('## Phase 2: design\n## B3. verify').phases).toEqual([
-      { id: 'phase-2', kind: 'plan' }, { id: 'B3', kind: 'tests' },
+      { id: 'phase-2', kind: 'design' }, { id: 'B3', kind: 'tests' },
     ]);
     expect(extractPhases('- **B5**: review\n  - B6: test\n2. Verify changes').phases).toEqual([
       { id: 'B5', kind: 'review' }, { id: 'phase-2', kind: 'tests' },
     ]);
-    expect(extractPhases('Plain prose')).toMatchObject({ source: 'fallback', form: null });
+    expect(extractPhases('Plain prose')).toEqual({ phases: [], source: 'fallback', form: null });
+  });
+
+  it('matches architecture, design, batch, document-review and visual-review before generic plan/review and preserves review links', () => {
+    const plan = [
+      '## Phase 1: architect the routing boundary',
+      '## Phase 2: design the settings panel',
+      '## Phase 3: batch 1 core wiring',
+      '## Phase 4: document-review of phase-1',
+      '## Phase 5: visual-review of phase-2',
+      '## Phase 6: plan rollout notes',
+      '## Phase 7: review phase-3',
+      '## Phase 8: tests and verification',
+    ].join('\n');
+    expect(extractPhases(plan)).toEqual({
+      source: 'plan',
+      form: 'heading',
+      phases: [
+        { id: 'phase-1', kind: 'architecture' },
+        { id: 'phase-2', kind: 'design' },
+        { id: 'phase-3', kind: 'batch' },
+        { id: 'phase-4', kind: 'document-review', reviews: ['phase-1'] },
+        { id: 'phase-5', kind: 'visual-review', reviews: ['phase-2'] },
+        { id: 'phase-6', kind: 'plan' },
+        { id: 'phase-7', kind: 'review', reviews: ['phase-3'] },
+        { id: 'phase-8', kind: 'tests' },
+      ],
+    });
   });
 });
 

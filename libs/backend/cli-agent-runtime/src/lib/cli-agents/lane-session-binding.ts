@@ -19,7 +19,7 @@ export function bindLaneSessionId(
   const decision = prior && tracked.budget ? tracked.budget.rebindRecord(prior, nowMs) : undefined;
   const previous = tracked.info.cliSessionId;
   // Only a Codex bundled fallback abandons its first thread.
-  const replaced = previous && tracked.info.cli === 'codex'
+  const replaced = previous && (tracked.info.cli === 'codex' || tracked.info.cli === 'codex-api')
     ? [...new Set([...(tracked.info.replacesCliSessionIds ?? []), previous])]
     : tracked.info.replacesCliSessionIds;
   tracked.info = { ...tracked.info, cliSessionId: sessionId,

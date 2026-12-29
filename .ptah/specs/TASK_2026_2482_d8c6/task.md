@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2482_d8c6
-status: backlog
+status: done
 type: FEATURE
 title: "Plan-limit card redesign: ring gauge (Analytics) + worst-window detail (rail)"
 depends_on: []

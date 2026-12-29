@@ -11,7 +11,10 @@ import { Component, NO_ERRORS_SCHEMA, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AgentMonitorStore, type MonitoredAgent } from '@ptah-extension/chat-streaming';
+import {
+  AgentMonitorStore,
+  type MonitoredAgent,
+} from '@ptah-extension/chat-streaming';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import {
   InspectorLinkedSessionsComponent,
@@ -19,8 +22,16 @@ import {
   InspectorLimitsLanesComponent,
   type SessionStatsInputs,
 } from '@ptah-extension/chat-ui';
-import { ClaudeRpcService, ModelStateService, RpcResult, WallClockService } from '@ptah-extension/core';
-import type { SessionHandoffChainResult, SessionStatsEntry } from '@ptah-extension/shared';
+import {
+  ClaudeRpcService,
+  ModelStateService,
+  RpcResult,
+  WallClockService,
+} from '@ptah-extension/core';
+import type {
+  SessionHandoffChainResult,
+  SessionStatsEntry,
+} from '@ptah-extension/shared';
 import {
   HandoffChainClient,
   SessionInspectorStore,
@@ -90,11 +101,16 @@ class ControlsHost {
 }
 
 describe('SessionInspectorComponent motion styles', () => {
-  const source = readFileSync(join(__dirname, 'session-inspector.component.ts'), 'utf8');
+  const source = readFileSync(
+    join(__dirname, 'session-inspector.component.ts'),
+    'utf8',
+  );
   const css = source.match(/styles: `([\s\S]*?)`,\r?\n\}\)/)?.[1] ?? '';
 
   it('uses shared preset keyframes for the stats switch', () => {
-    expect(css).toContain('animation: ptahMotionEnter var(--ptah-motion-switch)');
+    expect(css).toContain(
+      'animation: ptahMotionEnter var(--ptah-motion-switch)',
+    );
     expect(css).toContain('animation: ptahMotionLeave var(--ptah-motion-out)');
     expect(css).not.toMatch(/inspectorStats(Rise|Leave|FadeIn|FadeOut)/);
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
@@ -102,12 +118,22 @@ describe('SessionInspectorComponent motion styles', () => {
 
   it('scopes transform-only glass entrance and cut exit to the root ancestor', () => {
     const compiled = encapsulateStyle(css, 'test');
-    expect(compiled).toMatch(/\[data-glass='on'\]\s+\[_nghost-test\]\s+\.inspector-stats-enter/);
-    expect(compiled).toMatch(/\[data-glass='on'\]\s+\[_nghost-test\]\s+\.inspector-stats-leave/);
-    expect(compiled).toMatch(/\[data-glass='on'\]\[data-motion-style='fade'\]\s+\[_nghost-test\]\s+\.inspector-stats-enter/);
-    expect(compiled).toMatch(/\[data-glass='on'\]\[data-motion-style='scale'\]\s+\[_nghost-test\]\s+\.inspector-stats-enter/);
+    expect(compiled).toMatch(
+      /\[data-glass='on'\]\s+\[_nghost-test\]\s+\.inspector-stats-enter/,
+    );
+    expect(compiled).toMatch(
+      /\[data-glass='on'\]\s+\[_nghost-test\]\s+\.inspector-stats-leave/,
+    );
+    expect(compiled).toMatch(
+      /\[data-glass='on'\]\[data-motion-style='fade'\]\s+\[_nghost-test\]\s+\.inspector-stats-enter/,
+    );
+    expect(compiled).toMatch(
+      /\[data-glass='on'\]\[data-motion-style='scale'\]\s+\[_nghost-test\]\s+\.inspector-stats-enter/,
+    );
     expect(css).toContain('animation-name: ptahMotionEnterGlass');
-    expect(css).toMatch(/\.inspector-stats-leave\s*\{\s*animation: none;\s*display: none;/);
+    expect(css).toMatch(
+      /\.inspector-stats-leave\s*\{\s*animation: none;\s*display: none;/,
+    );
   });
 });
 
@@ -127,16 +153,32 @@ const readyAgents: SessionInspectorModel['agents'] = {
 
 function projectionProviders(cli = signal<readonly MonitoredAgent[]>([])) {
   return [
-    { provide: AgentMonitorStore, useValue: {
-      agents: cli,
-      agentsOwnedBySession: (id: string) => cli().filter((lane) => lane.parentSessionId === id),
-      subagents: () => new Map(),
-    } },
-    { provide: SessionAgentRosterService, useValue: { roster: () => emptyRoster } },
-    { provide: SessionAgentTrayService, useValue: { extrasFor: () => new Map() } },
+    {
+      provide: AgentMonitorStore,
+      useValue: {
+        agents: cli,
+        agentsOwnedBySession: (id: string) =>
+          cli().filter((lane) => lane.parentSessionId === id),
+        subagents: () => new Map(),
+      },
+    },
+    {
+      provide: SessionAgentRosterService,
+      useValue: { roster: () => emptyRoster },
+    },
+    {
+      provide: SessionAgentTrayService,
+      useValue: { extrasFor: () => new Map() },
+    },
     { provide: ModelStateService, useValue: { availableModels: () => [] } },
-    { provide: WallClockService, useValue: { now: () => signal(0), acquire: () => () => undefined } },
-    { provide: PTAH_CLOCK, useValue: { now: signal(0), acquire: () => () => undefined } },
+    {
+      provide: WallClockService,
+      useValue: { now: () => signal(0), acquire: () => () => undefined },
+    },
+    {
+      provide: PTAH_CLOCK,
+      useValue: { now: signal(0), acquire: () => () => undefined },
+    },
   ];
 }
 
@@ -151,28 +193,42 @@ describe('SessionInspectorComponent presentation', () => {
     TestBed.configureTestingModule({
       imports: [SessionInspectorComponent],
       providers: [
-        { provide: SessionInspectorStore, useValue: {
-          modelFor: () => model,
-          answerMissed: () => false,
-          clearAnswerMiss: jest.fn(),
-        } },
+        {
+          provide: SessionInspectorStore,
+          useValue: {
+            modelFor: () => model,
+            answerMissed: () => false,
+            clearAnswerMiss: jest.fn(),
+          },
+        },
         ...projectionProviders(cli),
         {
           provide: TabManagerService,
           useValue: {
             backgroundTabsRevision: () => 0,
-            findTabByIdAcrossWorkspaces: () => ({ tab: { sessionStats: tabSnapshot() } }),
+            findTabByIdAcrossWorkspaces: () => ({
+              tab: { sessionStats: tabSnapshot() },
+            }),
           },
         },
         { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
-        { provide: SessionRowActionsService, useValue: { openSession: jest.fn() } },
+        {
+          provide: SessionRowActionsService,
+          useValue: { openSession: jest.fn() },
+        },
       ],
     }).overrideComponent(SessionInspectorComponent, {
       set: {
         imports: [
-          NgTemplateOutlet, PtahIconButtonDirective, InspectorSessionStatsComponent,
-          InspectorAgentsSectionComponent, InspectorRequestLinesComponent, InspectorLimitsLanesComponent,
-          PtahBadgeDirective, PtahSkeletonComponent, PtahStatusComponent,
+          NgTemplateOutlet,
+          PtahIconButtonDirective,
+          InspectorSessionStatsComponent,
+          InspectorAgentsSectionComponent,
+          InspectorRequestLinesComponent,
+          InspectorLimitsLanesComponent,
+          PtahBadgeDirective,
+          PtahSkeletonComponent,
+          PtahStatusComponent,
         ],
         schemas: [NO_ERRORS_SCHEMA],
       },
@@ -193,12 +249,17 @@ describe('SessionInspectorComponent presentation', () => {
   it('uses the shared skeleton in the rail while session stats are unavailable', () => {
     const root = create(null).nativeElement as HTMLElement;
     const skeleton = root.querySelector('aside ptah-skeleton');
-    expect(skeleton?.querySelector('[aria-hidden="true"]')?.children).toHaveLength(2);
+    expect(
+      skeleton?.querySelector('[aria-hidden="true"]')?.children,
+    ).toHaveLength(2);
   });
 
   it('passes uncached input tokens to the Orchestrator and preserves missing data', () => {
     TestBed.overrideComponent(SessionInspectorComponent, {
-      set: { template: '<span data-testid="input">{{ sessionTokens()?.input ?? "—" }}</span>' },
+      set: {
+        template:
+          '<span data-testid="input">{{ sessionTokens()?.input ?? "—" }}</span>',
+      },
     });
     const snapshot: NonNullable<SessionStatsInputs['snapshot']> = {
       sessionId: 'one',
@@ -215,12 +276,17 @@ describe('SessionInspectorComponent presentation', () => {
       revision: 1,
     };
     const fixture = create({ ...emptyStats, sessionId: 'one', snapshot });
-    const input = () => (fixture.nativeElement as HTMLElement).querySelector(
-      '[data-testid="input"]',
-    )?.textContent?.trim();
+    const input = () =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="input"]')
+        ?.textContent?.trim();
     expect(input()).toBe('100');
     // A snapshot of the previous session must not supply the split after a session switch.
-    fixture.componentRef.setInput('stats', { ...emptyStats, sessionId: 'two', snapshot });
+    fixture.componentRef.setInput('stats', {
+      ...emptyStats,
+      sessionId: 'two',
+      snapshot,
+    });
     fixture.detectChanges();
     expect(input()).toBe('—');
     fixture.componentRef.setInput('stats', emptyStats);
@@ -230,18 +296,25 @@ describe('SessionInspectorComponent presentation', () => {
 
   it('hides Orchestrator cache, context and compactions of another session after a switch', () => {
     TestBed.overrideComponent(SessionInspectorComponent, {
-      set: { template: '<span data-testid="orch">{{ rosterStats()?.compactionCount ?? "—" }}'
-        + '|{{ rosterStats()?.cache?.ttl ?? "—" }}|{{ rosterStats()?.context?.usedTokens ?? "—" }}</span>' },
+      set: {
+        template:
+          '<span data-testid="orch">{{ rosterStats()?.compactionCount ?? "—" }}' +
+          '|{{ rosterStats()?.cache?.ttl ?? "—" }}|{{ rosterStats()?.context?.usedTokens ?? "—" }}</span>',
+      },
     });
     model.set({ ...emptyModel, sessionId: 'one' });
     const stats: SessionStatsInputs = {
-      ...emptyStats, sessionId: 'one', compactionCount: 2,
+      ...emptyStats,
+      sessionId: 'one',
+      compactionCount: 2,
       cache: { ttl: '5m', lastRequestAt: 0, expiresAt: 300_000 },
       context: { usedTokens: 1_000 } as SessionStatsInputs['context'],
     };
     const fixture = create(stats);
-    const text = () => (fixture.nativeElement as HTMLElement)
-      .querySelector('[data-testid="orch"]')?.textContent?.trim();
+    const text = () =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="orch"]')
+        ?.textContent?.trim();
     expect(text()).toBe('2|5m|1000');
     fixture.componentRef.setInput('stats', { ...stats, sessionId: 'two' });
     fixture.detectChanges();
@@ -321,18 +394,31 @@ describe('SessionInspectorComponent presentation', () => {
     expect(root.querySelector('aside')?.classList.contains('w-14')).toBe(true);
     const context = root.querySelector('[data-rail-control="context"]');
     expect(context?.getAttribute('aria-label')).toBe('Context unavailable');
-    expect(context?.querySelector('.text-base-content-muted:last-child')?.textContent?.trim()).toBe('—');
+    expect(
+      context
+        ?.querySelector('.text-base-content-muted:last-child')
+        ?.textContent?.trim(),
+    ).toBe('—');
 
     fixture.componentRef.setInput('presentation', 'docked');
     fixture.detectChanges();
     for (const field of ['Tokens', 'Cost']) {
-      const tile = root.querySelector(`[data-testid="session-${field.toLowerCase()}"]`);
-      expect(tile?.getAttribute('aria-label')).toContain(`${field} unavailable`);
-      expect(tile?.querySelector('.tabular-nums.text-base-content-muted')?.textContent).toContain('—');
+      const tile = root.querySelector(
+        `[data-testid="session-${field.toLowerCase()}"]`,
+      );
+      expect(tile?.getAttribute('aria-label')).toContain(
+        `${field} unavailable`,
+      );
+      expect(
+        tile?.querySelector('.tabular-nums.text-base-content-muted')
+          ?.textContent,
+      ).toContain('—');
     }
     const time = root.querySelector('[data-testid="session-time"]');
     expect(time?.getAttribute('aria-label')).toContain('Duration not recorded');
-    expect(time?.querySelector('time.text-base-content-muted')?.textContent).toContain('--:--');
+    expect(
+      time?.querySelector('time.text-base-content-muted')?.textContent,
+    ).toContain('--:--');
     expect(root.textContent).not.toContain('Todo');
   });
 
@@ -340,15 +426,28 @@ describe('SessionInspectorComponent presentation', () => {
     model.set({ ...emptyModel, needsYouCount: 2, agents: readyAgents });
     const fixture = create();
     const requests: (string | undefined)[] = [];
-    fixture.componentInstance.expandRequested.subscribe((value) => requests.push(value));
+    fixture.componentInstance.expandRequested.subscribe((value) =>
+      requests.push(value),
+    );
     const root: HTMLElement = fixture.nativeElement;
     root.querySelector<HTMLButtonElement>('[data-inspector-expand]')?.click();
     for (const key of ['tokens', 'cost', 'time', 'context', 'attention']) {
-      root.querySelector<HTMLButtonElement>(`[data-rail-control="${key}"]`)?.click();
+      root
+        .querySelector<HTMLButtonElement>(`[data-rail-control="${key}"]`)
+        ?.click();
     }
-    expect(requests).toEqual([undefined, 'session', 'session', 'session', 'orchestrator', 'attention']);
+    expect(requests).toEqual([
+      undefined,
+      'session',
+      'session',
+      'session',
+      'orchestrator',
+      'attention',
+    ]);
     const attention = root.querySelector('[data-rail-control="attention"]');
-    expect(attention?.getAttribute('aria-label')).toBe('Running agents: 0; 2 need you');
+    expect(attention?.getAttribute('aria-label')).toBe(
+      'Running agents: 0; 2 need you',
+    );
     expect(attention?.textContent).toContain('2!');
   });
 
@@ -379,27 +478,46 @@ describe('SessionInspectorComponent presentation', () => {
     usageTotals: { inputTokens: 30, outputTokens: 20, costUsd: 0.2 },
   };
 
-  it.each(['sdk', 'cli'] as const)('shares measured whole-session totals across rail and SESSION when %s arrives first', (first) => {
-    const stats = { ...emptyStats, sessionId: 'session-a', snapshot: sdkSnapshot };
-    if (first === 'cli') cli.set([lane]);
-    const fixture = create(first === 'cli' ? { ...stats, snapshot: null } : stats);
-    const root: HTMLElement = fixture.nativeElement;
-    const railFigure = (key: string) =>
-      root.querySelector(`[data-rail-control="${key}"] span:last-child`)?.textContent?.trim();
-    expect(railFigure('tokens')).toBe(first === 'sdk' ? '100' : '—');
-    cli.set([lane]);
-    tabSnapshot.set(sdkSnapshot);
-    fixture.componentRef.setInput('stats', stats);
-    fixture.detectChanges();
-    expect(railFigure('tokens')).toBe('150');
-    expect(railFigure('cost')).toBe('$0.30');
+  it.each(['sdk', 'cli'] as const)(
+    'shares measured whole-session totals across rail and SESSION when %s arrives first',
+    (first) => {
+      const stats = {
+        ...emptyStats,
+        sessionId: 'session-a',
+        snapshot: sdkSnapshot,
+      };
+      if (first === 'cli') cli.set([lane]);
+      const fixture = create(
+        first === 'cli' ? { ...stats, snapshot: null } : stats,
+      );
+      const root: HTMLElement = fixture.nativeElement;
+      const railFigure = (key: string) =>
+        root
+          .querySelector(`[data-rail-control="${key}"] span:last-child`)
+          ?.textContent?.trim();
+      expect(railFigure('tokens')).toBe(first === 'sdk' ? '100' : '—');
+      cli.set([lane]);
+      tabSnapshot.set(sdkSnapshot);
+      fixture.componentRef.setInput('stats', stats);
+      fixture.detectChanges();
+      expect(railFigure('tokens')).toBe('150');
+      expect(railFigure('cost')).toBe('$0.30');
 
-    fixture.componentRef.setInput('presentation', 'sheet');
-    fixture.detectChanges();
-    const dialog = root.querySelector('[role="dialog"][aria-modal="true"]');
-    expect(dialog?.querySelector('[data-testid="session-tokens"]')?.getAttribute('aria-label')).toContain('150 tokens');
-    expect(dialog?.querySelector('[data-testid="session-cost"]')?.getAttribute('aria-label')).toContain('$0.3');
-  });
+      fixture.componentRef.setInput('presentation', 'sheet');
+      fixture.detectChanges();
+      const dialog = root.querySelector('[role="dialog"][aria-modal="true"]');
+      expect(
+        dialog
+          ?.querySelector('[data-testid="session-tokens"]')
+          ?.getAttribute('aria-label'),
+      ).toContain('150 tokens');
+      expect(
+        dialog
+          ?.querySelector('[data-testid="session-cost"]')
+          ?.getAttribute('aria-label'),
+      ).toContain('$0.3');
+    },
+  );
 
   it('waits for matching SDK usage after a session switch in the same tab', () => {
     const stale = { ...sdkSnapshot, tokenCount: 120_000 };
@@ -407,21 +525,31 @@ describe('SessionInspectorComponent presentation', () => {
     const second = { ...first, sessionId: 'session-b' };
     const fixture = create(first);
     const root: HTMLElement = fixture.nativeElement;
-    const tokenControl = () => root.querySelector('[data-rail-control="tokens"]');
-    const tokens = () => tokenControl()?.querySelector('span:last-child')?.textContent?.trim();
+    const tokenControl = () =>
+      root.querySelector('[data-rail-control="tokens"]');
+    const tokens = () =>
+      tokenControl()?.querySelector('span:last-child')?.textContent?.trim();
     expect(tokens()).toBe('120.0k');
 
-    cli.set([{
-      ...lane,
-      parentSessionId: 'session-b',
-      usageTotals: { inputTokens: 4_000, outputTokens: 1_000, costUsd: 0.2 },
-    }]);
+    cli.set([
+      {
+        ...lane,
+        parentSessionId: 'session-b',
+        usageTotals: { inputTokens: 4_000, outputTokens: 1_000, costUsd: 0.2 },
+      },
+    ]);
     fixture.componentRef.setInput('stats', second);
     fixture.detectChanges();
     expect(tokens()).toBe('—');
-    expect(tokenControl()?.getAttribute('aria-label')).toContain('SDK usage not loaded yet');
+    expect(tokenControl()?.getAttribute('aria-label')).toContain(
+      'SDK usage not loaded yet',
+    );
 
-    const current = { ...sdkSnapshot, sessionId: 'session-b', tokenCount: 7_000 };
+    const current = {
+      ...sdkSnapshot,
+      sessionId: 'session-b',
+      tokenCount: 7_000,
+    };
     tabSnapshot.set(current);
     fixture.componentRef.setInput('stats', { ...second, snapshot: current });
     fixture.detectChanges();
@@ -429,17 +557,40 @@ describe('SessionInspectorComponent presentation', () => {
   });
 
   it('marks a detected CLI cost gap while leaving reported tokens exact', () => {
-    cli.set([{ ...lane, restored: true, usageTotals: { inputTokens: 30, outputTokens: 20 } }]);
-    const fixture = create({ ...emptyStats, sessionId: 'session-a', snapshot: sdkSnapshot });
+    cli.set([
+      {
+        ...lane,
+        restored: true,
+        usageTotals: { inputTokens: 30, outputTokens: 20 },
+      },
+    ]);
+    const fixture = create({
+      ...emptyStats,
+      sessionId: 'session-a',
+      snapshot: sdkSnapshot,
+    });
     const root: HTMLElement = fixture.nativeElement;
-    expect(root.querySelector('[data-rail-control="tokens"] span:last-child')?.textContent?.trim()).toBe('150');
-    expect(root.querySelector('[data-rail-control="cost"] span:last-child')?.textContent?.trim()).toBe('≥$0.10');
+    expect(
+      root
+        .querySelector('[data-rail-control="tokens"] span:last-child')
+        ?.textContent?.trim(),
+    ).toBe('150');
+    expect(
+      root
+        .querySelector('[data-rail-control="cost"] span:last-child')
+        ?.textContent?.trim(),
+    ).toBe('≥$0.10');
   });
 
   it('focuses only the active SESSION heading during a switch and freezes totals in both directions', async () => {
-    const first = { ...emptyStats, sessionId: 'session-a', snapshot: sdkSnapshot };
+    const first = {
+      ...emptyStats,
+      sessionId: 'session-a',
+      snapshot: sdkSnapshot,
+    };
     const second = {
-      ...emptyStats, sessionId: 'session-b',
+      ...emptyStats,
+      sessionId: 'session-b',
       snapshot: { ...sdkSnapshot, sessionId: 'session-b', tokenCount: 200 },
     };
     const fixture = create(first);
@@ -453,10 +604,19 @@ describe('SessionInspectorComponent presentation', () => {
       fixture.componentRef.setInput('stats', second);
       fixture.componentRef.setInput('focusSection', 'session');
       fixture.detectChanges();
-      const leavingFigure = () => root.querySelector('.inspector-stats-leave [data-testid="session-tokens"]')?.getAttribute('aria-label');
+      const leavingFigure = () =>
+        root
+          .querySelector(
+            '.inspector-stats-leave [data-testid="session-tokens"]',
+          )
+          ?.getAttribute('aria-label');
       expect(leavingFigure()).toContain('150 tokens');
-      expect(root.querySelector('.inspector-stats-leave')?.hasAttribute('inert')).toBe(true);
-      const activeHeading = root.querySelector('[data-active-session-stats] h3');
+      expect(
+        root.querySelector('.inspector-stats-leave')?.hasAttribute('inert'),
+      ).toBe(true);
+      const activeHeading = root.querySelector(
+        '[data-active-session-stats] h3',
+      );
       expect(document.activeElement).toBe(activeHeading);
       root.querySelector<HTMLElement>('[data-inspector-close]')?.focus();
       await Promise.resolve();
@@ -465,7 +625,9 @@ describe('SessionInspectorComponent presentation', () => {
       fixture.componentRef.setInput('stats', first);
       fixture.detectChanges();
       expect(leavingFigure()).toContain('200 tokens');
-      expect(root.querySelector('p[aria-live="polite"]')?.textContent?.trim()).toBe('Session changed.');
+      expect(
+        root.querySelector('p[aria-live="polite"]')?.textContent?.trim(),
+      ).toBe('Session changed.');
     } finally {
       root.remove();
     }
@@ -475,24 +637,40 @@ describe('SessionInspectorComponent presentation', () => {
     const fixture = create({
       ...emptyStats,
       limits: {
-        planTiles: [], laneTiles: [], inspectorRuns: [], providerLimits: [],
-        lanesCount: 0, refreshNotice: 'Showing last observed limits',
+        planTiles: [],
+        laneTiles: [],
+        inspectorRuns: [],
+        providerLimits: [],
+        lanesCount: 0,
+        refreshNotice: 'Showing last observed limits',
       },
-      limitSummary: { state: 'near', source: 'session', text: 'Near limit', extra: 0, fullText: 'Near plan limit' },
+      limitSummary: {
+        state: 'near',
+        source: 'session',
+        text: 'Near limit',
+        extra: 0,
+        fullText: 'Near plan limit',
+      },
     });
     const root: HTMLElement = fixture.nativeElement;
     document.body.appendChild(root);
     try {
       const expand = jest.fn();
       fixture.componentInstance.expandRequested.subscribe(expand);
-      root.querySelector<HTMLButtonElement>('[data-rail-control="limits"]')?.click();
+      root
+        .querySelector<HTMLButtonElement>('[data-rail-control="limits"]')
+        ?.click();
       expect(expand).toHaveBeenCalledWith('limits');
       fixture.componentRef.setInput('focusSection', 'limits');
       fixture.componentRef.setInput('presentation', 'sheet');
       fixture.detectChanges();
-      const sections = Array.from(root.querySelectorAll('h3')).map((heading) => heading.textContent?.trim());
+      const sections = Array.from(root.querySelectorAll('h3')).map((heading) =>
+        heading.textContent?.trim(),
+      );
       expect(sections).toEqual(['Session', 'AGENTS', 'PLAN LIMITS']);
-      expect(document.activeElement).toBe(root.querySelector('[data-inspector-section="limits"] h3'));
+      expect(document.activeElement).toBe(
+        root.querySelector('[data-inspector-section="limits"] h3'),
+      );
     } finally {
       root.remove();
     }
@@ -531,12 +709,20 @@ describe('SessionInspectorComponent presentation', () => {
       fixture.componentInstance.answerRequested.subscribe(answered);
       fixture.componentInstance.agentSelected.subscribe(selected);
       fixture.detectChanges();
-      expect(document.activeElement).toBe(root.querySelector('[data-agent-key="orchestrator"]'));
+      expect(document.activeElement).toBe(
+        root.querySelector('[data-agent-key="orchestrator"]'),
+      );
       // The Orchestrator row carries the request: no duplicate header line.
-      const buttons = root.querySelectorAll<HTMLButtonElement>('[data-request-button]');
+      const buttons = root.querySelectorAll<HTMLButtonElement>(
+        '[data-request-button]',
+      );
       expect(buttons).toHaveLength(1);
-      const row = root.querySelector('[data-agent-key="orchestrator"]')?.closest('li');
-      const rowAnswer = row?.querySelector<HTMLButtonElement>('[data-request-button]');
+      const row = root
+        .querySelector('[data-agent-key="orchestrator"]')
+        ?.closest('li');
+      const rowAnswer = row?.querySelector<HTMLButtonElement>(
+        '[data-request-button]',
+      );
       expect(rowAnswer).toBe(buttons[0]);
       expect(rowAnswer?.textContent?.trim()).toBe('Answer');
       rowAnswer?.click();
@@ -558,7 +744,9 @@ describe('SessionInspectorComponent presentation', () => {
     fixture.componentRef.setInput('focusSection', 'agents');
     fixture.componentRef.setInput('presentation', 'docked');
     fixture.detectChanges();
-    expect(document.activeElement).toBe(element.querySelector('[data-inspector-section="agents"] h3'));
+    expect(document.activeElement).toBe(
+      element.querySelector('[data-inspector-section="agents"] h3'),
+    );
     fixture.componentRef.setInput('presentation', 'rail');
     fixture.detectChanges();
     expect(document.activeElement).toBe(
@@ -573,7 +761,10 @@ describe('SessionInspectorComponent presentation', () => {
     fixture.componentRef.setInput('sessionTitle', 'Full session title');
     fixture.componentRef.setInput('sessionStatus', 'done');
     fixture.componentRef.setInput('workflow', 'orchestrate');
-    fixture.componentRef.setInput('branch', 'feature/a-branch-long-enough-to-truncate');
+    fixture.componentRef.setInput(
+      'branch',
+      'feature/a-branch-long-enough-to-truncate',
+    );
     fixture.componentRef.setInput('stats', emptyStats);
     fixture.detectChanges();
     const element: HTMLElement = fixture.nativeElement;
@@ -583,13 +774,18 @@ describe('SessionInspectorComponent presentation', () => {
     const status = element.querySelector('header ptah-status');
     expect(status?.textContent?.trim()).toBe('Done');
     expect(status?.getAttribute('data-ink')).toBe('done');
-    expect(status?.querySelector('.ptah-status-glyph')?.getAttribute('aria-hidden')).toBe('true');
-    const chips = Array.from(element.querySelectorAll('header [data-ptah-badge]'));
-    expect(chips.map(chip => chip.querySelector('.ptah-badge-text')?.textContent)).toEqual([
-      'orchestrate', 'feature/a-branch-long-enough-to-truncate',
-    ]);
-    expect(chips.map(chip => chip.getAttribute('title'))).toEqual([
-      'Workflow: orchestrate', 'Branch: feature/a-branch-long-enough-to-truncate',
+    expect(
+      status?.querySelector('.ptah-status-glyph')?.getAttribute('aria-hidden'),
+    ).toBe('true');
+    const chips = Array.from(
+      element.querySelectorAll('header [data-ptah-badge]'),
+    );
+    expect(
+      chips.map((chip) => chip.querySelector('.ptah-badge-text')?.textContent),
+    ).toEqual(['orchestrate', 'feature/a-branch-long-enough-to-truncate']);
+    expect(chips.map((chip) => chip.getAttribute('title'))).toEqual([
+      'Workflow: orchestrate',
+      'Branch: feature/a-branch-long-enough-to-truncate',
     ]);
     for (const section of [
       'session-stats',
@@ -611,11 +807,17 @@ describe('SessionInspectorComponent presentation', () => {
       fixture.componentRef.setInput('presentation', presentation);
       fixture.componentRef.setInput('running', true);
       fixture.detectChanges();
-      const header = (fixture.nativeElement as HTMLElement).querySelector('header');
-      expect(header?.querySelector('ptah-inspector-session-actions')).not.toBeNull();
+      const header = (fixture.nativeElement as HTMLElement).querySelector(
+        'header',
+      );
+      expect(
+        header?.querySelector('ptah-inspector-session-actions'),
+      ).not.toBeNull();
       expect(header?.querySelector('[data-inspector-close]')).not.toBeNull();
-      expect(header?.querySelector('ptah-inspector-session-actions')?.nextElementSibling)
-        .toBe(header?.querySelector('[data-inspector-close]'));
+      expect(
+        header?.querySelector('ptah-inspector-session-actions')
+          ?.nextElementSibling,
+      ).toBe(header?.querySelector('[data-inspector-close]'));
       expect(fixture.componentInstance.running()).toBe(true);
     }
   });
@@ -627,21 +829,31 @@ describe('SessionInspectorComponent presentation', () => {
       const fixture = create(first);
       fixture.componentRef.setInput('presentation', 'docked');
       fixture.detectChanges();
-      const stats = () => fixture.nativeElement.querySelectorAll('ptah-inspector-session-stats');
+      const stats = () =>
+        fixture.nativeElement.querySelectorAll('ptah-inspector-session-stats');
       expect(stats()).toHaveLength(1);
-      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(false);
+      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(
+        false,
+      );
 
       fixture.componentRef.setInput('stats', { ...first, compactionCount: 1 });
       fixture.detectChanges();
       expect(stats()).toHaveLength(1);
-      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(false);
+      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(
+        false,
+      );
 
       fixture.componentRef.setInput('tabId', 'another-tab');
       fixture.detectChanges();
       expect(stats()).toHaveLength(1);
-      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(false);
+      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(
+        false,
+      );
 
-      fixture.componentRef.setInput('stats', { ...first, sessionId: 'session-b' });
+      fixture.componentRef.setInput('stats', {
+        ...first,
+        sessionId: 'session-b',
+      });
       fixture.detectChanges();
       expect(stats()).toHaveLength(2);
       expect(stats()[0].classList.contains('inspector-stats-leave')).toBe(true);
@@ -651,11 +863,19 @@ describe('SessionInspectorComponent presentation', () => {
       jest.advanceTimersByTime(420);
       fixture.detectChanges();
       expect(stats()).toHaveLength(1);
-      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(false);
-      fixture.componentRef.setInput('stats', { ...first, sessionId: 'session-b', compactionCount: 2 });
+      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(
+        false,
+      );
+      fixture.componentRef.setInput('stats', {
+        ...first,
+        sessionId: 'session-b',
+        compactionCount: 2,
+      });
       fixture.detectChanges();
       expect(stats()).toHaveLength(1);
-      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(false);
+      expect(stats()[0].classList.contains('inspector-stats-enter')).toBe(
+        false,
+      );
       fixture.destroy();
     } finally {
       jest.useRealTimers();
@@ -673,7 +893,9 @@ describe('SessionInspectorComponent presentation', () => {
       fixture.detectChanges();
       fixture.componentRef.setInput('stats', first);
       fixture.detectChanges();
-      const stats = fixture.nativeElement.querySelectorAll('ptah-inspector-session-stats');
+      const stats = fixture.nativeElement.querySelectorAll(
+        'ptah-inspector-session-stats',
+      );
       expect(stats).toHaveLength(1);
       expect(stats[0].classList.contains('inspector-stats-enter')).toBe(false);
       fixture.destroy();
@@ -689,20 +911,27 @@ describe('SessionInspectorComponent presentation', () => {
       const fixture = create(first);
       fixture.componentRef.setInput('presentation', 'docked');
       fixture.detectChanges();
-      const stats = () => fixture.nativeElement.querySelectorAll('ptah-inspector-session-stats');
+      const stats = () =>
+        fixture.nativeElement.querySelectorAll('ptah-inspector-session-stats');
 
       fixture.componentRef.setInput('stats', null);
       fixture.detectChanges();
       expect(stats()).toHaveLength(0);
 
-      fixture.componentRef.setInput('stats', { ...first, sessionId: 'session-b' });
+      fixture.componentRef.setInput('stats', {
+        ...first,
+        sessionId: 'session-b',
+      });
       fixture.detectChanges();
       expect(stats()).toHaveLength(2);
       expect(stats()[0].classList.contains('inspector-stats-leave')).toBe(true);
       expect(stats()[1].classList.contains('inspector-stats-enter')).toBe(true);
 
       fixture.nativeElement.style.setProperty('--ptah-motion-switch', '0.7s');
-      fixture.componentRef.setInput('stats', { ...first, sessionId: 'session-c' });
+      fixture.componentRef.setInput('stats', {
+        ...first,
+        sessionId: 'session-c',
+      });
       fixture.detectChanges();
       expect(stats()).toHaveLength(2);
       jest.advanceTimersByTime(739);
@@ -727,8 +956,12 @@ describe('SessionInspectorComponent presentation', () => {
     const [identity, controls] = Array.from(headers[0].children);
     expect(identity.classList).toContain('min-w-0');
     expect(identity.classList).toContain('flex-1');
-    expect(identity.querySelector('h2')?.textContent?.trim()).toBe('A very long session title');
-    expect(identity.querySelector('ptah-status')?.textContent?.trim()).toBe('Running');
+    expect(identity.querySelector('h2')?.textContent?.trim()).toBe(
+      'A very long session title',
+    );
+    expect(identity.querySelector('ptah-status')?.textContent?.trim()).toBe(
+      'Running',
+    );
     expect(identity.querySelector('[data-ptah-badge]')).toBeNull();
     expect(controls.classList).toContain('shrink-0');
     const labels = Array.from(controls.querySelectorAll('button')).map(
@@ -736,7 +969,9 @@ describe('SessionInspectorComponent presentation', () => {
     );
     // Session actions live in the session card menu: the title row has only the collapse.
     expect(labels).toEqual(['Compact session details']);
-    expect(controls.lastElementChild?.hasAttribute('data-inspector-close')).toBe(true);
+    expect(
+      controls.lastElementChild?.hasAttribute('data-inspector-close'),
+    ).toBe(true);
   });
 
   it('names the collapse by presentation and never shows a close-session X in the sheet', () => {
@@ -745,16 +980,37 @@ describe('SessionInspectorComponent presentation', () => {
     fixture.detectChanges();
     const element: HTMLElement = fixture.nativeElement;
     expect(element.querySelector('h2')).toBeNull();
-    expect(element.querySelector('header :is(ptah-status, [data-ptah-badge])')).toBeNull();
     expect(
-      element.querySelector('[data-inspector-close]')?.getAttribute('aria-label'),
+      element.querySelector('header :is(ptah-status, [data-ptah-badge])'),
+    ).toBeNull();
+    expect(
+      element
+        .querySelector('[data-inspector-close]')
+        ?.getAttribute('aria-label'),
     ).toBe('Close session details');
     // The sheet's collapse uses the same panel icon as the dock, not an X that reads as Close session.
-    expect(element.querySelector('[data-inspector-close] lucide-angular')).not.toBeNull();
+    expect(
+      element.querySelector('[data-inspector-close] lucide-angular'),
+    ).not.toBeNull();
     expect('XIcon' in fixture.componentInstance).toBe(false);
     const host = TestBed.createComponent(ControlsHost);
     host.detectChanges();
     expect(host.nativeElement.querySelector('h2')).toBeNull();
+  });
+
+  it('omits its own modal role when hosted inside a parent dialog (ownsModal=false)', () => {
+    const fixture = create();
+    fixture.componentRef.setInput('presentation', 'sheet');
+    fixture.componentRef.setInput('ownsModal', false);
+    fixture.detectChanges();
+    const element: HTMLElement = fixture.nativeElement;
+    expect(element.querySelector('[role="dialog"]')).toBeNull();
+    expect(element.querySelector('[aria-modal="true"]')).toBeNull();
+    expect(
+      element
+        .querySelector('[data-inspector-close]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Close session details');
   });
 });
 
@@ -785,7 +1041,10 @@ describe('SessionInspectorComponent linked sessions (TASK_2026_876)', () => {
         ...projectionProviders(),
         {
           provide: TabManagerService,
-          useValue: { backgroundTabsRevision: () => 0, findTabByIdAcrossWorkspaces: () => null },
+          useValue: {
+            backgroundTabsRevision: () => 0,
+            findTabByIdAcrossWorkspaces: () => null,
+          },
         },
         { provide: ClaudeRpcService, useValue: { call: rpcCall } },
         { provide: SessionRowActionsService, useValue: { openSession } },

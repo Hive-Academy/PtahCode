@@ -9,7 +9,7 @@
   awaits can prevent that — only mutual exclusion can. `app-boot-branches` in
   `app.spec.ts` pins the chain.
 -->
-<main class="h-screen w-screen bg-base-100 overflow-hidden">
+<main class="h-dvh w-screen bg-base-100 overflow-hidden ptah-safe-area">
   <!-- Error State — takes precedence: a failed boot is terminal, so a spinner
        beside it would promise progress that is not coming. -->
   @if (hasError()) {

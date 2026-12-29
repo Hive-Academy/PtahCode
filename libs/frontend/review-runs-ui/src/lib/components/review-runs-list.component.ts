@@ -1,6 +1,18 @@
-import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  input,
+  output,
+} from '@angular/core';
 import { InboxRowDirective } from '@ptah-extension/ui';
-import { CircleAlert, Clock, Hand, LucideAngularModule, RotateCw } from 'lucide-angular';
+import {
+  CircleAlert,
+  Clock,
+  Hand,
+  LucideAngularModule,
+  RotateCw,
+} from 'lucide-angular';
+import { REVIEW_TRIGGER_LABEL } from './review-trigger-label';
 import type { ReviewRun } from '@ptah-extension/review-contracts';
 
 /**
@@ -44,36 +56,86 @@ export function reviewStatusLabel(status: ReviewRun['status']): string {
         <button
           type="button"
           ptahInboxRow
+          class="compact:min-h-11 compact:min-w-11"
           [selected]="run.attemptId === selectedAttemptId()"
           [attr.aria-label]="rowLabel(run)"
-          (click)="open.emit(run.attemptId)"
+          (click)="openRun($event, run.attemptId)"
           (keydown.arrowdown)="moveFocus($event, 1)"
           (keydown.arrowup)="moveFocus($event, -1)"
         >
-          <span class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-            <span class="min-w-0 flex-1 basis-40 truncate text-sm"><span class="sr-only">PR </span><span class="font-bold tabular-nums">#{{ run.prNumber }}</span>@if (run.prTitle) { <span class="ml-1.5 font-medium">{{ run.prTitle }}</span> }</span>
-            <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-current px-2 py-0.5 text-[11px] font-medium" [class]="ink(run.status)" [title]="progressLabel(run)" data-testid="review-run-status">
-              <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-current" aria-hidden="true"></span>{{ statusLabel(run.status) }}
+          <span
+            class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
+          >
+            <span class="min-w-0 flex-1 basis-40 truncate text-sm"
+              ><span class="sr-only">PR </span
+              ><span class="font-bold tabular-nums">#{{ run.prNumber }}</span>
+              @if (run.prTitle) {
+                <span class="ml-1.5 font-medium">{{ run.prTitle }}</span>
+              }
+            </span>
+            <span
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-current px-2 py-0.5 text-[11px] font-medium"
+              [class]="ink(run.status)"
+              [title]="progressLabel(run)"
+              data-testid="review-run-status"
+            >
+              <span
+                class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-current"
+                aria-hidden="true"
+              ></span
+              >{{ statusLabel(run.status) }}
             </span>
           </span>
-          <span class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-base-content-muted">
-            <span class="min-w-0 truncate">{{ run.repo.owner }}/{{ run.repo.name }}</span>
+          <span
+            class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-base-content-muted"
+          >
+            <span class="min-w-0 truncate"
+              >{{ run.repo.owner }}/{{ run.repo.name }}</span
+            >
             <span class="font-mono">{{ run.headSha.slice(0, 10) }}</span>
-            <span class="inline-flex items-center gap-1" data-testid="review-run-trigger">
-              <lucide-angular [img]="run.trigger === 'manual' ? HandIcon : ClockIcon" class="size-3.5" aria-hidden="true" />{{ titleCase(run.trigger) }}
+            <span
+              class="inline-flex items-center gap-1"
+              data-testid="review-run-trigger"
+            >
+              <lucide-angular
+                [img]="run.trigger === 'manual' ? HandIcon : ClockIcon"
+                class="size-3.5"
+                aria-hidden="true"
+              />{{ triggerLabel[run.trigger] }}
             </span>
           </span>
           @if (run.status === 'failed') {
             @if (run.failure; as failure) {
-              <span class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-error" [title]="failure.message">
-                <lucide-angular [img]="CircleAlertIcon" class="size-3.5 shrink-0" aria-hidden="true" /><span class="truncate">{{ failure.stage }}: {{ failure.message }}</span>
+              <span
+                class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-error"
+                [title]="failure.message"
+              >
+                <lucide-angular
+                  [img]="CircleAlertIcon"
+                  class="size-3.5 shrink-0"
+                  aria-hidden="true"
+                /><span class="truncate"
+                  >{{ failure.stage }}: {{ failure.message }}</span
+                >
               </span>
             }
           }
           @if (run.headRetry?.automaticRetriesStopped) {
-            <span class="mt-1 flex items-center gap-1.5 text-xs text-warning"><lucide-angular [img]="RotateCwIcon" class="size-3.5 shrink-0" aria-hidden="true" />Automatic retries stopped</span>
+            <span class="mt-1 flex items-center gap-1.5 text-xs text-warning"
+              ><lucide-angular
+                [img]="RotateCwIcon"
+                class="size-3.5 shrink-0"
+                aria-hidden="true"
+              />Automatic retries stopped</span
+            >
           } @else if (run.headRetry?.nextEligibleAt; as retryAt) {
-            <span class="mt-1 flex items-center gap-1.5 text-xs text-warning"><lucide-angular [img]="RotateCwIcon" class="size-3.5 shrink-0" aria-hidden="true" />Retry after {{ retryTime(retryAt) }}</span>
+            <span class="mt-1 flex items-center gap-1.5 text-xs text-warning"
+              ><lucide-angular
+                [img]="RotateCwIcon"
+                class="size-3.5 shrink-0"
+                aria-hidden="true"
+              />Retry after {{ retryTime(retryAt) }}</span
+            >
           }
         </button>
       }
@@ -98,19 +160,21 @@ export class ReviewRunsListComponent {
     return reviewStatusLabel(status);
   }
 
-  protected titleCase(value: string): string {
-    return value.charAt(0).toUpperCase() + value.slice(1);
-  }
+  protected readonly triggerLabel = REVIEW_TRIGGER_LABEL;
 
   /** The accessible name replaces the row text, so it carries the visible title, status and trigger. */
   protected rowLabel(run: ReviewRun): string {
     const title = run.prTitle ? ` ${run.prTitle}` : '';
-    return `PR ${run.prNumber}${title}, ${this.statusLabel(run.status)}, ${this.titleCase(run.trigger)}, ${run.repo.owner}/${run.repo.name}, ${this.progressLabel(run)}`;
+    return `PR ${run.prNumber}${title}, ${this.statusLabel(run.status)}, ${this.triggerLabel[run.trigger]}, ${run.repo.owner}/${run.repo.name}, ${this.progressLabel(run)}`;
   }
 
   /** Progress of the run; the row gives it to assistive technology and as a tooltip. */
   protected progressLabel(run: ReviewRun): string {
-    return run.completedAt ? 'Finished' : run.startedAt ? 'In progress' : 'Waiting';
+    return run.completedAt
+      ? 'Finished'
+      : run.startedAt
+        ? 'In progress'
+        : 'Waiting';
   }
 
   protected retryTime(value: string): string {
@@ -119,6 +183,14 @@ export class ReviewRunsListComponent {
       minute: '2-digit',
       hour12: false,
     });
+  }
+
+  protected openRun(event: MouseEvent, attemptId: string): void {
+    // Touch activation does not focus buttons in every browser. Capture the
+    // opening row before the detail records its focus-return target.
+    if (event.currentTarget instanceof HTMLButtonElement)
+      event.currentTarget.focus();
+    this.open.emit(attemptId);
   }
 
   protected moveFocus(event: Event, direction: number): void {

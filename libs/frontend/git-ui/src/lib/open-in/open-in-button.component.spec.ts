@@ -287,4 +287,40 @@ describe('OpenInButtonComponent', () => {
 
     expect(document.activeElement).not.toBe(caret);
   });
+
+  it('consumes Escape when the menu is open and lets Escape bubble when closed', () => {
+    render([vscode, cursor]);
+    const host = fixture.nativeElement as HTMLElement;
+    const parentSpy = jest.fn();
+    host.parentElement?.addEventListener('keydown', parentSpy);
+
+    const caret = host.querySelector(
+      '[data-testid="open-in-caret"]',
+    ) as HTMLButtonElement;
+    caret.click();
+    fixture.detectChanges();
+
+    const openEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    host
+      .querySelector<HTMLButtonElement>('[role="menuitem"]')
+      ?.dispatchEvent(openEvent);
+    fixture.detectChanges();
+    expect(openEvent.defaultPrevented).toBe(true);
+    expect(parentSpy).not.toHaveBeenCalled();
+
+    const closedEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    caret.dispatchEvent(closedEvent);
+    expect(closedEvent.defaultPrevented).toBe(false);
+    expect(parentSpy).toHaveBeenCalledTimes(1);
+
+    host.parentElement?.removeEventListener('keydown', parentSpy);
+  });
 });
