@@ -424,4 +424,148 @@ describe('CodexTomlMcpFacet (E18)', () => {
       );
     });
   });
+  describe('entries Codex reads differently (#1503)', () => {
+    const inspect = async (...lines: string[]) => {
+      seedConfig(lines.join('\n'));
+      return makeFacet().inspect();
+    };
+
+    it('reads args over several lines, with comments and a trailing comma', async () => {
+      const result = await inspect(
+        '[mcp_servers.a]',
+        'command = "npx" # runner',
+        'args = [',
+        '  "-y", # yes',
+        '  \'C:\\tools\\\', "a, # ] b",',
+        ']',
+        'env = { ONE = "1", "TWO" = \'2\' }',
+        '[mcp_servers.b]',
+        'command = "next"',
+      );
+
+      expect(result.servers.get('a')).toEqual({
+        type: 'stdio',
+        command: 'npx',
+        args: ['-y', 'C:\\tools\\', 'a, # ] b'],
+        env: { ONE: '1', TWO: '2' },
+      });
+      expect(result.servers.get('b')).toEqual(stdio('next'));
+      expect(result.issues).toBeUndefined();
+    });
+
+    it('reads dotted keys, quoted header names and unicode escapes', async () => {
+      const result = await inspect(
+        '[mcp_servers.a]',
+        'command = "caf\\u00e9"',
+        'env.ONE = "1"',
+        '[mcp_servers.b]',
+        'url = "https://b.example.com/mcp"',
+        '[mcp_servers.b.http_headers]',
+        '"X-Key" = "k"',
+      );
+
+      expect(result.servers.get('a')).toEqual({
+        type: 'stdio',
+        command: 'café',
+        env: { ONE: '1' },
+      });
+      expect(result.servers.get('b')).toMatchObject({
+        headers: { 'X-Key': 'k' },
+      });
+      expect(result.issues).toBeUndefined();
+    });
+
+    it('reads bearer_token_env_var as the header Codex sends', async () => {
+      const result = await inspect(
+        '[mcp_servers.a]',
+        'url = "https://a.example.com/mcp"',
+        'bearer_token_env_var = "A_TOKEN"',
+        '[mcp_servers.both]',
+        'url = "https://a.example.com/mcp"',
+        'bearer_token_env_var = "A_TOKEN"',
+        'http_headers = { authorization = "Bearer other" }',
+      );
+
+      expect(result.servers.get('a')).toEqual({
+        type: 'http',
+        url: 'https://a.example.com/mcp',
+        headers: { Authorization: 'Bearer ${A_TOKEN}' },
+      });
+      expect([...(result.issues ?? [])]).toEqual([
+        ['both', ['unsupported-setting']],
+      ]);
+    });
+
+    it('names a disabled entry', async () => {
+      const result = await inspect(
+        '[mcp_servers.off]',
+        'command = "npx"',
+        'enabled = false',
+        '[mcp_servers.on]',
+        'command = "npx"',
+        'enabled = true',
+        'startup_timeout_sec = 20',
+        '[mcp_servers.on.tools.read]',
+        'approval_mode = "approve"',
+      );
+
+      expect([...(result.issues ?? [])]).toEqual([['off', ['disabled']]]);
+    });
+
+    it.each([
+      ['a working directory', ['cwd = "/srv"']],
+      ['forwarded variables', ['env_vars = ["TOKEN"]']],
+      ['a tool filter', ['disabled_tools = ["delete"]']],
+      ['a multi-line string', ['args = ["""', 'x', '"""]']],
+      ['an argument that is no string', ['args = ["-p", 80]']],
+      ['an env value that is no string', ['env = { PORT = 80 }']],
+      ['an unterminated array', ['args = ["-y",']],
+      ['an invalid escape', ['args = ["C:\\Users"]']],
+      ['a sub-table it does not know', ['[mcp_servers.a.other]', 'x = "1"']],
+      [
+        'an env table under a commented header',
+        ['[mcp_servers.a.env] # note', 'X = "1"'],
+      ],
+      [
+        'an env table under a quoted name',
+        ['[mcp_servers."a".env]', 'X = "1"'],
+      ],
+    ])('names an entry with %s', async (_name, extra) => {
+      const result = await inspect(
+        '[mcp_servers.a]',
+        'command = "npx"',
+        ...extra,
+        '[mcp_servers.next]',
+        'command = "next"',
+      );
+
+      expect(result.issues?.get('a')).toEqual(['unsupported-setting']);
+      expect(result.servers.get('next')).toEqual(stdio('next'));
+      expect(result.issues?.has('next')).toBe(false);
+    });
+
+    it('never gives a table the keys of a header it does not report', async () => {
+      const result = await inspect(
+        '[mcp_servers.a]',
+        'command = "npx"',
+        '[mcp_servers.b] # note',
+        'command = "other"',
+      );
+
+      expect([...result.servers]).toEqual([['a', stdio('npx')]]);
+    });
+
+    it('ignores a table header inside a multi-line string', async () => {
+      const result = await inspect(
+        'notes = """',
+        '[mcp_servers.fake]',
+        'command = "fake"',
+        '"""',
+        '[mcp_servers.a]',
+        'command = "npx"',
+      );
+
+      expect([...result.servers.keys()]).toEqual(['a']);
+    });
+  });
 });

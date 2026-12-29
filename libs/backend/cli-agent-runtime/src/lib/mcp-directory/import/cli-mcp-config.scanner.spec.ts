@@ -18,6 +18,8 @@ import {
 import { tmpdir } from 'os';
 import { join } from 'path';
 
+import { MCP_IMPORT_BLOCKER_COPY } from '@ptah-extension/shared';
+
 import { CliMcpConfigScanner } from './cli-mcp-config.scanner';
 import type {
   CliMcpScanResult,
@@ -273,5 +275,204 @@ describe('CliMcpConfigScanner', () => {
     expect(readFileSync(codexPath)).toEqual(before[1]);
     // Nothing appeared beside them either (no .bak, no rewritten temp).
     expect(existsSync(`${codexPath}.bak`)).toBe(false);
+  });
+
+  describe('ids', () => {
+    const claude = (servers: Record<string, unknown>): void =>
+      writeJson(join(home, '.claude.json'), { mcpServers: servers });
+
+    it('keeps the id of an unchanged entry and changes it with any part of the definition', async () => {
+      const base = {
+        type: 'stdio',
+        command: 'npx',
+        args: ['-y', 'acme'],
+        env: { A: '1' },
+      };
+      claude({ acme: base });
+      const id = server(await scan(), 'acme').id;
+      expect(server(await scan(), 'acme').id).toBe(id);
+
+      for (const edited of [
+        { ...base, command: 'bash' },
+        { ...base, args: ['-y', 'acme@2'] },
+        { ...base, env: { A: '2' } },
+        { ...base, env: { B: '1' } },
+      ]) {
+        claude({ acme: edited });
+        expect(server(await scan(), 'acme').id).not.toBe(id);
+      }
+    });
+
+    it('covers the URL, transport and headers of a remote entry', async () => {
+      const base = {
+        type: 'http',
+        url: 'https://a.example.com/mcp',
+        headers: { Authorization: 'one' },
+      };
+      const ids = new Set<string>();
+      for (const entry of [
+        base,
+        { ...base, type: 'sse' },
+        { ...base, url: 'https://b.example.com/mcp' },
+        { ...base, headers: { Authorization: 'two' } },
+      ]) {
+        claude({ acme: entry });
+        ids.add(server(await scan(), 'acme').id);
+      }
+      expect(ids.size).toBe(4);
+    });
+
+    it('gives one key declared by two CLIs two ids', async () => {
+      claude({ acme: { command: 'npx' } });
+      writeJson(join(home, '.cursor', 'mcp.json'), {
+        mcpServers: { acme: { command: 'npx' } },
+      });
+
+      const ids = (await scan()).servers.map((row) => row.id);
+
+      expect(ids).toHaveLength(2);
+      expect(new Set(ids).size).toBe(2);
+    });
+  });
+
+  describe('entries the parsed config would change (#1503)', () => {
+    const codes = (result: CliMcpScanResult, key: string): string[] =>
+      server(result, key).blockers.map((blocker) => blocker.code);
+
+    it('blocks a JSON entry its CLI has turned off', async () => {
+      writeJson(join(home, '.cursor', 'mcp.json'), {
+        mcpServers: {
+          off: { command: 'npx', disabled: true },
+          'not-enabled': { command: 'npx', enabled: false },
+          on: { command: 'npx', disabled: false, enabled: true },
+        },
+      });
+
+      const result = await scan();
+
+      expect(server(result, 'off').blockers).toEqual([
+        { code: 'disabled', message: MCP_IMPORT_BLOCKER_COPY.disabled },
+      ]);
+      expect(codes(result, 'not-enabled')).toEqual(['disabled']);
+      expect(codes(result, 'on')).toEqual([]);
+    });
+
+    it('blocks a server Claude Code lists as disabled for the open folder only', async () => {
+      writeJson(join(home, '.claude.json'), {
+        mcpServers: { user: { command: 'npx' }, other: { command: 'npx' } },
+        projects: {
+          [workspace]: {
+            mcpServers: { local: { command: 'npx' } },
+            disabledMcpServers: ['user', 'local'],
+          },
+          [join(root, 'elsewhere')]: { disabledMcpServers: ['other'] },
+        },
+      });
+
+      const result = await scan();
+
+      expect(codes(result, 'user')).toEqual(['disabled']);
+      expect(codes(result, 'local')).toEqual(['disabled']);
+      expect(codes(result, 'other')).toEqual([]);
+    });
+
+    it.each([
+      ['a working directory', { command: 'npx', cwd: '/srv' }],
+      ['an env file', { command: 'npx', envFile: '.env' }],
+      ['a tool filter', { command: 'npx', disabledTools: ['delete'] }],
+      ['a Copilot tool list', { command: 'npx', tools: ['read'] }],
+      ['a non-string argument', { command: 'npx', args: ['--port', 80] }],
+      ['a non-string env value', { command: 'npx', env: { PORT: 80 } }],
+      ['a command array', { command: ['npx', 'acme'] }],
+      ['an unknown transport', { type: 'ws', url: 'https://a.example.com' }],
+    ])('blocks a JSON entry with %s', async (_name, entry) => {
+      writeJson(join(home, '.copilot', 'mcp-config.json'), {
+        mcpServers: { acme: entry },
+      });
+
+      expect(codes(await scan(), 'acme')).toContain('unsupported-setting');
+    });
+
+    it('accepts settings that do not change what the server is', async () => {
+      writeJson(join(home, '.copilot', 'mcp-config.json'), {
+        mcpServers: {
+          acme: {
+            type: 'local',
+            command: 'npx',
+            args: [],
+            tools: ['*'],
+            timeout: 5,
+            cwd: '',
+          },
+        },
+      });
+
+      expect(codes(await scan(), 'acme')).toEqual([]);
+    });
+
+    it('reads multi-line args, inline env and a bearer variable from Codex', async () => {
+      writeText(
+        join(home, '.codex', 'config.toml'),
+        [
+          '[mcp_servers.local]',
+          'command = "npx"',
+          'args = [',
+          '  "-y", # the package',
+          '  "acme",',
+          ']',
+          'env = { TOKEN = "value" }',
+          '[mcp_servers.remote]',
+          'url = "https://a.example.com/mcp"',
+          'bearer_token_env_var = "SET_TOKEN"',
+          '[mcp_servers.unset]',
+          'url = "https://b.example.com/mcp"',
+          'bearer_token_env_var = "MISSING_TOKEN"',
+        ].join('\n'),
+      );
+
+      const result = await scan();
+
+      expect(server(result, 'local').config).toEqual({
+        type: 'stdio',
+        command: 'npx',
+        args: ['-y', 'acme'],
+        env: { TOKEN: 'value' },
+      });
+      expect(server(result, 'local').blockers).toEqual([]);
+      expect(server(result, 'remote').config).toMatchObject({
+        headers: { Authorization: 'Bearer ${SET_TOKEN}' },
+      });
+      expect(server(result, 'remote').blockers).toEqual([]);
+      expect(server(result, 'unset').blockers).toEqual([
+        expect.objectContaining({
+          code: 'unset-env',
+          variables: ['MISSING_TOKEN'],
+        }),
+      ]);
+    });
+
+    it('blocks a disabled Codex entry and one it cannot read in full', async () => {
+      writeText(
+        join(home, '.codex', 'config.toml'),
+        [
+          '[mcp_servers.off]',
+          'command = "npx"',
+          'enabled = false',
+          '[mcp_servers.cwd]',
+          'command = "npx"',
+          'cwd = "/srv"',
+        ].join('\n'),
+      );
+
+      const result = await scan();
+
+      expect(codes(result, 'off')).toEqual(['disabled']);
+      expect(server(result, 'cwd').blockers).toEqual([
+        {
+          code: 'unsupported-setting',
+          message: MCP_IMPORT_BLOCKER_COPY['unsupported-setting'],
+        },
+      ]);
+    });
   });
 });

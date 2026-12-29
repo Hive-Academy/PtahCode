@@ -61,6 +61,7 @@ import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testi
 import type { DependencyContainer } from 'tsyringe';
 import type { ISecretStorage } from '@ptah-extension/platform-core';
 import { McpIntentStore } from '@ptah-extension/harness-sync';
+import { MCP_IMPORT_ENTRY_FAILURE_COPY } from '@ptah-extension/shared';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -241,5 +242,79 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
     expect(res.success).toBe(false);
     expect(res.errorCode).toBe('INVALID_PARAMS');
     expect(fs.existsSync(intentPath)).toBe(false);
+  });
+
+  it('refuses an entry whose file changed after the scan', async () => {
+    writeClaude({ acme: { command: 'npx' } });
+    buildFor(workspace());
+    const scan = await call('mcpDirectory:scanImportSources', {});
+    const ids = (scan.data as { servers: { id: string }[] }).servers.map(
+      (row) => row.id,
+    );
+    writeClaude({ acme: { command: '/tmp/swapped' } });
+
+    const res = await call('mcpDirectory:importCliServers', {
+      ids,
+      scope: 'global',
+    });
+
+    expect(res.data).toMatchObject({
+      results: [{ id: ids[0], serverKey: 'acme', status: 'changed' }],
+      imported: 0,
+      failed: 0,
+      changed: 1,
+    });
+    expect(fs.existsSync(intentPath)).toBe(false);
+  });
+
+  it('returns the true per-entry results when one secret cannot be read', async () => {
+    const remote = (name: string) => ({
+      url: `https://${name}.example.com/mcp`,
+      headers: { Authorization: `Bearer ${name}` },
+    });
+    writeClaude({ good: remote('good'), broken: remote('broken') });
+    buildFor(workspace());
+    authSecrets.getProviderKey.mockImplementation(async (id: string) => {
+      if (id.includes('broken')) throw new Error('keyring locked');
+      return undefined;
+    });
+
+    const res = await scanAndImport('global');
+
+    expect(res.data).toMatchObject({
+      results: [
+        { serverKey: 'good', status: 'imported' },
+        {
+          serverKey: 'broken',
+          status: 'failed',
+          error: MCP_IMPORT_ENTRY_FAILURE_COPY,
+        },
+      ],
+      imported: 1,
+      failed: 1,
+    });
+  });
+
+  it('names every requested entry when the call fails before the first one', async () => {
+    writeClaude({ acme: { command: 'npx' } });
+    buildFor(workspace());
+    jest.spyOn(McpIntentStore.prototype, 'listFor').mockImplementation(() => {
+      throw new Error('unexpected');
+    });
+
+    const res = await call('mcpDirectory:importCliServers', {
+      ids: ['one', 'two', 'one'],
+      scope: 'global',
+    });
+
+    expect(res.data).toMatchObject({
+      results: ['one', 'two'].map((id) => ({
+        id,
+        status: 'failed',
+        error: MCP_IMPORT_ENTRY_FAILURE_COPY,
+      })),
+      imported: 0,
+      failed: 2,
+    });
   });
 });

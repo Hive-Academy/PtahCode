@@ -45,6 +45,7 @@ import {
 import { McpIntentStore } from '@ptah-extension/harness-sync';
 import {
   MCP_IMPORT_CALL_FAILURE_COPY,
+  MCP_IMPORT_ENTRY_FAILURE_COPY,
   type McpImportScanParams,
   type McpImportScanResult,
   type McpImportServersParams,
@@ -169,8 +170,8 @@ export class McpDirectoryImportRpcHandlers {
   /**
    * Record the ticked servers as Ptah intents, in the chosen scope.
    *
-   * The renderer sends candidate ids only; the service re-reads the files, so a
-   * config cannot be substituted between the scan and the click. This handler
+   * The renderer sends candidate ids only; the service re-reads the files and
+   * refuses an id whose definition changed after the scan (`changed`). This handler
    * is the user's surface (`provenance: 'user'` in the service), which is why
    * an imported stdio command is served at once instead of waiting for the
    * approval an agent-recorded one needs.
@@ -206,6 +207,7 @@ export class McpDirectoryImportRpcHandlers {
           updated: result.updated,
           unchanged: result.unchanged,
           failed: result.failed,
+          changed: result.changed ?? 0,
         });
         return result;
       } catch (error: unknown) {
@@ -216,12 +218,21 @@ export class McpDirectoryImportRpcHandlers {
           errorSource: 'McpDirectoryImportRpcHandlers.registerImportCliServers',
         });
         this.logger.error('RPC: mcpDirectory:importCliServers failed', err);
+        // The service reports a failure per entry and only throws before the
+        // first one, so nothing was imported and every entry failed.
+        const ids = [...new Set(input.ids)];
         return {
-          results: [],
+          results: ids.map((id) => ({
+            id,
+            serverKey: '',
+            status: 'failed' as const,
+            error: MCP_IMPORT_ENTRY_FAILURE_COPY,
+          })),
           imported: 0,
           updated: 0,
           unchanged: 0,
-          failed: input.ids.length,
+          failed: ids.length,
+          changed: 0,
         };
       }
     });

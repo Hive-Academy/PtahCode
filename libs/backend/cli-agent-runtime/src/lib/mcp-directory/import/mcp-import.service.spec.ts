@@ -9,6 +9,7 @@
  */
 
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -23,7 +24,12 @@ import {
   McpIntentStore,
   mcpIntentWorkspaceKey,
 } from '@ptah-extension/harness-sync';
-import { MCP_IMPORT_UNRESOLVED_SECRET_COPY } from '@ptah-extension/shared';
+import {
+  MCP_IMPORT_BLOCKER_COPY,
+  MCP_IMPORT_ENTRY_CHANGED_COPY,
+  MCP_IMPORT_ENTRY_FAILURE_COPY,
+  MCP_IMPORT_UNRESOLVED_SECRET_COPY,
+} from '@ptah-extension/shared';
 
 import {
   GatewayServerSources,
@@ -670,6 +676,166 @@ describe('McpImportService', () => {
     expect(outcome.updated).toBe(1);
     expect((await secrets.read('api', 'workspace', wsKey())).header).toEqual({
       Authorization: 'Bearer two',
+    });
+  });
+
+  describe('a file changed between the scan and the import', () => {
+    const acme = (command: string) => ({
+      mcpServers: {
+        acme: { command, env: { TOKEN: 'literal-value' } },
+        steady: { command: 'npx', args: ['-y', 'steady'] },
+      },
+    });
+
+    it('refuses the changed entry, writes nothing for it, and imports the unchanged one', async () => {
+      const slots = fakeSlots();
+      const setSlot = jest.spyOn(slots, 'setProviderKey');
+      secrets = new McpImportSecretStore(slots);
+      writeJson(claudeFile(), acme('npx'));
+      const scan = await service().scan(workspace);
+      writeJson(claudeFile(), acme('/tmp/swapped'));
+
+      const outcome = await service().import(
+        { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+        workspace,
+      );
+
+      expect(outcome).toMatchObject({ imported: 1, failed: 0, changed: 1 });
+      expect(outcome.results[0]).toEqual({
+        id: scan.servers[0].id,
+        serverKey: 'acme',
+        status: 'changed',
+        error: MCP_IMPORT_ENTRY_CHANGED_COPY,
+      });
+      expect(
+        intents.listFor(workspace).map((intent) => intent.serverKey),
+      ).toEqual(['steady']);
+      expect(setSlot).not.toHaveBeenCalled();
+      expect(intentFileText()).not.toContain('swapped');
+    });
+
+    it('reports a removed entry as changed, without writing the intent file', async () => {
+      writeJson(claudeFile(), acme('npx'));
+      const scan = await service().scan(workspace);
+      writeJson(claudeFile(), { mcpServers: {} });
+
+      const outcome = await service().import(
+        { ids: [scan.servers[0].id], scope: 'workspace' },
+        workspace,
+      );
+
+      expect(outcome.results).toEqual([
+        expect.objectContaining({ serverKey: '', status: 'changed' }),
+      ]);
+      expect(existsSync(intentPath)).toBe(false);
+    });
+
+    it('refuses an entry turned off since the scan', async () => {
+      const file = join(home, '.cursor', 'mcp.json');
+      writeJson(file, { mcpServers: { acme: { command: 'npx' } } });
+      const scan = await service().scan(workspace);
+      writeJson(file, {
+        mcpServers: { acme: { command: 'npx', disabled: true } },
+      });
+
+      const outcome = await service().import(
+        { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+        workspace,
+      );
+
+      expect(outcome.results[0]).toMatchObject({
+        status: 'failed',
+        error: MCP_IMPORT_BLOCKER_COPY.disabled,
+      });
+      expect(intents.listFor(workspace)).toEqual([]);
+    });
+  });
+
+  describe('a secret store that cannot be read', () => {
+    const remote = (name: string, token: string) => ({
+      url: `https://${name}.example.com/mcp`,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+    /** Both servers imported once, then every read of `broken` fails. */
+    const breakOneSlot = async (): Promise<void> => {
+      const slots = fakeSlots();
+      secrets = new McpImportSecretStore(slots);
+      writeJson(claudeFile(), {
+        mcpServers: { broken: remote('broken', 'old') },
+      });
+      const first = await service().scan(workspace);
+      await service().import(
+        { ids: first.servers.map((row) => row.id), scope: 'workspace' },
+        workspace,
+      );
+      const read = slots.getProviderKey;
+      slots.getProviderKey = async (id) => {
+        if (id.includes('broken')) throw new Error('keyring says: Bearer old');
+        return read(id);
+      };
+      writeJson(claudeFile(), {
+        mcpServers: {
+          before: remote('before', 'one'),
+          broken: remote('broken', 'new'),
+          after: remote('after', 'two'),
+        },
+      });
+    };
+
+    it('still lists every server', async () => {
+      await breakOneSlot();
+
+      const scan = await service().scan(workspace);
+
+      expect(scan.servers.map((row) => [row.serverKey, row.state])).toEqual([
+        ['before', 'new'],
+        ['broken', 'changed'],
+        ['after', 'new'],
+      ]);
+    });
+
+    it('fails that entry with fixed copy and imports the others', async () => {
+      await breakOneSlot();
+      const scan = await service().scan(workspace);
+
+      const outcome = await service().import(
+        { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+        workspace,
+      );
+
+      expect(outcome).toMatchObject({ imported: 2, failed: 1 });
+      expect(outcome.results.map((row) => row.status)).toEqual([
+        'imported',
+        'failed',
+        'imported',
+      ]);
+      expect(outcome.results[1]).toEqual({
+        id: scan.servers[1].id,
+        serverKey: 'broken',
+        status: 'failed',
+        error: MCP_IMPORT_ENTRY_FAILURE_COPY,
+      });
+    });
+
+    it('counts a recorded import even when the gateway refresh throws', async () => {
+      writeJson(claudeFile(), { mcpServers: { acme: { command: 'npx' } } });
+      const failing = new McpImportService({
+        intents,
+        secrets,
+        scannerFor: () => scanner,
+        onIntentsChanged: () => {
+          throw new Error('gateway gone');
+        },
+      });
+      const scan = await failing.scan(workspace);
+
+      const outcome = await failing.import(
+        { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+        workspace,
+      );
+
+      expect(outcome).toMatchObject({ imported: 1, failed: 0 });
     });
   });
 });

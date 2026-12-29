@@ -18,16 +18,21 @@
  * asserts the files are byte-identical afterwards.
  *
  * For each server it reports what the file says, the transport, and any
- * blocker: an unset `${VAR}` the gateway would fail to expand, or an entry
- * with no usable transport. Comparing against Ptah's own records (duplicate
+ * blocker: an unset `${VAR}` the gateway would fail to expand, an entry with no
+ * usable transport, one its CLI has turned off, or one with a setting the
+ * parsed config cannot express (importing it would run something else than the
+ * file says). Comparing against Ptah's own records (duplicate
  * badge, new/changed/imported state) is the import service's job, not this
  * reader's.
  */
 
+import { createHmac, randomBytes } from 'crypto';
 import { homedir } from 'os';
 import { resolve } from 'path';
 import {
+  CodexTomlMcpFacet,
   createMcpFacet,
+  hashMcpConfig,
   JsonMcpFacet,
   type McpFacetInspection,
 } from '@ptah-extension/harness-sync';
@@ -35,6 +40,7 @@ import {
   expandMcpEnv,
   MCP_IMPORT_BLOCKER_COPY,
   type McpImportBlocker,
+  type McpImportBlockerCode,
   type McpImportProviderId,
   type McpImportSource,
   type McpServerConfig,
@@ -44,10 +50,19 @@ import {
   inspectClaudeUserMcpServers,
 } from '../claude-user-mcp.reader';
 import { normalizeMcpUrl } from '../gateway/mcp-url-normalize';
+import {
+  claudeServerMaps,
+  readJsonEntryIssues,
+  rootServerMaps,
+  type CliMcpEntryIssues,
+} from './json-entry-issues';
 
 /** One server found in a CLI's config, before Ptah's own records are compared. */
 export interface ScannedCliMcpServer {
-  /** Stable across scans: `<sourceId>#<serverKey>`. */
+  /**
+   * `<sourceId>#<serverKey>#<content tag>`, see {@link cliMcpServerId}: the
+   * same while the file declares the same definition, another one after an edit.
+   */
   readonly id: string;
   readonly serverKey: string;
   readonly provider: McpImportProviderId;
@@ -89,7 +104,37 @@ interface CliConfigSource {
   readonly id: string;
   readonly provider: McpImportProviderId;
   readonly configPath: string;
-  inspect(): Promise<McpFacetInspection>;
+  inspect(): Promise<SourceInspection>;
+}
+
+/** What a source declares, plus why single entries cannot be imported. */
+type SourceInspection = Pick<McpFacetInspection, 'status' | 'servers'> & {
+  readonly issues?: CliMcpEntryIssues;
+};
+
+/**
+ * Key of the content tag in a server id. The definition includes secret values
+ * and the id reaches the renderer, where a plain hash would let a short secret
+ * be guessed offline. Per process, because an id only has to survive from a
+ * scan to the import of what that scan listed.
+ */
+const ID_TAG_KEY = randomBytes(32);
+
+/** The id of one found server, bound to the definition the file declares. */
+function cliMcpServerId(
+  sourceId: string,
+  serverKey: string,
+  config: McpServerConfig,
+): string {
+  const tag = createHmac('sha256', ID_TAG_KEY)
+    .update(hashMcpConfig(config))
+    .digest('hex');
+  return `${sourceId}#${serverKey}#${tag}`;
+}
+
+/** An id without its content tag: which entry of which file it names. */
+export function cliMcpEntryOfId(id: string): string {
+  return id.slice(0, Math.max(0, id.lastIndexOf('#')));
 }
 
 export class CliMcpConfigScanner {
@@ -130,14 +175,17 @@ export class CliMcpConfigScanner {
       for (const [serverKey, config] of inspection.servers) {
         if (serverKey === '') continue;
         servers.push({
-          id: `${source.id}#${serverKey}`,
+          id: cliMcpServerId(source.id, serverKey, config),
           serverKey,
           provider: source.provider,
           sourceId: source.id,
           configPath: source.configPath,
           transport: config.type,
           config,
-          blockers: blockersOf(config, this.env),
+          blockers: [
+            ...(inspection.issues?.get(serverKey) ?? []).map(blockerFor),
+            ...blockersOf(config, this.env),
+          ],
         });
       }
     }
@@ -165,10 +213,19 @@ export class CliMcpConfigScanner {
           const result = inspectClaudeUserMcpServers(this.workspaceRoot(), {
             configPath,
           });
+          const servers = new Map(
+            result.entries.map((entry) => [entry.serverKey, entry.config]),
+          );
           return {
             status: result.status,
-            servers: new Map(
-              result.entries.map((entry) => [entry.serverKey, entry.config]),
+            servers,
+            issues: readJsonEntryIssues(configPath, servers, (root) =>
+              claudeServerMaps(
+                root,
+                (folder) =>
+                  this.workspaceRoot() !== '' &&
+                  foldPath(folder) === foldPath(this.workspaceRoot()),
+              ),
             ),
           };
         },
@@ -177,19 +234,33 @@ export class CliMcpConfigScanner {
 
     const facetSource = (
       provider: McpImportProviderId,
-      facet: ReturnType<typeof createMcpFacet> | JsonMcpFacet,
+      facet: ReturnType<typeof createMcpFacet>,
     ): CliConfigSource => {
       const configPath = facet.configPath(this.workspaceRoot()) ?? '';
       return {
         id: `${provider}:${configPath}`,
         provider,
         configPath,
-        inspect: () => facet.inspect(this.workspaceRoot()),
+        inspect: async () => {
+          const { status, servers } = await facet.inspect(this.workspaceRoot());
+          return {
+            status,
+            servers,
+            issues: readJsonEntryIssues(configPath, servers, rootServerMaps),
+          };
+        },
       };
     };
 
     const home = { homeDir: this.homeDir };
-    add(facetSource('codex', createMcpFacet('codex', home)));
+    const codex = new CodexTomlMcpFacet(home);
+    const codexPath = codex.configPath() ?? '';
+    add({
+      id: `codex:${codexPath}`,
+      provider: 'codex',
+      configPath: codexPath,
+      inspect: () => codex.inspect(),
+    });
     add(facetSource('antigravity', createMcpFacet('antigravity', home)));
     add(facetSource('copilot', createMcpFacet('copilot', home)));
     add(
@@ -238,6 +309,11 @@ export class CliMcpConfigScanner {
   }
 }
 
+/** A blocker with its fixed copy. */
+function blockerFor(code: McpImportBlockerCode): McpImportBlocker {
+  return { code, message: MCP_IMPORT_BLOCKER_COPY[code] };
+}
+
 /** Why one config cannot be imported, if it cannot. */
 export function blockersOf(
   config: McpServerConfig,
@@ -246,16 +322,9 @@ export function blockersOf(
   const blockers: McpImportBlocker[] = [];
   const missing = missingEnvVariables(config, env);
   if (missing.length > 0) {
-    blockers.push({
-      code: 'unset-env',
-      message: MCP_IMPORT_BLOCKER_COPY['unset-env'],
-      variables: missing,
-    });
+    blockers.push({ ...blockerFor('unset-env'), variables: missing });
   } else if (!hasUsableTransport(config, env)) {
-    blockers.push({
-      code: 'unsupported-transport',
-      message: MCP_IMPORT_BLOCKER_COPY['unsupported-transport'],
-    });
+    blockers.push(blockerFor('unsupported-transport'));
   }
   return blockers;
 }

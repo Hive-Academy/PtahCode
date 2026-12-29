@@ -40,6 +40,7 @@ import {
 import {
   MCP_DIRECTORY_CALL_FAILURE_COPY,
   MCP_IMPORT_CALL_FAILURE_COPY,
+  MCP_IMPORT_ENTRY_CHANGED_COPY,
   MCP_IMPORT_ENTRY_FAILURE_COPY,
   MCP_IMPORT_PROVIDER_TARGETS,
   MCP_IMPORT_UNRESOLVED_SECRET_COPY,
@@ -65,6 +66,7 @@ import {
   type McpImportSecretEnvelope,
 } from '../mcp-import-secrets';
 import {
+  cliMcpEntryOfId,
   CliMcpConfigScanner,
   type ScannedCliMcpServer,
 } from './cli-mcp-config.scanner';
@@ -120,8 +122,12 @@ export class McpImportService {
    * Import the ticked servers as Ptah intents.
    *
    * The ids are re-resolved against a fresh scan, so the renderer can never
-   * substitute one server's config for another's, and a file that changed
-   * since the scan is imported as it is now.
+   * substitute one server's config for another's. An id is bound to the
+   * definition the user reviewed: when the source declares something else by
+   * now, the entry is reported as `changed` and nothing is written for it.
+   *
+   * Entries are independent: whatever fails for one is that entry's `failed`
+   * result, and the others go on.
    *
    * @throws {@link McpImportWorkspaceError} for a workspace import with no
    *   open folder, before anything is read or written.
@@ -139,9 +145,18 @@ export class McpImportService {
     const candidates = new Map(result.servers.map((row) => [row.id, row]));
     const results: McpImportEntryResult[] = [];
     for (const id of new Set(params.ids)) {
-      results.push(
-        await this.importOne(id, raw.get(id), candidates.get(id), scope, root),
-      );
+      const scanned = raw.get(id);
+      const candidate = candidates.get(id);
+      if (scanned === undefined || candidate === undefined) {
+        results.push({
+          id,
+          serverKey: currentServerKey(id, raw.values()),
+          status: 'changed',
+          error: MCP_IMPORT_ENTRY_CHANGED_COPY,
+        });
+        continue;
+      }
+      results.push(await this.importOne(id, scanned, candidate, scope, root));
     }
     const count = (status: McpImportEntryResult['status']): number =>
       results.filter((row) => row.status === status).length;
@@ -151,24 +166,17 @@ export class McpImportService {
       updated: count('updated'),
       unchanged: count('unchanged'),
       failed: count('failed'),
+      changed: count('changed'),
     };
   }
 
   private async importOne(
     id: string,
-    scanned: ScannedCliMcpServer | undefined,
-    candidate: McpImportCandidate | undefined,
+    scanned: ScannedCliMcpServer,
+    candidate: McpImportCandidate,
     scope: CapabilityScope,
     workspaceRoot: string,
   ): Promise<McpImportEntryResult> {
-    if (scanned === undefined || candidate === undefined) {
-      return {
-        id,
-        serverKey: '',
-        status: 'failed',
-        error: MCP_IMPORT_ENTRY_FAILURE_COPY,
-      };
-    }
     if (candidate.blockers.length > 0) {
       return {
         id,
@@ -180,21 +188,8 @@ export class McpImportService {
     if (candidate.state === 'imported') {
       return { id, serverKey: scanned.serverKey, status: 'unchanged' };
     }
-    // The scan's state is a snapshot: an earlier entry of THIS call may have
-    // recorded the same server under another key since. Re-read the store and
-    // compare RESOLVED configs (a recorded one holds secret references), so a
-    // batch with two copies of one server records it once.
-    const identity = endpointIdentity(scanned.config);
-    if (identity !== null) {
-      for (const intent of this.options.intents.listFor(workspaceRoot)) {
-        if (endpointIdentity(intent.config) !== identity) continue;
-        if (configsEqual(await this.resolvedConfig(intent), scanned.config)) {
-          return { id, serverKey: intent.serverKey, status: 'unchanged' };
-        }
-      }
-    }
 
-    const serverKey = this.serverKeyFor(scanned, workspaceRoot);
+    let serverKey = scanned.serverKey;
     const workspaceKey =
       scope === 'workspace' ? mcpIntentWorkspaceKey(workspaceRoot) : undefined;
     const { config, secrets } = extractMcpSecrets(scanned.config);
@@ -205,6 +200,21 @@ export class McpImportService {
     let previous: McpImportSecretEnvelope | undefined;
     let wroteEnvelope = false;
     try {
+      // The scan's state is a snapshot: an earlier entry of THIS call may have
+      // recorded the same server under another key since. Re-read the store and
+      // compare RESOLVED configs (a recorded one holds secret references), so
+      // a batch with two copies of one server records it once.
+      const identity = endpointIdentity(scanned.config);
+      if (identity !== null) {
+        for (const intent of this.options.intents.listFor(workspaceRoot)) {
+          if (endpointIdentity(intent.config) !== identity) continue;
+          if (configsEqual(await this.resolvedConfig(intent), scanned.config)) {
+            return { id, serverKey: intent.serverKey, status: 'unchanged' };
+          }
+        }
+      }
+      serverKey = this.serverKeyFor(scanned, workspaceRoot);
+
       let merged: McpImportSecretEnvelope = secrets;
       if (store === undefined) {
         if (!isEmptyEnvelope(secrets)) {
@@ -274,10 +284,7 @@ export class McpImportService {
           id,
           serverKey,
           status: 'failed',
-          error:
-            error.code === 'read-failed'
-              ? MCP_IMPORT_CALL_FAILURE_COPY.importFailed
-              : MCP_IMPORT_ENTRY_FAILURE_COPY,
+          error: MCP_IMPORT_ENTRY_FAILURE_COPY,
         };
       }
       // One entry's unexpected failure must not discard the entries that
@@ -293,7 +300,16 @@ export class McpImportService {
         error: MCP_IMPORT_ENTRY_FAILURE_COPY,
       };
     }
-    this.options.onIntentsChanged?.();
+    try {
+      this.options.onIntentsChanged?.();
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged here; the record is saved, so the
+      // entry did succeed and a new session reads it.
+      this.options.warn?.('[mcp-import] The gateway refresh failed', {
+        serverKey,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     return {
       id,
       serverKey,
@@ -405,12 +421,7 @@ export class McpImportService {
       // This exact source was imported before: compare its resolved records,
       // so a rotated secret reads as a change and a new argument list updates
       // the same key instead of allocating another one.
-      const resolved = await Promise.all(
-        associated.map((intent) => this.resolvedConfig(intent)),
-      );
-      state = resolved.some((config) => configsEqual(config, server.config))
-        ? 'imported'
-        : 'changed';
+      state = await this.recordedState(associated, server);
     } else {
       const sameKey = intents.filter(
         (intent) => intent.serverKey === server.serverKey,
@@ -419,12 +430,7 @@ export class McpImportService {
         (intent) => recordIdentity(intent.config) === recordId,
       );
       if (held) {
-        const resolved = await Promise.all(
-          sameKey.map((intent) => this.resolvedConfig(intent)),
-        );
-        state = resolved.some((config) => configsEqual(config, server.config))
-          ? 'imported'
-          : 'changed';
+        state = await this.recordedState(sameKey, server);
       } else if (
         identity !== null &&
         intents.some((intent) => endpointIdentity(intent.config) === identity)
@@ -459,7 +465,40 @@ export class McpImportService {
     };
   }
 
-  /** The intent's config with its stored secrets resolved (best effort). */
+  /**
+   * Whether one of `intents` already records exactly this server.
+   *
+   * A secret store that cannot be read costs this one row its comparison, not
+   * the whole scan: `changed` keeps the row importable, and the import reports
+   * its own failure for it when the store is still down.
+   */
+  private async recordedState(
+    intents: readonly HarnessMcpIntent[],
+    server: ScannedCliMcpServer,
+  ): Promise<McpImportCandidateState> {
+    try {
+      const resolved = await Promise.all(
+        intents.map((intent) => this.resolvedConfig(intent)),
+      );
+      return resolved.some((config) => configsEqual(config, server.config))
+        ? 'imported'
+        : 'changed';
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged here; see the method note.
+      this.options.warn?.('[mcp-import] A stored secret could not be read', {
+        serverKey: server.serverKey,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 'changed';
+    }
+  }
+
+  /**
+   * The intent's config with its stored secrets resolved. A reference with no
+   * stored value leaves the config as recorded.
+   *
+   * @throws when the secret store itself cannot be read.
+   */
   private async resolvedConfig(
     intent: HarnessMcpIntent,
   ): Promise<McpServerConfig> {
@@ -472,6 +511,18 @@ export class McpImportService {
     );
     return resolveMcpSecretReferences(intent.config, envelope) ?? intent.config;
   }
+}
+
+/** The key a refused id's entry has now, or '' when the source lost it. */
+function currentServerKey(
+  id: string,
+  servers: Iterable<ScannedCliMcpServer>,
+): string {
+  const entry = cliMcpEntryOfId(id);
+  for (const server of servers) {
+    if (cliMcpEntryOfId(server.id) === entry) return server.serverKey;
+  }
+  return '';
 }
 
 /** The registry name an import writes; it also links a source to its record. */

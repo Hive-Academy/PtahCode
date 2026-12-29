@@ -62,7 +62,8 @@ export const MCP_IMPORT_PROVIDER_TARGETS: Readonly<
 };
 
 /** Why one found server cannot be imported. */
-export type McpImportBlockerCode = 'unset-env' | 'unsupported-transport';
+export type McpImportBlockerCode =
+  'unset-env' | 'unsupported-transport' | 'disabled' | 'unsupported-setting';
 
 /** One reason a found server is not importable, with fixed copy. */
 export interface McpImportBlocker {
@@ -80,6 +81,8 @@ export const MCP_IMPORT_BLOCKER_COPY: Readonly<
   'unset-env': 'Uses environment variables that are not set on this computer.',
   'unsupported-transport':
     'This entry has no usable transport, so Ptah cannot run it.',
+  disabled: 'This server is turned off in the CLI it comes from.',
+  'unsupported-setting': 'This entry uses a setting Ptah cannot import yet.',
 };
 
 /**
@@ -94,9 +97,12 @@ export type McpImportCandidateState = 'new' | 'changed' | 'imported';
 /** One MCP server found in a CLI's config file. */
 export interface McpImportCandidate {
   /**
-   * Stable across scans of an unchanged file: `<sourceId>:<serverKey>`. The
-   * import sends these, never a config, so the host re-reads the file and the
-   * renderer cannot substitute one server for another.
+   * Opaque, and bound to the entry's content: it stays the same across scans
+   * while the source file declares the same definition, and changes with it
+   * (command, arguments, URL, environment and header names and values). The
+   * import sends ids, never a config, so an entry edited after the user
+   * reviewed it no longer matches and is reported as `changed`, not imported.
+   * A restart of the host also ends every id.
    */
   readonly id: string;
   /** The key the source file declares. */
@@ -162,9 +168,13 @@ export interface McpImportServersParams {
   readonly scope: CapabilityScope;
 }
 
-/** What happened to one requested server. */
+/**
+ * What happened to one requested server. `changed` means nothing was written:
+ * the source no longer declares the definition the user ticked, so they have
+ * to scan and review it again.
+ */
 export type McpImportEntryStatus =
-  'imported' | 'updated' | 'unchanged' | 'failed';
+  'imported' | 'updated' | 'unchanged' | 'failed' | 'changed';
 
 /** One requested server's outcome. */
 export interface McpImportEntryResult {
@@ -183,6 +193,11 @@ export interface McpImportServersResult {
   readonly updated: number;
   readonly unchanged: number;
   readonly failed: number;
+  /**
+   * Requested servers refused because their definition changed since the scan.
+   * Not part of `failed`. Absent means none.
+   */
+  readonly changed?: number;
 }
 
 /** Fixed copy the import surface shows for a whole-call failure. */
@@ -196,6 +211,10 @@ export const MCP_IMPORT_CALL_FAILURE_COPY = {
 /** Fixed copy of one server's import failure. */
 export const MCP_IMPORT_ENTRY_FAILURE_COPY =
   'Ptah could not import this server.';
+
+/** Fixed copy of a server refused because its source changed after the scan. */
+export const MCP_IMPORT_ENTRY_CHANGED_COPY =
+  'This server changed after you reviewed it, so it was not imported. Scan again and check it.';
 
 /** Most ids one import request may carry; the RPC schema enforces it too. */
 export const MCP_IMPORT_MAX_SERVERS = 200;
