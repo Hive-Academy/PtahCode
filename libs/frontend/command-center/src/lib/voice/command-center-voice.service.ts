@@ -31,6 +31,7 @@ import {
   AppStateManager,
   ClaudeRpcService,
   injectWallClock,
+  MIN_COMMAND_ENDPOINT_MS,
 } from '@ptah-extension/core';
 import { CommandCenterStore } from '../model/command-center.store';
 import {
@@ -186,8 +187,8 @@ export class CommandCenterVoiceService {
           this.claimVoice()
         );
       },
-      beforeSendClip: (scope) =>
-        this.consent.check(this.generationScope(scope)),
+      beforeSendClip: (scope, options) =>
+        this.consent.check(this.generationScope(scope), options),
       beforeSynthesis: (scope) =>
         this.consent.checkSpeech(this.generationScope(scope)),
       isStillOwner: () => this.ownsVoice(),
@@ -258,20 +259,29 @@ export class CommandCenterVoiceService {
       void this.endVoice();
     });
 
-    // Follows the saved endpoint and send-wait settings, so a change applies to
-    // the next pause with no restart, even while the Command Center page is
-    // closed (this service is root-scoped and outlives the page). The applied
-    // endpoint is capped at the selected send wait, so an endpoint saved before
-    // this setting existed (up to the old 2500 ms maximum) cannot push the real
-    // total wait past the number the settings UI shows.
+    // Hands-free uses the minimum 1000 ms VAD endpoint and feeds the saved
+    // Fast/Normal/Patient class-wait preset. Tap and push-to-talk keep the
+    // saved endpoint, capped at the send wait, so their clips end as before.
+    // A live settings or mode change applies to the next pause with no restart.
     effect(() => {
+      const preset = this.appState?.commandCenterHandsFreePreset();
+      const micMode = this.appState?.commandCenterMicMode();
       const sendWaitMs = this.appState?.commandCenterSendWaitMs();
       const rawEndpointMs = this.appState?.commandCenterEndpointMs();
-      if (sendWaitMs === undefined || rawEndpointMs === undefined) return;
-      const endpointMs = Math.min(rawEndpointMs, sendWaitMs);
+      if (
+        preset === undefined ||
+        micMode === undefined ||
+        sendWaitMs === undefined ||
+        rawEndpointMs === undefined
+      )
+        return;
+      const endpointMs =
+        micMode === 'hands-free'
+          ? MIN_COMMAND_ENDPOINT_MS
+          : Math.min(rawEndpointMs, sendWaitMs);
       untracked(() => {
         this.voice.setEndpointMs(endpointMs);
-        this.voice.setContinueWindowMs(Math.max(0, sendWaitMs - endpointMs));
+        this.voice.setHandsFreePreset(preset);
       });
     });
 

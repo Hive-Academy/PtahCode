@@ -2,6 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import {
   AppStateManager,
   COMMAND_CENTER_ENDPOINT_MS_KEY,
+  COMMAND_CENTER_HANDS_FREE_PRESET_KEY,
+  COMMAND_CENTER_MIC_MODE_KEY,
   COMMAND_CENTER_SEND_WAIT_MS_KEY,
 } from '@ptah-extension/core';
 import {
@@ -990,61 +992,112 @@ describe('CommandCenterVoiceService', () => {
   describe('saved voice timing settings', () => {
     afterEach(() => {
       localStorage.removeItem(COMMAND_CENTER_ENDPOINT_MS_KEY);
+      localStorage.removeItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY);
       localStorage.removeItem(COMMAND_CENTER_SEND_WAIT_MS_KEY);
+      localStorage.removeItem(COMMAND_CENTER_MIC_MODE_KEY);
     });
 
-    it('applies the saved endpoint and derives the continue window from it', async () => {
-      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
+    it('applies the 1000 ms hands-free endpoint and defaults to the Normal preset', async () => {
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
+      localStorage.setItem(COMMAND_CENTER_MIC_MODE_KEY, 'hands-free');
+      const setEndpointMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setEndpointMs',
+      );
+      const setHandsFreePreset = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setHandsFreePreset',
+      );
+      await prepare();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1000);
+      expect(setHandsFreePreset).toHaveBeenCalledWith('normal');
+    });
+
+    it('keeps the saved endpoint, capped at the send wait, for tap and push-to-talk', async () => {
       localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
       const setEndpointMs = jest.spyOn(
         VoiceSessionLoop.prototype,
         'setEndpointMs',
       );
-      const setContinueWindowMs = jest.spyOn(
-        VoiceSessionLoop.prototype,
-        'setContinueWindowMs',
-      );
       await prepare();
-      expect(setEndpointMs).toHaveBeenCalledWith(1300);
-      expect(setContinueWindowMs).toHaveBeenCalledWith(2700);
+      const appState = TestBed.inject(AppStateManager);
+      // Tap is the default mic mode.
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1300);
+
+      appState.setCommandCenterMicMode('ptt');
+      TestBed.tick();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1300);
+
+      appState.setCommandCenterMicMode('hands-free');
+      TestBed.tick();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1000);
+
+      appState.setCommandCenterMicMode('tap');
+      TestBed.tick();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1300);
     });
 
-    it('caps the applied endpoint at the selected send wait, so an endpoint saved before this setting existed cannot make the real total exceed the shown value', async () => {
-      // An old saved endpoint (up to the pre-existing 2500 ms maximum) paired
-      // with the new minimum 2 s send wait.
-      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
+    it('caps the tap endpoint at the saved send wait', async () => {
       localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '2500');
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
       const setEndpointMs = jest.spyOn(
         VoiceSessionLoop.prototype,
         'setEndpointMs',
       );
-      const setContinueWindowMs = jest.spyOn(
-        VoiceSessionLoop.prototype,
-        'setContinueWindowMs',
-      );
       await prepare();
-      expect(setEndpointMs).toHaveBeenCalledWith(2000);
-      expect(setContinueWindowMs).toHaveBeenCalledWith(0);
+      expect(setEndpointMs).toHaveBeenLastCalledWith(2000);
     });
 
-    it('applies a saved change to the next pause without a restart, even after the Command Center page is closed', async () => {
-      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
-      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
-      const setContinueWindowMs = jest.spyOn(
+    it('reads the saved hands-free preset directly when set', async () => {
+      localStorage.setItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY, 'fast');
+      const setHandsFreePreset = jest.spyOn(
         VoiceSessionLoop.prototype,
-        'setContinueWindowMs',
+        'setHandsFreePreset',
+      );
+      await prepare();
+      expect(setHandsFreePreset).toHaveBeenCalledWith('fast');
+
+      TestBed.resetTestingModule();
+      localStorage.setItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY, 'patient');
+      setHandsFreePreset.mockClear();
+      await prepare();
+      expect(setHandsFreePreset).toHaveBeenCalledWith('patient');
+    });
+
+    it('migrates legacy send wait <= 3000 ms to fast and > 5000 ms to patient when preset key is absent', async () => {
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
+      const setHandsFreePreset = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setHandsFreePreset',
+      );
+      await prepare();
+      expect(setHandsFreePreset).toHaveBeenCalledWith('fast');
+
+      TestBed.resetTestingModule();
+      localStorage.removeItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY);
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '6000');
+      setHandsFreePreset.mockClear();
+      await prepare();
+      expect(setHandsFreePreset).toHaveBeenCalledWith('patient');
+    });
+
+    it('applies a saved preset change to the next pause without a restart, even after the Command Center page is closed', async () => {
+      localStorage.setItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY, 'normal');
+      const setHandsFreePreset = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setHandsFreePreset',
       );
       const { h } = await prepare();
       const appState = TestBed.inject(AppStateManager);
-      setContinueWindowMs.mockClear();
+      setHandsFreePreset.mockClear();
 
       // Navigate away: the page (and its now-removed effects) is destroyed,
       // but the root-scoped service must keep following the saved setting.
       h.fixture.destroy();
-      appState.setCommandCenterSendWaitMs(8000);
+      appState.setCommandCenterHandsFreePreset('patient');
       TestBed.tick();
 
-      expect(setContinueWindowMs).toHaveBeenCalledWith(6700);
+      expect(setHandsFreePreset).toHaveBeenCalledWith('patient');
     });
   });
 

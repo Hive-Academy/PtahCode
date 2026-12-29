@@ -144,10 +144,89 @@ describe('CloudSpeechConsentService', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a setup that it cannot read', async () => {
-    const { call, consent } = setup();
+  it('retries a transient provider-config read failure once and succeeds', async () => {
+    const { config, call, consent } = setup();
+    config.sttProvider = 'local';
     call.mockRejectedValueOnce(new Error('offline'));
+    expect(await consent.check(scope)).toEqual(
+      expect.objectContaining({ providerId: 'local' }),
+    );
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports unknown after retrying a persistent provider-config failure once', async () => {
+    const { call, consent } = setup();
+    call
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('offline'));
     expect(await consent.check(scope)).toBe('unknown');
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('never retries a declined consent', async () => {
+    const { call, confirm, consent } = setup();
+    confirm.mockResolvedValueOnce(false);
+    expect(await consent.check(scope)).toBe('declined');
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  describe('check() with askUser false (a pause-time snapshot)', () => {
+    it('shows no question before consent and answers cancelled', async () => {
+      const { confirm, consent } = setup();
+      expect(await consent.check(scope, { askUser: false })).toBe('cancelled');
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it('does not close a question that is already open', async () => {
+      const { confirm, consent } = setup();
+      let answer: (value: boolean) => void = () => undefined;
+      let signal: AbortSignal | undefined;
+      confirm.mockImplementationOnce(
+        (options: { title: string; message: string; signal?: AbortSignal }) => {
+          signal = options.signal;
+          return new Promise<boolean>((resolve) => (answer = resolve));
+        },
+      );
+      const asking = consent.check(scope);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(await consent.check(scope, { askUser: false })).toBe('cancelled');
+      expect(signal?.aborted).toBe(false);
+      answer(true);
+      expect(await asking).toEqual(
+        expect.objectContaining({ providerId: 'elevenlabs' }),
+      );
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('grants once the same setup was accepted', async () => {
+      const { confirm, consent } = setup();
+      expect(await consent.check(scope)).toEqual(
+        expect.objectContaining({ providerId: 'elevenlabs' }),
+      );
+      expect(await consent.check(scope, { askUser: false })).toEqual(
+        expect.objectContaining({ providerId: 'elevenlabs' }),
+      );
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers cancelled without a question when the setup changed after the yes', async () => {
+      const { config, confirm, consent } = setup();
+      await consent.check(scope);
+      config.ttsProvider = 'elevenlabs';
+      expect(await consent.check(scope, { askUser: false })).toBe('cancelled');
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('grants local speech-to-text without a question', async () => {
+      const { config, confirm, consent } = setup();
+      config.sttProvider = 'local';
+      expect(await consent.check(scope, { askUser: false })).toEqual(
+        expect.objectContaining({ providerId: 'local' }),
+      );
+      expect(confirm).not.toHaveBeenCalled();
+    });
   });
 
   describe('checkSpeech()', () => {
@@ -239,10 +318,36 @@ describe('CloudSpeechConsentService', () => {
       expect(confirm).not.toHaveBeenCalled();
     });
 
-    it('reports a setup that it cannot read', async () => {
-      const { call, consent } = setup();
+    it('retries a transient read failure once and reports unknown when both reads fail', async () => {
+      const { config, call, consent } = setup();
       call.mockRejectedValueOnce(new Error('offline'));
+      expect(await consent.checkSpeech(scope)).toEqual(
+        expect.objectContaining({ providerId: 'local' }),
+      );
+      expect(call).toHaveBeenCalledTimes(2);
+
+      call.mockClear();
+      call
+        .mockResolvedValueOnce({
+          success: false,
+          data: { ok: false, config: { ...config } },
+        })
+        .mockResolvedValueOnce({
+          success: false,
+          data: { ok: false, config: { ...config } },
+        });
       expect(await consent.checkSpeech(scope)).toBe('unknown');
+      expect(call).toHaveBeenCalledTimes(2);
+    });
+
+    it('never retries a declined speech consent', async () => {
+      const { config, call, confirm, consent } = setup();
+      config.sttProvider = 'local';
+      config.ttsProvider = 'elevenlabs';
+      confirm.mockResolvedValueOnce(false);
+      expect(await consent.checkSpeech(scope)).toBe('declined');
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(confirm).toHaveBeenCalledTimes(1);
     });
   });
   it('closes a shared question only after every waiting scope expires', async () => {
