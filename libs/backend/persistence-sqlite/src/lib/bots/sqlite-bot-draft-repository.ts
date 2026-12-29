@@ -156,7 +156,11 @@ function toBotDraftRow(raw: unknown): BotDraftRow {
  * Implements `BotDraftRepositoryPort` structurally without importing from `libs/backend/bots`.
  */
 export class SqliteBotDraftRepository {
-  constructor(private readonly db: SqliteDatabase) {}
+  constructor(private readonly connection: { readonly db: SqliteDatabase }) {}
+
+  private get db(): SqliteDatabase {
+    return this.connection.db;
+  }
 
   insert(row: BotDraftRow): void {
     this.db
@@ -484,16 +488,17 @@ export class SqliteBotDraftRepository {
     return rows.map((row) => String((row as { draft_id: unknown }).draft_id));
   }
 
-  expireSession(sessionId: string, now: number): number {
-    const result = this.db
+  expireSession(sessionId: string, now: number): string[] {
+    const rows = this.db
       .prepare(
         `UPDATE bot_drafts
          SET status = 'expired',
              updated_at = ?
          WHERE session_id = ?
-           AND status = 'pending-review'`,
+           AND status = 'pending-review'
+         RETURNING draft_id`,
       )
-      .run(now, sessionId);
-    return result.changes;
+      .all(now, sessionId);
+    return rows.map((row) => String((row as { draft_id: unknown }).draft_id));
   }
 }

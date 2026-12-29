@@ -25,7 +25,7 @@ function makeRepoStub(counts: {
     releaseAccept: () => false,
     listStaleAccepting: (): BotDraftRow[] => [],
     expireDue: () => [],
-    expireSession: () => 0,
+    expireSession: () => [],
   };
 }
 

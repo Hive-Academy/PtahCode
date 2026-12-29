@@ -104,8 +104,14 @@ export interface BotDraftRepositoryPort {
   releaseAccept(draftId: string, claim: string): boolean;
   listStaleAccepting(claimedBefore: number): BotDraftRow[];
   expireDue(now: number): string[];
-  expireSession(sessionId: string, now: number): number;
+  expireSession(sessionId: string, now: number): string[];
 }
+
+export interface BotDraftDesktopControlPort {
+  isAgentDesktopControlActive(): Promise<boolean>;
+}
+
+export type BotDraftChangeListener = (draftIds: readonly string[]) => void;
 
 export interface BotDraftBotsPort {
   /** Unarchived workspace bots of `workspaceRoot` plus user bots. */
@@ -120,18 +126,19 @@ export interface BotDraftBotsPort {
   create(input: {
     definition: BotEditable;
     enabled: boolean;
-    origin: {
-      kind: 'agent-draft';
-      draftId: string;
-      surface: BotDraftSurface;
-      inactiveTriggerNotes: string[];
-    };
+    draftId: string;
   }): Promise<{ id: string; revision: number; enabled: boolean }>;
   /** Throws BotDraftError('REVISION_CONFLICT') on a stale revision. Never changes enabled. */
   update(input: {
     id: string;
     expectedRevision: number;
     definition: BotEditable;
+  }): Promise<{ id: string; revision: number; enabled: boolean }>;
+  /** Throws BotDraftError('REVISION_CONFLICT') on a stale revision. */
+  setEnabled(input: {
+    id: string;
+    expectedRevision: number;
+    enabled: true;
   }): Promise<{ id: string; revision: number; enabled: boolean }>;
   findByOriginDraft(
     draftId: string,

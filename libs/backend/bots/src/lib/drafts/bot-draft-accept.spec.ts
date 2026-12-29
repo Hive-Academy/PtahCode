@@ -1,17 +1,17 @@
 import {
   BotDraftInputSchema,
-  type BotDraftSurface,
   type BotEditable,
   type BotRecord,
   type BotRuntime,
   type BotScope,
 } from '@ptah-extension/shared';
 import { BotDraftAcceptCoordinator } from './bot-draft-accept';
-import { BotDraftError } from './bot-draft-errors';
+import { BOT_DRAFT_ERROR_MESSAGES, BotDraftError } from './bot-draft-errors';
 import { computeBotDraftHash } from './bot-draft-hash';
 import { buildInitialDraftRow } from './bot-draft-mapping';
 import type {
   BotDraftBotsPort,
+  BotDraftDesktopControlPort,
   BotDraftRepositoryPort,
   BotDraftRow,
   BotDraftRowStatus,
@@ -123,14 +123,15 @@ class FakeRepo implements BotDraftRepositoryPort {
   expireDue(): string[] {
     return [];
   }
-  expireSession(): number {
-    return 0;
+  expireSession(): string[] {
+    return [];
   }
 }
 
 class FakeBots implements BotDraftBotsPort {
   bots = new Map<string, BotRecord>();
   originDrafts = new Map<string, string>();
+  createCalls = 0;
   failCreate = false;
   async listVisible(): Promise<BotRecord[]> {
     return [...this.bots.values()];
@@ -149,13 +150,9 @@ class FakeBots implements BotDraftBotsPort {
   async create(input: {
     definition: BotEditable;
     enabled: boolean;
-    origin: {
-      kind: 'agent-draft';
-      draftId: string;
-      surface: BotDraftSurface;
-      inactiveTriggerNotes: string[];
-    };
+    draftId: string;
   }) {
+    this.createCalls++;
     if (this.failCreate) throw new Error('boom');
     const id = '10000000-0000-4000-8000-000000000001';
     this.bots.set(id, {
@@ -167,12 +164,19 @@ class FakeBots implements BotDraftBotsPort {
       updatedAt: 1000,
       archivedAt: null,
       ...input.definition,
-      origin: { kind: 'manual' },
+      origin: { kind: 'wizard-generated', generationId: input.draftId },
     });
-    this.originDrafts.set(input.origin.draftId, id);
+    this.originDrafts.set(input.draftId, id);
     return { id, revision: 1, enabled: input.enabled };
   }
   async update(): Promise<{ id: string; revision: number; enabled: boolean }> {
+    throw new Error('unused');
+  }
+  async setEnabled(): Promise<{
+    id: string;
+    revision: number;
+    enabled: boolean;
+  }> {
     throw new Error('unused');
   }
   async findByOriginDraft(draftId: string) {
@@ -190,9 +194,13 @@ describe('BotDraftAcceptCoordinator', () => {
     let seq = 0;
     const repo = new FakeRepo();
     const bots = new FakeBots();
+    const desktopControl: BotDraftDesktopControlPort = {
+      isAgentDesktopControlActive: async () => false,
+    };
     const coordinator = new BotDraftAcceptCoordinator({
       repository: repo,
       bots,
+      desktopControl,
       now: () => now,
       newId: () => `claim-${++seq}`,
     });
@@ -307,5 +315,144 @@ describe('BotDraftAcceptCoordinator', () => {
       { workspaceRoots: [WS_A] },
     );
     expect(replayed).toEqual({ ...created, replayed: true });
+  });
+
+  it('refuses accept when desktop control is active, throws, or turns active mid-accept, while allowing replay and preserving hash checks', async () => {
+    const now = 1_000_000;
+    let seq = 0;
+    const repo = new FakeRepo();
+    const bots = new FakeBots();
+    let controlFn: () => Promise<boolean> = async () => true;
+    const coordinator = new BotDraftAcceptCoordinator({
+      repository: repo,
+      bots,
+      desktopControl: {
+        isAgentDesktopControlActive: () => controlFn(),
+      },
+      now: () => now,
+      newId: () => `claim-${++seq}`,
+    });
+
+    const proposed = BotDraftInputSchema.parse({
+      name: 'Guarded Bot',
+      whyBot: 'Why',
+      instructions: 'Do work',
+    });
+    const draftId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000002';
+    const proposedHash = computeBotDraftHash({
+      operation: 'create',
+      targetBotId: null,
+      baseRevision: null,
+      workspaceRoot: WS_A,
+      rationale: null,
+      proposed,
+    });
+    repo.insert(
+      buildInitialDraftRow({
+        draftId,
+        sessionId: 's1',
+        rootSessionId: 's1',
+        sessionKind: 'top-level',
+        sessionTitle: null,
+        workspaceRoot: WS_A,
+        surface: 'chat',
+        operation: 'create',
+        targetBotId: null,
+        baseRevision: null,
+        clientKey: null,
+        normalizedName: 'guarded bot',
+        proposed,
+        proposedHash,
+        rationale: null,
+        hints: [],
+        suggested: {},
+        now,
+      }),
+    );
+
+    const params = {
+      operation: 'create' as const,
+      draftId,
+      draftRevision: 1,
+      proposedHash,
+      instructionsShown: true as const,
+      confirmations: {},
+      definition: proposed,
+      enableAfterCreate: false,
+    };
+
+    // 1. Active desktop control -> refused before create
+    await expect(
+      coordinator.accept(params, { workspaceRoots: [WS_A] }),
+    ).rejects.toMatchObject({
+      code: 'DESKTOP_CONTROL_ACTIVE',
+      message: BOT_DRAFT_ERROR_MESSAGES.DESKTOP_CONTROL_ACTIVE,
+    });
+    expect(bots.createCalls).toBe(0);
+    expect(repo.get(draftId)?.status).toBe('pending-review');
+
+    // 2. Throwing port -> refused
+    controlFn = async () => {
+      throw new Error('setting read failed');
+    };
+    await expect(
+      coordinator.accept(params, { workspaceRoots: [WS_A] }),
+    ).rejects.toMatchObject({
+      code: 'DESKTOP_CONTROL_ACTIVE',
+      message: BOT_DRAFT_ERROR_MESSAGES.DESKTOP_CONTROL_ACTIVE,
+    });
+    expect(bots.createCalls).toBe(0);
+
+    // 3. Non-boolean return -> refused
+    controlFn = async () => 'yes' as unknown as boolean;
+    await expect(
+      coordinator.accept(params, { workspaceRoots: [WS_A] }),
+    ).rejects.toMatchObject({ code: 'DESKTOP_CONTROL_ACTIVE' });
+    expect(bots.createCalls).toBe(0);
+
+    // 4. Becomes active between first check and second check -> claim released, nothing saved
+    let checks = 0;
+    controlFn = async () => {
+      checks++;
+      return checks >= 2;
+    };
+    await expect(
+      coordinator.accept(params, { workspaceRoots: [WS_A] }),
+    ).rejects.toMatchObject({ code: 'DESKTOP_CONTROL_ACTIVE' });
+    expect(checks).toBe(2);
+    expect(bots.createCalls).toBe(0);
+    expect(repo.get(draftId)).toMatchObject({
+      status: 'pending-review',
+      acceptClaim: null,
+    });
+
+    // 5. Hash mismatch behaviour stays as DRAFT_CHANGED when desktop control is inactive
+    controlFn = async () => false;
+    await expect(
+      coordinator.accept(
+        { ...params, proposedHash: '0'.repeat(64) },
+        { workspaceRoots: [WS_A] },
+      ),
+    ).rejects.toMatchObject({ code: 'DRAFT_CHANGED' });
+    expect(bots.createCalls).toBe(0);
+
+    // 6. Succeeds when inactive, and replay still works even when desktop control becomes active
+    const created = await coordinator.accept(params, {
+      workspaceRoots: [WS_A],
+    });
+    expect(created.status).toBe('created');
+    expect(created.replayed).toBe(false);
+    expect(bots.createCalls).toBe(1);
+
+    let replayChecks = 0;
+    controlFn = async () => {
+      replayChecks++;
+      return true;
+    };
+    const replayed = await coordinator.accept(params, {
+      workspaceRoots: [WS_A],
+    });
+    expect(replayed).toEqual({ ...created, replayed: true });
+    expect(replayChecks).toBe(0);
   });
 });

@@ -6,6 +6,7 @@ import {
   BOT_GET_DATA_NOTE,
   BotDraftAcceptParamsSchema,
   BotDraftCheckNameParamsSchema,
+  BotDraftEnableParamsSchema,
   BotDraftFieldNameSchema,
   BotDraftInputSchema,
   BotDraftRejectParamsSchema,
@@ -39,6 +40,7 @@ import {
 } from './bot-draft-hints';
 import { BotDraftLimits } from './bot-draft-limits';
 import {
+  assertDesktopControlInactive,
   buildBotDraftView,
   buildInitialDraftRow,
   checkBotDuplicateName,
@@ -60,6 +62,8 @@ import {
 import type {
   BotDraftBotsPort,
   BotDraftCaller,
+  BotDraftChangeListener,
+  BotDraftDesktopControlPort,
   BotDraftRepositoryPort,
   BotDraftRow,
   BotDraftViewer,
@@ -68,6 +72,8 @@ import type {
 export interface BotDraftServiceDependencies {
   repository: BotDraftRepositoryPort;
   bots: BotDraftBotsPort;
+  desktopControl: BotDraftDesktopControlPort;
+  onChanged?: BotDraftChangeListener;
   now?: () => number;
   newId?: () => string;
   logger?: { warn(message: string, meta?: unknown): void };
@@ -86,6 +92,7 @@ export class BotDraftService {
     this.acceptor = new BotDraftAcceptCoordinator({
       repository: deps.repository,
       bots: deps.bots,
+      desktopControl: deps.desktopControl,
       now: this.now,
       newId: this.newId,
       logger: deps.logger,
@@ -399,7 +406,49 @@ export class BotDraftService {
     viewer: BotDraftViewer,
   ): Promise<BotDraftAcceptResult> {
     const parsed = parseDraftSchema(BotDraftAcceptParamsSchema, params);
-    return this.acceptor.accept(parsed, viewer);
+    const result = await this.acceptor.accept(parsed, viewer);
+    if (!result.replayed) {
+      this.notifyChanged([parsed.draftId]);
+    }
+    return result;
+  }
+
+  async enable(
+    raw: unknown,
+    viewer: BotDraftViewer,
+  ): Promise<{ botId: string; revision: number; enabled: true }> {
+    const parsed = parseDraftSchema(BotDraftEnableParamsSchema, raw);
+    const row = requireViewerDraftRow(
+      this.deps.repository,
+      parsed.draftId,
+      viewer,
+    );
+    const storedResult = parseStoredAcceptResult(row);
+    if (row.status !== 'created' || !storedResult?.botId) {
+      throw new BotDraftError('DRAFT_NOT_PENDING');
+    }
+    await assertDesktopControlInactive(this.deps.desktopControl);
+    const bot = await this.deps.bots.get(storedResult.botId);
+    if (!bot || bot.archivedAt !== null) {
+      throw new BotDraftError('NOT_FOUND', 'Bot not found.');
+    }
+    if (bot.enabled) {
+      return {
+        botId: bot.id,
+        revision: bot.revision,
+        enabled: true,
+      };
+    }
+    const updated = await this.deps.bots.setEnabled({
+      id: bot.id,
+      expectedRevision: bot.revision,
+      enabled: true,
+    });
+    return {
+      botId: updated.id,
+      revision: updated.revision,
+      enabled: true,
+    };
   }
 
   async reject(
@@ -430,6 +479,7 @@ export class BotDraftService {
       if (fresh?.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
       throw new BotDraftError('DRAFT_NOT_PENDING');
     }
+    this.notifyChanged([row.draftId]);
     return { status: 'rejected' };
   }
 
@@ -484,18 +534,23 @@ export class BotDraftService {
       ),
     );
     if (!ok) throw new BotDraftError('DRAFT_NOT_PENDING');
-    return this.view(row.draftId, viewer);
+    const view = await this.view(row.draftId, viewer);
+    this.notifyChanged([row.draftId]);
+    return view;
   }
 
   async expireDue(): Promise<number> {
-    return runDraftRepo(() => this.deps.repository.expireDue(this.now()))
-      .length;
+    const ids = runDraftRepo(() => this.deps.repository.expireDue(this.now()));
+    if (ids.length > 0) this.notifyChanged(ids);
+    return ids.length;
   }
 
   async expireSession(sessionId: string): Promise<number> {
-    return runDraftRepo(() =>
+    const ids = runDraftRepo(() =>
       this.deps.repository.expireSession(sessionId, this.now()),
     );
+    if (ids.length > 0) this.notifyChanged(ids);
+    return ids.length;
   }
 
   private async saveOrUpdateProposal(input: {
@@ -580,8 +635,9 @@ export class BotDraftService {
       now: input.now,
     });
     runDraftRepo(() => this.deps.repository.insert(row));
+    const changedIds = [draftId];
     for (const older of toSupersede) {
-      runDraftRepo(() =>
+      const superseded = runDraftRepo(() =>
         this.deps.repository.setStatus(
           older.draftId,
           ['pending-review'],
@@ -592,6 +648,9 @@ export class BotDraftService {
           },
         ),
       );
+      if (superseded) {
+        changedIds.push(older.draftId);
+      }
     }
 
     const diagnostics = await collectProposalDiagnostics(
@@ -601,6 +660,7 @@ export class BotDraftService {
       input.targetBotId,
       'warning',
     );
+    this.notifyChanged(changedIds);
     return {
       draftId,
       status: 'pending-review',
@@ -699,6 +759,7 @@ export class BotDraftService {
       ),
     );
     if (!replaced) throw new BotDraftError('REVISION_CONFLICT');
+    this.notifyChanged([existing.draftId]);
 
     return {
       draftId: existing.draftId,
@@ -722,5 +783,17 @@ export class BotDraftService {
     const parsed = parseDraftSchema(schema, raw);
     this.limits.assertPayloadWithinSizeLimit(parsed);
     return parsed;
+  }
+
+  private notifyChanged(draftIds: readonly string[]): void {
+    if (!this.deps.onChanged || draftIds.length === 0) return;
+    try {
+      this.deps.onChanged(draftIds);
+    } catch (error: unknown) {
+      this.deps.logger?.warn('Bot draft change listener failed.', {
+        draftIds,
+        error: error instanceof Error ? error.name : 'UnknownError',
+      });
+    }
   }
 }

@@ -1,13 +1,15 @@
-import type {
-  BotDraftAcceptParams,
-  BotDraftAcceptResult,
-  BotDraftInput,
-  BotRecord,
-  BotScope,
+import {
+  containsHiddenCharacterMarker,
+  type BotDraftAcceptParams,
+  type BotDraftAcceptResult,
+  type BotDraftInput,
+  type BotRecord,
+  type BotScope,
 } from '@ptah-extension/shared';
 import { BotDraftError } from './bot-draft-errors';
 import { computeBotDraftHash } from './bot-draft-hash';
 import {
+  assertDesktopControlInactive,
   checkBotDuplicateName,
   lazilyExpireDraftRow,
   mapCreateConfirmations,
@@ -22,6 +24,7 @@ import {
 } from './bot-draft-mapping';
 import type {
   BotDraftBotsPort,
+  BotDraftDesktopControlPort,
   BotDraftRepositoryPort,
   BotDraftRow,
   BotDraftViewer,
@@ -50,6 +53,7 @@ class AsyncMutex {
 export interface BotDraftAcceptDependencies {
   repository: BotDraftRepositoryPort;
   bots: BotDraftBotsPort;
+  desktopControl: BotDraftDesktopControlPort;
   now: () => number;
   newId: () => string;
   logger?: { warn(message: string, meta?: unknown): void };
@@ -91,6 +95,7 @@ export class BotDraftAcceptCoordinator {
       return { ...storedResult, replayed: true };
     }
 
+    await assertDesktopControlInactive(this.deps.desktopControl);
     await lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now);
     if (row.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
     if (row.status !== 'pending-review')
@@ -102,6 +107,8 @@ export class BotDraftAcceptCoordinator {
     ) {
       throw new BotDraftError('DRAFT_CHANGED');
     }
+
+    this.assertNoRevealMarkers(row, parsed.definition);
 
     const definition = parsed.definition;
     if (definition.scope === 'user' && definition.memory === 'workspace') {
@@ -169,6 +176,28 @@ export class BotDraftAcceptCoordinator {
     }
 
     return this.commitClaimedAccept(row, parsed, targetBot, claim);
+  }
+
+  /**
+   * The card shows hidden characters as markers (display text). That text must
+   * never come back as content: the accepted bot is built from the definition
+   * the user saw, and a marker that the stored draft does not hold means the
+   * display text was sent instead of the stored text.
+   */
+  private assertNoRevealMarkers(
+    row: BotDraftRow,
+    definition: BotDraftInput,
+  ): void {
+    const submitted = JSON.stringify(definition);
+    if (
+      containsHiddenCharacterMarker(submitted) &&
+      !containsHiddenCharacterMarker(row.proposedJson)
+    ) {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'The draft text contains hidden-character markers from the review display. Remove them and try again.',
+      );
+    }
   }
 
   private async verifyAcceptTarget(
@@ -243,17 +272,13 @@ export class BotDraftAcceptCoordinator {
     const editedByUser = acceptedHash !== row.proposedHash;
 
     try {
+      await assertDesktopControlInactive(this.deps.desktopControl);
       let result: BotDraftAcceptResult;
       if (parsed.operation === 'create') {
         const created = await this.deps.bots.create({
           definition: editable,
           enabled: parsed.enableAfterCreate,
-          origin: {
-            kind: 'agent-draft',
-            draftId: row.draftId,
-            surface: row.surface,
-            inactiveTriggerNotes: [...parsed.definition.triggerNotes],
-          },
+          draftId: row.draftId,
         });
         result = {
           status: 'created',

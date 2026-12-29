@@ -29,6 +29,8 @@ export const BOT_DRAFT_ERROR_MESSAGES: Readonly<
   SKILL_UNRESOLVED: 'One or more selected skills are not installed.',
   CATALOG_UNAVAILABLE: 'Bot catalog is unavailable.',
   WORKSPACE_CHANGED: 'Workspace is no longer open.',
+  DESKTOP_CONTROL_ACTIVE:
+    'An agent controls this desktop. Stop desktop control to create this bot.',
   PERSISTENCE_UNAVAILABLE: 'Bot draft storage is unavailable.',
 };
 

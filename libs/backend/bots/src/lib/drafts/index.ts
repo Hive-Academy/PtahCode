@@ -5,4 +5,5 @@ export * from './bot-draft-hints';
 export * from './bot-draft-limits';
 export * from './bot-draft-mapping';
 export * from './bot-draft-ports';
+export * from './bot-draft-tokens';
 export * from './bot-draft.service';

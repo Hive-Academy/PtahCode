@@ -1,5 +1,6 @@
 import {
   BOT_DRAFT_ERROR_MESSAGES,
+  BOT_DRAFT_TOKENS,
   BotDraftError,
   BotDraftService,
   computeBotDraftHash,
@@ -9,6 +10,8 @@ import {
   toBotEditable,
   type BotDraftBotsPort,
   type BotDraftCaller,
+  type BotDraftChangeListener,
+  type BotDraftDesktopControlPort,
   type BotDraftRepositoryPort,
   type BotDraftRow,
   type BotDraftViewer,
@@ -24,6 +27,20 @@ describe('bot-draft-ports and folder barrel', () => {
     expect(typeof fromBotRecordToDraftInput).toBe('function');
     expect(typeof normalizeBotName).toBe('function');
     expect(BOT_DRAFT_ERROR_MESSAGES.NOT_FOUND).toBeDefined();
+    expect(BOT_DRAFT_ERROR_MESSAGES.DESKTOP_CONTROL_ACTIVE).toBe(
+      'An agent controls this desktop. Stop desktop control to create this bot.',
+    );
+    expect(BOT_DRAFT_TOKENS.SERVICE).toBe(Symbol.for('PtahBotDraftService'));
+    expect(BOT_DRAFT_TOKENS.REPOSITORY).toBe(
+      Symbol.for('PtahBotDraftRepository'),
+    );
+    expect(BOT_DRAFT_TOKENS.DESKTOP_CONTROL).toBe(
+      Symbol.for('PtahBotDraftDesktopControl'),
+    );
+    expect(BOT_DRAFT_TOKENS.CHANGE_NOTIFIER).toBe(
+      Symbol.for('PtahBotDraftChangeNotifier'),
+    );
+    expect(BOT_DRAFT_TOKENS.BOTS_PORT).toBe(Symbol.for('PtahBotDraftBotsPort'));
 
     const caller: BotDraftCaller = {
       sessionId: 'session-1',
@@ -69,7 +86,11 @@ describe('bot-draft-ports and folder barrel', () => {
 
     const repoRef: BotDraftRepositoryPort | null = null;
     const botsRef: BotDraftBotsPort | null = null;
+    const desktopControlRef: BotDraftDesktopControlPort | null = null;
+    const listenerRef: BotDraftChangeListener | null = null;
     expect(repoRef).toBeNull();
     expect(botsRef).toBeNull();
+    expect(desktopControlRef).toBeNull();
+    expect(listenerRef).toBeNull();
   });
 });

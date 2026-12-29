@@ -136,5 +136,11 @@ describe('bot-draft-mapping', () => {
       approvalMode: 'ask',
       triggerNotes: ['Every Monday 09:00'],
     });
+
+    const wizardMapped = fromBotRecordToDraftInput({
+      ...record,
+      origin: { kind: 'wizard-generated', generationId: BOT_ID },
+    });
+    expect(wizardMapped.triggerNotes).toEqual([]);
   });
 });

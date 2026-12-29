@@ -1,8 +1,14 @@
+import 'reflect-metadata';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { container } from 'tsyringe';
+import { TOKENS } from '@ptah-extension/vscode-core';
+import { createMockLogger } from '../testing/mock-logger';
+import { registerPersistenceSqliteServices } from '../di/register';
+import { PERSISTENCE_TOKENS } from '../di/tokens';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { sql } from '../migrations/0107_bot_drafts';
 import {
@@ -57,7 +63,7 @@ function open(path = ':memory:') {
     },
     transaction: (fn) => fn,
   };
-  const repo = new SqliteBotDraftRepository(db);
+  const repo = new SqliteBotDraftRepository({ db });
   return { raw, db, repo };
 }
 
@@ -572,7 +578,10 @@ describe('SqliteBotDraftRepository', () => {
       store.repo.insert(row);
     }
 
-    expect(store.repo.expireSession('s1', 7777)).toBe(2);
+    const expiredSessionIds = store.repo.expireSession('s1', 7777);
+    expect(expiredSessionIds.sort()).toEqual(
+      [s1PendingA.draftId, s1PendingB.draftId].sort(),
+    );
     expect(store.repo.get(s1PendingA.draftId)).toMatchObject({
       status: 'expired',
       updatedAt: 7777,
@@ -584,7 +593,44 @@ describe('SqliteBotDraftRepository', () => {
     expect(store.repo.get(s1Accepting.draftId)?.status).toBe('accepting');
     expect(store.repo.get(s1Created.draftId)?.status).toBe('created');
     expect(store.repo.get(s2Pending.draftId)?.status).toBe('pending-review');
-    expect(store.repo.expireSession('s1', 8888)).toBe(0);
+    expect(store.repo.expireSession('s1', 8888)).toEqual([]);
+  });
+
+  it('reads connection.db lazily and registers BOT_DRAFT_REPOSITORY singleton through DI', () => {
+    let activeDb: SqliteDatabase | null = null;
+    const lazyRepo = new SqliteBotDraftRepository({
+      get db(): SqliteDatabase {
+        if (!activeDb) throw new Error('Database not open');
+        return activeDb;
+      },
+    });
+    expect(() => lazyRepo.get(randomUUID())).toThrow('Database not open');
+    activeDb = store.db;
+    const row = makeRow();
+    lazyRepo.insert(row);
+    expect(lazyRepo.get(row.draftId)).toEqual(row);
+
+    expect(PERSISTENCE_TOKENS.BOT_DRAFT_REPOSITORY).toBe(
+      Symbol.for('PtahBotDraftRepository'),
+    );
+    const child = container.createChildContainer();
+    const logger = createMockLogger();
+    child.register(TOKENS.LOGGER, { useValue: logger });
+    child.register(PERSISTENCE_TOKENS.SQLITE_DB_PATH, { useValue: ':memory:' });
+    registerPersistenceSqliteServices(child, logger);
+    child.register(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
+      useValue: { db: store.db },
+    });
+
+    const first = child.resolve<SqliteBotDraftRepository>(
+      PERSISTENCE_TOKENS.BOT_DRAFT_REPOSITORY,
+    );
+    const second = child.resolve<SqliteBotDraftRepository>(
+      PERSISTENCE_TOKENS.BOT_DRAFT_REPOSITORY,
+    );
+    expect(first).toBeInstanceOf(SqliteBotDraftRepository);
+    expect(first).toBe(second);
+    expect(first.get(row.draftId)).toEqual(row);
   });
 
   it('persists rows across closing and reopening an on-disk database', () => {

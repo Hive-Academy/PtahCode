@@ -2,15 +2,19 @@ import {
   BOT_DRAFT_LIMITS,
   BOT_GET_DATA_NOTE,
   BotDraftViewSchema,
+  revealHiddenCharacters,
   type BotEditable,
   type BotRecord,
   type BotRuntime,
   type BotScope,
 } from '@ptah-extension/shared';
 import { BotDraftError } from './bot-draft-errors';
+import { computeBotDraftHash } from './bot-draft-hash';
 import type {
   BotDraftBotsPort,
   BotDraftCaller,
+  BotDraftChangeListener,
+  BotDraftDesktopControlPort,
   BotDraftRepositoryPort,
   BotDraftRow,
   BotDraftRowStatus,
@@ -217,15 +221,15 @@ class InMemoryDraftRepository implements BotDraftRepositoryPort {
     return expired;
   }
 
-  expireSession(sessionId: string, now: number): number {
-    let count = 0;
+  expireSession(sessionId: string, now: number): string[] {
+    const expired: string[] = [];
     for (const [id, row] of this.rows) {
       if (row.sessionId === sessionId && row.status === 'pending-review') {
         this.rows.set(id, { ...row, status: 'expired', updatedAt: now });
-        count++;
+        expired.push(id);
       }
     }
-    return count;
+    return expired;
   }
 }
 
@@ -240,20 +244,21 @@ class InMemoryBotsPort implements BotDraftBotsPort {
   createInputs: Array<{
     definition: BotEditable;
     enabled: boolean;
-    origin: {
-      kind: 'agent-draft';
-      draftId: string;
-      surface: 'chat' | 'team-builder' | 'designer';
-      inactiveTriggerNotes: string[];
-    };
+    draftId: string;
   }> = [];
   updateInputs: Array<{
     id: string;
     expectedRevision: number;
     definition: BotEditable;
   }> = [];
+  setEnabledInputs: Array<{
+    id: string;
+    expectedRevision: number;
+    enabled: true;
+  }> = [];
   createShouldThrow: Error | null = null;
   updateShouldThrow: Error | null = null;
+  setEnabledShouldThrow: Error | null = null;
   private botCounter = 0;
 
   async listVisible(workspaceRoot: string | null): Promise<BotRecord[]> {
@@ -284,12 +289,7 @@ class InMemoryBotsPort implements BotDraftBotsPort {
   async create(input: {
     definition: BotEditable;
     enabled: boolean;
-    origin: {
-      kind: 'agent-draft';
-      draftId: string;
-      surface: 'chat' | 'team-builder' | 'designer';
-      inactiveTriggerNotes: string[];
-    };
+    draftId: string;
   }): Promise<{ id: string; revision: number; enabled: boolean }> {
     this.createInputs.push(input);
     if (this.createShouldThrow) throw this.createShouldThrow;
@@ -304,10 +304,10 @@ class InMemoryBotsPort implements BotDraftBotsPort {
       updatedAt: 1000,
       archivedAt: null,
       ...input.definition,
-      origin: { kind: 'manual' },
+      origin: { kind: 'wizard-generated', generationId: input.draftId },
     };
     this.bots.set(id, record);
-    this.originDrafts.set(input.origin.draftId, id);
+    this.originDrafts.set(input.draftId, id);
     return { id, revision: 1, enabled: input.enabled };
   }
 
@@ -328,6 +328,31 @@ class InMemoryBotsPort implements BotDraftBotsPort {
       ...input.definition,
       revision: nextRevision,
       enabled: existing.enabled,
+      updatedAt: existing.updatedAt + 1,
+    };
+    this.bots.set(input.id, updated);
+    return {
+      id: updated.id,
+      revision: updated.revision,
+      enabled: updated.enabled,
+    };
+  }
+
+  async setEnabled(input: {
+    id: string;
+    expectedRevision: number;
+    enabled: true;
+  }): Promise<{ id: string; revision: number; enabled: boolean }> {
+    this.setEnabledInputs.push(input);
+    if (this.setEnabledShouldThrow) throw this.setEnabledShouldThrow;
+    const existing = this.bots.get(input.id);
+    if (!existing || existing.revision !== input.expectedRevision) {
+      throw new BotDraftError('REVISION_CONFLICT');
+    }
+    const updated: BotRecord = {
+      ...existing,
+      revision: existing.revision + 1,
+      enabled: input.enabled,
       updatedAt: existing.updatedAt + 1,
     };
     this.bots.set(input.id, updated);
@@ -381,15 +406,28 @@ function makeBotRecord(
   };
 }
 
-function createHarness(initialNow = 1_000_000) {
+function createHarness(
+  initialNow = 1_000_000,
+  options: {
+    desktopControl?: BotDraftDesktopControlPort;
+    onChanged?: BotDraftChangeListener;
+  } = {},
+) {
   let currentNow = initialNow;
   let idSeq = 0;
   const repository = new InMemoryDraftRepository();
   const bots = new InMemoryBotsPort();
   const logger = { warn: jest.fn() };
+  let desktopControlActive = false;
+  const desktopControl: BotDraftDesktopControlPort = options.desktopControl ?? {
+    isAgentDesktopControlActive: async () => desktopControlActive,
+  };
+  const onChanged = jest.fn<void, [readonly string[]]>(options.onChanged);
   const service = new BotDraftService({
     repository,
     bots,
+    desktopControl,
+    onChanged,
     now: () => currentNow,
     newId: () => makeUuid(++idSeq),
     logger,
@@ -408,8 +446,12 @@ function createHarness(initialNow = 1_000_000) {
     repository,
     bots,
     logger,
+    onChanged,
     caller,
     viewer,
+    setDesktopControlActive: (active: boolean) => {
+      desktopControlActive = active;
+    },
     setNow: (t: number) => {
       currentNow = t;
     },
@@ -493,6 +535,89 @@ describe('BotDraftService', () => {
             line: 2,
           }),
         ]),
+      );
+    });
+
+    it('hashes and installs the stored text, shows what is left as hidden characters, and refuses display text', async () => {
+      const { service, caller, viewer, bots } = createHarness();
+      // U+200B is stripped with a hint; U+00AD (soft hyphen) is not in the
+      // strip set, so it stays in the stored text and must be shown.
+      const res = await service.propose(
+        {
+          draft: {
+            name: 'Hidden\u200B Bot',
+            whyBot: 'Checks reviews.',
+            instructions: 'Keep the soft\u00ADhyphen.',
+          },
+        },
+        caller,
+      );
+      const view = await service.view(res.draftId, viewer);
+
+      // The user is told that something was removed, and the stored name is clean.
+      expect(view.proposed.name).toBe('Hidden Bot');
+      expect(view.hints).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'hidden-characters-removed',
+            field: 'name',
+          }),
+        ]),
+      );
+      // What is left is listed from the stored text.
+      expect(view.hiddenCharacters).toEqual([
+        { field: 'instructions', codePoint: 'U+00AD', count: 1 },
+      ]);
+      // The hash covers the stored bytes, soft hyphen included.
+      expect(view.proposed.instructions).toBe('Keep the soft\u00ADhyphen.');
+      expect(view.proposedHash).toBe(
+        computeBotDraftHash({
+          operation: 'create',
+          targetBotId: null,
+          baseRevision: null,
+          workspaceRoot: WS_A,
+          rationale: null,
+          proposed: view.proposed,
+        }),
+      );
+
+      // Sending the display text back is refused and nothing is created.
+      const displayText = revealHiddenCharacters(
+        view.proposed.instructions,
+      ).text;
+      expect(displayText).not.toBe(view.proposed.instructions);
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: res.draftId,
+            draftRevision: view.draftRevision,
+            proposedHash: view.proposedHash,
+            instructionsShown: true,
+            definition: { ...view.proposed, instructions: displayText },
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'INVALID_PARAMS',
+      );
+      expect(bots.createInputs).toHaveLength(0);
+
+      // The stored text is accepted unchanged: not edited, soft hyphen kept.
+      await service.accept(
+        {
+          operation: 'create',
+          draftId: res.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true,
+          definition: view.proposed,
+          enableAfterCreate: false,
+        },
+        viewer,
+      );
+      expect(bots.createInputs[0].definition.instructions).toBe(
+        'Keep the soft\u00ADhyphen.',
       );
     });
 
@@ -1487,12 +1612,7 @@ describe('BotDraftService', () => {
           approvalRules: { mode: 'ask' },
         },
         enabled: false,
-        origin: {
-          kind: 'agent-draft',
-          draftId: dFail.draftId,
-          surface: 'chat',
-          inactiveTriggerNotes: [],
-        },
+        draftId: dFail.draftId,
       });
       advance(5 * 60 * 1000 + 1);
       const replayed = await service.accept(
@@ -1824,6 +1944,291 @@ describe('BotDraftService', () => {
           rateRootB,
         ),
       ).resolves.toMatchObject({ status: 'pending-review' });
+    });
+  });
+
+  describe('enable and change notifications', () => {
+    it('enables a created disabled bot without editing its body, is idempotent if already enabled, and enforces checks', async () => {
+      const { service, bots, caller, viewer, setDesktopControlActive } =
+        createHarness();
+
+      const proposed = await service.propose(
+        {
+          draft: {
+            name: 'Enable Me',
+            description: 'Original description',
+            whyBot: 'Why',
+            instructions: 'Original instructions',
+          },
+        },
+        caller,
+      );
+      const view = await service.view(proposed.draftId, viewer);
+
+      // Pending draft -> DRAFT_NOT_PENDING
+      await expectDraftError(
+        service.enable({ draftId: proposed.draftId }, viewer),
+        'DRAFT_NOT_PENDING',
+      );
+
+      const accepted = await service.accept(
+        {
+          operation: 'create',
+          draftId: proposed.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true,
+          definition: view.proposed,
+          enableAfterCreate: false,
+        },
+        viewer,
+      );
+      expect(accepted.enabled).toBe(false);
+
+      // Viewer without workspace -> NOT_FOUND
+      await expectDraftError(
+        service.enable(
+          { draftId: proposed.draftId },
+          { workspaceRoots: [WS_B] },
+        ),
+        'NOT_FOUND',
+      );
+
+      // Active desktop control -> DESKTOP_CONTROL_ACTIVE
+      setDesktopControlActive(true);
+      await expectDraftError(
+        service.enable({ draftId: proposed.draftId }, viewer),
+        'DESKTOP_CONTROL_ACTIVE',
+      );
+      expect(bots.setEnabledInputs).toHaveLength(0);
+
+      // Throwing desktop control -> DESKTOP_CONTROL_ACTIVE (fail closed)
+      const throwingHarness = createHarness(1_000_000, {
+        desktopControl: {
+          isAgentDesktopControlActive: async () => {
+            throw new Error('boom');
+          },
+        },
+      });
+      const td = await throwingHarness.service.propose(
+        { draft: { name: 'Fail Closed', whyBot: 'Why', instructions: 'Do' } },
+        caller,
+      );
+      const tRow = throwingHarness.repository.get(td.draftId);
+      if (tRow) {
+        throwingHarness.repository.rows.set(td.draftId, {
+          ...tRow,
+          status: 'created',
+          resultJson: JSON.stringify({
+            status: 'created',
+            botId: makeUuid(99),
+            revision: 1,
+            enabled: false,
+            replayed: false,
+          }),
+        });
+      }
+      await expectDraftError(
+        throwingHarness.service.enable({ draftId: td.draftId }, viewer),
+        'DESKTOP_CONTROL_ACTIVE',
+      );
+
+      // Inactive desktop control -> enables bot via setEnabled without editing body
+      setDesktopControlActive(false);
+      const enabledResult = await service.enable(
+        { draftId: proposed.draftId },
+        viewer,
+      );
+      expect(enabledResult).toEqual({
+        botId: accepted.botId,
+        revision: 2,
+        enabled: true,
+      });
+      expect(bots.setEnabledInputs).toEqual([
+        { id: accepted.botId, expectedRevision: 1, enabled: true },
+      ]);
+      expect(bots.updateInputs).toHaveLength(0);
+      expect(await bots.get(accepted.botId)).toMatchObject({
+        name: 'Enable Me',
+        description: 'Original description',
+        instructions: 'Original instructions',
+        enabled: true,
+        revision: 2,
+      });
+
+      // Already enabled -> returns unchanged without another setEnabled call
+      const alreadyEnabled = await service.enable(
+        { draftId: proposed.draftId },
+        viewer,
+      );
+      expect(alreadyEnabled).toEqual({
+        botId: accepted.botId,
+        revision: 2,
+        enabled: true,
+      });
+      expect(bots.setEnabledInputs).toHaveLength(1);
+
+      // Stale revision from bots.setEnabled -> REVISION_CONFLICT
+      const savedBot = await bots.get(accepted.botId);
+      if (!savedBot) throw new Error('Expected saved bot');
+      bots.bots.set(accepted.botId, { ...savedBot, enabled: false });
+      bots.setEnabledShouldThrow = new BotDraftError('REVISION_CONFLICT');
+      await expectDraftError(
+        service.enable({ draftId: proposed.draftId }, viewer),
+        'REVISION_CONFLICT',
+      );
+      bots.setEnabledShouldThrow = null;
+
+      // Missing bot -> NOT_FOUND
+      bots.bots.delete(accepted.botId);
+      await expectDraftError(
+        service.enable({ draftId: proposed.draftId }, viewer),
+        'NOT_FOUND',
+      );
+
+      // Rejected draft -> DRAFT_NOT_PENDING
+      const rejectedDraft = await service.propose(
+        { draft: { name: 'Rejected', whyBot: 'Why', instructions: 'Do' } },
+        caller,
+      );
+      await service.reject({ draftId: rejectedDraft.draftId }, viewer);
+      await expectDraftError(
+        service.enable({ draftId: rejectedDraft.draftId }, viewer),
+        'DRAFT_NOT_PENDING',
+      );
+    });
+
+    it('calls onChanged once per state change (including superseded drafts) and ignores listener throws', async () => {
+      const { service, bots, caller, viewer, onChanged, advance } =
+        createHarness();
+
+      // 1. propose
+      const d1 = await service.propose(
+        { draft: { name: 'Notify Bot', whyBot: 'Why', instructions: 'v1' } },
+        caller,
+      );
+      expect(onChanged).toHaveBeenCalledTimes(1);
+      expect(onChanged).toHaveBeenLastCalledWith([d1.draftId]);
+
+      // 2. propose superseding d1 -> passes both new and superseded draft ids
+      const d2 = await service.propose(
+        { draft: { name: 'Notify Bot', whyBot: 'Why', instructions: 'v2' } },
+        caller,
+      );
+      expect(onChanged).toHaveBeenCalledTimes(2);
+      expect(onChanged).toHaveBeenLastCalledWith([d2.draftId, d1.draftId]);
+
+      // 3. clientKey idempotent replay does NOT notify; clientKey update DOES notify
+      const dKey = await service.propose(
+        {
+          draft: { name: 'Keyed', whyBot: 'Why', instructions: 'v1' },
+          clientKey: 'key-1',
+        },
+        caller,
+      );
+      expect(onChanged).toHaveBeenCalledTimes(3);
+      await service.propose(
+        {
+          draft: { name: 'Keyed', whyBot: 'Why', instructions: 'v1' },
+          clientKey: 'key-1',
+        },
+        caller,
+      );
+      expect(onChanged).toHaveBeenCalledTimes(3);
+      await service.propose(
+        {
+          draft: { name: 'Keyed', whyBot: 'Why', instructions: 'v2' },
+          clientKey: 'key-1',
+        },
+        caller,
+      );
+      expect(onChanged).toHaveBeenCalledTimes(4);
+      expect(onChanged).toHaveBeenLastCalledWith([dKey.draftId]);
+
+      // 4. accept notifies once; replay accept does NOT notify
+      const v2 = await service.view(d2.draftId, viewer);
+      const acceptRes = await service.accept(
+        {
+          operation: 'create',
+          draftId: d2.draftId,
+          draftRevision: v2.draftRevision,
+          proposedHash: v2.proposedHash,
+          instructionsShown: true,
+          definition: v2.proposed,
+          enableAfterCreate: false,
+        },
+        viewer,
+      );
+      expect(onChanged).toHaveBeenCalledTimes(5);
+      expect(onChanged).toHaveBeenLastCalledWith([d2.draftId]);
+
+      await service.accept(
+        {
+          operation: 'create',
+          draftId: d2.draftId,
+          draftRevision: v2.draftRevision,
+          proposedHash: v2.proposedHash,
+          instructionsShown: true,
+          definition: v2.proposed,
+          enableAfterCreate: false,
+        },
+        viewer,
+      );
+      expect(onChanged).toHaveBeenCalledTimes(5);
+
+      // 5. proposeUpdate notifies once
+      const updateTarget = await bots.get(acceptRes.botId);
+      if (!updateTarget) throw new Error('Expected update target bot');
+      const dUpd = await service.proposeUpdate(
+        {
+          botId: acceptRes.botId,
+          expectedRevision: updateTarget.revision,
+          changes: { description: 'Updated' },
+          rationale: 'Clarify',
+        },
+        caller,
+      );
+      expect(onChanged).toHaveBeenCalledTimes(6);
+      expect(onChanged).toHaveBeenLastCalledWith([dUpd.draftId]);
+
+      // 6. reject notifies once
+      await service.reject({ draftId: dUpd.draftId }, viewer);
+      expect(onChanged).toHaveBeenCalledTimes(7);
+      expect(onChanged).toHaveBeenLastCalledWith([dUpd.draftId]);
+
+      // 7. expireSession notifies affected ids; no-op expireSession does not
+      expect(await service.expireSession(caller.sessionId)).toBe(1);
+      expect(onChanged).toHaveBeenCalledTimes(8);
+      expect(onChanged).toHaveBeenLastCalledWith([dKey.draftId]);
+      expect(await service.expireSession(caller.sessionId)).toBe(0);
+      expect(onChanged).toHaveBeenCalledTimes(8);
+
+      // 8. renew notifies once
+      await service.renew({ draftId: dKey.draftId }, viewer);
+      expect(onChanged).toHaveBeenCalledTimes(9);
+      expect(onChanged).toHaveBeenLastCalledWith([dKey.draftId]);
+
+      // 9. expireDue notifies affected ids; no-op expireDue does not
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      expect(await service.expireDue()).toBe(1);
+      expect(onChanged).toHaveBeenCalledTimes(10);
+      expect(onChanged).toHaveBeenLastCalledWith([dKey.draftId]);
+      expect(await service.expireDue()).toBe(0);
+      expect(onChanged).toHaveBeenCalledTimes(10);
+
+      // 10. throwing listener is logged and never fails the operation
+      const throwingHarness = createHarness(1_000_000, {
+        onChanged: () => {
+          throw new Error('listener boom');
+        },
+      });
+      await expect(
+        throwingHarness.service.propose(
+          { draft: { name: 'Resilient', whyBot: 'Why', instructions: 'Do' } },
+          caller,
+        ),
+      ).resolves.toMatchObject({ status: 'pending-review' });
+      expect(throwingHarness.logger.warn).toHaveBeenCalledTimes(1);
     });
   });
 });

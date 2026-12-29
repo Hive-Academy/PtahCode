@@ -3,11 +3,13 @@ import type { z } from 'zod';
 import {
   BOT_DRAFT_LIMITS,
   BotDraftFieldNameSchema,
+  revealHiddenCharacters,
   type BotAvatar,
   type BotDiagnostic,
   type BotDraftAcceptResult,
   type BotDraftConfirmationKind,
   type BotDraftFieldName,
+  type BotDraftHiddenCharacter,
   type BotDraftHint,
   type BotDraftInput,
   type BotDraftOperation,
@@ -24,6 +26,7 @@ import {
 import { BOT_DRAFT_ERROR_MESSAGES, BotDraftError } from './bot-draft-errors';
 import type {
   BotDraftBotsPort,
+  BotDraftDesktopControlPort,
   BotDraftRepositoryPort,
   BotDraftRow,
   BotDraftViewer,
@@ -235,18 +238,6 @@ export function toBotEditable(
 function extractTriggerNotes(record: BotRecord): string[] {
   if (record.origin.kind === 'legacy') {
     return [...record.origin.inactiveTriggers];
-  }
-  const maybeDraftOrigin = record.origin as {
-    kind: string;
-    inactiveTriggerNotes?: unknown;
-  };
-  if (
-    maybeDraftOrigin.kind === 'agent-draft' &&
-    Array.isArray(maybeDraftOrigin.inactiveTriggerNotes)
-  ) {
-    return maybeDraftOrigin.inactiveTriggerNotes.filter(
-      (entry): entry is string => typeof entry === 'string',
-    );
   }
   return [];
 }
@@ -472,6 +463,51 @@ export async function verifyAcceptCatalog(
 }
 
 /** Assembles a renderer-facing BotDraftView from a stored row and target state. */
+/** Text of each field that can hold hidden characters, as stored. */
+function hiddenCharacterFieldTexts(
+  proposed: BotDraftInput,
+  rationale: string | null,
+): Array<[BotDraftHiddenCharacter['field'], string]> {
+  const runtimeText = Object.values(proposed.runtime)
+    .filter((value): value is string => typeof value === 'string')
+    .join('\n');
+  return [
+    ['name', proposed.name],
+    ['description', proposed.description],
+    ['whyBot', proposed.whyBot],
+    ['instructions', proposed.instructions],
+    ['runtime', runtimeText],
+    ['skills', proposed.skills.join('\n')],
+    [
+      'toolRequirements',
+      [
+        ...proposed.toolRequirements.allow,
+        ...proposed.toolRequirements.deny,
+      ].join('\n'),
+    ],
+    ['triggerNotes', proposed.triggerNotes.join('\n')],
+    ['rationale', rationale ?? ''],
+  ];
+}
+
+/**
+ * Lists the hidden characters that remain in the STORED content. The card
+ * shows them through the shared reveal helper; the hash and the accepted
+ * bot use the stored text, never the revealed display text.
+ */
+export function collectStoredHiddenCharacters(
+  proposed: BotDraftInput,
+  rationale: string | null,
+): BotDraftHiddenCharacter[] {
+  const found: BotDraftHiddenCharacter[] = [];
+  for (const [field, text] of hiddenCharacterFieldTexts(proposed, rationale)) {
+    for (const entry of revealHiddenCharacters(text).hidden) {
+      found.push({ field, codePoint: entry.codePoint, count: entry.count });
+    }
+  }
+  return found;
+}
+
 export function buildBotDraftView(input: {
   row: BotDraftRow;
   proposed: BotDraftInput;
@@ -501,6 +537,7 @@ export function buildBotDraftView(input: {
     ...(row.rationale !== null ? { rationale: row.rationale } : {}),
     changedFields,
     hints: JSON.parse(row.hintsJson) as BotDraftHint[],
+    hiddenCharacters: collectStoredHiddenCharacters(proposed, row.rationale),
     diagnostics,
     suggested: JSON.parse(row.suggestedJson) as BotDraftView['suggested'],
     createdAt: row.createdAt,
@@ -577,6 +614,21 @@ export function requireViewerDraftRow(
       viewer.workspaceRoots.includes(row.workspaceRoot));
   if (!authorized) throw new BotDraftError('NOT_FOUND');
   return row;
+}
+
+/** Fails closed when agent desktop control is active, throws, or returns a non-boolean. */
+export async function assertDesktopControlInactive(
+  desktopControl: BotDraftDesktopControlPort,
+): Promise<void> {
+  let active: unknown;
+  try {
+    active = await desktopControl.isAgentDesktopControlActive();
+  } catch {
+    throw new BotDraftError('DESKTOP_CONTROL_ACTIVE');
+  }
+  if (typeof active !== 'boolean' || active) {
+    throw new BotDraftError('DESKTOP_CONTROL_ACTIVE');
+  }
 }
 
 /** Lazily expires a pending draft row when TTL elapsed or its update target vanished. */
