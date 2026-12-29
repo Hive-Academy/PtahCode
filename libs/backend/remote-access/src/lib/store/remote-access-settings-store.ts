@@ -186,6 +186,10 @@ export class RemoteAccessSettingsStore {
       return this.status;
     });
   }
+  /** Resolves once every queued read or write has settled. */
+  drain(): Promise<void> {
+    return this.queue.run(async () => undefined);
+  }
   classify(devices: DeviceHealth): LoadClassification {
     return classifyLoad(this.status, this.value, devices);
   }
