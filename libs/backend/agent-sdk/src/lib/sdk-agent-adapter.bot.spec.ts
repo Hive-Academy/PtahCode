@@ -193,6 +193,27 @@ function makeAdapterHarness(
       return 'ended' as const;
     }),
     endSessionIfTokenMatches: jest.fn().mockResolvedValue(true),
+    sendMessage: jest.fn(async () => undefined),
+    executeSlashCommandQuery: jest.fn(async () => ({
+      sdkQuery: createFakeAsyncGenerator<SDKMessage>(
+        [],
+      ) as unknown as ExecuteQueryResult['sdkQuery'],
+      initialModel: 'claude-sonnet-4',
+      abortController: new AbortController(),
+      activityWatchdog: {
+        beginTurn: jest.fn(),
+        endTurn: jest.fn(),
+        hold: jest.fn(),
+        release: jest.fn(),
+      } as unknown as ExecuteQueryResult['activityWatchdog'],
+      onMessage: jest.fn(),
+      onStreamEnd: jest.fn(),
+      beforeLiveStatsDispose: jest.fn(),
+      sessionToken: 'tok-slash',
+      usageCostSource: 'reported',
+      accountingAuthEnv: options.accountingAuthEnv ?? ({} as AuthEnv),
+      capacityRoute: { kind: 'native', providerId: 'anthropic' },
+    })),
     interruptCurrentTurn: jest.fn(async () => options.interruptResult ?? true),
     isSessionActive: jest.fn(() => sessionActive),
     onSessionEvicted: jest.fn().mockReturnValue(() => undefined),
@@ -666,6 +687,17 @@ describe('SdkAgentAdapter — bot sessions & runtime enforcement', () => {
       botId: BOT_ID,
     });
     expect(botStart.createdSessionToken).toBe('tok-1');
+
+    await hBot.adapter.sendMessageToSession(REAL_SESSION_ID, 'run prompt', {
+      botRunId: 'run-1',
+    });
+    expect(hBot.sessionLifecycle.sendMessage).toHaveBeenCalledWith(
+      REAL_SESSION_ID,
+      'run prompt',
+      undefined,
+      undefined,
+      expect.objectContaining({ botRunId: 'run-1' }),
+    );
   });
 
   it('resolves SdkAgentAdapter, SdkQueryOptionsBuilder, and SdkPermissionHandler via registerSdkServices without bots bound', () => {

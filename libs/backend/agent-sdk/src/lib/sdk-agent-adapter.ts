@@ -2954,6 +2954,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
           checkBeforeDispatch: options.checkBeforeDispatch,
         }),
         renderAtDelivery: options?.renderAtDelivery,
+        ...(options?.botRunId !== undefined
+          ? { botRunId: options.botRunId }
+          : {}),
       },
     );
   }
@@ -3185,6 +3188,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const relaunchPhase = slashPhase?.success
       ? slashPhase.data
       : this.phaseBySession.get(sessionId as string);
+    const slashBotId = sessionBotId(slashMetadata);
+    const slashSessionConfig =
+      slashBotId && !sessionConfig?.botId
+        ? { ...sessionConfig, botId: slashBotId }
+        : sessionConfig;
     const {
       sdkQuery,
       initialModel,
@@ -3206,7 +3214,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
         // A phase (child) relaunch never redelivers, whatever the caller asked.
         continuationRedelivery:
           config.continuationRedelivery === true && relaunchPhase === undefined,
-        sessionConfig,
+        sessionConfig: slashSessionConfig,
+        ...(config.botRunId !== undefined ? { botRunId: config.botRunId } : {}),
         mcpServerRunning: config.mcpServerRunning,
         enhancedPromptsContent: config.enhancedPromptsContent,
         onCompactionStart: this.callbacks.getCompactionStart(),

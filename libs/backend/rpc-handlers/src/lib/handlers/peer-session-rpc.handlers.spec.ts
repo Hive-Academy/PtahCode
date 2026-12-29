@@ -12,6 +12,8 @@ import type {
 } from '@ptah-extension/shared';
 import { ALLOWED_METHOD_PREFIXES } from '@ptah-extension/vscode-core';
 import { RPC_METHOD_NAMES } from '@ptah-extension/shared';
+import { container as rootContainer, type InjectionToken } from 'tsyringe';
+import { BOT_SESSION_OWNERSHIP_GUARD_TOKEN } from '../bots/bot-session-ownership.guard';
 import { PeerSessionRpcHandlers } from './peer-session-rpc.handlers';
 
 const PEER_ID = 'b8fc48ad-d055-4ec1-884e-da0a3f400ca2';
@@ -38,6 +40,7 @@ interface Harness {
   readonly list: jest.Mock;
   readonly send: jest.Mock;
   readonly logger: Logger;
+  readonly assertNotBotOwned: jest.Mock;
 }
 
 const PROJECT_A = 'D:\\projects\\a';
@@ -50,6 +53,7 @@ function harness(
   sessions: Record<string, { workspaceId: string }> = {
     [MINE]: { workspaceId: PROJECT_B },
   },
+  botOwnedIds: readonly string[] = [],
 ): Harness {
   const registered = new Map<string, (params: unknown) => Promise<unknown>>();
   const rpcHandler = {
@@ -69,6 +73,13 @@ function harness(
 
   const list = jest.fn().mockResolvedValue(LIST_RESULT);
   const send = jest.fn().mockResolvedValue(SEND_RESULT);
+  const assertNotBotOwned = jest.fn(
+    async (ids: { readonly sessionId?: string | null }) => {
+      if (ids.sessionId && botOwnedIds.includes(ids.sessionId)) {
+        throw new RpcUserError('bot-owned', 'BOT_SESSION_OWNED');
+      }
+    },
+  );
 
   const handlers = new PeerSessionRpcHandlers(
     logger,
@@ -81,10 +92,11 @@ function harness(
       // the active folder from this slot, runs and gives PROJECT_A.
       getWorkspaceRoot: () => PROJECT_A,
     } as never,
+    { assertNotBotOwned },
   );
   handlers.register();
 
-  return { handlers, registered, list, send, logger };
+  return { handlers, registered, list, send, logger, assertNotBotOwned };
 }
 
 describe('PeerSessionRpcHandlers — dual registration', () => {
@@ -115,9 +127,13 @@ describe('PeerSessionRpcHandlers — dual registration', () => {
 it('leaves the addressed peer pin unchanged on a model-mediated relay', async () => {
   const h = harness();
   await expectDirectSteerToPreservePin(PEER_ID, async () => {
-    await expect(h.registered.get('peerSession:send')?.({
-      fromSessionId: MINE, sessionId: PEER_ID, message: 'use Codex',
-    })).resolves.toEqual(SEND_RESULT);
+    await expect(
+      h.registered.get('peerSession:send')?.({
+        fromSessionId: MINE,
+        sessionId: PEER_ID,
+        message: 'use Codex',
+      }),
+    ).resolves.toEqual(SEND_RESULT);
   });
 });
 
@@ -227,6 +243,78 @@ describe('peerSession:send', () => {
         message: 'x'.repeat(1_048_577),
       }),
     ).rejects.toBeInstanceOf(RpcUserError);
+  });
+
+  it('refuses a message from a bot session before sending', async () => {
+    const h = harness(undefined, [MINE]);
+
+    await expect(
+      h.registered.get('peerSession:send')?.({
+        sessionId: PEER_ID,
+        fromSessionId: MINE,
+        message: 'hello',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
+  it('refuses a message addressed to a bot session before sending', async () => {
+    const h = harness(undefined, [PEER_ID]);
+
+    await expect(
+      h.registered.get('peerSession:send')?.({
+        sessionId: PEER_ID,
+        fromSessionId: MINE,
+        message: 'hello',
+      }),
+    ).rejects.toMatchObject({ errorCode: 'BOT_SESSION_OWNED' });
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
+  it('fails resolution when the composition has no ownership guard', () => {
+    const c = rootContainer.createChildContainer();
+    const params = (Reflect.getOwnMetadata(
+      'injectionTokens',
+      PeerSessionRpcHandlers,
+    ) ?? {}) as Record<string, { token: InjectionToken }>;
+    for (const { token } of Object.values(params)) {
+      if (token === BOT_SESSION_OWNERSHIP_GUARD_TOKEN) continue;
+      c.register(token, { useValue: {} });
+    }
+    const types = (Reflect.getMetadata(
+      'design:paramtypes',
+      PeerSessionRpcHandlers,
+    ) ?? []) as unknown[];
+    types.forEach((type, index) => {
+      if (!(String(index) in params) && typeof type === 'function') {
+        c.register(type as InjectionToken, { useValue: {} });
+      }
+    });
+
+    expect(() => c.resolve(PeerSessionRpcHandlers)).toThrow(
+      /PtahBotSessionOwnershipGuard/,
+    );
+
+    c.register(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, {
+      useValue: { assertNotBotOwned: jest.fn() },
+    });
+    expect(c.resolve(PeerSessionRpcHandlers)).toBeInstanceOf(
+      PeerSessionRpcHandlers,
+    );
+  });
+
+  it('checks both ordinary sessions and sends', async () => {
+    const h = harness();
+
+    await h.registered.get('peerSession:send')?.({
+      sessionId: PEER_ID,
+      fromSessionId: MINE,
+      message: 'hello',
+    });
+
+    expect(h.assertNotBotOwned).toHaveBeenCalledWith({ sessionId: MINE });
+    expect(h.assertNotBotOwned).toHaveBeenCalledWith({ sessionId: PEER_ID });
+    expect(h.send).toHaveBeenCalledTimes(1);
   });
 
   it('logs a refusal at warn so it is not invisible', async () => {
