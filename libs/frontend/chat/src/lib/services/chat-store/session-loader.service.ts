@@ -1437,8 +1437,10 @@ export class SessionLoaderService {
         if (resumeResult.data?.isChildSession === true) {
           this.tabManager.setChildSession(resolvedTabId, true);
         } else if (
-          resumeResult.data?.delegateFirst === 'delegate-first' ||
-          resumeResult.data?.delegateFirst === 'hands-on'
+          (resumeResult.data?.delegateFirst === 'delegate-first' ||
+            resumeResult.data?.delegateFirst === 'hands-on') &&
+          this.tabManager.findTabByIdAcrossWorkspaces(resolvedTabId)?.tab
+            .delegateFirst === undefined
         ) {
           this.tabManager.setDelegateFirst(
             resolvedTabId,

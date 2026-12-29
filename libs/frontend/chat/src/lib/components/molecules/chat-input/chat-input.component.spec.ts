@@ -87,6 +87,7 @@ import {
   AppStateManager,
   CommandDiscoveryFacade,
   ClaudeRpcService,
+  PtahCliStateService,
   VSCodeService,
 } from '@ptah-extension/core';
 import { rpcSuccess } from '@ptah-extension/core/testing';
@@ -2091,6 +2092,7 @@ describe('ChatInputComponent', () => {
 
     it('disables the switch with a Claude-only tooltip for non-SDK providers and states the limit when provider is unknown', async () => {
       const activeProviderId = signal<string | null>(null);
+      const selectedAgentId = signal<string | null>(null);
       tabsSignal.set([
         { id: 'tab-unknown', status: 'loaded', claudeSessionId: 'sess-1' },
       ]);
@@ -2131,6 +2133,10 @@ describe('ChatInputComponent', () => {
               activeProviderId,
               loadAuthStatus: jest.fn(),
             },
+          },
+          {
+            provide: PtahCliStateService,
+            useValue: { selectedAgentId },
           },
           { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
           ComposerCompactStore,
@@ -2200,6 +2206,26 @@ describe('ChatInputComponent', () => {
       tabsSignal.set([]);
       activeTabIdSignal.set(null);
       activeProviderId.set('openai-codex');
+      fixture.detectChanges();
+      expect(toggle()?.disabled).toBe(true);
+
+      // Fresh draft with Ptah CLI agent selected is disabled before first send
+      activeProviderId.set('anthropic');
+      selectedAgentId.set('cli-1');
+      fixture.detectChanges();
+      expect(toggle()?.disabled).toBe(true);
+
+      // After first send, tab carries claudeSessionId + providerId so non-SDK stays disabled
+      selectedAgentId.set(null);
+      tabsSignal.set([
+        {
+          id: 'tab-first-send-pi',
+          status: 'streaming',
+          claudeSessionId: 'sess-pi-1',
+          providerId: 'ptah-pi',
+        },
+      ]);
+      activeTabIdSignal.set('tab-first-send-pi');
       fixture.detectChanges();
       expect(toggle()?.disabled).toBe(true);
 

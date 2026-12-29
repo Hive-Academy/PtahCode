@@ -3339,6 +3339,11 @@ export class TabManagerService {
     });
   }
 
+  /** Record the provider for a tab when a new session starts (before claudeSessionId is resolved). */
+  setTabProvider(tabId: string, providerId?: string): void {
+    this.updateTabInternal(tabId, { providerId });
+  }
+
   /** Resume-failure path: drop streamingState, mark `loaded`. */
   setSessionProvider(
     tabId: string,

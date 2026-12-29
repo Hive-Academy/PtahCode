@@ -902,6 +902,7 @@ export class MessageSenderService {
     const effort = options?.effort;
     let activeTabId = options?.tabId ?? this.tabManager.activeTabId();
     let consumedPreamble: string | null = null;
+    let revertUnboundProvider: (() => void) | undefined;
     if (activeTabId && this.isStartPending(activeTabId))
       return { success: false, error: 'Chat is still starting' };
     try {
@@ -949,7 +950,31 @@ export class MessageSenderService {
         activeTab?.titleOrigin !== 'default' && currentName
           ? currentName
           : deriveSessionTitle(content) || currentName || 'New Chat';
+      const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
       this.tabManager.applyNewConversationStreaming(activeTabId);
+      // A tab without a bound session takes the provider of THIS start, even
+      // when it still carries one from a detached or failed earlier start
+      // (e.g. a missing Codex session file followed by a Claude send).
+      if (!activeTab?.claudeSessionId) {
+        const previousProviderId = activeTab?.providerId;
+        const startProviderId = ptahCliId
+          ? 'ptah-cli'
+          : this.backgroundWorkspaceOf(activeTabId) === null
+            ? (this.authState.activeProviderId?.() ?? undefined)
+            : undefined;
+        const boundTabId = activeTabId;
+        if (startProviderId !== previousProviderId) {
+          this.tabManager.setTabProvider?.(boundTabId, startProviderId);
+          revertUnboundProvider = () => {
+            if (
+              !this.tabManager.findTabByIdAcrossWorkspaces(boundTabId)?.tab
+                .claudeSessionId
+            ) {
+              this.tabManager.setTabProvider?.(boundTabId, previousProviderId);
+            }
+          };
+        }
+      }
       this.tabManager.markTabStreaming(activeTabId);
       this.sessionManager.setSessionId(sessionId); // Default to 'draft' state
       this.sessionManager.setStatus('streaming'); // Start streaming status so UI shows content
@@ -973,7 +998,6 @@ export class MessageSenderService {
         ...(activeTab?.messages ?? []),
         userMessage,
       ]);
-      const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
       const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
@@ -1034,6 +1058,7 @@ export class MessageSenderService {
       }
 
       if (result.data?.cancelled === true) {
+        revertUnboundProvider?.();
         if (consumedPreamble) {
           this.tabManager.setFirstMessagePreamble(
             activeTabId,
@@ -1051,6 +1076,7 @@ export class MessageSenderService {
       }
       const authFailed = this.handleAuthRequired(result);
       if (!result.success || authFailed || result.data?.success === false) {
+        revertUnboundProvider?.();
         if (consumedPreamble) {
           this.tabManager.setFirstMessagePreamble(
             activeTabId,
@@ -1103,6 +1129,9 @@ export class MessageSenderService {
           error: this.sendFailureMessage(result, 'Failed to start chat'),
         };
       }
+      if (result.data?.settled === true) {
+        revertUnboundProvider?.();
+      }
       this.delivery.markAccepted(userMessage.id);
       this.folderUnavailable.clear(activeTabId, folderKey);
       return { success: true };
@@ -1111,6 +1140,7 @@ export class MessageSenderService {
       console.error('[MessageSender] Failed to start new conversation:', error);
 
       if (activeTabId) {
+        revertUnboundProvider?.();
         if (consumedPreamble) {
           this.tabManager.setFirstMessagePreamble(
             activeTabId,

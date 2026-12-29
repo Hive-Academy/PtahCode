@@ -96,7 +96,10 @@ describe('Command Center resume persona', () => {
         },
         {
           provide: StreamingHandlerService,
-          useValue: { cleanupSessionDeduplication: jest.fn() },
+          useValue: {
+            cleanupSessionDeduplication: jest.fn(),
+            clearPendingUpdates: jest.fn(),
+          },
         },
         {
           provide: AgentMonitorStore,
@@ -106,6 +109,7 @@ describe('Command Center resume persona', () => {
           provide: SessionHistoryReplayer,
           useValue: {
             liveArrivalMark: () => 0,
+            retirePersistedFilter: jest.fn(),
             claim: () => null,
             isCurrent: () => false,
             release: jest.fn(),
@@ -229,6 +233,32 @@ describe('Command Center resume persona', () => {
       SessionId.from('00000000-0000-4000-8000-000000000006'),
     );
     expect(setChildSession).toHaveBeenCalledWith(plain.id, true);
+    expect(setDelegateFirst).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unsent user toggle when a resync or compaction resume arrives', async () => {
+    const flippedOff = {
+      ...plain,
+      delegateFirst: false,
+    } as typeof plain & { delegateFirst: boolean };
+    selected = flippedOff;
+    resumeExtraData = { success: true, delegateFirst: 'delegate-first' };
+    await loader.switchSession(SessionId.from(marked.claudeSessionId), {
+      targetTabId: flippedOff.id,
+      reason: 'resync',
+    });
+    expect(setDelegateFirst).not.toHaveBeenCalled();
+
+    const flippedOn = {
+      ...plain,
+      delegateFirst: true,
+    } as typeof plain & { delegateFirst: boolean };
+    selected = flippedOn;
+    resumeExtraData = { success: true, delegateFirst: 'hands-on' };
+    await loader.switchSession(SessionId.from(marked.claudeSessionId), {
+      targetTabId: flippedOn.id,
+      reason: 'compaction',
+    });
     expect(setDelegateFirst).not.toHaveBeenCalled();
   });
 });

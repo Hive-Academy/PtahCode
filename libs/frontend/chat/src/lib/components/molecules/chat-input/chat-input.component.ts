@@ -61,6 +61,7 @@ import {
   CommandDiscoveryFacade,
   AppStateManager,
   LayoutBreakpointService,
+  PtahCliStateService,
   SURFACE_ACTIVE,
   VSCodeService,
 } from '@ptah-extension/core';
@@ -741,6 +742,9 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   protected readonly voice = inject(ChatVoiceRegistry);
   readonly commandDiscovery = inject(CommandDiscoveryFacade);
   private readonly authState = inject(AuthStateService);
+  private readonly ptahCliState = inject(PtahCliStateService, {
+    optional: true,
+  });
 
   /**
    * Auth badge label, read straight off `AuthStateService`.
@@ -920,6 +924,7 @@ export class ChatInputComponent implements OnInit, OnDestroy {
     const tab = this.resolvedTab();
     if (tab?.providerId) return tab.providerId;
     if (!tab?.claudeSessionId) {
+      if (this.ptahCliState?.selectedAgentId?.()) return 'ptah-cli';
       return this.authState.activeProviderId?.() ?? null;
     }
     return null;
