@@ -798,6 +798,7 @@ describe('AnalyzeSkillsPage', () => {
   });
 
   it('persists no hidden retained selection when continuing after a load error', async () => {
+    jest.mocked(TestBed.inject(Router).navigate).mockResolvedValue(true);
     recommendResponse = () =>
       Promise.resolve({
         isSuccess: () => true,
@@ -1201,6 +1202,7 @@ describe('AnalyzeSkillsPage', () => {
   });
 
   it('persists no retained selection when the pool is empty', async () => {
+    jest.mocked(TestBed.inject(Router).navigate).mockResolvedValue(true);
     const fixture = TestBed.createComponent(AnalyzeSkillsPage);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -1303,6 +1305,43 @@ describe('AnalyzeSkillsPage', () => {
       expect.objectContaining({
         status: 'completed',
         selection: { skillIds: ['owner/repo/angular'] },
+      }),
+    );
+  });
+
+  it('commits an empty selection when Skip skills is clicked with a pooled recommendation selected', async () => {
+    recommendResponse = () =>
+      Promise.resolve({
+        isSuccess: () => true,
+        data: makeJudgedResultWithInstallAndBuild(),
+      });
+    jest.mocked(TestBed.inject(Router).navigate).mockResolvedValue(true);
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const page = fixture.componentInstance;
+    expect(page.state.pooledSelectionKeys()).toEqual(['owner/repo/angular']);
+    const review = runsFor('/ws').find(
+      (record) => record.workflow === 'skill-review',
+    );
+    expect(review).toBeDefined();
+
+    const skip = fixture.nativeElement.querySelector('[data-selection-skip]');
+    expect(skip).toBeInstanceOf(HTMLButtonElement);
+    (skip as HTMLButtonElement).click();
+    await fixture.whenStable();
+
+    const calledMethods = call.mock.calls.map(([method]) => method);
+    expect(calledMethods).not.toContain('wizard:preview-skills-for-consent');
+    expect(calledMethods).not.toContain('wizard:install-skills-with-consent');
+
+    fixture.destroy();
+    expect(get(review?.id ?? '')).toEqual(
+      expect.objectContaining({
+        status: 'completed',
+        selection: { skillIds: [] },
       }),
     );
   });
@@ -2060,10 +2099,19 @@ describe('AnalyzeSkillsPage', () => {
     },
   );
 
-  it('handles rejected navigation when continuing without skills', async () => {
+  it('handles rejected navigation when continuing without skills and restores editable autosave', async () => {
     const fixture = TestBed.createComponent(AnalyzeSkillsPage);
     fixture.detectChanges();
     await fixture.whenStable();
+    fixture.detectChanges();
+    const review = runsFor('/ws').find(
+      (record) => record.workflow === 'skill-review',
+    );
+    expect(review).toBeDefined();
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: [],
+    });
+
     jest
       .spyOn(TestBed.inject(Router), 'navigate')
       .mockRejectedValueOnce(new Error('guard failed'));
@@ -2073,6 +2121,90 @@ describe('AnalyzeSkillsPage', () => {
       'Could not open Project guidance. Try again.',
     );
     expect(fixture.componentInstance.leaving()).toBe(false);
+    expect(get(review?.id ?? '')).toEqual(
+      expect.objectContaining({
+        status: 'needs-input',
+        selection: { skillIds: [] },
+      }),
+    );
+
+    const page = fixture.componentInstance;
+    page.state.setSearchResults([
+      {
+        source: 'owner/repo',
+        skillId: 'eslint',
+        name: 'ESLint',
+        description: 'Lint rules',
+        installs: 20,
+        isInstalled: false,
+      },
+    ]);
+    page.toggleSelection('owner/repo/eslint');
+    fixture.detectChanges();
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/eslint'],
+    });
+
+    fixture.destroy();
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/eslint'],
+    });
+  });
+
+  it('restores editable autosave when navigation returns false after clicking Skip skills', async () => {
+    recommendResponse = () =>
+      Promise.resolve({
+        isSuccess: () => true,
+        data: makeJudgedResultWithInstallAndBuild(),
+      });
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const review = runsFor('/ws').find(
+      (record) => record.workflow === 'skill-review',
+    );
+    expect(review).toBeDefined();
+
+    jest.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValueOnce(false);
+    const skip = fixture.nativeElement.querySelector('[data-selection-skip]');
+    expect(skip).toBeInstanceOf(HTMLButtonElement);
+    (skip as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.state.error()).toBe(
+      'Could not open Project guidance. Try again.',
+    );
+    expect(get(review?.id ?? '')).toEqual(
+      expect.objectContaining({
+        status: 'needs-input',
+        selection: { skillIds: ['owner/repo/angular'] },
+      }),
+    );
+
+    const page = fixture.componentInstance;
+    page.state.setSearchResults([
+      {
+        source: 'owner/repo',
+        skillId: 'eslint',
+        name: 'ESLint',
+        description: 'Lint rules',
+        installs: 20,
+        isInstalled: false,
+      },
+    ]);
+    page.toggleSelection('owner/repo/angular');
+    page.toggleSelection('owner/repo/eslint');
+    fixture.detectChanges();
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/eslint'],
+    });
+
+    fixture.destroy();
+    expect(get(review?.id ?? '')?.selection).toEqual({
+      skillIds: ['owner/repo/eslint'],
+    });
   });
 
   it('recovers from preview failure without a load retry or selection loss (GAP 58)', async () => {

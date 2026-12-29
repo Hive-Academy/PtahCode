@@ -31,6 +31,7 @@ import {
   safeFailureCopy,
   SetupRunStore,
   WizardRpcService,
+  type SetupRunRecord,
 } from '@ptah-extension/setup-wizard';
 import { StackSkillStore } from '../proposal/stack-skill.store';
 import {
@@ -261,7 +262,7 @@ function fallbackSetupBlock(hasPriorResult: boolean): SetupBlockView {
                 variant="ghost"
                 type="button"
                 [disabled]="leaving()"
-                (click)="continueToGuidance()"
+                (click)="skipSkills()"
               >
                 Skip skills
               </button>
@@ -397,7 +398,7 @@ function fallbackSetupBlock(hasPriorResult: boolean): SetupBlockView {
           (draftPreviewRequested)="generateDraftPreview($event)"
           (draftCreateRequested)="createDraft($event)"
           (continueRequested)="preview()"
-          (skip)="continueToGuidance()"
+          (skip)="skipSkills()"
           (back)="back()"
         >
           <div reviewActions class="flex flex-col items-end gap-1">
@@ -1302,7 +1303,7 @@ export class AnalyzeSkillsPage implements OnInit {
       return;
     const selected = new Set(this.state.pooledSelectionKeys());
     if (this.loadError() || !selected.size) {
-      await this.continueToGuidance();
+      await this.skipSkills();
       return;
     }
     const version = this.version;
@@ -1462,10 +1463,21 @@ export class AnalyzeSkillsPage implements OnInit {
     return `${this.identity}:${this.route.snapshot.queryParamMap.get('analysis') ?? ''}:${this.route.snapshot.queryParamMap.get('run') ?? ''}`;
   }
 
-  public async continueToGuidance(): Promise<void> {
+  public skipSkills(): Promise<void> {
+    return this.continueToGuidance([]);
+  }
+
+  public async continueToGuidance(snapshot?: readonly string[]): Promise<void> {
     if (this.leaving()) return;
     this.leavingState.set(true);
     const identity = this.guidanceIdentity();
+    let previousRecord: {
+      readonly id: string;
+      readonly status: SetupRunRecord['status'];
+      readonly step: SetupRunRecord['step'];
+      readonly error: string | null;
+      readonly selection: readonly string[] | undefined;
+    } | null = null;
     try {
       const runId = this.loadedRunId() || null;
       const parent = runId ? this.attachReview(runId) : null;
@@ -1481,11 +1493,24 @@ export class AnalyzeSkillsPage implements OnInit {
         );
       const parentId = parent?.id ?? null;
       const selection =
-        this.committedReview && this.committedReview.recordId === parentId
-          ? this.committedReview.skillIds
-          : this.loadError()
-            ? []
-            : this.state.pooledSelectionKeys();
+        snapshot !== undefined
+          ? snapshot
+          : this.skillsInstalled() &&
+              this.committedReview &&
+              this.committedReview.recordId === parentId
+            ? this.committedReview.skillIds
+            : [];
+      if (parent) {
+        previousRecord = {
+          id: parent.id,
+          status: parent.status,
+          step: parent.step,
+          error: parent.error ?? null,
+          selection: parent.selection?.skillIds
+            ? [...parent.selection.skillIds]
+            : undefined,
+        };
+      }
       this.committedReview = {
         recordId: parentId,
         skillIds: [...selection],
@@ -1511,6 +1536,21 @@ export class AnalyzeSkillsPage implements OnInit {
       if (!navigated) throw new Error('Navigation cancelled');
     } catch {
       if (!this.destroyRef.destroyed && identity === this.guidanceIdentity()) {
+        if (!this.skillsInstalled()) {
+          this.committedReview = null;
+          if (previousRecord && this.reviewRecordId() === previousRecord.id) {
+            this.setupRuns.report(previousRecord.id, {
+              status: previousRecord.status,
+              step: previousRecord.step,
+              error: previousRecord.error,
+            });
+            if (this.summary() && !this.state.loading() && !this.loadError()) {
+              this.saveSelection(previousRecord.id, this.draftSelectionKeys());
+            } else if (previousRecord.selection !== undefined) {
+              this.saveSelection(previousRecord.id, previousRecord.selection);
+            }
+          }
+        }
         this.state.setError(
           this.skillsInstalled()
             ? 'Skills are installed. Could not open the next step. Try again.'
