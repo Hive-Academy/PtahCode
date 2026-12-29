@@ -14,6 +14,29 @@ import {
 const SECRET_CAUSE = new Error('C:/Users/dev/.agy/token=abc');
 
 describe('providerSessionFailure', () => {
+  it.each([
+    'Pi connection needs your approval.',
+    'Pi cannot load the workspace tools.',
+    'Pi cannot fit the chat instructions. Check the model window and prompt profile.',
+    'Pi is still stopping. Try again.',
+  ])('allows only fixed Pi messages (%s)', (message) => {
+    const failure = (operation: string) =>
+      providerSessionFailure(
+        new ProviderSessionChatAdapterError('unavailable', operation, {
+          providerId: 'ptah-pi',
+          cause: SECRET_CAUSE,
+        }),
+      );
+    expect(failure(message)?.error).toBe(message);
+    expect(failure(message + SECRET_CAUSE.message)?.error).not.toContain(
+      'token',
+    );
+    expect(
+      providerSessionFailure(
+        new ProviderSessionChatAdapterError('unavailable', message),
+      )?.error,
+    ).not.toBe(message);
+  });
   it.each<[ProviderSessionChatAdapterErrorCode, string]>([
     ['busy', 'PROVIDER_SESSION_BUSY'],
     ['limit', 'PROVIDER_SESSION_LIMIT'],
@@ -23,7 +46,9 @@ describe('providerSessionFailure', () => {
     ['unsupported-option', 'PROVIDER_SESSION_UNSUPPORTED_OPTION'],
   ])('maps %s to %s with fixed text', (code, errorCode) => {
     const result = providerSessionFailure(
-      new ProviderSessionChatAdapterError(code, 'send', { cause: SECRET_CAUSE }),
+      new ProviderSessionChatAdapterError(code, 'send', {
+        cause: SECRET_CAUSE,
+      }),
     );
 
     expect(result).toEqual({
@@ -90,7 +115,13 @@ describe('providerSessionFailure', () => {
   it('strips control characters from and caps the sign-in hint', () => {
     const result = providerSessionFailure(
       new ProviderSessionChatAdapterError('auth-required', 'start', {
-        signInHint: 'Run' + '\u001b[31m' + ' agy login' + '\u202e' + '\n' + 'x'.repeat(1000),
+        signInHint:
+          'Run' +
+          '\u001b[31m' +
+          ' agy login' +
+          '\u202e' +
+          '\n' +
+          'x'.repeat(1000),
       }),
     );
     const error = result && !result.success ? (result.error ?? '') : '';

@@ -2,7 +2,7 @@ import 'reflect-metadata';
 
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
-import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
+import { type Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   type MockRpcHandler,
@@ -27,6 +27,11 @@ import type {
 } from '@ptah-extension/voice-providers';
 
 import { VoiceRpcHandlers } from './voice-rpc.handlers';
+
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual('node:fs/promises');
+  return { ...actual, writeFile: jest.fn(actual.writeFile) };
+});
 
 interface StoredSettings {
   voiceModel?: string;
@@ -96,7 +101,10 @@ interface Suite {
 
 const VALID_BASE64 = Buffer.from('fake-audio-bytes').toString('base64');
 
-function buildSuite(initial: StoredSettings = {}): Suite {
+function buildSuite(
+  initial: StoredSettings = {},
+  rpcHandler?: RpcHandler,
+): Suite {
   const logger = {
     debug: jest.fn(),
     info: jest.fn(),
@@ -206,7 +214,7 @@ function buildSuite(initial: StoredSettings = {}): Suite {
 
   const handlers = new VoiceRpcHandlers(
     logger,
-    rpc as unknown as RpcHandler,
+    rpcHandler ?? (rpc as unknown as RpcHandler),
     workspace,
     selector,
     registry,
@@ -297,6 +305,98 @@ describe('VoiceRpcHandlers', () => {
       const after = await countVoiceFiles();
 
       expect(after).toBeLessThanOrEqual(before);
+    });
+
+    // The desktop window and a remote client reach one RpcHandler; the dispatcher
+    // marks a remote call with redacted diagnostics.
+    describe.each([
+      ['the desktop window', undefined],
+      ['a remote client', { diagnostics: 'redacted' as const }],
+    ])('when %s changes the provider after the consent', (_client, options) => {
+      function setup() {
+        const real = new RpcHandler(
+          {
+            debug: jest.fn(),
+            info: jest.fn(),
+            warn: jest.fn(),
+            error: jest.fn(),
+          } as unknown as Logger,
+          undefined,
+          undefined,
+        );
+        const suite = buildSuite({}, real);
+        let active: 'local' | 'elevenlabs' = 'local';
+        suite.selector.activeProviderId.mockImplementation(() => active);
+        suite.selector.setProvider.mockImplementation(async (_dir, id) => {
+          active = id;
+        });
+        const cloudTranscribe = jest.fn(async () => ({ text: 'from cloud' }));
+        const cloud = { ...suite.stt, transcribe: cloudTranscribe };
+        suite.selector.activeStt.mockImplementation(() =>
+          active === 'local' ? suite.stt : cloud,
+        );
+        return {
+          ...suite,
+          cloudTranscribe,
+          upload: (expectedProviderId: string) =>
+            real.handleMessage({
+              method: 'voice:transcribe',
+              params: {
+                audioBase64: VALID_BASE64,
+                mimeType: 'audio/webm',
+                expectedProviderId,
+              },
+              correlationId: 'upload',
+            }),
+          change: (sttProvider: string) =>
+            real.handleMessage(
+              {
+                method: 'voice:setProviderConfig',
+                params: { sttProvider },
+                correlationId: 'change',
+              },
+              options,
+            ),
+        };
+      }
+
+      it('does not send the audio before the user agrees to the new provider', async () => {
+        const { stt, cloudTranscribe, upload, change } = setup();
+        expect((await change('elevenlabs')).data).toEqual({ ok: true });
+        expect((await upload('local')).data).toMatchObject({
+          ok: false,
+          code: 'VOICE_PROVIDER_CHANGED',
+          providerId: 'elevenlabs',
+        });
+        expect(stt.transcribe).not.toHaveBeenCalled();
+        expect(cloudTranscribe).not.toHaveBeenCalled();
+
+        expect((await upload('elevenlabs')).data).toMatchObject({ ok: true });
+        expect(cloudTranscribe).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves no gap between the check and the choice of the provider', async () => {
+        const { stt, cloudTranscribe, selector, upload, change } = setup();
+        selector.activeProviderId.mockImplementationOnce(() => {
+          // Runs at the first await after this read.
+          queueMicrotask(() => void change('elevenlabs'));
+          return 'local';
+        });
+        expect((await upload('local')).data).toMatchObject({ ok: true });
+        expect(stt.transcribe).toHaveBeenCalledTimes(1);
+        expect(cloudTranscribe).not.toHaveBeenCalled();
+        expect(selector.setProvider).toHaveBeenCalledWith('stt', 'elevenlabs');
+      });
+
+      it('checks at the upload, not when the request arrives', async () => {
+        const { stt, upload, change } = setup();
+        jest.mocked(fs.writeFile).mockImplementationOnce(async () => {
+          await change('elevenlabs');
+        });
+        const response = await upload('local');
+        expect(response.data).toMatchObject({ code: 'VOICE_PROVIDER_CHANGED' });
+        expect(stt.transcribe).not.toHaveBeenCalled();
+      });
     });
 
     it('rejects invalid params (empty audioBase64) without invoking the provider', async () => {
@@ -929,6 +1029,39 @@ describe('VoiceRpcHandlers', () => {
         text: 'hi',
         voice: undefined,
       });
+    });
+
+    it('sends no text when another provider is active than the one approved', async () => {
+      const { rpc, tts, selector } = buildSuite();
+      selector.activeProviderId.mockReturnValue('elevenlabs');
+
+      const response = await rpc.handleMessage({
+        method: 'voice:synthesize',
+        params: { text: 'a private reply', expectedProviderId: 'local' },
+        correlationId: 'tts-syn-changed',
+      });
+
+      expect(response.data).toMatchObject({
+        ok: false,
+        code: 'VOICE_PROVIDER_CHANGED',
+        providerId: 'elevenlabs',
+      });
+      expect(tts.synthesize).not.toHaveBeenCalled();
+    });
+
+    it('synthesizes when the active provider is the one approved', async () => {
+      const { rpc, tts, selector } = buildSuite();
+      selector.activeProviderId.mockReturnValue('elevenlabs');
+
+      const response = await rpc.handleMessage({
+        method: 'voice:synthesize',
+        params: { text: 'a reply', expectedProviderId: 'elevenlabs' },
+        correlationId: 'tts-syn-approved',
+      });
+
+      expect(response.data).toMatchObject({ ok: true });
+      expect(selector.activeProviderId).toHaveBeenCalledWith('tts');
+      expect(tts.synthesize).toHaveBeenCalledTimes(1);
     });
 
     it('rejects empty text without synthesizing', async () => {

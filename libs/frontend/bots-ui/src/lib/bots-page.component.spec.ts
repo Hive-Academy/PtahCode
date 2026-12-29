@@ -5,6 +5,7 @@ import {
   ClaudeRpcService,
   ElectronLayoutService,
   RpcResult,
+  VSCodeService,
   WORKSPACE_COORDINATOR,
 } from '@ptah-extension/core';
 import type {
@@ -198,6 +199,21 @@ describe('Bots page', () => {
     ).toHaveLength(1);
     await click('New bot');
     expect(store.draft()).not.toBeNull();
+  });
+  it('hides every New bot action and explains it when create is host-only', async () => {
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: {
+        isAvailableRemotely: (method: string) =>
+          method !== 'bots:create' && method !== 'bots:update',
+      },
+    });
+    await setup();
+    expect(
+      Array.from(root.querySelectorAll('button')).some(
+        (item) => item.textContent?.trim() === 'New bot',
+      ),
+    ).toBe(false);
+    expect(root.textContent).toContain('Create and edit bots on the host');
   });
   it('shows archived rows only after checking the archive filter', async () => {
     list.mockResolvedValue(

@@ -50,16 +50,22 @@ import { PtahBadgeDirective, SetupActionDirective } from '@ptah-extension/ui';
             {{ approvalsText() }}
           </span>
         }
-        <button
-          type="button"
-          [ptahSetupAction]="'primaryCompact'"
-          class="gap-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-          data-testid="machines-add"
-          (click)="add.emit()"
-        >
-          <lucide-angular [img]="PlusIcon" class="h-4 w-4" aria-hidden="true" />
-          Add machine
-        </button>
+        @if (canAdd()) {
+          <button
+            type="button"
+            [ptahSetupAction]="'primaryCompact'"
+            class="gap-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+            data-testid="machines-add"
+            (click)="add.emit()"
+          >
+            <lucide-angular
+              [img]="PlusIcon"
+              class="h-4 w-4"
+              aria-hidden="true"
+            />
+            Add machine
+          </button>
+        }
       </div>
     </header>
   `,
@@ -67,6 +73,9 @@ import { PtahBadgeDirective, SetupActionDirective } from '@ptah-extension/ui';
 export class MachinesPageHeaderComponent {
   /** Pending tool approvals across opened sessions, from the store. */
   public readonly pendingApprovals = input(0);
+
+  /** False on a remote browser: adding a machine is a host-only action. */
+  public readonly canAdd = input(true);
 
   public readonly add = output<void>();
 

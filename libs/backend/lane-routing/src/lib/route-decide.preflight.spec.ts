@@ -352,6 +352,36 @@ describe('route decide preflight', () => {
     });
   });
 
+  it('labels a probability and a concentration by their source', async () => {
+    const { service } = harness({
+      selection: OLLAMA,
+      reply: (payload) => {
+        const question = payload.questions['depth'];
+        if (question?.type !== 'choice') throw new Error('expected a choice');
+        const labels = Object.keys(question.criteria);
+        return {
+          ok: true,
+          result: {
+            model: 'nimble',
+            answers: {
+              task_type: { type: 'choice', choice: 'o1', confidence: 0.8 },
+              depth: {
+                type: 'choice', choice: 'o1', confidence: 0.6,
+                probabilities: Object.fromEntries(labels.map((label, index) =>
+                  [label, index === 0 ? 0.9 : 0.1 / (labels.length - 1)])),
+              },
+            },
+          },
+        };
+      },
+    });
+    const result = await service.decide(preflight, source());
+    expect(result.reasons).toEqual(expect.arrayContaining([
+      'taskType source model; model confidence 0.8; fallback cause none',
+      'depth source model; model probability 0.9; fallback cause none',
+    ]));
+  });
+
   it('caps the configured timeout at the remaining pre-flight budget', async () => {
     const { service, seen } = harness({
       selection: OLLAMA,

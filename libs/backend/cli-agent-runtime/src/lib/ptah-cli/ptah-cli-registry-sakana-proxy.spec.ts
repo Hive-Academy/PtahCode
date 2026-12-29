@@ -99,6 +99,8 @@ interface SpawnHarness {
   registry: PtahCliRegistry;
   logger: ReturnType<typeof createMockLogger>;
   getCapturedEnv: () => AuthEnv | undefined;
+  queryFn: jest.Mock;
+  getCliJsPath: jest.Mock;
 }
 
 function buildHarness(config: PtahCliConfig): SpawnHarness {
@@ -110,9 +112,10 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
     return emptyStream();
   });
 
+  const getCliJsPath = jest.fn().mockResolvedValue(undefined);
   const moduleLoader = {
     getQueryFunction: jest.fn().mockResolvedValue(queryFn),
-    getCliJsPath: jest.fn().mockResolvedValue(undefined),
+    getCliJsPath,
   } as unknown as SdkModuleLoader;
 
   const messageTransformer = {
@@ -176,7 +179,13 @@ function buildHarness(config: PtahCliConfig): SpawnHarness {
     createFakeSdkProcessSpawner(),
   );
 
-  return { registry, logger, getCapturedEnv: () => capturedEnv };
+  return {
+    registry,
+    logger,
+    getCapturedEnv: () => capturedEnv,
+    queryFn,
+    getCliJsPath,
+  };
 }
 
 const SAKANA_CONFIG: PtahCliConfig = {
@@ -245,16 +254,45 @@ describe('PtahCliRegistry.spawnAgent — Sakana proxy lifecycle', () => {
 
   it('checks the original resume owner before the SDK query and cleans up on refusal', async () => {
     const harness = buildHarness(SAKANA_CONFIG);
-    const checkResumeOwner = jest.fn(() => { throw new Error('Ptah watchdog paused new work.'); });
+    const checkResumeOwner = jest.fn(() => {
+      throw new Error('Ptah watchdog paused new work.');
+    });
 
-    await expect(harness.registry.spawnAgent(SAKANA_CONFIG.id, 'fresh handoff', {
-      checkResumeOwner,
-    })).rejects.toThrow('Ptah watchdog paused new work.');
+    await expect(
+      harness.registry.spawnAgent(SAKANA_CONFIG.id, 'fresh handoff', {
+        checkResumeOwner,
+      }),
+    ).rejects.toThrow('Ptah watchdog paused new work.');
 
     expect(checkResumeOwner).toHaveBeenCalledTimes(1);
     expect(harness.getCapturedEnv()).toBeUndefined();
     expect(proxyStop).toHaveBeenCalledTimes(1);
   });
+
+  it.each([undefined, 'session-1'])(
+    'never sends the query after a stop during setup and releases the proxy (resume: %s)',
+    async (resumeSessionId) => {
+      const harness = buildHarness(SAKANA_CONFIG);
+      let stopped = false;
+      // The last await of the setup: a stop here is the latest one possible.
+      harness.getCliJsPath.mockImplementationOnce(async () => {
+        stopped = true;
+        return undefined;
+      });
+
+      await expect(
+        harness.registry.spawnAgent(SAKANA_CONFIG.id, 'do work', {
+          resumeSessionId,
+          checkSpawnActive: () => {
+            if (stopped) throw new Error('Spawn stopped before launch: a');
+          },
+        }),
+      ).rejects.toThrow('Spawn stopped before launch: a');
+
+      expect(harness.queryFn).not.toHaveBeenCalled();
+      expect(proxyStop).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('stops the proxy when the spawn stream loop resolves', async () => {
     const harness = buildHarness(SAKANA_CONFIG);
@@ -281,7 +319,10 @@ describe('PtahCliRegistry.spawnAgent — Sakana proxy lifecycle', () => {
         }),
       );
       const harness = buildHarness(SAKANA_CONFIG);
-      const result = await harness.registry.spawnAgent(SAKANA_CONFIG.id, 'do work');
+      const result = await harness.registry.spawnAgent(
+        SAKANA_CONFIG.id,
+        'do work',
+      );
       if ('status' in result) throw new Error(result.message);
       const continuation = await result.handle.continue?.('follow-up');
       if (!continuation) throw new Error('Expected a continuation handle');

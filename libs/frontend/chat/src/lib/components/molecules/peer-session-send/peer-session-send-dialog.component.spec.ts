@@ -69,6 +69,30 @@ describe('PeerSessionSendDialogComponent', () => {
     expect(dialog.classList).toContain('modal-open');
   });
 
+  it('closes on Escape and keeps the key from the composer behind it', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('sessions', mockSessions);
+    fixture.detectChanges();
+    const closed = jest.fn();
+    fixture.componentInstance.closed.subscribe(closed);
+    const outer = jest.fn();
+    (fixture.nativeElement as HTMLElement).addEventListener('keydown', outer);
+
+    const field = fixture.nativeElement.querySelector(
+      '[data-testid="peer-session-message-input"]',
+    ) as HTMLTextAreaElement;
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(outer).not.toHaveBeenCalled();
+  });
+
   describe('Criterion 5: Costs disclosed BEFORE send', () => {
     it('prominently displays both costs before sending (turn cost and model mediation)', () => {
       fixture.componentRef.setInput('isOpen', true);

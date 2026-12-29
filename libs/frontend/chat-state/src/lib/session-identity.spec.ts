@@ -250,6 +250,12 @@ describe('session identity', () => {
     );
   });
 
+  it('leaves a hidden reminder block out of the title', () => {
+    expect(
+      deriveSessionTitle('Hi\n\n<system-reminder>\nhidden\n</system-reminder>'),
+    ).toBe('Hi');
+  });
+
   it('preserves TypeScript generic syntax instead of treating it as HTML', () => {
     expect(deriveSessionTitle('Fix Map<string, TabState>')).toBe(
       'Fix Map<string, TabState>',

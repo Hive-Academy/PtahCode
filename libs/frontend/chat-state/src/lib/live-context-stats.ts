@@ -3,6 +3,7 @@ import {
   normalizeModelKey,
   trustedContextWindow,
   type SessionStatsLiveContext,
+  type SessionStatsEntry,
 } from '@ptah-extension/shared';
 import type { LiveModelStatsPayload } from './tab-state.types';
 
@@ -17,7 +18,7 @@ import type { LiveModelStatsPayload } from './tab-state.types';
  * (`0`) and the percent is `0`.
  */
 export function contextFillStats(
-  prior: LiveModelStatsPayload | null | undefined,
+  prior: Pick<LiveModelStatsPayload, 'model' | 'contextCapacity'> | null | undefined,
   tokens: number | undefined,
 ): LiveModelStatsPayload | null {
   if (
@@ -44,19 +45,27 @@ export function contextFillStats(
 
 /**
  * The live reading a `session:stats-live` estimate's `context` implies for a
- * tab (TASK_2026_626): the tab's prior reading with the estimate's fill, or
- * `null` when the tab shows no reading for the same model (compared with
- * `normalizeModelKey`) or the fill is not a positive count.
+ * tab. Antigravity reports its native capacity on the first model call and
+ * may correct a stale window before the next result arrives.
  */
 export function liveContextStats(
   prior: LiveModelStatsPayload | null | undefined,
   context: SessionStatsLiveContext,
+  reading?: SessionStatsEntry['contextSnapshot'],
 ): LiveModelStatsPayload | null {
   if (
-    !prior ||
+    prior &&
     normalizeModelKey(prior.model) !== normalizeModelKey(context.model)
-  ) {
+  )
     return null;
+  const capacity = reading?.contextCapacity;
+  if (
+    reading?.model === context.model &&
+    reading.contextTokens === context.contextTokens &&
+    capacity?.source === 'sdk-native' &&
+    trustedContextWindow(capacity, context.model) !== null
+  ) {
+    return contextFillStats(reading, context.contextTokens);
   }
   return contextFillStats(prior, context.contextTokens);
 }

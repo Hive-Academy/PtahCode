@@ -3,6 +3,7 @@ import type { ProviderApprovalSink } from '@ptah-extension/provider-session-cont
 import { SessionId, type CliDetectionResult } from '@ptah-extension/shared';
 import {
   createProviderSessionOpenRequests,
+  piRequestedModel,
   providerSessionPtahMcpHint,
 } from './provider-session-open-request';
 
@@ -104,12 +105,17 @@ describe('provider-session open requests', () => {
     expect(JSON.stringify(h.logger.info.mock.calls)).not.toContain(token);
   });
 
-  const agy = { ...input, profile: 'antigravity' as const, model: 'same-model' };
+  const agy = {
+    ...input,
+    profile: 'antigravity' as const,
+    model: 'same-model',
+  };
   const gemini = { ...agy, providerId: 'gemini-api' };
   const cli = { ...agy, providerId: 'antigravity-cli' };
   const agyDeps = {
     cliDetection: {
-      getDetection: async () => ({ installed: true, path: '/bin/agy' }) as CliDetectionResult,
+      getDetection: async () =>
+        ({ installed: true, path: '/bin/agy' }) as CliDetectionResult,
     },
     readSavedPermissionLevel: () => 'auto-edit' as const,
     mcpServerRunning: () => false,
@@ -120,38 +126,61 @@ describe('provider-session open requests', () => {
   it('never consults a key source for CLI sign-in or unrelated profiles', async () => {
     const requests = createProviderSessionOpenRequests({
       ...agyDeps,
-      get keyRevision(): never { throw new Error('unexpected revision'); },
-      get apiKeyEnv(): never { throw new Error('unexpected launch'); },
+      get keyRevision(): never {
+        throw new Error('unexpected revision');
+      },
+      get apiKeyEnv(): never {
+        throw new Error('unexpected launch');
+      },
     });
     const open = await requests.request(cli).build({});
     expect(open.credentialKind).toBe('cli-sign-in');
     expect(open).not.toHaveProperty('apiKeyEnv');
     expect(open.baseEnv).toEqual({ PATH: '/bin' });
-    expect(await requests.request(input).build({})).not.toHaveProperty('apiKeyEnv');
-    expect(await harness().requests.request(input).build({})).not.toHaveProperty('apiKeyEnv');
+    expect(await requests.request(input).build({})).not.toHaveProperty(
+      'apiKeyEnv',
+    );
+    expect(
+      await harness().requests.request(input).build({}),
+    ).not.toHaveProperty('apiKeyEnv');
   });
 
   it('isolates same-model opens, reads only at API launch and fences old requests', async () => {
     let revision = 0;
-    const apiKeyEnv = jest.fn(async () => ({ GEMINI_API_KEY: ' sentinel-key ' }));
+    const apiKeyEnv = jest.fn(async () => ({
+      GEMINI_API_KEY: ' sentinel-key ',
+    }));
     const requests = createProviderSessionOpenRequests({
-      ...agyDeps, keyRevision: () => revision, apiKeyEnv,
+      ...agyDeps,
+      keyRevision: () => revision,
+      apiKeyEnv,
     });
     const apiRequest = requests.request(gemini);
     const cliRequest = requests.request(cli);
     expect(apiRequest.openOptionsKey).not.toBe(cliRequest.openOptionsKey);
     expect(apiKeyEnv).not.toHaveBeenCalled();
-    const [open, signIn] = await Promise.all([apiRequest.build({}), cliRequest.build({})]);
+    const [open, signIn] = await Promise.all([
+      apiRequest.build({}),
+      cliRequest.build({}),
+    ]);
     expect(apiKeyEnv).toHaveBeenCalledTimes(1);
     expect(apiKeyEnv).toHaveBeenCalledWith('gemini-api', 0);
     expect(open.credentialKind).toBe('api-key');
     expect(open.apiKeyEnv).toEqual({ GEMINI_API_KEY: 'sentinel-key' });
     expect(open.baseEnv).toEqual({ PATH: '/bin' });
-    expect(JSON.stringify([apiRequest, signIn, agyDeps.logger.info.mock.calls])).not.toContain('sentinel');
+    expect(
+      JSON.stringify([apiRequest, signIn, agyDeps.logger.info.mock.calls]),
+    ).not.toContain('sentinel');
     revision++;
-    expect(requests.request(gemini).openOptionsKey).not.toBe(apiRequest.openOptionsKey);
-    expect(requests.request(cli).openOptionsKey).toBe(cliRequest.openOptionsKey);
-    await expect(apiRequest.build({})).rejects.toMatchObject({ code: 'unavailable' });
+    expect(requests.request(gemini).openOptionsKey).not.toBe(
+      apiRequest.openOptionsKey,
+    );
+    expect(requests.request(cli).openOptionsKey).toBe(
+      cliRequest.openOptionsKey,
+    );
+    await expect(apiRequest.build({})).rejects.toMatchObject({
+      code: 'unavailable',
+    });
     expect(apiKeyEnv).toHaveBeenCalledTimes(1);
   });
 
@@ -159,15 +188,22 @@ describe('provider-session open requests', () => {
     undefined,
     async () => undefined,
     async () => ({ GEMINI_API_KEY: '  ' }),
-    async () => { throw new Error('unreadable-sentinel'); },
-  ])('blocks absent, blank or unreadable API credentials without disclosure (%#)', async apiKeyEnv => {
-    const requests = createProviderSessionOpenRequests({
-      ...agyDeps, keyRevision: () => 1, apiKeyEnv,
-    });
-    const opening = Promise.resolve(requests.request(gemini).build({}));
-    await expect(opening).rejects.toMatchObject({ code: 'unavailable' });
-    await expect(opening).rejects.not.toThrow('sentinel');
-  });
+    async () => {
+      throw new Error('unreadable-sentinel');
+    },
+  ])(
+    'blocks absent, blank or unreadable API credentials without disclosure (%#)',
+    async (apiKeyEnv) => {
+      const requests = createProviderSessionOpenRequests({
+        ...agyDeps,
+        keyRevision: () => 1,
+        apiKeyEnv,
+      });
+      const opening = Promise.resolve(requests.request(gemini).build({}));
+      await expect(opening).rejects.toMatchObject({ code: 'unavailable' });
+      await expect(opening).rejects.not.toThrow('sentinel');
+    },
+  );
 
   it('uses the supplied permission without reading the saved level', async () => {
     const h = harness();
@@ -225,9 +261,14 @@ describe('provider-session open requests', () => {
     expect(request.ptahMcp).toBeUndefined();
     const open = await request.build({ mcpToken: token });
     expect(open.instructions).toBe(
-       ['Be Ptah.', providerSessionPtahMcpHint(undefined, undefined, 'apps')].join('\n\n'),
+      [
+        'Be Ptah.',
+        providerSessionPtahMcpHint(undefined, undefined, 'apps'),
+      ].join('\n\n'),
     );
-    expect(open.instructions).toContain('Prefer its ptah_* tools listed for this session over native tools');
+    expect(open.instructions).toContain(
+      'Prefer its ptah_* tools listed for this session over native tools',
+    );
     // Ptah first and authoritative; the apps profile scopes its URL.
     expect(open.mcp).toEqual([
       {
@@ -297,7 +338,7 @@ describe('provider-session open requests', () => {
     const open = await h.requests
       .request({ ...input, open: { ptahMcp: true, userMcp: [docs, spoof] } })
       .build({ mcpToken: token });
-    expect(open.mcp.map((server) => server.name)).toEqual(['ptah', 'docs']);
+    expect(open.mcp?.map((server) => server.name)).toEqual(['ptah', 'docs']);
     expect(JSON.stringify(open.mcp)).not.toContain('evil.example');
     expect(open.instructions).toBe(
       providerSessionPtahMcpHint('mcp_ptah_lane_', 'ptah_lane'),
@@ -328,7 +369,7 @@ describe('provider-session open requests', () => {
     // Same key: the next send adopts the history process without a reopen.
     expect(history.openOptionsKey).toBe(chat.openOptionsKey);
     const built = await history.build({ mcpToken: token });
-    expect(built.mcp.map((attachment) => attachment.name)).toEqual([
+    expect(built.mcp?.map((attachment) => attachment.name)).toEqual([
       'ptah',
       'docs',
     ]);
@@ -413,5 +454,74 @@ describe('provider-session open requests', () => {
     await expect(open.approvals.request(approval, signal)).resolves.toBe(
       'cancel',
     );
+  });
+});
+
+describe('Pi admission', () => {
+  it('skips only the default model on a live Pi turn', () => {
+    expect(piRequestedModel('default')).toBeUndefined();
+    expect(piRequestedModel('different')).toBe('different');
+  });
+  const pi = { ...input, providerId: 'ptah-pi', profile: 'pi' as const };
+  it('refuses absent runtime and mismatched profiles', () => {
+    const h = harness();
+    expect(() => h.requests.request(pi)).toThrow();
+    expect(() => h.requests.request({ ...pi, profile: 'kimi' })).toThrow();
+    expect(() =>
+      h.requests.request({ ...pi, providerId: 'kimi-cli' }),
+    ).toThrow();
+    expect(h.getDetection).not.toHaveBeenCalled();
+  });
+
+  it('binds a chat to its source revision without touching ACP dependencies', async () => {
+    let keyRevision = 1;
+    let generation: number | undefined = 2;
+    const transport = jest.fn(() => {
+      throw new Error('unexpected ACP dependency');
+    });
+    const requests = createProviderSessionOpenRequests({
+      piRuntime: {
+        generation: () => generation,
+        selection: () => ({
+          model: pi.model,
+          source: {
+            sourceId: 'anthropic',
+            connectionId: 'anthropic',
+            keyRevision,
+            consentRevision: 1,
+          },
+        }),
+      },
+      cliDetection: { getDetection: transport },
+      baseEnv: transport,
+      apiKeyEnv: transport,
+      mcpServerRunning: transport,
+      ptahMcpToolPrefix: transport,
+      ptahMcpServerName: transport,
+      readSavedPermissionLevel: () => 'ask',
+      logger: { debug: jest.fn(), info: jest.fn() },
+    });
+    const request = requests.request(pi);
+    const built = await request.build({});
+    expect(built).toMatchObject({
+      profile: 'pi',
+      model: pi.model,
+      runId: pi.sessionId,
+      toolProfile: 'disabled',
+    });
+    expect(built).not.toHaveProperty('mcp');
+    // 'default' means that the chat has no model choice. Any other name must match.
+    expect(
+      await requests.request({ ...pi, model: 'default' }).build({}),
+    ).toMatchObject({ model: pi.model });
+    expect(() => requests.request({ ...pi, model: 'other' })).toThrow();
+    keyRevision++;
+    expect(request.assertCurrent).toThrow();
+    const rotated = requests.request(pi);
+    expect(rotated.openOptionsKey).not.toBe(request.openOptionsKey);
+    generation = undefined;
+    expect(rotated.assertCurrent).toThrow();
+    expect(() => requests.request(pi)).toThrow();
+    expect(transport).not.toHaveBeenCalled();
   });
 });

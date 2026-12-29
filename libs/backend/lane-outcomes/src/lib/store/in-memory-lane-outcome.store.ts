@@ -10,7 +10,7 @@ function workspaceMatches(recorded: string | null | undefined, active?: string |
   const lane = normalizeWorkspaceRoot(recorded);
   return lane === root || lane.startsWith(`${root}/`);
 }
-import { LaneOutcomeRowSchema } from '../lane-outcome.schema';
+import { LaneOutcomeRecordSchema } from '../lane-outcome.schema';
 import { applyOutcomeEffect, heldReportJoinsRow } from './lane-outcome.store';
 import type {
   HeldOutcomeReport,
@@ -38,7 +38,7 @@ export class InMemoryLaneOutcomeStore implements LaneOutcomeStore {
   }
 
   async insertIfAbsent(input: LaneOutcomeRecord): Promise<boolean> {
-    const row = LaneOutcomeRowSchema.parse(input);
+    const row = LaneOutcomeRecordSchema.parse(input);
     if (this.rows.has(row.runId)) return false;
     this.rows.set(row.runId, row);
     return true;
@@ -56,7 +56,7 @@ export class InMemoryLaneOutcomeStore implements LaneOutcomeStore {
   }> {
     const inserted = !this.rows.has(input.runId);
     let row = inserted
-      ? LaneOutcomeRowSchema.parse(input)
+      ? LaneOutcomeRecordSchema.parse(input)
       : this.rows.get(input.runId);
     if (!row) throw new Error('outcome row unavailable');
     let budgetStopped = this.budgetStops.has(input.runId);
@@ -81,7 +81,7 @@ export class InMemoryLaneOutcomeStore implements LaneOutcomeStore {
         invalid.push(report);
         continue;
       }
-      row = LaneOutcomeRowSchema.parse(applyOutcomeEffect(row, effect));
+      row = LaneOutcomeRecordSchema.parse(applyOutcomeEffect(row, effect));
       receipts.push({
         reportId: report.reportId,
         runId: report.runId,
@@ -109,7 +109,7 @@ export class InMemoryLaneOutcomeStore implements LaneOutcomeStore {
     if (report.kind === 'budget-stop') return 'invalid';
     const effect = resolve(this.row(current), report);
     if (effect === null || effect.kind !== report.kind) return 'invalid';
-    const updated = LaneOutcomeRowSchema.parse(
+    const updated = LaneOutcomeRecordSchema.parse(
       applyOutcomeEffect(current, effect),
     );
     this.rows.set(report.runId, updated);
@@ -152,7 +152,15 @@ export class InMemoryLaneOutcomeStore implements LaneOutcomeStore {
     if (!current) return false;
     this.rows.set(
       runId,
-      LaneOutcomeRowSchema.parse({ ...current, ...patch, runId }),
+      // Only close-out may write first-CI facts after insertion.
+      LaneOutcomeRecordSchema.parse({
+        ...current, ...patch, runId,
+        firstCiCommit: current.firstCiCommit,
+        firstCiResult: current.firstCiResult,
+        firstCiStartedAt: current.firstCiStartedAt,
+        firstCiCompletedAt: current.firstCiCompletedAt,
+        firstCiContradictedAt: current.firstCiContradictedAt,
+      }),
     );
     return true;
   }

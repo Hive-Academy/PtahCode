@@ -1,4 +1,4 @@
-import { NO_OPEN_SESSION_LABEL, PLAN_LIMIT_REASON_LABELS } from '@ptah-extension/shared';
+import { MISSING_API_KEY_LABEL, NO_OPEN_SESSION_LABEL, PLAN_LIMIT_REASON_LABELS } from '@ptah-extension/shared';
 import type { PlanLimitOwnerSnapshot, PlanLimitWindow } from '@ptah-extension/shared';
 import { providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
 
@@ -55,14 +55,12 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
     expect(vm.accountChip).toBe('#c91f');
     expect(vm.updatedText).toBe('Updated 3m ago');
     expect(vm.usageOnly).toBeNull();
-    // §2.2: the metric repeats the worst readable row. The pool in use has
-    // no confirmed reading here, so the figure falls back to the other pool
-    // and the caption names it: the card lists pools in configured order, so
-    // the heading under the metric is not always the metric's own pool.
-    expect(vm.primary?.value).toBe('100%');
-    expect(vm.primary?.caption).toBe('used · Weekly · Claude and GPT');
+    // §2.2: the metric repeats the worst readable row of the pool in use,
+    // never the exhausted pool that this lane does not use.
+    expect(vm.primary?.value).toBe('36%');
+    expect(vm.primary?.caption).toBe('used · Weekly · Gemini');
     expect(vm.primary?.title).toBe(vm.primary?.caption);
-    expect(vm.primary?.ariaText).toBe('100% used, Weekly, Claude and GPT');
+    expect(vm.primary?.ariaText).toBe('36% used, Weekly, Gemini');
     expect(JSON.stringify(vm)).not.toContain('?');
   });
 
@@ -125,7 +123,26 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
   });
 
   // Review fix: a usage-only card still shows an active owner-level limit hit.
-  describe('usage-only owners with owner-level limit evidence', () => {
+describe('stale card notices', () => {
+  const stale: PlanLimitOwnerSnapshot = { ...ANTIGRAVITY, status: 'stale', statusReason: 'cli-exit-error' };
+  const timing = 'Stale: cached data · refresh failed today 11:13 UTC';
+  const cause = 'Antigravity CLI exited with an error';
+
+  it('keeps the failure cause beside the stale timing', () => {
+    expect(card(null, stale, { notice: timing }).notice).toBe(`${timing}. ${cause}`);
+  });
+
+  it('keeps a cause already embedded in the notice only once', () => {
+    const notice = `${cause.toUpperCase()}. ${timing}`;
+    expect(card(null, stale, { notice }).notice).toBe(notice);
+  });
+
+  it('shows just the cause without a supplied notice', () => {
+    expect(card(null, stale).notice).toBe(cause);
+  });
+});
+
+describe('usage-only owners with owner-level limit evidence', () => {
     const active = [{ source: 'stream-event' as const, observedAt: NOW - MIN, resetsAt: NOW + 60 * MIN }];
     const usage = { costValue: '$0.04', tokensValue: '20.9k' };
 
@@ -197,14 +214,19 @@ describe('usage-only reason priority', () => {
     expect(vm.notice).toBe(NO_OPEN_SESSION_LABEL);
   });
 
-  it('prefers the credential reason over no session', () => {
+  it('prefers a missing API key over the route failure without a supplied notice', () => {
+    const vm = card(null, { ...grok, status: 'unsupported-config', unknownReason: 'missing-api-key' });
+    expect(vm.notice).toBe(MISSING_API_KEY_LABEL);
+  });
+
+  it.each([null, 'Cooldown: until today 15:10 UTC'])('keeps the credential reason in the usage body with notice %s', notice => {
     const vm = card(null, {
       ...grok,
       owner: { ...grok.owner, identityKind: 'credential', key: 'grok#credential:aaaaaaaaaaaaaaaa' },
       statusReason: 'api-key-no-subscription-quota',
-    }, { title: 'Grok' });
+    }, { title: 'Grok', notice });
     const reason = PLAN_LIMIT_REASON_LABELS['api-key-no-subscription-quota'];
-    expect(vm.notice).toBe(reason);
+    expect(vm.notice).toBe(notice);
     expect(vm.usageOnly?.reason).toBe(reason);
   });
 });

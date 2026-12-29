@@ -11,8 +11,6 @@ description: >-
   quota/readiness probes; replace OpenCode Go usage and Pi auth checks with
   official surfaces; fix opencode lane duplicate --auto flag.
 estimate: XL
-relates_to:
-  - TASK_2026_2337_6d89
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

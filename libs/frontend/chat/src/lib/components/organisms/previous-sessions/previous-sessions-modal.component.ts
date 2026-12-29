@@ -46,10 +46,15 @@ import { BootStatusService, LoggingService } from '@ptah-extension/core';
 import {
   ConfirmationDialogService,
   TabManagerService,
+  VoiceOwnerService,
+  type SessionVoice,
 } from '@ptah-extension/chat-state';
 import { SkeletonBlockComponent } from '@ptah-extension/chat-ui';
 import type { WorkflowKind } from '@ptah-extension/chat-types';
-import type { ChatSessionSummary } from '@ptah-extension/shared';
+import type {
+  AgentSessionStartupRow,
+  ChatSessionSummary,
+} from '@ptah-extension/shared';
 import { AgentSessionAdoptionService } from '../../../services/agent-session-adoption.service';
 import { ChatStore } from '../../../services/chat.store';
 import { SessionDisplayUtils } from '../../../services/session-display-utils.service';
@@ -68,7 +73,10 @@ import {
 } from '../../molecules/session-list-row/session-list-row.component';
 import { groupSessionRows } from './session-row-groups';
 
-import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 type SessionId = ChatSessionSummary['id'];
 /** The `data-action` buttons of a session row. */
 type RowAction = 'open' | 'organize' | 'rename' | 'delete';
@@ -187,6 +195,7 @@ export class PreviousSessionsModalComponent {
   protected readonly chatStore = inject(ChatStore);
   protected readonly bootStatus = inject(BootStatusService);
   private readonly tabManager = inject(TabManagerService);
+  private readonly voiceOwner = inject(VoiceOwnerService);
   private readonly dialog = inject(PreviousSessionsDialogService);
   private readonly organizer = inject(SessionOrganizerService);
   private readonly confirmDialog = inject(ConfirmationDialogService);
@@ -342,6 +351,11 @@ export class PreviousSessionsModalComponent {
     return this.tabManager.findTabBySessionId(sessionId) !== null;
   }
 
+  protected voiceFor(sessionId: SessionId): SessionVoice | null {
+    const tab = this.tabManager.findTabBySessionId(sessionId);
+    return tab ? this.voiceOwner.sessionVoice(tab.id) : null;
+  }
+
   protected workflowFor(sessionId: SessionId): WorkflowKind | null {
     return this.tabManager.workflowForSession(
       sessionId,
@@ -470,6 +484,31 @@ export class PreviousSessionsModalComponent {
     void this.deleteRow(session);
   }
 
+  /** A failed rollback step keeps the row: it is the record of what is left. */
+  protected hasFailedRollback(
+    rollback:
+      readonly { readonly ok: boolean; readonly status?: string }[] | undefined,
+  ): boolean {
+    return (
+      rollback?.some((step) => !step.ok || step.status === 'failed') ?? false
+    );
+  }
+
+  /**
+   * Dismiss a failed start. The row leaves on the backend's removal push, so
+   * focus on its button falls out of the panel: bring it back to the search.
+   */
+  protected async onDismissStart(row: AgentSessionStartupRow): Promise<void> {
+    await this.agentSessions.dismissFailedStart(row);
+    this.afterRender(() => {
+      if (!this.dialog.isOpen() || this.nestedLayerOpen()) return;
+      const active = this.document.activeElement;
+      if (active !== null && this.panel().nativeElement.contains(active))
+        return;
+      this.focusSearch();
+    });
+  }
+
   protected onLoadMore(): void {
     void this.loadMore();
   }
@@ -512,11 +551,12 @@ export class PreviousSessionsModalComponent {
   }
 
   /**
-   * Open a row's session, one at a time. The modal closes only once the
-   * session opened; a grid open the canvas dropped keeps it open and says so
-   * on the status line. A failure that arrives after the query changed is
-   * only announced, without the row's name, notice or focus move: the row
-   * may no longer be on screen.
+   * Open a row's session, one at a time. The modal stays open after a
+   * successful open so the user can open more sessions; the status line
+   * announces the open and the row shows its "open" mark. A grid open the
+   * canvas dropped says so on the status line. A failure that arrives after
+   * the query changed is only announced, without the row's name, notice or
+   * focus move: the row may no longer be on screen.
    */
   private async openRow(session: ChatSessionSummary): Promise<void> {
     if (this.opening) return;
@@ -531,7 +571,9 @@ export class PreviousSessionsModalComponent {
     }
     if (this.destroyed || !this.dialog.isOpen()) return;
     if (result === 'opened') {
-      this.close();
+      this.announce(
+        `Opened "${this.displayUtils.getSessionDisplayName(session)}".`,
+      );
       return;
     }
     if (queryAtOpen !== this.queryGeneration) {

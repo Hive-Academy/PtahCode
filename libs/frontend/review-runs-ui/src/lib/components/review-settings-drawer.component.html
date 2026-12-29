@@ -57,6 +57,23 @@
       (added)="addRepository()"
     />
 
+    <label class="mt-3 flex items-center gap-2 text-sm">
+      <input
+        type="checkbox"
+        ptahCheckbox
+        aria-describedby="review-mention-help"
+        [checked]="draft().mentionReviewsEnabled === true"
+        (change)="setMentionReviews($event)"
+      />
+      Review on bot mention
+    </label>
+    <p id="review-mention-help" class="mt-1 text-xs text-base-content-muted">
+      Collaborators with write access or higher can request a review on eligible PRs with
+      <code>&#64;&lt;botLogin&gt; review</code>. The bot must read collaborator permissions.
+      Use Metadata read for fine-grained tokens. For classic tokens use <code>repo</code>
+      and add <code>read:org</code> for organizations.
+    </p>
+
     <section class="mt-5 border-t border-base-300 pt-5" aria-labelledby="review-maintainers-h">
       <div class="flex items-center gap-2">
         <lucide-angular [img]="UsersIcon" class="size-4 text-base-content-muted" aria-hidden="true" />

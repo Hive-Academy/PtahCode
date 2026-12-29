@@ -38,6 +38,8 @@ export type BackgroundConsumerId =
   | 'setup'
   | 'memory-curator'
   | 'enhancement'
+  | 'intern'
+  | 'voice-refiner'
   | 'decision';
 
 /** Roles that take a provider and model from the providers settings. */
@@ -50,6 +52,8 @@ export const PROVIDER_CONSUMER_IDS: readonly ProviderConsumerId[] = [
   'setup',
   'memory-curator',
   'enhancement',
+  'intern',
+  'voice-refiner',
 ];
 
 /** Every Background Model Roles row in display order. */
@@ -165,12 +169,14 @@ function connectionAdmission(
     auth: 'signed-out',
     stale: false,
   };
-  const entries = eligibility.roleCells[role].map((cell) => [
-    cell,
-    Object.hasOwn(eligibility.cells[cell], id)
-      ? eligibility.cells[cell][id]
-      : undefined,
-  ] as const);
+  // A host that predates a role (Intern, Voice refiner) sends no cell for it: no entry, not a crash.
+  const entries = (eligibility.roleCells[role] ?? []).map((cell) => {
+    const byProvider = eligibility.cells[cell];
+    return [
+      cell,
+      byProvider && Object.hasOwn(byProvider, id) ? byProvider[id] : undefined,
+    ] as const;
+  });
   if (role === 'setup') {
     return decideRoleAdmission(
       role,
@@ -271,7 +277,7 @@ export interface BackgroundConsumerRow {
    */
   readonly loaded: boolean;
   /** Which state-service section a retry re-reads. */
-  readonly retryKey: 'setup' | 'memory' | 'enhancement';
+  readonly retryKey: 'setup' | 'memory' | 'enhancement' | 'intern' | 'voiceRefiner';
   /** Provider ids this role cannot run on: listed disabled in its picker and blocked by `providerReadiness`. */
   readonly unsupportedProviders: readonly string[];
   readonly excludedProviderReasons: Readonly<Record<string, string>>;
@@ -285,6 +291,12 @@ export interface BackgroundConsumerRow {
 
 export const ENHANCEMENT_HELPER_COPY =
   'Used for Enhance now on skills, agents, and commands.';
+
+export const INTERN_HELPER_COPY =
+  'Runs the local training-data intern as a CLI lane. Configured with a local or custom model.';
+
+export const VOICE_REFINER_HELPER_COPY =
+  'Cleans up voice-dictated prompts before they are submitted.';
 
 /** The main agent's route as the summaries need it (`ProvidersSettingsStateService.route().data`). */
 export interface ConsumerRouteInfo {
@@ -492,9 +504,17 @@ export interface ConsumerSources {
     readonly model: string;
     readonly timeoutMs: number;
   }>;
+  readonly intern: ProvidersSettingsSection<{
+    readonly provider?: string;
+    readonly model?: string;
+  }>;
+  readonly voiceRefiner: ProvidersSettingsSection<{
+    readonly provider?: string;
+    readonly model?: string;
+  }>;
 }
 
-/** Setup, Memory curator and Enhancement in display order. */
+/** Setup, Memory curator, Enhancement, Intern and Voice refiner in display order. */
 export function buildConsumerRows(
   sources: ConsumerSources,
   route: ConsumerRouteInfo | null,
@@ -504,7 +524,7 @@ export function buildConsumerRows(
   connections?: ConsumerConnections,
 ): readonly BackgroundConsumerRow[] {
   const mainProvider = inheritedConsumerProvider(route, connections);
-  const { setup, memory, enhancement } = sources;
+  const { setup, memory, enhancement, intern, voiceRefiner } = sources;
   const eligibility = availability.data;
   const committed = setup.data?.committed;
   const state = setup.data?.state;
@@ -594,7 +614,47 @@ export function buildConsumerRows(
     providerIds,
     mainProvider,
   );
-  return [setupRow, memoryRow, enhancementRow];
+  const internRow = makeRow(
+    {
+      id: 'intern',
+      name: 'Intern',
+      helperCopy: INTERN_HELPER_COPY,
+      tier: 'haiku',
+      toolUse: false,
+      provider: intern.data?.provider ?? '',
+      model: intern.data?.model ?? '',
+      providerKey: 'training.intern.provider',
+      modelKey: 'training.intern.model',
+      section: intern,
+      retryKey: 'intern',
+    },
+    route,
+    scopeOf,
+    eligibility,
+    providerIds,
+    mainProvider,
+  );
+  const voiceRefinerRow = makeRow(
+    {
+      id: 'voice-refiner',
+      name: 'Voice refiner',
+      helperCopy: VOICE_REFINER_HELPER_COPY,
+      tier: 'haiku',
+      toolUse: false,
+      provider: voiceRefiner.data?.provider ?? '',
+      model: voiceRefiner.data?.model ?? '',
+      providerKey: 'voice.refiner.provider',
+      modelKey: 'voice.refiner.model',
+      section: voiceRefiner,
+      retryKey: 'voiceRefiner',
+    },
+    route,
+    scopeOf,
+    eligibility,
+    providerIds,
+    mainProvider,
+  );
+  return [setupRow, memoryRow, enhancementRow, internRow, voiceRefinerRow];
 }
 
 export function setupModelIssue(
@@ -683,8 +743,18 @@ export function consumerPatch(
 ): ProvidersSettingsPatch {
   if (id === 'memory-curator')
     return { memory: { curatorProvider: provider, curatorModel: model } };
+  if (id === 'intern') return { intern: { provider, model } };
+  if (id === 'voice-refiner') return { voiceRefiner: { provider, model } };
   return { enhancement: { provider, model: toBackendEnhancementModel(model) } };
 }
+
+/** The settings key whose background-save rejection belongs to this role's provider. */
+export const CONSUMER_PROVIDER_KEYS: Readonly<Record<SettingsPatchConsumerId, string>> = {
+  'memory-curator': 'memory.curatorProvider',
+  enhancement: 'skills.enhancement.provider',
+  intern: 'training.intern.provider',
+  'voice-refiner': 'voice.refiner.provider',
+};
 
 /** A draft or stored provider that needs attention. */
 export interface ProviderReadiness {

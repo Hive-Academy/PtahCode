@@ -834,7 +834,9 @@ describe('MachinesStore security flows', () => {
     const { store, api } = setup();
     await store.loadMachines();
     expect(store.machine(MACHINE_ID)()?.security).toBeUndefined();
-    await expect(store.remove(MACHINE_ID)).resolves.toMatchObject({ ok: false });
+    await expect(store.remove(MACHINE_ID)).resolves.toMatchObject({
+      ok: false,
+    });
     expect(api.remove).not.toHaveBeenCalled();
 
     api.list.mockResolvedValueOnce(
@@ -1175,5 +1177,272 @@ describe('MachinesStore enrollment boundaries', () => {
       profile,
     });
     expect(api.hostKeyObserve).not.toHaveBeenCalled();
+  });
+});
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  resolve(value: T): void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+/**
+ * Fake feed matching M1's MachineConnection semantics:
+ * - Tracks transport-received high-water separately from view-applied cursor.
+ * - While a view is detached, automatic-attach records advance `received` only
+ *   and never advance `applied` or deduplicate a later explicit attach from 0.
+ * - Supports delayed attach/detach completion and live appends during attach.
+ */
+function createM1FakeFeed(ctx: ReturnType<typeof setup>, epoch = 'e1') {
+  let connected = false;
+  const log: MachinesEventPayload[] = [];
+  let attached = false;
+  let attachGeneration = 0;
+  let appliedSeq: number | null = null;
+  let receivedSeq: number | null = null;
+  let nextAttachDeferred: Deferred<void> | null = null;
+  let nextDetachDeferred: Deferred<void> | null = null;
+
+  const emitToFeed = (event: MachinesEventPayload): void => {
+    receivedSeq = Math.max(receivedSeq ?? 0, event.seq);
+    if (attached) {
+      if (appliedSeq !== null && event.seq <= appliedSeq) return;
+      appliedSeq = event.seq;
+    }
+    ctx.push(event);
+  };
+
+  ctx.api.attach.mockImplementation(
+    async (_machineId: string, _sessionId: string) => {
+      const startedConnected = connected;
+      const gate = nextAttachDeferred;
+      nextAttachDeferred = null;
+      if (gate !== null) {
+        await gate.promise;
+      }
+      if (!startedConnected || !connected) {
+        return fail('Horus is offline');
+      }
+      const gen = ++attachGeneration;
+      // Explicit attach starts from view-applied progress (or 0 when detached),
+      // never from transport `receivedSeq`.
+      const startAfter = attached && appliedSeq !== null ? appliedSeq : 0;
+      attached = true;
+      const headSeq = log.length;
+      const snapshot = log.slice(startAfter, headSeq);
+      // Deliver replay records on the microtask turn after the attach response,
+      // matching M1's post-attach replay stream (and skipping if superseded).
+      queueMicrotask(() => {
+        if (!attached || attachGeneration !== gen) return;
+        for (const record of snapshot) {
+          if (!attached || attachGeneration !== gen) return;
+          ctx.push(record);
+        }
+        appliedSeq = Math.max(appliedSeq ?? 0, headSeq);
+      });
+      return logAttach(startAfter + 1, headSeq, epoch);
+    },
+  );
+
+  ctx.api.detach.mockImplementation(async () => {
+    const gate = nextDetachDeferred;
+    nextDetachDeferred = null;
+    if (gate !== null) {
+      await gate.promise;
+    }
+    attached = false;
+    attachGeneration += 1;
+    appliedSeq = null;
+    return ok({ detached: true });
+  });
+
+  return {
+    append(
+      records: readonly MachinesEventPayload[],
+      options?: {
+        readonly emitLive?: boolean;
+        readonly detachedAutoAttach?: boolean;
+      },
+    ): void {
+      for (const record of records) {
+        log.push(record);
+        if (options?.detachedAutoAttach) {
+          // Transport automatic attach sees records while view is detached:
+          // `receivedSeq` advances, `appliedSeq` does not, and any stray push
+          // is dropped by the detached view.
+          receivedSeq = Math.max(receivedSeq ?? 0, record.seq);
+          ctx.push(record);
+        } else if (options?.emitLive) {
+          emitToFeed(record);
+        }
+      }
+    },
+    setOffline(): void {
+      connected = false;
+      ctx.pushState({ state: 'offline', nextRetryAt: 500 });
+    },
+    reconnect(): void {
+      connected = true;
+      ctx.pushState({ state: 'connected', lastSeenAt: 600 });
+    },
+    delayNextAttach(): Deferred<void> {
+      const gate = deferred<void>();
+      nextAttachDeferred = gate;
+      return gate;
+    },
+    delayNextDetach(): Deferred<void> {
+      const gate = deferred<void>();
+      nextDetachDeferred = gate;
+      return gate;
+    },
+    receivedSeq: () => receivedSeq,
+    appliedSeq: () => appliedSeq,
+  };
+}
+
+describe('MachinesStore offline open, M1 automatic attach, and replacement views', () => {
+  it('delivers every record once from zero after offline open, detached automatic attach, reconnect, and delayed completion without manual Refresh', async () => {
+    const expected = await referenceView();
+    const log = referenceLog();
+    const ctx = setup();
+    await ctx.store.loadMachines();
+    const feed = createM1FakeFeed(ctx);
+
+    // Open while offline.
+    feed.setOffline();
+    const offlineOutcome = await ctx.store.openSession(MACHINE_ID, SESSION_ID);
+    expect(offlineOutcome).toEqual({
+      ok: false,
+      error: { message: 'Horus is offline' },
+    });
+    expect(ctx.view()?.mode).toBe('detached');
+    expect(ctx.view()?.last).toBe(0);
+
+    // Records 1..6 arrive during detached automatic attach; transport received
+    // advances to 6 while view stays detached at 0.
+    feed.append(log.slice(0, 6), { detachedAutoAttach: true });
+    expect(feed.receivedSeq()).toBe(6);
+    expect(feed.appliedSeq()).toBeNull();
+    expect(ctx.view()?.mode).toBe('detached');
+    expect(ctx.view()?.last).toBe(0);
+
+    // Reconnect triggers explicit attach from zero automatically; delay its
+    // completion while live records 7..10 arrive out of order.
+    const attachGate = feed.delayNextAttach();
+    feed.reconnect();
+    expect(ctx.api.attach).toHaveBeenCalledTimes(2);
+    expect(ctx.view()?.mode).toBe('attaching');
+
+    feed.append(log.slice(6, 10));
+    // Live records 9 and 10 overtake replay while attach is still pending.
+    ctx.push(log[8]);
+    ctx.push(log[9]);
+
+    attachGate.resolve(undefined);
+    await flush();
+
+    // Every record 1..10 appears once, cursor contiguous through head, no Refresh.
+    expect(ctx.api.attach).toHaveBeenCalledTimes(2);
+    expect(ctx.api.replay).not.toHaveBeenCalled();
+    expect(ctx.view()?.mode).toBe('log');
+    expect(ctx.view()?.error).toBeNull();
+    expect(ctx.view()?.last).toBe(10);
+    expect(ctx.view()?.target).toBe(10);
+    expect(ctx.view()?.held).toEqual([]);
+    expect(ctx.view()?.recovery).toBe('none');
+    expect(ctx.view()?.catchingUp).toBe(false);
+    expect(ctx.view()?.events).toEqual(expected?.events);
+  });
+
+  it('recovers when a delayed offline attach finishes after reconnect', async () => {
+    const expected = await referenceView();
+    const log = referenceLog();
+    const ctx = setup();
+    await ctx.store.loadMachines();
+    const feed = createM1FakeFeed(ctx);
+
+    feed.setOffline();
+    const staleOfflineGate = feed.delayNextAttach();
+    const offlineOpen = ctx.store.openSession(MACHINE_ID, SESSION_ID);
+    expect(ctx.view()?.mode).toBe('attaching');
+
+    // Append records during detached automatic attach, then reconnect before
+    // the initial offline attach settles.
+    feed.append(log.slice(0, 10), { detachedAutoAttach: true });
+    feed.reconnect();
+    await flush();
+
+    // Resolve the stale pre-reconnect offline attach late; it must be ignored.
+    staleOfflineGate.resolve(undefined);
+    await offlineOpen;
+    await flush();
+
+    expect(ctx.view()?.mode).toBe('log');
+    expect(ctx.view()?.error).toBeNull();
+    expect(ctx.view()?.last).toBe(10);
+    expect(ctx.view()?.target).toBe(10);
+    expect(ctx.view()?.held).toEqual([]);
+    expect(ctx.view()?.catchingUp).toBe(false);
+    expect(ctx.view()?.events).toEqual(expected?.events);
+  });
+
+  it('drops a delayed attach when detached and streams cleanly into a replacement view', async () => {
+    const expected = await referenceView();
+    const log = referenceLog();
+    const ctx = setup();
+    await ctx.store.loadMachines();
+    const feed = createM1FakeFeed(ctx);
+
+    feed.setOffline();
+    await ctx.store.openSession(MACHINE_ID, SESSION_ID);
+    feed.append(log.slice(0, 5), { detachedAutoAttach: true });
+
+    // Reconnect starts delayed attach #1; detach before it finishes.
+    const delayedAttach1 = feed.delayNextAttach();
+    feed.reconnect();
+    const delayedDetach = feed.delayNextDetach();
+    const closing = ctx.store.closeSession(MACHINE_ID, SESSION_ID);
+    expect(ctx.view()).toBeNull();
+
+    // Open a replacement view while both attach #1 and detach are still pending.
+    const replacementOpen = ctx.store.openSession(MACHINE_ID, SESSION_ID);
+    expect(ctx.view()?.mode).toBe('attaching');
+
+    // Stale events and the superseded attach #1 arrive before detach completes.
+    ctx.push(log[4]);
+    delayedAttach1.resolve(undefined);
+    await flush();
+
+    // Append the rest of the log, then let detach finish so replacement attach runs.
+    feed.append(log.slice(5, 10));
+    delayedDetach.resolve(undefined);
+    await closing;
+    await replacementOpen;
+    await flush();
+
+    expect(ctx.view()?.mode).toBe('log');
+    expect(ctx.view()?.error).toBeNull();
+    expect(ctx.view()?.last).toBe(10);
+    expect(ctx.view()?.target).toBe(10);
+    expect(ctx.view()?.held).toEqual([]);
+    expect(ctx.view()?.recovery).toBe('none');
+    expect(ctx.view()?.catchingUp).toBe(false);
+    expect(ctx.view()?.events).toEqual(expected?.events);
+
+    // Detaching while another delayed attach is in flight keeps the view closed.
+    const delayedAttach3 = feed.delayNextAttach();
+    const refresh = ctx.store.openSession(MACHINE_ID, SESSION_ID);
+    await ctx.store.closeSession(MACHINE_ID, SESSION_ID);
+    delayedAttach3.resolve(undefined);
+    await refresh;
+    await flush();
+    expect(ctx.view()).toBeNull();
   });
 });
