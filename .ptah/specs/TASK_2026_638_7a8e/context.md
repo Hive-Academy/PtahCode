@@ -10,3 +10,9 @@ Created 2026-10-12 by the memory and skills backlog triage (code audit against `
 | P3 | TASK_2026_573 | Quarantine specs never force the node:sqlite fallback, and no spec pins "a failed unpin of a quarantined pinned row stays pinned after restore". | S | - |
 | P3 | TASK_2026_454 | Owner decision: move the three `NetworkBackoff` imports from agent-sdk behind a port, or change the memory-curator CLAUDE.md rule. | S | - |
 | P3 | TASK_2026_643 | Split `memory.store.ts` (1041), `memory-curator.service.ts` (1049) and `memory-trigger.service.ts` (1539); lint max 700. Merged from 570 + 310. Land after 577 and 573 touch the store. | L | 454 |
+
+## Cancelled (2026-12-29)
+
+Epic issue #2178 closed as not planned. This is internal cleanup without a present user problem. The spec type-check gap is tracked in #2154.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

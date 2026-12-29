@@ -132,3 +132,9 @@ compiled for Electron (NODE_MODULE_VERSION 143) and will not load under plain No
 either, because it is a SQLite extension rather than a Node addon — which is also why
 no generic SQLite GUI can read the `vec0` tables without explicitly loading
 `node_modules/sqlite-vec-windows-x64/vec0.dll`.
+
+## Cancelled (2026-12-29)
+
+Rated low value; it has no issue. Parent epic TASK_2026_637_e30b is cancelled. Checked against the active memory page task TASK_2026_2645_4836: a memory graph view already exists, and graph grouping is planned as its PR 2, so that part is absorbed there. The 2-D vector-space projection is not covered by TASK_2026_2645_4836 and is dropped.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.
