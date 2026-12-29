@@ -255,6 +255,54 @@ describe('PeerSessionSendComponent', () => {
     });
   });
 
+  describe('keyboard focus when the control stays in place', () => {
+    it('moves focus into the dialog on a keyboard open, and Escape returns it to the trigger', () => {
+      document.body.appendChild(fixture.nativeElement);
+      const trigger = fixture.nativeElement.querySelector(
+        '[data-testid="peer-session-send-trigger"]',
+      ) as HTMLButtonElement;
+      trigger.focus();
+      // Enter on a focused button is a click with no pointer detail.
+      trigger.click();
+      fixture.detectChanges();
+      TestBed.tick();
+      const field = fixture.nativeElement.querySelector(
+        '[data-testid="peer-session-message-input"]',
+      ) as HTMLTextAreaElement;
+      expect(field).toBeTruthy();
+      expect(document.activeElement).toBe(field);
+
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      fixture.detectChanges();
+      TestBed.tick();
+      expect(component.isOpen()).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+      fixture.nativeElement.remove();
+    });
+
+    it('does not move focus on a pointer open', () => {
+      document.body.appendChild(fixture.nativeElement);
+      const trigger = fixture.nativeElement.querySelector(
+        '[data-testid="peer-session-send-trigger"]',
+      ) as HTMLButtonElement;
+      trigger.focus();
+      trigger.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, detail: 1 }),
+      );
+      fixture.detectChanges();
+      TestBed.tick();
+      expect(component.isOpen()).toBe(true);
+      expect(document.activeElement).toBe(trigger);
+      fixture.nativeElement.remove();
+    });
+  });
+
   describe('shared draft state (host moves the control)', () => {
     it('keeps the open dialog, target and message when a new instance replaces the old one', () => {
       TestBed.resetTestingModule();
@@ -351,6 +399,44 @@ describe('PeerSessionSendComponent', () => {
 
       const second = TestBed.createComponent(PeerSessionSendComponent);
       document.body.appendChild(second.nativeElement);
+      second.detectChanges();
+      TestBed.tick();
+      expect(document.activeElement).toBe(outside);
+      second.nativeElement.remove();
+      outside.remove();
+    });
+
+    it('does not take focus when the user moves to another element before the restore runs', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        imports: [PeerSessionSendComponent],
+        providers: [
+          { provide: PeerSessionFacade, useValue: mockFacade },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: ChatStore, useValue: mockChatStore },
+          PeerSessionSendState,
+        ],
+      });
+      const outside = document.body.appendChild(
+        document.createElement('input'),
+      );
+      const first = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(first.nativeElement);
+      first.detectChanges();
+      first.componentInstance.open();
+      first.detectChanges();
+      (
+        first.nativeElement.querySelector(
+          '[data-testid="peer-session-message-input"]',
+        ) as HTMLTextAreaElement
+      ).focus();
+      first.destroy();
+
+      // The new control exists, but has not rendered yet. A resize moves the
+      // user to another element in that gap: the restore must not take focus.
+      const second = TestBed.createComponent(PeerSessionSendComponent);
+      document.body.appendChild(second.nativeElement);
+      outside.focus();
       second.detectChanges();
       TestBed.tick();
       expect(document.activeElement).toBe(outside);
