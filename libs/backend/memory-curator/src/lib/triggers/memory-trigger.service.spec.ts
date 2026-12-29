@@ -4101,6 +4101,120 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       h.service.stop();
     });
 
+    describe('attachment content (TASK_2026_2696 A6)', () => {
+      const BODY = `SECRET-${'x'.repeat(2000)}-TAIL`;
+      const BLOCK = `<file path="/ws/a.txt" size="${BODY.length}" embedded="true">\n${BODY}\n</file>`;
+      const PROMPT = `look at this\n${BLOCK}`;
+
+      function seedRows(h: ReturnType<typeof harness>): void {
+        // Rows as a store holds them when the prompt kept its body (seeded
+        // directly, bypassing the enqueue strip).
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'user-prompt',
+          userPrompt: PROMPT,
+        });
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'tool-use',
+          toolName: 'Edit',
+          toolInputJson: '{}',
+          toolResponseText: 'ok',
+        });
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'assistant-turn',
+          assistantMessage: 'DECISION beta',
+        });
+        h.enqueue.mockClear();
+      }
+
+      it('a bot user prompt is queued without the attachment body', () => {
+        const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+        h.service.start();
+        h.userPromptSubmit.fire(userPromptPayload({ prompt: PROMPT }));
+
+        expect(h.enqueue).toHaveBeenCalledTimes(1);
+        const [row, scope] = h.enqueue.mock.calls[0];
+        expect(scope).toEqual(BOT_SCOPE);
+        expect(row.userPrompt).toBe('look at this\n[attached file]');
+        h.service.stop();
+      });
+
+      it('an ordinary user prompt is queued byte-identical', () => {
+        const h = harness({
+          resolver: resolverReturning(() => ({ kind: 'none' })),
+        });
+        h.service.start();
+        h.userPromptSubmit.fire(userPromptPayload({ prompt: PROMPT }));
+
+        expect(h.enqueue.mock.calls[0][0].userPrompt).toBe(PROMPT);
+        h.service.stop();
+      });
+
+      it('a bot pass strips each row and the excerpt before truncation and keeps later rows', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: look\n${BLOCK}\n\nASSISTANT: excerpt answer`,
+        });
+        seedRows(h);
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        const transcript: string = h.curate.mock.calls[0][0].transcript;
+        expect(transcript).not.toContain('SECRET-');
+        expect(transcript).not.toContain('-TAIL');
+        expect(transcript).not.toContain('/ws/a.txt');
+        expect(transcript).toContain(
+          'USER: look\n[attached file]\n\nASSISTANT: excerpt answer',
+        );
+        expect(transcript).toContain('- [user] look at this\n[attached file]');
+        expect(transcript).toContain('- [tool] Edit');
+        expect(transcript).toContain('- [assistant] DECISION beta');
+      });
+
+      it('a bot pass strips a block that straddles the 32 KB excerpt cut', async () => {
+        const big = `SECRET-${'z'.repeat(4000)}-TAIL`;
+        const block = `<file path="/ws/b.txt" size="${big.length}" embedded="true">\n${big}\n</file>`;
+        // The tail slice keeps the last 32 KB: it starts inside the body.
+        const filler = 'w'.repeat(30_000);
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: start\n${block}\n\nASSISTANT: ${filler}`,
+        });
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        const transcript: string = h.curate.mock.calls[0][0].transcript;
+        expect(transcript).not.toContain('zzz');
+        expect(transcript).not.toContain('-TAIL');
+        expect(transcript).toContain(
+          `USER: start\n[attached file]\n\nASSISTANT: ${filler}`,
+        );
+      });
+
+      it('an ordinary pass composes the same rows and excerpt unchanged', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => ({ kind: 'none' })),
+          transcriptText: `USER: look\n${BLOCK}\n\nASSISTANT: excerpt answer`,
+        });
+        seedRows(h);
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        const transcript: string = h.curate.mock.calls[0][0].transcript;
+        expect(transcript).toContain(`USER: look\n${BLOCK}`);
+        expect(transcript).toContain(`- [user] look at this\n<file path=`);
+        expect(transcript).not.toContain('[attached file]');
+      });
+    });
+
     it('a bot pass does not forward the caller root, whatever its spelling', async () => {
       const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
 

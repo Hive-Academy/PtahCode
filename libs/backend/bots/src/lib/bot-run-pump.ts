@@ -1,11 +1,12 @@
 import {
   BotRunRepositoryError,
   type BotConversationSnapshot,
+  type BotRunAttachments,
   type BotRunRepository,
   type ClaimNextBotRunResult,
   type StoredBotRun,
 } from '@ptah-extension/persistence-sqlite';
-import type { BotRunSource } from '@ptah-extension/shared';
+import type { BotRunChannel, BotRunSource } from '@ptah-extension/shared';
 import {
   logInternalBotFailure,
   mapBusyReasonToDomainError,
@@ -38,6 +39,17 @@ export interface BotRunPumpDependencies {
 }
 
 const MAX_FENCED_RETIREMENTS = 256;
+
+/** The host start or send fields of a claimed run's attachments; empty lists are left out. */
+function hostAttachments(attachments: BotRunAttachments): {
+  readonly files?: readonly string[];
+  readonly images?: BotRunAttachments['images'];
+} {
+  return {
+    ...(attachments.files.length > 0 ? { files: attachments.files } : {}),
+    ...(attachments.images.length > 0 ? { images: attachments.images } : {}),
+  };
+}
 const MAX_STEER_REJECTION_ATTEMPTS = 3;
 
 /**
@@ -305,7 +317,9 @@ export class BotRunPump {
     readonly target: BotPumpTarget;
     readonly clientMessageId: string;
     readonly source: BotRunSource;
+    readonly channel?: BotRunChannel | null;
     readonly prompt: string;
+    readonly attachments?: Partial<BotRunAttachments>;
     readonly expectedStopGeneration?: number;
   }): Promise<StoredBotRun> {
     if (this.disposed) {
@@ -411,7 +425,9 @@ export class BotRunPump {
           conversationId: input.target.conversationId,
           clientMessageId: input.clientMessageId,
           source: input.source,
+          channel: input.channel ?? null,
           prompt: input.prompt,
+          ...(input.attachments ? { attachments: input.attachments } : {}),
           steersRunId: null,
         });
         if (enqueued.status === 'busy') {
@@ -444,7 +460,9 @@ export class BotRunPump {
         conversationId: input.target.conversationId,
         clientMessageId: input.clientMessageId,
         source: input.source,
+        channel: input.channel ?? null,
         prompt: input.prompt,
+        ...(input.attachments ? { attachments: input.attachments } : {}),
         steersRunId: activeRun.id,
       });
       if (reserved.status === 'busy') {
@@ -1092,6 +1110,7 @@ export class BotRunPump {
                   workspaceRoot: resolved.workspaceRoot,
                   runId: claimed.run.id,
                   prompt: claimed.run.prompt,
+                  ...hostAttachments(claimed.attachments),
                   systemPrompt,
                   config: resolved.config,
                   signal: prepAbort.signal,
@@ -1140,6 +1159,7 @@ export class BotRunPump {
                   workspaceRoot: resolved.workspaceRoot,
                   runId: claimed.run.id,
                   prompt: claimed.run.prompt,
+                  ...hostAttachments(claimed.attachments),
                   systemPrompt,
                   config: resolved.config,
                   signal: prepAbort.signal,
@@ -1321,7 +1341,9 @@ export class BotRunPump {
     readonly conversationId: string;
     readonly clientMessageId: string;
     readonly source: BotRunSource;
+    readonly channel?: BotRunChannel | null;
     readonly prompt: string;
+    readonly attachments?: Partial<BotRunAttachments>;
     readonly steersRunId: string | null;
   }) {
     try {
@@ -1330,7 +1352,9 @@ export class BotRunPump {
         clientMessageId: input.clientMessageId,
         mode: 'queue',
         source: input.source,
+        channel: input.channel ?? null,
         prompt: input.prompt,
+        ...(input.attachments ? { attachments: input.attachments } : {}),
         steersRunId: input.steersRunId,
       });
     } catch (error: unknown) {

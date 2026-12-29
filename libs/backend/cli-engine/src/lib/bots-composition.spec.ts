@@ -366,6 +366,7 @@ describe('CLI bots composition', () => {
         mode: 'queue',
       }),
       'cli',
+      'cli',
     );
   });
 

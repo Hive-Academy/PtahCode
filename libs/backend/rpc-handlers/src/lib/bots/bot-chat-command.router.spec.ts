@@ -231,6 +231,7 @@ describe('BotChatCommandRouter — command table rows', () => {
         mode: 'queue',
       },
       'ui',
+      'tab',
     );
     expect(routed).toEqual({
       kind: 'handled',
@@ -243,7 +244,7 @@ describe('BotChatCommandRouter — command table rows', () => {
     });
   });
 
-  it('chat:continue refuses typed slash text and attachments on a bot session', async () => {
+  it('chat:continue refuses typed slash text on a bot session', async () => {
     const { router, service } = setup();
     await expect(
       routeAny(router, 'chat:continue', BOT_IDS, {
@@ -251,14 +252,58 @@ describe('BotChatCommandRouter — command table rows', () => {
         prompt: '/compact',
       }),
     ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    await expect(
-      routeAny(router, 'chat:continue', BOT_IDS, {
-        ...ROUTED['chat:continue'],
-        files: ['/workspace/project/a.ts'],
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
     expect(service.message).not.toHaveBeenCalled();
     expect(service.rollover).not.toHaveBeenCalled();
+  });
+
+  it('chat:continue passes the chat files and images to the bot service', async () => {
+    const { router, service } = setup();
+    const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+    await routeAny(router, 'chat:continue', BOT_IDS, {
+      ...ROUTED['chat:continue'],
+      files: ['/workspace/project/a.ts'],
+      images: [image],
+    });
+    expect(service.message).toHaveBeenCalledWith(
+      {
+        botId: BOT_ID,
+        workspaceRoot: WORKSPACE,
+        prompt: 'hi',
+        clientMessageId: CLIENT_MSG_ID,
+        mode: 'queue',
+        files: ['/workspace/project/a.ts'],
+        images: [image],
+      },
+      'ui',
+      'tab',
+    );
+  });
+
+  it('chat:continue records a voice send with channel voice', async () => {
+    const { router, service } = setup();
+    await routeAny(router, 'chat:continue', BOT_IDS, {
+      ...ROUTED['chat:continue'],
+      voice: true,
+    });
+    expect(service.message).toHaveBeenCalledWith(
+      expect.not.objectContaining({ voice: expect.anything() }),
+      'ui',
+      'voice',
+    );
+  });
+
+  it('chat:continue with attachments from a remote caller stays refused', async () => {
+    const { router, service } = setup();
+    await expect(
+      routeAny(
+        router,
+        'chat:continue',
+        BOT_IDS,
+        { ...ROUTED['chat:continue'], files: ['/workspace/project/a.ts'] },
+        REMOTE,
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+    expect(service.message).not.toHaveBeenCalled();
   });
 
   it('chat:continue maps /rollover to the bot rollover', async () => {
@@ -687,6 +732,7 @@ describe('BotChatCommandRouter — real ownership guard', () => {
     expect(service.message).toHaveBeenCalledWith(
       expect.objectContaining({ botId: BOT_ID, workspaceRoot: WORKSPACE }),
       'ui',
+      'tab',
     );
   });
 

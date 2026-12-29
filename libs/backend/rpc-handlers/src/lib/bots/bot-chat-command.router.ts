@@ -423,19 +423,24 @@ export class BotChatCommandRouter {
       const rolled = await this.deps.resolveConversation().rollover(target);
       return this.continueResult(rolled.conversation);
     }
-    if ((params.files?.length ?? 0) > 0 || (params.images?.length ?? 0) > 0) {
-      throw new RpcUserError(
-        'Attachments are not available in a bot conversation yet.',
-        'INVALID_PARAMS',
-      );
-    }
     const clientMessageId =
       params.clientMessageId && UUID_PATTERN.test(params.clientMessageId)
         ? params.clientMessageId
         : this.newId();
-    const sent = await this.deps
-      .resolveConversation()
-      .message({ ...target, prompt, clientMessageId, mode: 'queue' }, 'ui');
+    // The bot service checks the files and images with the queued chat turn
+    // bounds and keeps them with the run until the host accepts the turn.
+    const sent = await this.deps.resolveConversation().message(
+      {
+        ...target,
+        prompt,
+        clientMessageId,
+        mode: 'queue',
+        ...(params.files?.length ? { files: params.files } : {}),
+        ...(params.images?.length ? { images: params.images } : {}),
+      },
+      'ui',
+      params.voice === true ? 'voice' : 'tab',
+    );
     if (ENDED_AT_DISPATCH.has(sent.run.state)) {
       return this.notStartedResult(sent.run, sent.conversation);
     }

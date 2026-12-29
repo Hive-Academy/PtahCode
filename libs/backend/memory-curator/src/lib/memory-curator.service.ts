@@ -83,6 +83,7 @@ import {
   sameCaptureOwner,
 } from './curator-bot-access';
 import { PreCompactThrottle } from './precompact-throttle';
+import { stripEmbeddedAttachments } from './strip-attachment-content';
 import type { MemoryCuratorEvent } from './diagnostics.types';
 import type { CorpusStore } from './knowledge-agents/corpus.store';
 import type { KnowledgeAgentService } from './knowledge-agents/knowledge-agent.service';
@@ -554,6 +555,15 @@ export class MemoryCuratorService {
    */
   async curate(input: CurateInput): Promise<CuratorRunStats> {
     input = bindToPartition(input);
+    // A bot pass (every capture path names the bot's `access`) never curates
+    // the content of files attached to a message (TASK_2026_2696 A6).
+    // Ordinary passes keep the transcript as it is.
+    if (input.access !== undefined && input.transcript) {
+      input = {
+        ...input,
+        transcript: stripEmbeddedAttachments(input.transcript),
+      };
+    }
     const key = curateCoalesceKey(input);
     const existing = key === null ? undefined : this.inFlight.get(key);
     if (existing && key !== null) {

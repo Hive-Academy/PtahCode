@@ -61,6 +61,7 @@ import { BootScanScheduler } from './boot-scan-scheduler';
 import { EpisodeTracker, type EpisodeBuffer } from './episode-tracker';
 import { PendingRekeyHold } from './pending-rekey-hold';
 import { sameCaptureOwner } from '../curator-bot-access';
+import { stripEmbeddedAttachments } from '../strip-attachment-content';
 import { redactSecrets } from './redact-secrets';
 import {
   MEMORY_TRIGGER_DEFAULTS,
@@ -1462,7 +1463,10 @@ export class MemoryTriggerService {
       'enqueue',
     );
     if (owner === null) return;
-    this.observationQueue.enqueue(row, ...queueScopeArgs(owner));
+    this.observationQueue.enqueue(
+      owner.kind === 'bot' ? withoutAttachmentContent(row) : row,
+      ...queueScopeArgs(owner),
+    );
   }
 
   /**
@@ -1610,7 +1614,17 @@ export class MemoryTriggerService {
               captureQueueScope(owner),
             )
           : this.observationQueue.drainForSession(sessionId, limit);
-      const transcript = composeTranscript(jsonlText, drainedRows, episodeSnap);
+      // A bot pass strips attachment content per row and from the excerpt
+      // before either is cut to its preview or tail (TASK_2026_2696 A6), so
+      // a block that loses its closing tag can only take its own unit.
+      const transcript =
+        owner.kind === 'bot'
+          ? composeTranscript(
+              stripEmbeddedAttachments(jsonlText),
+              drainedRows.map(withoutAttachmentContent),
+              episodeSnap,
+            )
+          : composeTranscript(jsonlText, drainedRows, episodeSnap);
       if (owner.kind === 'bot' && transcript.trim() === '') {
         return this.deferPass(
           sessionId,
@@ -2589,6 +2603,18 @@ function extractFilePath(toolInput: unknown): string | null {
  */
 function queueScopeArgs(owner: CaptureOwnerResolution): [] | [QueueScope] {
   return owner.kind === 'bot' ? [captureQueueScope(owner)] : [];
+}
+
+/**
+ * A bot-owned observation without the content of files attached to its user
+ * prompt (TASK_2026_2696 A6). Rows without a prompt are returned as they are.
+ */
+function withoutAttachmentContent<
+  T extends { readonly userPrompt?: string | null },
+>(row: T): T {
+  if (typeof row.userPrompt !== 'string') return row;
+  const userPrompt = stripEmbeddedAttachments(row.userPrompt);
+  return userPrompt === row.userPrompt ? row : { ...row, userPrompt };
 }
 
 function formatObservationRow(row: ObservationDraftRow): string {

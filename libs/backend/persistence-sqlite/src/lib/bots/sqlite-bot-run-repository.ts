@@ -7,6 +7,7 @@ import {
   BotMessageModeSchema,
   BotResolvedConfigSchema,
   BotRetentionSchema,
+  BotRunChannelSchema,
   BotRunKindSchema,
   BotRunSourceSchema,
   RevisionSchema,
@@ -21,6 +22,7 @@ import { PERSISTENCE_TOKENS } from '../di/tokens';
 import {
   BotRunRepositoryError,
   type AddCandidateLinkInput,
+  type BotRunAttachments,
   type BotConversationSnapshot,
   type BotRolloverOwner,
   type BotRunCounts,
@@ -227,7 +229,12 @@ export class SqliteBotRunRepository implements BotRunRepository {
         ? 'message'
         : codecs.parseOrInvalid(BotRunKindSchema, input.kind);
     const source = codecs.parseOrInvalid(BotRunSourceSchema, input.source);
+    const channel =
+      input.channel === undefined || input.channel === null
+        ? null
+        : codecs.parseOrInvalid(BotRunChannelSchema, input.channel);
     const prompt = codecs.parseOrInvalid(codecs.PromptSchema, input.prompt);
+    const attachments = codecs.parseAttachmentsInput(input.attachments);
     const steersRunId =
       input.steersRunId === undefined || input.steersRunId === null
         ? null
@@ -299,12 +306,14 @@ export class SqliteBotRunRepository implements BotRunRepository {
           next_seq,
           kind,
           source,
+          channel,
           prompt,
           clientMessageId,
           steersRunId,
           steerPending,
           now,
         );
+      this.insertAttachments(id, attachments);
       this.touchConversation(conversationId, now);
       return { status: 'enqueued', created: true, run: this.loadRunById(id) };
     });
@@ -419,7 +428,14 @@ export class SqliteBotRunRepository implements BotRunRepository {
         );
       if (updated.changes !== 1) this.fail('conflict');
       this.touchConversation(conversationId, now);
-      return { status: 'claimed', run: this.loadRunById(target.id), link };
+      return {
+        status: 'claimed',
+        run: this.loadRunById(target.id),
+        link,
+        attachments: codecs.decodeAttachments(
+          this.db.prepare(sql.SQL_RUN_ATTACHMENTS).all(target.id),
+        ),
+      };
     });
   }
 
@@ -1094,6 +1110,9 @@ export class SqliteBotRunRepository implements BotRunRepository {
       )
         this.fail('active-work');
 
+      // Attachments are not history: they go with the bot in both modes, and
+      // before the runs (RESTRICT foreign key).
+      this.db.prepare(sql.SQL_DELETE_ATTACHMENTS_FOR_BOT).run(validId);
       if (parsedRetention.history === 'keep') {
         return { runsRemoved: 0, linksRemoved: 0, conversationsRemoved: 0 };
       }
@@ -1146,6 +1165,20 @@ export class SqliteBotRunRepository implements BotRunRepository {
     )
       this.fail('conflict');
     return conversation;
+  }
+
+  /** Writes the attachment rows of a run inserted in the same transaction. */
+  private insertAttachments(
+    runId: string,
+    attachments: BotRunAttachments,
+  ): void {
+    const insert = this.db.prepare(sql.SQL_INSERT_RUN_ATTACHMENT);
+    attachments.files.forEach((path, ordinal) => {
+      insert.run(runId, 'file', ordinal, path, null, null);
+    });
+    attachments.images.forEach((image, ordinal) => {
+      insert.run(runId, 'image', ordinal, null, image.mediaType, image.data);
+    });
   }
 
   private touchConversation(conversationId: string, now: number): void {

@@ -30,6 +30,7 @@ import {
   BotsWithdrawParamsSchema,
   BotsWithdrawResultSchema,
 } from './rpc-bots-conversation.schemas';
+import { CHAT_TURN_ATTACHMENT_LIMITS } from './rpc/rpc-chat.types';
 
 const botId = 'b4a8bb4a-67e9-4b59-a943-4f5873c40d16';
 const conversationId = '3e401c31-93f8-4f25-88c5-6721f56de7b1';
@@ -256,6 +257,88 @@ describe('bot conversation contracts', () => {
         ...valid,
         clientMessageId: 'not-a-uuid',
       }).success,
+    ).toBe(false);
+  });
+
+  it('accepts bots:message files and images within the chat turn bounds', () => {
+    const valid = {
+      botId,
+      workspaceRoot,
+      prompt: 'Look at these',
+      clientMessageId,
+      mode: 'queue' as const,
+      files: ['/workspace/project/a.ts'],
+      images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      voice: true as const,
+    };
+    expect(BotsMessageParamsSchema.parse(valid)).toEqual(valid);
+    const L = CHAT_TURN_ATTACHMENT_LIMITS;
+    const ok = (patch: Record<string, unknown>) =>
+      BotsMessageParamsSchema.safeParse({ ...valid, ...patch }).success;
+    expect(ok({ files: Array(L.maxFiles).fill('/a') })).toBe(true);
+    expect(ok({ files: Array(L.maxFiles + 1).fill('/a') })).toBe(false);
+    expect(ok({ files: [''] })).toBe(false);
+    expect(ok({ files: ['x'.repeat(L.maxFilePathLength + 1)] })).toBe(false);
+    const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+    expect(ok({ images: Array(L.maxImages).fill(image) })).toBe(true);
+    expect(ok({ images: Array(L.maxImages + 1).fill(image) })).toBe(false);
+    expect(
+      ok({
+        images: [{ ...image, data: 'a'.repeat(L.maxImageDataLength + 1) }],
+      }),
+    ).toBe(false);
+    expect(ok({ images: [{ ...image, data: '' }] })).toBe(false);
+    expect(
+      ok({
+        images: [{ ...image, mediaType: 'x'.repeat(L.maxMediaTypeLength + 1) }],
+      }),
+    ).toBe(false);
+    expect(ok({ images: [{ ...image, extra: 1 }] })).toBe(false);
+    // Only the media types the chat path sends to the model, with the same
+    // normalization (case, parameters, the jpg alias).
+    for (const mediaType of [
+      'image/jpeg',
+      'image/png',
+      'image/gif',
+      'image/webp',
+      'image/jpg',
+      'IMAGE/PNG; charset=binary',
+    ]) {
+      expect(ok({ images: [{ ...image, mediaType }] })).toBe(true);
+    }
+    for (const mediaType of [
+      'image/svg+xml',
+      'image/bmp',
+      'application/pdf',
+      'text/plain',
+      'png',
+    ]) {
+      expect(ok({ images: [{ ...image, mediaType }] })).toBe(false);
+    }
+    expect(ok({ voice: false })).toBe(false);
+    // The channel is set by the host, never by the caller.
+    expect(ok({ channel: 'tab' })).toBe(false);
+  });
+
+  it('reuses the queued chat turn bounds for bot attachments', () => {
+    expect(CHAT_TURN_ATTACHMENT_LIMITS).toEqual({
+      maxFiles: 64,
+      maxFilePathLength: 4096,
+      maxImages: 16,
+      maxImageDataLength: 20 * 1024 * 1024,
+      maxMediaTypeLength: 128,
+    });
+  });
+
+  it('carries an optional, nullable run channel from the closed set', () => {
+    for (const channel of ['tab', 'voice', 'remote', 'cli', 'lane', null]) {
+      expect(BotRunSchema.safeParse({ ...activeRun, channel }).success).toBe(
+        true,
+      );
+    }
+    expect(BotRunSchema.safeParse(activeRun).success).toBe(true);
+    expect(
+      BotRunSchema.safeParse({ ...activeRun, channel: 'phone' }).success,
     ).toBe(false);
   });
 

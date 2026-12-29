@@ -4,6 +4,7 @@ import type * as schemas from './rpc-bots-conversation.schemas';
 export type BotRunState = z.output<typeof schemas.BotRunStateSchema>;
 export type BotRunKind = z.output<typeof schemas.BotRunKindSchema>;
 export type BotRunSource = z.output<typeof schemas.BotRunSourceSchema>;
+export type BotRunChannel = z.output<typeof schemas.BotRunChannelSchema>;
 export type BotRunPolicyMode = z.output<typeof schemas.BotRunPolicyModeSchema>;
 export type BotRunInitialLevel = z.output<
   typeof schemas.BotRunInitialLevelSchema

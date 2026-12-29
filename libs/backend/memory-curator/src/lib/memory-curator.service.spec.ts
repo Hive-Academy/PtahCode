@@ -2882,6 +2882,68 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       ]);
     });
 
+    describe('attachment content (A6)', () => {
+      const FILE_BODY = 'API_KEY=attached-file-secret';
+      // What the transcript reader renders for a bot message that attached a
+      // small file and an inline image: the factory's embedded `<file>` block is
+      // a text block, the image block renders to nothing, and an image a tool
+      // returned renders as `[image]`.
+      const FILE_BLOCK = `<file path="/w/.env" size="${FILE_BODY.length}" embedded="true">\n${FILE_BODY}\n</file>`;
+      const ATTACHED = [
+        'USER: Look at these',
+        FILE_BLOCK,
+        '',
+        'ASSISTANT: [tool_use Screenshot] {}',
+        '[tool_result] [image]',
+        'The decision is alpha.',
+      ].join('\n');
+
+      function extractedText(llm: ICuratorLLM): string {
+        return (llm.extract as jest.Mock).mock.calls
+          .map((call) => String(call[0]))
+          .join('\n');
+      }
+
+      it('a bot pass curates no embedded file content or image data', async () => {
+        const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
+
+        const stats = await buildWith(store, llm).curate({
+          sessionId: 's-attach',
+          transcript: ATTACHED,
+          access: ownedAccess(),
+        });
+
+        expect(stats.created).toBe(1);
+        const sent = extractedText(llm);
+        expect(sent).not.toContain(FILE_BODY);
+        expect(sent).not.toContain('/w/.env');
+        expect(sent).not.toContain('base64');
+        expect(sent).toContain('[attached file]');
+        expect(sent).toContain('The decision is alpha.');
+        const stored = JSON.stringify(
+          fixture.db.prepare('SELECT * FROM memory_chunks').all(),
+        );
+        expect(stored).not.toContain(FILE_BODY);
+      });
+
+      it('an ordinary pass curates the same transcript unchanged', async () => {
+        const llm = llmResolving(jest.fn().mockResolvedValue([draft]));
+
+        await buildWith(store, llm).curate({
+          sessionId: 's-attach-ordinary',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          transcript: ATTACHED,
+        });
+
+        expect(llm.extract).toHaveBeenCalledTimes(1);
+        // The embedded block reaches extraction verbatim, as before A6.
+        expect(extractedText(llm)).toContain(
+          `USER: Look at these\n${FILE_BLOCK}`,
+        );
+        expect(extractedText(llm)).not.toContain('[attached file]');
+      });
+    });
+
     it('merges into its own row and never appends to an unowned row of the same subject', async () => {
       const owned = fixture.seedMemory({
         id: 'owned-alpha',

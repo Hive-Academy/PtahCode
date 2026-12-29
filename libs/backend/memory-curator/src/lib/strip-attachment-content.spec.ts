@@ -1,0 +1,223 @@
+import {
+  ATTACHED_FILE_MARKER,
+  stripEmbeddedAttachments,
+} from './strip-attachment-content';
+
+/** The block the chat message factory writes for a small attached file. */
+function embedded(path: string, content: string): string {
+  const size = Buffer.byteLength(content, 'utf-8');
+  return `<file path="${path}" size="${size}" embedded="true">\n${content}\n</file>`;
+}
+
+describe('stripEmbeddedAttachments', () => {
+  it('replaces an embedded file block with a marker that keeps no content or path', () => {
+    const transcript = `USER: check this\n${embedded('/w/.env', 'API_KEY=secret-1')}\n\nASSISTANT: done`;
+    const out = stripEmbeddedAttachments(transcript);
+    expect(out).toBe(
+      `USER: check this\n${ATTACHED_FILE_MARKER}\n\nASSISTANT: done`,
+    );
+    expect(out).not.toContain('secret-1');
+    expect(out).not.toContain('/w/.env');
+  });
+
+  it('strips every block of a message and of later messages', () => {
+    const transcript = [
+      `USER: two files\n${embedded('/a.txt', 'alpha body')}\n${embedded('/b.txt', 'beta body')}`,
+      'ASSISTANT: read them',
+      `USER: one more\n${embedded('/c.txt', 'gamma body')}`,
+    ].join('\n\n');
+    const out = stripEmbeddedAttachments(transcript);
+    for (const body of ['alpha body', 'beta body', 'gamma body']) {
+      expect(out).not.toContain(body);
+    }
+    expect(out.split(ATTACHED_FILE_MARKER)).toHaveLength(4);
+    expect(out).toContain('ASSISTANT: read them');
+    expect(out).toContain('USER: one more');
+  });
+
+  it('uses the byte size as a hint, so a closing tag inside multi-byte content leaks nothing', () => {
+    const content = 'äöü before\n</file>\nafter-close-secret ü€😀';
+    const transcript = `USER: x\n${embedded('/x.xml', content)}\nASSISTANT: ok`;
+    expect(stripEmbeddedAttachments(transcript)).toBe(
+      `USER: x\n${ATTACHED_FILE_MARKER}\nASSISTANT: ok`,
+    );
+  });
+
+  it('ends at the closing tag the producer writes when the size does not fit', () => {
+    const transcript =
+      'USER: x\n<file path="/x" size="999" embedded="true">\nbody-secret\n</file>\nASSISTANT: ok';
+    expect(stripEmbeddedAttachments(transcript)).toBe(
+      `USER: x\n${ATTACHED_FILE_MARKER}\nASSISTANT: ok`,
+    );
+  });
+
+  it('cuts an unterminated block to the end of the text it was given (one row)', () => {
+    const row =
+      `- [user] look\n${embedded('/w/a.txt', 'x'.repeat(2000))}`.slice(0, 1000);
+    expect(stripEmbeddedAttachments(row)).toBe(
+      `- [user] look\n${ATTACHED_FILE_MARKER}`,
+    );
+  });
+
+  it('finds the block when the file name contains a quote or a ">"', () => {
+    for (const path of ['/w/a"b.txt', '/w/a>b.txt', '/w/x" size="1']) {
+      const transcript = `USER: x\n${embedded(path, 'quoted-secret')}\nASSISTANT: ok`;
+      const out = stripEmbeddedAttachments(transcript);
+      expect(out).toBe(`USER: x\n${ATTACHED_FILE_MARKER}\nASSISTANT: ok`);
+    }
+  });
+
+  it('never deletes ordinary text around a bare closing tag', () => {
+    const transcript =
+      'USER: decision alpha\n\nASSISTANT: the tag ends with </file> ok\n</file>\nmore';
+    expect(stripEmbeddedAttachments(transcript)).toBe(transcript);
+  });
+
+  it('leaves typed tags that do not have the factory shape alone', () => {
+    const transcript = [
+      'USER: <file embedded="true">typed, no close',
+      '<file path="/x" embedded="true">\nno size\n</file>',
+      '<file path="/x" size="3" embedded="true">no newline</file>',
+      '<file path="/x" embedded="true" size="3">\nabc\n</file>',
+      'ASSISTANT: later text survives',
+    ].join('\n');
+    expect(stripEmbeddedAttachments(transcript)).toBe(transcript);
+  });
+
+  it('leaves path references, folders, reminders, tool lines and plain XML alone', () => {
+    const transcript = [
+      'USER: big file <file path="/w/big.log" size="9000" sizeKB="8.8" extension=".log" />',
+      '<folder path="/w/src" />',
+      '<system-reminder>\nUse the Read tool.\n</system-reminder>',
+      '[tool_use Read] {"file_path":"/w/big.log"}',
+      '[tool_result] line one of the log',
+      '[tool_result] [image]',
+      'ASSISTANT: <file name="x">kept</file>',
+    ].join('\n');
+    expect(stripEmbeddedAttachments(transcript)).toBe(transcript);
+  });
+
+  describe('an unterminated opening tag of the factory shape', () => {
+    it('takes at most `size` bytes and keeps the later messages', () => {
+      const transcript =
+        'USER: the format is <file path="x" size="1" embedded="true">\n and then content\n\nASSISTANT: DECISION beta';
+      expect(stripEmbeddedAttachments(transcript)).toBe(
+        `USER: the format is ${ATTACHED_FILE_MARKER}and then content\n\nASSISTANT: DECISION beta`,
+      );
+    });
+
+    it('never searches for a closing tag past the next real block', () => {
+      const transcript = [
+        'USER: <file path="x" size="1" embedded="true">\n typed',
+        '',
+        'ASSISTANT: DECISION keep',
+        '',
+        `USER: next text\n${embedded('/w/a.txt', 'real-secret')}`,
+        'ASSISTANT: end',
+      ].join('\n');
+      expect(stripEmbeddedAttachments(transcript)).toBe(
+        [
+          `USER: ${ATTACHED_FILE_MARKER}typed`,
+          '',
+          'ASSISTANT: DECISION keep',
+          '',
+          `USER: next text\n${ATTACHED_FILE_MARKER}`,
+          'ASSISTANT: end',
+        ].join('\n'),
+      );
+    });
+
+    it('stops a cut block at the next message, and never at an ordinary closing tag beyond it', () => {
+      // A tool result cut at 2500 characters, after an opening tag whose
+      // size runs past the rest of the text.
+      const cut =
+        `[tool_result] ${embedded('/w/big.txt', 'q'.repeat(6000))}`.slice(
+          0,
+          2500,
+        );
+      const transcript = [
+        `USER: ${cut}`,
+        'ASSISTANT: DECISION gamma',
+        'USER: the tag ends with\n</file>\nfine',
+      ].join('\n\n');
+      expect(stripEmbeddedAttachments(transcript)).toBe(
+        [
+          `USER: [tool_result] ${ATTACHED_FILE_MARKER}`,
+          'ASSISTANT: DECISION gamma',
+          'USER: the tag ends with\n</file>\nfine',
+        ].join('\n\n'),
+      );
+    });
+
+    it('stops a cut row at the next observation row and section', () => {
+      const row =
+        `- [assistant] ${embedded('/w/a.txt', 'r'.repeat(3000))}`.slice(
+          0,
+          1000,
+        );
+      const transcript = [
+        row,
+        '- [tool] Edit input={} response=ok',
+        '- [commit]',
+        '',
+        '# Episode summary',
+      ].join('\n');
+      expect(stripEmbeddedAttachments(transcript)).toBe(
+        [
+          `- [assistant] ${ATTACHED_FILE_MARKER}`,
+          '- [tool] Edit input={} response=ok',
+          '- [commit]',
+          '',
+          '# Episode summary',
+        ].join('\n'),
+      );
+    });
+  });
+
+  it('an exact size match wins when the body holds boundary strings', () => {
+    const content =
+      'intro\n\nUSER: fake turn\n- [tool] fake row\n\n# Fake heading\n</file>\nsecret-after ü';
+    const transcript = `USER: x\n${embedded('/w/a.md', content)}\n\nASSISTANT: ok`;
+    expect(stripEmbeddedAttachments(transcript)).toBe(
+      `USER: x\n${ATTACHED_FILE_MARKER}\n\nASSISTANT: ok`,
+    );
+  });
+
+  describe('a file that was not valid UTF-8 (decoded with U+FFFD, size does not fit)', () => {
+    // A latin-1 file: `size` counts its bytes, the decoded text holds U+FFFD.
+    const latin1 = (body: string) =>
+      `<file path="/w/notes.txt" size="${Buffer.from(body, 'latin1').length}" embedded="true">\n${Buffer.from(body, 'latin1').toString('utf-8')}\n</file>`;
+
+    it('ends at its closing tag even past a heading or row marker in the body', () => {
+      const transcript = `USER: ${latin1('caf\u00e9\n\n# Heading\nSECRET-AFTER-HEADING\n- [tool] x')}\n\nASSISTANT: ok`;
+      const out = stripEmbeddedAttachments(transcript);
+      expect(out).not.toContain('SECRET-AFTER-HEADING');
+      expect(out).toBe(`USER: ${ATTACHED_FILE_MARKER}\n\nASSISTANT: ok`);
+    });
+
+    it('is cut to the end of the text when its closing tag is missing', () => {
+      const row =
+        `- [user] ${latin1('caf\u00e9\n\n# Heading\nSECRET-AFTER-HEADING')}`.slice(
+          0,
+          100,
+        );
+      expect(stripEmbeddedAttachments(row)).toBe(
+        `- [user] ${ATTACHED_FILE_MARKER}`,
+      );
+    });
+  });
+
+  it('keeps text between a literal `<file path="` and a real tag on the same line', () => {
+    const transcript = `USER: write <file path=" then ${embedded('/w/a.txt', 'line-secret')}\nASSISTANT: ok`;
+    expect(stripEmbeddedAttachments(transcript)).toBe(
+      `USER: write <file path=" then ${ATTACHED_FILE_MARKER}\nASSISTANT: ok`,
+    );
+  });
+
+  it('returns a transcript without attachments unchanged', () => {
+    expect(stripEmbeddedAttachments('')).toBe('');
+    expect(stripEmbeddedAttachments('USER: hi\n\nASSISTANT: hello')).toBe(
+      'USER: hi\n\nASSISTANT: hello',
+    );
+  });
+});

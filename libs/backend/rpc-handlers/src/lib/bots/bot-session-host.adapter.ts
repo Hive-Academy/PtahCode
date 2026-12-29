@@ -42,6 +42,7 @@ import type {
 } from '../chat/session/chat-session.service';
 import type { ChatStreamBroadcaster } from '../chat/streaming/chat-stream-broadcaster.service';
 import {
+  botTurnAttachments,
   checkBotHostProcessAlive,
   classifyTurnOutcome,
   mapHostErrorToCode,
@@ -232,6 +233,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
         tabId: input.tabId,
         workspacePath: input.workspaceRoot,
         prompt: input.prompt,
+        ...botTurnAttachments(input),
         systemPrompt: input.systemPrompt,
         model: input.config.model,
         ...(parsedEffort.effort !== undefined
@@ -322,6 +324,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
         tabId: input.tabId,
         workspacePath: input.workspaceRoot,
         prompt: input.prompt,
+        ...botTurnAttachments(input),
         systemPrompt: input.systemPrompt,
         model: input.config.model,
         ...(parsedEffort.effort !== undefined

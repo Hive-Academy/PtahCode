@@ -349,6 +349,7 @@ export function toBotRun(run: StoredBotRun): BotRun {
     sequence: run.sequence,
     kind: run.kind,
     source: run.source,
+    channel: run.channel ?? null,
     state: run.state,
     prompt: run.prompt,
     clientMessageId: run.clientMessageId,
