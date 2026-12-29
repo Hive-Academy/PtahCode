@@ -192,14 +192,10 @@ export function registerBotAdapters(container: DependencyContainer): void {
                 SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY,
               )
             : undefined,
-          turnStateRegistry: c.isRegistered(
+          // Required: bot runs settle only on turn ends it recorded.
+          turnStateRegistry: c.resolve<SessionTurnStateRegistry>(
             SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
-            true,
-          )
-            ? c.resolve<SessionTurnStateRegistry>(
-                SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
-              )
-            : undefined,
+          ),
           sessionLifecycle: c.isRegistered(
             SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
             true,

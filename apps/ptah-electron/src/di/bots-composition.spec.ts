@@ -8,7 +8,10 @@ import {
   BotConversationService,
 } from '@ptah-extension/bots';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  SessionTurnStateRegistry,
+} from '@ptah-extension/agent-sdk';
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { registerOutputStyleServices } from '@ptah-extension/output-styles';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
@@ -102,6 +105,11 @@ function setup(persistence = true) {
     startBotSession: jest.fn(),
     continueBotSession: jest.fn(),
   });
+  // Registered by the SDK services in production; the bot host requires it.
+  c.registerInstance(
+    SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+    new SessionTurnStateRegistry(),
+  );
   if (persistence) {
     c.registerInstance(PERSISTENCE_TOKENS.SQLITE_DB_PATH, ':memory:');
     registerPersistenceSqliteServices(c, c.resolve<Logger>(TOKENS.LOGGER));

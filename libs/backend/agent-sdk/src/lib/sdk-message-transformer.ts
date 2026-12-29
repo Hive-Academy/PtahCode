@@ -45,7 +45,9 @@ import {
   isTaskProgress,
   isTaskUpdated,
   isTaskNotification,
+  narrowTerminalReason,
   type SDKMessageOrigin,
+  type SDKResultMessage,
   type SDKUserMessage,
 } from './types/sdk-types/claude-sdk.types';
 import {
@@ -130,6 +132,16 @@ function resolveInboundPeerLabel(
   }
   const name = origin.name?.trim();
   return { label: name && name.length > 0 ? name : NEUTRAL_PEER_LABEL };
+}
+
+/** True when a result reports an interrupted (aborted) turn. */
+function reportsAbortedTurn(result: SDKResultMessage): boolean {
+  const reason = narrowTerminalReason(result);
+  return (
+    result.subtype === 'error_during_execution' ||
+    reason === 'aborted_streaming' ||
+    reason === 'aborted_tools'
+  );
 }
 
 @injectable()
@@ -251,7 +263,9 @@ export class SdkMessageTransformer implements TransformerState {
     return {
       ...toTurnStateEvent(
         sessionId,
-        this.turnState.settleTurn(sessionId, 'aborted_streaming'),
+        this.turnState.settleTurn(sessionId, 'aborted_streaming', {
+          clientMessageId,
+        }),
       ),
       consumedClientMessageId: clientMessageId,
       stopCause: this.adapterEvents?.peekStopCause(sessionId),
@@ -469,10 +483,19 @@ export class SdkMessageTransformer implements TransformerState {
       }
 
       if (isResultMessage(sdkMessage)) {
+        // A result that may close either an interrupted turn or the current
+        // one still settles the turn state, marked so a bound run keeps waiting.
+        // Only an aborted result can be the interrupted turn's.
+        const unattributed =
+          sessionId !== undefined &&
+          this.sessionLifecycle.wasLastResultUnattributed?.(sessionId) ===
+            true &&
+          reportsAbortedTurn(sdkMessage);
         const events = this.resultTransformer.transform(
           sdkMessage,
           this.helpers,
           sessionId,
+          unattributed ? { unattributed: true } : undefined,
         );
         const turn = sessionId ? this.turnState.get(sessionId) : undefined;
         if (
