@@ -1,31 +1,62 @@
 import {
-  ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, input,
-  linkedSignal, output, signal, untracked, viewChild, type WritableSignal,
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  linkedSignal,
+  output,
+  signal,
+  untracked,
+  viewChild,
+  type WritableSignal,
 } from '@angular/core';
 import {
-  AlertCircle, CheckCircle, Eye, EyeOff, LucideAngularModule, XCircle,
+  AlertCircle,
+  CheckCircle,
+  Eye,
+  EyeOff,
+  LucideAngularModule,
+  XCircle,
 } from 'lucide-angular';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import type {
   VoiceInfoDto,
   VoiceProviderConfigElevenLabsDto,
 } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import {
-  ELEVENLABS_STT_ROWS, ELEVENLABS_TTS_ROWS, type ElevenLabsSelectKey,
+  ELEVENLABS_STT_ROWS,
+  ELEVENLABS_TTS_ROWS,
+  type ElevenLabsSelectKey,
   type ElevenLabsSelectRow,
 } from './elevenlabs-select-rows';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { SettingsConnectionTestComponent } from '../shared/settings-connection-test.component';
 import {
-  SAVE_KEY_FAILED_MESSAGE, CLEAR_KEY_FAILED_MESSAGE, SAVE_SETTINGS_FAILED_MESSAGE,
-  LOAD_VOICES_FAILED_MESSAGE, VOICES_PERMISSION_HINT, VOICES_FALLBACK_HINT,
-  TEST_OK_MESSAGE, TEST_FAILED_MESSAGE, testFailureMessage,
+  SAVE_KEY_FAILED_MESSAGE,
+  CLEAR_KEY_FAILED_MESSAGE,
+  SAVE_SETTINGS_FAILED_MESSAGE,
+  LOAD_VOICES_FAILED_MESSAGE,
+  VOICES_PERMISSION_HINT,
+  VOICES_FALLBACK_HINT,
+  TEST_OK_MESSAGE,
+  TEST_FAILED_MESSAGE,
+  testFailureMessage,
 } from './elevenlabs-panel-messages';
 import {
-  PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective, PtahInputDirective,
-  PtahRichSelectComponent, PtahFieldGridDirective, PtahFormSectionComponent,
-  PtahFieldComponent, PtahInlineConfirmComponent,
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahInputDirective,
+  PtahRichSelectComponent,
+  PtahFieldGridDirective,
+  PtahFormSectionComponent,
+  PtahFieldComponent,
+  PtahInlineConfirmComponent,
 } from '@ptah-extension/ui';
 type WriteResult = { ok: true } | { ok: false; message: string };
 type SelectionKey = 'voiceId' | ElevenLabsSelectKey;
@@ -39,6 +70,7 @@ const VOICE_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
   selector: 'ptah-elevenlabs-panel',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     SettingsBusyDisabledDirective,
     SettingsConnectionTestComponent,
     LucideAngularModule,
@@ -62,6 +94,12 @@ const VOICE_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
       level="3"
       data-testid="elevenlabs-panel-table"
     >
+      @if (!canChangeKey()) {
+        <ptah-desktop-only-notice
+          text="Change the API key in the desktop app."
+          data-testid="elevenlabs-desktop-only"
+        />
+      }
       <div class="flex flex-col gap-ptah-field">
         <div class="text-sm font-medium text-base-content">API key</div>
         <div class="min-w-0">
@@ -96,31 +134,33 @@ const VOICE_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
                     (test)="testConnection()"
                   />
                 }
-                <button
-                  type="button"
-                  ptahButton
-                  variant="ghost"
-                  size="xs"
-                  [disabled]="saving()"
-                  [attr.aria-expanded]="replacingKey()"
-                  aria-controls="elevenlabs-key"
-                  (click)="toggleReplaceKey()"
-                  data-testid="elevenlabs-key-replace"
-                >
-                  {{ replacingKey() ? 'Cancel' : 'Replace' }}
-                </button>
-                <button
-                  #clearBtn
-                  type="button"
-                  ptahButton
-                  size="xs"
-                  [disabled]="saving()"
-                  [attr.aria-expanded]="confirmingClear()"
-                  (click)="openClearConfirm()"
-                  data-testid="elevenlabs-key-clear"
-                >
-                  Clear
-                </button>
+                @if (canChangeKey()) {
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
+                    [disabled]="saving()"
+                    [attr.aria-expanded]="replacingKey()"
+                    aria-controls="elevenlabs-key"
+                    (click)="toggleReplaceKey()"
+                    data-testid="elevenlabs-key-replace"
+                  >
+                    {{ replacingKey() ? 'Cancel' : 'Replace' }}
+                  </button>
+                  <button
+                    #clearBtn
+                    type="button"
+                    ptahButton
+                    size="xs"
+                    [disabled]="saving()"
+                    [attr.aria-expanded]="confirmingClear()"
+                    (click)="openClearConfirm()"
+                    data-testid="elevenlabs-key-clear"
+                  >
+                    Clear
+                  </button>
+                }
               </div>
             }
           </div>
@@ -375,14 +415,16 @@ const VOICE_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
             <div class="min-w-0">
               <ptah-field [label]="row.label">
                 <ptah-select
-                    #selectionControl
+                  #selectionControl
                   size="sm"
                   [id]="'elevenlabs-' + row.slug"
                   [attr.aria-label]="row.ariaLabel"
                   class="w-full"
                   [value]="selection[row.key]()"
                   [disabled]="saving()"
-                  (valueChange)="onSelectionChange($event, row, selectionControl)"
+                  (valueChange)="
+                    onSelectionChange($event, row, selectionControl)
+                  "
                   [attr.data-testid]="'elevenlabs-' + row.slug + '-select'"
                   [options]="row.options"
                 />
@@ -400,6 +442,11 @@ export class ElevenLabsPanelComponent {
   );
   private readonly rpc = inject(ClaudeRpcService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
+  private readonly vscode = inject(VSCodeService);
+  /** Saving, replacing and clearing the key are refused for a paired phone; the voice choices are not. */
+  protected readonly canChangeKey = computed(() =>
+    this.vscode.isAvailableRemotely('voice:setApiKey'),
+  );
   readonly direction = input.required<'stt' | 'tts'>();
   readonly config = input.required<VoiceProviderConfigElevenLabsDto>();
   readonly keyOnly = input(false);
@@ -440,7 +487,9 @@ export class ElevenLabsPanelComponent {
   readonly defaultVoiceLabel = DEFAULT_VOICE_LABEL;
   readonly replacingKey = signal(false);
   readonly showKeyForm = computed(
-    () => !this.config().apiKeyConfigured || this.replacingKey(),
+    () =>
+      this.canChangeKey() &&
+      (!this.config().apiKeyConfigured || this.replacingKey()),
   );
   readonly voiceIdDraft = linkedSignal(() => this.voiceId());
   readonly canSaveVoiceId = computed(() => {
@@ -479,7 +528,11 @@ export class ElevenLabsPanelComponent {
     effect(() => {
       if (!this.startClearConfirm()) {
         clearRequestHandled = false;
-      } else if (!clearRequestHandled && this.config().apiKeyConfigured) {
+      } else if (
+        !clearRequestHandled &&
+        this.canChangeKey() &&
+        this.config().apiKeyConfigured
+      ) {
         clearRequestHandled = true;
         untracked(() => this.confirmingClear.set(true));
       }
@@ -519,7 +572,12 @@ export class ElevenLabsPanelComponent {
   }
   async saveKey(): Promise<void> {
     const apiKey = this.keyDraft().trim();
-    if (apiKey.length === 0 || this.verifiedKey() !== apiKey) return;
+    if (
+      !this.canChangeKey() ||
+      apiKey.length === 0 ||
+      this.verifiedKey() !== apiKey
+    )
+      return;
     await this.feedback.saveGeneric({
       label: 'ElevenLabs API key',
       write: async () => {
@@ -547,6 +605,7 @@ export class ElevenLabsPanelComponent {
     this.clearButton()?.nativeElement.focus();
   }
   async clearKey(): Promise<void> {
+    if (!this.canChangeKey()) return;
     await this.feedback.saveGeneric({
       label: 'removal of the ElevenLabs API key',
       write: async () => {
@@ -619,13 +678,11 @@ export class ElevenLabsPanelComponent {
           : null,
     });
   }
-  async onVoiceChange(next: string | null, control: PtahRichSelectComponent<string>): Promise<void> {
-    await this.saveSelection(
-      next,
-      'ElevenLabs voice',
-      this.voiceId,
-      'voiceId',
-    );
+  async onVoiceChange(
+    next: string | null,
+    control: PtahRichSelectComponent<string>,
+  ): Promise<void> {
+    await this.saveSelection(next, 'ElevenLabs voice', this.voiceId, 'voiceId');
     control.value.set(this.voiceId());
   }
   async onSelectionChange(

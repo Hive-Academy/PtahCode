@@ -45,7 +45,10 @@ const VOICES = () =>
 const HOST_FAILURES: readonly [string, () => unknown][] = [
   ['an RPC error', () => rpcError('host detail')],
   ['a thrown Error', () => Promise.reject(new Error('secret host detail'))],
-  ['an { ok:false } result', () => rpcSuccess({ ok: false, error: 'host detail' })],
+  [
+    'an { ok:false } result',
+    () => rpcSuccess({ ok: false, error: 'host detail' }),
+  ],
 ];
 describe('ElevenLabsPanelComponent', () => {
   let fixture: ComponentFixture<ElevenLabsPanelComponent>;
@@ -72,7 +75,14 @@ describe('ElevenLabsPanelComponent', () => {
           provide: ProvidersSettingsStateService,
           useValue: { commit: signal({ status: 'idle' }) },
         },
-        { provide: VSCodeService, useValue: { isElectron: true, config: signal({}) } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: () => true,
+            isElectron: true,
+            config: signal({}),
+          },
+        },
         SettingsSaveFeedbackService,
       ],
     });
@@ -98,15 +108,21 @@ describe('ElevenLabsPanelComponent', () => {
     return el;
   }
   function richSelect(testId: string): PtahRichSelectComponent<string> {
-    return fixture.debugElement.query(By.css(`[data-testid="${testId}"]`)).componentInstance;
+    return fixture.debugElement.query(By.css(`[data-testid="${testId}"]`))
+      .componentInstance;
   }
   function choose(testId: string, value: string): void {
     const host = byTestId(testId);
     host.querySelector<HTMLButtonElement>('button[role="combobox"]')?.click();
     fixture.detectChanges();
-    const label = richSelect(testId).options().find(option => option.value === value)?.label;
-    const option = Array.from(TestBed.inject(OverlayContainer).getContainerElement().querySelectorAll<HTMLElement>('[role="option"]'))
-      .find(button => button.textContent?.includes(label ?? '\0'));
+    const label = richSelect(testId)
+      .options()
+      .find((option) => option.value === value)?.label;
+    const option = Array.from(
+      TestBed.inject(OverlayContainer)
+        .getContainerElement()
+        .querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((button) => button.textContent?.includes(label ?? '\0'));
     if (!option) throw new Error(`Missing option ${value}`);
     option.click();
   }
@@ -120,8 +136,14 @@ describe('ElevenLabsPanelComponent', () => {
     fixture.detectChanges();
   }
   function expectFixedAlert(sentence: string): void {
-    expect(element.querySelector('[data-testid="elevenlabs-panel-error"]')).toBeNull();
-    expect(feedback.toast()).toEqual({ tone: 'alert', message: sentence, canUndo: false });
+    expect(
+      element.querySelector('[data-testid="elevenlabs-panel-error"]'),
+    ).toBeNull();
+    expect(feedback.toast()).toEqual({
+      tone: 'alert',
+      message: sentence,
+      canUndo: false,
+    });
     expect(element.textContent).not.toContain('host detail');
   }
   beforeEach(() => {
@@ -136,16 +158,27 @@ describe('ElevenLabsPanelComponent', () => {
     routeRpc({ 'voice:listVoices': VOICES });
     mount('tts', elConfig({ apiKeyConfigured: true }));
     await settle();
-    expect(byTestId('elevenlabs-key-configured').textContent).toContain('Key saved');
-    expect(byTestId('elevenlabs-key-stored-note').textContent).toContain('never shown');
+    expect(byTestId('elevenlabs-key-configured').textContent).toContain(
+      'Key saved',
+    );
+    expect(byTestId('elevenlabs-key-stored-note').textContent).toContain(
+      'never shown',
+    );
     byTestId<HTMLButtonElement>('elevenlabs-key-replace').click();
     fixture.detectChanges();
     const input = byTestId<HTMLInputElement>('elevenlabs-key-input');
     expect(input.type).toBe('password');
     expect(input.value).toBe('');
     expect(element.textContent).not.toMatch(/sk_[a-zA-Z0-9]/);
-    expect(byTestId('elevenlabs-panel-table').tagName).toBe('PTAH-FORM-SECTION');
-    expect(input.closest('ptah-field')?.querySelector('[data-appearance]')?.getAttribute('data-appearance')).toBe('floating');
+    expect(byTestId('elevenlabs-panel-table').tagName).toBe(
+      'PTAH-FORM-SECTION',
+    );
+    expect(
+      input
+        .closest('ptah-field')
+        ?.querySelector('[data-appearance]')
+        ?.getAttribute('data-appearance'),
+    ).toBe('floating');
   });
   describe('verify-then-save (V21, G13)', () => {
     it('keeps Save disabled until the draft key passes the probe, then saves exactly that key', async () => {
@@ -159,13 +192,17 @@ describe('ElevenLabsPanelComponent', () => {
       typeKey('  sk_draft_value  ');
       const save = byTestId<HTMLButtonElement>('elevenlabs-key-save');
       expect(isDisabledControl(save)).toBe(true);
-      expect(byTestId('elevenlabs-key-hint').textContent).toContain('Test the key first');
+      expect(byTestId('elevenlabs-key-hint').textContent).toContain(
+        'Test the key first',
+      );
       byTestId<HTMLButtonElement>('elevenlabs-test-btn').click();
       await settle();
       expect(calls('voice:testConnection')).toEqual([
         { providerId: 'elevenlabs', apiKey: 'sk_draft_value' },
       ]);
-      expect(byTestId('elevenlabs-test-result').textContent).toContain('Connection works.');
+      expect(byTestId('elevenlabs-test-result').textContent).toContain(
+        'Connection works.',
+      );
       expect(isDisabledControl(save)).toBe(false);
       save.click();
       await settle();
@@ -191,30 +228,45 @@ describe('ElevenLabsPanelComponent', () => {
       byTestId<HTMLButtonElement>('elevenlabs-test-btn').click();
       await settle();
       const result = byTestId('elevenlabs-test-result');
-      expect(result.textContent?.trim()).toBe('Authentication: ElevenLabs rejected the key.');
+      expect(result.textContent?.trim()).toBe(
+        'Authentication: ElevenLabs rejected the key.',
+      );
       expect(result.hasAttribute('data-ptah-badge')).toBe(true);
       expect(result.getAttribute('data-tone')).toBe('err');
       expect(element.textContent).not.toContain('host detail');
-      expect(isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save'))).toBe(true);
+      expect(
+        isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save')),
+      ).toBe(true);
       await component.saveKey();
       expect(calls('voice:setApiKey')).toEqual([]);
     });
     it.each([
-      ['quota', 'Quota: the ElevenLabs account is out of credits or rate-limited.'],
+      [
+        'quota',
+        'Quota: the ElevenLabs account is out of credits or rate-limited.',
+      ],
       ['network', 'Network: could not reach ElevenLabs.'],
-      ['provider-error', 'Provider error: ElevenLabs could not complete the test.'],
-    ])('maps the %s category to a fixed sentence (V22)', async (category, sentence) => {
-      routeRpc({
-        'voice:testConnection': () =>
-          rpcSuccess({ ok: false, error: 'host detail', category }),
-      });
-      mount('tts', elConfig());
-      typeKey('sk_x');
-      byTestId<HTMLButtonElement>('elevenlabs-test-btn').click();
-      await settle();
-      expect(byTestId('elevenlabs-test-result').textContent?.trim()).toBe(sentence);
-      expect(element.textContent).not.toContain('host detail');
-    });
+      [
+        'provider-error',
+        'Provider error: ElevenLabs could not complete the test.',
+      ],
+    ])(
+      'maps the %s category to a fixed sentence (V22)',
+      async (category, sentence) => {
+        routeRpc({
+          'voice:testConnection': () =>
+            rpcSuccess({ ok: false, error: 'host detail', category }),
+        });
+        mount('tts', elConfig());
+        typeKey('sk_x');
+        byTestId<HTMLButtonElement>('elevenlabs-test-btn').click();
+        await settle();
+        expect(byTestId('elevenlabs-test-result').textContent?.trim()).toBe(
+          sentence,
+        );
+        expect(element.textContent).not.toContain('host detail');
+      },
+    );
     it.each(HOST_FAILURES)(
       'shows a fixed sentence when the probe fails with %s, and Save stays off (F1)',
       async (_shape, failure) => {
@@ -227,7 +279,9 @@ describe('ElevenLabsPanelComponent', () => {
           'The connection test failed.',
         );
         expect(element.textContent).not.toContain('host detail');
-        expect(isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save'))).toBe(true);
+        expect(
+          isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save')),
+        ).toBe(true);
       },
     );
     it('re-locks Save when the draft changes after a passing probe', async () => {
@@ -236,16 +290,24 @@ describe('ElevenLabsPanelComponent', () => {
       typeKey('sk_one');
       byTestId<HTMLButtonElement>('elevenlabs-test-btn').click();
       await settle();
-      expect(isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save'))).toBe(false);
+      expect(
+        isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save')),
+      ).toBe(false);
       typeKey('sk_two');
-      expect(isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save'))).toBe(true);
-      expect(element.querySelector('[data-testid="elevenlabs-test-result"]')).toBeNull();
+      expect(
+        isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save')),
+      ).toBe(true);
+      expect(
+        element.querySelector('[data-testid="elevenlabs-test-result"]'),
+      ).toBeNull();
     });
     it('drops a probe result that arrives after the draft changed', async () => {
       let resolveProbe!: (result: RpcResult<{ ok: boolean }>) => void;
       rpc.call.mockImplementation((method: string) =>
         method === 'voice:testConnection'
-          ? new Promise<RpcResult<{ ok: boolean }>>((resolve) => (resolveProbe = resolve))
+          ? new Promise<RpcResult<{ ok: boolean }>>(
+              (resolve) => (resolveProbe = resolve),
+            )
           : Promise.resolve(rpcSuccess({ ok: true, voices: [] })),
       );
       mount('tts', elConfig());
@@ -254,8 +316,12 @@ describe('ElevenLabsPanelComponent', () => {
       typeKey('sk_two');
       resolveProbe(rpcSuccess({ ok: true }));
       await settle();
-      expect(element.querySelector('[data-testid="elevenlabs-test-result"]')).toBeNull();
-      expect(isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save'))).toBe(true);
+      expect(
+        element.querySelector('[data-testid="elevenlabs-test-result"]'),
+      ).toBeNull();
+      expect(
+        isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save')),
+      ).toBe(true);
     });
     it('tests the stored key when no draft is typed, without enabling Save', async () => {
       routeRpc({
@@ -266,15 +332,23 @@ describe('ElevenLabsPanelComponent', () => {
       await settle();
       byTestId<HTMLButtonElement>('elevenlabs-test-btn').click();
       await settle();
-      expect(calls('voice:testConnection')).toEqual([{ providerId: 'elevenlabs' }]);
-      expect(byTestId('elevenlabs-test-result').textContent).toContain('Connection works.');
-      expect(element.querySelector('[data-testid="elevenlabs-key-save"]')).toBeNull();
+      expect(calls('voice:testConnection')).toEqual([
+        { providerId: 'elevenlabs' },
+      ]);
+      expect(byTestId('elevenlabs-test-result').textContent).toContain(
+        'Connection works.',
+      );
+      expect(
+        element.querySelector('[data-testid="elevenlabs-key-save"]'),
+      ).toBeNull();
     });
     it('hides the key form behind Replace for a saved key; Cancel drops the draft', async () => {
       routeRpc({ 'voice:listVoices': VOICES });
       mount('tts', elConfig({ apiKeyConfigured: true }));
       await settle();
-      expect(element.querySelector('[data-testid="elevenlabs-key-input"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="elevenlabs-key-input"]'),
+      ).toBeNull();
       const replace = byTestId<HTMLButtonElement>('elevenlabs-key-replace');
       replace.click();
       fixture.detectChanges();
@@ -282,7 +356,9 @@ describe('ElevenLabsPanelComponent', () => {
       typeKey('sk_abandoned');
       replace.click();
       fixture.detectChanges();
-      expect(element.querySelector('[data-testid="elevenlabs-key-input"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="elevenlabs-key-input"]'),
+      ).toBeNull();
       replace.click();
       fixture.detectChanges();
       expect(byTestId<HTMLInputElement>('elevenlabs-key-input').value).toBe('');
@@ -302,9 +378,15 @@ describe('ElevenLabsPanelComponent', () => {
       await settle();
       byTestId<HTMLButtonElement>('elevenlabs-key-save').click();
       await settle();
-      expect(calls('voice:setApiKey')).toEqual([{ providerId: 'elevenlabs', apiKey: 'sk_new_key' }]);
-      expect(element.querySelector('[data-testid="elevenlabs-key-input"]')).toBeNull();
-      expect(byTestId('elevenlabs-key-replace').textContent?.trim()).toBe('Replace');
+      expect(calls('voice:setApiKey')).toEqual([
+        { providerId: 'elevenlabs', apiKey: 'sk_new_key' },
+      ]);
+      expect(
+        element.querySelector('[data-testid="elevenlabs-key-input"]'),
+      ).toBeNull();
+      expect(byTestId('elevenlabs-key-replace').textContent?.trim()).toBe(
+        'Replace',
+      );
     });
     it.each(HOST_FAILURES)(
       'shows a fixed sentence and keeps the draft when the key save fails with %s (F1)',
@@ -326,7 +408,9 @@ describe('ElevenLabsPanelComponent', () => {
         });
         expectFixedAlert('Could not save the ElevenLabs API key.');
         expect(component.keyDraft()).toBe('sk_retry');
-        expect(isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save'))).toBe(false);
+        expect(
+          isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-save')),
+        ).toBe(false);
       },
     );
     it('toggles key visibility without exposing the stored key', () => {
@@ -336,7 +420,9 @@ describe('ElevenLabsPanelComponent', () => {
       expect(toggle.getAttribute('aria-pressed')).toBe('false');
       toggle.click();
       fixture.detectChanges();
-      expect(byTestId<HTMLInputElement>('elevenlabs-key-input').type).toBe('text');
+      expect(byTestId<HTMLInputElement>('elevenlabs-key-input').type).toBe(
+        'text',
+      );
       expect(toggle.getAttribute('aria-pressed')).toBe('true');
     });
     it('gives the show/hide button a 24x24 px minimum target (D4, WCAG 2.5.8)', () => {
@@ -351,16 +437,21 @@ describe('ElevenLabsPanelComponent', () => {
     it.each([
       [true, 'New API key'],
       [false, 'Paste API key'],
-    ])('uses a short placeholder that fits beside the actions (M3; key stored: %s)', async (configured, placeholder) => {
-      routeRpc({ 'voice:listVoices': VOICES });
-      mount('tts', elConfig({ apiKeyConfigured: configured }));
-      await settle();
-      if (configured) {
-        byTestId<HTMLButtonElement>('elevenlabs-key-replace').click();
-        fixture.detectChanges();
-      }
-      expect(byTestId<HTMLInputElement>('elevenlabs-key-input').placeholder).toBe(placeholder);
-    });
+    ])(
+      'uses a short placeholder that fits beside the actions (M3; key stored: %s)',
+      async (configured, placeholder) => {
+        routeRpc({ 'voice:listVoices': VOICES });
+        mount('tts', elConfig({ apiKeyConfigured: configured }));
+        await settle();
+        if (configured) {
+          byTestId<HTMLButtonElement>('elevenlabs-key-replace').click();
+          fixture.detectChanges();
+        }
+        expect(
+          byTestId<HTMLInputElement>('elevenlabs-key-input').placeholder,
+        ).toBe(placeholder);
+      },
+    );
   });
   describe('clear key (V21, S-confirm)', () => {
     it('opens the confirm once for a page clear request and never writes without confirm', async () => {
@@ -374,9 +465,14 @@ describe('ElevenLabsPanelComponent', () => {
       byTestId<HTMLButtonElement>('elevenlabs-clear-cancel').click();
       fixture.detectChanges();
       // A config reload with the request still set must not open it again.
-      fixture.componentRef.setInput('config', elConfig({ apiKeyConfigured: true }));
+      fixture.componentRef.setInput(
+        'config',
+        elConfig({ apiKeyConfigured: true }),
+      );
       fixture.detectChanges();
-      expect(element.querySelector('[data-testid="elevenlabs-clear-group"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="elevenlabs-clear-group"]'),
+      ).toBeNull();
     });
 
     it('asks for an inline confirm first, focuses Cancel, and Cancel returns focus to Clear', async () => {
@@ -390,7 +486,9 @@ describe('ElevenLabsPanelComponent', () => {
       expect(clear.classList).toContain('btn-xs');
       clear.click();
       fixture.detectChanges();
-        expect(byTestId('elevenlabs-clear-confirm').textContent).toContain('Clear key');
+      expect(byTestId('elevenlabs-clear-confirm').textContent).toContain(
+        'Clear key',
+      );
       expect(clear.getAttribute('aria-expanded')).toBe('true');
       expect(clear.classList).not.toContain('btn-active');
       const group = byTestId('elevenlabs-clear-group');
@@ -399,7 +497,9 @@ describe('ElevenLabsPanelComponent', () => {
       expect(document.activeElement).toBe(byTestId('elevenlabs-clear-cancel'));
       byTestId<HTMLButtonElement>('elevenlabs-clear-cancel').click();
       fixture.detectChanges();
-      expect(element.querySelector('[data-testid="elevenlabs-clear-group"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="elevenlabs-clear-group"]'),
+      ).toBeNull();
       expect(document.activeElement).toBe(clear);
       expect(calls('voice:setApiKey')).toEqual([]);
     });
@@ -415,7 +515,9 @@ describe('ElevenLabsPanelComponent', () => {
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );
       fixture.detectChanges();
-      expect(element.querySelector('[data-testid="elevenlabs-clear-group"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="elevenlabs-clear-group"]'),
+      ).toBeNull();
       expect(calls('voice:setApiKey')).toEqual([]);
       expect(outer).not.toHaveBeenCalled();
     });
@@ -432,7 +534,9 @@ describe('ElevenLabsPanelComponent', () => {
       fixture.detectChanges();
       byTestId<HTMLButtonElement>('elevenlabs-clear-confirm').click();
       await settle();
-      expect(calls('voice:setApiKey')).toEqual([{ providerId: 'elevenlabs', apiKey: '' }]);
+      expect(calls('voice:setApiKey')).toEqual([
+        { providerId: 'elevenlabs', apiKey: '' },
+      ]);
       expect(feedback.toast()).toEqual({
         tone: 'status',
         message: 'Saved removal of the ElevenLabs API key.',
@@ -458,7 +562,9 @@ describe('ElevenLabsPanelComponent', () => {
           canUndo: false,
         });
         expectFixedAlert('Could not clear the ElevenLabs API key.');
-        expect(element.querySelector('[data-testid="elevenlabs-clear-group"]')).not.toBeNull();
+        expect(
+          element.querySelector('[data-testid="elevenlabs-clear-group"]'),
+        ).not.toBeNull();
       },
     );
   });
@@ -467,11 +573,17 @@ describe('ElevenLabsPanelComponent', () => {
       routeRpc({ 'voice:listVoices': VOICES });
       mount('tts', elConfig({ apiKeyConfigured: true }));
       await settle();
-      expect(rpc.call).toHaveBeenCalledWith('voice:listVoices', { providerId: 'elevenlabs' });
+      expect(rpc.call).toHaveBeenCalledWith('voice:listVoices', {
+        providerId: 'elevenlabs',
+      });
       const host = byTestId('elevenlabs-voice-select');
       host.querySelector<HTMLButtonElement>('button[role="combobox"]')?.click();
       fixture.detectChanges();
-      expect(TestBed.inject(OverlayContainer).getContainerElement().querySelectorAll('[role="option"]')).toHaveLength(2);
+      expect(
+        TestBed.inject(OverlayContainer)
+          .getContainerElement()
+          .querySelectorAll('[role="option"]'),
+      ).toHaveLength(2);
     });
     it('in key-only mode shows just the key block and never lists cloud voices', async () => {
       routeRpc({ 'voice:listVoices': VOICES });
@@ -479,7 +591,9 @@ describe('ElevenLabsPanelComponent', () => {
       await settle();
       expect(calls('voice:listVoices')).toEqual([]);
       expect(byTestId('elevenlabs-key-configured')).toBeTruthy();
-      expect(element.querySelector('[data-testid="elevenlabs-voice-select"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="elevenlabs-voice-select"]'),
+      ).toBeNull();
       expect(element.querySelector('select')).toBeNull();
     });
     it('loads voices once the container passes a config with a first saved key', async () => {
@@ -488,10 +602,15 @@ describe('ElevenLabsPanelComponent', () => {
       await settle();
       expect(byTestId('elevenlabs-voices-locked')).toBeTruthy();
       expect(calls('voice:listVoices')).toEqual([]);
-      fixture.componentRef.setInput('config', elConfig({ apiKeyConfigured: true }));
+      fixture.componentRef.setInput(
+        'config',
+        elConfig({ apiKeyConfigured: true }),
+      );
       await settle();
       expect(calls('voice:listVoices')).toEqual([{ providerId: 'elevenlabs' }]);
-      expect(element.querySelector('[data-testid="elevenlabs-voice-select"]')).not.toBeNull();
+      expect(
+        element.querySelector('[data-testid="elevenlabs-voice-select"]'),
+      ).not.toBeNull();
     });
     it.each(HOST_FAILURES)(
       'shows a fixed sentence with Retry when the voice list fails with %s (F1)',
@@ -508,18 +627,28 @@ describe('ElevenLabsPanelComponent', () => {
         expect(element.textContent).not.toContain('host detail');
         byTestId<HTMLButtonElement>('elevenlabs-voices-retry').click();
         await settle();
-        expect(element.querySelector('[data-testid="elevenlabs-voices-error"]')).toBeNull();
-        expect(element.querySelector('[data-testid="elevenlabs-voice-select"]')).not.toBeNull();
+        expect(
+          element.querySelector('[data-testid="elevenlabs-voices-error"]'),
+        ).toBeNull();
+        expect(
+          element.querySelector('[data-testid="elevenlabs-voice-select"]'),
+        ).not.toBeNull();
       },
     );
     it('names the missing permission and saves a typed voice ID when the key cannot list voices', async () => {
       routeRpc({
-        'voice:listVoices': () => rpcSuccess({ ok: false, error: 'host detail', category: 'auth' }),
+        'voice:listVoices': () =>
+          rpcSuccess({ ok: false, error: 'host detail', category: 'auth' }),
         'voice:setProviderConfig': () => rpcSuccess({ ok: true }),
       });
-      const component = mount('tts', elConfig({ apiKeyConfigured: true, voiceId: 'v1' }));
+      const component = mount(
+        'tts',
+        elConfig({ apiKeyConfigured: true, voiceId: 'v1' }),
+      );
       await settle();
-      expect(byTestId('elevenlabs-voices-hint').textContent).toContain('Enable Voices (read)');
+      expect(byTestId('elevenlabs-voices-hint').textContent).toContain(
+        'Enable Voices (read)',
+      );
       const input = byTestId<HTMLInputElement>('elevenlabs-voice-id-input');
       const save = byTestId<HTMLButtonElement>('elevenlabs-voice-id-save');
       expect(input.value).toBe('v1');
@@ -533,28 +662,37 @@ describe('ElevenLabsPanelComponent', () => {
       fixture.detectChanges();
       save.click();
       await settle();
-      expect(calls('voice:setProviderConfig')).toEqual([{ elevenlabs: { voiceId: 'JBFqnCBsd6RMkjVDRZzb' } }]);
+      expect(calls('voice:setProviderConfig')).toEqual([
+        { elevenlabs: { voiceId: 'JBFqnCBsd6RMkjVDRZzb' } },
+      ]);
       expect(component.voiceId()).toBe('JBFqnCBsd6RMkjVDRZzb');
     });
     it('offers a voice ID entry with a generic hint for a non-permission failure', async () => {
       routeRpc({ 'voice:listVoices': () => rpcError('host detail') });
       mount('tts', elConfig({ apiKeyConfigured: true }));
       await settle();
-      expect(byTestId('elevenlabs-voices-hint').textContent?.trim()).toBe('You can still enter a voice ID.');
-      expect(byTestId<HTMLInputElement>('elevenlabs-voice-id-input').placeholder).toBe(
-        'Default: Rachel (21m00Tcm4TlvDq8ikWAM)',
+      expect(byTestId('elevenlabs-voices-hint').textContent?.trim()).toBe(
+        'You can still enter a voice ID.',
       );
+      expect(
+        byTestId<HTMLInputElement>('elevenlabs-voice-id-input').placeholder,
+      ).toBe('Default: Rachel (21m00Tcm4TlvDq8ikWAM)');
     });
     it('saves a voice on selection with Undo writing the previous voice', async () => {
       routeRpc({
         'voice:listVoices': VOICES,
         'voice:setProviderConfig': () => rpcSuccess({ ok: true }),
       });
-      const component = mount('tts', elConfig({ apiKeyConfigured: true, voiceId: 'v1' }));
+      const component = mount(
+        'tts',
+        elConfig({ apiKeyConfigured: true, voiceId: 'v1' }),
+      );
       await settle();
       choose('elevenlabs-voice-select', 'v2');
       await settle();
-      expect(calls('voice:setProviderConfig')).toEqual([{ elevenlabs: { voiceId: 'v2' } }]);
+      expect(calls('voice:setProviderConfig')).toEqual([
+        { elevenlabs: { voiceId: 'v2' } },
+      ]);
       expect(feedback.toast()).toEqual({
         tone: 'status',
         message: 'Saved ElevenLabs voice.',
@@ -585,12 +723,31 @@ describe('ElevenLabsPanelComponent', () => {
     });
   });
   describe('selections (V23-V25, D15)', () => {
-    const SELECTS: readonly [string, 'stt' | 'tts', string, string, string][] = [
-      ['voice', 'tts', 'elevenlabs-voice-select', 'v2', 'voiceId'],
-      ['TTS model', 'tts', 'elevenlabs-tts-model-select', 'eleven_turbo_v2_5', 'ttsModelId'],
-      ['output format', 'tts', 'elevenlabs-output-format-select', 'pcm_16000', 'outputFormat'],
-      ['STT model', 'stt', 'elevenlabs-stt-model-select', 'scribe_v2', 'sttModelId'],
-    ];
+    const SELECTS: readonly [string, 'stt' | 'tts', string, string, string][] =
+      [
+        ['voice', 'tts', 'elevenlabs-voice-select', 'v2', 'voiceId'],
+        [
+          'TTS model',
+          'tts',
+          'elevenlabs-tts-model-select',
+          'eleven_turbo_v2_5',
+          'ttsModelId',
+        ],
+        [
+          'output format',
+          'tts',
+          'elevenlabs-output-format-select',
+          'pcm_16000',
+          'outputFormat',
+        ],
+        [
+          'STT model',
+          'stt',
+          'elevenlabs-stt-model-select',
+          'scribe_v2',
+          'sttModelId',
+        ],
+      ];
     it.each(SELECTS)(
       'saves the %s through voice:setProviderConfig with only that field',
       async (_name, direction, testId, value, key) => {
@@ -598,11 +755,20 @@ describe('ElevenLabsPanelComponent', () => {
           'voice:listVoices': VOICES,
           'voice:setProviderConfig': () => rpcSuccess({ ok: true }),
         });
-        mount(direction, elConfig({ apiKeyConfigured: true, voiceId: 'v1', sttModelId: 'old' }));
+        mount(
+          direction,
+          elConfig({
+            apiKeyConfigured: true,
+            voiceId: 'v1',
+            sttModelId: 'old',
+          }),
+        );
         await settle();
         choose(testId, value);
         await settle();
-        expect(calls('voice:setProviderConfig')).toEqual([{ elevenlabs: { [key]: value } }]);
+        expect(calls('voice:setProviderConfig')).toEqual([
+          { elevenlabs: { [key]: value } },
+        ]);
         expect(feedback.toast()?.tone).toBe('status');
       },
     );
@@ -610,10 +776,17 @@ describe('ElevenLabsPanelComponent', () => {
       it.each(HOST_FAILURES)(
         `reverts the ${name} and shows a fixed sentence when the write fails with %s (D15, F1)`,
         async (_shape, failure) => {
-          routeRpc({ 'voice:listVoices': VOICES, 'voice:setProviderConfig': failure });
+          routeRpc({
+            'voice:listVoices': VOICES,
+            'voice:setProviderConfig': failure,
+          });
           const component = mount(
             direction,
-            elConfig({ apiKeyConfigured: true, voiceId: 'v1', sttModelId: 'old' }),
+            elConfig({
+              apiKeyConfigured: true,
+              voiceId: 'v1',
+              sttModelId: 'old',
+            }),
           );
           await settle();
           const field =
@@ -638,7 +811,9 @@ describe('ElevenLabsPanelComponent', () => {
     let resolveWrite!: (result: RpcResult<{ ok: boolean }>) => void;
     (rpc.call as jest.Mock).mockImplementation((method: string) => {
       if (method === 'voice:listVoices') return Promise.resolve(VOICES());
-      return new Promise<RpcResult<{ ok: boolean }>>((resolve) => (resolveWrite = resolve));
+      return new Promise<RpcResult<{ ok: boolean }>>(
+        (resolve) => (resolveWrite = resolve),
+      );
     });
     mount('tts', elConfig({ apiKeyConfigured: true, voiceId: 'v1' }));
     await settle();
@@ -646,8 +821,12 @@ describe('ElevenLabsPanelComponent', () => {
     fixture.detectChanges();
     expect(richSelect('elevenlabs-voice-select').disabled()).toBe(true);
     expect(richSelect('elevenlabs-output-format-select').disabled()).toBe(true);
-    expect(isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-clear'))).toBe(true);
-    expect(isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-replace'))).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-clear')),
+    ).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('elevenlabs-key-replace')),
+    ).toBe(true);
     resolveWrite(rpcSuccess({ ok: true }));
     await settle();
     expect(richSelect('elevenlabs-voice-select').disabled()).toBe(false);
@@ -656,13 +835,81 @@ describe('ElevenLabsPanelComponent', () => {
     routeRpc({});
     mount('stt', elConfig({ apiKeyConfigured: true }));
     await settle();
-    expect(element.querySelector('[data-testid="elevenlabs-stt-model-select"]')).not.toBeNull();
-    expect(element.querySelector('[data-testid="elevenlabs-voice-select"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="elevenlabs-stt-model-select"]'),
+    ).not.toBeNull();
+    expect(
+      element.querySelector('[data-testid="elevenlabs-voice-select"]'),
+    ).toBeNull();
     expect(element.textContent).not.toContain('Download');
     expect(calls('voice:listVoices')).toEqual([]);
   });
   it('uses no text size below 12 px anywhere in the component source (Batch 50b)', () => {
-    const source = readFileSync(join(__dirname, 'elevenlabs-panel.component.ts'), 'utf8');
+    const source = readFileSync(
+      join(__dirname, 'elevenlabs-panel.component.ts'),
+      'utf8',
+    );
     expect(source.match(/text-\[(?:\d|1[01])(?:\.\d+)?px\]/g)).toBeNull();
+  });
+
+  it('keeps Test and the voice choice on a paired phone, and shows no key action', async () => {
+    const blocked = new Set<string>(['voice:setApiKey']);
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: {
+        isAvailableRemotely: (method: string) => !blocked.has(method),
+        isElectron: true,
+        config: signal({}),
+      },
+    });
+    routeRpc({ 'voice:listVoices': VOICES });
+    const component = mount('tts', elConfig({ apiKeyConfigured: true }));
+    await settle();
+    expect(byTestId('elevenlabs-desktop-only').textContent).toContain(
+      'Change the API key in the desktop app.',
+    );
+    expect(byTestId('elevenlabs-key-configured').textContent).toContain(
+      'Key saved',
+    );
+    expect(
+      element.querySelector('[data-testid="elevenlabs-key-replace"]'),
+    ).toBeNull();
+    expect(
+      element.querySelector('[data-testid="elevenlabs-key-clear"]'),
+    ).toBeNull();
+    expect(byTestId<HTMLButtonElement>('elevenlabs-test-btn').disabled).toBe(
+      false,
+    );
+    expect(richSelect('elevenlabs-voice-select').disabled()).toBe(false);
+    await component.clearKey();
+    expect(calls('voice:setApiKey')).toEqual([]);
+  });
+  it('shows no key form on a paired phone when no key is saved', () => {
+    const blocked = new Set<string>(['voice:setApiKey']);
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: {
+        isAvailableRemotely: (method: string) => !blocked.has(method),
+        isElectron: true,
+        config: signal({}),
+      },
+    });
+    mount('tts', elConfig());
+    expect(byTestId('elevenlabs-key-missing').textContent).toContain(
+      'No key saved',
+    );
+    expect(
+      element.querySelector('[data-testid="elevenlabs-key-input"]'),
+    ).toBeNull();
+  });
+  it('shows no desktop-only notice on the desktop', () => {
+    mount('tts', elConfig({ apiKeyConfigured: true }));
+    expect(
+      element.querySelector('[data-testid="elevenlabs-desktop-only"]'),
+    ).toBeNull();
+    expect(byTestId<HTMLButtonElement>('elevenlabs-key-replace').disabled).toBe(
+      false,
+    );
+    expect(byTestId<HTMLButtonElement>('elevenlabs-key-clear').disabled).toBe(
+      false,
+    );
   });
 });
