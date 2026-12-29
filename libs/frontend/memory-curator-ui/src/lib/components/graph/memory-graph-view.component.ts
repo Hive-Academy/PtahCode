@@ -40,7 +40,7 @@ import {
   palettesEqual,
   readGraphPalette,
 } from './graph-palette';
-import { buildGraphModel } from './model/build-graph-model';
+import { buildGraphModel, type GraphGrouping } from './model/build-graph-model';
 import type { GraphPalette } from './model/graph.types';
 import { orderNodesBySubject } from './model/keyboard-nav';
 import { MemoryGraphCanvasComponent } from './memory-graph-canvas.component';
@@ -207,22 +207,29 @@ export class MemoryGraphViewComponent {
   );
   private readonly modelViewOptions = computed(
     () => {
-      const { colorBy, sizeBy, clusterBy } = this.state.view();
-      return { colorBy, sizeBy, clusterBy };
+      const { colorBy, sizeBy } = this.state.view();
+      return { colorBy, sizeBy };
     },
     {
-      equal: (a, b) =>
-        a.colorBy === b.colorBy &&
-        a.sizeBy === b.sizeBy &&
-        a.clusterBy === b.clusterBy,
+      equal: (a, b) => a.colorBy === b.colorBy && a.sizeBy === b.sizeBy,
     },
   );
+  private readonly grouping = computed<GraphGrouping | null>(() => {
+    const assignment = this.state.groupAssignment();
+    if (!assignment) return null;
+    return {
+      assignment,
+      collapse: this.state.view().collapse,
+      openGroupId: this.state.openGroupId(),
+    };
+  });
   protected readonly model = computed(() =>
     buildGraphModel(
       this.state.nodes(),
       this.state.edges(),
       this.modelViewOptions(),
       this.palette(),
+      this.grouping(),
     ),
   );
   protected readonly highlightIds = computed(() =>

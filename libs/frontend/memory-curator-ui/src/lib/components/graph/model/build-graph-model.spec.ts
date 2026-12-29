@@ -3,6 +3,7 @@ import type {
   MemoryGraphEdgeWire,
 } from '@ptah-extension/shared';
 import { DEFAULT_GRAPH_VIEW } from '../../../services/memory-graph-state.service';
+import { groupNodesByField } from '../grouping/group-by-field';
 import { buildGraphModel } from './build-graph-model';
 import type { GraphPalette } from './graph.types';
 const palette: GraphPalette = {
@@ -50,16 +51,24 @@ it.each([
     );
     expect(model.nodes.map((node) => node.id)).toEqual(expectedIds);
     expect(model.edges).toHaveLength(edgeCount);
-    expect(model.clusters).toEqual(['A', 'B']);
+    expect(model.clusters).toEqual(['']);
   },
 );
 
-it('uses the same cluster key for color and grouping across subject, session, and kind', () => {
-  const clusterPalette: GraphPalette = {
+it('has no groups and the layout key none without a grouping', () => {
+  const model = buildGraphModel(nodes, edges, DEFAULT_GRAPH_VIEW, palette);
+  expect(model.groups).toEqual([]);
+  expect(model.layoutKey).toBe('none');
+  expect(model.nodes.every((node) => node.cluster === '')).toBe(true);
+  expect(model.nodes.every((node) => node.seed === undefined)).toBe(true);
+});
+
+describe('with a grouping', () => {
+  const groupPalette: GraphPalette = {
     ...palette,
-    cluster: ['#111111', '#222222', '#333333', '#444444'],
+    cluster: ['#000', '#111', '#222', '#333', '#444', '#555', '#666', '#777'],
   };
-  const groupedNodes = [
+  const grouped = [
     {
       id: '1',
       kind: 'fact',
@@ -91,26 +100,101 @@ it('uses the same cluster key for color and grouping across subject, session, an
       pinned: false,
     },
   ] as MemoryGraphNodeWire[];
+  const links = [
+    { source: '1', target: '2', kind: 'subject', weight: 1 },
+    { source: '2', target: '3', kind: 'session', weight: 1 },
+  ] as MemoryGraphEdgeWire[];
 
-  const bySession = buildGraphModel(
-    groupedNodes,
-    [],
-    { ...DEFAULT_GRAPH_VIEW, colorBy: 'cluster', clusterBy: 'session' },
-    clusterPalette,
-  );
-  expect(bySession.nodes[0].cluster).toBe('s1');
-  expect(bySession.nodes[1].cluster).toBe('s1');
-  expect(bySession.nodes[0].color).toBe(bySession.nodes[1].color);
-  expect(bySession.nodes[2].cluster).toBe('No session');
-  expect(bySession.nodes[2].color).toBe('white');
+  it('names the group of each node, colors by group on request, seeds the layout and lists the groups', () => {
+    const assignment = groupNodesByField(grouped, 'session');
+    const model = buildGraphModel(
+      grouped,
+      links,
+      { ...DEFAULT_GRAPH_VIEW, colorBy: 'cluster' },
+      groupPalette,
+      { assignment, collapse: false, openGroupId: null },
+    );
+    expect(model.nodes.map((node) => node.cluster)).toEqual([
+      'Session s1',
+      'Session s1',
+      'No session',
+    ]);
+    expect(model.nodes[0].color).toBe(model.nodes[1].color);
+    expect(model.nodes[0].color).not.toBe(model.nodes[2].color);
+    expect(model.nodes.every((node) => node.seed !== undefined)).toBe(true);
+    expect(model.groups.map((group) => [group.label, group.count])).toEqual([
+      ['Session s1', 2],
+      ['No session', 1],
+    ]);
+    expect(model.groups[0].color).toBe(model.nodes[0].color);
+    expect(model.layoutKey).toContain('session|nodes');
+  });
 
-  const byKind = buildGraphModel(
-    groupedNodes,
-    [],
-    { ...DEFAULT_GRAPH_VIEW, colorBy: 'cluster', clusterBy: 'kind' },
-    clusterPalette,
-  );
-  expect(byKind.nodes[0].cluster).toBe('fact');
-  expect(byKind.nodes[2].cluster).toBe('fact');
-  expect(byKind.nodes[0].color).toBe(byKind.nodes[2].color);
+  it('keeps kind colors when the color is not by group', () => {
+    const assignment = groupNodesByField(grouped, 'session');
+    const model = buildGraphModel(
+      grouped,
+      links,
+      DEFAULT_GRAPH_VIEW,
+      groupPalette,
+      {
+        assignment,
+        collapse: false,
+        openGroupId: null,
+      },
+    );
+    expect(model.nodes[0].color).toBe('red');
+    expect(model.nodes[1].color).toBe('blue');
+  });
+
+  it('collapses to one bubble per group and counts the links between them', () => {
+    const assignment = groupNodesByField(grouped, 'session');
+    const model = buildGraphModel(
+      grouped,
+      links,
+      DEFAULT_GRAPH_VIEW,
+      groupPalette,
+      {
+        assignment,
+        collapse: true,
+        openGroupId: null,
+      },
+    );
+    expect(model.nodes).toHaveLength(2);
+    expect(model.nodes.every((node) => node.bubble !== undefined)).toBe(true);
+    expect(model.nodes.map((node) => node.bubble?.count).sort()).toEqual([
+      1, 2,
+    ]);
+    expect(model.edges).toHaveLength(1);
+    expect(model.edges[0].count).toBe(1);
+    expect(model.groups).toEqual([]);
+    expect(model.layoutKey).toContain('bubbles');
+  });
+
+  it('shows the memories of the open group beside the other bubbles', () => {
+    const assignment = groupNodesByField(grouped, 'session');
+    const openId = assignment.groups[0].id;
+    const model = buildGraphModel(
+      grouped,
+      links,
+      DEFAULT_GRAPH_VIEW,
+      groupPalette,
+      {
+        assignment,
+        collapse: true,
+        openGroupId: openId,
+      },
+    );
+    expect(model.nodes.filter((node) => node.bubble).length).toBe(1);
+    expect(
+      model.nodes.filter((node) => !node.bubble).map((node) => node.id),
+    ).toEqual(['1', '2']);
+    expect(model.layoutKey).not.toBe(
+      buildGraphModel(grouped, links, DEFAULT_GRAPH_VIEW, groupPalette, {
+        assignment,
+        collapse: true,
+        openGroupId: null,
+      }).layoutKey,
+    );
+  });
 });

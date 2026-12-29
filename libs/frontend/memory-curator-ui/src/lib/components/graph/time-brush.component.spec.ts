@@ -8,11 +8,18 @@ describe('TimeBrushComponent', () => {
     fixture.componentRef.setInput('from', 100);
     fixture.detectChanges();
     const emitted: unknown[] = [];
-    fixture.componentInstance.rangeChange.subscribe(value => emitted.push(value));
-    const thumb = fixture.nativeElement.querySelector('input[aria-label="From date"]') as HTMLInputElement;
+    fixture.componentInstance.rangeChange.subscribe((value) =>
+      emitted.push(value),
+    );
+    const thumb = fixture.nativeElement.querySelector(
+      'input[aria-label="From date"]',
+    ) as HTMLInputElement;
     thumb.value = '200';
     thumb.dispatchEvent(new Event('input'));
     fixture.nativeElement.querySelector('button').click();
-    expect(emitted).toEqual([{ from: 200, to: null }, { from: null, to: null }]);
+    expect(emitted).toEqual([
+      { from: 200, to: null },
+      { from: null, to: null },
+    ]);
   });
 });

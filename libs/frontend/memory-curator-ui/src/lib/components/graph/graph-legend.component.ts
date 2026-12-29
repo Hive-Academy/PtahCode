@@ -20,7 +20,7 @@ const COLOR_BY_LABELS: Readonly<Record<GraphViewOptions['colorBy'], string>> = {
   kind: 'Kind',
   tier: 'Tier',
   session: 'Session',
-  cluster: 'Cluster',
+  cluster: 'Group',
 };
 
 function formatLegendLabel(value: string): string {

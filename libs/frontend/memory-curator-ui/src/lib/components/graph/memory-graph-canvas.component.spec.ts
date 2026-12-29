@@ -56,6 +56,8 @@ const model: GraphModel = {
   ],
   edges: [],
   clusters: [],
+  groups: [],
+  layoutKey: 'none',
 };
 
 const settle = async () => {
@@ -637,6 +639,8 @@ describe('MemoryGraphCanvasComponent', () => {
       nodes: ['A', 'B', 'C', 'D', 'E'].map(makeNode),
       edges: [],
       clusters: ['A', 'B', 'C', 'D', 'E'],
+      groups: [],
+      layoutKey: 'none',
     };
     fake.positions = () =>
       new Map([
@@ -682,7 +686,7 @@ describe('MemoryGraphCanvasComponent', () => {
     expect(visitedBackward).toEqual(['D', 'C', 'B', 'A', 'E']);
   });
 
-  it('exposes the active cluster or session group as text in the tooltip and live region', async () => {
+  it('exposes the active group or session as text in the tooltip and live region', async () => {
     const groupedModel: GraphModel = {
       nodes: [
         {
@@ -700,11 +704,12 @@ describe('MemoryGraphCanvasComponent', () => {
       ],
       edges: [],
       clusters: ['s1'],
+      groups: [],
+      layoutKey: 'none',
     };
     const fixture = await create();
     fixture.componentRef.setInput('model', groupedModel);
     fixture.componentRef.setInput('colorBy', 'cluster');
-    fixture.componentRef.setInput('mode', 'clusters');
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
 
@@ -716,7 +721,7 @@ describe('MemoryGraphCanvasComponent', () => {
     fixture.detectChanges();
     expect(
       host.querySelector('[data-testid="memory-graph-tooltip"]')?.textContent,
-    ).toContain('Cluster: s1');
+    ).toContain('Group: s1');
 
     host.focus();
     host.dispatchEvent(
@@ -725,10 +730,9 @@ describe('MemoryGraphCanvasComponent', () => {
     fixture.detectChanges();
     expect(
       host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
-    ).toContain('Cluster: s1');
+    ).toContain('Group: s1');
 
     fixture.componentRef.setInput('colorBy', 'session');
-    fixture.componentRef.setInput('mode', 'nodes');
     fixture.detectChanges();
     expect(
       host.querySelector('[data-testid="memory-graph-tooltip"]')?.textContent,

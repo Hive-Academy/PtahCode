@@ -4,6 +4,7 @@ import type {
   MemoryKindWire,
   MemoryTierWire,
 } from '@ptah-extension/shared';
+import type { GroupKey } from '../grouping/group.types';
 
 export interface MemoryGraphFilters {
   readonly tiers: readonly MemoryTierWire[];
@@ -21,8 +22,10 @@ export interface MemoryGraphFilters {
 export interface GraphViewOptions {
   readonly colorBy: 'kind' | 'tier' | 'session' | 'cluster';
   readonly sizeBy: 'salience' | 'hits' | 'uniform';
-  readonly clusterBy: 'subject' | 'session' | 'kind';
-  readonly mode: 'nodes' | 'clusters';
+  /** `none` draws no groups. Any other value groups the loaded memories. */
+  readonly groupBy: 'none' | GroupKey;
+  /** Shows each group as one bubble; one group at a time can be opened. */
+  readonly collapse: boolean;
   readonly showLabels: boolean;
   readonly frozen: boolean;
 }
@@ -42,7 +45,14 @@ export interface RenderNode {
   readonly label: string;
   readonly color: string;
   readonly size: number;
+  /** Name of the group of this memory, or an empty string without groups. */
   readonly cluster: string;
+  /** Id of the group, or null without groups. */
+  readonly groupId?: string | null;
+  /** Start position for the layout; used when `GraphModel.layoutKey` changes. */
+  readonly seed?: { readonly x: number; readonly y: number };
+  /** Set on a bubble: the node stands for a whole group. */
+  readonly bubble?: { readonly groupId: string; readonly count: number };
   readonly pinned: boolean;
   readonly core: boolean;
   readonly wire: MemoryGraphNodeWire;
@@ -57,10 +67,31 @@ export interface RenderEdge {
   readonly dash: 'solid' | 'dashed' | 'dotted';
   readonly opacity: number;
   readonly color?: string;
+  /** Set on an edge between bubbles: the number of memory links it stands for. */
+  readonly count?: number;
+}
+
+/** One group, for the hull and the name chip on the canvas. */
+export interface RenderGroup {
+  readonly id: string;
+  readonly label: string;
+  readonly count: number;
+  /** Color slot 0 to 7 (`--graph-group-N`). */
+  readonly slot: number;
+  readonly color: string;
+  readonly other: boolean;
+  readonly nodeIds: readonly string[];
 }
 
 export interface GraphModel {
   readonly nodes: readonly RenderNode[];
   readonly edges: readonly RenderEdge[];
   readonly clusters: readonly string[];
+  /** Groups to draw as hulls. Empty without groups and in the collapsed view. */
+  readonly groups: readonly RenderGroup[];
+  /**
+   * Changes when the nodes must start from their `seed` again (a new grouping, collapse or
+   * open group). Equal keys keep the positions the layout has found.
+   */
+  readonly layoutKey: string;
 }

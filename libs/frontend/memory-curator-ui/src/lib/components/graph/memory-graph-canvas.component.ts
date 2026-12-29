@@ -185,7 +185,6 @@ export class MemoryGraphCanvasComponent {
   public readonly showLegend = input(true);
   public readonly inspectorOpen = input(false);
   public readonly colorBy = input<GraphViewOptions['colorBy']>('kind');
-  public readonly mode = input<GraphViewOptions['mode']>('nodes');
   public readonly edgeColors =
     input<Readonly<Record<MemoryGraphEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
   public readonly nodeSelect = output<{ id: string; additive: boolean }>();
@@ -533,9 +532,7 @@ export class MemoryGraphCanvasComponent {
     if (this.colorBy() === 'session') {
       return `Session: ${node.wire.sessionId ?? 'No session'}`;
     }
-    if (this.colorBy() === 'cluster' || this.mode() === 'clusters') {
-      return `Cluster: ${node.cluster}`;
-    }
+    if (node.cluster) return `Group: ${node.cluster}`;
     return null;
   }
 

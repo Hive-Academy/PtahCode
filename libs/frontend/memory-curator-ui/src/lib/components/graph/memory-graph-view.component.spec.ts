@@ -14,6 +14,7 @@ import {
 } from '../../services/memory-graph-state.service';
 import { MemoryRpcService } from '../../services/memory-rpc.service';
 import { MemoryStateService } from '../../services/memory-state.service';
+import type { GroupAssignment } from './grouping/group.types';
 import { FakeGraphRenderer } from './renderer/fake-graph-renderer';
 import { GRAPH_RENDERER_FACTORY } from './renderer/graph-renderer.token';
 import { MemoryGraphViewComponent } from './memory-graph-view.component';
@@ -64,6 +65,10 @@ class MockGraphState {
   // prettier-ignore
   public readonly matchIds = computed(() => new Set(this.nodes().filter(item => item.subject?.includes(this.searchQuery())).map(item => item.id)));
   public readonly sessions = computed(() => ['s1']);
+  public readonly groupAssignment = signal<GroupAssignment | null>(null);
+  public readonly groupsPending = signal(false);
+  public readonly groupsFailed = signal(false);
+  public readonly openGroupId = signal<string | null>(null);
   public readonly edgeCounts = computed(() => ({
     semantic: 0,
     subject: this.edges().length,
