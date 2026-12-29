@@ -164,6 +164,14 @@ export const CronRunsArgsSchema = z
       .max(100)
       .describe('Newest runs first. Default: 20.')
       .optional(),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .describe(
+        "Runs to skip from newest. Pass limit: 1 with offset to read one older run's full toolTrace.",
+      )
+      .optional(),
   })
   .strict();
 
@@ -269,9 +277,10 @@ const definitions: Record<CronToolName, MCPToolDefinition> = {
   [CRON_RUNS_TOOL_NAME]: {
     name: CRON_RUNS_TOOL_NAME,
     description:
-      'Run history of a scheduled job, newest first: status, scheduled / start / end time, ' +
-      'result summary, error message, terminal subtype, turns used, stop reason, the last ' +
-      'tool calls (with a refused call and its rejection text) and the session id of the run.',
+      'Run history of a scheduled job, newest first: status, times, result summary, error ' +
+      'message, terminal subtype, turns, stop reason, toolTrace (last tool calls and ' +
+      'refusals) and session id. Multi-run lists cap total toolTrace size and set ' +
+      "toolTraceTruncated: true; pass limit: 1 with offset for one run's full trace.",
     inputSchema: inputSchemaOf(CronRunsArgsSchema),
     annotations: { readOnlyHint: true },
   },

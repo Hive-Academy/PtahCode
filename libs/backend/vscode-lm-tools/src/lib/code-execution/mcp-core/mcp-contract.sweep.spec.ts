@@ -2750,9 +2750,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_cron_toggle: 212,
       ptah_cron_delete: 218,
       ptah_cron_run_now: 235,
-      // Issue #1687: the run view now names the terminal subtype, turns, stop
-      // reason and the bounded tool trace. Measured 253 chars; ceil(len * 1.1) + 10.
-      ptah_cron_runs: 289,
+      // Issue #1687: names terminal subtype, turns, stop reason, toolTrace,
+      // toolTraceTruncated and limit: 1 + offset. Measured 316 chars; ceil(len * 1.1) + 10.
+      ptah_cron_runs: 358,
       ptah_cron_next_fire: 218,
       ptah_route_decide: 1_000,
       ptah_outcome_report: 1_000,

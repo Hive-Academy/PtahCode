@@ -489,13 +489,14 @@ describe('RunStore.list trace budget', () => {
       const serialized = JSON.stringify(entries);
       expect(serialized.length).toBeGreaterThan(LIST_TRACE_CHAR_BUDGET);
 
+      const noTrace = store.tryClaim(JOB_ID, 500);
       const older = store.tryClaim(JOB_ID, 1_000);
       store.setToolTrace(older.id, serialized);
       const newer = store.tryClaim(JOB_ID, 2_000);
       store.setToolTrace(newer.id, serialized);
 
       const listed = store.list(JOB_ID);
-      expect(listed).toHaveLength(2);
+      expect(listed).toHaveLength(3);
       expect(listed[0].id).toBe(newer.id);
       const latestTrace = listed[0].toolTrace;
       expect(latestTrace).not.toBeNull();
@@ -505,11 +506,23 @@ describe('RunStore.list trace budget', () => {
       expect(JSON.stringify(latestTrace).length).toBeLessThanOrEqual(
         LIST_TRACE_CHAR_BUDGET,
       );
+      expect(listed[0].toolTraceTruncated).toBe(true);
       expect(listed[1].toolTrace).toBeNull();
+      expect(listed[1].toolTraceTruncated).toBe(true);
+      expect(listed[2].id).toBe(noTrace.id);
+      expect(listed[2].toolTrace).toBeNull();
+      expect(listed[2].toolTraceTruncated).toBeUndefined();
 
       const single = store.list(JOB_ID, { limit: 1 });
       expect(single).toHaveLength(1);
       expect(single[0].toolTrace).toHaveLength(40);
+      expect(single[0].toolTraceTruncated).toBeUndefined();
+
+      const second = store.list(JOB_ID, { limit: 1, offset: 1 });
+      expect(second).toHaveLength(1);
+      expect(second[0].id).toBe(older.id);
+      expect(second[0].toolTrace).toHaveLength(40);
+      expect(second[0].toolTraceTruncated).toBeUndefined();
     } finally {
       db.close();
     }

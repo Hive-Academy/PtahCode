@@ -256,8 +256,14 @@ export class RunStore implements IRunStore {
     }
     let remainingTraceChars = LIST_TRACE_CHAR_BUDGET;
     return rows.map((row) => {
-      if (!row.tool_trace || remainingTraceChars <= 0) {
+      if (!row.tool_trace) {
         return mapRunRow(row, this.logger, false);
+      }
+      if (remainingTraceChars <= 0) {
+        return {
+          ...mapRunRow(row, this.logger, false),
+          toolTraceTruncated: true,
+        };
       }
       if (row.tool_trace.length <= remainingTraceChars) {
         remainingTraceChars -= row.tool_trace.length;
@@ -266,7 +272,14 @@ export class RunStore implements IRunStore {
       const run = mapRunRow(row, this.logger, true);
       const bounded = boundTraceToBudget(run.toolTrace, remainingTraceChars);
       remainingTraceChars = 0;
-      return { ...run, toolTrace: bounded };
+      const truncated = Boolean(
+        run.toolTrace && run.toolTrace.length > (bounded?.length ?? 0),
+      );
+      return {
+        ...run,
+        toolTrace: bounded,
+        ...(truncated ? { toolTraceTruncated: true } : {}),
+      };
     });
   }
 

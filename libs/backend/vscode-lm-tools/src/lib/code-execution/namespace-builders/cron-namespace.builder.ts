@@ -84,6 +84,8 @@ export interface CronRunView {
    * refused call.
    */
   toolTrace: JobRunDto['toolTrace'];
+  /** True when the list budget omitted or shortened `toolTrace`. */
+  toolTraceTruncated?: boolean;
 }
 
 export interface CronCreateArgs {
@@ -156,6 +158,7 @@ export interface CronNamespace {
   runs(args: {
     id: string;
     limit?: number;
+    offset?: number;
   }): Promise<{ status: 'ok'; runs: CronRunView[] } | CronRefusal>;
   nextFire(
     args: CronNextFireArgs,
@@ -229,6 +232,7 @@ function toRunView(run: JobRunDto): CronRunView {
     numTurns: run.numTurns ?? null,
     stopReason: run.stopReason ?? null,
     toolTrace: run.toolTrace ?? null,
+    ...(run.toolTraceTruncated ? { toolTraceTruncated: true } : {}),
   };
 }
 
@@ -447,9 +451,18 @@ export function buildCronNamespace(
           Math.max(1, Math.trunc(args.limit ?? DEFAULT_RUNS_LIMIT)),
           MAX_RUNS_LIMIT,
         );
+        const offset =
+          args.offset !== undefined
+            ? Math.max(0, Math.trunc(args.offset))
+            : undefined;
         return {
           status: 'ok' as const,
-          runs: service.runs(args.id, { limit }).map(toRunView),
+          runs: service
+            .runs(args.id, {
+              limit,
+              ...(offset !== undefined ? { offset } : {}),
+            })
+            .map(toRunView),
         };
       }),
 

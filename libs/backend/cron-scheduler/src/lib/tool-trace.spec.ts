@@ -149,6 +149,42 @@ describe('ToolTrace', () => {
     expect(entries[2].input).toContain('***redacted***');
   });
 
+  it('redacts backslash-escaped and multi-word quoted secrets in trace inputs and results', () => {
+    const trace = new ToolTrace(redactMcpErrorText);
+    trace.record(
+      assistantToolUse('tu-1', 'Bash', {
+        command: 'curl -d "{\\"password\\":\\"fake-trace-curl-11\\"}"',
+      }),
+    );
+    trace.record(
+      userToolResult(
+        'tu-1',
+        '{"stdout":"{\\"password\\":\\"fake-trace-nested-22\\"}"}',
+      ),
+    );
+    trace.record(
+      assistantToolUse('tu-2', 'Bash', {
+        command:
+          'bash -c "export DB_PASSWORD=\\"fake-trace-bash-33\\"" && DB_PASSWORD="two words fake-44"',
+      }),
+    );
+    trace.record(userToolResult('tu-2', 'DB_PASSWORD="two words fake-55"'));
+
+    const entries = trace.snapshot();
+    for (const secret of [
+      'fake-trace-curl-11',
+      'fake-trace-nested-22',
+      'fake-trace-bash-33',
+      'two words',
+      'fake-44',
+      'fake-55',
+    ]) {
+      expect(JSON.stringify(entries)).not.toContain(secret);
+    }
+    expect(entries[0].result).toContain('***redacted***');
+    expect(entries[1].result).toContain('DB_PASSWORD="***redacted***"');
+  });
+
   it('returns undefined when serializeRedactedJson receives undefined and rejects cycles', () => {
     expect(
       serializeRedactedJson(undefined, redactMcpErrorText),

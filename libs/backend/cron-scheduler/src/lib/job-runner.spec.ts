@@ -1195,6 +1195,102 @@ describe('JobRunner prompt jobs — refused tool calls (issue #1687)', () => {
     }
   });
 
+  it('redacts backslash-escaped and multi-word quoted secrets in trace inputs, trace results, refusal inputs and summaries', async () => {
+    const h = makeHarness(null);
+    const escapedInput = {
+      command:
+        'curl -d "{\\"password\\":\\"fake-curl-esc-11\\"}" && ' +
+        'bash -c "export DB_PASSWORD=\\"fake-bash-esc-22\\"" && ' +
+        'DB_PASSWORD="two words fake-multi-33"',
+    };
+    const nestedResult = '{"stdout":"{\\"password\\":\\"fake-res-nest-44\\"}"}';
+    const rawSummary =
+      'Ran curl -d "{\\"password\\":\\"fake-sum-curl-55\\"}" and ' +
+      'bash -c "export DB_PASSWORD=\\"fake-sum-bash-66\\"" with ' +
+      'DB_PASSWORD="two words fake-sum-77" and {"stdout":"{\\"password\\":\\"fake-sum-nest-88\\"}"}';
+
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'assistant',
+          message: {
+            content: [
+              {
+                type: 'tool_use',
+                id: 'tu-esc',
+                name: 'Bash',
+                input: escapedInput,
+              },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          message: {
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'tu-esc',
+                is_error: false,
+                content: nestedResult,
+              },
+            ],
+          },
+        },
+        {
+          type: 'result',
+          subtype: 'success',
+          result: rawSummary,
+          permission_denials: [
+            {
+              tool_name: 'Bash',
+              tool_use_id: 'tu-esc',
+              tool_input: escapedInput,
+            },
+          ],
+        },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    const [, rawTrace] = h.runs.setToolTrace.mock.calls[0] as [unknown, string];
+    const refusalLog = h.logger.warn.mock.calls.find(
+      (call) =>
+        call[0] ===
+        '[cron-scheduler] tool call refused under bypassPermissions',
+    )?.[1] as { input?: string };
+    const storedFailSummary = h.runs.markFailed.mock.calls[0][4] as string;
+
+    for (const secret of [
+      'fake-curl-esc-11',
+      'fake-bash-esc-22',
+      'fake-multi-33',
+      'fake-res-nest-44',
+      'two words',
+    ]) {
+      expect(rawTrace).not.toContain(secret);
+    }
+    for (const secret of [
+      'fake-curl-esc-11',
+      'fake-bash-esc-22',
+      'fake-multi-33',
+      'two words',
+    ]) {
+      expect(refusalLog?.input).not.toContain(secret);
+    }
+    for (const secret of [
+      'fake-sum-curl-55',
+      'fake-sum-bash-66',
+      'fake-sum-77',
+      'fake-sum-nest-88',
+      'two words',
+    ]) {
+      expect(storedFailSummary).not.toContain(secret);
+    }
+    expect(storedFailSummary).toContain('DB_PASSWORD="***redacted***"');
+  });
+
   it('keeps both refusal text, missingOutputs and full redacted summary when requiredOutputs are missing', async () => {
     const h = makeHarness(null);
     const root = await mkdtemp(join(tmpdir(), 'cron-refusal-output-'));

@@ -419,6 +419,7 @@ function toRunDto(run: JobRun): JobRunDto {
     errorMessage: run.errorMessage,
     sessionId: run.sessionId,
     toolTrace: run.toolTrace,
+    ...(run.toolTraceTruncated ? { toolTraceTruncated: true } : {}),
   };
 }
 

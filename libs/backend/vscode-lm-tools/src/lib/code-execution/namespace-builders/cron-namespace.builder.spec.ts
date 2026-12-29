@@ -715,6 +715,29 @@ describe('buildCronNamespace', () => {
       });
     });
 
+    it('passes offset through and exposes toolTraceTruncated when set', async () => {
+      service.runs.mockReturnValue([
+        makeRun({ id: 'run-older', toolTrace: null, toolTraceTruncated: true }),
+      ]);
+
+      const result = await cron.runs({ id: 'job-1', limit: 1, offset: 1 });
+
+      expect(service.runs).toHaveBeenCalledWith('job-1', {
+        limit: 1,
+        offset: 1,
+      });
+      expect(result).toMatchObject({
+        status: 'ok',
+        runs: [
+          {
+            id: 'run-older',
+            toolTrace: null,
+            toolTraceTruncated: true,
+          },
+        ],
+      });
+    });
+
     it('refuses an unknown id without a query for runs', async () => {
       service.get.mockReturnValue(null);
 

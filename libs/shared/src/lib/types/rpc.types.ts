@@ -3823,9 +3823,12 @@ export interface JobRunDto {
   sessionId: string | null;
   /**
    * Last tool calls of the run, newest last (bounded). Null when the run made
-   * none or the row predates the column.
+   * none, the row predates the column, or the list budget omitted it (see
+   * `toolTraceTruncated`).
    */
   toolTrace?: CronToolTraceEntry[] | null;
+  /** True when the multi-run list budget omitted or shortened `toolTrace`. */
+  toolTraceTruncated?: boolean;
 }
 
 export interface CronListParams {

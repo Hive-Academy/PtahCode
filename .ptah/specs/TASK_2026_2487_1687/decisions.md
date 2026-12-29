@@ -13,10 +13,9 @@ Task: GitHub issue #1687. Branch `fix/scheduled-run-success`.
   blocked, and a human can act on it. `failed` is the status the run history
   already uses for "this did not do its job".
 - Implementation: the SDK terminal result can still be `success`, but when it
-  reports a refused call (`permission_denials`, or a `permission_denied`
-  message, or an error tool result with a rejection) the runner throws
-  `RunStoppedEarlyError`. `JobRunner.run` records it with `markFailed`,
-  keeping the model's full final summary in `result_summary`.
+  reports a refused call (`permission_denials` or a `permission_denied`
+  message) the runner throws `RunStoppedEarlyError`. `JobRunner.run` records it
+  with `markFailed`, keeping the model's full final summary in `result_summary`.
 - Reversible: yes, one branch in `job-runner.ts`.
 
 ## D2. Any refusal fails the run, even if the model recovered
@@ -54,13 +53,15 @@ Task: GitHub issue #1687. Branch `fix/scheduled-run-success`.
   trace answers "what did the run call, and what refused it".
 - Reversible: the column is additive and nullable.
 
-## D4. Full result summary; the warning keeps its cap
+## D4. Redacted, safety-capped result summary; the warning keeps its cap
 
-- `job_runs.result_summary` is TEXT with no limit. The 500-character slice
-  was the reason the observed summary ended mid-sentence, so the success
-  summary is now stored in full. The MCP-unavailable warning (300 chars) and
-  the model-cap note (200 chars) keep their own caps: they are appended
-  decoration, not the model's answer.
+- `job_runs.result_summary` is TEXT with no SQL limit. The 500-character slice
+  was the reason the observed summary ended mid-sentence, so the summary is now
+  redacted (`redactRunOutput`) and capped only at a 32 KB (`32_768`-character)
+  safety ceiling (`STORED_SUMMARY_CAP`) on both success and stopped-early
+  paths. The MCP-unavailable warning (300 chars) and the model-cap note
+  (200 chars) keep their own caps and are appended after the summary cap on
+  success: they are decoration, not the model's answer.
 - Error messages stay capped at 500 (`terminalText`) and the missing-outputs
   tail stays a redacted 500-character tail: those are diagnostics of a failed
   stream, not the run's result summary.

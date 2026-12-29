@@ -94,6 +94,8 @@ export interface JobRun {
   missingOutputs?: string[] | null;
   /** Last tool calls of the run, bounded (issue #1687). */
   toolTrace?: CronToolTraceEntry[] | null;
+  /** True when the multi-run list budget omitted or shortened `toolTrace`. */
+  toolTraceTruncated?: boolean;
   id: RunId;
   jobId: JobId;
   /** The slot this run claims (epoch ms). UNIQUE(job_id, scheduled_for). */

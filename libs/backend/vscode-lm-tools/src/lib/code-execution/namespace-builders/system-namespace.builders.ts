@@ -212,7 +212,7 @@ watching. Write the prompt as a complete task. Every method returns
     timezone?, enabled? }) - only the fields you send change.
 - ptah.cron.toggle({ id, enabled }) / ptah.cron.delete({ id })
 - ptah.cron.runNow({ id }) - { run }; read the result later with runs.
-- ptah.cron.runs({ id, limit? }) - newest first: status, scheduledFor,
+- ptah.cron.runs({ id, limit?, offset? }) - newest first: status, scheduledFor,
     startedAt, endedAt, resultSummary, errorMessage, sessionId.
 - ptah.cron.nextFire({ id }) or ({ cronExpression, timezone?, count? }) -
     { nextFire: [ISO time, ...] }; use it to check an expression first.
