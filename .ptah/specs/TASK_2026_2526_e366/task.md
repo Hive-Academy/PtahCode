@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2526_e366
-status: in_review
+status: cancelled
 type: FEATURE
 title: Auto-clear terminal child sessions after result delivery (opt-in)
 depends_on: []
@@ -19,3 +19,5 @@ relates_to:
 Opt-in setting (default off) that clears a finished child session after its result is delivered, via clearFinishedAndCloseTabs for that child only.
 
 Full context, plan and discussion live in [./context.md](./context.md).
+
+Status note (2026-12-29): cancelled because PR #1923 delivered it and PR #1930 then removed its delivery-time trigger, so the goal as written no longer exists.

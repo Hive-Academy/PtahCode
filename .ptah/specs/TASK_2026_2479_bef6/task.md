@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2479_bef6
-status: in_review
+status: done
 type: FEATURE
 title: 'Give Codex (API) its own account home, independent of the ChatGPT home'
 depends_on: []

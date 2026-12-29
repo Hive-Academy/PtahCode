@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2512_e30c
-status: backlog
+status: done
 type: REFACTORING
 title: Task carrier hardening
 depends_on: []

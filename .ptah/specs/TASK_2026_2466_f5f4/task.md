@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2466_f5f4
-status: in_progress
+status: done
 type: FEATURE
 title: 'Remote access P2: host-only capability registry'
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2585_216e
-status: in_review
+status: done
 type: BUGFIX
 title: Fix knowledge boot guard and follow-ups
 depends_on: []

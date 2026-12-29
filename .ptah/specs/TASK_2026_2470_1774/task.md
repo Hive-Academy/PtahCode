@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2470_1774
-status: in_review
+status: done
 type: BUGFIX
 title: De-flake the mcp-bench host-launcher guard-mode spec
 depends_on: []

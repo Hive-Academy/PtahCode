@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2502_7278
-status: in_review
+status: done
 type: BUGFIX
 title: Stop inotify watch exhaustion from per-root spec watchers
 depends_on: []

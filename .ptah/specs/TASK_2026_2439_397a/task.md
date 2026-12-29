@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2439_397a
-status: backlog
+status: done
 type: RESEARCH
 title: Electron visual check of task worktree badges and Start reason
 depends_on: []

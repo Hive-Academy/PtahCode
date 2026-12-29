@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2457_2654
-status: in_review
+status: done
 type: FEATURE
 title: Show a header notice when Hands-on is refused during background work
 depends_on: []
