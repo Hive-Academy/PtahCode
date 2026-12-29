@@ -198,12 +198,16 @@ async function main() {
   }
 
   const db = prepareDb();
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-bootprobe-udd-'));
+  const userDataDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'ptah-bootprobe-udd-'),
+  );
   const stdout = [];
   const t0 = Date.now();
 
   console.log(`[probe] workspace: ${WORKSPACE}`);
-  console.log(`[probe] database:  ${db.target}${DB_SOURCE ? ' (copy)' : ' (fresh)'}`);
+  console.log(
+    `[probe] database:  ${db.target}${DB_SOURCE ? ' (copy)' : ' (fresh)'}`,
+  );
   console.log(`[probe] observing for ${SECONDS}s\n`);
 
   const app = await _electron.launch({
@@ -221,7 +225,8 @@ async function main() {
 
   const record = (chunk) => {
     for (const line of chunk.toString('utf8').split('\n')) {
-      if (line.trim()) stdout.push({ at: Date.now() - t0, line: line.trimEnd() });
+      if (line.trim())
+        stdout.push({ at: Date.now() - t0, line: line.trimEnd() });
     }
   };
   app.process().stdout?.on('data', record);
@@ -316,10 +321,16 @@ function report(rpcs, stdout, t0) {
     .map((r) => ({ ...r, at: r.sentAt - t0 }))
     .sort((a, b) => a.at - b.at);
 
-  console.log(`\n================ RPC TRAFFIC (${normalized.length}) ================`);
+  console.log(
+    `\n================ RPC TRAFFIC (${normalized.length}) ================`,
+  );
   if (normalized.length === 0) {
-    console.log('  none recorded — the probe attached after the renderer was done,');
-    console.log('  or the renderer issued no RPCs. Re-run with a longer --seconds.');
+    console.log(
+      '  none recorded — the probe attached after the renderer was done,',
+    );
+    console.log(
+      '  or the renderer issued no RPCs. Re-run with a longer --seconds.',
+    );
   }
 
   const inWindow = [];
@@ -340,7 +351,9 @@ function report(rpcs, stdout, t0) {
 
   console.log('\n================ VERDICT ================');
   if (sqliteOpen === null) {
-    console.log('  SQLite never opened — verdict unavailable. Check the log above.');
+    console.log(
+      '  SQLite never opened — verdict unavailable. Check the log above.',
+    );
   } else if (inWindow.length === 0) {
     console.log('  NO RPC arrived before SQLite was open.');
     console.log('  A readiness guard would never fire on this path.');
@@ -364,7 +377,11 @@ function report(rpcs, stdout, t0) {
   fs.writeFileSync(
     out,
     JSON.stringify(
-      { markers: { windowOpen, sqliteStart, sqliteOpen }, rpcs: normalized, stdout },
+      {
+        markers: { windowOpen, sqliteStart, sqliteOpen },
+        rpcs: normalized,
+        stdout,
+      },
       null,
       2,
     ),

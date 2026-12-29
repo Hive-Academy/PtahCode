@@ -151,5 +151,3 @@ test.describe('@nightly Thoth — skill-invocation telemetry (P0)', () => {
     }
   });
 });
-
-
