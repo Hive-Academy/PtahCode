@@ -33,6 +33,12 @@ import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
+import {
+  BATCHES_FILE,
+  CARRIER_FILE,
+  CONTEXT_FILE,
+  DECISIONS_FILE,
+} from '@ptah-extension/shared';
 import { test, expect } from '../support/fixtures';
 
 const ROOT = resolve(__dirname, '../../../..');
@@ -79,14 +85,66 @@ function taskDigest() {
     entryCount: 17,
     lastModified: Date.UTC(2026, 11, 16),
     documents: [
-      { name: 'task.md', kind: 'carrier', group: 'task.md', revision: 0, latest: true, openable: true, readable: null, extraction: 'none', size: 50, mtime: 0 },
-      { name: 'context.md', kind: 'requirements', group: 'context.md', revision: 0, latest: true, openable: true, readable: null, extraction: 'none', size: 50, mtime: 0 },
-      { name: 'decisions.md', kind: 'decisions', group: 'decisions.md', revision: 0, latest: true, openable: true, readable: null, extraction: 'none', size: 50, mtime: 0 },
-      { name: 'batches.md', kind: 'batches', group: 'batches.md', revision: 0, latest: true, openable: true, readable: null, extraction: 'none', size: 50, mtime: 0 },
+      {
+        name: CARRIER_FILE,
+        kind: 'carrier',
+        group: CARRIER_FILE,
+        revision: 0,
+        latest: true,
+        openable: true,
+        readable: null,
+        extraction: 'none',
+        size: 50,
+        mtime: 0,
+      },
+      {
+        name: CONTEXT_FILE,
+        kind: 'requirements',
+        group: CONTEXT_FILE,
+        revision: 0,
+        latest: true,
+        openable: true,
+        readable: null,
+        extraction: 'none',
+        size: 50,
+        mtime: 0,
+      },
+      {
+        name: DECISIONS_FILE,
+        kind: 'decisions',
+        group: DECISIONS_FILE,
+        revision: 0,
+        latest: true,
+        openable: true,
+        readable: null,
+        extraction: 'none',
+        size: 50,
+        mtime: 0,
+      },
+      {
+        name: BATCHES_FILE,
+        kind: 'batches',
+        group: BATCHES_FILE,
+        revision: 0,
+        latest: true,
+        openable: true,
+        readable: null,
+        extraction: 'none',
+        size: 50,
+        mtime: 0,
+      },
     ],
     counts: {
-      carrier: 1, handoff: 0, requirements: 1, design: 0, plan: 0,
-      batches: 1, decisions: 1, reviews: 0, reports: 0, other: 0,
+      carrier: 1,
+      handoff: 0,
+      requirements: 1,
+      design: 0,
+      plan: 0,
+      batches: 1,
+      decisions: 1,
+      reviews: 0,
+      reports: 0,
+      other: 0,
     },
     decisions: { rows: 12, pendingUser: 2 },
     openQuestions: 3,
@@ -167,15 +225,16 @@ async function setTheme(page: Page, target: CaptureTheme): Promise<void> {
   // A hover tooltip left over from the previous capture can cover the trigger.
   await page.mouse.move(0, 0);
   await page.getByRole('button', { name: 'Change theme' }).click();
-  await page
-    .getByRole('tab', { name: target.category, exact: true })
-    .click();
+  await page.getByRole('tab', { name: target.category, exact: true }).click();
   const tile = target.tile
     ? page.locator(`button.theme-tile[aria-label="${target.tile}"]:visible`)
     : page.locator('button.theme-tile:visible').first();
   await tile.click();
   await page.keyboard.press('Escape');
-  await expect(page.locator('html')).toHaveAttribute('data-theme', target.theme);
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-theme',
+    target.theme,
+  );
 }
 
 /**
@@ -260,7 +319,8 @@ test('captures the TASK card metrics grid at 449px and 290px in four themes', as
       const { ng } = window as unknown as {
         ng?: { getComponent(element: Element): RailBoardHost };
       };
-      if (!ng) throw new Error('Use copy-renderer-dev for Angular component access');
+      if (!ng)
+        throw new Error('Use copy-renderer-dev for Angular component access');
       ng.getComponent(host).tabs.attachSession(args.tabId, args.sessionId);
     },
     { tabId, sessionId: FAKE_SESSION_ID },
@@ -268,13 +328,17 @@ test('captures the TASK card metrics grid at 449px and 290px in four themes', as
 
   // At a wide window the inspector may already be docked; the compact rail's
   // expand button only exists while it is not.
-  const expand = railBoard.locator('[data-inspector-rail] [data-inspector-expand]');
+  const expand = railBoard.locator(
+    '[data-inspector-rail] [data-inspector-expand]',
+  );
   if (await expand.count()) await expand.click();
   const dock = railBoard.locator('[data-inspector-dock]');
   await expect(dock).toBeVisible();
   const section = dock.locator('ptah-inspector-task-section');
   await expect(section).toBeVisible({ timeout: 15_000 });
-  await expect(section.locator('[data-testid="task-stat-pending"]')).toBeVisible({
+  await expect(
+    section.locator('[data-testid="task-stat-pending"]'),
+  ).toBeVisible({
     timeout: 15_000,
   });
   const statsWell = section.locator('.task-stats').locator('..');
@@ -290,7 +354,9 @@ test('captures the TASK card metrics grid at 449px and 290px in four themes', as
       dockWidth += target - measured;
     }
     const containerWidth = await section.evaluate((el) => el.clientWidth);
-    console.log(`task-card width settled: target=${target} container=${containerWidth}`);
+    console.log(
+      `task-card width settled: target=${target} container=${containerWidth}`,
+    );
 
     for (const theme of THEMES) {
       await setTheme(page, theme);
@@ -298,22 +364,26 @@ test('captures the TASK card metrics grid at 449px and 290px in four themes', as
       const measured = await section.evaluate((el) => el.clientWidth);
       const columns = await section
         .locator('.task-stats')
-        .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length);
-      const cells = await section
-        .locator('.task-stat')
-        .evaluateAll((els) =>
-          els.map((el) => {
-            const r = el.getBoundingClientRect();
-            const label = el.querySelector<HTMLElement>('span:nth-child(2)');
-            const value = el.querySelector<HTMLElement>('.tabular-nums');
-            return {
-              x: Math.round(r.left),
-              width: Math.round(r.width),
-              labelHeight: label ? Math.round(label.getBoundingClientRect().height) : null,
-              valueTop: value ? Math.round(value.getBoundingClientRect().top) : null,
-            };
-          }),
+        .evaluate(
+          (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length,
         );
+      const cells = await section.locator('.task-stat').evaluateAll((els) =>
+        els.map((el) => {
+          const r = el.getBoundingClientRect();
+          const label = el.querySelector<HTMLElement>('span:nth-child(2)');
+          const value = el.querySelector<HTMLElement>('.tabular-nums');
+          return {
+            x: Math.round(r.left),
+            width: Math.round(r.width),
+            labelHeight: label
+              ? Math.round(label.getBoundingClientRect().height)
+              : null,
+            valueTop: value
+              ? Math.round(value.getBoundingClientRect().top)
+              : null,
+          };
+        }),
+      );
       console.log(
         `task-card target=${target} container=${measured} columns=${columns} theme=${theme.slug} cells=${JSON.stringify(cells)}`,
       );
