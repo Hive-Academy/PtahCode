@@ -76,7 +76,19 @@ export interface OutputStyleFileTarget {
   readonly workspaceRoot?: string;
 }
 
-export interface SaveOutputStyleParams extends OutputStyleFileTarget {
+/** Lets the caller refuse a write to a file this service resolved. */
+export interface OutputStyleWriteCheck {
+  /**
+   * Called with each file a write would replace, create or remove, before
+   * anything changes on disk. A returned error stops the whole operation.
+   */
+  readonly checkWrite?: (
+    location: OutputStyleFileLocation,
+  ) => Promise<OutputStyleOperationError | null>;
+}
+
+export interface SaveOutputStyleParams
+  extends OutputStyleFileTarget, OutputStyleWriteCheck {
   /** The new frontmatter `name`. Blank or whitespace-only is rejected (Req 3.5). */
   readonly name: string;
   readonly description: string;
@@ -93,12 +105,13 @@ export interface SaveOutputStyleParams extends OutputStyleFileTarget {
   readonly overwrite?: boolean;
 }
 
-export interface DeleteOutputStyleParams extends OutputStyleFileTarget {
+export interface StatOutputStyleParams extends OutputStyleFileTarget {
   /** The frontmatter `name`, never a filename (E1). */
   readonly name: string;
 }
 
-export type StatOutputStyleParams = DeleteOutputStyleParams;
+export interface DeleteOutputStyleParams
+  extends StatOutputStyleParams, OutputStyleWriteCheck {}
 
 export type SaveOutputStyleResult =
   | {
@@ -209,6 +222,9 @@ export class OutputStyleFileWriter {
         );
       }
 
+      const refused = await params.checkWrite?.(existing);
+      if (refused) return { ok: false, error: refused };
+
       const stale = await this.isStale(existing.absolutePath, params, context);
       if (stale) {
         return failure(
@@ -227,6 +243,11 @@ export class OutputStyleFileWriter {
     const renamed = isEdit && originalName !== name;
     const target: OutputStyleFileLocation =
       existing !== undefined && !renamed ? existing : slugged;
+
+    if (target !== existing) {
+      const refused = await params.checkWrite?.(target);
+      if (refused) return { ok: false, error: refused };
+    }
 
     const collides = await this.collides(target, existing, context);
     if (collides && params.overwrite !== true) {
@@ -320,6 +341,9 @@ export class OutputStyleFileWriter {
         `"${name}" was not found in this tier, so there was nothing to delete.`,
       );
     }
+
+    const refused = await params.checkWrite?.(existing);
+    if (refused) return { ok: false, error: refused };
 
     try {
       await this.fs.delete(existing.absolutePath);

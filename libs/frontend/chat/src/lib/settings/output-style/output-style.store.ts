@@ -78,12 +78,7 @@ const PARITY_FAILED =
  * fixed sentence; nothing here guesses the operation from host text (D15).
  */
 export type OutputStyleFailedOperation =
-  | 'list'
-  | 'activate'
-  | 'save'
-  | 'delete'
-  | 'open'
-  | 'copy';
+  'list' | 'activate' | 'save' | 'delete' | 'open' | 'copy';
 
 function parityWarningText(error: OutputStyleOperationError): string {
   if (error.code === 'SETTINGS_MALFORMED') {
@@ -283,7 +278,8 @@ export class OutputStyleStore {
   ): Promise<OutputStyleDetail | null> {
     const result = await this.rpc.call('outputStyle:get', { name, tier });
 
-    if (result.isSuccess()) {
+    // Hidden content arrives as an empty body, which must never be saved back.
+    if (result.isSuccess() && !result.data.style?.contentHidden) {
       return result.data.style;
     }
 

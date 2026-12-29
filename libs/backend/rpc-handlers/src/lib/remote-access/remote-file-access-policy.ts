@@ -168,11 +168,15 @@ export function isRemoteRestrictedPath(
   }
 }
 
+/**
+ * Comparison form of a path for containment, with the same case rule as
+ * `isPathWithinRoots`: only Windows folds case. A macOS volume can be
+ * case-sensitive, and a resolved macOS path already has its on-disk case.
+ * Listed names are matched without regard to case in `restricted`.
+ */
 function canonicalPath(value: string): string {
   const resolved = path.resolve(value);
-  return process.platform === 'win32' || process.platform === 'darwin'
-    ? resolved.toLowerCase()
-    : resolved;
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 function isContainedRelative(relative: string): boolean {
@@ -354,16 +358,6 @@ export async function checkRemoteReadable(
   } catch {
     return { ok: false };
   }
-}
-
-export function withoutRestrictedContent<T>(
-  items: readonly T[],
-  pathOf: (item: T) => string,
-  strip: (item: T) => T,
-): T[] {
-  return items.map((item) =>
-    isRemoteRestrictedPath(pathOf(item)) ? strip(item) : item,
-  );
 }
 
 export async function checkRemoteRoot(

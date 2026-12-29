@@ -1608,3 +1608,233 @@ describe('remote output style roots', () => {
     },
   );
 });
+
+describe('remote writes to output styles', () => {
+  const remoteSource = {
+    kind: 'remote',
+    deviceId: 'device-a',
+    clientId: 'client-a',
+  } as const;
+  const originalHome = process.env['HOME'];
+  const originalUserProfile = process.env['USERPROFILE'];
+  let base: string;
+  let root: string;
+  let directory: string;
+  let h: Harness;
+
+  /** The policy reads the disk, the services read the mock: keep both alike. */
+  async function writeStyle(name: string): Promise<void> {
+    const file = path.join(directory, `${name}.md`);
+    await nodeFs.writeFile(file, styleFile(name));
+    await h.fs.writeFile(file, styleFile(name));
+  }
+
+  function save(params: Record<string, unknown>): Record<string, unknown> {
+    return {
+      workspaceRoot: root,
+      tier: 'project',
+      description: 'Edited.',
+      keepCodingInstructions: true,
+      body: 'Edited body.',
+      ...params,
+    };
+  }
+
+  const stored = (name: string): Promise<string> =>
+    h.fs.readFile(path.join(directory, `${name}.md`));
+
+  beforeEach(async () => {
+    base = await nodeFs.realpath(
+      await nodeFs.mkdtemp(path.join(os.tmpdir(), 'style-write-')),
+    );
+    root = path.join(base, 'workspace');
+    process.env['HOME'] = path.join(base, 'home');
+    process.env['USERPROFILE'] = path.join(base, 'home');
+    directory = path.join(root, '.claude', 'output-styles');
+    await nodeFs.mkdir(directory, { recursive: true });
+    h = makeHarness({ workspaceRoot: root, registeredFolders: [root] });
+    await writeStyle('ordinary');
+    await writeStyle('shared');
+    // A second name for the same file makes its content unavailable remotely.
+    await nodeFs.link(
+      path.join(directory, 'shared.md'),
+      path.join(base, 'second-name.md'),
+    );
+  });
+
+  afterEach(async () => {
+    if (originalHome === undefined) delete process.env['HOME'];
+    else process.env['HOME'] = originalHome;
+    if (originalUserProfile === undefined) delete process.env['USERPROFILE'];
+    else process.env['USERPROFILE'] = originalUserProfile;
+    await nodeFs.rm(base, { recursive: true, force: true });
+  });
+
+  it.each(['outputStyle:list', 'outputStyle:get'] as const)(
+    'returns a hidden entry that cannot be edited and has no stamps for %s',
+    async (method) => {
+      const entryOf = async (name: string) => {
+        const result = await runWithRpcSource(remoteSource, () =>
+          h.call<OutputStyleGetResult | OutputStyleListResult>(method, {
+            workspaceRoot: root,
+            name,
+            tier: 'project',
+          }),
+        );
+        return 'styles' in result
+          ? result.styles.find((style) => style.name === name)
+          : result.style;
+      };
+
+      const hidden = await entryOf('shared');
+      expect(hidden).toMatchObject({
+        contentHidden: true,
+        body: '',
+        editable: false,
+        deletable: false,
+        immutableReason: 'This file is not available on a remote device.',
+      });
+      expect(hidden).not.toHaveProperty('mtime');
+      expect(hidden).not.toHaveProperty('byteLength');
+
+      const ordinary = await entryOf('ordinary');
+      expect(ordinary).toMatchObject({ editable: true, deletable: true });
+      if (method === 'outputStyle:get')
+        expect(ordinary).toHaveProperty('byteLength');
+    },
+  );
+
+  it.each([
+    ['an edit', { name: 'shared', originalName: 'shared' }],
+    ['a confirmed replacement', { name: 'shared', overwrite: true }],
+    [
+      'a rename onto it',
+      { name: 'shared', originalName: 'ordinary', overwrite: true },
+    ],
+    ['a rename of it', { name: 'renamed', originalName: 'shared' }],
+  ])('refuses %s of a hidden style and keeps the file', async (_, params) => {
+    const result = await runWithRpcSource(remoteSource, () =>
+      h.call<OutputStyleSaveResult>('outputStyle:save', save(params)),
+    );
+    expect(result).toEqual({
+      success: false,
+      error: {
+        code: 'IMMUTABLE',
+        message: 'This file is not available on a remote device.',
+      },
+    });
+    expect(await stored('shared')).toBe(styleFile('shared'));
+    expect(await stored('ordinary')).toBe(styleFile('ordinary'));
+    expect(await h.fs.exists(path.join(directory, 'renamed.md'))).toBe(false);
+  });
+
+  it('refuses to delete a hidden style and keeps the file', async () => {
+    const result = await runWithRpcSource(remoteSource, () =>
+      h.call<OutputStyleDeleteResult>('outputStyle:delete', {
+        workspaceRoot: root,
+        name: 'shared',
+        tier: 'project',
+      }),
+    );
+    expect(result).toMatchObject({
+      success: false,
+      clearedActive: false,
+      error: { code: 'IMMUTABLE' },
+    });
+    expect(await stored('shared')).toBe(styleFile('shared'));
+  });
+
+  it.each([
+    ['outputStyle:save', { originalName: 'shared' }],
+    ['outputStyle:delete', {}],
+  ] as const)(
+    '%s checks the chosen file when the active workspace changes meanwhile',
+    async (method, params) => {
+      const other = path.join(base, 'other');
+      const otherStyles = path.join(other, '.claude', 'output-styles');
+      await nodeFs.mkdir(otherStyles, { recursive: true });
+      await nodeFs.writeFile(
+        path.join(otherStyles, 'shared.md'),
+        styleFile('shared'),
+      );
+      h = makeHarness({
+        workspaceRoot: root,
+        registeredFolders: [root, other],
+      });
+      await writeStyle('shared');
+      let active = root;
+      jest
+        .spyOn(h.discovery, 'resolveWorkspaceRoot')
+        .mockImplementation((explicit) => explicit ?? active);
+      const original = h.fs.readFile.getMockImplementation();
+      if (!original) throw new Error('The mock file system has no readFile.');
+      h.fs.readFile.mockImplementation(async (file) => {
+        const content = await original(file);
+        // The writer has chosen its file; now the user opens the other folder.
+        active = other;
+        return content;
+      });
+
+      const result = await runWithRpcSource(remoteSource, () =>
+        h.call<OutputStyleSaveResult | OutputStyleDeleteResult>(
+          method,
+          save({ ...params, name: 'shared', workspaceRoot: undefined }),
+        ),
+      );
+
+      expect(active).toBe(other);
+      expect(result).toMatchObject({
+        success: false,
+        error: { code: 'IMMUTABLE' },
+      });
+      expect(await stored('shared')).toBe(styleFile('shared'));
+    },
+  );
+
+  it('keeps remote edit, create and delete of permitted styles', async () => {
+    const remote = <T>(method: RpcMethodName, params: unknown): Promise<T> =>
+      runWithRpcSource(remoteSource, () => h.call<T>(method, params));
+
+    expect(
+      await remote<OutputStyleSaveResult>(
+        'outputStyle:save',
+        save({ name: 'ordinary', originalName: 'ordinary' }),
+      ),
+    ).toMatchObject({ success: true });
+    expect(await stored('ordinary')).toContain('Edited body.');
+    expect(
+      await remote<OutputStyleSaveResult>(
+        'outputStyle:save',
+        save({ name: 'created' }),
+      ),
+    ).toMatchObject({ success: true });
+    expect(
+      await remote<OutputStyleDeleteResult>('outputStyle:delete', {
+        workspaceRoot: root,
+        name: 'ordinary',
+        tier: 'project',
+      }),
+    ).toMatchObject({ success: true });
+  });
+
+  it('creates the first remote user style when the directory is absent', async () => {
+    const result = await runWithRpcSource(remoteSource, () =>
+      h.call<OutputStyleSaveResult>(
+        'outputStyle:save',
+        save({ tier: 'user', name: 'first' }),
+      ),
+    );
+    expect(result).toMatchObject({ success: true });
+  });
+
+  it('keeps desktop edits of a style with a second name', async () => {
+    const result = await runWithRpcSource({ kind: 'desktop' }, () =>
+      h.call<OutputStyleSaveResult>(
+        'outputStyle:save',
+        save({ name: 'shared', originalName: 'shared' }),
+      ),
+    );
+    expect(result).toMatchObject({ success: true });
+    expect(await stored('shared')).toContain('Edited body.');
+  });
+});

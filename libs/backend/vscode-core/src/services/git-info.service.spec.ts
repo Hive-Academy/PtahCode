@@ -3912,6 +3912,39 @@ describe('GitInfoService literal diff paths', () => {
     ]);
   });
   it.each([
+    ['its own names', 'rename from old b/x.txt\nrename to new b/y.txt', true],
+    ['another name', 'rename from .env\nrename to new b/y.txt', false],
+  ])(
+    'accepts a rename header with a separator in the names only with %s',
+    async (_, renameLines, accepted) => {
+      const originalPath = 'old b/x.txt';
+      const file = 'new b/y.txt';
+      queueSpawn([
+        ...[originalPath, file].flatMap((name) => [
+          { stdout: 'blob', exitCode: 0 },
+          { stdout: 'blob', exitCode: 0 },
+          { stdout: `${name}\0`, exitCode: 0 },
+        ]),
+        { stdout: `R090\0${originalPath}\0${file}\0`, exitCode: 0 },
+        { stdout: 'a'.repeat(40), exitCode: 0 },
+        { stdout: 'example-head', exitCode: 0 },
+        { stdout: 'example-index', exitCode: 0 },
+        {
+          stdout: `diff --git a/${originalPath} b/${file}\n${renameLines}\n`,
+          exitCode: 0,
+        },
+      ]);
+      const result = new GitInfoService(makeLogger() as never).diffFile(
+        '/fake/workspace',
+        { path: file, originalPath, comparison: 'staged' },
+        makeFileReader({}),
+        options,
+      );
+      if (accepted) await expect(result).resolves.toHaveProperty('patch');
+      else await expect(result).rejects.toThrow('File is not available.');
+    },
+  );
+  it.each([
     'diff --git a/other.md b/other.md',
     'diff --git "a/other.md" "b/other.md"',
     'diff --git "a/notes.md" "b/other.md"',
@@ -3941,7 +3974,7 @@ describe('GitInfoService literal diff paths', () => {
       ),
     ).rejects.toThrow();
   });
-  it.each(['café.txt', 'app/[id]/page.tsx'])(
+  it.each(['café.txt', 'app/[id]/page.tsx', 'x b/y.txt', 'b/a b/b/c.txt'])(
     'returns the literal diff for %s with core.quotePath=false',
     async (file) => {
       queueSpawn([
