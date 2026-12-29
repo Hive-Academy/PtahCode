@@ -485,6 +485,18 @@ describe('OutputStyleRpcHandlers', () => {
       const corrupt = await call<OutputStyleListResult>('outputStyle:list', {});
       expect(corrupt.visualReports).toEqual({ enabled: false });
     });
+
+    it('carries the visual reports switch for a remote caller too', async () => {
+      const { call, settings } = makeHarness();
+      settings.data[VISUAL_REPORTS_KEY] = true;
+
+      const remote = await runWithRpcSource(
+        { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+        () => call<OutputStyleListResult>('outputStyle:list', {}),
+      );
+
+      expect(remote.visualReports).toEqual({ enabled: true });
+    });
   });
 
   describe('outputStyle:setVisualReports', () => {

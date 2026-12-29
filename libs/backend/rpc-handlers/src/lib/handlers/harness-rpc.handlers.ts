@@ -30,11 +30,17 @@
 
 import { findOpenWorkspaceRoot } from '../utils/workspace-authorization';
 import { existsSync, readFileSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { injectable, inject, DependencyContainer } from 'tsyringe';
 import { z } from 'zod';
-import { Logger, RpcHandler, TOKENS } from '@ptah-extension/vscode-core';
+import {
+  Logger,
+  RpcHandler,
+  RpcUserError,
+  TOKENS,
+} from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
 import {
@@ -56,9 +62,24 @@ import {
   type IFileSystemProvider,
 } from '@ptah-extension/platform-core';
 import {
+  SKILL_DRAFT_CHANGED_ERROR_MESSAGE,
+  SKILL_DRAFT_NOT_FOUND_ERROR_MESSAGE,
+  SkillDraftRefusalError,
+  SkillDraftsBusyError,
+  SkillDraftStore,
+  checkSkillDraftConflict,
+  computeSkillDraftContentHash,
   readProjectState,
+  sameCanonicalWorkspacePath,
   seedProjectStateFile,
+  writeHarnessSkillSource,
+  type WriteHarnessSkillSourceResult,
 } from '@ptah-extension/vscode-lm-tools';
+import type { UserLayerMirrorService } from '@ptah-extension/agent-generation';
+import {
+  USER_LAYER_MIRROR_SERVICE_TOKEN,
+  resolveSkillsRoot,
+} from '@ptah-extension/skill-synthesis';
 import {
   buildBlueprintSeedState,
   buildSeedProjectState,
@@ -80,6 +101,13 @@ import type {
   HarnessSearchSkillsResponse,
   HarnessCreateSkillParams,
   HarnessCreateSkillResponse,
+  HarnessSkillDraftAcceptParams,
+  HarnessSkillDraftAcceptResponse,
+  HarnessSkillDraftDiscardParams,
+  HarnessSkillDraftDiscardResponse,
+  HarnessSkillDraftListParams,
+  HarnessSkillDraftListResponse,
+  HarnessSkillDraftView,
   HarnessDiscoverMcpParams,
   HarnessDiscoverMcpResponse,
   HarnessGeneratePromptParams,
@@ -128,11 +156,24 @@ import type {
   StackProfileId,
   ToolchainProbeResult,
 } from '@ptah-extension/shared';
-import { resolveStackProfileForPlatform } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  revealHiddenCharacters,
+  resolveStackProfileForPlatform,
+} from '@ptah-extension/shared';
 import type { ProjectState } from '@ptah-extension/shared';
 
 const SkillProjectionManifestSchema = z.object({
   entries: z.record(z.string(), z.object({ source: z.string() })),
+});
+
+const HarnessSkillDraftListParamsSchema = z.strictObject({});
+const HarnessSkillDraftAcceptParamsSchema = z.strictObject({
+  draftId: z.string().min(1),
+  contentHash: z.string().min(1),
+});
+const HarnessSkillDraftDiscardParamsSchema = z.strictObject({
+  draftId: z.string().min(1),
 });
 
 class AuthoredSkillProjectionError extends Error {
@@ -175,6 +216,7 @@ import type { HarnessSkillGenerationService } from '../harness/ai/harness-skill-
 import type { HarnessDocumentGenerationService } from '../harness/ai/harness-document-generation.service';
 import type { HarnessPromptBuilderService } from '../harness/config/harness-prompt-builder.service';
 import type { HarnessConfigStore } from '../harness/config/harness-config-store.service';
+import { currentRpcSource } from '../remote-access';
 import type { HarnessAgentFileWriterService } from '../harness/config/harness-agent-file-writer.service';
 import type { HarnessWorkflowPromptService } from '../harness/ai/harness-workflow-prompt.service';
 import type { HarnessFsService } from '../harness/io/harness-fs.service';
@@ -237,6 +279,9 @@ export class HarnessRpcHandlers {
     'harness:suggest-config',
     'harness:search-skills',
     'harness:create-skill',
+    'harness:skill-drafts-list',
+    'harness:skill-draft-accept',
+    'harness:skill-draft-discard',
     'harness:discover-mcp',
     'harness:generate-prompt',
     'harness:generate-claude-md',
@@ -325,6 +370,8 @@ export class HarnessRpcHandlers {
     private readonly platformInfo: IPlatformInfo,
   ) {}
 
+  private readonly skillDraftStore = new SkillDraftStore();
+
   /**
    * Shared error funnel for every harness RPC method.
    *
@@ -348,6 +395,12 @@ export class HarnessRpcHandlers {
         this.logger.debug(`RPC: ${method} success`);
         return result;
       } catch (error) {
+        if (error instanceof RpcUserError) {
+          this.logger.debug(
+            `RPC: ${method} returned user error (${error.errorCode})`,
+          );
+          throw error;
+        }
         const err = error instanceof Error ? error : new Error(String(error));
         this.logger.error(`RPC: ${method} failed`, err);
         this.sentryService.captureException(err, {
@@ -518,6 +571,9 @@ export class HarnessRpcHandlers {
     this.registerSuggestConfig();
     this.registerSearchSkills();
     this.registerCreateSkill();
+    this.registerSkillDraftsList();
+    this.registerSkillDraftAccept();
+    this.registerSkillDraftDiscard();
     this.registerDiscoverMcp();
     this.registerGeneratePrompt();
     this.registerGenerateClaudeMd();
@@ -670,6 +726,366 @@ export class HarnessRpcHandlers {
           );
         }
         return result;
+      },
+    );
+  }
+
+  private broadcastSkillDraftsChanged(draftId: string): void {
+    let messenger: {
+      broadcastMessage?: (type: string, payload: unknown) => Promise<void>;
+    } | null;
+    try {
+      messenger = this.container?.resolve(TOKENS.WEBVIEW_MANAGER) ?? null;
+    } catch {
+      // degradation-audit: optional-capability - a host without a webview
+      // manager has no Skills page to refresh; the draft change is stored.
+      return;
+    }
+    if (!messenger || typeof messenger.broadcastMessage !== 'function') {
+      return;
+    }
+    void messenger
+      .broadcastMessage(MESSAGE_TYPES.HARNESS_SKILL_DRAFTS_CHANGED, {
+        draftId,
+      })
+      .catch((error: unknown) => {
+        this.logger.debug('[harness] skill-drafts-changed broadcast failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }
+
+  private async mirrorUserScopeSkillPlugin(
+    pluginDir: string,
+  ): Promise<{ ok: boolean; message?: string }> {
+    let mirror: UserLayerMirrorService | null;
+    try {
+      mirror =
+        this.container?.resolve<UserLayerMirrorService>(
+          USER_LAYER_MIRROR_SERVICE_TOKEN,
+        ) ?? null;
+    } catch {
+      // degradation-audit: optional-capability - hosts without the user
+      // layer mirror keep the skill in the plugin directory only.
+      return { ok: true };
+    }
+    if (!mirror || typeof mirror.mirrorAll !== 'function') {
+      return { ok: true };
+    }
+    try {
+      const result = await mirror.mirrorAll({
+        pluginPaths: [],
+        harnessPluginRoots: [pluginDir],
+        synthesizedSkillsRoot: resolveSkillsRoot(this.workspaceProvider),
+      });
+      const failures = result
+        ? (result.errors ?? 0) + (result.retiredSkills?.errors ?? 0)
+        : 0;
+      if (failures > 0) {
+        const message = `User-layer skill copy failed (${failures} error${failures === 1 ? '' : 's'}).`;
+        this.logger.warn(
+          `RPC: harness:skill-draft-accept mirrored user-layer clone with errors: ${message}`,
+        );
+        return { ok: false, message };
+      }
+      return { ok: true };
+    } catch (error: unknown) {
+      // degradation-audit: reported - user-layer mirror failure is logged and
+      // surfaced in the accept response projection notice.
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `RPC: harness:skill-draft-accept mirrored no user-layer clone: ${message}`,
+      );
+      return { ok: false, message };
+    }
+  }
+
+  /**
+   * The remote gate marks the three skill draft methods host-only; this check
+   * holds on its own if that gate is ever bypassed. Only a remote source is
+   * refused, so the desktop and the in-process CLI transport keep working.
+   */
+  private assertNotRemoteSkillDraftCaller(): void {
+    if (currentRpcSource().kind === 'remote') {
+      throw new RpcUserError(
+        'Skill drafts are managed on the desktop only.',
+        'REMOTE_FORBIDDEN',
+      );
+    }
+  }
+
+  /** An expected wait for another Ptah window is a user message, not a fault. */
+  private mapSkillDraftsBusy(error: unknown): unknown {
+    return error instanceof SkillDraftsBusyError
+      ? new RpcUserError(error.message, 'SKILL_DRAFTS_BUSY')
+      : error;
+  }
+
+  private registerSkillDraftsList(): void {
+    this.wire<HarnessSkillDraftListParams, HarnessSkillDraftListResponse>(
+      'harness:skill-drafts-list',
+      'registerSkillDraftsList',
+      async (params) => {
+        this.assertNotRemoteSkillDraftCaller();
+        HarnessSkillDraftListParamsSchema.parse(params ?? {});
+        const currentWorkspaceRoot =
+          this.workspaceProvider.getWorkspaceRoot() ?? null;
+        const records = await this.skillDraftStore.list(currentWorkspaceRoot);
+        const drafts: HarnessSkillDraftView[] = records.map((record) => ({
+          draftId: record.draftId,
+          skillId: record.skillId,
+          name: record.name,
+          description: record.description,
+          scope: record.scope,
+          workspaceRoot: record.workspaceRoot,
+          workspaceName: record.workspaceRoot
+            ? basename(record.workspaceRoot)
+            : null,
+          destinationPath: record.destinationPath,
+          allowedTools: record.allowedTools,
+          content: record.content,
+          contentHash: record.contentHash,
+          hiddenCharacters: revealHiddenCharacters(record.content).hidden,
+          proposedBy: record.proposedBy,
+          createdAt: record.createdAt,
+          conflict: checkSkillDraftConflict(record, currentWorkspaceRoot),
+        }));
+        return { drafts };
+      },
+    );
+  }
+
+  private registerSkillDraftAccept(): void {
+    this.wire<HarnessSkillDraftAcceptParams, HarnessSkillDraftAcceptResponse>(
+      'harness:skill-draft-accept',
+      'registerSkillDraftAccept',
+      async (params) => {
+        this.assertNotRemoteSkillDraftCaller();
+        const parsed = HarnessSkillDraftAcceptParamsSchema.parse(params);
+        try {
+          return await this.acceptSkillDraft(parsed);
+        } catch (error: unknown) {
+          throw this.mapSkillDraftsBusy(error);
+        }
+      },
+    );
+  }
+
+  /**
+   * Host-side accept flow for a pending agent skill draft.
+   * Holds the per-drafts-dir lock across read, hash check, workspace check,
+   * SKILL.md exclusive write, and draft deletion, then broadcasts and runs
+   * native projection after releasing the lock.
+   */
+  private async acceptSkillDraft(
+    params: HarnessSkillDraftAcceptParams,
+  ): Promise<HarnessSkillDraftAcceptResponse> {
+    const currentWorkspaceRoot =
+      this.workspaceProvider.getWorkspaceRoot() ?? null;
+
+    const { draft, written } = await this.skillDraftStore.acceptExclusive(
+      params.draftId,
+      async (loadedDraft, discardDraft) => {
+        if (!loadedDraft) {
+          throw new RpcUserError(
+            SKILL_DRAFT_NOT_FOUND_ERROR_MESSAGE,
+            'SKILL_DRAFT_NOT_FOUND',
+          );
+        }
+
+        const recomputedHash = computeSkillDraftContentHash({
+          scope: loadedDraft.scope,
+          workspaceRoot: loadedDraft.workspaceRoot,
+          destinationPath: loadedDraft.destinationPath,
+          skillId: loadedDraft.skillId,
+          name: loadedDraft.name,
+          description: loadedDraft.description,
+          allowedTools: loadedDraft.allowedTools,
+          content: loadedDraft.content,
+        });
+        if (
+          recomputedHash !== loadedDraft.contentHash ||
+          recomputedHash !== params.contentHash
+        ) {
+          throw new RpcUserError(
+            SKILL_DRAFT_CHANGED_ERROR_MESSAGE,
+            'SKILL_DRAFT_CHANGED',
+          );
+        }
+
+        if (loadedDraft.scope === 'workspace') {
+          if (
+            !currentWorkspaceRoot ||
+            currentWorkspaceRoot.trim().length === 0
+          ) {
+            throw new RpcUserError(
+              'No workspace folder is currently open for this workspace-scoped draft.',
+              'SKILL_DRAFT_WORKSPACE_MISMATCH',
+            );
+          }
+          if (
+            !loadedDraft.workspaceRoot ||
+            !existsSync(loadedDraft.workspaceRoot)
+          ) {
+            throw new RpcUserError(
+              'The workspace folder for this draft no longer exists.',
+              'SKILL_DRAFT_WORKSPACE_MISMATCH',
+            );
+          }
+          let actualWorkspaceRealpath: string;
+          let currentWorkspaceRealpath: string;
+          try {
+            actualWorkspaceRealpath = await realpath(loadedDraft.workspaceRoot);
+            currentWorkspaceRealpath = await realpath(currentWorkspaceRoot);
+          } catch {
+            throw new RpcUserError(
+              'Could not resolve the workspace folder for this draft.',
+              'SKILL_DRAFT_WORKSPACE_MISMATCH',
+            );
+          }
+          if (
+            !sameCanonicalWorkspacePath(
+              actualWorkspaceRealpath,
+              loadedDraft.workspaceRoot,
+            ) ||
+            !sameCanonicalWorkspacePath(
+              currentWorkspaceRealpath,
+              loadedDraft.workspaceRoot,
+            )
+          ) {
+            throw new RpcUserError(
+              'This draft belongs to a different workspace than the one currently open.',
+              'SKILL_DRAFT_WORKSPACE_MISMATCH',
+            );
+          }
+        }
+
+        let writtenResult: WriteHarnessSkillSourceResult;
+        try {
+          writtenResult = await writeHarnessSkillSource(loadedDraft, {
+            currentWorkspaceRoot,
+          });
+        } catch (error: unknown) {
+          if (error instanceof SkillDraftRefusalError) {
+            throw new RpcUserError(error.message, error.errorCode);
+          }
+          throw error;
+        }
+
+        try {
+          await discardDraft();
+        } catch (cleanupError: unknown) {
+          this.logger.warn(
+            '[harness] Skill accepted, but draft cleanup failed.',
+            {
+              draftId: loadedDraft.draftId,
+              error:
+                cleanupError instanceof Error
+                  ? cleanupError.message
+                  : String(cleanupError),
+            },
+          );
+        }
+        return { draft: loadedDraft, written: writtenResult };
+      },
+    );
+
+    this.broadcastSkillDraftsChanged(draft.draftId);
+
+    let mirrorOutcome: { ok: boolean; message?: string } | undefined;
+    if (draft.scope === 'user') {
+      mirrorOutcome = await this.mirrorUserScopeSkillPlugin(written.pluginDir);
+    }
+
+    const projectionWorkspaceRoot =
+      draft.scope === 'workspace' ? draft.workspaceRoot : currentWorkspaceRoot;
+
+    let projection: { ok: boolean; message?: string } | undefined;
+
+    if (projectionWorkspaceRoot) {
+      try {
+        const report = await this.harnessPropagation.propagateWithReport(
+          projectionWorkspaceRoot,
+          'harness:skill-draft-accept',
+        );
+        this.assertCreatedSkillProjection(
+          report,
+          draft.skillId,
+          written.skillMdPath,
+        );
+        // The projection passes only when the user layer was refreshed, which
+        // copies the skill again; a failed earlier mirror is repaired by it.
+        projection = { ok: true };
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn(
+          'RPC: harness:skill-draft-accept wrote SKILL.md but projection failed',
+          {
+            draftId: draft.draftId,
+            skillId: draft.skillId,
+            error: message,
+          },
+        );
+        projection = {
+          ok: false,
+          message:
+            mirrorOutcome && !mirrorOutcome.ok && mirrorOutcome.message
+              ? `${mirrorOutcome.message}; ${message}`
+              : message,
+        };
+      }
+    } else {
+      if (mirrorOutcome && !mirrorOutcome.ok) {
+        projection = mirrorOutcome;
+      }
+      this.logger.info(
+        'RPC: harness:skill-draft-accept — no workspace open, wrote user-scope skill source and skipped workspace projection',
+        {
+          draftId: draft.draftId,
+          skillId: draft.skillId,
+          skillPath: written.skillMdPath,
+        },
+      );
+    }
+
+    return {
+      skillId: draft.skillId,
+      skillPath: written.skillMdPath,
+      scope: draft.scope,
+      ...(projection !== undefined ? { projection } : {}),
+    };
+  }
+
+  private registerSkillDraftDiscard(): void {
+    this.wire<HarnessSkillDraftDiscardParams, HarnessSkillDraftDiscardResponse>(
+      'harness:skill-draft-discard',
+      'registerSkillDraftDiscard',
+      async (params) => {
+        this.assertNotRemoteSkillDraftCaller();
+        const { draftId } = HarnessSkillDraftDiscardParamsSchema.parse(params);
+        let discarded: boolean;
+        try {
+          discarded = await this.skillDraftStore.discard(draftId);
+        } catch (error: unknown) {
+          const busy = this.mapSkillDraftsBusy(error);
+          if (busy !== error) {
+            throw busy;
+          }
+          // The store error names a file in the drafts folder; the user gets
+          // fixed text and the log keeps the detail.
+          this.logger.warn('[harness] Skill draft discard failed.', {
+            draftId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          throw new RpcUserError(
+            'Ptah could not remove this draft. Close any program that uses the Ptah skill drafts folder, then try again.',
+            'SKILL_DRAFT_DISCARD_FAILED',
+          );
+        }
+        if (discarded) {
+          this.broadcastSkillDraftsChanged(draftId);
+        }
+        return { discarded };
       },
     );
   }
@@ -1024,7 +1440,10 @@ export class HarnessRpcHandlers {
         await this.pluginLoader.getEffectivePluginConfig(normalizedRoot);
       const effectiveSkills = new Set(
         this.pluginLoader
-          .discoverSkillsForPlugins(effective.overlayPluginPaths, normalizedRoot)
+          .discoverSkillsForPlugins(
+            effective.overlayPluginPaths,
+            normalizedRoot,
+          )
           .map((skill) => skill.descriptorId),
       );
       const disabled = new Set(effective.config.disabledSkillIds);
@@ -1157,7 +1576,9 @@ export class HarnessRpcHandlers {
         const workspaceRoot =
           pinnedFolder ?? this.workspaceProvider.getWorkspaceRoot();
         const config =
-          await this.pluginLoader.getWorkspacePluginConfigForWrite(workspaceRoot);
+          await this.pluginLoader.getWorkspacePluginConfigForWrite(
+            workspaceRoot,
+          );
         const effectiveConfig =
           await this.pluginLoader.getEffectivePluginConfig(workspaceRoot);
         const disabledPlugins = new Set(
@@ -1439,7 +1860,10 @@ export class HarnessRpcHandlers {
       const separator = current === '' || current.endsWith('\n') ? '' : eol;
       const tempPath = join(workspaceRoot, `.gitignore.${randomUUID()}.tmp`);
       const requireDirectory = async () => {
-        if ((await this.fileSystem.lstat(workspaceRoot)).type !== FileType.Directory)
+        if (
+          (await this.fileSystem.lstat(workspaceRoot)).type !==
+          FileType.Directory
+        )
           throw new Error('workspace root is not a real directory');
       };
       await requireDirectory();
@@ -1454,8 +1878,11 @@ export class HarnessRpcHandlers {
         await requireDirectory();
         await this.fileSystem.rename(tempPath, gitignorePath);
       } catch (error: unknown) {
-        const collision = typeof error === 'object' && error !== null &&
-          'code' in error && error.code === 'EEXIST';
+        const collision =
+          typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          error.code === 'EEXIST';
         if (tempCreated || !collision) {
           if (await this.fileSystem.exists(tempPath)) {
             await requireDirectory();
