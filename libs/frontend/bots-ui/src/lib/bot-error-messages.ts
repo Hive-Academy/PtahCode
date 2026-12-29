@@ -74,6 +74,11 @@ const RUN_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   SESSION_ENDED:
     'The session ended before this turn finished. Retry the message.',
   SEND_TIMEOUT: 'The request timed out. Retry the message.',
+  AUTH_REQUIRED: 'Sign in to the provider, then retry the message.',
+  MODEL_NOT_AVAILABLE:
+    'The requested model is unavailable. Choose another model for this bot.',
+  PROVIDER_MISMATCH:
+    "The bot's provider does not match the workspace's active provider. Change the bot's provider, then retry.",
   PROVIDER_SESSION_UNAVAILABLE:
     'The provider session is unavailable. Retry the message.',
   PROVIDER_SESSION_BUSY: 'The provider session is busy. Retry the message.',

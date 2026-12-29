@@ -21,6 +21,18 @@ describe('botRunErrorMessage', () => {
     );
   });
 
+  it('explains sign-in, model and provider failures the host records', () => {
+    expect(botRunErrorMessage('AUTH_REQUIRED')).toBe(
+      'Sign in to the provider, then retry the message.',
+    );
+    expect(botRunErrorMessage('MODEL_NOT_AVAILABLE')).toBe(
+      'The requested model is unavailable. Choose another model for this bot.',
+    );
+    expect(botRunErrorMessage('PROVIDER_MISMATCH: text')).toContain(
+      'does not match the workspace',
+    );
+  });
+
   it('keeps the host restart line', () => {
     expect(botRunErrorMessage('HOST_RESTARTED')).toBe(
       'Host restarted while this turn was running.',
