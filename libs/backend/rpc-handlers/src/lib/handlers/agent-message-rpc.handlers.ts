@@ -6,6 +6,7 @@ import {
   LANE_TURN_MAX_FILES,
   LANE_TURN_MAX_IMAGES,
   MAX_IMAGE_SIZE_BYTES,
+  isBase64Text,
   type AgentDeliveryReceipt,
   type AgentGetLaneComposerOptionsResult,
   type AgentGetQueuedMessageBodyResult,
@@ -49,13 +50,14 @@ const turnSetting = z
   .refine((value) => value.trim() === value);
 /** Base64 text of one image at most `MAX_IMAGE_SIZE_BYTES` decoded. */
 const MAX_IMAGE_BASE64_CHARS = Math.ceil((MAX_IMAGE_SIZE_BYTES * 4) / 3);
+/** `abort`: zod v4 still runs later checks after a failed `max`; an oversize string must not reach the scan. */
 const imageSchema = z
   .object({
     data: z
       .string()
       .min(1)
-      .max(MAX_IMAGE_BASE64_CHARS)
-      .regex(/^[A-Za-z0-9+/]+={0,2}$/),
+      .max(MAX_IMAGE_BASE64_CHARS, { abort: true })
+      .refine((data) => isBase64Text(data, { requireData: true })),
     mediaType: z
       .string()
       .max(100)

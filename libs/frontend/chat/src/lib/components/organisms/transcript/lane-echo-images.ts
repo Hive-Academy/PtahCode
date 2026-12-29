@@ -1,6 +1,7 @@
-import type {
-  CliOutputSegment,
-  InlineImageAttachment,
+import {
+  isBase64Text,
+  type CliOutputSegment,
+  type InlineImageAttachment,
 } from '@ptah-extension/shared';
 
 /** One image the user sent with a lane message, ready for an `<img>`. */
@@ -17,7 +18,6 @@ const ECHO_IMAGE_TYPES: ReadonlySet<string> = new Set([
   'image/gif',
   'image/webp',
 ]);
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 /** Thumbnails drawn per message; the rest are counted in the last thumbnail's label. */
 export const MAX_ECHO_IMAGES = 6;
 
@@ -39,8 +39,7 @@ function toEchoImages(
       typeof image?.data === 'string' &&
       typeof image.mediaType === 'string' &&
       ECHO_IMAGE_TYPES.has(image.mediaType.toLowerCase()) &&
-      image.data.length > 0 &&
-      BASE64.test(image.data),
+      isBase64Text(image.data, { requireData: true }),
   );
   const shown = usable.slice(0, MAX_ECHO_IMAGES);
   return shown.map((image, index) => ({

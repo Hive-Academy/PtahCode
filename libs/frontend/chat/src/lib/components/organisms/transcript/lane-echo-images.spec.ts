@@ -42,6 +42,24 @@ describe('laneEchoImages', () => {
     expect(map.size).toBe(0);
   });
 
+  it('checks 7,000,000-character data without throwing', () => {
+    const valid = 'A'.repeat(7_000_000);
+    const map = laneEchoImages([
+      {
+        type: 'user',
+        content: 'big',
+        sentAt: 3,
+        images: [
+          { data: valid, mediaType: 'image/png' },
+          { data: 'A'.repeat(6_999_999) + '!', mediaType: 'image/png' },
+        ],
+      },
+    ]);
+    expect(echoImagesFor(map, 3, 'big')).toEqual([
+      { src: `data:image/png;base64,${valid}`, alt: 'Image 1 of 1 you sent' },
+    ]);
+  });
+
   it('caps the thumbnails and says how many are not shown', () => {
     const images = Array.from({ length: MAX_ECHO_IMAGES + 2 }, () => png);
     const shown = echoImagesFor(

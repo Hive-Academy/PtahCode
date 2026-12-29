@@ -251,10 +251,32 @@ function isBase64Envelope(value: unknown): value is { $base64: string } {
     Object.keys(value).length === 1 &&
     '$base64' in value &&
     typeof value.$base64 === 'string' &&
-    /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-      value.$base64,
-    )
+    isWholeQuadBase64(value.$base64)
   );
+}
+
+/**
+ * Canonical base64 in whole quads with at most two trailing '=', checked
+ * without a regex: an anchored pattern overflows the regexp stack on a
+ * multi-megabyte value. Kept local because scripts/export-skill-pipeline-archive.ts
+ * loads this file through ts-node, which does not resolve workspace aliases.
+ */
+function isWholeQuadBase64(text: string): boolean {
+  if (text.length % 4 !== 0) return false;
+  let end = text.length;
+  if (end > 0 && text.charCodeAt(end - 1) === 61) end--;
+  if (end > 0 && text.charCodeAt(end - 1) === 61) end--;
+  for (let index = 0; index < end; index++) {
+    const code = text.charCodeAt(index);
+    const isAlphabet =
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57) ||
+      code === 43 ||
+      code === 47;
+    if (!isAlphabet) return false;
+  }
+  return true;
 }
 
 /** Re-read the receipt and every archived file before destructive migration. */

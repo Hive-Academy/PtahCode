@@ -10,6 +10,7 @@ import type {
 } from '@ptah-extension/cli-agent-runtime';
 import {
   AgentId,
+  isBase64Text,
   type AgentDeliveryReceipt,
   type ParentDeliveryView,
 } from '@ptah-extension/shared';
@@ -26,6 +27,13 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   ParentDeliveryDrainerService: class ParentDeliveryDrainerService {},
   LaneCompletionNotifier: class LaneCompletionNotifier {},
 }));
+// The real check, observed: an oversize image must never reach it.
+jest.mock('@ptah-extension/shared', () => {
+  const actual = jest.requireActual<typeof import('@ptah-extension/shared')>(
+    '@ptah-extension/shared',
+  );
+  return { ...actual, isBase64Text: jest.fn(actual.isBase64Text) };
+});
 
 const AGENT_ID = '11111111-2222-4333-8444-555555555555';
 const MESSAGE_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -638,19 +646,46 @@ describe('AgentMessageRpcHandlers', () => {
       expect(coordinator.send).not.toHaveBeenCalled();
     });
 
-    it('rejects an image larger than MAX_IMAGE_SIZE_BYTES once decoded', async () => {
+    it.each([
+      [
+        'just over the cap',
+        'A'.repeat(Math.ceil((5 * 1024 * 1024 * 4) / 3) + 4),
+      ],
+      ['7,000,000 valid characters', 'A'.repeat(7_000_000)],
+      [
+        '7,000,000 characters invalid at the last one',
+        'A'.repeat(6_999_999) + '!',
+      ],
+    ])(
+      'rejects an image larger than MAX_IMAGE_SIZE_BYTES once decoded (%s) before the base64 check',
+      async (_label, data) => {
+        const { coordinator, call } = setup();
+        jest.mocked(isBase64Text).mockClear();
+        const result = await call('agent:sendMessage', {
+          agentId: AGENT_ID,
+          message: 'x',
+          turn: { images: [{ data, mediaType: 'image/png' }] },
+        });
+        expect(result).toMatchObject({
+          success: false,
+          errorCode: 'INVALID_PARAMS',
+        });
+        expect(isBase64Text).not.toHaveBeenCalled();
+        expect(coordinator.send).not.toHaveBeenCalled();
+      },
+    );
+
+    it('accepts base64 image text of exactly the size cap', async () => {
       const { coordinator, call } = setup();
-      const data = 'A'.repeat(Math.ceil((5 * 1024 * 1024 * 4) / 3) + 4);
+      const data = 'A'.repeat(Math.ceil((5 * 1024 * 1024 * 4) / 3));
       const result = await call('agent:sendMessage', {
         agentId: AGENT_ID,
         message: 'x',
         turn: { images: [{ data, mediaType: 'image/png' }] },
       });
-      expect(result).toMatchObject({
-        success: false,
-        errorCode: 'INVALID_PARAMS',
-      });
-      expect(coordinator.send).not.toHaveBeenCalled();
+      expect(result.success).toBe(true);
+      expect(isBase64Text).toHaveBeenCalledWith(data, { requireData: true });
+      expect(coordinator.send).toHaveBeenCalled();
     });
 
     it('returns the held turn with the queued body', async () => {

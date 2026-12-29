@@ -287,3 +287,73 @@ maybe('skill pipeline archive', () => {
     ).toBeUndefined();
   });
 });
+
+describe('decodeSkillPipelineArchiveRow', () => {
+  it('decodes only canonical whole-quad base64 envelopes', () => {
+    expect(decodeSkillPipelineArchiveRow({ a: { $base64: 'AQID' } }).a).toEqual(
+      Buffer.from([1, 2, 3]),
+    );
+    expect(decodeSkillPipelineArchiveRow({ a: { $base64: 'AQ==' } }).a).toEqual(
+      Buffer.from([1]),
+    );
+    expect(decodeSkillPipelineArchiveRow({ a: { $base64: '' } }).a).toEqual(
+      Buffer.alloc(0),
+    );
+    for (const text of ['AQI', 'A===', '====', 'AQ=D', 'AQI-', 'AQ I']) {
+      expect(decodeSkillPipelineArchiveRow({ a: { $base64: text } }).a).toEqual(
+        { $base64: text },
+      );
+    }
+  });
+
+  it('accepts exactly the strings the former whole-quad pattern accepted', () => {
+    const former =
+      /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+    const decodes = (text: string): boolean =>
+      Buffer.isBuffer(
+        decodeSkillPipelineArchiveRow({ a: { $base64: text } }).a,
+      );
+    const alphabet = ['A', 'z', '9', '+', '/', '=', '-', '_', ' ', 'é'];
+    let texts = [''];
+    for (let length = 0; length <= 5; length++) {
+      for (const text of texts) {
+        expect({ text, decoded: decodes(text) }).toEqual({
+          text,
+          decoded: former.test(text),
+        });
+      }
+      if (length < 5) {
+        texts = texts.flatMap((text) => alphabet.map((char) => text + char));
+      }
+    }
+    // Every code unit 0-255 in each position of a second quad and next to
+    // the padding, so each bound of the alphabet ranges is tested.
+    for (let code = 0; code <= 255; code++) {
+      const char = String.fromCharCode(code);
+      for (const text of [
+        `AAAA${char}AAA`,
+        `AAAAA${char}AA`,
+        `AAAAAA${char}A`,
+        `AAAAAAA${char}`,
+        `AAAAAA${char}=`,
+        `AAAAA${char}==`,
+      ]) {
+        expect({ text, decoded: decodes(text) }).toEqual({
+          text,
+          decoded: former.test(text),
+        });
+      }
+    }
+  });
+
+  it('checks a 7,000,000-character envelope without a stack overflow', () => {
+    const valid = 'A'.repeat(7_000_000);
+    const invalid = `${'A'.repeat(6_999_999)}!`;
+    expect(
+      decodeSkillPipelineArchiveRow({ a: { $base64: valid } }).a,
+    ).toBeInstanceOf(Buffer);
+    expect(
+      decodeSkillPipelineArchiveRow({ a: { $base64: invalid } }).a,
+    ).toEqual({ $base64: invalid });
+  });
+});
