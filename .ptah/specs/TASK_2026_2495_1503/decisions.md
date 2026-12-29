@@ -4,7 +4,7 @@ Each decision lists the options, the evidence, and whether it is reversible.
 
 ## 1. Phase 1 is the local-config import; claude.ai connectors are a follow-up
 
-- **Decision**: this PR imports servers from CLI config files. claude.ai account
+- **Decision**: this change imports servers from CLI config files. claude.ai account
   connectors stay out.
 - **Options**: (a) also map account connectors to public endpoints and run a
   second OAuth sign-in; (b) leave them out and record the follow-up.
@@ -14,13 +14,13 @@ Each decision lists the options, the evidence, and whether it is reversible.
   unverified contract.
 - **Reversible**: yes, it is purely additive later.
 
-## 2. Secrets: one encrypted envelope per server key, referenced from the intent
+## 2. Secrets: one encrypted envelope per record, referenced from the intent
 
 - **Decision**: a literal header/env value is stored in the host's encrypted
-  secret slots under `mcp.import.<serverKey>` (JSON `{env, header}`) and the
+  secret slots (one per record, see #7; JSON `{env, header}`) and the
   intent holds `ptah-secret:<kind>.<name>` instead. The gateway resolves the
   reference for INTENT origins only, from the envelope of that intent's own
-  server key. An unresolved reference skips the server, like an unset variable.
+  server key and scope (#7). An unresolved reference skips the server, like an unset variable.
 - **Options**: (a) leave secrets in the intent file (today's install path);
   (b) `${VAR}` placeholders that expand from the host env; (c) the envelope +
   reference above.
@@ -31,20 +31,25 @@ Each decision lists the options, the evidence, and whether it is reversible.
   `NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES`), so a write ends no session; and it
   keeps the trust boundary: a repository file or another server's intent cannot
   name its way to a stored value because the gateway asks for exactly
-  `mcp.import.<own serverKey>`.
+  the slot of its own record (#7).
 - **Also decided**: `mcpApprovalNeeded` now returns true for a config carrying a
-  secret reference, so an AGENT-recorded intent with one is `pending` until the
-  user allows it. Without that, an agent could record a request that pulls a
+  secret reference, so an agent-recorded or imported intent with one is
+  `pending` until the user allows it (#13). Without that, an agent could record a request that pulls a
   stored credential.
 - **Reversible**: yes for the storage format (a migration could rewrite the
   references), no for the principle that a secret never lands in the plain file.
 
-## 3. `${VAR}` values stay references, literal values become stored secrets
+## 3. A `${VAR}` value is not imported; a literal value becomes a stored secret
 
-- **Decision**: a value containing `${...}` is left as written (the gateway already
-  expands it from the process env); a literal non-empty value is stored.
-- **Evidence**: `GatewayServerSources` expands `${VAR}`/`${VAR:-default}` for
-  intents today; storing a frozen copy would change what a user's config means.
+- **Decision**: an entry that names a variable in its command, arguments, URL,
+  env values or header values is listed with the `host-variable` blocker. This
+  covers `${VAR}`, `${VAR:-default}`, Cursor's `${env:NAME}` and Codex's
+  `bearer_token_env_var`. Every literal, non-empty env or header value goes to
+  the encrypted slot.
+- **Evidence**: the entry was written for the environment of another program.
+  Whether the variable is set in the Ptah process says nothing about that, and
+  expanding it would hand a value of this process to a config the user did not
+  write in Ptah. The scan therefore reads no process variable for an entry.
 - **Reversible**: yes.
 
 ## 4. Named Claude config dirs: default file + `CLAUDE_CONFIG_DIR` + passed dirs
@@ -72,8 +77,10 @@ Each decision lists the options, the evidence, and whether it is reversible.
   not serve it, so an inventory match must not disable the tick. Conversely, an
   argument bump is the same server with a new version: with the strict identity
   a re-scan would report it `new` and Import would create `name-claude`, so the
-  state uses the command only. A different command or URL is a different server
-  sharing the name, and gets a suffixed key instead of overwriting.
+  state uses the command only. A `changed` row cannot be ticked and the import
+  refuses it: a record the user has, and may have approved, is not replaced by
+  another tool's file. The user removes the record first. A different command
+  or URL is a different server sharing the name, and gets a suffixed key.
 - **Reversible**: yes, it is one pure function each.
 
 ## 6. Import scope and targets
@@ -87,24 +94,34 @@ Each decision lists the options, the evidence, and whether it is reversible.
   gateway ignores targets when serving.
 - **Reversible**: yes.
 
-## 7. One envelope per server key, not per scope bucket
+## 7. One envelope per server key and scope bucket
 
-- **Decision**: the secret envelope is keyed by server key only, so a global and
-  a workspace intent of the same key share it; the last import wins.
-- **Evidence**: the intent store keeps config per scope bucket, but the gateway
-  resolves references with the server key alone, and a second slot for the scope
-  would have to be encoded in the reference itself. Two scopes of one key are
-  the same server in practice, and re-importing is the refresh path.
-- **Reversible**: yes, the reference syntax has room for a scope segment.
+- **Decision**: the secret slot is `mcp.import.global.<serverKey>` or
+  `mcp.import.workspace.<workspaceKey>.<serverKey>`. A workspace record reads
+  its own envelope over the global one of the same key.
+- **Evidence**: the intent store keeps a config per bucket, so two workspaces
+  can hold the same key with different credentials. The reference in the intent
+  names no slot; the gateway takes the bucket from the intent it serves.
+- **Write path**: only the protected write of the host's secret storage. A host
+  without it cannot keep an imported secret, so that entry fails and the others
+  go on.
+- **Reversible**: yes.
 
-## 8. Only env and header values are moved
+## 8. A secret in the command line or URL blocks the entry
 
-- **Decision**: a literal secret inside an argument (`--token=...`) or a URL
-  query stays as written; the row shows the argument as the stdio prompt
-  already does.
-- **Evidence**: the issue names "header/env secrets". Extracting from args would
-  need per-argument parsing with no reliable rule, and the approval prompt has
-  always shown arguments.
+- **Decision**: env and header values move to the encrypted slot. An entry whose
+  command, arguments or URL look like they hold a credential gets the
+  `secret-value` blocker. The rules are in `import/secret-shapes.ts`: URL
+  userinfo, parameters and flags with a credential name, header arguments, known
+  token prefixes, and long generated-looking strings (24 characters or more that
+  keep switching between character classes, and UUIDs).
+- **Display**: a row shows the command, arguments and URL as written, with only
+  the secret-looking part masked, and the names of env and header values. The
+  mask and the blocker come from the same function, so they always agree.
+- **Evidence**: an argument has no name the gateway could resolve a reference
+  for, and the intent file is plain JSON. A wrong hit costs the user one manual
+  add; a miss would store the value in plain text. Package versions, long paths,
+  pinned digests and Docker's `-e NAME` are covered by the spec as no hits.
 - **Reversible**: yes.
 
 ## 9. Re-scan hides already imported rows by default
@@ -133,26 +150,6 @@ Each decision lists the options, the evidence, and whether it is reversible.
   to Phase 2.
 - **Reversible**: yes.
 
-## Visual check
-
-- **Required** for the renderer change, under the verify lock, both themes.
-- **Outcome**: ran in Electron. `node scripts/verify.mjs --exec --task
-marketplace-import-visual -- npx playwright test --config=apps/ptah-electron-e2e/playwright.config.ts
-apps/ptah-electron-e2e/src/specs/marketplace/mcp-import.spec.ts` passed (1 test,
-  about 9 s) against the built app (`nx run ptah-electron:build-dev` and
-  `copy-renderer-dev` under the lock). The new spec
-  (`apps/ptah-electron-e2e/src/specs/marketplace/mcp-import.spec.ts`) drives the
-  real renderer through the fake RPC bridge: it scans, checks the transport,
-  duplicate and blocker rows, ticks one row, imports it, asserts the host
-  received `{ids, scope}` only, and captures the section in `ptah-glass` (idle
-  and scanned) and `anubis-light` (scanned). The PNGs are under
-  `.ptah/specs/TASK_2026_2495_1503/visual/` (git ignored).
-- One earlier run failed before the section's switch rendered: the harness
-  answered the page's own `mcpDirectory:listInstalled` with `{}`, and the
-  installed-slice computed threw during change detection. The spec now mocks
-  those reads with valid shapes; this was a harness fixture gap, not an app
-  defect.
-
 ## 12. A separate handler class for the import RPC methods
 
 - **Decision**: `McpDirectoryImportRpcHandlers` owns the two methods; the
@@ -165,34 +162,89 @@ apps/ptah-electron-e2e/src/specs/marketplace/mcp-import.spec.ts` passed (1 test,
   split is by responsibility, not size alone.
 - **Reversible**: yes, the methods could move back.
 
-## Review round (CodeRabbit on PR #1897)
+## 13. An imported server waits for approval
 
-Thirteen findings; all thirteen were confirmed against the code and fixed. The
-ones that changed a documented decision above:
+- **Decision**: an import records `provenance: 'imported'`. An stdio command, and
+  a remote server with a stored credential, are `pending` until the user allows
+  them in the Installed tab. A remote URL with neither is served at once.
+- **Evidence**: `mcpApprovalNeeded` already decides this for agent records, and
+  the gateway already skips a record that is not approved. The user ticks an
+  entry another program wrote, which is not the same as typing a command.
+- **Consequence for agents**: an agent-recorded remote config that carries a
+  `ptah-secret:` reference also waits for approval (#2).
+- **Reversible**: yes.
 
-- **Envelope identity now includes the bucket** (supersedes #7's "one envelope
-  per server key, last import wins"). `HarnessMcpIntent` carries `scope` and
-  `workspaceKey`, and a workspace envelope reads over the global one of the
-  same key. Two workspaces that import `api` with different credentials keep
-  their own: the gateway resolves with the intent's own bucket. The merged
-  intent (global and local buckets served alike) resolves as the workspace
-  bucket, with the global envelope as a fallback.
-- **Mixed literal/template values are stored whole** (supersedes #8's "only env
-  and header values" limit for templates). `Bearer sk-live-${TOKEN}` goes to the
-  envelope; the gateway resolves the reference before it expands variables, so
-  the dynamic part still expands and the literal part never reaches the intent
-  file.
-- **Codex's native `http_headers` table is read** (harness facet), beside the
-  `headers` table Ptah's marker blocks write. A native Codex server would
-  otherwise import unauthenticated.
-- **The import writes through `storeProtected` when the host offers it**, so a
-  machine without OS encryption refuses the credential instead of storing it
-  with the plaintext fallback; a host whose secret storage has no protected
-  path keeps the ordinary write.
-- **The selection is bounded at 200 ids** (`MCP_IMPORT_MAX_SERVERS`, shared by
-  the RPC schema and the section), and the section says so instead of sending a
-  request the host rejects.
-- The import now restores the previous envelope when the intent write fails,
-  refuses a reference it cannot resolve, contains one entry's failure, reuses
-  the key an earlier import allocated (by its registry name), and reloads the
-  capability snapshot after a successful import.
+## 14. The scan reads files up to 1 MiB, the Claude state file up to 8 MiB
+
+- **Decision**: a config file over 1 MiB gets the source status `error` with the
+  copy "This file is too large to read." and no servers. The scan does not open
+  it. A path that is no regular file is not opened either.
+- **One exception**: `.claude.json`, in the home or in a Claude config dir, can
+  have up to 8 MiB. The scan builds only its server maps (`mcpServers`, and
+  `mcpServers` and `disabledMcpServers` of each project). It passes over all
+  other values without parsing them.
+- **Evidence**: a server list is a few KB, but `.claude.json` also holds the
+  state of that CLI and can grow to some MB. A limit of 1 MiB there would hide
+  real servers.
+- **Consequence**: a mistake inside an unrelated value of `.claude.json` does
+  not stop the scan. A file whose structure does not close is an `error`.
+- **Reversible**: yes, two constants.
+
+## 15. Rules for stored secrets and foreign files
+
+- **Envelope lifetime**: uninstalling a server deletes the stored secrets of
+  exactly that record. When they cannot be deleted, the server stays installed
+  and the user can try again. Promoting a workspace server to global copies the
+  envelope to the global slot first, then promotes the record, then deletes the
+  workspace slot; a failed copy promotes nothing.
+- **References in foreign files**: a `ptah-secret:` value in the config file of
+  another program is data, never a reference. It is stored as a literal value
+  in the slot of its own record. Only the import creates references.
+- **Slots are replaced**: an import replaces the slot of its record and does
+  not merge with older values.
+- **Reserved keys**: the names `__proto__`, `constructor` and `prototype` are
+  listed but cannot be imported, because they can change the objects that hold
+  the parsed entries.
+- **Failed writes**: when the intent write fails, the import restores the
+  previous envelope.
+- **One entry at a time**: the failure of one entry does not stop the others.
+- **Other installs**: only the import creates stored-value references. Any other
+  install whose config holds one is refused and nothing is saved.
+- **Uninstall of two records**: each target reports what is left, and a running
+  session hears about a removed record at once.
+- **Storage id**: the id of a workspace server's stored values holds a hash of
+  the workspace, not its path.
+- **Known limits**: when an ordinary install overwrites an imported record, the
+  old stored value stays in its slot until that server is uninstalled. An id has
+  at most 512 characters, and the path of the config file is part of it. An
+  entry with a longer id is listed but cannot be selected.
+- **Reversible**: yes, but each rule protects a stored credential or a record.
+
+## 16. Bounds and completeness of the scan and the import
+
+- **Codex headers**: the scan reads the native `http_headers` table of Codex and
+  the `headers` table that Ptah's marker blocks use. Without the first one, a
+  native Codex server would be imported without its credentials.
+- **Codex parsing**: the scan time is linear in the file size, also when a
+  statement is not terminated.
+- **Request limit**: one import carries at most 200 ids
+  (`MCP_IMPORT_MAX_SERVERS`, shared by the RPC schema and the section). The
+  section tells the user about the limit and does not send a larger request.
+- **After an import**: the section reloads the installed list and the capability
+  snapshot, so the new server has its session toggle at once.
+- **Reversible**: yes.
+
+## 17. Visual check
+
+- **Required** for the renderer change, in Electron, under the verify lock, in
+  both themes.
+- **Scenario**: `apps/ptah-electron-e2e/src/specs/marketplace/mcp-import.spec.ts`
+  uses the real host. `HOME`, `USERPROFILE`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
+  point to a temporary home with sample config files, so the scan and the import
+  never touch the home of the person who runs it.
+- **Coverage**: it scans, checks the transport, duplicate and blocker rows and
+  the masking, imports one local command, and checks the approval text, the Ptah
+  record and that the servers in the CLI file did not change.
+- **Images**: the section in `anubis` and `anubis-light` for the idle, scanned
+  and imported states, written with `testInfo.outputPath`.
+- **State**: the scenario has not run on this head yet.

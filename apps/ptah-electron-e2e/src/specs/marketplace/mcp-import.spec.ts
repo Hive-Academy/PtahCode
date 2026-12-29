@@ -1,5 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+  MCP_IMPORT_BLOCKER_COPY,
+  MCP_IMPORT_MASK,
+} from '@ptah-extension/shared';
 import { attachAppLogsOnFailure } from '../../support/attach-app-logs';
 import { setTheme } from '../../support/axe';
 import { launchPtah } from '../../support/electron-launcher';
@@ -22,15 +26,25 @@ import {
  */
 
 const SECRET = 'SECRET_VALUE_123';
+/** Not secret-looking, yet an environment value is never shown either. */
+const ENV_VALUE = 'env-value-not-shown';
 
-/** Sample servers. The commands name no real program, so nothing can start. */
+/**
+ * Sample servers. The commands name no real program, so nothing can start.
+ * `has-secret` and `needs-token` are the two blocked cases. The others hold no
+ * environment or header value: importing one would need the secret store of the
+ * operating system, which a headless runner may not have.
+ */
 const CLAUDE_SERVERS = {
-  acme: { command: 'ptah-e2e-no-such-command', args: ['acme'] },
+  acme: {
+    command: 'ptah-e2e-no-such-command',
+    args: ['serve', '--mode', 'read only'],
+  },
   docs: { type: 'http', url: 'http://127.0.0.1:9/docs' },
   'has-secret': {
     command: 'ptah-e2e-no-such-command',
     args: [`--token=${SECRET}`],
-    env: { ACME_TOKEN: SECRET },
+    env: { ACME_TOKEN: SECRET, ACME_REGION: ENV_VALUE },
   },
   'needs-token': {
     type: 'http',
@@ -121,6 +135,10 @@ test.describe('Marketplace MCP import (issue #1503)', () => {
       .click();
 
     const section = page.locator('[data-testid="mcp-import-section"]');
+    const startTheme =
+      (await page.locator('html').getAttribute('data-theme-mode')) === 'light'
+        ? 'light'
+        : 'dark';
     const capture = async (state: string): Promise<void> => {
       for (const theme of ['light', 'dark'] as const) {
         await setTheme(page, theme);
@@ -128,11 +146,16 @@ test.describe('Marketplace MCP import (issue #1503)', () => {
           path: testInfo.outputPath(`import-${state}-${theme}.png`),
         });
       }
+      // Later steps run in the mode the app started in.
+      await setTheme(page, startTheme);
     };
 
     // Idle first: nothing is read before the user asks.
     const scanButton = section.locator('[data-testid="mcp-import-scan"]');
-    await expect(scanButton).toBeVisible();
+    await expect(scanButton).toHaveText('Scan your CLIs');
+    await expect(section.locator('[data-testid="mcp-import-row"]')).toHaveCount(
+      0,
+    );
     await capture('idle');
     await scanButton.click();
 
@@ -152,16 +175,37 @@ test.describe('Marketplace MCP import (issue #1503)', () => {
     await expect(
       claudeRow('docs').locator('[data-testid="mcp-import-duplicate"]'),
     ).toContainText('Already in Ptah: docs');
-    await expect(claudeRow('has-secret')).toBeVisible();
 
-    // A blocked row says which variable is missing and cannot be ticked.
-    const blocked = claudeRow('needs-token');
+    // Each row shows what would run, and names without values.
     await expect(
-      blocked.locator('[data-testid="mcp-import-blocker-row"]'),
-    ).toContainText('PTAH_E2E_MISSING_TOKEN');
+      claudeRow('acme').locator('[data-testid="mcp-import-endpoint"]'),
+    ).toHaveText('ptah-e2e-no-such-command serve --mode "read only"');
     await expect(
-      blocked.locator('[data-testid="mcp-import-check"]'),
-    ).toBeDisabled();
+      claudeRow('has-secret').locator('[data-testid="mcp-import-env-names"]'),
+    ).toContainText('ACME_TOKEN, ACME_REGION');
+    await expect(
+      claudeRow('docs').locator('[data-testid="mcp-import-endpoint"]'),
+    ).toHaveText('http://127.0.0.1:9/docs');
+    await expect(
+      claudeRow('has-secret').locator('[data-testid="mcp-import-endpoint"]'),
+    ).toContainText(MCP_IMPORT_MASK);
+
+    // A blocked row says why in fixed copy and cannot be ticked.
+    for (const [serverKey, code] of [
+      ['has-secret', 'secret-value'],
+      ['needs-token', 'host-variable'],
+    ] as const) {
+      const blocked = claudeRow(serverKey);
+      await expect(
+        blocked.locator('[data-testid="mcp-import-blocker"]'),
+      ).toHaveText(MCP_IMPORT_BLOCKER_COPY[code]);
+      await expect(
+        blocked.locator('[data-testid="mcp-import-check"]'),
+      ).toBeDisabled();
+    }
+    await expect(
+      section.locator('[data-testid="mcp-import-approval-hint"]'),
+    ).toBeVisible();
 
     // Every scanned file is inside the temporary home.
     const scannedPaths = await section
@@ -171,14 +215,32 @@ test.describe('Marketplace MCP import (issue #1503)', () => {
     for (const scanned of scannedPaths) {
       expect(scanned.trim().startsWith(home)).toBe(true);
     }
-    expect(await section.innerHTML()).not.toContain(SECRET);
+    const markup = await section.innerHTML();
+    expect(markup).not.toContain(SECRET);
+    expect(markup).not.toContain(ENV_VALUE);
     await capture('scanned');
+
+    // Select all leaves the blocked rows unticked.
+    await section.locator('[data-testid="mcp-import-select-all"]').click();
+    await expect(
+      claudeRow('acme').locator('[data-testid="mcp-import-check"]'),
+    ).toBeChecked();
+    for (const serverKey of ['has-secret', 'needs-token']) {
+      await expect(
+        claudeRow(serverKey).locator('[data-testid="mcp-import-check"]'),
+      ).not.toBeChecked();
+    }
+    await section.locator('[data-testid="mcp-import-clear"]').click();
 
     await claudeRow('acme').locator('[data-testid="mcp-import-check"]').click();
     await section.locator('[data-testid="mcp-import-import"]').click();
     await expect(
       section.locator('[data-testid="mcp-import-outcome"]'),
     ).toHaveText('1 imported');
+    // A local command is recorded, but not served before the user approves it.
+    await expect(
+      section.locator('[data-testid="mcp-import-outcome-approval"]'),
+    ).toBeVisible();
     // The re-scan reports only what is new, so the imported row leaves.
     await expect(claudeRow('acme')).toHaveCount(0);
     await capture('imported');

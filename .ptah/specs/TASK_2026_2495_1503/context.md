@@ -16,14 +16,17 @@ An "Import from your CLIs" section in the Marketplace:
 
 1. **Scan** every installed provider's MCP config (read only). List each server
    with its source file, transport, a duplicate badge when Ptah already serves the
-   same URL or the same command and args, and any blocker (an unset `${VAR}`, an
-   unsupported transport).
+   same URL or the same command and args, and any blocker: a reference to a variable
+   (every `${...}` form is a `host-variable` blocker), a secret in the command or
+   URL, an unsupported transport or setting, or a server turned off in its CLI.
 2. **Import** the ticked servers as Ptah install intents
    (`~/.ptah/mcp-installed.json`), global or workspace scope. Header/env secrets
-   go to Ptah's secret store, never to the plain intent file. A stdio import is
-   the user's explicit click, so it is recorded as a user install and needs no
-   pending approval.
+   go to Ptah's secret store, never to the plain intent file. An import
+   is recorded with provenance `imported`. A stdio command, and a server that
+   holds a stored secret, stay `pending` and are not served until the user
+   approves them in the Installed tab.
 3. **Re-scan, not two-way sync**: Re-scan marks servers that are new or changed.
+   A changed server cannot be ticked: the user removes the Ptah record first.
    Ptah never writes back into a native CLI config. Imported entries are owned by
    Ptah afterwards (toggle/remove in the Installed tab).
 
@@ -32,12 +35,12 @@ An "Import from your CLIs" section in the Marketplace:
 - Config scanners for Claude (default + named config dirs), Codex, agy/Gemini,
   Copilot and Cursor, with source/transport/duplicate/blocker data.
 - Intent and secret plumbing: import records `McpIntentStore` intents with
-  `provenance: 'user'`; header/env values that are literal secrets are stored in
+  `provenance: 'imported'`; literal, non-empty header/env values are stored in
   the encrypted secret store and referenced from the intent by
   `ptah-secret:<kind>.<name>`; the gateway resolves those references for intent
   origins only.
 - Two RPC methods, `mcpDirectory:scanImportSources` and
-  `mcpDirectory:importCliServers`, owned by `McpDirectoryRpcHandlers`.
+  `mcpDirectory:importCliServers`, owned by `McpDirectoryImportRpcHandlers`.
 - The Marketplace Import section on the installed MCP servers page.
 - Focused specs.
 
@@ -50,18 +53,20 @@ An "Import from your CLIs" section in the Marketplace:
 - Enumerating every named Claude account config dir from the provider-account
   store: Phase 1 reads the default `~/.claude.json` plus the dirs the host env
   names (`CLAUDE_CONFIG_DIR`) and any dir a caller passes.
-- A user approval prompt for agent-installed stdio intents: imports are user
-  installs and need none; the general prompt remains its own follow-up (#1500).
+- A new approval prompt: imports use the approval that the Installed tab already
+  has for agent-recorded servers.
 
 ## Acceptance criteria
 
 - The Marketplace shows an Import section listing servers found in each
   installed CLI's config, with source, transport, duplicate and blocker info.
-- Importing records Ptah intents; the gateway serves them in main chat, cron runs
+- Importing records Ptah intents; once approved where approval is needed, the
+  gateway serves them in main chat, cron runs
   and every CLI lane (a live check per provider cannot be done here — unit-level
   evidence instead).
 - No native CLI config file is written or changed.
 - Secrets are stored in Ptah's secret store.
 - Re-scan reports only new or changed servers; running Import twice creates no
   duplicates.
-- Stdio imports require the explicit user click and are not started before it.
+- Stdio imports require the explicit user click. They, and servers with a stored
+  secret, are not started or served before the user approves them.

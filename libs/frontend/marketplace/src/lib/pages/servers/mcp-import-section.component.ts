@@ -13,16 +13,19 @@ import {
   PtahSkeletonComponent,
 } from '@ptah-extension/ui';
 import {
+  MCP_IMPORT_ALREADY_RECORDED_COPY,
   MCP_IMPORT_CALL_FAILURE_COPY,
   MCP_IMPORT_MAX_SERVERS,
   MCP_IMPORT_PROVIDER_LABELS,
   type CapabilityScope,
   type McpImportCandidate,
+  type McpImportDisplay,
   type McpImportProviderId,
   type McpImportSourceStatus,
 } from '@ptah-extension/shared';
 
 import {
+  importNeedsApproval,
   McpImportStore,
   type McpImportOutcome,
 } from '../../data/mcp-import.store';
@@ -45,21 +48,33 @@ const STATE_LABELS: Readonly<
 };
 
 /**
+ * Quotes a part that is empty or has a space or a quote, and escapes quotes and
+ * backslashes inside it, so the shown line splits into arguments one way only.
+ */
+function quotePart(part: string): string {
+  return part === '' || /[\s"]/.test(part)
+    ? `"${part.replace(/["\\]/g, '\\$&')}"`
+    : part;
+}
+
+/**
  * McpImportSectionComponent — "Import from your CLIs" on the Installed MCP
  * servers page (GitHub issue #1503).
  *
  * Scan reads the MCP config files of Claude Code, Codex, Antigravity (agy),
- * Copilot and Cursor. Each found server is listed with its source file, its
- * transport, a duplicate badge when Ptah already serves the same URL or the
- * same command and args, and any blocker. The user ticks servers, chooses a
- * scope and presses Import; the host records Ptah intents so the gateway
- * serves them to every session and CLI lane.
+ * Copilot and Cursor, and only runs when the user asks for it. Each found
+ * server is listed with its source file, its transport, what it would run (the
+ * command and arguments, or the address), a duplicate badge when Ptah already
+ * serves the same URL or the same command and args, and any blocker. The user
+ * ticks servers, chooses a scope and presses Import; the host records Ptah
+ * intents so the gateway serves them to every session and CLI lane.
  *
  * Nothing here writes a native CLI config: the scan is read only, and the
  * import writes Ptah's own intent store and secret store.
  *
- * SECURITY: the rows render names only. The host masks every environment and
- * header value of a found server, and this component prints no config value.
+ * SECURITY: the rows print {@link McpImportDisplay} and nothing else of a
+ * config. It carries environment and header NAMES without values, and the host
+ * has already masked each part of the command or address that looks secret.
  */
 @Component({
   selector: 'ptah-mcp-import-section',
@@ -105,23 +120,28 @@ const STATE_LABELS: Readonly<
             [disabled]="store.importing()"
             (click)="startScan()"
           >
-            {{ store.refreshing() ? 'Scanning…' : 'Re-scan' }}
+            {{ store.refreshing() ? 'Scanning…' : 'Scan again' }}
           </button>
         }
       </div>
 
       @switch (store.state()) {
         @case ('idle') {
-          <button
-            type="button"
-            ptahButton
-            variant="primary"
-            size="sm"
-            data-testid="mcp-import-scan"
-            (click)="startScan()"
-          >
-            Scan for servers
-          </button>
+          <div class="space-y-2" data-testid="mcp-import-idle">
+            <p class="text-xs text-base-content">
+              Ptah reads no config file until you scan.
+            </p>
+            <button
+              type="button"
+              ptahButton
+              variant="primary"
+              size="sm"
+              data-testid="mcp-import-scan"
+              (click)="startScan()"
+            >
+              Scan your CLIs
+            </button>
+          </div>
         }
         @case ('loading') {
           <div
@@ -221,6 +241,7 @@ const STATE_LABELS: Readonly<
                       data-testid="mcp-import-check"
                       [checked]="store.selected().has(row.id)"
                       [disabled]="!row.selectable"
+                      [attr.aria-describedby]="'mcp-import-display-' + $index"
                       (change)="onToggle(row.id, $event)"
                     />
                     <span class="min-w-0 space-y-1">
@@ -262,6 +283,22 @@ const STATE_LABELS: Readonly<
                         >{{ providerLabel(row.provider) }} ·
                         {{ row.configPath }}</span
                       >
+                      @if (row.state === 'changed') {
+                        <span
+                          class="flex items-start gap-1.5 text-xs text-base-content"
+                        >
+                          <lucide-angular
+                            [img]="WarningIcon"
+                            class="mt-px h-3.5 w-3.5 shrink-0 text-warning"
+                            aria-hidden="true"
+                          />
+                          <span
+                            class="min-w-0 break-words"
+                            data-testid="mcp-import-changed-reason"
+                            >{{ changedText }}</span
+                          >
+                        </span>
+                      }
                       @for (blocker of row.blockers; track blocker.code) {
                         <span
                           class="flex items-start gap-1.5 text-xs text-base-content"
@@ -272,20 +309,49 @@ const STATE_LABELS: Readonly<
                             class="mt-px h-3.5 w-3.5 shrink-0 text-warning"
                             aria-hidden="true"
                           />
-                          <span class="min-w-0 break-words">
-                            <span data-testid="mcp-import-blocker">{{
-                              blocker.message
-                            }}</span>
-                            @if (blocker.variables?.length) {
-                              <span data-testid="mcp-import-blocker-variables">
-                                ({{ blocker.variables?.join(', ') }})</span
-                              >
-                            }
-                          </span>
+                          <span
+                            class="min-w-0 break-words"
+                            data-testid="mcp-import-blocker"
+                            >{{ blocker.message }}</span
+                          >
                         </span>
                       }
                     </span>
                   </label>
+                  <!-- Outside the label, so selecting the text ticks nothing. -->
+                  <div
+                    class="mt-1.5 space-y-1 pl-6 text-xs text-base-content-muted"
+                    [id]="'mcp-import-display-' + $index"
+                    data-testid="mcp-import-display"
+                  >
+                    @if (endpointText(row.display); as endpoint) {
+                      <!-- Scrolls when very long: nothing is cut off unseen. -->
+                      <code
+                        class="block max-h-32 overflow-y-auto whitespace-pre-wrap break-all rounded bg-base-200/60 px-2 py-1 font-mono text-xs text-base-content"
+                        data-testid="mcp-import-endpoint"
+                        >{{ endpoint }}</code
+                      >
+                    }
+                    @if (row.display.envNames.length > 0) {
+                      <p class="break-words" data-testid="mcp-import-env-names">
+                        Environment variables:
+                        <span class="break-all font-mono text-base-content">{{
+                          row.display.envNames.join(', ')
+                        }}</span>
+                      </p>
+                    }
+                    @if (row.display.headerNames.length > 0) {
+                      <p
+                        class="break-words"
+                        data-testid="mcp-import-header-names"
+                      >
+                        Headers:
+                        <span class="break-all font-mono text-base-content">{{
+                          row.display.headerNames.join(', ')
+                        }}</span>
+                      </p>
+                    }
+                  </div>
                 </li>
               }
             </ul>
@@ -298,7 +364,7 @@ const STATE_LABELS: Readonly<
                 ptahButton
                 size="xs"
                 data-testid="mcp-import-select-all"
-                [disabled]="store.selectableVisible().length === 0"
+                [disabled]="store.bulkSelectable().length === 0"
                 (click)="store.selectAllVisible()"
               >
                 Select all
@@ -400,17 +466,41 @@ const STATE_LABELS: Readonly<
                     : 'Import selected (' + store.selected().size + ')'
                 }}
               </button>
+              @if (hasApprovalRows()) {
+                <p
+                  class="min-w-0 text-xs text-base-content-muted"
+                  data-testid="mcp-import-approval-hint"
+                >
+                  Local commands and servers with stored secrets are not served
+                  until you approve them in the Installed tab.
+                </p>
+              }
             </div>
           }
 
-          @if (store.outcome(); as outcome) {
-            <div class="space-y-1.5" role="status">
+          <!-- Always in the DOM, so a screen reader announces the result. -->
+          <div
+            class="space-y-1.5"
+            [class.sr-only]="store.outcome() === null"
+            role="status"
+            data-testid="mcp-import-outcome-status"
+          >
+            @if (store.outcome(); as outcome) {
               <p
                 class="text-xs text-base-content"
                 data-testid="mcp-import-outcome"
               >
                 {{ outcomeText(outcome) }}
               </p>
+              @if (outcome.waitsForApproval) {
+                <p
+                  class="text-xs text-base-content"
+                  data-testid="mcp-import-outcome-approval"
+                >
+                  Local commands and servers with stored secrets wait for your
+                  approval in the Installed tab before they start.
+                </p>
+              }
               @if (outcome.issues.length > 0) {
                 <ul class="space-y-1" aria-label="Servers not imported">
                   @for (issue of outcome.issues; track issue.id) {
@@ -431,8 +521,8 @@ const STATE_LABELS: Readonly<
                   }
                 </ul>
               }
-            </div>
-          }
+            }
+          </div>
 
           @if (store.error(); as message) {
             <p
@@ -452,6 +542,8 @@ export class McpImportSectionComponent {
   protected readonly store = inject(McpImportStore);
   protected readonly WarningIcon = TriangleAlert;
   protected readonly noWorkspaceText = MCP_IMPORT_CALL_FAILURE_COPY.noWorkspace;
+  /** Why a changed row has no tick: Ptah's own record comes first. */
+  protected readonly changedText = MCP_IMPORT_ALREADY_RECORDED_COPY;
   /** What the user picked; {@link scope} is what an import uses. */
   protected readonly chosenScope = signal<CapabilityScope>('workspace');
   /** Where an import goes; forced to global while no folder is open. */
@@ -472,6 +564,10 @@ export class McpImportSectionComponent {
       return 'No MCP servers found in the config files of your CLIs.';
     return 'Nothing new to import.';
   });
+
+  protected readonly hasApprovalRows = computed((): boolean =>
+    this.store.candidates().some(importNeedsApproval),
+  );
 
   protected readonly summary = computed((): string => {
     const rows = this.store.candidates();
@@ -530,6 +626,15 @@ export class McpImportSectionComponent {
 
   protected providerLabel(provider: McpImportProviderId): string {
     return MCP_IMPORT_PROVIDER_LABELS[provider];
+  }
+
+  /** The command line or the address, as the host prepared it for display. */
+  protected endpointText(display: McpImportDisplay): string {
+    if (display.url !== undefined) return display.url;
+    return [display.command, ...(display.args ?? [])]
+      .filter((part) => part !== undefined)
+      .map(quotePart)
+      .join(' ');
   }
 
   protected transportLabel(transport: McpImportCandidate['transport']): string {

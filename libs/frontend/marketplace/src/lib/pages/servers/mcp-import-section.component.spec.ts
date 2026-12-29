@@ -19,7 +19,10 @@ import {
 } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import {
+  MCP_IMPORT_ALREADY_RECORDED_COPY,
+  MCP_IMPORT_BLOCKER_COPY,
   MCP_IMPORT_CALL_FAILURE_COPY,
+  MCP_IMPORT_MASK,
   MCP_IMPORT_MAX_SERVERS,
   type McpImportCandidate,
   type McpImportScanResult,
@@ -52,7 +55,7 @@ const candidate = (
   sourceId: 'claude:/home/me/.claude.json',
   configPath: '/home/me/.claude.json',
   transport: 'stdio',
-  config: { type: 'stdio', command: 'npx', env: { ACME_TOKEN: '' } },
+  display: { command: 'npx', envNames: ['ACME_TOKEN'], headerNames: [] },
   state: 'new',
   duplicatesOf: [],
   blockers: [],
@@ -207,14 +210,16 @@ describe('McpImportSectionComponent', () => {
         sourceId: 'codex:/home/me/.codex/config.toml',
         configPath: '/home/me/.codex/config.toml',
         transport: 'http',
-        config: { type: 'http', url: 'https://blocked.example.com/mcp' },
+        display: {
+          url: 'https://blocked.example.com/mcp',
+          envNames: [],
+          headerNames: ['Authorization'],
+        },
         selectable: false,
         blockers: [
           {
-            code: 'unset-env',
-            message:
-              'Uses environment variables that are not set on this computer.',
-            variables: ['MISSING_TOKEN'],
+            code: 'host-variable',
+            message: MCP_IMPORT_BLOCKER_COPY['host-variable'],
           },
         ],
       }),
@@ -224,8 +229,14 @@ describe('McpImportSectionComponent', () => {
     expect(
       calls.some((call) => call.method === 'mcpDirectory:scanImportSources'),
     ).toBe(false);
+    expect(textsOf('mcp-import-scan')).toEqual(['Scan your CLIs']);
+    expect(button('mcp-import-rescan')).toBe(null);
 
     await scan();
+    expect(
+      calls.filter((call) => call.method === 'mcpDirectory:scanImportSources'),
+    ).toHaveLength(1);
+    expect(textsOf('mcp-import-rescan')).toEqual(['Scan again']);
 
     expect(rows()).toHaveLength(2);
     expect(textsOf('mcp-import-transport')).toEqual(['Local command', 'HTTP']);
@@ -237,10 +248,7 @@ describe('McpImportSectionComponent', () => {
       'Already in Ptah: acme-other',
     ]);
     expect(textsOf('mcp-import-blocker')).toEqual([
-      'Uses environment variables that are not set on this computer.',
-    ]);
-    expect(textsOf('mcp-import-blocker-variables')).toEqual([
-      '(MISSING_TOKEN)',
+      MCP_IMPORT_BLOCKER_COPY['host-variable'],
     ]);
     expect(checkbox(1)?.disabled).toBe(true);
   });
@@ -460,39 +468,228 @@ describe('McpImportSectionComponent', () => {
     ]);
   });
 
-  it('never renders a config value of a found server', async () => {
-    const secret = 'SECRET_VALUE_123';
+  it('shows what each server would run, with names but no values', async () => {
     scanPayload = scanResult([
       candidate({
-        config: {
-          type: 'stdio',
-          command: `run-${secret}`,
-          args: [`--token=${secret}`],
-          env: { ACME_TOKEN: secret },
+        display: {
+          command: 'npx',
+          args: [
+            '-y',
+            '@acme/mcp',
+            '--root',
+            '/home/me/My Files',
+            '',
+            'say "a\\b"',
+          ],
+          envNames: ['ACME_TOKEN', 'ACME_REGION'],
+          headerNames: [],
         },
       }),
       candidate({
         id: 'claude:/home/me/.claude.json#remote',
         serverKey: 'remote',
         transport: 'http',
-        config: {
-          type: 'http',
-          url: `https://user:${secret}@example.com/mcp?key=${secret}`,
-          headers: { Authorization: `Bearer ${secret}` },
+        display: {
+          url: 'https://example.com/mcp',
+          envNames: [],
+          headerNames: ['Authorization'],
         },
       }),
     ]);
     await mount();
     await scan();
-    expect(rows()).toHaveLength(2);
-    // The markup covers attributes such as a title as well as the text.
-    expect(root().innerHTML).not.toContain(secret);
+
+    expect(textsOf('mcp-import-endpoint')).toEqual([
+      'npx -y @acme/mcp --root "/home/me/My Files" "" "say \\"a\\\\b\\""',
+      'https://example.com/mcp',
+    ]);
+    expect(textsOf('mcp-import-env-names')).toHaveLength(1);
+    expect(textsOf('mcp-import-env-names')[0]).toContain(
+      'ACME_TOKEN, ACME_REGION',
+    );
+    expect(textsOf('mcp-import-header-names')).toHaveLength(1);
+    expect(textsOf('mcp-import-header-names')[0]).toContain('Authorization');
+    // The checkbox is described by the row's own summary.
+    for (const [index, row] of rows().entries()) {
+      expect(checkbox(index)?.getAttribute('aria-describedby')).toBe(
+        row.querySelector('[data-testid="mcp-import-display"]')?.id,
+      );
+    }
+  });
+
+  it('skips blocked and changed servers with Select all', async () => {
+    scanPayload = scanResult([
+      candidate(),
+      candidate({
+        id: 'changed',
+        serverKey: 'changed',
+        state: 'changed',
+        selectable: false,
+      }),
+      candidate({
+        id: 'blocked',
+        serverKey: 'blocked',
+        selectable: false,
+        blockers: [
+          {
+            code: 'secret-value',
+            message: MCP_IMPORT_BLOCKER_COPY['secret-value'],
+          },
+        ],
+      }),
+    ]);
+    await mount();
+    await scan();
+    button('mcp-import-select-all')?.click();
+    await settle();
+
+    expect([0, 1, 2].map((index) => checkbox(index)?.checked)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(checkbox(1)?.disabled).toBe(true);
+    expect(checkbox(2)?.disabled).toBe(true);
+    // The changed row says why it has no tick; the blocked one has its blocker.
+    expect(textsOf('mcp-import-changed-reason')).toEqual([
+      MCP_IMPORT_ALREADY_RECORDED_COPY,
+    ]);
+    expect(
+      rows()[1].querySelector('[data-testid="mcp-import-changed-reason"]'),
+    ).not.toBe(null);
+
+    checkbox(1)?.click();
+    await settle();
+    expect(checkbox(1)?.checked).toBe(false);
+    expect(button('mcp-import-import')?.textContent).toContain('(1)');
+  });
+
+  it.each<[string, Partial<McpImportCandidate>, boolean]>([
+    ['a local command', { transport: 'stdio' }, true],
+    [
+      'a remote server with a stored secret',
+      {
+        transport: 'http',
+        display: {
+          url: 'https://example.com/mcp',
+          envNames: [],
+          headerNames: ['Authorization'],
+        },
+      },
+      true,
+    ],
+    [
+      'a remote server without one',
+      {
+        transport: 'http',
+        display: {
+          url: 'https://example.com/mcp',
+          envNames: [],
+          headerNames: [],
+        },
+      },
+      false,
+    ],
+  ])('tells whether %s waits for approval', async (_name, overrides, waits) => {
+    const sentence = (text: string): string => text.replace(/\s+/g, ' ');
+    scanPayload = scanResult([candidate(overrides)]);
+    await mount();
+    await scan();
+    expect(textsOf('mcp-import-approval-hint').map(sentence)).toEqual(
+      waits
+        ? [
+            'Local commands and servers with stored secrets are not served until you approve them in the Installed tab.',
+          ]
+        : [],
+    );
+    // The live region is there before the result, so the change is announced.
+    const status = root().querySelector(
+      '[data-testid="mcp-import-outcome-status"]',
+    );
+    expect(status?.getAttribute('role')).toBe('status');
+    expect(status?.textContent?.trim()).toBe('');
+
+    checkbox()?.click();
+    await settle();
+    button('mcp-import-import')?.click();
+    await settle();
+
+    expect(textsOf('mcp-import-outcome')).toEqual(['1 imported']);
+    expect(textsOf('mcp-import-outcome-approval').map(sentence)).toEqual(
+      waits
+        ? [
+            'Local commands and servers with stored secrets wait for your approval in the Installed tab before they start.',
+          ]
+        : [],
+    );
+    expect(
+      root().querySelector('[data-testid="mcp-import-outcome-status"]'),
+    ).toBe(status);
+    expect(status?.textContent).toContain('1 imported');
+  });
+
+  it('shows the mask and never the text of a secret', async () => {
+    const secret = 'SECRET_VALUE_123';
+    // Fields the contract does not have: a host that sent them by mistake must
+    // still not get them printed.
+    const leaky = {
+      config: {
+        type: 'stdio',
+        command: `run-${secret}`,
+        args: [`--token=${secret}`],
+        env: { ACME_TOKEN: secret },
+      },
+      env: { ACME_TOKEN: secret },
+      headers: { Authorization: `Bearer ${secret}` },
+    };
+    scanPayload = scanResult([
+      {
+        ...leaky,
+        ...candidate({
+          display: {
+            command: 'acme-mcp',
+            args: [`--token=${MCP_IMPORT_MASK}`],
+            envNames: ['ACME_TOKEN'],
+            headerNames: [],
+          },
+        }),
+      },
+      {
+        ...leaky,
+        ...candidate({
+          id: 'claude:/home/me/.claude.json#remote',
+          serverKey: 'remote',
+          transport: 'http',
+          display: {
+            url: `https://${MCP_IMPORT_MASK}@example.com/mcp?key=${MCP_IMPORT_MASK}`,
+            envNames: [],
+            headerNames: ['Authorization'],
+          },
+        }),
+      },
+    ]);
+    const expectNoSecret = (): void => {
+      expect(root().textContent).not.toContain(secret);
+      // The markup covers every attribute: aria labels, titles, data values.
+      expect(root().innerHTML).not.toContain(secret);
+      const attributes = Array.from(root().querySelectorAll('*')).flatMap(
+        (el) => Array.from(el.attributes).map((attribute) => attribute.value),
+      );
+      expect(attributes.filter((value) => value.includes(secret))).toEqual([]);
+    };
+    await mount();
+    await scan();
+    expect(textsOf('mcp-import-endpoint')).toEqual([
+      `acme-mcp --token=${MCP_IMPORT_MASK}`,
+      `https://${MCP_IMPORT_MASK}@example.com/mcp?key=${MCP_IMPORT_MASK}`,
+    ]);
+    expectNoSecret();
 
     checkbox()?.click();
     await settle();
     button('mcp-import-import')?.click();
     await settle();
     expect(textsOf('mcp-import-outcome')).toEqual(['1 imported']);
-    expect(root().innerHTML).not.toContain(secret);
+    expectNoSecret();
   });
 });

@@ -18,6 +18,11 @@
  * store to `idle` and drops the list, because each row's state and duplicates
  * were computed for the workspace that was scanned.
  *
+ * ## When a scan runs
+ *
+ * Only on a user action: {@link McpImportStore.scan} from the scan buttons, and
+ * the refresh that ends an import. Creating the store reads nothing.
+ *
  * ## What the list shows
  *
  * Re-scan is the point of the feature, so rows Ptah already imported are hidden
@@ -30,6 +35,7 @@ import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
 import {
   MCP_IMPORT_CALL_FAILURE_COPY,
+  MCP_IMPORT_ENTRY_CHANGED_COPY,
   MCP_IMPORT_ENTRY_FAILURE_COPY,
   MCP_IMPORT_MAX_SERVERS,
   type CapabilityScope,
@@ -63,6 +69,8 @@ export interface McpImportOutcome {
   readonly failed: number;
   /** Entries with a status other than imported, updated, unchanged or failed. */
   readonly skipped: number;
+  /** Whether a server of this import waits for {@link importNeedsApproval}. */
+  readonly waitsForApproval: boolean;
   readonly issues: readonly McpImportIssue[];
 }
 
@@ -73,13 +81,21 @@ const DONE_STATUSES: ReadonlySet<string> = new Set([
   'unchanged',
 ]);
 
+/** The entry statuses that wrote a record in this import. */
+const RECORDED_STATUSES: ReadonlySet<string> = new Set(['imported', 'updated']);
+
 /**
- * Copy for an entry the host skipped without a failure, such as a server whose
- * file changed after the scan. Neutral, so it also fits a status this build
- * does not know.
+ * Whether the gateway holds this server back until the user approves it: a
+ * local command, or a server whose environment or header values the import
+ * moves to the secret store. The row carries only the names of those values.
  */
-export const MCP_IMPORT_SKIPPED_COPY =
-  'Changed since the scan. Scan again before you import it.';
+export function importNeedsApproval(row: McpImportCandidate): boolean {
+  return (
+    row.transport === 'stdio' ||
+    row.display.envNames.length > 0 ||
+    row.display.headerNames.length > 0
+  );
+}
 
 // eslint-disable-next-line @angular-eslint/use-injectable-provided-in -- provided by McpImportSectionComponent; see the class note.
 @Injectable()
@@ -137,10 +153,15 @@ export class McpImportStore {
       : rows.filter((row) => row.state !== 'imported');
   });
 
-  /** Rows the user can tick, under the current filter. */
-  public readonly selectableVisible = computed(
-    (): readonly McpImportCandidate[] =>
-      this.visible().filter((row) => row.selectable),
+  /**
+   * The rows "Select all" ticks: shown, importable and new. A changed row is
+   * never importable, because an import does not replace a record.
+   */
+  public readonly bulkSelectable = computed((): readonly McpImportCandidate[] =>
+    this.visible().filter(
+      (row) =>
+        row.selectable && row.blockers.length === 0 && row.state === 'new',
+    ),
   );
 
   /** The ticked rows, in scan order. */
@@ -222,7 +243,10 @@ export class McpImportStore {
     this.error.set(result.error ?? null);
   }
 
-  /** Tick or untick one row, up to the request limit. */
+  /**
+   * Tick or untick one row, up to the request limit. A row the host marks as
+   * not selectable (blocked, changed or already imported) is never ticked.
+   */
   public toggle(id: string): void {
     if (this.selected().has(id)) {
       this.selected.update((current) => {
@@ -233,14 +257,17 @@ export class McpImportStore {
       this.selectionLimitReached.set(false);
       return;
     }
+    if (!this.candidates().some((row) => row.id === id && row.selectable)) {
+      return;
+    }
     const { next, capped } = addWithinLimit(this.selected(), [id]);
     this.selected.set(next);
     this.selectionLimitReached.set(capped);
   }
 
-  /** Tick every selectable row of the current filter, up to the limit. */
+  /** Tick every {@link bulkSelectable} row, up to the limit. */
   public selectAllVisible(): void {
-    const rows = this.selectableVisible();
+    const rows = this.bulkSelectable();
     const { next, capped } = addWithinLimit(
       this.selected(),
       rows.map((row) => row.id),
@@ -305,9 +332,7 @@ export class McpImportStore {
   }
 
   private applyImport(result: McpImportServersResult): void {
-    const names = new Map(
-      this.candidates().map((row) => [row.id, row.serverKey]),
-    );
+    const rows = new Map(this.candidates().map((row) => [row.id, row]));
     const notDone = result.results.filter(
       (row) => !DONE_STATUSES.has(row.status),
     );
@@ -317,14 +342,22 @@ export class McpImportStore {
       unchanged: result.unchanged,
       failed: result.failed,
       skipped: notDone.filter((row) => row.status !== 'failed').length,
+      waitsForApproval: result.results.some((entry) => {
+        const row = rows.get(entry.id);
+        return (
+          RECORDED_STATUSES.has(entry.status) &&
+          row !== undefined &&
+          importNeedsApproval(row)
+        );
+      }),
       issues: notDone.map((row) => ({
         id: row.id,
-        name: names.get(row.id) ?? row.serverKey,
+        name: rows.get(row.id)?.serverKey ?? row.serverKey,
         message:
           row.error ??
           (row.status === 'failed'
             ? MCP_IMPORT_ENTRY_FAILURE_COPY
-            : MCP_IMPORT_SKIPPED_COPY),
+            : MCP_IMPORT_ENTRY_CHANGED_COPY),
       })),
     });
     // Only a failure keeps its tick for a retry: a server that changed since

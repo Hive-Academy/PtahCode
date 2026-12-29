@@ -11,7 +11,9 @@
 import { TestBed } from '@angular/core/testing';
 import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
 import {
+  MCP_IMPORT_BLOCKER_COPY,
   MCP_IMPORT_CALL_FAILURE_COPY,
+  MCP_IMPORT_ENTRY_CHANGED_COPY,
   MCP_IMPORT_ENTRY_FAILURE_COPY,
   MCP_IMPORT_MAX_SERVERS,
   type McpImportCandidate,
@@ -22,7 +24,7 @@ import { CapabilityTogglesStore } from './capability-toggles.store';
 import { MarketplaceInventoryStore } from './marketplace-inventory.store';
 import {
   addWithinLimit,
-  MCP_IMPORT_SKIPPED_COPY,
+  importNeedsApproval,
   McpImportStore,
 } from './mcp-import.store';
 
@@ -39,7 +41,7 @@ const row = (key: string): McpImportCandidate => ({
   sourceId: 'claude:/tmp/.claude.json',
   configPath: '/tmp/.claude.json',
   transport: 'stdio',
-  config: { type: 'stdio', command: 'node' },
+  display: { command: 'node', envNames: [], headerNames: [] },
   state: 'new',
   duplicatesOf: [],
   blockers: [],
@@ -188,6 +190,49 @@ describe('McpImportStore', () => {
     expect(store.error()).toBe(MCP_IMPORT_CALL_FAILURE_COPY.scanFailed);
   });
 
+  it('selects only shown, unblocked, new servers with select all', async () => {
+    await scanWith({
+      ...scanOf(),
+      servers: [
+        row('fresh'),
+        { ...row('changed'), state: 'changed', selectable: false },
+        { ...row('imported'), state: 'imported', selectable: false },
+        {
+          ...row('blocked'),
+          selectable: false,
+          blockers: [
+            {
+              code: 'host-variable',
+              message: MCP_IMPORT_BLOCKER_COPY['host-variable'],
+            },
+          ],
+        },
+      ],
+    });
+
+    store.selectAllVisible();
+    expect([...store.selected()]).toEqual([row('fresh').id]);
+
+    store.clearSelection();
+    store.showAll.set(true);
+    store.selectAllVisible();
+    expect([...store.selected()]).toEqual([row('fresh').id]);
+
+    // Neither can a single tick select a row the host does not offer.
+    for (const key of ['changed', 'imported', 'blocked', 'unknown']) {
+      store.toggle(row(key).id);
+    }
+    expect([...store.selected()]).toEqual([row('fresh').id]);
+  });
+
+  it('reads nothing until a scan is asked for, also after a workspace change', () => {
+    TestBed.tick();
+    scope.switchTo('/work/b');
+    TestBed.tick();
+    expect(store.state()).toBe('idle');
+    expect(pending).toEqual([]);
+  });
+
   it('names each server that was not imported, whatever its status', async () => {
     await scanWith(scanOf('broken', 'edited'));
     store.selectAllVisible();
@@ -197,7 +242,7 @@ describe('McpImportStore', () => {
       data: {
         results: [
           { id: row('broken').id, serverKey: '', status: 'failed' },
-          // Sent by a host newer than this list of statuses.
+          // Without copy of its own, the entry gets the fixed one.
           { id: row('edited').id, serverKey: '', status: 'changed' },
         ],
         imported: 0,
@@ -212,8 +257,10 @@ describe('McpImportStore', () => {
       store.outcome()?.issues.map(({ name, message }) => [name, message]),
     ).toEqual([
       ['broken', MCP_IMPORT_ENTRY_FAILURE_COPY],
-      ['edited', MCP_IMPORT_SKIPPED_COPY],
+      ['edited', MCP_IMPORT_ENTRY_CHANGED_COPY],
     ]);
+    // Nothing was recorded, so nothing waits for approval.
+    expect(store.outcome()?.waitsForApproval).toBe(false);
     // The failure keeps its tick for a retry; the changed server does not.
     expect([...store.selected()]).toEqual([row('broken').id]);
   });
@@ -231,6 +278,34 @@ describe('McpImportStore', () => {
     expect(store.outcome()).toBeNull();
     expect(store.importing()).toBe(false);
     expect(store.selected().size).toBe(1);
+  });
+});
+
+describe('importNeedsApproval', () => {
+  const remote: McpImportCandidate = {
+    ...row('remote'),
+    transport: 'http',
+    display: { url: 'https://example.com', envNames: [], headerNames: [] },
+  };
+
+  it.each([
+    ['a local command', row('local'), true],
+    ['a remote server without values', remote, false],
+    [
+      'a remote server with a header value',
+      {
+        ...remote,
+        display: { ...remote.display, headerNames: ['Authorization'] },
+      },
+      true,
+    ],
+    [
+      'a remote server with an environment value',
+      { ...remote, display: { ...remote.display, envNames: ['TOKEN'] } },
+      true,
+    ],
+  ])('%s', (_name, candidate, expected) => {
+    expect(importNeedsApproval(candidate)).toBe(expected);
   });
 });
 
