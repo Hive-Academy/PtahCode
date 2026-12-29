@@ -85,6 +85,8 @@
   };
   /** Per-tab flag: the last close was the desktop app quitting (close 4410, reason 'quit'). */
   const HOST_QUIT_FLAG = 'ptah.remote.hostQuit.v1';
+  /** Per-tab start of the current run of session-check 403s after a quit. */
+  const FIRST_403_KEY = 'ptah.remote.firstForbidden.v1';
   /** The quit time counts as a restart for this long (a restart, not an old quit). */
   const HOST_QUIT_TTL_MS = 30 * 60 * 1000;
   /** After a quit, session-check 403s count as unreachable for this long (host still starting). */
@@ -248,8 +250,32 @@
       }
     }
     if (at === null) return false;
-    const age = Date.now() - at;
-    return age >= 0 && age <= HOST_QUIT_TTL_MS;
+    const now = Date.now();
+    if (at > now) {
+      // The clock stepped back: count the quit from now on.
+      at = now;
+      hostQuitAt = now;
+    }
+    return now - at <= HOST_QUIT_TTL_MS;
+  }
+
+  function readFirst403() {
+    try {
+      const stored = Number(window.sessionStorage.getItem(FIRST_403_KEY));
+      return Number.isFinite(stored) && stored > 0 ? stored : null;
+    } catch {
+      return first403At;
+    }
+  }
+
+  function writeFirst403(at) {
+    first403At = at;
+    try {
+      if (at === null) window.sessionStorage.removeItem(FIRST_403_KEY);
+      else window.sessionStorage.setItem(FIRST_403_KEY, String(at));
+    } catch {
+      // The in-memory value still serves this page.
+    }
   }
 
   function noteHostQuit() {
@@ -263,7 +289,7 @@
 
   function clearHostQuit() {
     hostQuitAt = null;
-    first403At = null;
+    writeFirst403(null);
     clearTabFlag(HOST_QUIT_FLAG);
   }
 
@@ -1101,6 +1127,7 @@
   function onSessionReply(response, token, wasAuthed, settle) {
     if (stopped) return undefined;
     const status = response.status;
+    if (status !== 403 && readFirst403() !== null) writeFirst403(null);
     if (status === 401) {
       // The timeout stays armed while the body is read.
       return response.json().then(
@@ -1117,7 +1144,6 @@
       );
     }
     if (!settle()) return undefined;
-    if (status !== 403) first403At = null;
     if (status === 200) {
       // Only consecutive failed upgrades count; a dropped working connection does not.
       if (!wasAuthed) failedUpgradesWithSession += 1;
@@ -1133,8 +1159,12 @@
         // The restarting host may not have verified its address yet: keep reconnecting
         // for a few minutes, then treat the address as not allowed.
         const now = Date.now();
-        if (first403At === null) first403At = now;
-        if (now - first403At <= HOST_QUIT_FORBIDDEN_GRACE_MS) {
+        let first = readFirst403();
+        if (first === null || first > now) {
+          first = now;
+          writeFirst403(now);
+        }
+        if (now - first <= HOST_QUIT_FORBIDDEN_GRACE_MS) {
           onSessionUnreachable();
           return undefined;
         }
@@ -1264,8 +1294,10 @@
   function reconnectNow(realWake) {
     if (!started || hasActiveSocket()) return;
     const now = Date.now();
+    // A backward clock step (negative elapsed time) counts as passed: the limit was reached.
     const deadlinePassed =
-      outageStartedAt !== null && now - outageStartedAt >= OUTAGE_LIMIT_MS;
+      outageStartedAt !== null &&
+      (now - outageStartedAt >= OUTAGE_LIMIT_MS || now < outageStartedAt);
     // A new wake window needs a real wake, a visible page and 15 s since the last start.
     // A backward step of the clock (negative difference) does not block a window.
     const sinceWindow = now - lastWindowStartAt;
@@ -1273,16 +1305,22 @@
     const mayStartWindow =
       realWake !== false && document.visibilityState !== 'hidden' && gapElapsed;
     if (stopped) {
-      if (!stoppedByOutage || !deadlinePassed) return;
+      // Only the outage limit sets stoppedByOutage, so the deadline has passed.
+      if (!stoppedByOutage) return;
       if (!mayStartWindow) {
         deferWake(realWake, now);
         return;
       }
       startWakeWindow();
     } else if (wakeWindowDeadline !== null) {
-      if (Date.now() >= wakeWindowDeadline) {
+      if (now >= wakeWindowDeadline) {
+        // The window ended while the page slept or froze: judge this wake as a new one.
         expireOutage();
-        return;
+        if (!mayStartWindow) {
+          deferWake(realWake, now);
+          return;
+        }
+        startWakeWindow();
       }
     } else if (deadlinePassed) {
       if (!mayStartWindow) {

@@ -2619,6 +2619,61 @@ describe('host restart (quit close)', () => {
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
   });
 
+  it('a backward clock step after a quit keeps the restart text and the restarted redirect', () => {
+    const env = load({ hostname: '127.0.0.1' });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    jest.setSystemTime(Date.now() - 60 * 60_000);
+    expect(overlayTitle()).not.toBe('');
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(4401, 'revoked');
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=restarted');
+  });
+
+  it('the 403 grace does not restart on a reload of the tab', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    env.fetch.mockImplementation(() => sessionReply(403));
+    let elapsed = 0;
+    while (elapsed < 150_000) {
+      jest.advanceTimersByTime(31_000);
+      elapsed += 31_000;
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+    }
+    expect(overlayTitle()).toBe(RESTARTING);
+    // The tab reloads: the quit time and the start of the 403 run stay in the tab.
+    // The old page goes quiet (its timers stop) before the new one loads.
+    document.dispatchEvent(new Event('freeze'));
+    for (const cleanup of bridgeCleanups) cleanup();
+    bridgeCleanups = [];
+    FakeSocket.instances = [];
+    const second = load({ hostname: TAILNET });
+    second.fetch.mockImplementation(() => sessionReply(403));
+    let more = 0;
+    for (
+      let i = 0;
+      i < 8 && overlayTitle() !== 'This address is not allowed by the desktop';
+      i += 1
+    ) {
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+      jest.advanceTimersByTime(31_000);
+      more += 31_000;
+      await flush();
+    }
+    // A restarted grace would last 180 s more; the run started 155 s before the reload.
+    expect(overlayTitle()).toBe('This address is not allowed by the desktop');
+    expect(more).toBeLessThanOrEqual(93_000);
+  });
+
   it('keeps the quit flag when the outage limit stops the page', async () => {
     const env = load({ hostname: TAILNET });
     authOk();
@@ -2973,6 +3028,32 @@ describe('wake windows after the 10-minute limit', () => {
     await flush();
     expect(FakeSocket.instances).toHaveLength(count + 1);
     expect(overlayTitle()).toBe('Reconnecting');
+  });
+
+  it('a single real wake after a freeze inside a window still opens a window', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    jest.advanceTimersByTime(3_000);
+    document.dispatchEvent(new Event('freeze'));
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    const count = FakeSocket.instances.length;
+    // Only one event arrives on resume.
+    window.dispatchEvent(new Event('online'));
+    expect(FakeSocket.instances.length).toBeGreaterThan(count);
+    expect(overlayTitle()).toBe('Reconnecting');
+  });
+
+  it('a backward clock step of more than the outage time does not block a window', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    await failWindow();
+    jest.setSystemTime(Date.now() - 60 * 60_000);
+    const count = FakeSocket.instances.length;
+    hideAndShow();
+    expect(FakeSocket.instances).toHaveLength(count + 1);
   });
 
   it('a denied wake is not replayed after a definite stop or when the page is hidden', async () => {
