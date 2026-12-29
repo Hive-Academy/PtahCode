@@ -661,3 +661,35 @@ describe('AgentSpawnArgsSchema — nativeConnectionId', () => {
     expect(property?.description).toContain('Antigravity (API)');
   });
 });
+
+describe('AgentSpawnArgsSchema pinReason and routingContext (PR4 A1/A4)', () => {
+  it('accepts trimmed pinReason up to 500 chars and rejects whitespace-only or 501 chars', () => {
+    const ok = AgentSpawnArgsSchema.safeParse({
+      task: 'work',
+      cli: 'codex',
+      pinReason: '  user: explicitly requested this lane  ',
+    });
+    expect(ok.success).toBe(true);
+    if (ok.success) expect(ok.data.pinReason).toBe('user: explicitly requested this lane');
+    expect(AgentSpawnArgsSchema.safeParse({ task: 'work', cli: 'codex', pinReason: 'a'.repeat(500) }).success).toBe(true);
+    expect(AgentSpawnArgsSchema.safeParse({ task: 'work', cli: 'codex', pinReason: '   ' }).success).toBe(false);
+    expect(AgentSpawnArgsSchema.safeParse({ task: 'work', cli: 'codex', pinReason: 'a'.repeat(501) }).success).toBe(false);
+  });
+
+  it('validates routingContext strictly without a competing kind field or forged facts', () => {
+    const ok = AgentSpawnArgsSchema.safeParse({
+      task: 'work',
+      taskKind: 'review',
+      routingContext: { taskType: 'BUGFIX', depth: 'Full', phaseId: 'rev-1', shape: 'review' },
+    });
+    expect(ok.success).toBe(true);
+    expect(AgentSpawnArgsSchema.safeParse({
+      task: 'work',
+      routingContext: { kind: 'implement' },
+    }).success).toBe(false);
+    expect(AgentSpawnArgsSchema.safeParse({
+      task: 'work',
+      routeFacts: { routeId: 'forged' },
+    }).success).toBe(false);
+  });
+});

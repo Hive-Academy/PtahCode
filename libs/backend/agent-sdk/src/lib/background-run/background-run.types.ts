@@ -1,6 +1,7 @@
 import type {
   BackgroundRole,
   ModelPair,
+  OneShotBackgroundRole,
   ProviderTierScope,
   SessionRuntimeKind,
 } from '@ptah-extension/shared';
@@ -8,7 +9,12 @@ import type { ModelDispatchRoute } from '../curator-llm-adapter/model-dispatch-p
 import type { OneShotAuthOverride } from '../helpers/sdk-query-runner.service';
 import type { BackgroundRunOwner } from './background-run-owner';
 
-export type { BackgroundRole, BackgroundRoleCell } from '@ptah-extension/shared';
+export type {
+  BackgroundRole,
+  BackgroundRoleCell,
+  LaneBackgroundRole,
+  OneShotBackgroundRole,
+} from '@ptah-extension/shared';
 
 export type BackgroundToolPolicy = 'default' | 'none';
 export type BackgroundPtahMcp = 'required' | 'optional' | 'off';
@@ -19,7 +25,8 @@ export type BackgroundRunEvent =
   | { readonly type: 'usage'; readonly inputTokens?: number; readonly outputTokens?: number };
 
 interface BackgroundRunInput {
-  readonly role: BackgroundRole;
+  /** `intern` is a lane role and cannot be dispatched as a one-shot. */
+  readonly role: OneShotBackgroundRole;
   /** Empty selects the inherited provider. */
   readonly providerId: string;
   /** Empty selects the inherited or tier model. */
@@ -41,6 +48,8 @@ interface BackgroundRunInput {
   readonly maxToolEvents: number;
   readonly signal: AbortSignal;
   readonly lane?: string;
+  /** The caller already asked the governor outside its queue slot; see `InternalQueryConfig.governorAdmitted`. */
+  readonly governorAdmitted?: boolean;
   readonly dispatch?: ModelDispatchRoute;
   readonly onProviderSubmit?: (submitted: ModelPair) => void;
   readonly onEvent?: (event: BackgroundRunEvent) => void;

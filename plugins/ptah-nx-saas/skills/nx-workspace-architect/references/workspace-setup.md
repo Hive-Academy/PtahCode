@@ -180,19 +180,24 @@ nx reset
 
 ### For NestJS (apps/api)
 
-Create `.env` files:
+Create `.env` files. **Add a key only for a capability this project actually adopted.** Read
+`.ptah/scope-decisions.md` and write the keys the chosen products need. A key for a vendor nobody
+chose is the quietest way a default becomes a decision: the key appears, then a code sample fills
+it, and nobody was ever asked.
 
 ```bash
 # .env.local (development)
-DATABASE_URL=postgresql://localhost:5432/mydb
-JWT_SECRET=dev-secret
-STRIPE_SECRET_KEY=sk_test_xxx
+# One line per adopted capability. The names below show the shape, not the choice.
+DATABASE_URL=<the connection string of the persistence chosen for this project>
+AUTH_<PROVIDER>_SECRET=<only when an external identity provider was chosen>
+PAYMENTS_<PROVIDER>_SECRET_KEY=<only when a payment vendor was chosen>
 
-# .env.production (production)
+# .env.production (production) — the same keys, supplied by the deployment environment
 DATABASE_URL=${DATABASE_URL}
-JWT_SECRET=${JWT_SECRET}
-STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY}
 ```
+
+Capabilities that were built rather than adopted need their own secrets instead. Self-issued
+session tokens, for example, need a signing secret; a managed identity provider does not.
 
 ### For Angular (apps/web)
 

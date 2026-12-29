@@ -1,0 +1,25 @@
+export const sql = `
+ALTER TABLE lane_outcome_records ADD COLUMN host_version TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN decision_snapshot_json TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN phase_kind_origin TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN machine_capabilities_json TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN machine_capabilities_origin TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN planned_tokens INTEGER;
+ALTER TABLE lane_outcome_records ADD COLUMN planned_tokens_origin TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN user_verified_pin INTEGER;
+ALTER TABLE lane_outcome_records ADD COLUMN overlapped INTEGER;
+ALTER TABLE lane_outcome_records ADD COLUMN base_commit TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN head_sha TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN skills_delivered_json TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN skill_delivery TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN pr_key TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN first_ci_commit TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN first_ci_result TEXT;
+ALTER TABLE lane_outcome_records ADD COLUMN first_ci_started_at INTEGER;
+ALTER TABLE lane_outcome_records ADD COLUMN first_ci_completed_at INTEGER;
+ALTER TABLE lane_outcome_records ADD COLUMN first_ci_contradicted_at INTEGER;
+ALTER TABLE lane_outcome_records ADD COLUMN unclaimed_share REAL;
+ALTER TABLE lane_outcome_records ADD COLUMN files_changed INTEGER;
+ALTER TABLE lane_outcome_records ADD COLUMN lines_changed INTEGER;
+ALTER TABLE lane_outcome_records ADD COLUMN rework INTEGER;
+`;

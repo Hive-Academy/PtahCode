@@ -7,10 +7,30 @@
  * @packageDocumentation
  */
 
+import { createHash } from 'node:crypto';
 import { injectable, inject } from 'tsyringe';
 import type * as vscode from 'vscode';
+import { UNSLOTH_PROVIDER_ENTRY } from '@ptah-extension/shared';
+import type { ConfigManager } from '../config/config-manager';
 import { Logger } from '../logging';
 import { TOKENS } from '../di/tokens';
+
+/** The provider whose saved key goes only to the address it was saved for. */
+const BOUND = UNSLOTH_PROVIDER_ENTRY;
+
+/**
+ * Slot of the binding: a digest of the address and the key. It is not under
+ * `ptah.auth.`, so a write to it does not restart the SDK auth.
+ */
+const BINDING_SLOT = `ptah.providerKeyAddress.${BOUND.id}`;
+
+/** The binding of `key` to `address`, whose `/v1` suffix does not matter. */
+function keyBinding(address: string, key: string): string {
+  const base = address.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+  return createHash('sha256')
+    .update(JSON.stringify([base, key]))
+    .digest('hex');
+}
 
 /**
  * Auth credential types supported by this service
@@ -77,7 +97,9 @@ export interface IAuthSecretsService {
   /**
    * Get API key for a specific Anthropic-compatible provider
    * @param providerId - Provider ID (e.g., 'openrouter', 'z-ai')
-   * @returns Provider API key or undefined if not set
+   * @returns Provider API key or undefined if not set. For Unsloth, also
+   *   undefined when the key was saved for another address. Read the address
+   *   directly after this call, not before it.
    */
   getProviderKey(providerId: string): Promise<string | undefined>;
 
@@ -94,6 +116,7 @@ export interface IAuthSecretsService {
    * @param value - API key to store. Empty string deletes the key.
    */
   setProviderKey(providerId: string, value: string): Promise<void>;
+  setProtectedProviderKey?(providerId: string, value: string): Promise<boolean>;
 
   /**
    * Delete API key for a specific provider
@@ -107,6 +130,9 @@ export interface IAuthSecretsService {
    * @returns True if provider key exists and is non-empty
    */
   hasProviderKey(providerId: string): Promise<boolean>;
+
+  /** True when a key is saved but refused, because it belongs to another address. */
+  providerKeyNeedsReentry?(providerId: string): Promise<boolean>;
 }
 
 /**
@@ -127,6 +153,9 @@ export interface IAuthSecretsService {
 export class AuthSecretsService implements IAuthSecretsService {
   private readonly SECRET_PREFIX = 'ptah.auth';
 
+  /** Runs the operations on the bound key and its binding one at a time. */
+  private boundKeyQueue: Promise<unknown> = Promise.resolve();
+
   /**
    * Key mapping for credential types - single source of truth
    */
@@ -139,6 +168,8 @@ export class AuthSecretsService implements IAuthSecretsService {
     private readonly context: vscode.ExtensionContext,
     @inject(TOKENS.LOGGER)
     private readonly logger: Logger,
+    @inject(TOKENS.CONFIG_MANAGER)
+    private readonly config: ConfigManager,
   ) {
     this.logger.info('[AuthSecretsService.constructor] Service initialized');
   }
@@ -267,6 +298,16 @@ export class AuthSecretsService implements IAuthSecretsService {
    * Get API key for a specific Anthropic-compatible provider.
    */
   async getProviderKey(providerId: string): Promise<string | undefined> {
+    if (providerId !== BOUND.id) return this.readProviderKey(providerId);
+    return this.inOrder(async () => {
+      const key = await this.readProviderKey(providerId);
+      return key && (await this.isForCurrentAddress(key)) ? key : undefined;
+    });
+  }
+
+  private async readProviderKey(
+    providerId: string,
+  ): Promise<string | undefined> {
     const secretKey = this.getProviderSecretKey(providerId);
     const value = await this.context.secrets.get(secretKey);
 
@@ -276,6 +317,85 @@ export class AuthSecretsService implements IAuthSecretsService {
     });
 
     return value;
+  }
+
+  private inOrder<T>(operation: () => Promise<T>): Promise<T> {
+    // The caller gets a failure; the next operation still runs.
+    const result = this.boundKeyQueue.then(operation, operation);
+    this.boundKeyQueue = result;
+    return result;
+  }
+
+  /**
+   * Whether the saved key belongs to the address that is current when this
+   * ends. A key of an earlier version has no binding and gets one here, once.
+   * Every failure refuses the key.
+   */
+  private async isForCurrentAddress(key: string): Promise<boolean> {
+    try {
+      let binding = await this.context.secrets.get(BINDING_SLOT);
+      if (binding === undefined) {
+        const storage = this.context.secrets as vscode.SecretStorage & {
+          isStored?(key: string): boolean;
+        };
+        // Present but not decryptable is not the same as absent.
+        if (storage.isStored?.(BINDING_SLOT)) return false;
+        const owner = this.legacyKeyAddress();
+        if (owner === undefined) return false;
+        binding = keyBinding(owner, key);
+        await this.context.secrets.store(BINDING_SLOT, binding);
+      }
+      // Last step on purpose: no change can come between it and the caller.
+      return binding === keyBinding(this.currentAddress(), key);
+    } catch (error: unknown) {
+      // degradation-audit: reported — the key stays refused; the error text can carry secret material.
+      this.logger.warn(
+        '[AuthSecretsService] Could not check the address of a saved provider key',
+        {
+          providerId: BOUND.id,
+          errorType: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      return false;
+    }
+  }
+
+  /** The saved address of the bound provider, else its default. */
+  private currentAddress(): string {
+    const saved = this.config.get<unknown>(`provider.${BOUND.id}.baseUrl`);
+    return typeof saved === 'string' && saved.trim() ? saved : BOUND.baseUrl;
+  }
+
+  /**
+   * The address a key without a binding was saved for. Before the provider was
+   * built in, a custom entry could own its id, and then the key is for the
+   * server of that entry. Undefined when that cannot be read.
+   */
+  private legacyKeyAddress(): string | undefined {
+    const entries = this.config.get<unknown>('provider.custom.entries') ?? [];
+    if (!Array.isArray(entries)) return undefined;
+    const entry = entries.find(
+      (item: { id?: unknown } | null) => item?.id === BOUND.id,
+    ) as { baseUrl?: unknown } | undefined;
+    if (!entry) return this.currentAddress();
+    return typeof entry.baseUrl === 'string' && entry.baseUrl.trim()
+      ? entry.baseUrl
+      : undefined;
+  }
+
+  async setProtectedProviderKey(
+    providerId: string,
+    value: string,
+  ): Promise<boolean> {
+    const storage = this.context.secrets as vscode.SecretStorage & {
+      storeProtected?(key: string, value: string): Promise<boolean>;
+    };
+    const key = this.getProviderSecretKey(providerId);
+    if (storage.storeProtected) return storage.storeProtected(key, value);
+    // Only a native extension context supplies VS Code's encrypted SecretStorage.
+    if (!this.context.extension) return false;
+    await storage.store(key, value);
+    return true;
   }
 
   /**
@@ -289,7 +409,19 @@ export class AuthSecretsService implements IAuthSecretsService {
     }
 
     const secretKey = this.getProviderSecretKey(providerId);
-    await this.context.secrets.store(secretKey, value.trim());
+    const key = value.trim();
+    if (providerId === BOUND.id) {
+      await this.inOrder(async () => {
+        // The binding first: if the key write fails, the old key stays refused.
+        await this.context.secrets.store(
+          BINDING_SLOT,
+          keyBinding(this.currentAddress(), key),
+        );
+        await this.context.secrets.store(secretKey, key);
+      });
+    } else {
+      await this.context.secrets.store(secretKey, key);
+    }
 
     this.logger.info(
       '[AuthSecretsService.setProviderKey] Provider key stored',
@@ -305,7 +437,15 @@ export class AuthSecretsService implements IAuthSecretsService {
    */
   async deleteProviderKey(providerId: string): Promise<void> {
     const secretKey = this.getProviderSecretKey(providerId);
-    await this.context.secrets.delete(secretKey);
+    if (providerId === BOUND.id) {
+      await this.inOrder(async () => {
+        // The key first: a key without a binding would get the current address.
+        await this.context.secrets.delete(secretKey);
+        await this.context.secrets.delete(BINDING_SLOT);
+      });
+    } else {
+      await this.context.secrets.delete(secretKey);
+    }
 
     this.logger.info(
       '[AuthSecretsService.deleteProviderKey] Provider key deleted',
@@ -322,5 +462,13 @@ export class AuthSecretsService implements IAuthSecretsService {
   async hasProviderKey(providerId: string): Promise<boolean> {
     const value = await this.getProviderKey(providerId);
     return !!value && value.length > 0;
+  }
+
+  async providerKeyNeedsReentry(providerId: string): Promise<boolean> {
+    if (providerId !== BOUND.id) return false;
+    return (
+      !!(await this.readProviderKey(providerId)) &&
+      !(await this.hasProviderKey(providerId))
+    );
   }
 }

@@ -40,7 +40,10 @@
 
 import { Injectable, Injector, inject, signal } from '@angular/core';
 import { LoggingService, yieldToMacrotask } from '@ptah-extension/core';
-import { isTerminalTurnPhase } from '@ptah-extension/shared';
+import {
+  createExecutionChatMessage,
+  isTerminalTurnPhase,
+} from '@ptah-extension/shared';
 import type {
   FlatStreamEventUnion,
   ExecutionNode,
@@ -93,6 +96,97 @@ interface BufferedLiveEvent {
   readonly deliver: (excludeTabIds?: ReadonlySet<string>) => void;
   readonly event: FlatStreamEventUnion;
   readonly arrival: number;
+}
+
+interface ProviderHistory {
+  readonly sessionId: string;
+  readonly ids: Set<string>;
+  liveStart?: number;
+}
+
+// The projector uses the original tool_start id for later presentations.
+// A changed presentation is an update, even if the card id already exists.
+function providerEventKey(event: FlatStreamEventUnion): string {
+  return event.eventType === 'tool_start'
+    ? JSON.stringify([event.id, event.toolName, event.toolInput])
+    : event.id;
+}
+
+// The pool journals the same event ids the SDK broadcasts. Native replay
+// before the first admitted prompt cannot overlap with this process's stream.
+function providerHistory(
+  events: readonly FlatStreamEventUnion[],
+  sessionId: string,
+): ProviderHistory | undefined {
+  let history: ProviderHistory | undefined;
+  let latestRoot: string | undefined;
+  const splitSteer = events.some(
+    (event) =>
+      event.eventType === 'message_start' && event.steeredText !== undefined,
+  );
+  for (const [index, event] of events.entries()) {
+    if (
+      event.eventType === 'message_start' &&
+      event.role === 'user' &&
+      (event.steeredText !== undefined ||
+        event.id?.startsWith(`provider-session-user:${sessionId}:`) ||
+        event.id?.startsWith(`provider-session-peer:${sessionId}:`))
+    ) {
+      history ??= { sessionId, ids: new Set() };
+      if (event.steeredText === undefined) {
+        history.liveStart = undefined;
+        latestRoot = undefined;
+      }
+    }
+    if (!history) continue;
+    history.ids.add(providerEventKey(event));
+    if (
+      event.eventType === 'message_start' &&
+      event.role === 'assistant' &&
+      !event.parentToolUseId
+    ) {
+      history.liveStart = splitSteer ? (history.liveStart ?? index) : index;
+      latestRoot = event.messageId;
+    } else if (
+      event.eventType === 'message_complete' &&
+      history.liveStart !== undefined &&
+      latestRoot === event.messageId
+    ) {
+      history.liveStart = undefined;
+    }
+  }
+  return history;
+}
+
+/**
+ * Whether the journal holds a last root reply that the cached messages lack.
+ * An open reply is never in the cache. A finished one is cached under its
+ * `message_start` id, which the journal shares with the live stream.
+ */
+export function providerReplyMissing(
+  events: readonly FlatStreamEventUnion[],
+  sessionId: string,
+  messages: readonly { readonly id: string }[],
+): boolean {
+  const history = providerHistory(events, sessionId);
+  if (!history) return false;
+  if (history.liveStart !== undefined) return true;
+  const starts = events.filter(
+    (event) =>
+      event.eventType === 'message_start' &&
+      event.role === 'assistant' &&
+      !event.parentToolUseId &&
+      history.ids.has(event.id),
+  );
+  const last = starts.at(-1);
+  if (!last) return false;
+  // One reply can open more than once under the same message id.
+  const ids = new Set(
+    starts
+      .filter((event) => event.messageId === last.messageId)
+      .map((event) => event.id),
+  );
+  return !messages.some((message) => ids.has(message.id));
 }
 
 interface HistoryIndex {
@@ -180,7 +274,10 @@ export class SessionHistoryReplayer {
   private readonly seeds = new Map<number, ReplayLiveSeed | (() => void)>();
   private readonly filterInputs = new Map<number, PersistedFilterInputs>();
   private readonly historyIndexes = new Map<number, HistoryIndex>();
-  private readonly persistedFilters = new Map<string, PersistedContentFilter>();
+  private readonly persistedFilters = new Map<
+    string,
+    PersistedContentFilter | ProviderHistory
+  >();
   private readonly filterToolIds = new WeakMap<
     PersistedContentFilter,
     ReadonlySet<string>
@@ -293,11 +390,17 @@ export class SessionHistoryReplayer {
     if (this.isCurrent(claim)) this.filterInputs.set(claim.claim, inputs);
   }
 
+  hasProviderHistory(tabId: string): boolean {
+    const filter = this.persistedFilters.get(tabId);
+    return !!filter && 'ids' in filter;
+  }
+
   /** Retire a tab's filter before a new resync or claim replaces its state. */
   retirePersistedFilter(tabId: string): void {
     const filter = this.persistedFilters.get(tabId);
     if (!filter) return;
     this.persistedFilters.delete(tabId);
+    if ('ids' in filter) return;
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
     try {
       filter.retire(!tab || tab.claudeSessionId !== filter.sessionId);
@@ -345,15 +448,58 @@ export class SessionHistoryReplayer {
         return 'superseded';
       }
 
+      const provider = providerHistory(events, sessionId);
+      const completedMessages = new Set(
+        events
+          .filter((event) => event.eventType === 'message_complete')
+          .map((event) => event.messageId),
+      );
       for (let start = 0; start < events.length; start += chunkSize) {
         const end = Math.min(start + chunkSize, events.length);
         for (let index = start; index < end; index++) {
           const event = events[index];
+          // Finalization clears the accumulators. Leave the open reply in
+          // streaming state so fenced and subsequent chunks append to it.
+          if (index === provider?.liveStart) {
+            this.streamingHandler.finalizeSessionHistory(
+              tabId,
+              resumableSubagents,
+            );
+          }
           this.streamingHandler.processStreamEvent(event, tabId, sessionId, {
             isReplay: true,
             fanOut: false,
           });
           this.indexHistoryEvent(claim, event);
+          if (
+            event.eventType === 'message_start' &&
+            event.role === 'user' &&
+            event.steeredText !== undefined &&
+            completedMessages.has(event.messageId)
+          ) {
+            const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+            if (
+              tab &&
+              !(tab.messages ?? []).some(
+                (message) => message.id === event.messageId,
+              )
+            ) {
+              this.tabManager.setMessages(tabId, [
+                ...(tab.messages ?? []),
+                createExecutionChatMessage({
+                  id: event.messageId,
+                  role: 'user',
+                  rawContent: event.steeredText,
+                  sessionId,
+                  timestamp: event.timestamp,
+                  imageCount: event.imageCount,
+                  files: event.attachmentNames
+                    ? [...event.attachmentNames]
+                    : undefined,
+                }),
+              ]);
+            }
+          }
         }
         if (!chunked) continue;
         await yieldToMacrotask();
@@ -362,12 +508,17 @@ export class SessionHistoryReplayer {
         }
       }
 
-      this.restoreNativeCompletedChildren(events, tabId, sessionId, resumeProviderId);
+      this.restoreNativeCompletedChildren(
+        events,
+        tabId,
+        sessionId,
+        resumeProviderId,
+      );
 
       const seed = this.seeds.get(claim.claim);
       const historyToolIds = this.historyIndexes.get(claim.claim)?.toolIds;
       const seededSubagents =
-        seed && typeof seed !== 'function'
+        !provider && seed && typeof seed !== 'function'
           ? seed.events.filter(
               (event) =>
                 event.eventType === 'agent_start' &&
@@ -378,7 +529,9 @@ export class SessionHistoryReplayer {
       const historyState = seededSubagents?.length
         ? this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab.streamingState
         : undefined;
-      this.streamingHandler.finalizeSessionHistory(tabId, resumableSubagents);
+      if (provider?.liveStart === undefined) {
+        this.streamingHandler.finalizeSessionHistory(tabId, resumableSubagents);
+      }
       if (seededSubagents?.length) {
         const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
         const tools = new Map(
@@ -564,6 +717,8 @@ export class SessionHistoryReplayer {
           this.tabManager.setStreamingState(tabId, liveState);
         }
       }
+      if (provider && this.isCurrent(claim))
+        this.persistedFilters.set(tabId, provider);
       this.closeFence(claim);
       return 'replayed';
     } finally {
@@ -580,17 +735,21 @@ export class SessionHistoryReplayer {
     resumeProviderId?: string,
   ): void {
     // Claude replay owns its own monitor lifecycle, including dismissed records.
-    const hasNativeCodexAgent = events.some((event) =>
-      event.eventType === 'agent_start' &&
-      event.source === 'history' &&
-      event.id.startsWith('[') &&
-      /,"agent_start","item\/(?:started|completed)",\d+\]$/.test(event.id),
+    const hasNativeCodexAgent = events.some(
+      (event) =>
+        event.eventType === 'agent_start' &&
+        event.source === 'history' &&
+        event.id.startsWith('[') &&
+        /,"agent_start","item\/(?:started|completed)",\d+\]$/.test(event.id),
     );
     if (resumeProviderId !== 'openai-codex' && !hasNativeCodexAgent) return;
 
     const childrenByParent = new Map<string, FlatStreamEventUnion[]>();
     const resultsByTool = new Map<string, ToolResultEvent>();
-    const nativeStatusesByParent = new Map<string, Extract<FlatStreamEventUnion, { eventType: 'agent_status' }>[]>();
+    const nativeStatusesByParent = new Map<
+      string,
+      Extract<FlatStreamEventUnion, { eventType: 'agent_status' }>[]
+    >();
     for (const event of events) {
       if (event.parentToolUseId && event.eventType !== 'agent_start') {
         const children = childrenByParent.get(event.parentToolUseId) ?? [];
@@ -600,8 +759,13 @@ export class SessionHistoryReplayer {
       if (event.eventType === 'tool_result') {
         resultsByTool.set(event.toolCallId, event);
       }
-      if (event.eventType === 'agent_status' && event.native?.provider === 'codex' && event.parentToolUseId) {
-        const statuses = nativeStatusesByParent.get(event.parentToolUseId) ?? [];
+      if (
+        event.eventType === 'agent_status' &&
+        event.native?.provider === 'codex' &&
+        event.parentToolUseId
+      ) {
+        const statuses =
+          nativeStatusesByParent.get(event.parentToolUseId) ?? [];
         statuses.push(event);
         nativeStatusesByParent.set(event.parentToolUseId, statuses);
       }
@@ -611,8 +775,11 @@ export class SessionHistoryReplayer {
       const key = start.toolCallId;
       const children = childrenByParent.get(key) ?? [];
       const result = resultsByTool.get(key);
-      const nativeStatuses = result ? [] : (nativeStatusesByParent.get(key) ?? []);
-      if ((!result && nativeStatuses.length === 0) || children.length === 0) continue;
+      const nativeStatuses = result
+        ? []
+        : (nativeStatusesByParent.get(key) ?? []);
+      if ((!result && nativeStatuses.length === 0) || children.length === 0)
+        continue;
       const monitor = this.injector.get(AgentMonitorStore);
       const execution = this.injector.get(SubagentExecutionStore);
       const existingRecord = monitor.subagents().get(key);
@@ -621,7 +788,8 @@ export class SessionHistoryReplayer {
         !['completed', 'failed', 'stopped', 'interrupted'].includes(
           existingRecord.status,
         )
-      ) continue;
+      )
+        continue;
       if (!existingRecord) {
         this.logger.debug(
           'SessionHistoryReplayer',
@@ -630,17 +798,31 @@ export class SessionHistoryReplayer {
         );
         monitor.onAgentStart(start);
         if (result) {
-          monitor.onTaskToolResult(key, result.isError ?? false, result.timestamp);
+          monitor.onTaskToolResult(
+            key,
+            result.isError ?? false,
+            result.timestamp,
+          );
         } else {
           for (const status of nativeStatuses) monitor.onAgentStatus(status);
         }
       }
-      const transcript = result ? children : children.filter((event) =>
-        !['agent_progress', 'agent_status', 'agent_completed',
-          'background_agent_started', 'background_agent_completed',
-          'background_agent_stopped'].includes(event.eventType),
-      );
-      if (execution.restoreHistoryChild(key, sessionId, start.agentId, transcript)) {
+      const transcript = result
+        ? children
+        : children.filter(
+            (event) =>
+              ![
+                'agent_progress',
+                'agent_status',
+                'agent_completed',
+                'background_agent_started',
+                'background_agent_completed',
+                'background_agent_stopped',
+              ].includes(event.eventType),
+          );
+      if (
+        execution.restoreHistoryChild(key, sessionId, start.agentId, transcript)
+      ) {
         this.logger.debug(
           'SessionHistoryReplayer',
           'Completed history child execution was missing; restored transcript',
@@ -1034,6 +1216,10 @@ export class SessionHistoryReplayer {
             let filter = this.persistedFilters.get(claim.tabId);
             const kept: FlatStreamEventUnion[] = [];
             for (const event of seed.events) {
+              if (filter && 'ids' in filter) {
+                if (!filter.ids.has(providerEventKey(event))) kept.push(event);
+                continue;
+              }
               if (
                 !filter ||
                 !seed.liveSeedBlocks ||
@@ -1083,6 +1269,7 @@ export class SessionHistoryReplayer {
       if (!tab || tab.claudeSessionId !== filter.sessionId)
         this.retirePersistedFilter(tabId);
     }
+    if (this.hasProviderHistory(claim.tabId)) return;
     const inputs = this.filterInputs.get(claim.claim);
     const index = this.historyIndexes.get(claim.claim);
     if (
@@ -1106,7 +1293,9 @@ export class SessionHistoryReplayer {
       return;
     const lastTurnState = [...seedEvents]
       .reverse()
-      .find((event) => event.eventType === 'turn_state' && !event.retirementOnly);
+      .find(
+        (event) => event.eventType === 'turn_state' && !event.retirementOnly,
+      );
     if (
       lastTurnState?.eventType === 'turn_state' &&
       isTerminalTurnPhase(lastTurnState.phase)
@@ -1259,6 +1448,13 @@ export class SessionHistoryReplayer {
         this.retirePersistedFilter(tabId);
         continue;
       }
+      if ('ids' in filter) {
+        if (filter.ids.has(providerEventKey(event))) {
+          consulted = true;
+          excluded.add(tabId);
+        }
+        continue;
+      }
       if (
         this.terminalFilters.has(filter) &&
         (event.eventType !== 'tool_result' ||
@@ -1280,7 +1476,9 @@ export class SessionHistoryReplayer {
       if (decision !== 'keep') excluded.add(tabId);
       if (
         event.eventType === 'compaction_complete' ||
-        (event.eventType === 'turn_state' && !event.retirementOnly && isTerminalTurnPhase(event.phase))
+        (event.eventType === 'turn_state' &&
+          !event.retirementOnly &&
+          isTerminalTurnPhase(event.phase))
       ) {
         this.terminalFilters.add(filter);
       }

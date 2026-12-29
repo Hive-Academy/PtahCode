@@ -17,6 +17,7 @@ import {
   type ExecutionChatMessage,
   type ExecutionNode,
 } from '@ptah-extension/shared';
+import { showsPendingStatsOnLastRootOnly } from './steered-turn-stats';
 import { transcriptOrderKey } from '../components/organisms/transcript/transcript-change-set-anchors';
 import { mergeTranscriptMessages } from '../components/organisms/transcript/transcript-message-order';
 import { filterCompactionNoise } from '../components/organisms/transcript/transcript-filter.utils';
@@ -185,7 +186,11 @@ export class StreamPresentationStore {
       records.mergedRootRevision = revision;
       records.mergedFinalized = finalized;
       records.mergedStreaming = streaming;
-      records.merged = mergeTranscriptMessages(finalized, streaming, tab.streamingState);
+      records.merged = mergeTranscriptMessages(
+        finalized,
+        streaming,
+        tab.streamingState,
+      );
       records.mergedIds = records.merged.map((message) => message.id);
     }
     const messages = records.merged;
@@ -215,9 +220,12 @@ export class StreamPresentationStore {
       previous.isStreaming !== isStreaming;
     if (!structuralChange) return;
 
-    const slots = ids.map((id) => records.slots.get(id) as StreamPresentationSlot);
+    const slots = ids.map(
+      (id) => records.slots.get(id) as StreamPresentationSlot,
+    );
     const orderKeys = new Map<string, number>();
-    for (const message of messages) orderKeys.set(message.id, transcriptOrderKey(message));
+    for (const message of messages)
+      orderKeys.set(message.id, transcriptOrderKey(message));
     const next: StreamPresentationStructure = {
       slots,
       messages,
@@ -262,14 +270,20 @@ export class StreamPresentationStore {
     const sessionId = tab.claudeSessionId;
     const messages: ExecutionChatMessage[] = [];
     const built = new Set<string>();
+    const splitSteer = showsPendingStatsOnLastRootOnly(state);
+    const lastEligible = trees
+      .filter((tree) => !records.finalizedIds.has(tree.id))
+      .at(-1);
     for (const tree of trees) {
+      const effectiveStats =
+        !splitSteer || tree === lastEligible ? pendingStats : undefined;
       if (records.finalizedIds.has(tree.id)) continue;
       built.add(tree.id);
       const previous = memo.get(tree.id);
       if (
         previous &&
         previous.tree === tree &&
-        previous.stats === pendingStats &&
+        previous.stats === effectiveStats &&
         previous.sessionId === sessionId
       ) {
         messages.push(previous.message);
@@ -279,14 +293,16 @@ export class StreamPresentationStore {
         id: tree.id,
         role: 'assistant',
         streamingState: tree,
+        // The default is now, which would add the duration to the end time.
+        ...(tree.startTime !== undefined && { timestamp: tree.startTime }),
         sessionId: sessionId ?? undefined,
-        ...(pendingStats && {
-          tokens: pendingStats.tokens,
-          cost: pendingStats.cost,
-          duration: pendingStats.duration,
+        ...(effectiveStats && {
+          tokens: effectiveStats.tokens,
+          cost: effectiveStats.cost,
+          duration: effectiveStats.duration,
         }),
       });
-      memo.set(tree.id, { tree, stats: pendingStats, sessionId, message });
+      memo.set(tree.id, { tree, stats: effectiveStats, sessionId, message });
       messages.push(message);
     }
     for (const treeId of memo.keys()) {
@@ -300,8 +316,14 @@ function sameRefs<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
-function sameIds(slots: readonly StreamPresentationSlot[], ids: readonly string[]): boolean {
-  return slots.length === ids.length && slots.every((slot, index) => slot.id === ids[index]);
+function sameIds(
+  slots: readonly StreamPresentationSlot[],
+  ids: readonly string[],
+): boolean {
+  return (
+    slots.length === ids.length &&
+    slots.every((slot, index) => slot.id === ids[index])
+  );
 }
 
 function sameMessage(

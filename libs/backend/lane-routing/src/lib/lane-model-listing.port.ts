@@ -1,4 +1,4 @@
-import type { CliDetectionResult, EffortSupport } from '@ptah-extension/shared';
+import type { CliDetectionResult, EffortSupport, SystemCliType } from '@ptah-extension/shared';
 
 export interface LaneModelEntry {
   readonly id: string;
@@ -10,6 +10,8 @@ export interface LaneModelEntry {
 
 /** Lists models for one lane within the routing call's deadline. */
 export interface LaneModelListing {
+  /** Live workspace fallback, kept separate from cacheable model discovery. */
+  configuredModel?(cli: SystemCliType): string | undefined;
   list(
     row: CliDetectionResult,
     signal: AbortSignal,

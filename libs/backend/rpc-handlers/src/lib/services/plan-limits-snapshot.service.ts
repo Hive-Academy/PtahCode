@@ -93,8 +93,10 @@ interface NativeSessionMetadata {
     providerSessionExecution?: SessionRuntimeIdentity;
   } | null>;
 }
-type CodexHomeOwnerResolver = Pick<ProviderOwnerResolver,
-  'ownerForCodexHome' | 'ownerForCodexApiHome' | 'codexApiSpendOwnerKey'>;
+type CodexHomeOwnerResolver = Pick<
+  ProviderOwnerResolver,
+  'ownerForCodexHome' | 'ownerForCodexApiHome' | 'codexApiSpendOwnerKey'
+>;
 /**
  * Leaves six seconds for RPC transport and rendering (30 second client
  * timeout). Not lowered further (TASK startup-rpc-timeouts): discovery gets
@@ -124,8 +126,14 @@ type AssembledSnapshot = {
 
 @injectable()
 export class PlanLimitsSnapshotService {
-  private readonly pendingSnapshots = new Map<string, Promise<AssembledSnapshot>>();
-  private readonly cachedSnapshots = new Map<string, { result: AssembledSnapshot; expiresAt: number }>();
+  private readonly pendingSnapshots = new Map<
+    string,
+    Promise<AssembledSnapshot>
+  >();
+  private readonly cachedSnapshots = new Map<
+    string,
+    { result: AssembledSnapshot; expiresAt: number }
+  >();
   private readonly latestCacheAssembly = new Map<string, symbol>();
   private pulls = 0;
   private joins = 0;
@@ -145,11 +153,17 @@ export class PlanLimitsSnapshotService {
     private readonly metadata?: NativeSessionMetadata,
     @inject(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER, { isOptional: true })
     private readonly ownerResolver?: CodexHomeOwnerResolver,
-    @inject(CLI_AGENT_RUNTIME_TOKENS.LANE_ROUTING_DECISION_MODEL_CONFIG, { isOptional: true })
-    private readonly decisionModel?: { getSelection(): { readonly kind: string } },
+    @inject(CLI_AGENT_RUNTIME_TOKENS.LANE_ROUTING_DECISION_MODEL_CONFIG, {
+      isOptional: true,
+    })
+    private readonly decisionModel?: {
+      getSelection(): { readonly kind: string };
+    },
   ) {}
 
-  protected now(): number { return Date.now(); }
+  protected now(): number {
+    return Date.now();
+  }
 
   /**
    * The snapshot for an RPC request. Its scope (not `refresh`) becomes the
@@ -173,7 +187,15 @@ export class PlanLimitsSnapshotService {
     if (existing) {
       this.joins += 1;
       const result = await existing;
-      this.logSnapshot('pull', 'joined', key, scope, request.refresh === true, started, result);
+      this.logSnapshot(
+        'pull',
+        'joined',
+        key,
+        scope,
+        request.refresh === true,
+        started,
+        result,
+      );
       return result.snapshot;
     }
     const cacheKey = scopeKey(scope, false, decisionKind);
@@ -183,7 +205,15 @@ export class PlanLimitsSnapshotService {
         // Re-insert on a hit so that the 32-key bound evicts the least recent.
         this.cachedSnapshots.delete(cacheKey);
         this.cachedSnapshots.set(cacheKey, cached);
-        this.logSnapshot('pull', 'ttl-cache', key, scope, false, started, cached.result);
+        this.logSnapshot(
+          'pull',
+          'ttl-cache',
+          key,
+          scope,
+          false,
+          started,
+          cached.result,
+        );
         return cached.result.snapshot;
       }
       if (cached) this.cachedSnapshots.delete(cacheKey);
@@ -198,8 +228,14 @@ export class PlanLimitsSnapshotService {
     }
     this.pendingSnapshots.set(key, pending);
     void pending.then(
-      () => { if (this.pendingSnapshots.get(key) === pending) this.pendingSnapshots.delete(key); },
-      () => { if (this.pendingSnapshots.get(key) === pending) this.pendingSnapshots.delete(key); },
+      () => {
+        if (this.pendingSnapshots.get(key) === pending)
+          this.pendingSnapshots.delete(key);
+      },
+      () => {
+        if (this.pendingSnapshots.get(key) === pending)
+          this.pendingSnapshots.delete(key);
+      },
     );
     try {
       const result = await pending;
@@ -216,13 +252,28 @@ export class PlanLimitsSnapshotService {
           // instant, or the renderer's retry would get the same stale answer.
           const retryAts = result.snapshot.owners
             .map((owner) => owner.retryAfter)
-            .filter((at): at is number => typeof at === 'number' && Number.isFinite(at));
+            .filter(
+              (at): at is number =>
+                typeof at === 'number' && Number.isFinite(at),
+            );
           this.cachedSnapshots.set(cacheKey, {
-            result, expiresAt: Math.min(this.now() + PLAN_LIMITS_SNAPSHOT_TTL_MS, ...retryAts),
+            result,
+            expiresAt: Math.min(
+              this.now() + PLAN_LIMITS_SNAPSHOT_TTL_MS,
+              ...retryAts,
+            ),
           });
         }
       }
-      this.logSnapshot('pull', 'assembled', key, scope, request.refresh === true, started, result);
+      this.logSnapshot(
+        'pull',
+        'assembled',
+        key,
+        scope,
+        request.refresh === true,
+        started,
+        result,
+      );
       return result.snapshot;
     } finally {
       if (this.latestCacheAssembly.get(cacheKey) === cacheAssembly) {
@@ -243,20 +294,30 @@ export class PlanLimitsSnapshotService {
   }
 
   private logSnapshot(
-    source: 'pull' | 'push', path: 'joined' | 'assembled' | 'ttl-cache', key: string,
-    scope: PlanOwnerDiscoveryRequest, refresh: boolean, started: number,
+    source: 'pull' | 'push',
+    path: 'joined' | 'assembled' | 'ttl-cache',
+    key: string,
+    scope: PlanOwnerDiscoveryRequest,
+    refresh: boolean,
+    started: number,
     result: AssembledSnapshot,
   ): void {
     this.logger.debug('[PlanLimitsSnapshot] snapshot served', {
-      source, path, scopeId: createHash('sha256').update(key).digest('hex').slice(0, 8),
+      source,
+      path,
+      scopeId: createHash('sha256').update(key).digest('hex').slice(0, 8),
       hasProvider: scope.selectedProviderId !== undefined,
       sessionCount: scope.sessionIds?.length ?? 0,
       ownerKeyCount: scope.ownerKeys?.length ?? 0,
-      refresh, durationMs: this.now() - started,
-      discoveryMs: result.discoveryMs, readsMs: result.readsMs,
+      refresh,
+      durationMs: this.now() - started,
+      discoveryMs: result.discoveryMs,
+      readsMs: result.readsMs,
       owners: result.snapshot.owners.length,
       discoveryIncomplete: result.snapshot.discoveryIncomplete,
-      pulls: this.pulls, joins: this.joins, pushes: this.pushes,
+      pulls: this.pulls,
+      joins: this.joins,
+      pushes: this.pushes,
     });
   }
 
@@ -277,7 +338,8 @@ export class PlanLimitsSnapshotService {
       await this.discovery.discoverSelectedProvider(providerId);
     if (result.kind === 'unavailable') return result;
     if (!result.entry) return { kind: 'no-owner' };
-    if (!matchesConnection(providerId, result.entry)) return { kind: 'no-owner' };
+    if (!matchesConnection(providerId, result.entry))
+      return { kind: 'no-owner' };
     return {
       kind: 'snapshot',
       snapshot: await this.ownerSnapshot(result.entry, refresh, false),
@@ -292,7 +354,10 @@ export class PlanLimitsSnapshotService {
   ): Promise<AssembledSnapshot> {
     const deadlineAt = this.now() + SNAPSHOT_BUDGET_MS;
     const discoveryStarted = this.now();
-    const entries = await this.discovery.discoverTargets(scope, deadlineAt - RESERVED_READ_MS);
+    const entries = await this.discovery.discoverTargets(
+      scope,
+      deadlineAt - RESERVED_READ_MS,
+    );
     const discoveryMs = this.now() - discoveryStarted;
     const readsStarted = this.now();
     let cacheable = entries.discoveryIncomplete !== true;
@@ -303,12 +368,19 @@ export class PlanLimitsSnapshotService {
       if (key) refreshKeys.add(key);
     }
     const owners = await Promise.all(
-      entries.map((entry) => this.ownerSnapshot(
-        entry,
-        refresh && matchesConnection(scope.selectedProviderId, entry) &&
-          matchesRefreshOwner(entry, refreshKeys),
-        true, deadlineAt, () => { cacheable = false; },
-      )),
+      entries.map((entry) =>
+        this.ownerSnapshot(
+          entry,
+          refresh &&
+            matchesConnection(scope.selectedProviderId, entry) &&
+            matchesRefreshOwner(entry, refreshKeys),
+          true,
+          deadlineAt,
+          () => {
+            cacheable = false;
+          },
+        ),
+      ),
     );
     const readsMs = this.now() - readsStarted;
     // Computed before the returned object is built: `cacheable` is read by
@@ -320,14 +392,21 @@ export class PlanLimitsSnapshotService {
       owners,
       entries,
       deadlineAt,
-      () => { cacheable = false; },
+      () => {
+        cacheable = false;
+      },
     );
-    return { discoveryMs, readsMs, cacheable, snapshot: {
-      generatedAt: this.now(),
-      owners,
-      discoveryIncomplete: entries.discoveryIncomplete === true,
-      sessionOwners,
-    } };
+    return {
+      discoveryMs,
+      readsMs,
+      cacheable,
+      snapshot: {
+        generatedAt: this.now(),
+        owners,
+        discoveryIncomplete: entries.discoveryIncomplete === true,
+        sessionOwners,
+      },
+    };
   }
 
   private async ownerSnapshot(
@@ -337,11 +416,20 @@ export class PlanLimitsSnapshotService {
     deadlineAt?: number,
     onFallback?: () => void,
   ): Promise<PlanLimitOwnerSnapshot> {
-    const ledgerOnly = entry.origin === 'owner-key' || entry.origin === 'active-evidence';
+    const ledgerOnly =
+      entry.origin === 'owner-key' || entry.origin === 'active-evidence';
     if (entry.kind === 'known') {
-      return ledgerOnly ? { ...entry.snapshot, configured: false } : entry.snapshot;
+      return ledgerOnly
+        ? { ...entry.snapshot, configured: false }
+        : entry.snapshot;
     }
-    const snapshot = await this.readOwner(entry.target, refresh, withDeadline, deadlineAt, onFallback);
+    const snapshot = await this.readOwner(
+      entry.target,
+      refresh,
+      withDeadline,
+      deadlineAt,
+      onFallback,
+    );
     if (!ledgerOnly && !entry.unknownReason) return snapshot;
     // No discovery path produces a ledger-only `read`-kind entry today; this merge guards
     // against a future one without a matching test.
@@ -370,8 +458,10 @@ export class PlanLimitsSnapshotService {
     // stored usage directory or an open session drives it. Three seconds
     // aborts that probe before it can answer or memoize, and every automatic
     // reload would repeat the same too-short deadline.
-    const claudeProbe = target.providerId === 'anthropic'
-      && (target.claudeUsageDir !== undefined || target.sessionHandle !== undefined);
+    const claudeProbe =
+      target.providerId === 'anthropic' &&
+      (target.claudeUsageDir !== undefined ||
+        target.sessionHandle !== undefined);
     const allowanceMs = claudeProbe
       ? SLOW_LIMIT_LOOKUP_DEADLINE_MS
       : limitLookupDeadlineMs(target.providerId);
@@ -379,10 +469,13 @@ export class PlanLimitsSnapshotService {
       ? Math.min(allowanceMs, (deadlineAt ?? this.now()) - this.now())
       : 0;
     if (controller && remainingMs <= 0) {
-      this.logger.debug('[PlanLimitsSnapshot] owner read ended without a snapshot', {
-        providerId: target.providerId,
-        reason: 'timeout',
-      });
+      this.logger.debug(
+        '[PlanLimitsSnapshot] owner read ended without a snapshot',
+        {
+          providerId: target.providerId,
+          reason: 'timeout',
+        },
+      );
       onFallback?.();
       return this.unreadSnapshot(target.ownerRef, 'usage-budget-exhausted');
     }
@@ -419,7 +512,8 @@ export class PlanLimitsSnapshotService {
       // retries that way; a network read keeps a plain unavailable state.
       return this.unreadSnapshot(
         target.ownerRef,
-        controller?.signal.aborted && !NETWORK_ONLY_PROVIDERS.has(target.providerId)
+        controller?.signal.aborted &&
+          !NETWORK_ONLY_PROVIDERS.has(target.providerId)
           ? 'cli-timeout'
           : undefined,
       );
@@ -470,81 +564,125 @@ export class PlanLimitsSnapshotService {
     const ownerResolver = this.ownerResolver;
     // Deduplicated: a repeated sessionId would otherwise launch a redundant
     // concurrent `metadata.get()` call per repeat.
-    const pending = [...new Set(sessionIds)].filter(
-      (sessionId) => {
-        const key = known[sessionId]?.ownerKey;
-        // A native ledger link can outlive a change of connection or home.
-        return !key || /^(antigravity|gemini-api|openai-codex|codex-api)#/.test(key);
-      },
-    );
+    const pending = [...new Set(sessionIds)].filter((sessionId) => {
+      const key = known[sessionId]?.ownerKey;
+      // A native ledger link can outlive a change of connection or home.
+      return (
+        !key || /^(antigravity|gemini-api|openai-codex|codex-api)#/.test(key)
+      );
+    });
     if (metadata && pending.length > 0) {
       for (const id of pending) {
-        if (known[id]?.ownerKey) result[id] = { ownerKey: null, modelScope: null };
+        if (known[id]?.ownerKey)
+          result[id] = { ownerKey: null, modelScope: null };
       }
       if (remainingMs <= 0) {
         // The deadline is already behind us: every pending lookup falls back
         // to `ownerKey: null` below, so the snapshot built from it must not
         // be cached as if it were complete.
-        this.logger.debug('[PlanLimitsSnapshot] native session owner lookups skipped', {
-          reason: 'timeout',
-          pending: pending.length,
-        });
+        this.logger.debug(
+          '[PlanLimitsSnapshot] native session owner lookups skipped',
+          {
+            reason: 'timeout',
+            pending: pending.length,
+          },
+        );
         onFallback?.();
       } else {
         const timedOut = Symbol('session owner lookup deadline');
         let timer: ReturnType<typeof setTimeout> | undefined;
         const deadline = new Promise<typeof timedOut>((resolve) => {
           timer = setTimeout(() => {
-            this.logger.warn('[PlanLimitsSnapshot] native session owner lookups timed out', {
-              pending: pending.length,
-            });
+            this.logger.warn(
+              '[PlanLimitsSnapshot] native session owner lookups timed out',
+              {
+                pending: pending.length,
+              },
+            );
             onFallback?.();
             resolve(timedOut);
           }, remainingMs);
           timer.unref?.();
         });
         try {
-          await Promise.all(pending.map(async (sessionId) => {
-            try {
-              const sessionMetadata = await Promise.race([
-                metadata.get(sessionId),
-                deadline,
-              ]);
-              if (sessionMetadata === timedOut) return;
-              const execution = sessionMetadata?.codexExecution;
-              const providerSession = sessionMetadata?.providerSessionExecution;
-              if (!execution && !providerSession) {
-                if (known[sessionId]) result[sessionId] = known[sessionId];
-                return;
-              }
-              const bound = known[sessionId]?.ownerKey;
-              result[sessionId] = { ownerKey: null, modelScope: null };
-              if (execution && providerSession) return;
-              if (execution?.runtime === 'codex-app-server' && execution.sessionId === sessionId) {
-                if (!ownerResolver) return;
-                const home = execution.codex.normalizedHome;
-                if (execution.providerId === 'codex-api') {
-                  const ownerKey = codexApiSessionOwnerKey(entries, ownerResolver, home, bound);
-                  if (ownerKey) result[sessionId] = { ownerKey, modelScope: null };
-                } else if (execution.providerId === 'openai-codex') {
-                  const { key } = ownerResolver.ownerForCodexHome(home);
-                  if (bound && bound !== key) return;
-                  if (owners.some(({ owner, apiKeyUsage }) =>
-                    owner.providerId === 'openai-codex' && !apiKeyUsage && owner.key === key,
-                  )) result[sessionId] = { ownerKey: key, modelScope: null };
+          await Promise.all(
+            pending.map(async (sessionId) => {
+              try {
+                const sessionMetadata = await Promise.race([
+                  metadata.get(sessionId),
+                  deadline,
+                ]);
+                if (sessionMetadata === timedOut) return;
+                const execution = sessionMetadata?.codexExecution;
+                const providerSession =
+                  sessionMetadata?.providerSessionExecution;
+                if (!execution && !providerSession) {
+                  if (known[sessionId]) result[sessionId] = known[sessionId];
+                  return;
                 }
-              } else if (providerSession?.runtime === 'provider-session' && providerSession.sessionId === sessionId) {
-                const { providerId, providerSession: { profile } } = providerSession;
-                const ownerKey = providerSessionOwnerKey(providerId, profile, owners, bound);
-                if (ownerKey) result[sessionId] = { ownerKey, modelScope: known[sessionId]?.modelScope ?? null };
+                const bound = known[sessionId]?.ownerKey;
+                result[sessionId] = { ownerKey: null, modelScope: null };
+                if (execution && providerSession) return;
+                if (
+                  execution?.runtime === 'codex-app-server' &&
+                  execution.sessionId === sessionId
+                ) {
+                  if (!ownerResolver) return;
+                  const home = execution.codex.normalizedHome;
+                  if (execution.providerId === 'codex-api') {
+                    const ownerKey = codexApiSessionOwnerKey(
+                      entries,
+                      ownerResolver,
+                      home,
+                      bound,
+                    );
+                    if (ownerKey)
+                      result[sessionId] = { ownerKey, modelScope: null };
+                  } else if (execution.providerId === 'openai-codex') {
+                    const { key } = ownerResolver.ownerForCodexHome(home);
+                    if (bound && bound !== key) return;
+                    if (
+                      owners.some(
+                        ({ owner, apiKeyUsage }) =>
+                          owner.providerId === 'openai-codex' &&
+                          !apiKeyUsage &&
+                          owner.key === key,
+                      )
+                    )
+                      result[sessionId] = { ownerKey: key, modelScope: null };
+                  }
+                } else if (
+                  providerSession?.runtime === 'provider-session' &&
+                  providerSession.sessionId === sessionId
+                ) {
+                  const {
+                    providerId,
+                    providerSession: { profile },
+                  } = providerSession;
+                  const ownerKey = providerSessionOwnerKey(
+                    providerId,
+                    profile,
+                    owners,
+                    bound,
+                  );
+                  if (ownerKey)
+                    result[sessionId] = {
+                      ownerKey,
+                      modelScope: known[sessionId]?.modelScope ?? null,
+                    };
+                }
+              } catch (error: unknown) {
+                this.logger.warn(
+                  '[PlanLimitsSnapshot] native session owner lookup failed',
+                  {
+                    errorName:
+                      error instanceof Error ? error.name : typeof error,
+                  },
+                );
+                onFallback?.();
               }
-            } catch (error: unknown) {
-              this.logger.warn('[PlanLimitsSnapshot] native session owner lookup failed', {
-                errorName: error instanceof Error ? error.name : typeof error,
-              });
-              onFallback?.();
-            }
-          }));
+            }),
+          );
         } finally {
           clearTimeout(timer);
         }
@@ -558,7 +696,10 @@ export class PlanLimitsSnapshotService {
 }
 
 // A scope may include keys for other providers alongside the selected connection.
-function matchesRefreshOwner(entry: DiscoveredPlanOwner, keys: ReadonlySet<string>): boolean {
+function matchesRefreshOwner(
+  entry: DiscoveredPlanOwner,
+  keys: ReadonlySet<string>,
+): boolean {
   if (entry.kind === 'known') return false;
   const owner = entry.target.ownerRef;
   if (keys.has(owner.key)) return true;
@@ -580,21 +721,35 @@ function codexApiSessionOwnerKey(
   // The legacy spend address can also identify an unknown ChatGPT home.
   let spendMatch: string | undefined;
   for (const entry of entries) {
-    if (entry.kind !== 'known' || entry.snapshot.owner.providerId !== 'codex-api') continue;
+    if (
+      entry.kind !== 'known' ||
+      entry.snapshot.owner.providerId !== 'codex-api'
+    )
+      continue;
     if (entry.snapshot.owner.key === key) return key;
     if (entry.spendOwnerKey === spendKey) spendMatch = entry.snapshot.owner.key;
   }
   return spendMatch;
 }
 
-function matchesConnection(providerId: string | undefined, entry: DiscoveredPlanOwner): boolean {
+function matchesConnection(
+  providerId: string | undefined,
+  entry: DiscoveredPlanOwner,
+): boolean {
   const snapshot = entry.kind === 'known' ? entry.snapshot : undefined;
-  const owner = entry.kind === 'known' ? entry.snapshot.owner : entry.target.ownerRef;
+  const owner =
+    entry.kind === 'known' ? entry.snapshot.owner : entry.target.ownerRef;
   switch (providerId) {
     case 'gemini-api':
-      return !!snapshot && owner.providerId === providerId && owner.identityKind === 'credential';
+      return (
+        !!snapshot &&
+        owner.providerId === providerId &&
+        owner.identityKind === 'credential'
+      );
     case 'antigravity-cli':
-      return owner.providerId === 'antigravity' && owner.identityKind === 'cli-store';
+      return (
+        owner.providerId === 'antigravity' && owner.identityKind === 'cli-store'
+      );
     case 'codex-api':
       return !!snapshot && owner.providerId === providerId;
     case 'openai-codex':
@@ -611,13 +766,25 @@ function providerSessionOwnerKey(
   owners: readonly PlanLimitOwnerSnapshot[],
   bound?: string | null,
 ): string | undefined {
+  if (profile === 'pi' || connection === 'ptah-pi') {
+    return profile === 'pi' && connection === 'ptah-pi' && bound
+      ? owners.find(
+          ({ owner }) =>
+            owner.key === bound && owner.identityKind === 'credential',
+        )?.owner.key
+      : undefined;
+  }
   if (connection === 'gemini-api') {
     if (profile !== 'antigravity' || !bound) return undefined;
-    return owners.find(({ owner }) =>
-      owner.key === bound && owner.providerId === connection && owner.identityKind === 'credential',
+    return owners.find(
+      ({ owner }) =>
+        owner.key === bound &&
+        owner.providerId === connection &&
+        owner.identityKind === 'credential',
     )?.owner.key;
   }
-  if (profile === 'antigravity' && connection !== 'antigravity-cli') return undefined;
+  if (profile === 'antigravity' && connection !== 'antigravity-cli')
+    return undefined;
   const providerIds: readonly string[] =
     profile === 'opencode' ? ['opencode-go', 'opencode'] : [profile];
   for (const providerId of providerIds) {
@@ -625,7 +792,8 @@ function providerSessionOwnerKey(
       (entry) =>
         entry.owner.providerId === providerId &&
         (!bound || entry.owner.key === bound) &&
-        (profile !== 'antigravity' || entry.owner.identityKind === 'cli-store') &&
+        (profile !== 'antigravity' ||
+          entry.owner.identityKind === 'cli-store') &&
         entry.owner.identityKind !== 'unknown',
     );
     if (matches.length === 1) return matches[0].owner.key;

@@ -8,7 +8,11 @@ import {
   untracked,
 } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
-import { ElectronLayoutService, VSCodeService } from '@ptah-extension/core';
+import {
+  ElectronLayoutService,
+  VSCodeService,
+  type FolderActivation,
+} from '@ptah-extension/core';
 import {
   SetupWizardStateService,
   WizardAnalysisRunner,
@@ -28,6 +32,13 @@ function resolveOptionalAnalysisRunner(
   }
 }
 
+export interface FolderOpenFailure {
+  /** Absent when the picker itself failed. */
+  readonly path: string | null;
+  /** The folder that is still open, if any. */
+  readonly stillOpen: string | null;
+}
+
 /** The onboarding entry screens' view of the Electron workspace selector. */
 @Injectable({ providedIn: 'root' })
 export class OnboardingWorkspaceStore {
@@ -40,6 +51,20 @@ export class OnboardingWorkspaceStore {
   private readonly switching = signal(false);
   readonly folderError = signal<string | null>(null);
   readonly isElectron = this.vscode.config().isElectron;
+  /**
+   * Only the local desktop window has the Project step and can confirm that a
+   * folder is open. A remote client keeps the folder controls of Home.
+   */
+  readonly hasProjectStep =
+    this.vscode.isElectron && !this.vscode.isRemoteClient;
+  /** A confirmed open that runs now. The path is null while the picker is open. */
+  private readonly _opening = signal<{ readonly path: string | null } | null>(
+    null,
+  );
+  readonly opening = this._opening.asReadonly();
+  private readonly _openFailure = signal<FolderOpenFailure | null>(null);
+  readonly openFailure = this._openFailure.asReadonly();
+  private openRequest = 0;
   readonly folders = computed(() =>
     this.isElectron ? this.layout.workspaceFolders() : [],
   );
@@ -113,6 +138,48 @@ export class OnboardingWorkspaceStore {
 
   async createFolder(): Promise<void> {
     await this.pickFolder('create');
+  }
+
+  /** Opens a known folder. The active folder changes only after the host confirms. */
+  activate(path: string): Promise<FolderActivation> {
+    return this.open(path, (wanted) =>
+      this.layout.activateFolder(path, wanted),
+    );
+  }
+
+  /** Lets the user pick (or make) a folder, then opens it in the same way. */
+  pickAndActivate(mode: 'open' | 'create'): Promise<FolderActivation> {
+    return this.open(null, (wanted) =>
+      this.layout.pickAndActivateFolder(mode, wanted),
+    );
+  }
+
+  /** Departure: a late answer opens nothing. Settles when no commit is in flight. */
+  async abandonOpening(): Promise<void> {
+    this.openRequest++;
+    await this.layout.whenCommitSettled();
+    this._opening.set(null);
+    this._openFailure.set(null);
+  }
+
+  private async open(
+    path: string | null,
+    run: (wanted: () => boolean) => Promise<FolderActivation>,
+  ): Promise<FolderActivation> {
+    const request = ++this.openRequest;
+    const wanted = () => request === this.openRequest;
+    this._openFailure.set(null);
+    this._opening.set({ path });
+    const result = await run(wanted);
+    if (!wanted()) return { kind: 'superseded' };
+    this._opening.set(null);
+    if (result.kind === 'failed') {
+      this._openFailure.set({
+        path: result.path ?? path,
+        stillOpen: this.active()?.name ?? null,
+      });
+    }
+    return result;
   }
 
   private async pickFolder(mode: 'open' | 'create'): Promise<void> {

@@ -377,6 +377,7 @@ describe('ConflictBannerComponent', () => {
           { kind: 'rebase', conflictedPaths: ['src/app.ts', 'src/b.ts'] },
           '/ws/a',
         ),
+        { origin: 'generated' },
       );
       const prompt = sender.send.mock.calls[0][1] as string;
       expect(prompt).toContain('A rebase is in progress in /ws/a');

@@ -187,6 +187,27 @@ describe('HostRoutingSettingComponent', () => {
     expect(onBadge).toHaveBeenCalledWith('off');
   });
 
+  it('parses a saved Gemini Decision selection and exposes its configured/unavailable routing badge', async () => {
+    host.decisionModel = {
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      locality: 'remote',
+      reportsConfidence: true,
+      state: 'ready',
+      detail: null,
+      routingStatus: {
+        kind: 'configured',
+        target: 'provider',
+        backoffRemainingMs: null,
+      },
+    };
+    const onBadge = jest.fn();
+    const onConfigured = jest.fn();
+    await create(onBadge, onConfigured);
+    expect(onConfigured).toHaveBeenLastCalledWith(true);
+    expect(onBadge).toHaveBeenLastCalledWith('configured');
+    expect(fixture.componentInstance.routingBadgeLabel()).toBe('Configured');
+  });
+
   it.each([
     [MODEL_UNSET, false],
     [{ ...MODEL_UNSET, state: 'unreachable' }, null],

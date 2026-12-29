@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2491_756b
-status: in_review
+status: done
 type: BUGFIX
 title: Stop robotic status narration in Command Center voice
 depends_on: []

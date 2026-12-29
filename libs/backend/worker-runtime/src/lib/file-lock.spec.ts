@@ -5,7 +5,11 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import * as net from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { FileLockBusyError, withFileLock } from './file-lock';
+import {
+  acquireFileLock,
+  FileLockBusyError,
+  withFileLock,
+} from './file-lock';
 
 const linux = process.platform === 'linux' ? it : it.skip;
 
@@ -199,3 +203,32 @@ linux('ignores a lock directory left by an older version', async () => {
     withFileLock(file, async () => 'ran', { timeoutMs: 0 }),
   ).resolves.toBe('ran');
 });
+
+linux(
+  'acquireFileLock holds exclusive ownership until released or holder dies',
+  async () => {
+    const file = join(directory, 'worker.lock');
+    const handle = await acquireFileLock(file, { timeoutMs: 0 });
+    try {
+      await expect(
+        acquireFileLock(file, { timeoutMs: 0 }),
+      ).rejects.toBeInstanceOf(FileLockBusyError);
+    } finally {
+      await handle.release();
+    }
+    await handle.release();
+
+    const child = await holdInChild(file);
+    try {
+      await expect(
+        acquireFileLock(file, { timeoutMs: 0 }),
+      ).rejects.toBeInstanceOf(FileLockBusyError);
+      await killHard(child);
+    } finally {
+      await killHard(child);
+    }
+
+    const reacquired = await acquireFileLock(file, { timeoutMs: 0 });
+    await reacquired.release();
+  },
+);

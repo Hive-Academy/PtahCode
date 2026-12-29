@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "types": ["node", "electron"]
+  },
+  "include": ["src/di/pi/pi-worker.ts"],
+  "exclude": ["**/*.spec.ts"]
+}

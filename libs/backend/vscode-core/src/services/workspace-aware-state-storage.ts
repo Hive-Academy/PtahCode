@@ -200,6 +200,14 @@ export class WorkspaceAwareStateStorage
     this.activeWorkspacePath = workspacePath;
   }
 
+  /**
+   * Clear the active workspace path without removing or disposing any
+   * registered workspace storage instances, falling back to default storage.
+   */
+  clearActiveWorkspace(): void {
+    this.activeWorkspacePath = null;
+  }
+
   /** Await a registered delegate without changing the currently active one. */
   async whenWorkspaceReady(workspacePath: string): Promise<void> {
     const storage = this.workspaces.get(workspacePath);

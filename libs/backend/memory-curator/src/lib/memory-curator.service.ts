@@ -39,6 +39,8 @@ import {
   MEMORY_TRIGGER_SECTION,
 } from './triggers/memory-trigger-config';
 import { MemoryStore } from './memory.store';
+import { redactSecrets } from './triggers/redact-secrets';
+import { maskHomeDirectory, sanitizeMemoryFiles } from './redact-memory-paths';
 import { baseSalience } from './salience-ranking';
 import type {
   ICuratorLLM,
@@ -52,13 +54,20 @@ import type { MemorySearchService } from './memory-search.service';
 import {
   CuratorActivityLog,
   curatorRunMessage,
+  type CuratorRunOutcome,
   type CuratorRunStats,
   type MemoryCuratorEventListener,
 } from './curator-llm/curator-activity-log';
 import { CuratorPassAdmission } from './curator-llm/curator-pass-admission';
+import { parkForGovernor } from './curator-llm/curator-governor-park';
 import {
   CuratorJobQueue,
+  CuratorPassAbortedError,
+  CuratorQueueClosedError,
+  CuratorQueueFullError,
   CuratorQueueWaitTimeoutError,
+  type CuratorPriority,
+  type CuratorTurn,
 } from './curator-llm/curator-job-queue';
 import {
   isQueueSlotTimeout,
@@ -165,7 +174,74 @@ type CurateInput = CuratorCallOptions & {
    * `false` defers the pass as `stalled`.
    */
   captureOwnerHolds?: () => boolean;
+  /**
+   * The `observation_queue` row ids this pass's transcript was drained from
+   * (TASK_2026_2561, finding A). Forwarded verbatim to every memory this
+   * pass inserts, as `MemoryInsert.sourceMessageIds`. Omitted when the
+   * transcript was not drained from the queue (e.g. the boot scan's
+   * jsonl-only path), leaving provenance on those rows unknown, not absent.
+   */
+  sourceMessageIds?: readonly string[];
+  /**
+   * The queue class of this pass when no user waits on it: `close-out` for the
+   * memory step of a finishing task (TASK_2026_2584). Omitted means
+   * `background`. The user class is not named here: it is derived from
+   * `userInitiated`. Not part of the coalesce key, so a close-out call that
+   * joins a queued pass raises that pass instead of adding one.
+   */
+  priority?: Exclude<CuratorPriority, 'user' | 'background'>;
 };
+
+/**
+ * What every holder of one pass shares: the coalescing callers, the queue
+ * wrapper and the pass itself. `userInitiated` can turn true while the pass
+ * waits, yields or runs (a user call joined it), and the call options of its
+ * next window and of the resolve call read it live.
+ */
+interface PassState {
+  userInitiated: boolean;
+  /**
+   * The queue class when no user waits on the pass. It lives here, not only on
+   * the input, because a close-out call can join a pass that has not been
+   * queued yet (it still waits for governor clearance): the later submit must
+   * read the raised class.
+   */
+  priority: 'close-out' | 'background';
+  /**
+   * For {@link MemoryCuratorService.raisePriority}, which finds passes by
+   * session. A session re-key moves it with the map entry.
+   */
+  sessionId: string;
+  /**
+   * The key the pass was queued under. A session re-key moves the map entry
+   * but the queue and the governor wait keep this one.
+   */
+  readonly queueKey: string | null;
+  /**
+   * The governor wait the pass owns while it is parked between model calls
+   * (`parkForGovernor`); `null` otherwise. {@link MemoryCuratorService.promotePass}
+   * aborts it so a user join ends the park at once.
+   */
+  governorWait: AbortController | null;
+  /**
+   * True when the pre-queue governor wait ended on the governor's ceiling (it
+   * was still busy), until the first checkpoint has passed: that checkpoint
+   * does not wait for a second ceiling.
+   */
+  governorWaited: boolean;
+}
+
+/**
+ * A governed pass that left the slot at a checkpoint found its PreCompact
+ * capture owner changed. Thrown by the checkpoint and mapped to a `stalled`
+ * run by {@link MemoryCuratorService.doCurate}; never leaves the service.
+ */
+class CuratorPassWithdrawnError extends Error {
+  constructor() {
+    super('The capture owner of a curation pass no longer holds.');
+    this.name = 'CuratorPassWithdrawnError';
+  }
+}
 
 /** The deferral detail of a pass stopped before its first window. */
 const NOT_DISPATCHED = {
@@ -189,6 +265,8 @@ export class MemoryCuratorService {
   private disposer: (() => void) | null = null;
   private running: Promise<unknown> | null = null;
   private readonly inFlight = new Map<string, Promise<CuratorRunStats>>();
+  /** The shared state of each coalesced pass; deleted with its `inFlight` entry. */
+  private readonly passes = new Map<string, PassState>();
   private readonly autoRebuildState = new Map<
     string,
     { lastRebuildAt: number }
@@ -198,10 +276,11 @@ export class MemoryCuratorService {
   /** The window-and-extract collaborator. See its own file for why it is not injected. */
   private readonly windowRunner: CuratorWindowRunner;
   /**
-   * One curation pass at a time (TASK_2026_376 F4). Constructed here rather
-   * than injected for the same reason as {@link windowRunner}: no lifecycle, no
-   * alternative implementation, no other consumer. Its being a field of this
-   * SINGLETON service is what makes "one pass at a time" a host-wide property.
+   * One curation pass at a time (TASK_2026_376 F4), handed out by class and in
+   * slices (TASK_2026_2584). Constructed here rather than injected for the
+   * same reason as {@link windowRunner}: no lifecycle, no alternative
+   * implementation, no other consumer. Its being a field of this SINGLETON
+   * service is what makes "one running pass at a time" a host-wide property.
    */
   private readonly jobQueue = new CuratorJobQueue();
   /** The event ring buffer, the last-run cache and the pass-outcome recorders. */
@@ -299,7 +378,8 @@ export class MemoryCuratorService {
                 'precompact',
               );
         const owner = resolveOwner();
-        if (owner === null) return { ...EMPTY_RUN, outcome: 'stalled' as const };
+        if (owner === null)
+          return { ...EMPTY_RUN, outcome: 'stalled' as const };
         let transcript = '';
         if (cwd) {
           try {
@@ -444,6 +524,22 @@ export class MemoryCuratorService {
 
   /** Stop listening. Safe to call multiple times. */
   stop(): void {
+    // Also runs when memory is switched off; `start()` follows later and the
+    // queue accepts new passes again. Waiting passes settle as `host-shutdown`
+    // and the running one ends at its next checkpoint, with its input
+    // untouched. The one exception is a pass already past its last checkpoint
+    // (merge candidates, resolve call, store writes): it is paid for, so it
+    // finishes and stores once.
+    this.jobQueue.cancelAll();
+    // Passes still waiting for the governor are not in the queue: end their
+    // waits now. Then forget every coalescing entry, waiting or running: a
+    // request after `start()` for the same session must start a fresh pass,
+    // not join one that is already finishing as `host-shutdown`. The cleanup
+    // of a finished pass removes only its own entries, so it cannot delete the
+    // entry of the fresh pass.
+    this.admission.cancelPending();
+    this.inFlight.clear();
+    this.passes.clear();
     if (this.disposer) {
       this.disposer();
       this.disposer = null;
@@ -460,50 +556,125 @@ export class MemoryCuratorService {
     input = bindToPartition(input);
     const key = curateCoalesceKey(input);
     const existing = key === null ? undefined : this.inFlight.get(key);
-    if (existing) {
-      if (input.userInitiated === true) this.joinAsUser(key, input.sessionId);
+    if (existing && key !== null) {
+      // A join never adds a queue entry: it raises the entry that exists. A
+      // user call moves it to the user class, a close-out call to close-out;
+      // neither ever lowers it.
+      if (input.userInitiated === true) this.promotePass(key, input.sessionId);
+      else if (input.priority === 'close-out') {
+        this.raisePass(key, 'close-out');
+      }
       return existing;
     }
+    const state: PassState = {
+      userInitiated: input.userInitiated === true,
+      priority: input.priority ?? 'background',
+      sessionId: input.sessionId,
+      queueKey: key,
+      governorWait: null,
+      governorWaited: false,
+    };
+    if (key !== null) this.passes.set(key, state);
     // A BACKGROUND pass waits for the governor before it claims a queue
     // position, so a pass held behind a generating turn never blocks
     // `memory:runNow` (FU-16b-a, see `CuratorPassAdmission`). `null` means no
     // wait, and keeps the submission synchronous.
+    // A pass waiting for clearance is not in the queue yet, so `cancelAll()`
+    // cannot reach it: it compares the queue generation when the clearance
+    // resolves and ends instead of enqueuing in the next epoch.
+    const generation = this.jobQueue.generation;
     const clearance = this.admission.clearance(
       key,
-      input.userInitiated === true,
+      state.userInitiated,
       input.signal,
     );
     const admitted =
       clearance === null
-        ? this.enqueue(input)
+        ? this.enqueue(input, state, key)
         : clearance.then((outcome) => {
-            if (outcome === 'cancelled') {
+            // `stop()` ran while the pass waited: the pipeline is switched off,
+            // so the pass must not enqueue in the queue's next epoch.
+            if (
+              outcome === 'cancelled' ||
+              this.jobQueue.generation !== generation
+            ) {
               return this.activity.recordDeferral(input.sessionId, {
                 reason: 'host-shutdown',
                 ...NOT_DISPATCHED,
               });
             }
-            return this.enqueue(
-              outcome === 'promoted'
-                ? { ...input, userInitiated: true }
-                : input,
-            );
+            // The caller withdrew while the pass waited for the governor: it
+            // would only take a place in the queue (and one of the 16 waiting
+            // background places) to report `caller-aborted` at its first turn.
+            if (input.signal?.aborted) {
+              return this.activity.recordDeferral(input.sessionId, {
+                reason: 'caller-aborted',
+                ...NOT_DISPATCHED,
+              });
+            }
+            if (outcome === 'promoted') state.userInitiated = true;
+            // The wait ended on the governor's own ceiling: the first
+            // checkpoint must not wait for a second one. A governor that
+            // answered clear is asked again there, as the pass can sit in the
+            // queue for minutes before its first call.
+            state.governorWaited = outcome === 'ceiling';
+            return this.enqueue(input, state, key);
           });
-    const work = admitted.finally(() => {
-      if (key !== null) this.inFlight.delete(key);
+    const work: Promise<CuratorRunStats> = admitted.finally(() => {
+      // Identity-checked: after `stop()` and `start()` the key can belong to a
+      // newer pass, and this stale continuation must not remove its entry.
+      if (key === null) return;
+      if (this.inFlight.get(key) === work) this.inFlight.delete(key);
+      if (this.passes.get(key) === state) this.passes.delete(key);
     });
     if (key !== null) this.inFlight.set(key, work);
     return work;
   }
 
   /**
-   * A user-initiated call coalesced onto a pass for the same session. A pass
-   * still waiting for governor clearance is promoted to the `user-action`
-   * lane; one already past it keeps its lane — its queries are already
-   * dispatched on it.
+   * Raise the live pass of a session to the close-out class. For a caller that
+   * does not start a pass of its own but must not wait behind background work:
+   * the task-end step that finds the session's background pass holding the
+   * in-flight claim (`MemoryTriggerService.curateSessionForTaskEnd`). A
+   * session without a live pass is a no-op; a pass already at or above the
+   * class is never lowered (the queue keeps the higher class).
    */
-  private joinAsUser(key: string | null, sessionId: string): void {
-    if (this.admission.promote(key)) {
+  raisePriority(sessionId: string, priority: 'close-out'): void {
+    for (const [key, state] of this.passes) {
+      if (state.sessionId === sessionId) this.raisePass(key, priority);
+    }
+  }
+
+  /**
+   * The shared state is set first so a pass still waiting for governor
+   * clearance (not queued yet) is submitted in the raised class; the queue
+   * promote covers a pass that is queued, yielded or parked.
+   */
+  private raisePass(key: string, priority: 'close-out'): void {
+    const state = this.passes.get(key);
+    if (state) state.priority = priority;
+    this.jobQueue.promote(state?.queueKey ?? key, priority);
+  }
+
+  /**
+   * A user-initiated call coalesced onto a pass for the same session. The
+   * pass moves to the user class wherever it is: waiting for clearance (the
+   * wait ends), waiting for its first turn, yielded or parked between
+   * windows, or running. The call options of the windows it has not started
+   * and of its resolve call read the shared state, so they use the user lane
+   * too; only a window already dispatched keeps the lane it started on.
+   */
+  private promotePass(key: string, sessionId: string): void {
+    const state = this.passes.get(key);
+    const queueKey = state?.queueKey ?? key;
+    const endedWait = this.admission.promote(queueKey);
+    if (state) {
+      state.userInitiated = true;
+      // After the flag: a parked pass reads it when its wait ends.
+      state.governorWait?.abort();
+    }
+    this.jobQueue.promote(queueKey, 'user');
+    if (endedWait) {
       this.logger.info(
         '[memory-curator] user-initiated curate promoted a pass waiting for background-work clearance; it runs on the user-action lane',
         { sessionId },
@@ -511,7 +682,7 @@ export class MemoryCuratorService {
       return;
     }
     this.logger.info(
-      "[memory-curator] user-initiated curate joined an in-flight pass; it keeps that pass's lane",
+      '[memory-curator] user-initiated curate joined an in-flight pass; it was promoted to the user lane',
       { sessionId },
     );
   }
@@ -522,17 +693,27 @@ export class MemoryCuratorService {
    * of adding one — the queue holds distinct passes only. See `CuratorJobQueue`
    * for why serialising here is free: the `memory-curator` internal-query lane
    * admits one query at a time already, and this is where that wait becomes
-   * ordered instead of a 60 s ceiling each of a pass's windows must win
-   * separately.
+   * ordered by class, with a ceiling per class, instead of a 60 s ceiling each
+   * of a pass's windows must win separately.
+   *
+   * A pass the queue drops (ceiling, full waiting room, shutdown) is a
+   * deferral: nothing was sent and the input stays where it was.
    */
-  private enqueue(input: CurateInput): Promise<CuratorRunStats> {
+  private enqueue(
+    input: CurateInput,
+    state: PassState,
+    key: string | null,
+  ): Promise<CuratorRunStats> {
+    const submittedAt = Date.now();
     return this.jobQueue
-      .run(() =>
-        this.tracer.startSpan(
-          'memory.curate',
-          { op: 'ai.curate', trigger: input.tier ?? 'recall' },
-          () => this.doCurate(input),
-        ),
+      .run(
+        (turn) =>
+          this.tracer.startSpan(
+            'memory.curate',
+            { op: 'ai.curate', trigger: input.tier ?? 'recall' },
+            () => this.doCurate(input, state, turn),
+          ),
+        { priority: this.passClass(state), key, signal: input.signal },
       )
       .catch((error: unknown) => {
         // A pass that never got its turn is a deferral, not a failure: no
@@ -540,14 +721,61 @@ export class MemoryCuratorService {
         // as a rejection would surface a stack trace on the `memory:runNow`
         // RPC and, worse, let the trigger service's error path decide what to
         // do with observations that were never read (TASK_2026_376 R1).
+        //
+        // The full-queue error extends the timeout error, so it is tested
+        // first. It also returns the hourly slot: the pass waited for nothing.
+        if (error instanceof CuratorQueueFullError) {
+          this.logDropped(state, 'queue-full', submittedAt);
+          return this.activity.recordDeferral(input.sessionId, {
+            reason: 'curator-queue-wait-timeout',
+            ...NOT_DISPATCHED,
+            refundSlot: true,
+          });
+        }
         if (error instanceof CuratorQueueWaitTimeoutError) {
+          this.logDropped(state, 'wait-timeout', submittedAt);
           return this.activity.recordDeferral(input.sessionId, {
             reason: 'curator-queue-wait-timeout',
             ...NOT_DISPATCHED,
           });
         }
+        if (error instanceof CuratorPassAbortedError) {
+          // Only a pass that never started leaves through here: a started
+          // pass handles the abort at its own checkpoint.
+          this.logDropped(state, 'aborted', submittedAt);
+          return this.activity.recordDeferral(input.sessionId, {
+            reason: 'caller-aborted',
+            ...NOT_DISPATCHED,
+          });
+        }
+        if (error instanceof CuratorQueueClosedError) {
+          this.logDropped(state, 'closed', submittedAt);
+          return this.activity.recordDeferral(input.sessionId, {
+            reason: 'host-shutdown',
+            ...NOT_DISPATCHED,
+          });
+        }
         throw error;
       });
+  }
+
+  /** The queue class of a pass right now. */
+  private passClass(state: PassState): CuratorPriority {
+    return state.userInitiated ? 'user' : state.priority;
+  }
+
+  /** One line per pass the queue dropped. Numbers and fixed words only. */
+  private logDropped(
+    state: PassState,
+    cause: 'wait-timeout' | 'queue-full' | 'closed' | 'aborted',
+    submittedAt: number,
+  ): void {
+    this.logger.info('[memory-curator] curator pass left the queue unrun', {
+      class: this.passClass(state),
+      cause,
+      waitedMs: Date.now() - submittedAt,
+      depth: this.jobQueue.pending,
+    });
   }
 
   /**
@@ -600,8 +828,17 @@ export class MemoryCuratorService {
 
       this.inFlight.delete(key);
       this.inFlight.set(nextKey, work);
+      const pass = this.passes.get(key);
+      if (pass) {
+        pass.sessionId = to;
+        this.passes.delete(key);
+        this.passes.set(nextKey, pass);
+      }
       const clear = (): void => {
-        if (this.inFlight.get(nextKey) === work) this.inFlight.delete(nextKey);
+        if (this.inFlight.get(nextKey) === work) {
+          this.inFlight.delete(nextKey);
+          this.passes.delete(nextKey);
+        }
       };
       void work.then(clear, clear);
     }
@@ -641,13 +878,58 @@ export class MemoryCuratorService {
     return this.windowRunner.planWindows(transcript, sessionId, maxWindows);
   }
 
-  /** Internal worker. Public callers must use {@link curate}, which dedupes. */
-  private async doCurate(input: CurateInput): Promise<CuratorRunStats> {
+  /**
+   * Internal worker, called with the slot held. Public callers must use
+   * {@link curate}, which dedupes. Writes the one compact line per finished
+   * pass (class, outcome, wait, run time, slices, depth, windows): numbers and
+   * fixed words only, never a session id or any text.
+   */
+  private async doCurate(
+    input: CurateInput,
+    state: PassState,
+    turn: CuratorTurn,
+  ): Promise<CuratorRunStats> {
+    const progress = { windows: 0 };
+    let outcome: CuratorRunOutcome | 'error' = 'error';
+    try {
+      const stats = await this.runPass(input, state, turn, progress);
+      outcome = stats.outcome;
+      return stats;
+    } finally {
+      const used = turn.stats();
+      this.logger.info('[memory-curator] curator pass finished', {
+        class: used.priority,
+        outcome,
+        waitedMs: used.waitedMs,
+        runMs: used.runMs,
+        slices: used.slices,
+        depth: used.depthAtSubmit,
+        windows: progress.windows,
+      });
+    }
+  }
+
+  private async runPass(
+    input: CurateInput,
+    state: PassState,
+    turn: CuratorTurn,
+    progress: { windows: number },
+  ): Promise<CuratorRunStats> {
     const callOptions: CuratorCallOptions = {
-      userInitiated: input.userInitiated,
+      // Read at every use: a user call that joins the pass later turns it on
+      // for the windows not yet started and for the resolve call.
+      get userInitiated() {
+        return state.userInitiated ? true : undefined;
+      },
       // The adapter resolves provider, model and cwd for the session's own
       // workspace, not the active one (the pass may run much later).
       workspaceRoot: input.workspaceRoot ?? null,
+      // Every model call of the pass follows a checkpoint that asked the
+      // governor outside the slot, so the internal-query gate must not hold
+      // the call a second time inside it (it could keep the single queue slot
+      // for the governor's ceiling, up to nine calls per pass). Known limit: a
+      // retry after a slot timeout is not asked again.
+      governorAdmitted: true,
     };
     // A pass can sit in the job queue for minutes, and the caller that queued it
     // may have withdrawn in that time. Running the pipeline for it would spend a
@@ -687,7 +969,7 @@ export class MemoryCuratorService {
     // The provider was unreachable moments ago: a background pass waits out
     // the back-off window with its input untouched. Checked here, at dispatch,
     // so a pass queued behind the one that failed is held too (C14 f).
-    if (this.admission.networkDeferralMs(input.userInitiated === true) > 0) {
+    if (this.admission.networkDeferralMs(state.userInitiated) > 0) {
       return this.activity.recordDeferral(input.sessionId, {
         reason: 'network-backoff',
         ...NOT_DISPATCHED,
@@ -699,15 +981,68 @@ export class MemoryCuratorService {
       input.sessionId,
       input.maxWindows,
     );
+    progress.windows = windows.length;
     // ONE allowance for the whole pass — every extract window and the resolve
     // call spend the same budget. See `QueueSlotRetryBudget`.
     const retryBudget = new QueueSlotRetryBudget();
-    const extraction = await this.windowRunner.extractAcrossWindows(
-      windows,
-      input.signal,
-      retryBudget,
-      callOptions,
-    );
+    // Before each model call: give the slot to a waiting pass when the slice
+    // is spent, then, when the governor is busy, wait for it outside the slot.
+    // The governor comes last so the model call follows its check with no wait
+    // between. Nothing is recomputed on resume: the extraction loop continues,
+    // so no window runs twice and no draft is lost.
+    const checkpoint = async (): Promise<void> => {
+      turn.ensureOpen();
+      let gaveSlotBack = await turn.yieldIfDue();
+      const waitedBeforeQueue = state.governorWaited;
+      state.governorWaited = false;
+      if (
+        !state.userInitiated &&
+        !input.signal?.aborted &&
+        !waitedBeforeQueue &&
+        !this.admission.isClear()
+      ) {
+        await parkForGovernor({
+          turn,
+          admission: this.admission,
+          state,
+          signal: input.signal,
+        });
+        gaveSlotBack = true;
+      }
+      // The one check after any wait: a stop() during it ends the pass here.
+      turn.ensureOpen();
+      // Time passed outside the slot: the capture owner may have changed.
+      if (
+        gaveSlotBack &&
+        input.captureOwnerHolds &&
+        !input.captureOwnerHolds()
+      ) {
+        throw new CuratorPassWithdrawnError();
+      }
+    };
+    const withdrawn = (): CuratorRunStats => {
+      this.logger.warn(
+        '[memory-curator] curation pass deferred; session held or owner changed while it waited for the slot',
+        { sessionId: input.sessionId },
+      );
+      return { ...EMPTY_RUN, outcome: 'stalled' };
+    };
+    let extraction: Awaited<
+      ReturnType<CuratorWindowRunner['extractAcrossWindows']>
+    >;
+    try {
+      extraction = await this.windowRunner.extractAcrossWindows(
+        windows,
+        input.signal,
+        retryBudget,
+        callOptions,
+        checkpoint,
+        () => turn.ensureOpen(),
+      );
+    } catch (error: unknown) {
+      if (!(error instanceof CuratorPassWithdrawnError)) throw error;
+      return withdrawn();
+    }
     this.admission.recordExtraction(extraction);
     if (extraction.status === 'deferred') {
       return this.activity.recordDeferral(input.sessionId, {
@@ -740,6 +1075,11 @@ export class MemoryCuratorService {
     if (extraction.status === 'no-output') {
       return this.activity.recordNoOutput(input.sessionId, extraction);
     }
+    // The last model call has no checkpoint after it, so a stop() during it
+    // would otherwise end an empty pass as `ran` and mark its observations
+    // processed. A closed queue leaves through the enqueue catch as the
+    // `host-shutdown` deferral instead.
+    turn.ensureOpen();
     const drafts = extraction.drafts;
     if (drafts.length === 0) {
       return this.activity.recordRun(
@@ -747,6 +1087,32 @@ export class MemoryCuratorService {
         input.workspaceRoot ?? null,
         { ...EMPTY_RUN },
       );
+    }
+    // The tail of the pass (merge candidates, resolve, store writes) is the
+    // longest stretch without a window boundary, so a shutdown or a lost
+    // capture owner is honoured once more before it starts. A queue shutdown
+    // rejects here and leaves through the enqueue catch as `host-shutdown`.
+    // A stop() after this checkpoint is deliberately not checked again: the
+    // resolve call is paid for, so the pass finishes and stores its work.
+    let leftTheLine = false;
+    try {
+      await checkpoint();
+    } catch (error: unknown) {
+      // The queue took the pass out of the line when the caller withdrew.
+      if (error instanceof CuratorPassAbortedError) leftTheLine = true;
+      else if (error instanceof CuratorPassWithdrawnError) return withdrawn();
+      else throw error;
+    }
+    // The caller may have cancelled while the checkpoint was parked or waiting
+    // for its slice; nothing below this line may start for a cancelled pass.
+    if (leftTheLine || input.signal?.aborted) {
+      return this.activity.recordDeferral(input.sessionId, {
+        reason: 'caller-aborted',
+        stage: 'resolve',
+        completedWindows: windows.length,
+        windows: windows.length,
+        retriesSpent: retryBudget.spent,
+      });
     }
     // A bot pass reads and writes only its own partition. The trailing access
     // argument is absent on the ordinary path, so those calls keep their arity.
@@ -799,11 +1165,32 @@ export class MemoryCuratorService {
     // an active row in this pass's exact workspace. Anything else is inserted
     // as new rather than appended to a row the pass had no business touching.
     const candidateIds = new Set(related.map((c) => c.id));
+    // The same guard as `content`: these are model-authored free text too,
+    // stored in their own columns and retrievable by a future, unrelated
+    // session (TASK_2026_2561, finding D field coverage).
+    const redactField = (value: string | null | undefined): string | null =>
+      value ? maskHomeDirectory(redactSecrets(value)) : null;
     let merged = 0;
     let created = 0;
     let skipped = 0;
     for (const r of resolved) {
       try {
+        // Finding D (TASK_2026_2561): this is the curator's own committed
+        // output — the one place free-text content and file paths an LLM
+        // drafted from the transcript become a stored memory. Guarded here,
+        // not in `MemoryStore.buildInsertRow`, so the seed-write path's
+        // hash-fingerprint prefix (a 64-char hex run) is never mistaken for
+        // a credential and mangled.
+        const content = maskHomeDirectory(redactSecrets(r.content));
+        const files = sanitizeMemoryFiles(
+          r.files ?? [],
+          input.workspaceRoot ?? null,
+        );
+        const request = redactField(r.request);
+        const investigated = redactField(r.investigated);
+        const learned = redactField(r.learned);
+        const completed = redactField(r.completed);
+        const nextSteps = redactField(r.nextSteps);
         if (r.mergeTargetId) {
           const target = eligibleMergeTarget(
             this.store,
@@ -821,13 +1208,14 @@ export class MemoryCuratorService {
               [
                 {
                   ord: 0,
-                  text: r.content,
-                  tokenCount: this.estimateTokens(r.content),
+                  text: content,
+                  tokenCount: this.estimateTokens(content),
                 },
               ],
               {
                 workspaceRoot: input.workspaceRoot ?? null,
                 sessionId: input.sessionId,
+                sourceMessageIds: input.sourceMessageIds,
               },
               ...accessArg,
             );
@@ -855,33 +1243,61 @@ export class MemoryCuratorService {
             tier,
             kind: r.kind,
             subject: r.subject,
-            content: r.content,
+            content,
             salience: memorySalience,
-            request: r.request ?? null,
-            investigated: r.investigated ?? null,
-            learned: r.learned ?? null,
-            completed: r.completed ?? null,
-            nextSteps: r.nextSteps ?? null,
+            request,
+            investigated,
+            learned,
+            completed,
+            nextSteps,
             type: r.type,
             concepts: r.concepts,
-            files: r.files,
+            files,
+            sourceMessageIds: input.sourceMessageIds,
           },
           [
             {
               ord: 0,
-              text: r.content,
-              tokenCount: this.estimateTokens(r.content),
+              text: content,
+              tokenCount: this.estimateTokens(content),
             },
           ],
           ...accessArg,
         );
         created++;
       } catch (err) {
-        // An ownership refusal (owner no longer live, root rule) is not a
-        // per-draft failure: it stops the pass and propagates, so the caller
-        // defers instead of marking the session processed. Rows committed
-        // before it stay; nothing commits after it.
-        if (err instanceof MemoryOwnershipError) throw err;
+        // A BOT write's ownership refusal (owner no longer live, root rule)
+        // is not a per-draft failure: it stops the pass and propagates, so
+        // the caller defers instead of marking the session processed. Rows
+        // committed before it stay; nothing commits after it — writing
+        // further drafts under a provably dead actor would be unsafe.
+        //
+        // An ORDINARY write's only such refusal (`OWNER_CONTEXT_MISSING`: the
+        // session gained bot provenance mid-pass) is not a liveness problem,
+        // so re-throwing it here used to be the one path through this loop
+        // that discarded the WHOLE pass — including an already-committed
+        // draft's own insert — as a deferral. The caller then kept every
+        // drained row for a retry, re-extracting and re-inserting that same
+        // already-written draft on every attempt for as long as the retry
+        // continued (TASK_2026_2561 review, duplicate-memory finding — up to
+        // 7 days under the backlog-recovery age limit). Treated like any
+        // other per-draft failure instead: the cost is that this one draft
+        // is lost, not retried; every other draft in the pass still writes.
+        // Narrowed to that one code, not every `MemoryOwnershipError` on an
+        // ordinary write: a future refusal code this reasoning does not
+        // cover must still propagate, not be swallowed silently. And even
+        // that one code still propagates when nothing in this pass has
+        // committed yet (`created === 0 && merged === 0`, CodeRabbit review):
+        // with no sibling draft to protect, swallowing it here would mark
+        // the whole drained batch processed with nothing written.
+        if (
+          err instanceof MemoryOwnershipError &&
+          (input.access !== undefined ||
+            err.code !== 'OWNER_CONTEXT_MISSING' ||
+            (created === 0 && merged === 0))
+        ) {
+          throw err;
+        }
         skipped++;
         this.logger.warn('[memory-curator] failed to persist resolved draft', {
           subject: r.subject,

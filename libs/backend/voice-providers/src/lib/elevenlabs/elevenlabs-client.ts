@@ -13,6 +13,7 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { VoiceProviderError } from '@ptah-extension/voice-contracts';
 import { VOICE_TOKENS } from '../di/tokens';
 import { VoiceSecretStore } from '../voice-secret-store';
+import { RECOGNIZER_BIAS_TERMS } from '../recognizer-bias-terms';
 import {
   ErrorBodySchema,
   SttResponseSchema,
@@ -180,16 +181,41 @@ export class ElevenLabsClient {
     return this.parseJson(response, VoicesResponseSchema);
   }
 
-  /** POST /v1/speech-to-text (Scribe) multipart → transcript text. */
+  /**
+   * POST /v1/speech-to-text (Scribe) multipart → transcript text. PR J biases the request
+   * with a `keyterms` term list. That encoding is not confirmed against a live request, so a
+   * `provider-error` on the first attempt retries once without `keyterms`: a wrong guess about
+   * the field degrades to an unbiased transcript instead of breaking transcription outright.
+   */
   async transcribe(params: {
     audio: Uint8Array;
     mimeType: string;
     fileName: string;
     modelId: string;
   }): Promise<{ text: string }> {
+    try {
+      return await this.transcribeOnce(params, true);
+    } catch (error: unknown) {
+      if (error instanceof VoiceProviderError && error.category === 'provider-error') {
+        return await this.transcribeOnce(params, false);
+      }
+      throw error;
+    }
+  }
+
+  private async transcribeOnce(
+    params: { audio: Uint8Array; mimeType: string; fileName: string; modelId: string },
+    includeKeyterms: boolean,
+  ): Promise<{ text: string }> {
     const key = this.requireKey();
     const form = new FormData();
     form.append('model_id', params.modelId);
+    // No language_code is sent, so language auto-detection (Arabic included) is unaffected.
+    if (includeKeyterms) {
+      for (const term of RECOGNIZER_BIAS_TERMS) {
+        form.append('keyterms', term);
+      }
+    }
     form.append(
       'file',
       new Blob([params.audio as BlobPart], { type: params.mimeType }),

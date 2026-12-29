@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2455_1a76
-status: in_review
+status: done
 type: FEATURE
 title: Flag Command Center sessions and filter the Command Center list
 depends_on: []
