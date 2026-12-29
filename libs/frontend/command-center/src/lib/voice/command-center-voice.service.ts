@@ -37,7 +37,6 @@ import { CommandCenterStore } from '../model/command-center.store';
 import {
   type DraftSource,
   OpeningLedger,
-  presetFromSendWaitMs,
   replyExcerpt,
   type SubmitDraftResult,
   summarizeVoiceProviders,
@@ -260,13 +259,12 @@ export class CommandCenterVoiceService {
       void this.endVoice();
     });
 
-    // Hands-free uses the minimum 1000 ms VAD endpoint and maps the saved
-    // send-wait setting to a Fast/Normal/Patient class-wait preset, so a
-    // live settings change applies to the next pause with no restart.
+    // Hands-free uses the minimum 1000 ms VAD endpoint and feeds the saved
+    // Fast/Normal/Patient class-wait preset, so a live settings change applies
+    // to the next pause with no restart.
     effect(() => {
-      const sendWaitMs = this.appState?.commandCenterSendWaitMs();
-      if (sendWaitMs === undefined) return;
-      const preset = presetFromSendWaitMs(sendWaitMs);
+      const preset = this.appState?.commandCenterHandsFreePreset();
+      if (preset === undefined) return;
       untracked(() => {
         this.voice.setEndpointMs(MIN_COMMAND_ENDPOINT_MS);
         this.voice.setHandsFreePreset(preset);

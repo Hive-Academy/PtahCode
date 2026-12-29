@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
   OnInit,
   computed,
   effect,
@@ -9,19 +10,15 @@ import {
   untracked,
   viewChildren,
 } from '@angular/core';
+import { SlidersHorizontal, LucideAngularModule } from 'lucide-angular';
+import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
 import {
-  SlidersHorizontal,
-  LucideAngularModule,
-} from 'lucide-angular';
-import {
-  AppStateManager,
-  ClaudeRpcService,
-  MAX_COMMAND_SEND_WAIT_MS,
-  MIN_COMMAND_SEND_WAIT_MS,
-} from '@ptah-extension/core';
+  HANDS_FREE_PRESET_WAITS,
+  type HandsFreePreset,
+} from '@ptah-extension/live-voice';
 import {
   PtahAlertComponent,
-  PtahBadgeDirective,
+  PtahButtonDirective,
   PtahIconButtonDirective,
   PtahFormSectionComponent,
   PtahSettingRowComponent,
@@ -67,6 +64,35 @@ interface EngineRow {
   readonly status: EngineStatus;
 }
 
+interface HandsFreeSpeedOption {
+  readonly value: HandsFreePreset;
+  readonly label: string;
+  readonly hint: string;
+}
+
+function formatWaitSeconds(ms: number): string {
+  return `${Number((ms / 1000).toFixed(2))} s`;
+}
+
+function formatPresetWaits(label: string, preset: HandsFreePreset): string {
+  const waits = HANDS_FREE_PRESET_WAITS[preset];
+  return `${label}: ${formatWaitSeconds(waits.question)} question, ${formatWaitSeconds(waits.statement)} statement, ${formatWaitSeconds(waits.none)} no end mark, up to ${formatWaitSeconds(waits.openHoldMax)} mid-thought`;
+}
+
+const HANDS_FREE_SPEED_OPTIONS: readonly HandsFreeSpeedOption[] = [
+  { value: 'fast', label: 'Fast', hint: formatPresetWaits('Fast', 'fast') },
+  {
+    value: 'normal',
+    label: 'Normal',
+    hint: formatPresetWaits('Normal', 'normal'),
+  },
+  {
+    value: 'patient',
+    label: 'Patient',
+    hint: formatPresetWaits('Patient', 'patient'),
+  },
+];
+
 const READY: EngineStatus = { label: 'Ready' };
 const NOT_DOWNLOADED: EngineStatus = { label: 'Not downloaded' };
 const NO_KEY: EngineStatus = { label: 'No key' };
@@ -97,94 +123,242 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
 @Component({
   selector: 'ptah-voice-config',
   standalone: true,
-  imports: [LucideAngularModule, VoiceDetailsDrawerComponent, VoiceElevenlabsSummaryComponent,
-    PtahAlertComponent, PtahBadgeDirective, PtahIconButtonDirective, PtahFormSectionComponent, PtahSettingRowComponent,
-    PtahStatusComponent, PtahRichSelectComponent, PtahSelectIconDirective, SettingsSectionStateComponent,
-    SettingsBusyDisabledDirective],
+  imports: [
+    LucideAngularModule,
+    VoiceDetailsDrawerComponent,
+    VoiceElevenlabsSummaryComponent,
+    PtahAlertComponent,
+    PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahFormSectionComponent,
+    PtahSettingRowComponent,
+    PtahStatusComponent,
+    PtahRichSelectComponent,
+    PtahSelectIconDirective,
+    SettingsSectionStateComponent,
+    SettingsBusyDisabledDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   // The Voice card and the ElevenLabs summary card are siblings: raise the card with focus (an
   // open provider select panel), so the summary card cannot cover the panel.
-  host: { class: 'block [&>*]:relative [&>*:focus-within]:z-[var(--ptah-z-raised)]' },
+  host: {
+    class: 'block [&>*]:relative [&>*:focus-within]:z-[var(--ptah-z-raised)]',
+  },
   template: `
-    <section id="voice-engines-heading" tabindex="-1" [attr.aria-labelledby]="voiceSection.headingId"
-      data-glass-surface="content">
-      <ptah-form-section #voiceSection heading="Voice" level="2" wide
-        description="Talk to the agent and hear its answers. Local engines run on this device.">
+    <section
+      id="voice-engines-heading"
+      tabindex="-1"
+      [attr.aria-labelledby]="voiceSection.headingId"
+      data-glass-surface="content"
+    >
+      <ptah-form-section
+        #voiceSection
+        heading="Voice"
+        level="2"
+        wide
+        description="Talk to the agent and hear its answers. Local engines run on this device."
+      >
         @if (errorMessage(); as message) {
-          <ptah-alert tone="error" live="assertive" data-testid="voice-config-error">{{ message }}</ptah-alert>
+          <ptah-alert
+            tone="error"
+            live="assertive"
+            data-testid="voice-config-error"
+            >{{ message }}</ptah-alert
+          >
         }
         @if (isLoading()) {
-          <ptah-settings-section-state state="loading" data-testid="voice-config-loading" />
+          <ptah-settings-section-state
+            state="loading"
+            data-testid="voice-config-loading"
+          />
         } @else if (rows().length) {
           <div data-testid="voice-engines-matrix">
             @for (row of rows(); track row.direction) {
-              <ptah-setting-row #settingRow [label]="row.name" density="compact"
-                [attr.data-testid]="'voice-engine-row-' + row.direction">
+              <ptah-setting-row
+                #settingRow
+                [label]="row.name"
+                density="compact"
+                [attr.data-testid]="'voice-engine-row-' + row.direction"
+              >
                 <div status class="voice-row-status">
-                  <ptah-status [status]="row.status.label === 'Ready' ? 'completed' : 'warning'"
-                    [label]="row.status.label" appearance="inline"
-                    [attr.data-testid]="'voice-engine-status-' + row.direction" />
+                  <ptah-status
+                    [status]="
+                      row.status.label === 'Ready' ? 'completed' : 'warning'
+                    "
+                    [label]="row.status.label"
+                    appearance="inline"
+                    [attr.data-testid]="'voice-engine-status-' + row.direction"
+                  />
                   <span class="voice-row-detail text-base-content-muted">
-                    {{ row.providerId === 'local' ? 'Local engine' : 'ElevenLabs' }},
+                    {{
+                      row.providerId === 'local'
+                        ? 'Local engine'
+                        : 'ElevenLabs'
+                    }},
                     {{ row.direction === 'stt' ? 'model' : 'voice' }}
-                    <span class="font-mono" [attr.title]="row.modelTitle"
-                      [attr.data-testid]="'voice-engine-model-' + row.direction">{{ row.modelLabel }}</span>.
+                    <span
+                      class="font-mono"
+                      [attr.title]="row.modelTitle"
+                      [attr.data-testid]="'voice-engine-model-' + row.direction"
+                      >{{ row.modelLabel }}</span
+                    >.
                   </span>
                 </div>
-                <ptah-select size="sm" class="voice-provider" [options]="row.options"
-                  [value]="row.providerId" [disabled]="saving()" [labelledBy]="settingRow.titleId()"
-                  [attr.aria-label]="(row.direction === 'stt' ? 'Speech-to-text' : 'Text-to-speech') + ' provider: ' + row.providerLabel + '. Change provider'"
-                  (valueChange)="chooseProvider(row.direction, $event ?? row.providerId)"
-                  [attr.data-testid]="'voice-provider-btn-' + row.direction">
+                <ptah-select
+                  size="sm"
+                  class="voice-provider"
+                  [options]="row.options"
+                  [value]="row.providerId"
+                  [disabled]="saving()"
+                  [labelledBy]="settingRow.titleId()"
+                  [attr.aria-label]="
+                    (row.direction === 'stt'
+                      ? 'Speech-to-text'
+                      : 'Text-to-speech') +
+                    ' provider: ' +
+                    row.providerLabel +
+                    '. Change provider'
+                  "
+                  (valueChange)="
+                    chooseProvider(row.direction, $event ?? row.providerId)
+                  "
+                  [attr.data-testid]="'voice-provider-btn-' + row.direction"
+                >
                   <ng-template ptahSelectIcon let-opt let-place="place">
                     @if (place === 'option') {
-                      <span [attr.data-testid]="'voice-provider-option-' + row.direction + '-' + opt.value"></span>
+                      <span
+                        [attr.data-testid]="
+                          'voice-provider-option-' +
+                          row.direction +
+                          '-' +
+                          opt.value
+                        "
+                      ></span>
                     }
                   </ng-template>
                 </ptah-select>
                 @for (option of row.options; track option.value) {
                   @if (option.disabled) {
-                    <span class="sr-only" [id]="'voice-reason-' + row.direction + '-' + option.value"
-                      [attr.data-testid]="'voice-provider-reason-' + row.direction + '-' + option.value">
+                    <span
+                      class="sr-only"
+                      [id]="
+                        'voice-reason-' + row.direction + '-' + option.value
+                      "
+                      [attr.data-testid]="
+                        'voice-provider-reason-' +
+                        row.direction +
+                        '-' +
+                        option.value
+                      "
+                    >
                       Unavailable: {{ option.description }}
                     </span>
                   }
                 }
-                <button type="button" ptahIconButton variant="ghost" size="xs" (click)="openDetails(row.direction)"
-                  [label]="(row.direction === 'stt' ? 'Speech-to-text' : 'Text-to-speech') + ' details: ' + row.detail"
-                  [attr.data-testid]="'voice-engine-details-' + row.direction">
+                <button
+                  type="button"
+                  ptahIconButton
+                  variant="ghost"
+                  size="xs"
+                  (click)="openDetails(row.direction)"
+                  [label]="
+                    (row.direction === 'stt'
+                      ? 'Speech-to-text'
+                      : 'Text-to-speech') +
+                    ' details: ' +
+                    row.detail
+                  "
+                  [attr.data-testid]="'voice-engine-details-' + row.direction"
+                >
                   <lucide-angular [img]="SlidersIcon" aria-hidden="true" />
                 </button>
               </ptah-setting-row>
             }
           </div>
         }
-        @if (handsFreeWaitSeconds(); as waitS) {
-          <ptah-setting-row label="Wait before sending" density="compact"
-            hint="Ptah sends your message after this much silence."
-            controlId="hands-free-wait">
-            <input id="hands-free-wait" type="range" [min]="handsFreeWaitMinS" [max]="handsFreeWaitMaxS"
-              [value]="waitS" [ptahBusyDisabled]="saving()" (change)="onHandsFreeWaitChange($event)"
-              class="hands-free-wait range range-xs range-primary min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-              [attr.aria-label]="'Wait before sending: ' + waitS + ' seconds'"
-              data-testid="settings-hands-free-wait" />
-            <span ptahBadge appearance="outline" count class="text-base-content" aria-hidden="true"
-              >{{ waitS }} s</span
+        @if (handsFreePreset(); as preset) {
+          <div class="flex flex-col gap-ptah-label">
+            <ptah-setting-row
+              #speedRow
+              label="Hands-free speed"
+              density="compact"
+              hint="How long Ptah waits after you stop talking."
             >
-          </ptah-setting-row>
+              <div
+                role="radiogroup"
+                [attr.aria-labelledby]="speedRow.titleId()"
+                [attr.aria-describedby]="
+                  speedRow.hintId() + ' hands-free-speed-waits'
+                "
+                class="join rounded-[var(--ptah-radius-control)] border border-surface-border"
+                data-testid="settings-hands-free-speed"
+              >
+                @for (
+                  opt of handsFreeSpeedOptions;
+                  track opt.value;
+                  let i = $index
+                ) {
+                  <button
+                    #speedRadio
+                    type="button"
+                    ptahButton
+                    size="sm"
+                    [variant]="preset === opt.value ? 'primary' : 'ghost'"
+                    role="radio"
+                    class="join-item"
+                    [attr.aria-checked]="preset === opt.value"
+                    [attr.tabindex]="preset === opt.value ? 0 : -1"
+                    [ptahBusyDisabled]="saving()"
+                    (click)="chooseHandsFreePreset(opt.value)"
+                    (keydown)="onHandsFreeSpeedKeydown($event, i)"
+                    [attr.data-testid]="
+                      'settings-hands-free-speed-' + opt.value
+                    "
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            </ptah-setting-row>
+            <ul
+              id="hands-free-speed-waits"
+              class="flex flex-col gap-0.5 text-xs text-base-content-muted"
+              data-testid="settings-hands-free-speed-waits"
+            >
+              @for (opt of handsFreeSpeedOptions; track opt.value) {
+                <li
+                  [class.text-base-content]="preset === opt.value"
+                  [class.font-medium]="preset === opt.value"
+                  [attr.data-testid]="
+                    'settings-hands-free-speed-hint-' + opt.value
+                  "
+                >
+                  {{ opt.hint }}
+                </li>
+              }
+            </ul>
+          </div>
         }
       </ptah-form-section>
     </section>
     @if (config(); as cfg) {
-      <ptah-voice-elevenlabs-summary [config]="cfg" [voices]="elevenLabsVoices()"
-        (details)="openDetails('tts')" (clearKey)="requestClearKey()" />
+      <ptah-voice-elevenlabs-summary
+        [config]="cfg"
+        [voices]="elevenLabsVoices()"
+        (details)="openDetails('tts')"
+        (clearKey)="requestClearKey()"
+      />
     }
 
     <!-- Lazy: the drawer and the panels it hosts load the first time a Details button is used. -->
     @defer (when drawerDirection() !== null) {
-      <ptah-voice-details-drawer [(direction)]="drawerDirection" [config]="config()"
+      <ptah-voice-details-drawer
+        [(direction)]="drawerDirection"
+        [config]="config()"
         [confirmClearKey]="clearKeyRequested()"
-        (closed)="drawerDirection.set(null); clearKeyRequested.set(false)" (changed)="reloadAll()" />
+        (closed)="drawerDirection.set(null); clearKeyRequested.set(false)"
+        (changed)="reloadAll()"
+      />
     }
   `,
   styles: `
@@ -192,15 +366,26 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
       padding: 0 1.25rem;
     }
     /* Same space as between the page sections in the shell. */
-    ptah-voice-elevenlabs-summary { display: block; margin-top: var(--ptah-gap-group); }
+    ptah-voice-elevenlabs-summary {
+      display: block;
+      margin-top: var(--ptah-gap-group);
+    }
     /* Width only: the select needs its own grid display to place the chevron on the trigger. */
-    .voice-provider { width: 14rem; max-width: 100%; }
-    /* Without a width, the track fills the control column and pushes the badge onto its own line. */
-    .hands-free-wait { width: 16rem; max-width: 100%; }
+    .voice-provider {
+      width: 14rem;
+      max-width: 100%;
+    }
     /* The icon template only carries the option test hooks; it must not take icon space. */
-    :host ::ng-deep .voice-provider .ptah-select__icon { display: none; }
-    .voice-row-status { display: contents; }
-    .voice-row-detail { flex-basis: 100%; font-weight: normal; }
+    :host ::ng-deep .voice-provider .ptah-select__icon {
+      display: none;
+    }
+    .voice-row-status {
+      display: contents;
+    }
+    .voice-row-detail {
+      flex-basis: 100%;
+      font-weight: normal;
+    }
   `,
 })
 export class VoiceConfigComponent implements OnInit {
@@ -208,22 +393,22 @@ export class VoiceConfigComponent implements OnInit {
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly appState = inject(AppStateManager, { optional: true });
 
-  private readonly summary = inject(SearchVoiceSummaryStore, { optional: true });
+  private readonly summary = inject(SearchVoiceSummaryStore, {
+    optional: true,
+  });
   readonly SlidersIcon = SlidersHorizontal;
 
-  /** Range bounds for the hands-free wait slider, in whole seconds. */
-  readonly handsFreeWaitMinS = Math.ceil(MIN_COMMAND_SEND_WAIT_MS / 1000);
-  readonly handsFreeWaitMaxS = Math.floor(MAX_COMMAND_SEND_WAIT_MS / 1000);
+  readonly handsFreeSpeedOptions = HANDS_FREE_SPEED_OPTIONS;
   /**
-   * The real total silence before Command Center sends a hands-free message, in whole
-   * seconds; `null` when no app state is available to read or write it. This is the
-   * literal value `AppStateManager` persists, not a sum of internal parts, so it always
-   * matches what the user actually experiences.
+   * The active hands-free speed preset for Command Center; `null` when no app state is
+   * available to read or write it.
    */
-  readonly handsFreeWaitSeconds = computed(() => {
-    const sendWaitMs = this.appState?.commandCenterSendWaitMs();
-    return sendWaitMs === undefined ? null : Math.round(sendWaitMs / 1000);
-  });
+  readonly handsFreePreset = computed<HandsFreePreset | null>(
+    () => this.appState?.commandCenterHandsFreePreset() ?? null,
+  );
+
+  private readonly speedRadios =
+    viewChildren<ElementRef<HTMLButtonElement>>('speedRadio');
 
   /** Save triggers are disabled while any settings write is in flight (D3). */
   readonly saving = this.feedback.saving;
@@ -243,16 +428,25 @@ export class VoiceConfigComponent implements OnInit {
   readonly elevenLabsVoices = signal<readonly VoiceInfoDto[] | null>(null);
   private voicesRequested = false;
 
-  readonly sttProviders = computed(() => this.providers().filter((p) => p.supports.stt));
-  readonly ttsProviders = computed(() => this.providers().filter((p) => p.supports.tts));
-  readonly sttProviderId = computed(() => asProviderId(this.config()?.sttProvider));
-  readonly ttsProviderId = computed(() => asProviderId(this.config()?.ttsProvider));
+  readonly sttProviders = computed(() =>
+    this.providers().filter((p) => p.supports.stt),
+  );
+  readonly ttsProviders = computed(() =>
+    this.providers().filter((p) => p.supports.tts),
+  );
+  readonly sttProviderId = computed(() =>
+    asProviderId(this.config()?.sttProvider),
+  );
+  readonly ttsProviderId = computed(() =>
+    asProviderId(this.config()?.ttsProvider),
+  );
 
   readonly rows = computed<EngineRow[]>(() => {
     const cfg = this.config();
     if (!cfg) return [];
     const label = (id: VoiceProviderId) =>
-      this.providers().find((p) => p.id === id)?.label ?? (id === 'elevenlabs' ? 'ElevenLabs' : 'Local');
+      this.providers().find((p) => p.id === id)?.label ??
+      (id === 'elevenlabs' ? 'ElevenLabs' : 'Local');
     const stt = this.sttProviderId();
     const tts = this.ttsProviderId();
     const keyStatus = cfg.elevenlabs.apiKeyConfigured ? READY : NO_KEY;
@@ -263,10 +457,16 @@ export class VoiceConfigComponent implements OnInit {
         providerId: stt,
         providerLabel: label(stt),
         options: this.providerOptions(this.sttProviders()),
-        modelLabel: stt === 'elevenlabs' ? cfg.elevenlabs.sttModelId : localSttModel(cfg),
+        modelLabel:
+          stt === 'elevenlabs' ? cfg.elevenlabs.sttModelId : localSttModel(cfg),
         modelTitle: null,
         detail: 'model, download and source',
-        status: stt === 'elevenlabs' ? keyStatus : cfg.local.sttDownloaded ? READY : NOT_DOWNLOADED,
+        status:
+          stt === 'elevenlabs'
+            ? keyStatus
+            : cfg.local.sttDownloaded
+              ? READY
+              : NOT_DOWNLOADED,
       },
       {
         direction: 'tts',
@@ -278,7 +478,12 @@ export class VoiceConfigComponent implements OnInit {
           ? this.elevenLabsVoiceCell(cfg.elevenlabs.voiceId)
           : { modelLabel: cfg.local.ttsVoice, modelTitle: null }),
         detail: 'voice, preview and download',
-        status: tts === 'elevenlabs' ? keyStatus : cfg.local.ttsDownloaded ? READY : NOT_DOWNLOADED,
+        status:
+          tts === 'elevenlabs'
+            ? keyStatus
+            : cfg.local.ttsDownloaded
+              ? READY
+              : NOT_DOWNLOADED,
       },
     ];
   });
@@ -286,13 +491,26 @@ export class VoiceConfigComponent implements OnInit {
   constructor() {
     effect(() => {
       const rows = this.rows();
-      const meta = rows.map(row => `${row.providerId === 'local' ? 'Local' : 'ElevenLabs'} ${row.direction === 'stt' ? 'in' : 'out'}`).join(', ');
-      const ready = rows.length === 2 && rows.every(row => row.status === READY);
-      this.summary?.report('voice', this.isLoading()
-        ? { value: 'Loading', tone: 'idle' }
-        : this.errorMessage()
-          ? { value: 'Error', tone: 'error' }
-          : { value: ready ? 'Ready' : 'Needs setup', meta, tone: ready ? 'ok' : 'warn' });
+      const meta = rows
+        .map(
+          (row) =>
+            `${row.providerId === 'local' ? 'Local' : 'ElevenLabs'} ${row.direction === 'stt' ? 'in' : 'out'}`,
+        )
+        .join(', ');
+      const ready =
+        rows.length === 2 && rows.every((row) => row.status === READY);
+      this.summary?.report(
+        'voice',
+        this.isLoading()
+          ? { value: 'Loading', tone: 'idle' }
+          : this.errorMessage()
+            ? { value: 'Error', tone: 'error' }
+            : {
+                value: ready ? 'Ready' : 'Needs setup',
+                meta,
+                tone: ready ? 'ok' : 'warn',
+              },
+      );
     });
     // Name the selected cloud voice in the row and summary whenever a key can list voices.
     effect(() => {
@@ -307,31 +525,56 @@ export class VoiceConfigComponent implements OnInit {
     this.isLoading.set(false);
   }
 
-  /** Saves the hands-free wait on release. The slider is set back to the saved value after. */
-  async onHandsFreeWaitChange(event: Event): Promise<void> {
-    const slider = event.target as HTMLInputElement;
-    const value = slider.valueAsNumber * 1000;
-    const previous = this.appState?.commandCenterSendWaitMs();
-    if (previous !== undefined && value !== previous) {
-      this.errorMessage.set(null);
-      await this.feedback.saveGeneric({
-        label: 'wait before sending',
-        write: () => this.writeSendWaitMs(value, previous),
-        undo: () => this.writeSendWaitMs(previous, value),
-      });
+  /** Saves the selected hands-free speed preset with Undo. */
+  async chooseHandsFreePreset(next: HandsFreePreset): Promise<void> {
+    if (this.saving()) return;
+    const previous = this.appState?.commandCenterHandsFreePreset();
+    if (previous === undefined || previous === next) return;
+    this.errorMessage.set(null);
+    await this.feedback.saveGeneric({
+      label: 'hands-free speed',
+      write: () => this.writeHandsFreePreset(next, previous),
+      undo: () => this.writeHandsFreePreset(previous, next),
+    });
+  }
+
+  /** Radio-group keys: arrows move and choose (wrapping), Home/End jump. */
+  onHandsFreeSpeedKeydown(event: KeyboardEvent, index: number): void {
+    if (this.saving()) return;
+    const options = this.handsFreeSpeedOptions;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        next = (index + 1) % options.length;
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        next = (index - 1 + options.length) % options.length;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = options.length - 1;
+        break;
+      default:
+        return;
     }
-    slider.value = String(this.handsFreeWaitSeconds() ?? slider.valueAsNumber);
+    event.preventDefault();
+    this.speedRadios()[next]?.nativeElement.focus();
+    void this.chooseHandsFreePreset(options[next].value);
   }
 
   /** Shows `next` while it saves; puts `fallback` back when the write fails (D15). */
-  private async writeSendWaitMs(
-    next: number,
-    fallback: number,
+  private async writeHandsFreePreset(
+    next: HandsFreePreset,
+    fallback: HandsFreePreset,
   ): Promise<WriteResult> {
-    const ok = this.appState?.setCommandCenterSendWaitMs(next) ?? false;
+    const ok = this.appState?.setCommandCenterHandsFreePreset(next) ?? false;
     if (!ok) {
-      this.appState?.setCommandCenterSendWaitMs(fallback);
-      return { ok: false, message: 'Could not save the wait before sending.' };
+      this.appState?.setCommandCenterHandsFreePreset(fallback);
+      return { ok: false, message: 'Could not save the hands-free speed.' };
     }
     return { ok: true };
   }
@@ -343,7 +586,10 @@ export class VoiceConfigComponent implements OnInit {
 
   async loadProviders(): Promise<void> {
     try {
-      const result = await this.rpc.call('voice:listProviders', {} as Record<string, never>);
+      const result = await this.rpc.call(
+        'voice:listProviders',
+        {} as Record<string, never>,
+      );
       if (result.isSuccess() && result.data.ok) {
         this.providers.set(result.data.providers);
       } else {
@@ -357,7 +603,10 @@ export class VoiceConfigComponent implements OnInit {
 
   async reloadConfig(): Promise<void> {
     try {
-      const result = await this.rpc.call('voice:getProviderConfig', {} as Record<string, never>);
+      const result = await this.rpc.call(
+        'voice:getProviderConfig',
+        {} as Record<string, never>,
+      );
       if (result.isSuccess() && result.data.ok) {
         this.config.set(result.data.config);
       } else {
@@ -377,17 +626,26 @@ export class VoiceConfigComponent implements OnInit {
     if (this.voicesRequested) return;
     this.voicesRequested = true;
     try {
-      const result = await this.rpc.call('voice:listVoices', { providerId: 'elevenlabs' });
-      if (result.isSuccess() && result.data.ok) this.elevenLabsVoices.set(result.data.voices);
+      const result = await this.rpc.call('voice:listVoices', {
+        providerId: 'elevenlabs',
+      });
+      if (result.isSuccess() && result.data.ok)
+        this.elevenLabsVoices.set(result.data.voices);
     } catch {
       // Same fallback as a failed result.
     }
   }
 
-  private elevenLabsVoiceCell(voiceId: string | undefined): Pick<EngineRow, 'modelLabel' | 'modelTitle'> {
+  private elevenLabsVoiceCell(
+    voiceId: string | undefined,
+  ): Pick<EngineRow, 'modelLabel' | 'modelTitle'> {
     if (!voiceId) return { modelLabel: 'No voice chosen', modelTitle: null };
-    const name = this.elevenLabsVoices()?.find((voice) => voice.id === voiceId)?.label;
-    return name ? { modelLabel: name, modelTitle: null } : { modelLabel: 'Custom voice', modelTitle: voiceId };
+    const name = this.elevenLabsVoices()?.find(
+      (voice) => voice.id === voiceId,
+    )?.label;
+    return name
+      ? { modelLabel: name, modelTitle: null }
+      : { modelLabel: 'Custom voice', modelTitle: voiceId };
   }
 
   /** Page "Clear key": open the TTS drawer tab with the ElevenLabs clear confirmation. */
@@ -401,19 +659,30 @@ export class VoiceConfigComponent implements OnInit {
     this.drawerDirection.set(direction);
   }
 
-  private providerOptions(providers: readonly VoiceProviderCapabilityDto[]): PtahSelectOption<string>[] {
-    return providers.map(provider => ({ value: provider.id, label: provider.label,
+  private providerOptions(
+    providers: readonly VoiceProviderCapabilityDto[],
+  ): PtahSelectOption<string>[] {
+    return providers.map((provider) => ({
+      value: provider.id,
+      label: provider.label,
       disabled: !provider.available,
-      description: provider.available ? undefined : provider.unavailableReason ?? 'not available on this machine',
+      description: provider.available
+        ? undefined
+        : (provider.unavailableReason ?? 'not available on this machine'),
     }));
   }
 
   /** Saves on selection with Undo (S-sel). */
-  async chooseProvider(direction: VoiceDirection, providerId: string): Promise<void> {
+  async chooseProvider(
+    direction: VoiceDirection,
+    providerId: string,
+  ): Promise<void> {
     const current = this.config();
     if (!current) return;
     const next = asProviderId(providerId);
-    const previous = asProviderId(direction === 'stt' ? current.sttProvider : current.ttsProvider);
+    const previous = asProviderId(
+      direction === 'stt' ? current.sttProvider : current.ttsProvider,
+    );
     if (previous === next) return;
 
     this.errorMessage.set(null);
@@ -469,7 +738,11 @@ export class VoiceConfigComponent implements OnInit {
 
   private setProvider(direction: VoiceDirection, id: VoiceProviderId): void {
     this.config.update((cfg) =>
-      cfg ? (direction === 'stt' ? { ...cfg, sttProvider: id } : { ...cfg, ttsProvider: id }) : cfg,
+      cfg
+        ? direction === 'stt'
+          ? { ...cfg, sttProvider: id }
+          : { ...cfg, ttsProvider: id }
+        : cfg,
     );
   }
 }
@@ -477,5 +750,8 @@ export class VoiceConfigComponent implements OnInit {
 function localSttModel(cfg: VoiceProviderConfigDto): string {
   const { modelSource, customModel, whisperModel } = cfg.local;
   if (modelSource === 'curated') return whisperModel;
-  return customModel ?? (modelSource === 'hf' ? 'No Hugging Face model set' : 'No model folder set');
+  return (
+    customModel ??
+    (modelSource === 'hf' ? 'No Hugging Face model set' : 'No model folder set')
+  );
 }
