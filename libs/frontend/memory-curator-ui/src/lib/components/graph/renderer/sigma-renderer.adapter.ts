@@ -507,11 +507,11 @@ class SigmaRenderer implements GraphRendererPort {
       camera.setState(state);
       return;
     }
+    // degradation-audit: optional-capability - a camera animation that a newer
+    // one replaces ends early; that is not a failure, so nothing is shown or logged.
     void Promise.resolve(
       camera.animate(state, { duration: CAMERA_ANIMATION_MS }),
-    ).catch(
-      () => undefined, // degradation-audit: an animation replaced by a newer one is not an error
-    );
+    ).catch(() => undefined);
   }
 
   public positions(): ReadonlyMap<string, Point> {

@@ -382,6 +382,8 @@ export class CorpusListComponent implements OnInit {
         error: false,
       });
     } catch (err) {
+      // degradation-audit: reported - shown to the user through error(); a stale
+      // answer is dropped because a newer request owns the state.
       if (!isCurrent()) return;
       this.error.set(toErrorMessage(err));
       this.corporaStateChange.emit({ count: null, error: true });
@@ -414,8 +416,12 @@ export class CorpusListComponent implements OnInit {
       );
       if (!isCurrent()) return;
       this.suggestions.set(result.suggestions);
-    } catch {
+    } catch (err) {
+      // degradation-audit: optional-capability - suggestions are an optional
+      // hint; a failed read is logged and the strip stays empty. A stale answer
+      // is dropped because a newer request owns the list.
       if (!isCurrent()) return;
+      console.warn('[corpus-list] suggestCorpora failed', err);
       this.suggestions.set([]);
     } finally {
       if (isCurrent()) {
@@ -443,6 +449,8 @@ export class CorpusListComponent implements OnInit {
       );
       await this.refresh();
     } catch (err) {
+      // degradation-audit: reported - shown to the user through error(); a stale
+      // answer is dropped because a newer request owns the state.
       if (!isCurrent()) return;
       this.error.set(toErrorMessage(err));
     } finally {
@@ -479,6 +487,8 @@ export class CorpusListComponent implements OnInit {
       }
       void this.refresh();
     } catch (err) {
+      // degradation-audit: reported - shown to the user through error(); a stale
+      // answer is dropped because a newer request owns the state.
       if (!isCurrent()) return;
       this.error.set(toErrorMessage(err));
     } finally {
@@ -507,6 +517,8 @@ export class CorpusListComponent implements OnInit {
       );
       void this.refresh();
     } catch (err) {
+      // degradation-audit: reported - shown to the user through error(); a stale
+      // answer is dropped because a newer request owns the state.
       if (!isCurrent()) return;
       this.error.set(toErrorMessage(err));
     } finally {
@@ -535,6 +547,8 @@ export class CorpusListComponent implements OnInit {
       );
       await this.refresh();
     } catch (err) {
+      // degradation-audit: reported - shown to the user through error(); a stale
+      // answer is dropped because a newer request owns the state.
       if (!isCurrent()) return;
       this.error.set(toErrorMessage(err));
     } finally {
@@ -575,6 +589,8 @@ export class CorpusListComponent implements OnInit {
       this.info.set(`Deleted '${corpus.name}'.`);
       await this.refresh();
     } catch (err) {
+      // degradation-audit: reported - shown to the user through error(); a stale
+      // answer is dropped because a newer request owns the state.
       if (!isCurrent()) return;
       this.error.set(toErrorMessage(err));
     } finally {

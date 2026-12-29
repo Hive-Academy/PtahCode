@@ -965,6 +965,35 @@ describe('ThothStatusService', () => {
       expect(knowledge.desc).toBe('Snapshots of memories');
     });
 
+    it('logs a failed knowledge:listBases and still shows the boards', async () => {
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+      memoryRpc.stats.mockResolvedValue({
+        core: 0,
+        recall: 0,
+        archival: 0,
+        codeIndex: 0,
+        lastCuratedAt: null,
+      });
+      memoryRpc.listCorpora.mockResolvedValue({
+        corpora: [{ id: '1' }, { id: '2' }] as never[],
+      });
+      knowledgeRpc.listBases.mockRejectedValue(new Error('library offline'));
+
+      const service = TestBed.inject(ThothStatusService);
+      await service.refresh();
+
+      const knowledge = service.pillars().knowledge;
+      expect(knowledge.value).toBe('2');
+      expect(knowledge.desc).toBe('Snapshots of memories');
+      expect(warn).toHaveBeenCalledWith(
+        '[thoth-status] listBases failed',
+        expect.any(Error),
+      );
+      warn.mockRestore();
+    });
+
     it('updates Knowledge boards count via updateKnowledgeBoards and invalidates on workspace switch', async () => {
       appState.workspaceInfo.set({ path: '/ws-a' });
       memoryRpc.stats.mockResolvedValue({

@@ -450,7 +450,12 @@ export class ThothStatusService implements MessageHandler {
     const canReadLibrary = !this.vscode.isRemoteClient;
     const corporaPromise = this.memoryRpc.listCorpora(workspaceRoot);
     const basesPromise = canReadLibrary
-      ? this.knowledgeRpc.listBases().catch(() => null)
+      ? this.knowledgeRpc.listBases().catch((err: unknown) => {
+          // degradation-audit: optional-capability - the knowledge base count is
+          // an extra on the tile; a failed read is logged and the count is left out.
+          console.warn('[thoth-status] listBases failed', err);
+          return null;
+        })
       : Promise.resolve(null);
     const [corporaSettled, basesSettled] = await Promise.allSettled([
       corporaPromise,

@@ -277,6 +277,8 @@ export class KnowledgePageComponent implements OnInit {
       if (seq !== this.corporaRequestSeq) return;
       this.boardsCount.set(result.corpora.length);
     } catch {
+      // degradation-audit: reported - the Boards tab shows "Unavailable" through
+      // boardsError; a stale answer is dropped because a newer request owns it.
       if (seq !== this.corporaRequestSeq) return;
       this.boardsCount.set(null);
       this.boardsError.set(true);

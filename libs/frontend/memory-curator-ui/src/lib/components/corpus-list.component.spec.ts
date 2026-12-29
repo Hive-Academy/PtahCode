@@ -256,6 +256,9 @@ describe('CorpusListComponent', () => {
   });
 
   it('clears the strip without breaking the corpus list when suggestCorpora rejects', async () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
     rpcMock.suggestCorpora.mockRejectedValue(new Error('suggest gone'));
     rpcMock.listCorpora.mockResolvedValue({
       corpora: [
@@ -284,6 +287,12 @@ describe('CorpusListComponent', () => {
     // … and the failure did not raise the error banner nor the strip.
     expect(text).not.toContain('suggest gone');
     expect(text).not.toContain('Suggested boards');
+    // The failure is logged, so it is not lost.
+    expect(warn).toHaveBeenCalledWith(
+      '[corpus-list] suggestCorpora failed',
+      expect.any(Error),
+    );
+    warn.mockRestore();
   });
 
   it('onCreateSuggestion routes through runBuild (corpus:build)', async () => {
