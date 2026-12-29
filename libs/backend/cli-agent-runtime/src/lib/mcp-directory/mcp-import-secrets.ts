@@ -8,8 +8,8 @@
  * `ptah-secret:<kind>.<name>` reference ({@link MCP_SECRET_REFERENCE_PREFIX} in
  * `@ptah-extension/shared`).
  *
- * One envelope per server key, in the provider-key slot
- * `mcp.import.<serverKey>`:
+ * One envelope per record, in the provider-key slot that
+ * {@link mcpImportSecretSlot} names:
  *
  *     { "env": { "API_KEY": "..." }, "header": { "Authorization": "..." } }
  *
@@ -22,6 +22,7 @@
  * way to a stored value.
  */
 
+import { createHash } from 'crypto';
 import { NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES } from '@ptah-extension/platform-core';
 import {
   mcpSecretReference,
@@ -54,20 +55,31 @@ export interface McpImportSecretSlots {
  * Slot id of one server's envelope.
  *
  * The identity is the bucket, not the key alone: `global`, or a workspace's
- * own record (`workspace.<canonical workspace key>`). Two workspaces can hold
- * the same server key with different credentials, and a shared slot would make
- * the second import change what the first workspace resolves.
+ * own record (`workspace.<hash of the canonical workspace key>`). Two
+ * workspaces can hold the same server key with different credentials, and a
+ * shared slot would make the second import change what the first workspace
+ * resolves.
+ *
+ * The workspace key is hashed because it is a path and may hold dots, like the
+ * server key: joined as text, two different pairs could give one id. The fixed
+ * length keeps the parts apart, and no path reaches a log that names the slot.
+ *
+ * @throws when a workspace record is asked for without its workspace key. The
+ *   global slot belongs to another record and is never the answer.
  */
 export function mcpImportSecretSlot(
   serverKey: string,
   scope: CapabilityScope = 'global',
   workspaceKey?: string,
 ): string {
-  return scope === 'workspace' &&
-    workspaceKey !== undefined &&
-    workspaceKey !== ''
-    ? `${MCP_IMPORT_SECRET_PREFIX}workspace.${workspaceKey}.${serverKey}`
-    : `${MCP_IMPORT_SECRET_PREFIX}global.${serverKey}`;
+  if (scope !== 'workspace') {
+    return `${MCP_IMPORT_SECRET_PREFIX}global.${serverKey}`;
+  }
+  if (workspaceKey === undefined || workspaceKey === '') {
+    throw new Error('A workspace MCP secret slot needs a workspace key.');
+  }
+  const workspace = createHash('sha256').update(workspaceKey).digest('hex');
+  return `${MCP_IMPORT_SECRET_PREFIX}workspace.${workspace}.${serverKey}`;
 }
 
 /** One envelope over another: the later map wins per name. */
@@ -102,10 +114,10 @@ export function isEmptyEnvelope(envelope: McpImportSecretEnvelope): boolean {
  * Move every literal secret of a config into an envelope and leave a reference
  * in its place.
  *
- * A value is kept as written when it is empty, when it already is a reference
- * (a re-import of an intent), or when it carries a `${VAR}` expansion: Ptah
- * expands those from the host environment at serve time, and a stored copy
- * would freeze a value the user meant to keep dynamic.
+ * Only an empty value is kept as written. The config always comes from another
+ * tool's file, so a value that LOOKS like a `ptah-secret:` reference is stored
+ * as the literal text it is: only this function creates references. No value
+ * holds a `${VAR}`: the scan refuses such an entry before it gets here.
  */
 export function extractMcpSecrets(config: McpServerConfig): {
   config: McpServerConfig;
@@ -121,7 +133,7 @@ export function extractMcpSecrets(config: McpServerConfig): {
     if (values === undefined) return undefined;
     const kept: Record<string, string> = {};
     for (const [name, value] of Object.entries(values)) {
-      if (isStorableSecret(value)) {
+      if (value !== '') {
         into[name] = value;
         kept[name] = mcpSecretReference(kind, name);
       } else {
@@ -149,19 +161,6 @@ export function extractMcpSecrets(config: McpServerConfig): {
       ...(Object.keys(header).length === 0 ? {} : { header }),
     },
   };
-}
-
-/**
- * A value that is a literal credential or template, not empty and not already
- * a reference.
- *
- * A value carrying `${VAR}` is stored too, template and all: the gateway
- * resolves the reference BEFORE it expands variables, so the dynamic part
- * still expands from the host env while the literal part (a token prefix, say)
- * never sits in the plaintext intent file.
- */
-function isStorableSecret(value: string): boolean {
-  return value !== '' && parseMcpSecretReference(value) === null;
 }
 
 /**
@@ -224,8 +223,8 @@ export class McpImportSecretStore {
    * The stored envelope of one record, or `{}`.
    *
    * A workspace record reads its own envelope over the global one of the same
-   * key: a server promoted to global keeps serving from the global envelope,
-   * and a workspace value the user imported later wins. A missing or
+   * key, so its own values win. A promotion to global moves the envelope with
+   * the record ({@link copyToGlobal}). A missing or
    * unparseable record reads as empty: the caller then reports the references
    * as unresolved instead of serving a half-filled request.
    */
@@ -237,7 +236,7 @@ export class McpImportSecretStore {
     const global = await this.readSlot(
       mcpImportSecretSlot(serverKey, 'global'),
     );
-    if (scope !== 'workspace' || workspaceKey === undefined) return global;
+    if (scope !== 'workspace') return global;
     const local = await this.readSlot(
       mcpImportSecretSlot(serverKey, 'workspace', workspaceKey),
     );
@@ -300,6 +299,49 @@ export class McpImportSecretStore {
     await this.slots?.deleteProviderKey(
       mcpImportSecretSlot(serverKey, scope, workspaceKey),
     );
+  }
+
+  /**
+   * {@link delete} for a record that is about to be dropped. Returns the undo,
+   * for when the record then turns out to stay.
+   *
+   * An envelope that cannot be read is still deleted, so it never keeps its
+   * server from being removed; the undo then rejects.
+   */
+  async release(
+    serverKey: string,
+    scope: CapabilityScope,
+    workspaceKey?: string,
+  ): Promise<() => Promise<void>> {
+    let previous: McpImportSecretEnvelope | undefined;
+    let readFailure: unknown;
+    try {
+      previous = await this.readExact(serverKey, scope, workspaceKey);
+    } catch (error: unknown) {
+      // degradation-audit: reported - the undo rejects with it; without an
+      // undo the value is gone anyway, which is what the caller asked for.
+      readFailure = error;
+    }
+    await this.delete(serverKey, scope, workspaceKey);
+    return async () => {
+      if (previous === undefined) throw readFailure;
+      if (isEmptyEnvelope(previous)) return;
+      await this.write(serverKey, previous, scope, workspaceKey);
+    };
+  }
+
+  /**
+   * Make the global envelope of a key the one of this workspace's record,
+   * which is about to become the global record. Returns the undo.
+   */
+  async copyToGlobal(
+    serverKey: string,
+    workspaceKey: string,
+  ): Promise<() => Promise<void>> {
+    const local = await this.readExact(serverKey, 'workspace', workspaceKey);
+    const previous = await this.readExact(serverKey, 'global');
+    await this.write(serverKey, local, 'global');
+    return () => this.write(serverKey, previous, 'global');
   }
 }
 

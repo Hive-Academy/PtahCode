@@ -18,15 +18,17 @@
  * asserts the files are byte-identical afterwards.
  *
  * For each server it reports what the file says, the transport, and any
- * blocker: an unset `${VAR}` the gateway would fail to expand, an entry with no
- * usable transport, one its CLI has turned off, or one with a setting the
- * parsed config cannot express (importing it would run something else than the
- * file says). Comparing against Ptah's own records (duplicate
+ * blocker: a `${VAR}` reference (written for the CLI's own environment, and
+ * never read from this process's), a secret in the command line or URL, an
+ * entry with no usable transport, one its CLI has turned off, or one with a
+ * setting the parsed config cannot express (importing it would run something
+ * else than the file says). Comparing against Ptah's own records (duplicate
  * badge, new/changed/imported state) is the import service's job, not this
  * reader's.
  */
 
 import { createHmac, randomBytes } from 'crypto';
+import { statSync, type Stats } from 'fs';
 import { homedir } from 'os';
 import { resolve } from 'path';
 import {
@@ -37,8 +39,8 @@ import {
   type McpFacetInspection,
 } from '@ptah-extension/harness-sync';
 import {
-  expandMcpEnv,
   MCP_IMPORT_BLOCKER_COPY,
+  MCP_IMPORT_MAX_ID_LENGTH,
   type McpImportBlocker,
   type McpImportBlockerCode,
   type McpImportProviderId,
@@ -52,10 +54,12 @@ import {
 import { normalizeMcpUrl } from '../gateway/mcp-url-normalize';
 import {
   claudeServerMaps,
+  jsonEntryIssues,
   readJsonEntryIssues,
   rootServerMaps,
   type CliMcpEntryIssues,
 } from './json-entry-issues';
+import { holdsVisibleSecret } from './secret-shapes';
 
 /** One server found in a CLI's config, before Ptah's own records are compared. */
 export interface ScannedCliMcpServer {
@@ -71,8 +75,9 @@ export interface ScannedCliMcpServer {
   readonly transport: McpServerConfig['type'];
   /**
    * SECURITY: the config as the source file declares it, values included.
-   * Backend only: the RPC masks it (`maskMcpSecretValues`) before it crosses
-   * the boundary, and the import records the values in the secret store.
+   * Backend only: what crosses the RPC boundary is the masked display built
+   * from it (`displayOf`), and the import records the values in the secret
+   * store.
    */
   readonly config: McpServerConfig;
   readonly blockers: readonly McpImportBlocker[];
@@ -99,17 +104,34 @@ export interface CliMcpScannerOptions {
 /** Fixed copy for a config file that exists but could not be read. */
 const SOURCE_ERROR_COPY = 'This file could not be read.';
 
+/** Fixed copy for a config file over the limit of its source. */
+const SOURCE_TOO_LARGE_COPY = 'This file is too large to read.';
+
+/** Largest config file the scan reads. A list of servers is a few KB. */
+export const CLI_MCP_CONFIG_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The one exception: `.claude.json`, in the home or a Claude config dir, also
+ * holds the CLI's own state and grows to some MB. Only its server maps are
+ * built (`extractClaudeServerMaps`).
+ */
+export const CLAUDE_STATE_FILE_MAX_BYTES = 8 * 1024 * 1024;
+
 /** One config file to read. */
 interface CliConfigSource {
   readonly id: string;
   readonly provider: McpImportProviderId;
   readonly configPath: string;
+  /** Limit of this file when it is not {@link CLI_MCP_CONFIG_MAX_BYTES}. */
+  readonly maxBytes?: number;
   inspect(): Promise<SourceInspection>;
 }
 
 /** What a source declares, plus why single entries cannot be imported. */
 type SourceInspection = Pick<McpFacetInspection, 'status' | 'servers'> & {
   readonly issues?: CliMcpEntryIssues;
+  /** Fixed copy of a refusal more precise than {@link SOURCE_ERROR_COPY}. */
+  readonly refusal?: string;
 };
 
 /**
@@ -157,7 +179,7 @@ export class CliMcpConfigScanner {
     const reads = await Promise.all(
       sources.map(async (source) => ({
         source,
-        inspection: await source.inspect(),
+        inspection: refusedFile(source) ?? (await source.inspect()),
       })),
     );
     const sourceRows: McpImportSource[] = [];
@@ -168,24 +190,30 @@ export class CliMcpConfigScanner {
         provider: source.provider,
         configPath: source.configPath,
         status: inspection.status,
-        ...(inspection.status === 'error' ? { error: SOURCE_ERROR_COPY } : {}),
+        ...(inspection.status === 'error'
+          ? { error: inspection.refusal ?? SOURCE_ERROR_COPY }
+          : {}),
         serverCount: inspection.servers.size,
       });
       if (inspection.status !== 'ok') continue;
       for (const [serverKey, config] of inspection.servers) {
         if (serverKey === '') continue;
+        const id = cliMcpServerId(source.id, serverKey, config);
+        const issues = new Set(entryIssues(serverKey, inspection.issues));
+        // The import request refuses a longer id as a whole, so an entry that
+        // has one must not be selectable next to the others.
+        if (id.length > MCP_IMPORT_MAX_ID_LENGTH) {
+          issues.add('unsupported-setting');
+        }
         servers.push({
-          id: cliMcpServerId(source.id, serverKey, config),
+          id,
           serverKey,
           provider: source.provider,
           sourceId: source.id,
           configPath: source.configPath,
           transport: config.type,
           config,
-          blockers: [
-            ...(inspection.issues?.get(serverKey) ?? []).map(blockerFor),
-            ...blockersOf(config, this.env),
-          ],
+          blockers: [...[...issues].map(blockerFor), ...blockersOf(config)],
         });
       }
     }
@@ -209,6 +237,7 @@ export class CliMcpConfigScanner {
         id: `claude:${configPath}`,
         provider: 'claude',
         configPath,
+        maxBytes: CLAUDE_STATE_FILE_MAX_BYTES,
         inspect: async () => {
           const result = inspectClaudeUserMcpServers(this.workspaceRoot(), {
             configPath,
@@ -219,9 +248,10 @@ export class CliMcpConfigScanner {
           return {
             status: result.status,
             servers,
-            issues: readJsonEntryIssues(configPath, servers, (root) =>
+            issues: jsonEntryIssues(
+              servers,
               claudeServerMaps(
-                root,
+                result.root,
                 (folder) =>
                   this.workspaceRoot() !== '' &&
                   foldPath(folder) === foldPath(this.workspaceRoot()),
@@ -309,70 +339,86 @@ export class CliMcpConfigScanner {
   }
 }
 
+/** Keys that mean something else than an entry on a plain object. */
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * What the file reader found wrong with an entry. A reserved key cannot be
+ * recorded: the intent file is keyed by server name in a plain object.
+ */
+function entryIssues(
+  serverKey: string,
+  issues: CliMcpEntryIssues | undefined,
+): readonly McpImportBlockerCode[] {
+  const found = issues?.get(serverKey) ?? [];
+  return RESERVED_KEYS.has(serverKey) && !found.includes('unsupported-setting')
+    ? [...found, 'unsupported-setting']
+    : found;
+}
+
 /** A blocker with its fixed copy. */
 function blockerFor(code: McpImportBlockerCode): McpImportBlocker {
   return { code, message: MCP_IMPORT_BLOCKER_COPY[code] };
 }
 
 /** Why one config cannot be imported, if it cannot. */
-export function blockersOf(
-  config: McpServerConfig,
-  env: Readonly<Record<string, string | undefined>>,
-): McpImportBlocker[] {
+function blockersOf(config: McpServerConfig): McpImportBlocker[] {
   const blockers: McpImportBlocker[] = [];
-  const missing = missingEnvVariables(config, env);
-  if (missing.length > 0) {
-    blockers.push({ ...blockerFor('unset-env'), variables: missing });
-  } else if (!hasUsableTransport(config, env)) {
+  if (configTexts(config).some((text) => text.includes('${'))) {
+    // Every form, also Cursor's `${env:NAME}` and one with a default: the
+    // entry was written for another program's environment, and expanding it
+    // here would hand a value of this process to a foreign config.
+    blockers.push(blockerFor('host-variable'));
+  } else if (!hasUsableTransport(config)) {
     blockers.push(blockerFor('unsupported-transport'));
   }
+  if (holdsVisibleSecret(config)) blockers.push(blockerFor('secret-value'));
   return blockers;
 }
 
-/** Every `${VAR}` without a default that `env` does not set, sorted. */
-function missingEnvVariables(
-  config: McpServerConfig,
-  env: Readonly<Record<string, string | undefined>>,
-): string[] {
-  const missing = new Set<string>();
-  for (const text of configTexts(config)) {
-    for (const ref of expandMcpEnv(text, env).missing) missing.add(ref);
-  }
-  return [...missing].sort();
-}
-
-/** The strings a config could expand a variable in. */
+/** The strings a config could name a variable in. */
 function configTexts(config: McpServerConfig): string[] {
-  if (config.type === 'stdio') {
-    return [
-      config.command,
-      ...(config.args ?? []),
-      ...Object.values(config.env ?? {}),
-    ];
-  }
-  return [
-    config.url,
-    ...Object.values(config.headers ?? {}),
-    ...Object.values(config.env ?? {}),
-  ];
+  const env = Object.values(config.env ?? {});
+  return config.type === 'stdio'
+    ? [config.command, ...(config.args ?? []), ...env]
+    : [config.url, ...Object.values(config.headers ?? {}), ...env];
 }
 
 /** Whether the entry names something Ptah could actually connect to. */
-function hasUsableTransport(
-  config: McpServerConfig,
-  env: Readonly<Record<string, string | undefined>>,
-): boolean {
-  // Expanded, not raw: `${BIN:-}` has a default, so it is no missing-variable
-  // blocker, but it expands to nothing and the gateway would skip the server.
-  if (config.type === 'stdio') {
-    return expandMcpEnv(config.command, env).value.trim() !== '';
+function hasUsableTransport(config: McpServerConfig): boolean {
+  return config.type === 'stdio'
+    ? config.command.trim() !== ''
+    : normalizeMcpUrl(config.url) !== null;
+}
+
+/**
+ * The answer for a path the scan must not open, or `null` to read it: a file
+ * over the limit, or something that is no regular file (a device or a pipe
+ * reports no size and could be read without end). A path that cannot be
+ * checked goes to the reader, which reports missing and unreadable files.
+ */
+function refusedFile({
+  configPath,
+  maxBytes = CLI_MCP_CONFIG_MAX_BYTES,
+}: CliConfigSource): SourceInspection | null {
+  let stats: Stats;
+  try {
+    stats = statSync(configPath);
+  } catch {
+    // degradation-audit: reported - the reader reports this path's status.
+    return null;
   }
-  const expanded = expandMcpEnv(config.url, env).value;
-  return normalizeMcpUrl(expanded) !== null;
+  if (!stats.isFile()) return { status: 'error', servers: new Map() };
+  if (stats.size <= maxBytes) return null;
+  return {
+    status: 'error',
+    servers: new Map(),
+    refusal: SOURCE_TOO_LARGE_COPY,
+  };
 }
 
 /** Resolve + fold a path, so two spellings of one file are read once. */
-function foldPath(path: string): string {
+export function foldPath(path: string): string {
   const resolved = resolve(path);
   return process.platform === 'win32' || process.platform === 'darwin'
     ? resolved.toLowerCase()

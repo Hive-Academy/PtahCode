@@ -63,22 +63,27 @@ export const MCP_IMPORT_PROVIDER_TARGETS: Readonly<
 
 /** Why one found server cannot be imported. */
 export type McpImportBlockerCode =
-  'unset-env' | 'unsupported-transport' | 'disabled' | 'unsupported-setting';
+  | 'host-variable'
+  | 'secret-value'
+  | 'unsupported-transport'
+  | 'disabled'
+  | 'unsupported-setting';
 
 /** One reason a found server is not importable, with fixed copy. */
 export interface McpImportBlocker {
   readonly code: McpImportBlockerCode;
   /** Fixed, user-safe copy. Never a caught error's text. */
   readonly message: string;
-  /** `unset-env`: the variable names the config references and nothing sets. */
-  readonly variables?: readonly string[];
 }
 
 /** The copy of {@link McpImportBlocker.message}, one per code. */
 export const MCP_IMPORT_BLOCKER_COPY: Readonly<
   Record<McpImportBlockerCode, string>
 > = {
-  'unset-env': 'Uses environment variables that are not set on this computer.',
+  'host-variable':
+    'This entry refers to a variable of the computer it was written on. Add it by hand in Ptah.',
+  'secret-value':
+    'This entry holds a secret in its command or address. Add it by hand and put the secret in its own field.',
   'unsupported-transport':
     'This entry has no usable transport, so Ptah cannot run it.',
   disabled: 'This server is turned off in the CLI it comes from.',
@@ -93,6 +98,23 @@ export const MCP_IMPORT_BLOCKER_COPY: Readonly<
  * duplicate.
  */
 export type McpImportCandidateState = 'new' | 'changed' | 'imported';
+
+/** Placeholder for a displayed value that may hold a secret. */
+export const MCP_IMPORT_MASK = '••••';
+
+/** The user-visible summary of one found server's definition. */
+export interface McpImportDisplay {
+  /** stdio: the command, as written (masked when it looks secret-bearing). */
+  readonly command?: string;
+  /** stdio: the arguments in order (each masked when it looks secret-bearing). */
+  readonly args?: readonly string[];
+  /** http and sse: the endpoint URL (each part masked when it looks secret-bearing). */
+  readonly url?: string;
+  /** Names of the environment variables the entry sets; no values. */
+  readonly envNames: readonly string[];
+  /** Names of the HTTP headers the entry sets; no values. */
+  readonly headerNames: readonly string[];
+}
 
 /** One MCP server found in a CLI's config file. */
 export interface McpImportCandidate {
@@ -115,11 +137,11 @@ export interface McpImportCandidate {
   /** `stdio`, `http` or `sse`, as the file parses. */
   readonly transport: McpServerConfig['type'];
   /**
-   * The parsed transport config with every environment and header VALUE
-   * emptied (`maskMcpSecretValues`). Key names stay so the row can say
-   * what the server needs; no value crosses the RPC boundary.
+   * What the row shows so the user sees what would run. Environment and
+   * header VALUES never appear here, and a value that looks like a secret is
+   * replaced by {@link MCP_IMPORT_MASK}.
    */
-  readonly config: McpServerConfig;
+  readonly display: McpImportDisplay;
   readonly state: McpImportCandidateState;
   /**
    * Server keys Ptah already serves with the same endpoint URL, or the same
@@ -127,7 +149,7 @@ export interface McpImportCandidate {
    */
   readonly duplicatesOf: readonly string[];
   readonly blockers: readonly McpImportBlocker[];
-  /** No blocker and not already imported: a tick can be imported. */
+  /** No blocker and `new`: a tick can be imported. */
   readonly selectable: boolean;
 }
 
@@ -220,9 +242,14 @@ export const MCP_IMPORT_ENTRY_CHANGED_COPY =
 export const MCP_IMPORT_MAX_SERVERS = 200;
 
 /**
- * Fixed copy when the intent would reference a stored secret that is not in
- * the envelope: the gateway would skip the server, so the import refuses
- * instead of reporting a success the user cannot use.
+ * Longest id: a source file, a server key and a content tag of 64 digits. The
+ * scan blocks an entry with a longer one, and the RPC schema refuses it.
  */
-export const MCP_IMPORT_UNRESOLVED_SECRET_COPY =
-  'A secret this server needs is not stored in Ptah. Nothing was imported.';
+export const MCP_IMPORT_MAX_ID_LENGTH = 512;
+
+/**
+ * Fixed copy of a server Ptah already records with another definition. The
+ * import never replaces a record, so the user removes it first.
+ */
+export const MCP_IMPORT_ALREADY_RECORDED_COPY =
+  'Ptah already has another version of this server. Remove it in Installed first, then import this one.';

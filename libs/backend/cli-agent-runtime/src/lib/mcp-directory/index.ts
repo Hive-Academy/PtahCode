@@ -87,10 +87,7 @@ export type {
  * the read-only scanner, the intent/secret plumbing and the encrypted
  * envelope the gateway resolves. No native CLI config is ever written.
  */
-export {
-  CliMcpConfigScanner,
-  blockersOf,
-} from './import/cli-mcp-config.scanner';
+export { CliMcpConfigScanner } from './import/cli-mcp-config.scanner';
 export type {
   CliMcpScanResult,
   CliMcpScannerOptions,

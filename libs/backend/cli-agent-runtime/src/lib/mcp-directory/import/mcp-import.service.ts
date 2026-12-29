@@ -11,9 +11,10 @@
  * for reading and this service writes the Ptah intent store and the secret
  * store.
  *
- * The intent is recorded with `provenance: 'user'`: the click IS the user's
- * approval, so an imported stdio command is served at once instead of waiting
- * in the pending list an agent-recorded one lands in (#1506).
+ * The intent is recorded with `provenance: 'imported'`: the click asks for the
+ * record, not for a run. An imported stdio command, and a remote server that
+ * sends a stored credential, wait for the user's approval in the Installed tab
+ * like an agent-recorded one (#1506). Nothing starts at import.
  *
  * ## Secrets
  *
@@ -26,9 +27,9 @@
  *
  * A candidate's state is computed against Ptah's own intent records:
  * `imported` (the same server is already recorded), `changed` (the same key is
- * recorded with a different config) or `new`. A second Import therefore reports
- * `imported`/`unchanged`, never a duplicate record: `McpIntentStore.record`
- * merges targets within a scope and keys the entry by server key.
+ * recorded with a different config) or `new`. Only a `new` one is imported: a
+ * record the user already has, and may have approved, is never replaced by what
+ * another tool wrote to its own file. The user removes the record first.
  */
 
 import {
@@ -39,12 +40,11 @@ import {
 } from '@ptah-extension/harness-sync';
 import {
   MCP_DIRECTORY_CALL_FAILURE_COPY,
+  MCP_IMPORT_ALREADY_RECORDED_COPY,
   MCP_IMPORT_CALL_FAILURE_COPY,
   MCP_IMPORT_ENTRY_CHANGED_COPY,
   MCP_IMPORT_ENTRY_FAILURE_COPY,
   MCP_IMPORT_PROVIDER_TARGETS,
-  MCP_IMPORT_UNRESOLVED_SECRET_COPY,
-  maskMcpSecretValues,
   type CapabilityScope,
   type McpImportCandidate,
   type McpImportCandidateState,
@@ -61,23 +61,26 @@ import {
   isEmptyEnvelope,
   McpImportSecretStore,
   McpImportSecretUnavailableError,
-  mergeMcpImportEnvelopes,
   resolveMcpSecretReferences,
   type McpImportSecretEnvelope,
 } from '../mcp-import-secrets';
 import {
   cliMcpEntryOfId,
   CliMcpConfigScanner,
+  foldPath,
   type ScannedCliMcpServer,
 } from './cli-mcp-config.scanner';
+import { displayOf } from './secret-shapes';
 
 /**
  * One server Ptah already declares, for the duplicate badge. The installed
- * inventory's shape is wider; only these two fields matter here.
+ * inventory's shape is wider; only these fields matter here.
  */
 export interface McpImportDeclaration {
   readonly serverKey: string;
   readonly config: McpServerConfig;
+  /** The file that declares it, so a candidate can skip its own entry. */
+  readonly configPath?: string;
 }
 
 export interface McpImportServiceOptions {
@@ -188,6 +191,14 @@ export class McpImportService {
     if (candidate.state === 'imported') {
       return { id, serverKey: scanned.serverKey, status: 'unchanged' };
     }
+    if (candidate.state === 'changed') {
+      return {
+        id,
+        serverKey: scanned.serverKey,
+        status: 'failed',
+        error: MCP_IMPORT_ALREADY_RECORDED_COPY,
+      };
+    }
 
     let serverKey = scanned.serverKey;
     const workspaceKey =
@@ -215,38 +226,16 @@ export class McpImportService {
       }
       serverKey = this.serverKeyFor(scanned, workspaceRoot);
 
-      let merged: McpImportSecretEnvelope = secrets;
       if (store === undefined) {
         if (!isEmptyEnvelope(secrets)) {
           throw new McpImportSecretUnavailableError();
         }
       } else {
-        // The exact slot, not the merged view: the global envelope is not
-        // copied into the workspace one.
+        // The exact slot, not the merged view: a failed intent write puts
+        // back what THIS slot held. The new envelope replaces it, because the
+        // key is free and nothing may keep a value of an earlier record.
         previous = await store.readExact(serverKey, scope, workspaceKey);
-        merged = mergeMcpImportEnvelopes(previous, secrets);
-      }
-      // Every reference the intent will carry must resolve from what the
-      // gateway will read after this write (global over the new local).
-      // Otherwise the gateway skips the server while this reports a success
-      // the user cannot use.
-      const effective =
-        store === undefined
-          ? merged
-          : mergeMcpImportEnvelopes(
-              await store.read(serverKey, scope, workspaceKey),
-              secrets,
-            );
-      if (resolveMcpSecretReferences(config, effective) === null) {
-        return {
-          id,
-          serverKey,
-          status: 'failed',
-          error: MCP_IMPORT_UNRESOLVED_SECRET_COPY,
-        };
-      }
-      if (store !== undefined) {
-        await store.write(serverKey, merged, scope, workspaceKey);
+        await store.write(serverKey, secrets, scope, workspaceKey);
         wroteEnvelope = true;
       }
       this.options.intents.record({
@@ -256,8 +245,7 @@ export class McpImportService {
         targets: [MCP_IMPORT_PROVIDER_TARGETS[scanned.provider]],
         scope,
         ...(scope === 'workspace' ? { workspaceRoot } : {}),
-        // The user's click is the consent, so no approval record is written.
-        provenance: 'user',
+        provenance: 'imported',
       });
     } catch (error: unknown) {
       if (wroteEnvelope && store !== undefined) {
@@ -291,7 +279,7 @@ export class McpImportService {
       // already succeeded: the batch reports it and goes on.
       this.options.warn?.('[mcp-import] An import entry failed', {
         serverKey,
-        error: error instanceof Error ? error.message : String(error),
+        errorName: errorName(error),
       });
       return {
         id,
@@ -307,47 +295,30 @@ export class McpImportService {
       // entry did succeed and a new session reads it.
       this.options.warn?.('[mcp-import] The gateway refresh failed', {
         serverKey,
-        error: error instanceof Error ? error.message : String(error),
+        errorName: errorName(error),
       });
     }
-    return {
-      id,
-      serverKey,
-      status: candidate.state === 'changed' ? 'updated' : 'imported',
-    };
+    return { id, serverKey, status: 'imported' };
   }
 
   /**
    * The key to record under.
    *
-   * A source imported before keeps the key that import allocated (found by the
-   * registry name it wrote), so a re-scan of a changed config updates the same
-   * record instead of allocating a second one. Otherwise the source's own
-   * server key when it is free, when it already names the same endpoint, or
-   * when the record is this workspace's to change. A key held by a DIFFERENT
-   * server (another CLI's `github` is not this one) gets a provider suffix, so
-   * the import never overwrites a server the user did not tick.
+   * The source's own server key when it is free. A key in use (another CLI's
+   * `github` is not this one, and an earlier entry of the same call may have
+   * taken it) gets a provider suffix, so an import never replaces a record.
    */
   private serverKeyFor(
     scanned: ScannedCliMcpServer,
     workspaceRoot: string,
   ): string {
-    const intents = this.options.intents.listFor(workspaceRoot);
-    const associated = associatedIntents(intents, scanned)[0];
-    if (associated !== undefined) return associated.serverKey;
-    const identity = recordIdentity(scanned.config);
-    const holder = intents.filter(
-      (intent) => intent.serverKey === scanned.serverKey,
+    const taken = new Set(
+      this.options.intents
+        .listFor(workspaceRoot)
+        .map((intent) => intent.serverKey),
     );
-    if (
-      holder.length === 0 ||
-      identity === null ||
-      holder.some((intent) => recordIdentity(intent.config) === identity)
-    ) {
-      return scanned.serverKey;
-    }
+    if (!taken.has(scanned.serverKey)) return scanned.serverKey;
     const base = `${scanned.serverKey}-${scanned.provider}`;
-    const taken = new Set(intents.map((intent) => intent.serverKey));
     if (!taken.has(base)) return base;
     for (let index = 2; ; index += 1) {
       const next = `${base}-${index}`;
@@ -419,8 +390,8 @@ export class McpImportService {
     let state: McpImportCandidateState = 'new';
     if (associated.length > 0) {
       // This exact source was imported before: compare its resolved records,
-      // so a rotated secret reads as a change and a new argument list updates
-      // the same key instead of allocating another one.
+      // so a rotated secret or a new argument list reads as a change of that
+      // record and not as a new server.
       state = await this.recordedState(associated, server);
     } else {
       const sameKey = intents.filter(
@@ -444,6 +415,7 @@ export class McpImportService {
     const duplicatesOf = new Set<string>();
     if (identity !== null) {
       for (const declaration of declarations) {
+        if (isOwnEntry(server, declaration)) continue;
         if (endpointIdentity(declaration.config) === identity) {
           duplicatesOf.add(declaration.serverKey);
         }
@@ -456,12 +428,13 @@ export class McpImportService {
       sourceId: server.sourceId,
       configPath: server.configPath,
       transport: server.transport,
-      // SECURITY: names only from here on.
-      config: maskMcpSecretValues(server.config),
+      // SECURITY: the config itself stays here; the row gets the names and the
+      // masked command line or URL.
+      display: displayOf(server.config),
       state,
       duplicatesOf: [...duplicatesOf].sort(),
       blockers: server.blockers,
-      selectable: server.blockers.length === 0 && state !== 'imported',
+      selectable: server.blockers.length === 0 && state === 'new',
     };
   }
 
@@ -469,8 +442,8 @@ export class McpImportService {
    * Whether one of `intents` already records exactly this server.
    *
    * A secret store that cannot be read costs this one row its comparison, not
-   * the whole scan: `changed` keeps the row importable, and the import reports
-   * its own failure for it when the store is still down.
+   * the whole scan: a record that cannot be compared is `changed`, which no
+   * import replaces.
    */
   private async recordedState(
     intents: readonly HarnessMcpIntent[],
@@ -487,7 +460,7 @@ export class McpImportService {
       // degradation-audit: reported - logged here; see the method note.
       this.options.warn?.('[mcp-import] A stored secret could not be read', {
         serverKey: server.serverKey,
-        error: error instanceof Error ? error.message : String(error),
+        errorName: errorName(error),
       });
       return 'changed';
     }
@@ -513,6 +486,11 @@ export class McpImportService {
   }
 }
 
+/** The class of a caught value; its text could quote a config or a secret. */
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
 /** The key a refused id's entry has now, or '' when the source lost it. */
 function currentServerKey(
   id: string,
@@ -531,6 +509,21 @@ function importRegistryName(
   serverKey: string,
 ): string {
   return `cli-import/${provider}/${serverKey}`;
+}
+
+/**
+ * Whether the inventory row is the very entry the scan found. The inventory
+ * lists some CLI files too, and an entry is no duplicate of itself.
+ */
+function isOwnEntry(
+  server: ScannedCliMcpServer,
+  declaration: McpImportDeclaration,
+): boolean {
+  return (
+    declaration.serverKey === server.serverKey &&
+    declaration.configPath !== undefined &&
+    foldPath(declaration.configPath) === foldPath(server.configPath)
+  );
 }
 
 /** The intents an earlier import of this source recorded. */
@@ -560,14 +553,14 @@ export function endpointIdentity(config: McpServerConfig): string | null {
 }
 
 /**
- * The server a record belongs to, for deciding whether an import UPDATES an
- * intent or needs a key of its own.
+ * The server a record belongs to, for deciding whether a found server is a
+ * CHANGE of a recorded one or another server that needs a key of its own.
  *
  * Looser than {@link endpointIdentity} for stdio: the command, not its
  * arguments. A CLI entry whose args or environment changed is the same server
- * with a new version or setting, so Re-scan must report it `changed` and
- * Import must update it, not create `name-claude-2`. A different command or a
- * different URL is a different server that merely shares the name.
+ * with a new version or setting, so Re-scan must report it `changed`, not
+ * offer a second copy. A different command or a different URL is a different
+ * server that merely shares the name.
  */
 function recordIdentity(config: McpServerConfig): string | null {
   if (config.type === 'stdio') {

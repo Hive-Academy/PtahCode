@@ -14,7 +14,6 @@ import {
   mcpApprovalKindCopy,
   mcpApprovalNeeded,
   mcpApprovalVariables,
-  mcpEnvReferences,
   mcpSecretReference,
   mcpSecretReferences,
   parseMcpSecretReference,
@@ -225,7 +224,7 @@ describe('mcpApprovalKindCopy', () => {
   });
 });
 
-describe('expandMcpEnv / mcpEnvReferences', () => {
+describe('expandMcpEnv', () => {
   it('expands ${VAR} and ${VAR:-default} exactly as the gateway does', () => {
     expect(expandMcpEnv('${A}|${B:-d}|${C:-d}', { A: 'a', C: 'c' })).toEqual({
       value: 'a|d|c',
@@ -235,14 +234,6 @@ describe('expandMcpEnv / mcpEnvReferences', () => {
       value: 'xy',
       missing: ['MISSING'],
     });
-  });
-
-  it('names a reference and whether it supplies a default', () => {
-    expect(mcpEnvReferences('${A}-${B:-x}-${A}')).toEqual([
-      { name: 'A', hasDefault: false },
-      { name: 'B', hasDefault: true },
-      { name: 'A', hasDefault: false },
-    ]);
   });
 });
 

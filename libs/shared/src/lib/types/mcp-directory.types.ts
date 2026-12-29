@@ -94,12 +94,14 @@ export type McpServerConfig = McpStdioConfig | McpHttpConfig | McpSseConfig;
  * SECURITY: the HOST decides this, never the caller's arguments. Each
  * `McpInstallService` instance carries the provenance of the surface that
  * built it: the marketplace RPC and the plugin installer are `user`, the
- * `ptah_harness_install_mcp_server` tool and `harness:apply` are `agent`. An
- * agent supplies tool arguments only, so it cannot present itself as the user.
+ * `ptah_harness_install_mcp_server` tool and `harness:apply` are `agent`, and
+ * the import from other CLIs is `imported`: the user ticked the entry, but
+ * another program wrote it, so it is gated like an agent's. An agent supplies
+ * tool arguments only, so it cannot present itself as the user.
  * The default is `agent`, so a new surface that forgets to declare itself gets
  * the gated path instead of the trusted one.
  */
-export type McpInstallProvenance = 'user' | 'agent';
+export type McpInstallProvenance = 'user' | 'agent' | 'imported';
 
 /**
  * Where an agent-recorded intent stands with the user (#1506, #1569).
@@ -154,36 +156,13 @@ export interface McpStdioApproval {
  */
 const MCP_ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
 
-/** One host variable a config value references. */
-export interface McpEnvReference {
-  readonly name: string;
-  /** `${VAR:-default}` supplies a fallback, so an unset variable is no blocker. */
-  readonly hasDefault: boolean;
-}
-
-/**
- * The host variables one config value references, in order of first
- * appearance.
- *
- * The same grammar the gateway expands (`${VAR}` and `${VAR:-default}`), read
- * here so the Marketplace import can name what a config needs before it is
- * imported without copying the regex. No value is read.
- */
-export function mcpEnvReferences(text: string): readonly McpEnvReference[] {
-  const refs: McpEnvReference[] = [];
-  for (const match of text.matchAll(MCP_ENV_REFERENCE)) {
-    refs.push({ name: match[1], hasDefault: match[2] !== undefined });
-  }
-  return refs;
-}
-
 /**
  * Expand `${VAR}` and `${VAR:-default}` from `env` with the grammar the MCP
  * gateway uses. An unset variable takes the `:-` default when there is one;
  * otherwise it is reported in `missing` and expands to the empty string.
  *
- * One implementation, so the gateway that serves a config and the Marketplace
- * that reports whether it can be imported agree on what "unset" means.
+ * Only for a config Ptah may expand. An entry read from another CLI's file is
+ * never expanded: the Marketplace import refuses one that names a variable.
  */
 export function expandMcpEnv(
   text: string,
@@ -303,15 +282,19 @@ export function mcpSecretReferences(
 }
 
 /**
- * Whether an agent-recorded intent of this shape has to be approved before the
- * gateway may serve it (#1506, #1569, #1503).
+ * Whether an intent of this shape that the user did not type (an agent recorded
+ * it, or an import did) has to be approved before the gateway may serve it
+ * (#1506, #1569, #1503).
  *
  * An stdio config always does: Ptah spawns it. A remote config does when it
  * references a host variable, because serving it then takes a value out of the
  * Ptah process and sends it to an address the agent chose, and when it carries
  * a secret reference, because the gateway then adds a stored credential to the
- * request. A remote config with neither carries nothing of the host and is
- * served as before.
+ * request. That holds for an agent too: an agent-recorded remote config whose
+ * header or environment value is a `ptah-secret:` reference waits for the user,
+ * or an agent could point a stored credential at an address of its choice. A
+ * remote config with neither carries nothing of the host and is served as
+ * before.
  */
 export function mcpApprovalNeeded(config: McpServerConfig): boolean {
   return (

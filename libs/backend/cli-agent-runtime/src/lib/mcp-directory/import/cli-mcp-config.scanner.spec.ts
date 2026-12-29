@@ -13,14 +13,22 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { MCP_IMPORT_BLOCKER_COPY } from '@ptah-extension/shared';
+import {
+  MCP_IMPORT_BLOCKER_COPY,
+  MCP_IMPORT_MAX_ID_LENGTH,
+} from '@ptah-extension/shared';
 
-import { CliMcpConfigScanner } from './cli-mcp-config.scanner';
+import {
+  CLAUDE_STATE_FILE_MAX_BYTES,
+  CLI_MCP_CONFIG_MAX_BYTES,
+  CliMcpConfigScanner,
+} from './cli-mcp-config.scanner';
 import type {
   CliMcpScanResult,
   ScannedCliMcpServer,
@@ -80,6 +88,34 @@ describe('CliMcpConfigScanner', () => {
     expect(found).toBeDefined();
     return found as ScannedCliMcpServer;
   };
+
+  it.each(['__proto__', 'constructor', 'prototype'])(
+    'refuses a server named %s, which the intent file cannot hold',
+    async (name) => {
+      writeText(
+        join(home, '.claude.json'),
+        `{"mcpServers":{"${name}":{"command":"npx"},"ok":{"command":"npx"}}}`,
+      );
+      writeText(
+        join(home, '.codex', 'config.toml'),
+        `[mcp_servers.${name}]\ncommand = "npx"\n`,
+      );
+
+      const result = await scan();
+
+      const refused = result.servers.filter((row) => row.serverKey === name);
+      expect(refused.map((row) => row.provider)).toEqual(['claude', 'codex']);
+      for (const row of refused) {
+        expect(row.blockers).toEqual([
+          {
+            code: 'unsupported-setting',
+            message: MCP_IMPORT_BLOCKER_COPY['unsupported-setting'],
+          },
+        ]);
+      }
+      expect(server(result, 'ok').blockers).toEqual([]);
+    },
+  );
 
   it('reads every provider config: source file, transport and key', async () => {
     writeJson(join(home, '.claude.json'), {
@@ -166,34 +202,102 @@ describe('CliMcpConfigScanner', () => {
     );
   });
 
-  it('reports a variable with no value and no default as a blocker', async () => {
+  it('blocks an entry whose id the import request would refuse', async () => {
+    const named = join(root, 'named-account');
+    const configPath = join(named, '.claude.json');
+    writeJson(configPath, { mcpServers: { a: { command: 'npx' } } });
+    const [probe] = (await scan([named])).servers;
+    const fits = 'k'.repeat(MCP_IMPORT_MAX_ID_LENGTH - probe.id.length + 1);
+    writeJson(configPath, {
+      mcpServers: {
+        [fits]: { command: 'npx' },
+        [`${fits}k`]: { command: 'npx' },
+      },
+    });
+
+    const result = await scan([named]);
+
+    expect(server(result, fits).id).toHaveLength(MCP_IMPORT_MAX_ID_LENGTH);
+    expect(server(result, fits).blockers).toEqual([]);
+    expect(server(result, `${fits}k`).blockers).toEqual([
+      {
+        code: 'unsupported-setting',
+        message: MCP_IMPORT_BLOCKER_COPY['unsupported-setting'],
+      },
+    ]);
+  });
+
+  const HOST_VARIABLE = {
+    code: 'host-variable',
+    message: MCP_IMPORT_BLOCKER_COPY['host-variable'],
+  };
+
+  it.each([
+    ['a command', { command: '${SET_TOKEN}' }],
+    ['a command with an empty default', { command: '${BIN:-}' }],
+    ['an argument', { command: 'npx', args: ['--dir', '${SET_TOKEN}/x'] }],
+    ['an env value', { command: 'npx', env: { A: '${SET_TOKEN}' } }],
+    ['a URL', { url: 'https://${SET_TOKEN}.example.com/mcp' }],
+    [
+      'a header',
+      { url: 'https://a.example.com', headers: { A: 'x ${SET_TOKEN}' } },
+    ],
+    [
+      'a default',
+      { url: 'https://a.example.com', headers: { A: '${MISSING:-x}' } },
+    ],
+    [
+      'the Cursor form',
+      { url: 'https://a.example.com', headers: { A: '${env:SET_TOKEN}' } },
+    ],
+  ])(
+    'blocks a variable in %s, set in this process or not',
+    async (_name, entry) => {
+      writeJson(join(home, '.cursor', 'mcp.json'), {
+        mcpServers: { acme: entry },
+      });
+
+      const result = await scan();
+
+      expect(server(result, 'acme').blockers).toEqual([HOST_VARIABLE]);
+      expect(JSON.stringify(result)).not.toContain('set-value');
+    },
+  );
+
+  it.each([
+    ['a flag value', { command: 'npx', args: ['--api-key', 'hidden-value'] }],
+    ['URL userinfo', { url: 'https://user:hidden-value@a.example.com/mcp' }],
+    ['a URL parameter', { url: 'https://a.example.com/mcp?token=hidden' }],
+  ])('blocks a secret in %s without quoting it', async (_name, entry) => {
+    writeJson(join(home, '.cursor', 'mcp.json'), {
+      mcpServers: { acme: entry },
+    });
+
+    const { blockers } = server(await scan(), 'acme');
+
+    expect(blockers).toEqual([
+      {
+        code: 'secret-value',
+        message: MCP_IMPORT_BLOCKER_COPY['secret-value'],
+      },
+    ]);
+  });
+
+  it('does not block a literal secret in an env or header value', async () => {
     writeJson(join(home, '.claude.json'), {
       mcpServers: {
-        blocked: {
-          url: 'https://example.com/mcp',
-          headers: { Authorization: 'Bearer ${MISSING_TOKEN}' },
-        },
-        satisfied: {
-          url: 'https://example.com/mcp',
-          headers: { Authorization: 'Bearer ${SET_TOKEN}' },
-        },
-        defaulted: {
-          url: 'https://example.com/mcp',
-          headers: { Authorization: 'Bearer ${MISSING_TOKEN:-fallback}' },
+        local: { command: 'npx', env: { API_KEY: 'literal' } },
+        remote: {
+          url: 'https://a.example.com/mcp',
+          headers: { Authorization: 'Bearer literal' },
         },
       },
     });
 
     const result = await scan();
 
-    expect(server(result, 'blocked').blockers).toEqual([
-      expect.objectContaining({
-        code: 'unset-env',
-        variables: ['MISSING_TOKEN'],
-      }),
-    ]);
-    expect(server(result, 'satisfied').blockers).toEqual([]);
-    expect(server(result, 'defaulted').blockers).toEqual([]);
+    expect(server(result, 'local').blockers).toEqual([]);
+    expect(server(result, 'remote').blockers).toEqual([]);
   });
 
   it('reports an entry with no usable transport as a blocker', async () => {
@@ -236,19 +340,170 @@ describe('CliMcpConfigScanner', () => {
     ).toMatchObject({ status: 'missing' });
   });
 
-  it('reports a command that expands to nothing as unusable', async () => {
-    writeJson(join(home, '.claude.json'), {
-      mcpServers: {
-        // The `:-` default satisfies the variable check but expands to ''.
-        empty: { command: '${BIN:-}' },
-      },
+  describe('file size', () => {
+    /** A valid config padded with whitespace to exactly `bytes`. */
+    const padded = (bytes: number): string =>
+      JSON.stringify({ mcpServers: { acme: { command: 'npx' } } }).padEnd(
+        bytes,
+      );
+    const cursorFile = () => join(home, '.cursor', 'mcp.json');
+    const cursorSource = (result: CliMcpScanResult) =>
+      result.sources.find((source) => source.provider === 'cursor');
+
+    it('reads a file at the limit', async () => {
+      writeText(cursorFile(), padded(CLI_MCP_CONFIG_MAX_BYTES));
+
+      const result = await scan();
+
+      expect(cursorSource(result)).toMatchObject({
+        status: 'ok',
+        serverCount: 1,
+      });
     });
 
-    const result = await scan();
+    it('refuses a bigger file with fixed copy and keeps the others', async () => {
+      writeText(cursorFile(), padded(CLI_MCP_CONFIG_MAX_BYTES + 1));
+      writeJson(join(home, '.claude.json'), {
+        mcpServers: { other: { command: 'npx' } },
+      });
 
-    expect(server(result, 'empty').blockers.map((b) => b.code)).toEqual([
-      'unsupported-transport',
-    ]);
+      const result = await scan();
+
+      expect(cursorSource(result)).toMatchObject({
+        status: 'error',
+        error: 'This file is too large to read.',
+        serverCount: 0,
+      });
+      expect(result.servers.map((row) => row.serverKey)).toEqual(['other']);
+    });
+
+    it.each<[string, () => string, string]>([
+      [
+        'codex',
+        () => join(home, '.codex', 'config.toml'),
+        '[mcp_servers.acme]\ncommand = "npx"\n',
+      ],
+      [
+        'antigravity',
+        () => join(home, '.gemini', 'config', 'mcp_config.json'),
+        '{"mcpServers":{"acme":{"command":"npx"}}}',
+      ],
+      [
+        'copilot',
+        () => join(home, '.copilot', 'mcp-config.json'),
+        '{"mcpServers":{"acme":{"command":"npx"}}}',
+      ],
+    ])('applies the limit to %s', async (provider, path, text) => {
+      const source = (result: CliMcpScanResult) =>
+        result.sources.find((row) => row.provider === provider);
+
+      writeText(path(), text.padEnd(CLI_MCP_CONFIG_MAX_BYTES, '\n'));
+      const atLimit = await scan();
+      expect(source(atLimit)).toMatchObject({ status: 'ok', serverCount: 1 });
+
+      writeText(path(), text.padEnd(CLI_MCP_CONFIG_MAX_BYTES + 1, '\n'));
+      const over = await scan();
+      expect(source(over)).toMatchObject({
+        status: 'error',
+        error: 'This file is too large to read.',
+        serverCount: 0,
+      });
+      expect(over.servers).toEqual([]);
+    });
+
+    describe('the Claude state file', () => {
+      /** Servers beside `bytes` of CLI state in `history` and `projects`. */
+      const stateFile = (bytes: number): string => {
+        const half = 'say "hi" } ] \\ '.repeat(Math.ceil(bytes / 30));
+        return JSON.stringify({
+          history: [half],
+          mcpServers: {
+            user: { command: 'npx' },
+            off: { command: 'npx', args: ['off'] },
+            filtered: { command: 'npx', cwd: '/srv' },
+          },
+          projects: {
+            '/elsewhere': { history: [half], mcpServers: { no: {} } },
+            [workspace]: {
+              mcpServers: { local: { command: 'node' } },
+              disabledMcpServers: ['off'],
+            },
+          },
+        });
+      };
+
+      it.each<[string, () => string]>([
+        ['the home', () => home],
+        ['a Claude config dir', () => join(root, 'account')],
+      ])('reads one of over 2 MiB in %s', async (_name, dir) => {
+        const file = join(dir(), '.claude.json');
+        writeText(file, stateFile(2 * 1024 * 1024));
+        expect(statSync(file).size).toBeGreaterThan(2 * 1024 * 1024);
+
+        const result = await scan([join(root, 'account')]);
+
+        expect(
+          result.sources.find((source) => source.configPath === file),
+        ).toMatchObject({ status: 'ok', serverCount: 4 });
+        const codes = Object.fromEntries(
+          result.servers.map((row) => [
+            row.serverKey,
+            row.blockers.map((blocker) => blocker.code),
+          ]),
+        );
+        expect(codes).toEqual({
+          user: [],
+          off: ['disabled'],
+          filtered: ['unsupported-setting'],
+          local: [],
+        });
+      });
+
+      it('reads one at its limit and refuses a bigger one', async () => {
+        const file = join(home, '.claude.json');
+        const source = (result: CliMcpScanResult) =>
+          result.sources.find((row) => row.configPath === file);
+
+        writeText(file, padded(CLAUDE_STATE_FILE_MAX_BYTES));
+        expect(source(await scan())).toMatchObject({
+          status: 'ok',
+          serverCount: 1,
+        });
+
+        writeText(file, padded(CLAUDE_STATE_FILE_MAX_BYTES + 1));
+        const over = await scan();
+        expect(source(over)).toMatchObject({
+          status: 'error',
+          error: 'This file is too large to read.',
+          serverCount: 0,
+        });
+        expect(over.servers).toEqual([]);
+      });
+
+      it('reports a malformed one as an error, not as empty', async () => {
+        const file = join(home, '.claude.json');
+        writeText(file, '{"mcpServers":{"a":{"command":"npx"}},"history":[');
+
+        const result = await scan();
+
+        expect(
+          result.sources.find((row) => row.configPath === file),
+        ).toMatchObject({
+          status: 'error',
+          error: 'This file could not be read.',
+        });
+        expect(result.servers).toEqual([]);
+      });
+    });
+
+    it('reports a path that is no regular file as unreadable', async () => {
+      mkdirSync(cursorFile(), { recursive: true });
+
+      expect(cursorSource(await scan())).toMatchObject({
+        status: 'error',
+        error: 'This file could not be read.',
+      });
+    });
   });
 
   it('does not write or change any native config file', async () => {
@@ -410,7 +665,7 @@ describe('CliMcpConfigScanner', () => {
       expect(codes(await scan(), 'acme')).toEqual([]);
     });
 
-    it('reads multi-line args, inline env and a bearer variable from Codex', async () => {
+    it('reads multi-line args, inline env from Codex and blocks a bearer variable', async () => {
       writeText(
         join(home, '.codex', 'config.toml'),
         [
@@ -424,9 +679,6 @@ describe('CliMcpConfigScanner', () => {
           '[mcp_servers.remote]',
           'url = "https://a.example.com/mcp"',
           'bearer_token_env_var = "SET_TOKEN"',
-          '[mcp_servers.unset]',
-          'url = "https://b.example.com/mcp"',
-          'bearer_token_env_var = "MISSING_TOKEN"',
         ].join('\n'),
       );
 
@@ -442,13 +694,7 @@ describe('CliMcpConfigScanner', () => {
       expect(server(result, 'remote').config).toMatchObject({
         headers: { Authorization: 'Bearer ${SET_TOKEN}' },
       });
-      expect(server(result, 'remote').blockers).toEqual([]);
-      expect(server(result, 'unset').blockers).toEqual([
-        expect.objectContaining({
-          code: 'unset-env',
-          variables: ['MISSING_TOKEN'],
-        }),
-      ]);
+      expect(server(result, 'remote').blockers).toEqual([HOST_VARIABLE]);
     });
 
     it('blocks a disabled Codex entry and one it cannot read in full', async () => {

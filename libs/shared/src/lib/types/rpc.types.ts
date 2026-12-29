@@ -2369,8 +2369,9 @@ export interface RpcMethodRegistry
     result: McpImportScanResult;
   };
   /**
-   * Import the ticked servers as Ptah intents (issue #1503). The user's click
-   * is the consent, so a stdio command needs no pending approval.
+   * Import the ticked servers as Ptah intents (issue #1503). Nothing starts: a
+   * stdio command, and a remote server with a stored credential, wait for the
+   * user's approval in the Installed tab.
    */
   'mcpDirectory:importCliServers': {
     params: McpImportServersParams;

@@ -41,6 +41,10 @@ import { homedir } from 'os';
 import { join } from 'path';
 import { jsonToConfig } from '@ptah-extension/harness-sync';
 import type { McpServerConfig } from '@ptah-extension/shared';
+import {
+  extractClaudeServerMaps,
+  type ClaudeStateServerMaps,
+} from './import/claude-state-extractor';
 
 /** Which of the file's two maps an entry came from. */
 export type ClaudeUserMcpScope = 'user' | 'project';
@@ -92,6 +96,11 @@ export interface ClaudeUserMcpInspection {
    */
   status: 'ok' | 'missing' | 'error';
   entries: ClaudeUserMcpEntry[];
+  /**
+   * The server maps as the file declares them, in the shape of the document.
+   * Empty unless the status is `ok`.
+   */
+  root: Record<string, unknown>;
 }
 
 /**
@@ -135,13 +144,16 @@ export function readClaudeUserMcpServers(
   const configPath =
     options.configPath ?? claudeUserConfigPath(options.homeDir);
   const parsed = readJsonObject(configPath);
-  if (parsed.status !== 'ok') return [];
-  return entriesFrom(parsed.value, workspaceRoot, options, configPath);
+  if (parsed === null) return [];
+  return entriesFrom(parsed, workspaceRoot, options, configPath);
 }
 
 /**
  * {@link readClaudeUserMcpServers} with the reason attached: whether the file
  * was read, absent, or present and unreadable. Same entries, same rules.
+ *
+ * For the import scan: it builds only the server maps of the file, never the
+ * CLI state beside them. The caller checks the file size first.
  *
  * Never throws, for the same reason.
  */
@@ -151,11 +163,11 @@ export function inspectClaudeUserMcpServers(
 ): ClaudeUserMcpInspection {
   const configPath =
     options.configPath ?? claudeUserConfigPath(options.homeDir);
-  const parsed = readJsonObject(configPath);
-  if (parsed.status !== 'ok') return { status: parsed.status, entries: [] };
+  const read = readServerMaps(configPath);
+  if (read.status !== 'ok') return { ...read, entries: [], root: {} };
   return {
-    status: 'ok',
-    entries: entriesFrom(parsed.value, workspaceRoot, options, configPath),
+    ...read,
+    entries: entriesFrom(read.root, workspaceRoot, options, configPath),
   };
 }
 
@@ -230,19 +242,25 @@ function readServerMap(
   return entries;
 }
 
-/** The parsed file as an object, or why it has none. */
-type JsonRead =
-  | { readonly status: 'ok'; readonly value: Record<string, unknown> }
-  | { readonly status: 'missing' }
-  | { readonly status: 'error' };
-
-function readJsonObject(configPath: string): JsonRead {
+/** The server maps of the file, or why it has none. */
+function readServerMaps(
+  configPath: string,
+): ClaudeStateServerMaps | { readonly status: 'missing' } {
   try {
     if (!existsSync(configPath)) return { status: 'missing' };
+    return extractClaudeServerMaps(readFileSync(configPath, 'utf-8'));
+  } catch {
+    // degradation-audit: reported - the caller shows `error` on this file's row.
+    return { status: 'error' };
+  }
+}
+
+/** The parsed file as an object, or `null` for absent / unreadable / invalid. */
+function readJsonObject(configPath: string): Record<string, unknown> | null {
+  try {
+    if (!existsSync(configPath)) return null;
     const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf-8'));
-    return isPlainObject(parsed)
-      ? { status: 'ok', value: parsed }
-      : { status: 'error' };
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     // degradation-audit: optional-capability - the file belongs to another
     // tool and this reader only feeds a display list, so an absent or
@@ -251,9 +269,7 @@ function readJsonObject(configPath: string): JsonRead {
     // Deliberately silent and unbound, exactly as the manifest stores' `load()`
     // is: the caller is a display list, the file belongs to another tool, and
     // "Claude's config is malformed" is not this surface's error to raise.
-    // The status still says `error`, so a caller that must not mistake it for
-    // "declares nothing" can tell the two apart.
-    return { status: 'error' };
+    return null;
   }
 }
 

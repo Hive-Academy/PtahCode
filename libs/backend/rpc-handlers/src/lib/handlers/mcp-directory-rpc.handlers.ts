@@ -69,6 +69,7 @@ import {
   type HarnessReconcilerService,
 } from '@ptah-extension/harness-sync';
 import type {
+  ISecretStorage,
   IWorkspaceProvider,
   IUserInteraction,
   IHttpServerProvider,
@@ -77,6 +78,7 @@ import type {
 import {
   McpRegistryProvider,
   McpRegistrySourceRegistry,
+  McpImportSecretStore,
   McpInstallService,
   refreshBoundMcpGateway,
   McpOAuthService,
@@ -139,6 +141,7 @@ import {
   OAuthStatusSchema,
   DisconnectOAuthSchema,
 } from './mcp-directory-rpc.schema';
+import { createMcpImportSecretSlots } from './mcp-import-secret-slots';
 
 function isMcpRegistryShapeError(
   error: unknown,
@@ -193,6 +196,8 @@ export class McpDirectoryRpcHandlers {
     private readonly userInteraction: IUserInteraction,
     @inject(PLATFORM_TOKENS.HTTP_SERVER_PROVIDER)
     private readonly httpServerProvider: IHttpServerProvider,
+    @inject(PLATFORM_TOKENS.SECRET_STORAGE)
+    secretStorage: ISecretStorage,
     @inject(PLATFORM_TOKENS.DI_CONTAINER)
     private readonly container: DependencyContainer,
   ) {
@@ -225,6 +230,10 @@ export class McpDirectoryRpcHandlers {
         warn: (message, detail) => this.logger.warn(message, detail),
         // A running session hears an install or uninstall at once.
         onIntentsChanged: () => refreshBoundMcpGateway(container),
+        // An imported server's stored values follow its record (#1503).
+        secrets: new McpImportSecretStore(
+          createMcpImportSecretSlots(this.authSecretsService, secretStorage),
+        ),
       },
     );
 

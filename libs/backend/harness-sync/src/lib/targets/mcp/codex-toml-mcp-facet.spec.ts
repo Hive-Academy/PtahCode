@@ -544,6 +544,44 @@ describe('CodexTomlMcpFacet (E18)', () => {
       expect(result.issues?.has('next')).toBe(false);
     });
 
+    it.each([
+      ['open arrays', 'a=[', ''],
+      ['open multi-line strings', 'a={b="' + '""', ''],
+      ['open arrays that end in an open string', 'a=[', 'x = "'],
+    ])(
+      'reads a large file of %s in one pass, and names its entry',
+      async (_name, line, last) => {
+        const filler = `${line}\n`.repeat(
+          Math.ceil((1024 * 1024) / (line.length + 1)),
+        );
+        const started = performance.now();
+
+        const result = await inspect(
+          '[mcp_servers.a]',
+          'command = "npx"',
+          filler,
+          last,
+        );
+
+        // Reading on from every line took minutes; one pass takes far less.
+        expect(performance.now() - started).toBeLessThan(5_000);
+        expect(result.status).toBe('ok');
+        expect(result.issues?.get('a')).toEqual(['unsupported-setting']);
+      },
+    );
+
+    it('names an entry whose value nests without end', async () => {
+      const depth = 100_000;
+
+      const result = await inspect(
+        '[mcp_servers.a]',
+        'command = "npx"',
+        `args = ${'['.repeat(depth)}${']'.repeat(depth)}`,
+      );
+
+      expect(result.issues?.get('a')).toEqual(['unsupported-setting']);
+    });
+
     it('never gives a table the keys of a header it does not report', async () => {
       const result = await inspect(
         '[mcp_servers.a]',

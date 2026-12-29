@@ -559,6 +559,9 @@ function parseCodexServers(content: string): {
   // same name (`[mcp_servers.a.env] # note`, `[mcp_servers."a".env]`).
   const elsewhere = new Set<string>();
   let current: { entry: RawServer; path: string[] } | null = null;
+  // Off after a statement that ran past its line and never closed. Trying the
+  // same from every line below it would read a large broken file once per line.
+  let spansLines = true;
 
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   for (let index = 0; index < lines.length; index++) {
@@ -584,10 +587,15 @@ function parseCodexServers(content: string): {
       continue;
     }
 
-    const statement = readStatement(lines, index);
-    if (statement !== null) index = statement.end;
+    const statement = readStatement(
+      lines,
+      index,
+      spansLines ? lines.length : index + 1,
+    );
+    if (statement.text !== null) index = statement.end;
+    else if (statement.end > index) spansLines = false;
     if (current === null) continue;
-    const pair = PAIR_RE.exec(statement?.text.trim() ?? '');
+    const pair = PAIR_RE.exec(statement.text?.trim() ?? '');
     if (
       pair === null ||
       !setAt(
@@ -654,18 +662,19 @@ function setAt(table: TomlTable, path: string[], value: unknown): boolean {
 /**
  * The statement that starts at `start`, without comments, and its last line.
  *
- * An array, an inline table or a triple-quoted string can span lines. `null`
- * when it never closes: the caller then skips that one line, so a broken value
- * cannot hide the tables below it.
+ * An array, an inline table or a triple-quoted string can span lines, up to
+ * the line `limit`. The text is `null` when it never closes: the caller then
+ * skips that one line, so a broken value cannot hide the tables below it.
  */
 function readStatement(
   lines: string[],
   start: number,
-): { text: string; end: number } | null {
+  limit: number,
+): { text: string | null; end: number } {
   const kept: string[] = [];
   let quote = '';
   let depth = 0;
-  for (let index = start; index < lines.length; index++) {
+  for (let index = start; index < limit; index++) {
     const line = lines[index];
     let end = line.length;
     for (let i = 0; i < line.length; i++) {
@@ -691,11 +700,11 @@ function readStatement(
       else if (ch === ']' || ch === '}') depth--;
     }
     kept.push(line.slice(0, end));
-    if (quote.length === 1) return null;
+    if (quote.length === 1) return { text: null, end: index };
     if (quote === '' && depth <= 0)
       return { text: kept.join('\n'), end: index };
   }
-  return null;
+  return { text: null, end: limit - 1 };
 }
 
 function toConfig(table: TomlTable): McpServerConfig {
@@ -800,11 +809,15 @@ function recordFrom(source: unknown): Record<string, string> | undefined {
   return Object.keys(out).length === 0 ? undefined : out;
 }
 
+/** Deeper values are {@link OPAQUE}: a server entry nests one level or two. */
+const MAX_VALUE_DEPTH = 16;
+
 /**
  * A single-line string, a boolean, an array or an inline table of a statement
  * whose comments are already gone; {@link OPAQUE} for anything else.
  */
-function parseValue(raw: string): unknown {
+function parseValue(raw: string, depth = 0): unknown {
+  if (depth > MAX_VALUE_DEPTH) return OPAQUE;
   const value = raw.trim();
   if (value === 'true') return true;
   if (value === 'false') return false;
@@ -813,14 +826,18 @@ function parseValue(raw: string): unknown {
     return /^'[^'\n]*'$/.test(value) ? value.slice(1, -1) : OPAQUE;
   }
   if (value.startsWith('[') && value.endsWith(']')) {
-    return splitTopLevel(value.slice(1, -1)).map(parseValue);
+    return splitTopLevel(value.slice(1, -1)).map((part) =>
+      parseValue(part, depth + 1),
+    );
   }
   if (value.startsWith('{') && value.endsWith('}')) {
     const table: TomlTable = new Map();
     for (const part of splitTopLevel(value.slice(1, -1))) {
       const pair = PAIR_RE.exec(part.trim());
       if (pair === null) return OPAQUE;
-      if (!setAt(table, keyPath(pair[1]), parseValue(pair[2]))) return OPAQUE;
+      if (!setAt(table, keyPath(pair[1]), parseValue(pair[2], depth + 1))) {
+        return OPAQUE;
+      }
     }
     return table;
   }

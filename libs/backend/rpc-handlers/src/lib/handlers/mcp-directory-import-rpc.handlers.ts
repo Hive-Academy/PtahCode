@@ -27,10 +27,7 @@ import {
   IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
-import {
-  PLATFORM_TOKENS,
-  PROVIDER_KEY_SECRET_PREFIX,
-} from '@ptah-extension/platform-core';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
   ISecretStorage,
   IWorkspaceProvider,
@@ -40,7 +37,6 @@ import {
   McpImportService,
   McpInstallService,
   refreshBoundMcpGateway,
-  type McpImportSecretSlots,
 } from '@ptah-extension/cli-agent-runtime';
 import { McpIntentStore } from '@ptah-extension/harness-sync';
 import {
@@ -53,6 +49,7 @@ import {
   type RpcMethodName,
 } from '@ptah-extension/shared';
 import { ImportCliServersSchema } from './mcp-directory-rpc.schema';
+import { createMcpImportSecretSlots } from './mcp-import-secret-slots';
 
 @injectable()
 export class McpDirectoryImportRpcHandlers {
@@ -85,7 +82,9 @@ export class McpDirectoryImportRpcHandlers {
     });
     this.importService = new McpImportService({
       intents,
-      secrets: new McpImportSecretStore(this.importSecretSlots()),
+      secrets: new McpImportSecretStore(
+        createMcpImportSecretSlots(this.authSecretsService, this.secretStorage),
+      ),
       // The workspace is read per call, not captured here.
       declarations: async () =>
         (await inventory.listDeclarations(this.getWorkspaceRoot()))
@@ -106,34 +105,6 @@ export class McpDirectoryImportRpcHandlers {
   }
 
   /**
-   * The encrypted slots the import writes through.
-   *
-   * A write prefers `storeProtected`, which rechecks the backend at write time
-   * and refuses rather than falling back to plaintext when the OS encryption is
-   * unavailable. Only a host whose secret storage does not offer it falls back
-   * to the ordinary provider-key write every other secret of the app uses
-   * today. Reads and deletes stay on the auth service: both address the same
-   * underlying key.
-   */
-  private importSecretSlots(): McpImportSecretSlots {
-    const storage = this.secretStorage;
-    return {
-      getProviderKey: (id) => this.authSecretsService.getProviderKey(id),
-      setProviderKey: async (id, value) => {
-        const storeProtected = storage.storeProtected?.bind(storage);
-        if (storeProtected === undefined) {
-          await this.authSecretsService.setProviderKey(id, value);
-          return;
-        }
-        // AuthSecretsService prefixes every provider key; writing the same
-        // slot directly keeps its reader working.
-        await storeProtected(`${PROVIDER_KEY_SECRET_PREFIX}${id}`, value);
-      },
-      deleteProviderKey: (id) => this.authSecretsService.deleteProviderKey(id),
-    };
-  }
-
-  /**
    * Read the CLIs' MCP config files and report what could be imported.
    *
    * Read only, and every secret VALUE is masked before it crosses the
@@ -150,7 +121,7 @@ export class McpDirectoryImportRpcHandlers {
         } catch (error: unknown) {
           // degradation-audit: reported - diagnostics go to the log and to
           // Sentry; the UI gets fixed copy.
-          const err = error instanceof Error ? error : new Error(String(error));
+          const err = withoutErrorText(error);
           this.sentryService.captureException(err, {
             errorSource:
               'McpDirectoryImportRpcHandlers.registerScanImportSources',
@@ -171,10 +142,10 @@ export class McpDirectoryImportRpcHandlers {
    * Record the ticked servers as Ptah intents, in the chosen scope.
    *
    * The renderer sends candidate ids only; the service re-reads the files and
-   * refuses an id whose definition changed after the scan (`changed`). This handler
-   * is the user's surface (`provenance: 'user'` in the service), which is why
-   * an imported stdio command is served at once instead of waiting for the
-   * approval an agent-recorded one needs.
+   * refuses an id whose definition changed after the scan (`changed`). The
+   * click is not an approval to run: the service records the intent as
+   * `imported`, so a stdio command waits for the same approval in the Installed
+   * tab that an agent-recorded one needs.
    */
   private registerImportCliServers(): void {
     this.rpcHandler.registerMethod<
@@ -213,7 +184,7 @@ export class McpDirectoryImportRpcHandlers {
       } catch (error: unknown) {
         // degradation-audit: reported - diagnostics go to the log and to
         // Sentry; the UI gets fixed copy.
-        const err = error instanceof Error ? error : new Error(String(error));
+        const err = withoutErrorText(error);
         this.sentryService.captureException(err, {
           errorSource: 'McpDirectoryImportRpcHandlers.registerImportCliServers',
         });
@@ -241,4 +212,13 @@ export class McpDirectoryImportRpcHandlers {
   private getWorkspaceRoot(): string | undefined {
     return this.workspaceProvider.getWorkspaceRoot();
   }
+}
+
+/**
+ * A caught value for the log and Sentry: the class of the error only. Its text
+ * could quote a config file or a stored value.
+ */
+function withoutErrorText(error: unknown): Error {
+  const name = error instanceof Error ? error.name : typeof error;
+  return new Error(`MCP import call failed (${name})`);
 }

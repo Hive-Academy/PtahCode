@@ -61,7 +61,10 @@ import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testi
 import type { DependencyContainer } from 'tsyringe';
 import type { ISecretStorage } from '@ptah-extension/platform-core';
 import { McpIntentStore } from '@ptah-extension/harness-sync';
-import { MCP_IMPORT_ENTRY_FAILURE_COPY } from '@ptah-extension/shared';
+import {
+  MCP_IMPORT_ENTRY_FAILURE_COPY,
+  MCP_IMPORT_MAX_ID_LENGTH,
+} from '@ptah-extension/shared';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -85,7 +88,7 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
   const created: string[] = [];
   let rpc: MockRpcHandler;
   let authSecrets: MockAuthSecretsService;
-  let secretStorage: jest.Mocked<Pick<ISecretStorage, 'storeProtected'>>;
+  let secretStorage: Partial<Pick<ISecretStorage, 'storeProtected'>>;
 
   const workspace = (): string => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-import-ws-'));
@@ -93,17 +96,27 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
     return root;
   };
 
-  const buildFor = (root: string | undefined): void => {
+  let logger: ReturnType<typeof createMockLogger>;
+  let sentry: ReturnType<typeof createMockSentryService>;
+
+  const buildFor = (
+    root: string | undefined,
+    storage: typeof secretStorage = {
+      storeProtected: jest.fn(async () => undefined),
+    },
+  ): void => {
     rpc = createMockRpcHandler();
+    logger = createMockLogger();
+    sentry = createMockSentryService();
     authSecrets = createMockAuthSecretsService();
-    secretStorage = { storeProtected: jest.fn(async () => undefined) };
+    secretStorage = storage;
     new McpDirectoryImportRpcHandlers(
-      createMockLogger() as unknown as Logger,
+      logger as unknown as Logger,
       rpc as never,
       createMockWorkspaceProvider({
         folders: root === undefined ? [] : [root],
       }),
-      createMockSentryService() as unknown as SentryService,
+      sentry as unknown as SentryService,
       authSecrets,
       secretStorage as unknown as ISecretStorage,
       makeContainerStub(),
@@ -169,19 +182,23 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
         serverKey: string;
         transport: string;
         configPath: string;
-        config: unknown;
+        display: unknown;
       }[];
     };
     const acme = data.servers.find((row) => row.serverKey === 'acme');
     expect(acme?.transport).toBe('stdio');
     expect(acme?.configPath).toBe(claudeFile);
     expect(JSON.stringify(data)).not.toContain('value-must-not-cross');
-    expect((acme?.config as { env?: Record<string, string> }).env).toEqual({
-      ACME_TOKEN: '',
+    expect(acme?.display).toEqual({
+      command: 'npx',
+      args: [],
+      envNames: ['ACME_TOKEN'],
+      headerNames: [],
     });
+    expect(acme).not.toHaveProperty('config');
   });
 
-  it('imports as a user intent the gateway serves, and a second import adds nothing', async () => {
+  it('imports an intent that waits for approval, and a second import adds nothing', async () => {
     writeClaude({ acme: { command: 'npx', args: ['-y', 'acme'] } });
     buildFor(workspace());
 
@@ -190,8 +207,8 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
     const store = new McpIntentStore(intentPath);
     const recorded = store.listFor('');
     expect(recorded.map((intent) => intent.serverKey)).toEqual(['acme']);
-    // A user import has no approval record: stdio is served at once.
-    expect(recorded[0].approval).toBeUndefined();
+    // The click asks for the record, not for a run of the command.
+    expect(recorded[0].approval?.state).toBe('pending');
 
     const second = await scanAndImport('global');
     expect(second.data).toMatchObject({
@@ -217,6 +234,32 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
       'ptah.auth.provider.mcp.import.global.acme',
       expect.stringContaining('Bearer header-secret'),
     );
+    expect(fs.readFileSync(intentPath, 'utf-8')).not.toContain('header-secret');
+  });
+
+  it('fails the entry, with no other write path, when the host has no protected storage', async () => {
+    writeClaude({
+      acme: {
+        url: 'https://acme.example.com/mcp',
+        headers: { Authorization: 'Bearer header-secret' },
+      },
+      plain: { url: 'https://plain.example.com/mcp' },
+    });
+    buildFor(workspace(), {});
+
+    const res = await scanAndImport('global');
+
+    expect(res.data).toMatchObject({
+      results: [
+        {
+          serverKey: 'acme',
+          status: 'failed',
+          error: 'This app cannot store the secret of an imported MCP server.',
+        },
+        { serverKey: 'plain', status: 'imported' },
+      ],
+    });
+    expect(authSecrets.setProviderKey).not.toHaveBeenCalled();
     expect(fs.readFileSync(intentPath, 'utf-8')).not.toContain('header-secret');
   });
 
@@ -293,6 +336,47 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
       imported: 1,
       failed: 1,
     });
+  });
+
+  it('refuses an id longer than any id a scan gives out', async () => {
+    writeClaude({ acme: { command: 'npx' } });
+    buildFor(workspace());
+    const importIds = (length: number) =>
+      call('mcpDirectory:importCliServers', {
+        ids: ['a'.repeat(length)],
+        scope: 'global',
+      });
+
+    expect(await importIds(MCP_IMPORT_MAX_ID_LENGTH + 1)).toMatchObject({
+      success: false,
+      errorCode: 'INVALID_PARAMS',
+    });
+    expect(await importIds(MCP_IMPORT_MAX_ID_LENGTH)).toMatchObject({
+      success: true,
+    });
+  });
+
+  it('logs and reports the class of a failure, never its text', async () => {
+    writeClaude({ acme: { command: 'npx' } });
+    buildFor(workspace());
+    jest.spyOn(McpIntentStore.prototype, 'listFor').mockImplementation(() => {
+      throw new TypeError('quoted-config-value');
+    });
+
+    await call('mcpDirectory:importCliServers', {
+      ids: ['one'],
+      scope: 'global',
+    });
+
+    const seen = [
+      ...logger.error.mock.calls,
+      ...sentry.captureException.mock.calls,
+    ]
+      .flat()
+      .map((value) => (value instanceof Error ? value.stack : String(value)))
+      .join(' ');
+    expect(seen).toContain('TypeError');
+    expect(seen).not.toContain('quoted-config-value');
   });
 
   it('names every requested entry when the call fails before the first one', async () => {

@@ -20,8 +20,9 @@
  *
  * ## Approval of an agent-recorded intent (#1506, #1569)
  *
- * Two kinds of intent an AGENT recorded are stored `pending`, and the gateway
- * serves neither until the user allows it in the Marketplace Installed tab:
+ * Two kinds of intent that an AGENT recorded, or that was IMPORTED from another
+ * CLI's config (#1503), are stored `pending`, and the gateway serves neither
+ * until the user allows it in the Marketplace Installed tab:
  *
  * - an stdio command, which Ptah would spawn itself (#1506);
  * - a remote intent whose URL or header values reference `${VAR}`, which the
@@ -174,7 +175,7 @@ export interface HarnessMcpIntent {
   workspaceKey?: string;
   /**
    * The user's decision about this command or request (#1506, #1569). Present
-   * only when an AGENT recorded it, it needs approval
+   * only when an AGENT or an import recorded it, it needs approval
    * ({@link mcpApprovalNeeded}) and the user has not implicitly approved it
    * already. Absent means servable; ask {@link isMcpIntentServable}, never the
    * state.
@@ -216,10 +217,10 @@ export interface McpIntentRecordInput {
   /** Required when `scope` is `'workspace'`. */
   workspaceRoot?: string;
   /**
-   * Who asked for the install (#1506, #1569). REQUIRED: an `agent` record
-   * that needs approval is stored as pending and is not served until the user
-   * allows it, so the caller must state which surface it is. The host sets it,
-   * never a tool argument.
+   * Who asked for the install (#1506, #1569, #1503). REQUIRED: an `agent` or
+   * `imported` record that needs approval is stored as pending and is not
+   * served until the user allows it, so the caller must state which surface it
+   * is. The host sets it, never a tool argument.
    */
   provenance: McpInstallProvenance;
 }
@@ -850,6 +851,9 @@ function sameApproval(
  *   so a re-install can neither clear a DENY nor ask again for an allowed
  *   config. A bucket that holds the same run with no record at all is a user
  *   install the agent re-stated; it stays served.
+ * - An `imported` install follows the same rules, but one that needs approval
+ *   is ALWAYS a new question: its credentials sit in the encrypted store, so
+ *   {@link sameRun} cannot see that their values changed.
  */
 function nextApproval(
   previous: TargetsBucket | undefined,
@@ -864,6 +868,12 @@ function nextApproval(
     return unchanged
       ? kept
       : rewrittenApproval(kept, mcpApprovalFingerprint(input.config));
+  }
+  if (input.provenance === 'imported') {
+    return pendingApproval(
+      mcpApprovalFingerprint(input.config),
+      previous?.approval?.requestedAt,
+    );
   }
   if (previous?.approval !== undefined) {
     return unchanged

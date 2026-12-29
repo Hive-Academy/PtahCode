@@ -81,25 +81,32 @@ export function claudeServerMaps(
   return { maps, disabledKeys };
 }
 
-/**
- * The issues of every server a reader reported for `configPath`.
- *
- * The raw entry is matched by content, not by key alone: when the file changed
- * between the two reads, or the entry cannot be found again, what the entry
- * says is unknown and it is reported as not importable.
- */
+/** {@link jsonEntryIssues} for a small config file, read again as a whole. */
 export function readJsonEntryIssues(
   configPath: string,
   servers: ReadonlyMap<string, McpServerConfig>,
   mapsOf: (root: Record<string, unknown>) => RawServerMaps,
 ): CliMcpEntryIssues {
-  const issues = new Map<string, readonly EntryIssue[]>();
-  if (servers.size === 0) return issues;
+  if (servers.size === 0) return new Map();
   const root = readRoot(configPath);
-  const { maps, disabledKeys } =
-    root === null
-      ? { maps: [], disabledKeys: new Set<string>() }
-      : mapsOf(root);
+  return jsonEntryIssues(
+    servers,
+    root === null ? { maps: [], disabledKeys: new Set() } : mapsOf(root),
+  );
+}
+
+/**
+ * The issues of every server a reader reported, from the maps it stands in.
+ *
+ * The raw entry is matched by content, not by key alone: when the file changed
+ * between two reads, or the entry cannot be found again, what the entry says is
+ * unknown and it is reported as not importable.
+ */
+export function jsonEntryIssues(
+  servers: ReadonlyMap<string, McpServerConfig>,
+  { maps, disabledKeys }: RawServerMaps,
+): CliMcpEntryIssues {
+  const issues = new Map<string, readonly EntryIssue[]>();
   for (const [serverKey, config] of servers) {
     const raw = findRawEntry(maps, serverKey, config);
     const found: EntryIssue[] = [];
