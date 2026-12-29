@@ -46,3 +46,22 @@ it('checks the prior backlog and drops pending replies immediately on close', ()
     jest.useRealTimers();
   }
 });
+it('rate-limits wake pings to one per second per client', () => {
+  jest.useFakeTimers({ now: 1000 });
+  try {
+    const client = new RemoteClient(
+      socket(),
+      clock,
+      { event: jest.fn() },
+      jest.fn(),
+    );
+    expect(client.allowWakePing()).toBe(true);
+    expect(client.allowWakePing()).toBe(false);
+    jest.advanceTimersByTime(999);
+    expect(client.allowWakePing()).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(client.allowWakePing()).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
+});
