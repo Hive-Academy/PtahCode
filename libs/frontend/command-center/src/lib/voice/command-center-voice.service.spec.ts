@@ -1,15 +1,23 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   AppStateManager,
   COMMAND_CENTER_ENDPOINT_MS_KEY,
   COMMAND_CENTER_HANDS_FREE_PRESET_KEY,
   COMMAND_CENTER_SEND_WAIT_MS_KEY,
+  SURFACE_ACTIVE,
 } from '@ptah-extension/core';
 import {
   ConfirmationDialogService,
+  QueuedFollowUpStore,
   VoiceOwnerService,
 } from '@ptah-extension/chat-state';
-import { CloudSpeechConsentService } from '@ptah-extension/chat';
+import {
+  ChatMessageHandler,
+  CloudSpeechConsentService,
+  MessageSenderService,
+} from '@ptah-extension/chat';
+import { StreamRouter } from '@ptah-extension/chat-routing';
 import { CommandCenterPageComponent } from '../components/command-center-page.component';
 import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
 import { createHarness } from '../integration/integration-harness.testing';
@@ -616,6 +624,949 @@ describe('CommandCenterVoiceService', () => {
       );
       await flushTurn();
       expect(spokenTexts(rpc)).toEqual([]);
+    });
+  });
+
+  describe('steered follow-up into a running turn (Codex steer vs Claude queue)', () => {
+    const spokenTexts = (rpc: { call: jest.Mock }): string[] =>
+      rpc.call.mock.calls
+        .filter(([method]) => method === 'voice:synthesize')
+        .map(([, params]) => (params as { text: string }).text);
+    const flushTurn = async () => {
+      TestBed.tick();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      TestBed.tick();
+    };
+    const steeredStream = (clientMessageId: string) => {
+      const event = {
+        id: `${clientMessageId}:steer-start`,
+        eventType: 'message_start' as const,
+        timestamp: 2,
+        sessionId: 'sess-1',
+        source: 'complete' as const,
+        messageId: clientMessageId,
+        clientMessageId,
+        role: 'user' as const,
+        promptBoundary: 'steered' as const,
+      };
+      return {
+        currentMessageId: 'm1',
+        events: new Map([[event.id, event]]),
+        eventsByMessage: new Map([[clientMessageId, [event]]]),
+      };
+    };
+
+    const startRealQueueHarness = async () => {
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: SURFACE_ACTIVE, useValue: signal(true) },
+          { provide: StreamRouter, useValue: {} },
+        ],
+      });
+      const h = createHarness({ realSender: true });
+      (h.chat as unknown as Record<string, unknown>)['organizationAvailable'] =
+        signal(false);
+      const streamingHandler = TestBed.inject(
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('@ptah-extension/chat-streaming').StreamingHandlerService,
+      ) as { removeUserPromptBoundary?: jest.Mock };
+      streamingHandler.removeUserPromptBoundary = jest.fn();
+      Object.assign(h.tabService, {
+        activeTabId: () => h.tabs()[0]?.id ?? null,
+        streamingTabIds: jest.fn(() => new Set<string>()),
+        removedWorkspace$: jest.fn(() => null),
+        markResuming: jest.fn(),
+        markLoaded: jest.fn(),
+        markTabIdle: jest.fn(),
+        markStreaming: jest.fn(),
+        setCommandCenterRolePending: jest.fn(),
+        setMessages: jest.fn((id: string, messages: unknown[]) =>
+          h.tabs.update((items) =>
+            items.map((tab) =>
+              tab.id === id
+                ? { ...tab, messages: messages as typeof tab.messages }
+                : tab,
+            ),
+          ),
+        ),
+      });
+      const page = h.fixture.componentInstance.page;
+      TestBed.inject(ChatMessageHandler);
+      const service = TestBed.inject(CommandCenterVoiceService);
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+      const continueCalls: Array<Record<string, unknown>> = [];
+      let refusePlainWhenBusy = false;
+      let busy = false;
+      h.rpc.call.mockImplementation(async (method: string, params: unknown) => {
+        if (method === 'session:validate') {
+          return { success: true, data: { exists: true } };
+        }
+        if (method === 'workspace:getInfo') {
+          return {
+            success: true,
+            data: { activeFolder: '/repo', folders: ['/repo'] },
+          };
+        }
+        if (method === 'chat:continue') {
+          const payload = params as Record<string, unknown>;
+          continueCalls.push(payload);
+          if (
+            refusePlainWhenBusy &&
+            busy &&
+            payload['queueIntent'] !== 'next-turn'
+          ) {
+            return {
+              success: false,
+              errorCode: 'CODEX_BUSY',
+              error: 'Codex is busy',
+              data: {
+                success: false,
+                errorCode: 'CODEX_BUSY',
+                error: 'Codex is busy',
+              },
+            };
+          }
+          if (payload['queueIntent'] === 'next-turn') {
+            return {
+              success: true,
+              data: {
+                success: true,
+                sessionId: payload['sessionId'],
+                enqueued: true,
+                queueState: 'queued',
+              },
+            };
+          }
+          return {
+            success: true,
+            data: {
+              success: true,
+              sessionId: payload['sessionId'],
+              enqueued: true,
+            },
+          };
+        }
+        return {
+          success: true,
+          data: {
+            ok: true,
+            config: {
+              sttProvider: 'local',
+              ttsProvider: 'local',
+              local: { sttDownloaded: true, ttsDownloaded: true },
+              elevenlabs: { apiKeyConfigured: false },
+            },
+            transcript: 'Check the build.',
+            ...(method === 'voice:synthesize' ? clip : {}),
+          },
+        };
+      });
+      await page.open();
+      page.coordinator.chooseCurrentTab();
+      const tabId = page.store.markedTabId() ?? '';
+      await page.voice.setMicMode('hands-free');
+      expect(await page.startVoice()).toBe(true);
+      TestBed.tick();
+      return {
+        ...h,
+        page,
+        service,
+        followUpStore,
+        tabId,
+        continueCalls,
+        setBusy: (value: boolean) => {
+          busy = value;
+        },
+        setRefusePlainWhenBusy: (value: boolean) => {
+          refusePlainWhenBusy = value;
+        },
+      };
+    };
+
+    it('queues a hands-free follow-up with queueIntent next-turn while running instead of failing with CODEX_BUSY', async () => {
+      const {
+        rpc,
+        tabs,
+        pulses,
+        service,
+        followUpStore,
+        tabId,
+        continueCalls,
+        setBusy,
+        setRefusePlainWhenBusy,
+      } = await startRealQueueHarness();
+      setRefusePlainWhenBusy(true);
+
+      // Turn A starts and is running.
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      setBusy(true);
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      // Voice follow-up B while A runs must queue via queueIntent: 'next-turn', not fail with CODEX_BUSY.
+      expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+      expect(continueCalls).toHaveLength(2);
+      const idB = continueCalls[1]['clientMessageId'] as string;
+      expect(continueCalls[1]['queueIntent']).toBe('next-turn');
+      expect(typeof idB).toBe('string');
+      expect(followUpStore.get(idB)?.phase).toBe('queued');
+
+      // Pulse 1 finishes A (superseded by B); Pulse 2 finishes B and speaks its reply.
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+        ),
+      );
+      setBusy(false);
+      pulses.set([
+        {
+          tabId,
+          seq: 2,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to B.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Reply to B.']);
+      expect(service['armedTurns']).toEqual([]);
+    });
+
+    it('keeps a normal queued follow-up (Claude) across two terminal pulses with queueIntent next-turn', async () => {
+      const { rpc, tabs, pulses, service, tabId, continueCalls } =
+        await startRealQueueHarness();
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      // Claude queues B behind A without steering: two turns, two terminal pulses.
+      expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+      expect(continueCalls[1]['queueIntent']).toBe('next-turn');
+      await flushTurn();
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A.',
+        },
+      ]);
+      await flushTurn();
+      // A was superseded by B so A is silent; B is now armed for pulse 2.
+      expect(spokenTexts(rpc)).toEqual([]);
+      expect(service['armedTurns']).toHaveLength(1);
+
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+        ),
+      );
+      pulses.set([
+        {
+          tabId,
+          seq: 2,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to B.',
+        },
+      ]);
+      await flushTurn();
+
+      expect(spokenTexts(rpc)).toEqual(['Reply to B.']);
+      expect(service['armedTurns']).toEqual([]);
+    });
+
+    it('collapses a queued voice follow-up when chat:queued-steer matches its clientMessageId and aligns the next turn', async () => {
+      const {
+        rpc,
+        tabs,
+        pulses,
+        queued,
+        service,
+        tabId,
+        continueCalls,
+        setBusy,
+        setRefusePlainWhenBusy,
+      } = await startRealQueueHarness();
+      setRefusePlainWhenBusy(true);
+
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      setBusy(true);
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      // B is queued while A runs, then the user steers B via chat:queued-steer.
+      expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+      const idB = continueCalls[1]['clientMessageId'] as string;
+      expect(continueCalls[1]['queueIntent']).toBe('next-turn');
+      queued(tabId, steeredStream(idB));
+      await flushTurn();
+
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+        ),
+      );
+      setBusy(false);
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A and B.',
+        },
+      ]);
+      await flushTurn();
+
+      expect(spokenTexts(rpc)).toEqual(['Reply to A and B.']);
+      expect(service['armedTurns']).toEqual([]);
+      expect(service.voice['awaitingBoundary']).toBe(false);
+
+      // Next turn C gets its own arm and speaks its own reply (no off-by-one).
+      expect(await service.submitDraft('Message C', 'voice')).toBe('sent');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+        ),
+      );
+      pulses.set([
+        {
+          tabId,
+          seq: 2,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to C.',
+        },
+      ]);
+      await flushTurn();
+
+      expect(spokenTexts(rpc)).toEqual(['Reply to A and B.', 'Reply to C.']);
+      expect(service['armedTurns']).toEqual([]);
+    });
+
+    it('does not collapse any voice arm when an unrelated steer (e.g. composer) arrives', async () => {
+      const { rpc, tabs, pulses, queued, service, tabId } =
+        await startRealQueueHarness();
+
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+      // Unrelated steer from the composer must NOT collapse voice arm B.
+      queued(tabId, steeredStream('composer-unrelated-id'));
+      await flushTurn();
+      expect(service.voice['queuedTurns']).toHaveLength(1);
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A and composer.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+      expect(service['armedTurns']).toHaveLength(1);
+
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+        ),
+      );
+      pulses.set([
+        {
+          tabId,
+          seq: 2,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to B.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Reply to B.']);
+      expect(service['armedTurns']).toEqual([]);
+    });
+
+    it('collapses directly on an early matching steer before send settles, while ignoring an early unrelated steer', async () => {
+      const { rpc, tabs, pulses, queued, service, tabId } =
+        await startRealQueueHarness();
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      // Hold sender.send pending after enqueuing B so the steer arrives while
+      // `sendPromise` is genuinely still in flight.
+      const senderService = TestBed.inject(MessageSenderService);
+      const originalSend = senderService.send.bind(senderService);
+      let releaseSend!: () => void;
+      jest
+        .spyOn(senderService, 'send')
+        .mockImplementationOnce(async (msg, opts) => {
+          const result = await originalSend(msg, opts);
+          await new Promise<void>((resolve) => {
+            releaseSend = resolve;
+          });
+          return result;
+        });
+
+      const followUpStore = TestBed.inject(QueuedFollowUpStore);
+      const sentB = service.sendCommand('Message B');
+      let settled = false;
+      void sentB.then(() => {
+        settled = true;
+      });
+      await flushTurn();
+      const idB = followUpStore.forTab(tabId).at(-1)?.clientMessageId ?? '';
+      expect(idB).not.toBe('');
+      expect(settled).toBe(false);
+
+      // Unrelated early steer arrives first: must NOT collapse B; matching idB arrives before send settles.
+      queued(tabId, steeredStream('composer-early'));
+      await flushTurn();
+      queued(tabId, steeredStream(idB));
+      await flushTurn();
+      expect(settled).toBe(false);
+
+      releaseSend();
+      expect(await sentB).toBe(true);
+      await flushTurn();
+      expect(service.voice['queuedTurns']).toHaveLength(0);
+      expect(service['armedTurns']).toHaveLength(1);
+
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+        ),
+      );
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A and B.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Reply to A and B.']);
+      expect(service['armedTurns']).toEqual([]);
+    });
+
+    it('speaks the combined reply when multiple follow-ups are queued and the newest is steered into the running turn', async () => {
+      const { rpc, tabs, pulses, queued, service, tabId, continueCalls } =
+        await startRealQueueHarness();
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+      expect(await service.submitDraft('Message C', 'voice')).toBe('sent');
+      const idC = continueCalls[2]['clientMessageId'] as string;
+
+      // C is steered into A while B remains queued.
+      queued(tabId, steeredStream(idC));
+      await flushTurn();
+      expect(service.voice['queuedTurns']).toHaveLength(1);
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A and C.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Reply to A and C.']);
+    });
+
+    it.each(['failed', 'withdrawn'] as const)(
+      'clears the awaited arm when a promoted queued voice follow-up ends %s so the next pulse is not spoken as its reply',
+      async (outcome) => {
+        const {
+          rpc,
+          tabs,
+          pulses,
+          followUpStore,
+          service,
+          tabId,
+          continueCalls,
+        } = await startRealQueueHarness();
+        expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+          ),
+        );
+        await flushTurn();
+
+        expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+        const idB = continueCalls[1]['clientMessageId'] as string;
+
+        // A finishes and promotes B to the awaited turn.
+        pulses.set([
+          {
+            tabId,
+            seq: 1,
+            classification: 'success',
+            lastAssistantMessage: 'Reply to A.',
+          },
+        ]);
+        await flushTurn();
+        expect(service['armedTurns']).toHaveLength(1);
+        expect(service.voice['awaitingBoundary']).toBe(true);
+
+        // B fails or is withdrawn before producing a turn.
+        followUpStore.settle(idB, outcome);
+        await flushTurn();
+
+        expect(service['armedTurns']).toEqual([]);
+        expect(service.voice['awaitingBoundary']).toBe(false);
+        expect(service.voice['queuedTurns']).toEqual([]);
+
+        if (outcome === 'failed') {
+          expect(service.store.draft().text).toBe('Message B');
+          expect(service.store.sendError()).toBe('failed');
+        }
+
+        // An unrelated pulse arrives without an active user arm; it must not carry B's reply arm/latency mark.
+        pulses.set([
+          {
+            tabId,
+            seq: 2,
+            classification: 'success',
+            lastAssistantMessage: 'Unrelated pulse.',
+          },
+        ]);
+        await flushTurn();
+        expect(service['armedTurns']).toEqual([]);
+        expect(service.getLatencyMarks()).toEqual([]);
+
+        // A subsequent turn C still aligns 1:1 with its own pulse.
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+          ),
+        );
+        expect(await service.submitDraft('Message C', 'voice')).toBe('sent');
+        pulses.set([
+          {
+            tabId,
+            seq: 3,
+            classification: 'success',
+            lastAssistantMessage: 'Reply to C.',
+          },
+        ]);
+        await flushTurn();
+        expect(spokenTexts(rpc)).toEqual(['Unrelated pulse.', 'Reply to C.']);
+        expect(service['armedTurns']).toEqual([]);
+      },
+    );
+
+    it.each(['failed', 'withdrawn'] as const)(
+      'retires a queued voice follow-up that ends %s before promotion without shifting a later queued turn',
+      async (outcome) => {
+        const {
+          rpc,
+          tabs,
+          pulses,
+          followUpStore,
+          service,
+          tabId,
+          continueCalls,
+        } = await startRealQueueHarness();
+        expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+          ),
+        );
+        await flushTurn();
+
+        expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+        expect(await service.submitDraft('Message C', 'voice')).toBe('sent');
+        const idB = continueCalls[1]['clientMessageId'] as string;
+
+        followUpStore.settle(idB, outcome);
+        await flushTurn();
+
+        pulses.set([
+          {
+            tabId,
+            seq: 1,
+            classification: 'success',
+            lastAssistantMessage: 'Reply to A.',
+          },
+        ]);
+        await flushTurn();
+        // B retired cleanly on promotion, leaving only C armed for pulse 2.
+        expect(service['armedTurns']).toHaveLength(1);
+        expect(service.voice['queuedTurns']).toEqual([]);
+
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+          ),
+        );
+        pulses.set([
+          {
+            tabId,
+            seq: 2,
+            classification: 'success',
+            lastAssistantMessage: 'Reply to C.',
+          },
+        ]);
+        await flushTurn();
+        expect(spokenTexts(rpc)).toEqual(['Reply to C.']);
+        expect(service['armedTurns']).toEqual([]);
+        expect(service.voice['awaitingBoundary']).toBe(false);
+      },
+    );
+
+    it('retires a promoted queued arm when a late steer arrives after the terminal pulse', async () => {
+      const { rpc, tabs, pulses, queued, service, tabId, continueCalls } =
+        await startRealQueueHarness();
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+      const idB = continueCalls[1]['clientMessageId'] as string;
+
+      // Pulse 1 fires BEFORE the steered boundary reaches the renderer.
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A and B.',
+        },
+      ]);
+      await flushTurn();
+      expect(service['armedTurns']).toHaveLength(1);
+
+      // Late steer arrives for idB: the prematurely promoted arm retires cleanly.
+      queued(tabId, steeredStream(idB));
+      await flushTurn();
+      expect(service['armedTurns']).toEqual([]);
+      expect(service.voice['awaitingBoundary']).toBe(false);
+
+      // Next send C stays aligned with Pulse 2.
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+        ),
+      );
+      expect(await service.submitDraft('Message C', 'voice')).toBe('sent');
+      pulses.set([
+        {
+          tabId,
+          seq: 2,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to C.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Reply to C.']);
+    });
+
+    it('collapses synchronously via QueuedFollowUpStore even when streamingState is cleared in the same flush as the pulse', async () => {
+      const {
+        rpc,
+        tabs,
+        pulses,
+        followUpStore,
+        service,
+        tabId,
+        continueCalls,
+      } = await startRealQueueHarness();
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+      const idB = continueCalls[1]['clientMessageId'] as string;
+
+      // Same flush: steered notification settles QueuedFollowUpStore, streamingState
+      // clears to undefined, and terminal pulse 1 arrives before effects flush.
+      followUpStore.settle(idB, 'steered');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'loaded', streamingState: undefined }
+            : tab,
+        ),
+      );
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A and B.',
+        },
+      ]);
+      await flushTurn();
+
+      expect(spokenTexts(rpc)).toEqual(['Reply to A and B.']);
+      expect(service['armedTurns']).toEqual([]);
+    });
+
+    it('speaks the combined reply when multiple follow-ups are queued and the newest is steered into the running turn', async () => {
+      const { rpc, tabs, pulses, queued, service, tabId, continueCalls } =
+        await startRealQueueHarness();
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+      expect(await service.submitDraft('Message C', 'voice')).toBe('sent');
+      const idC = continueCalls[2]['clientMessageId'] as string;
+
+      // C is steered into A while B remains queued.
+      queued(tabId, steeredStream(idC));
+      await flushTurn();
+      expect(service.voice['queuedTurns']).toHaveLength(1);
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A and C.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Reply to A and C.']);
+    });
+
+    it.each(['failed', 'withdrawn'] as const)(
+      'clears the awaited arm when a promoted queued voice follow-up ends %s so the next pulse is not spoken as its reply',
+      async (outcome) => {
+        const {
+          rpc,
+          tabs,
+          pulses,
+          followUpStore,
+          service,
+          tabId,
+          continueCalls,
+        } = await startRealQueueHarness();
+        expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+          ),
+        );
+        await flushTurn();
+
+        expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+        const idB = continueCalls[1]['clientMessageId'] as string;
+
+        // A finishes and promotes B to the awaited turn.
+        pulses.set([
+          {
+            tabId,
+            seq: 1,
+            classification: 'success',
+            lastAssistantMessage: 'Reply to A.',
+          },
+        ]);
+        await flushTurn();
+        expect(service['armedTurns']).toHaveLength(1);
+        expect(service.voice['awaitingBoundary']).toBe(true);
+
+        // B fails or is withdrawn before producing a turn.
+        followUpStore.settle(idB, outcome);
+        await flushTurn();
+
+        expect(service['armedTurns']).toEqual([]);
+        expect(service.voice['awaitingBoundary']).toBe(false);
+        expect(service.voice['queuedTurns']).toEqual([]);
+
+        if (outcome === 'failed') {
+          expect(service.store.draft().text).toBe('Message B');
+          expect(service.store.sendError()).toBe('failed');
+        }
+
+        // An unrelated pulse arrives without an active user arm; it must not carry B's reply arm/latency mark.
+        pulses.set([
+          {
+            tabId,
+            seq: 2,
+            classification: 'success',
+            lastAssistantMessage: 'Unrelated pulse.',
+          },
+        ]);
+        await flushTurn();
+        expect(service['armedTurns']).toEqual([]);
+        expect(service.getLatencyMarks()).toEqual([]);
+
+        // A subsequent turn C still aligns 1:1 with its own pulse.
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+          ),
+        );
+        expect(await service.submitDraft('Message C', 'voice')).toBe('sent');
+        pulses.set([
+          {
+            tabId,
+            seq: 3,
+            classification: 'success',
+            lastAssistantMessage: 'Reply to C.',
+          },
+        ]);
+        await flushTurn();
+        expect(spokenTexts(rpc)).toEqual(['Unrelated pulse.', 'Reply to C.']);
+        expect(service['armedTurns']).toEqual([]);
+      },
+    );
+
+    it.each(['failed', 'withdrawn'] as const)(
+      'retires a queued voice follow-up that ends %s before promotion without shifting a later queued turn',
+      async (outcome) => {
+        const {
+          rpc,
+          tabs,
+          pulses,
+          followUpStore,
+          service,
+          tabId,
+          continueCalls,
+        } = await startRealQueueHarness();
+        expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+          ),
+        );
+        await flushTurn();
+
+        expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+        expect(await service.submitDraft('Message C', 'voice')).toBe('sent');
+        const idB = continueCalls[1]['clientMessageId'] as string;
+
+        followUpStore.settle(idB, outcome);
+        await flushTurn();
+
+        pulses.set([
+          {
+            tabId,
+            seq: 1,
+            classification: 'success',
+            lastAssistantMessage: 'Reply to A.',
+          },
+        ]);
+        await flushTurn();
+        // B retired cleanly on promotion, leaving only C armed for pulse 2.
+        expect(service['armedTurns']).toHaveLength(1);
+        expect(service.voice['queuedTurns']).toEqual([]);
+
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+          ),
+        );
+        pulses.set([
+          {
+            tabId,
+            seq: 2,
+            classification: 'success',
+            lastAssistantMessage: 'Reply to C.',
+          },
+        ]);
+        await flushTurn();
+        expect(spokenTexts(rpc)).toEqual(['Reply to C.']);
+        expect(service['armedTurns']).toEqual([]);
+        expect(service.voice['awaitingBoundary']).toBe(false);
+      },
+    );
+
+    it('scans only new messageEventIds entries instead of rescanning prior messages on text deltas', async () => {
+      const { service, tabId, queued } = await start();
+      await service.sendCommand('Message A');
+
+      const getSpy = jest.fn();
+      const eventsByMessage = new Map<string, never[]>();
+      const originalGet = eventsByMessage.get.bind(eventsByMessage);
+      eventsByMessage.get = (key: string) => {
+        getSpy(key);
+        return originalGet(key);
+      };
+      const state = {
+        currentMessageId: 'm1',
+        events: new Map(),
+        messageEventIds: ['m1'],
+        eventsByMessage,
+        toolCallMap: new Map(),
+        textAccumulators: new Map(),
+        toolInputAccumulators: new Map(),
+        currentTokenUsage: null,
+        revision: 1,
+      };
+      queued(tabId, state);
+      await flushTurn();
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(getSpy).toHaveBeenCalledWith('m1');
+
+      // Simulated text_delta: revision bumps, messageEventIds length stays 1 -> no rescan.
+      state.revision = 2;
+      queued(tabId, state);
+      await flushTurn();
+      expect(getSpy).toHaveBeenCalledTimes(1);
+
+      // New message boundary appended -> only the new message id is inspected.
+      state.messageEventIds.push('m2');
+      state.revision = 3;
+      queued(tabId, state);
+      await flushTurn();
+      expect(getSpy).toHaveBeenCalledTimes(2);
+      expect(getSpy).toHaveBeenLastCalledWith('m2');
     });
   });
 

@@ -23,6 +23,8 @@ import {
   AttachmentTrayComponent,
   ComposerAttachMenuComponent,
   ComposerAttachmentsService,
+  type ChatFile,
+  type ComposerImage,
 } from '@ptah-extension/chat';
 import { VSCodeService } from '@ptah-extension/core';
 import {
@@ -392,7 +394,17 @@ export class CommandDockComponent {
 
   /** The page reads this once per send and hands it to the coordinator. */
   public attachmentsSnapshot(): CommandCenterAttachmentsSnapshot {
-    return this.attachments.snapshotForSend();
+    const { options, attachments, removeSent } =
+      this.attachments.snapshotForSend();
+    return { options, attachments, removeSent };
+  }
+
+  /** Restores sent attachments into this dock's tray when a queued send fails or is withdrawn. */
+  public restoreAttachments(
+    files: readonly ChatFile[],
+    images: readonly ComposerImage[],
+  ): void {
+    this.attachments.restoreSent(files, images);
   }
 
   /** Opens the typing field and focuses it (Ctrl+Shift+T, the keyboard button, Edit). */

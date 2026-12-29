@@ -73,6 +73,8 @@ interface QueuedTurn {
   readonly replyEpoch: number;
   /** The unique attempt id reserved at the moment this turn was armed. */
   readonly replyAttempt: number;
+  /** Client message id when known, so a steered boundary collapses only its own arm. */
+  readonly clientMessageId?: string;
 }
 
 interface CancelledDraft {
@@ -267,6 +269,10 @@ export class VoiceSessionLoop {
   private currentReplyEpoch: number | null = null;
   /** The attempt id reserved for the turn now awaited; null while none is. */
   private currentReplyAttempt: number | null = null;
+  /** Client message id of the turn now awaited, when known. */
+  private currentClientMessageId: string | null = null;
+  /** True when the currently awaited turn was promoted from `queuedTurns`. */
+  private currentWasQueued = false;
   private nextTurnToken = 0;
   private readonly queuedTurns: QueuedTurn[] = [];
   private firstReplyAfterStart = true;
@@ -926,7 +932,11 @@ export class VoiceSessionLoop {
    */
   public armTypedTurn(
     minPulseSeq: number | undefined,
-    context: { origin: 'user' | 'backend' },
+    context: {
+      origin: 'user' | 'backend';
+      joinedRunningTurn?: boolean;
+      clientMessageId?: string;
+    },
   ): void {
     const capturedAt = this.pendingSendOrigin;
     this.pendingSendOrigin = null;
@@ -995,11 +1005,25 @@ export class VoiceSessionLoop {
       epoch = this.replyEpoch();
     }
     if (this.awaitingBoundary) {
+      if (context.joinedRunningTurn) {
+        if (
+          this.currentReplyEpoch === null ||
+          epoch >= this.currentReplyEpoch
+        ) {
+          this.currentReplyEpoch = epoch;
+          this.currentReplyAttempt = attempt;
+          if (capturedAt !== null) this.currentReplyOrigin = capturedAt;
+        }
+        return;
+      }
       this.queuedTurns.push({
         minPulseSeq,
         origin: capturedAt,
         replyEpoch: epoch,
         replyAttempt: attempt,
+        ...(context.clientMessageId !== undefined
+          ? { clientMessageId: context.clientMessageId }
+          : {}),
       });
       return;
     }
@@ -1008,15 +1032,71 @@ export class VoiceSessionLoop {
       origin: capturedAt,
       replyEpoch: epoch,
       replyAttempt: attempt,
+      ...(context.clientMessageId !== undefined
+        ? { clientMessageId: context.clientMessageId }
+        : {}),
     });
   }
 
-  private beginAwaitingTurn(turn: QueuedTurn): void {
+  /**
+   * Collapses the matching queued turn (or the most recently armed one when
+   * no id is given) into the currently awaited running turn when the backend
+   * steered that send into the running turn instead of starting a second turn.
+   * One terminal pulse then serves both, and the combined reply takes the
+   * newest joined epoch even when other turns remain queued.
+   */
+  public collapseJoinedTurn(clientMessageId?: string): boolean {
+    if (!this.active || !this.awaitingBoundary) return false;
+    let index = -1;
+    if (clientMessageId !== undefined) {
+      index = this.queuedTurns.findIndex(
+        (turn) => turn.clientMessageId === clientMessageId,
+      );
+    } else if (this.queuedTurns.length > 0) {
+      index = this.queuedTurns.length - 1;
+    }
+    if (index < 0) return false;
+    const [joined] = this.queuedTurns.splice(index, 1);
+    if (
+      this.currentReplyEpoch === null ||
+      joined.replyEpoch >= this.currentReplyEpoch
+    ) {
+      this.currentReplyEpoch = joined.replyEpoch;
+      this.currentReplyAttempt = joined.replyAttempt;
+      if (joined.origin !== null) this.currentReplyOrigin = joined.origin;
+    }
+    return true;
+  }
+
+  /**
+   * Retires the currently awaited turn when a late steer notification for it
+   * arrives after the running turn's terminal pulse already promoted it from
+   * `queuedTurns`. Returns the retired turn token so the host can remove its
+   * armed turn entry and advance cleanly to any remaining queued turn.
+   */
+  public retireJoinedAwaitingTurn(clientMessageId: string): number | null {
+    if (
+      !this.active ||
+      !this.awaitingBoundary ||
+      !this.currentWasQueued ||
+      this.currentClientMessageId !== clientMessageId
+    ) {
+      return null;
+    }
+    const token = this.awaitingTurnToken;
+    this.awaitingTurnToken = null;
+    this.finishTurn();
+    return token;
+  }
+
+  private beginAwaitingTurn(turn: QueuedTurn, wasQueued = false): void {
     this.awaitingBoundary = true;
     this.awaitingTurnToken = ++this.nextTurnToken;
     this.currentReplyOrigin = turn.origin;
     this.currentReplyEpoch = turn.replyEpoch;
     this.currentReplyAttempt = turn.replyAttempt;
+    this.currentClientMessageId = turn.clientMessageId ?? null;
+    this.currentWasQueued = wasQueued;
     this.port.onVoiceSend?.(this.awaitingTurnToken, turn.minPulseSeq);
   }
 
@@ -1211,10 +1291,12 @@ export class VoiceSessionLoop {
     this.currentReplyOrigin = null;
     this.currentReplyEpoch = null;
     this.currentReplyAttempt = null;
+    this.currentClientMessageId = null;
+    this.currentWasQueued = false;
     if (this.port.state.caption()?.role === 'user' && !this.playback.hasPending)
       this.lingerCaption(USER_CAPTION_LINGER_MS);
     const next = this.queuedTurns.shift();
-    if (next && this.active) this.beginAwaitingTurn(next);
+    if (next && this.active) this.beginAwaitingTurn(next, true);
   }
 
   // ------------------------------------------------------------------ input
@@ -2704,6 +2786,8 @@ export class VoiceSessionLoop {
     this.currentReplyOrigin = null;
     this.currentReplyEpoch = null;
     this.currentReplyAttempt = null;
+    this.currentClientMessageId = null;
+    this.currentWasQueued = false;
     this.pendingSendOrigin = null;
     this.queuedTurns.length = 0;
     this.sentenceOrigins.clear();

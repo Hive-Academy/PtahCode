@@ -5140,6 +5140,155 @@ describe('VoiceSessionLoop', () => {
       await flush();
       expect(h.loop['playback'].hasPending).toBe(true);
     });
+
+    it('collapses a joined steer into the running turn so one boundary speaks once and the next turn stays aligned', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.loop.armTypedTurn(1, { origin: 'user' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+
+      // B steers into the running turn A: only one arm remains on the loop.
+      h.loop.armTypedTurn(2, { origin: 'user', joinedRunningTurn: true });
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+
+      h.loop.onTurnBoundary('Reply to A and B.', tokenA);
+      await flush();
+      await flush();
+      expect(h.rpc.call).toHaveBeenCalledWith(
+        'voice:synthesize',
+        expect.objectContaining({ text: 'Reply to A and B.' }),
+        expect.anything(),
+      );
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+      expect(h.loop['awaitingBoundary']).toBe(false);
+
+      // Next turn C gets its own arm and speaks its own reply.
+      h.loop.armTypedTurn(3, { origin: 'user' });
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
+      const tokenC = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply to C.', tokenC);
+      await flush();
+      await flush();
+      expect(h.rpc.call).toHaveBeenCalledWith(
+        'voice:synthesize',
+        expect.objectContaining({ text: 'Reply to C.' }),
+        expect.anything(),
+      );
+    });
+
+    it('collapses a queued turn retroactively on collapseJoinedTurn and returns false when nothing is queued', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      expect(h.loop.collapseJoinedTurn()).toBe(false);
+      h.loop.armTypedTurn(1, { origin: 'user' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      expect(h.loop.collapseJoinedTurn()).toBe(false);
+
+      h.loop.armTypedTurn(2, { origin: 'user' });
+      expect(h.loop.collapseJoinedTurn()).toBe(true);
+      expect(h.loop.collapseJoinedTurn()).toBe(false);
+
+      h.loop.onTurnBoundary('Combined reply.', tokenA);
+      await flush();
+      await flush();
+      expect(h.rpc.call).toHaveBeenCalledWith(
+        'voice:synthesize',
+        expect.objectContaining({ text: 'Combined reply.' }),
+        expect.anything(),
+      );
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+      expect(h.loop['awaitingBoundary']).toBe(false);
+    });
+
+    it('matches collapseJoinedTurn by clientMessageId and ignores unrelated steers', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.loop.armTypedTurn(1, { origin: 'user', clientMessageId: 'msg-a' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.armTypedTurn(2, { origin: 'user', clientMessageId: 'msg-b' });
+
+      expect(h.loop.collapseJoinedTurn('composer-other')).toBe(false);
+      expect(h.loop['queuedTurns']).toHaveLength(1);
+
+      expect(h.loop.collapseJoinedTurn('msg-b')).toBe(true);
+      expect(h.loop['queuedTurns']).toHaveLength(0);
+
+      h.loop.onTurnBoundary('Reply to A and B.', tokenA);
+      await flush();
+      await flush();
+      expect(h.rpc.call).toHaveBeenCalledWith(
+        'voice:synthesize',
+        expect.objectContaining({ text: 'Reply to A and B.' }),
+        expect.anything(),
+      );
+    });
+
+    it('keeps the combined reply audible when queuedTurns is non-empty (both joinedRunningTurn and collapseJoinedTurn)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      // A runs (epoch 1), B is queued (epoch 2), C is queued (epoch 3) then C steers into A.
+      h.loop.armTypedTurn(1, { origin: 'user', clientMessageId: 'msg-a' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.armTypedTurn(2, { origin: 'user', clientMessageId: 'msg-b' });
+      h.loop.armTypedTurn(3, { origin: 'user', clientMessageId: 'msg-c' });
+
+      expect(h.loop.collapseJoinedTurn('msg-c')).toBe(true);
+      expect(h.loop['queuedTurns']).toHaveLength(1);
+      expect(h.loop['queuedTurns'][0]?.clientMessageId).toBe('msg-b');
+
+      h.loop.onTurnBoundary('Reply to A and C.', tokenA);
+      await flush();
+      await flush();
+      expect(h.rpc.call).toHaveBeenCalledWith(
+        'voice:synthesize',
+        expect.objectContaining({ text: 'Reply to A and C.' }),
+        expect.anything(),
+      );
+
+      // Also when C joins directly via joinedRunningTurn while B is already queued.
+      const h2 = createHarness('hands-free');
+      await h2.loop.start();
+      h2.loop.armTypedTurn(1, { origin: 'user', clientMessageId: 'msg-a' });
+      const tokenA2 = h2.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h2.loop.armTypedTurn(2, { origin: 'user', clientMessageId: 'msg-b' });
+      h2.loop.armTypedTurn(3, {
+        origin: 'user',
+        clientMessageId: 'msg-c',
+        joinedRunningTurn: true,
+      });
+      expect(h2.loop['queuedTurns']).toHaveLength(1);
+      h2.loop.onTurnBoundary('Direct A and C.', tokenA2);
+      await flush();
+      await flush();
+      expect(h2.rpc.call).toHaveBeenCalledWith(
+        'voice:synthesize',
+        expect.objectContaining({ text: 'Direct A and C.' }),
+        expect.anything(),
+      );
+    });
+
+    it('retires a queued turn that was already promoted when a late steer notification arrives', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      h.loop.armTypedTurn(1, { origin: 'user', clientMessageId: 'msg-a' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.armTypedTurn(2, { origin: 'user', clientMessageId: 'msg-b' });
+
+      // Pulse 1 fires before steer arrives: B is promoted to awaitingBoundary.
+      h.loop.onTurnBoundary('Reply to A.', tokenA);
+      await flush();
+      const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      expect(h.loop['awaitingBoundary']).toBe(true);
+
+      expect(h.loop.retireJoinedAwaitingTurn('unrelated')).toBeNull();
+      expect(h.loop.retireJoinedAwaitingTurn('msg-b')).toBe(tokenB);
+      expect(h.loop['awaitingBoundary']).toBe(false);
+    });
   });
   describe('speech grants', () => {
     it('drops unsent audio after voice ends while the question is open, keeping typed text', async () => {

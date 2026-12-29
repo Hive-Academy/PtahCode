@@ -8,6 +8,7 @@ import {
   untracked,
 } from '@angular/core';
 import {
+  QueuedFollowUpStore,
   TabManagerService,
   VoiceOwnerService,
   type TerminalTurnPulse,
@@ -16,6 +17,7 @@ import {
 import { QUEUED_STREAMING_STATE } from '@ptah-extension/chat-streaming';
 import { ChatStore, CloudSpeechConsentService } from '@ptah-extension/chat';
 import type { StreamingState } from '@ptah-extension/chat-types';
+import type { FlatStreamEventUnion } from '@ptah-extension/shared';
 import {
   needsFullApprovalCard,
   needsFullApprovalText,
@@ -72,6 +74,9 @@ export class CommandCenterVoiceService {
   private readonly appState = inject(AppStateManager, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
   private readonly chat = inject(ChatStore);
+  private readonly followUpStore = inject(QueuedFollowUpStore, {
+    optional: true,
+  });
   /** The question and the answers that live voice in chat uses. */
   private readonly consent = inject(CloudSpeechConsentService);
   private readonly voiceOwner = inject(VoiceOwnerService);
@@ -123,10 +128,25 @@ export class CommandCenterVoiceService {
     token: number;
     minPulseSeq: number;
     graceEligible: boolean;
+    clientMessageId: string | null;
   }[] = [];
   private deliveredPulseSeq = 0;
   /** Opening blocks already handled per tab, so no block is spoken twice. */
   private readonly openings = new OpeningLedger();
+  /** Steered `message_start` boundary ids already processed for arm collapsing. */
+  private readonly seenSteeredIds = new Set<string>();
+  /** Newly observed steered message ids waiting for an in-flight send or drain. */
+  private readonly pendingSteeredByTab = new Map<string, Set<string>>();
+  /** Client message id passed to the synchronous `armTypedTurn` call currently executing. */
+  private pendingArmClientMessageId: string | null | undefined = undefined;
+  /** FIFO client message ids matching turns queued inside `VoiceSessionLoop.queuedTurns`. */
+  private readonly queuedArmClientIds: (string | null)[] = [];
+  /** Queued client message ids that settled `'failed'` or `'withdrawn'` before promotion. */
+  private readonly cancelledQueuedClientIds = new Set<string>();
+  /** Active `QueuedFollowUpStore.onSettled` cancellation tokens keyed by `clientMessageId`. */
+  private readonly followUpWatchers = new Map<string, { cancelled: boolean }>();
+  /** Per-tab incremental scan cursor over `StreamingState` to avoid full-map rescans. */
+  private readonly steeredCursors = new Map<string, SteeredScanCursor>();
   /** Tabs with a send RPC in flight, so a fast terminal pulse cannot steal the arm. */
   private readonly pendingSendTabs = new Set<string>();
   /**
@@ -150,6 +170,11 @@ export class CommandCenterVoiceService {
       submitDraft: (text, source) => this.submitDraft(text, source),
       onVoiceSend: (token, minPulseSeq) => {
         const tabId = this.store.markedTabId() ?? '';
+        const clientMessageId =
+          this.pendingArmClientMessageId !== undefined
+            ? this.pendingArmClientMessageId
+            : (this.queuedArmClientIds.shift() ?? null);
+        this.pendingArmClientMessageId = undefined;
         this.armedTurns.push({
           tabId,
           token,
@@ -160,6 +185,7 @@ export class CommandCenterVoiceService {
               this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0,
             ),
           graceEligible: false,
+          clientMessageId,
         });
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
       },
@@ -246,6 +272,18 @@ export class CommandCenterVoiceService {
   private ending: Promise<void> | null = null;
 
   public constructor() {
+    const releaseDraftRestorer = this.coordinator.setDraftRestorer?.((text) => {
+      if (this.store.micState() !== 'sending') {
+        this.voice.editDraft(text);
+        return;
+      }
+      const existing = this.store.draft();
+      this.store.setDraft({
+        ...existing,
+        segments: text ? [{ kind: 'user', text }] : [],
+        text,
+      });
+    });
     const unsubscribe = this.tabs.onTabClosed(({ tabId }) => {
       if (tabId === this.store.markedTabId()) void this.endVoice('tab-closed');
     });
@@ -255,7 +293,9 @@ export class CommandCenterVoiceService {
     this.destroyRef.onDestroy(() => {
       if (typeof window !== 'undefined')
         window.removeEventListener('pagehide', onHide);
+      releaseDraftRestorer?.();
       unsubscribe();
+      this.clearFollowUpWatchers();
       void this.endVoice();
     });
 
@@ -333,6 +373,8 @@ export class CommandCenterVoiceService {
       // Tracked only to re-run once a pending send settles: a deferred pulse
       // must be re-evaluated even when the send never calls armTypedTurn.
       this.pendingSendSettled();
+      const state = this.currentStreamingState(tabId);
+      untracked(() => this.syncSteeredBoundaries(tabId, state));
       const candidate = this.tabs.lastTerminalPulseByTab().get(tabId);
       if (!candidate || candidate.seq <= this.deliveredPulseSeq) return;
       let armed = this.armedTurns[0];
@@ -355,7 +397,7 @@ export class CommandCenterVoiceService {
         if (this.pendingSendTabs.has(tabId) || this.pendingUnboundSend) return;
         // Ruled out above: never a pending user send, so this reply must
         // never cancel or drop whatever the user is already hearing.
-        this.voice.armTypedTurn(this.deliveredPulseSeq, { origin: 'backend' });
+        this.armVoiceTurn(this.deliveredPulseSeq, { origin: 'backend' });
         armed = this.armedTurns[0];
         if (!armed || armed.tabId !== tabId) return;
       }
@@ -389,6 +431,7 @@ export class CommandCenterVoiceService {
             ? 'aborted'
             : 'failed',
         );
+      this.retireCancelledArmedTurns();
       this.stoppedTabId = null;
     });
     // The opening block is spoken once the work has started, while the tools still run.
@@ -403,7 +446,10 @@ export class CommandCenterVoiceService {
       const tab = this.tabs.tabs().find((entry) => entry.id === tabId);
       const state = this.queued?.queuedState(tabId) ?? tab?.streamingState;
       const streaming = tab?.status === 'streaming';
-      untracked(() => this.speakOpenings(tabId, state, streaming));
+      untracked(() => {
+        this.syncSteeredBoundaries(tabId, state);
+        this.speakOpenings(tabId, state, streaming);
+      });
     });
     effect(() => {
       this.voiceTurnToken();
@@ -458,6 +504,7 @@ export class CommandCenterVoiceService {
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
         this.openings.clear(armed.tabId);
         this.voice.abandonTurn(armed.token, 'timed-out');
+        this.retireCancelledArmedTurns();
       }, 12_000);
     });
   }
@@ -696,16 +743,21 @@ export class CommandCenterVoiceService {
         { wholeMessage: true },
       );
     }
-    if (tabId) this.pendingSendTabs.add(tabId);
-    else this.pendingUnboundSend = true;
+    if (tabId) {
+      this.syncSteeredBoundaries(tabId);
+      this.pendingSendTabs.add(tabId);
+    } else this.pendingUnboundSend = true;
+    const sendPromise = this.coordinator.send(content);
     let sent: boolean;
     try {
-      sent = await this.coordinator.send(content);
+      sent = await sendPromise;
     } finally {
       if (tabId) this.pendingSendTabs.delete(tabId);
       else this.pendingUnboundSend = false;
       this.pendingSendSettled.update((version) => version + 1);
     }
+    const clientMessageId =
+      this.coordinator.queuedMessageIdFor?.(sendPromise) ?? null;
     const boundTabId = this.store.markedTabId();
     if (
       sent &&
@@ -713,8 +765,27 @@ export class CommandCenterVoiceService {
       (tabId ? tabId === boundTabId : boundTabId !== null) &&
       workspace === this.tabs.activeWorkspacePath &&
       (!sessionId || sessionId === this.store.sessionId())
-    )
-      this.voice.armTypedTurn(minPulseSeq, { origin: 'user' });
+    ) {
+      const joinedRunningTurn =
+        boundTabId !== null &&
+        clientMessageId !== null &&
+        this.consumePendingSteeredForMessage(boundTabId, clientMessageId);
+      if (boundTabId !== null) this.drainPendingSteered(boundTabId);
+      this.armVoiceTurn(minPulseSeq, {
+        origin: 'user',
+        ...(joinedRunningTurn ? { joinedRunningTurn: true } : {}),
+        ...(clientMessageId ? { clientMessageId } : {}),
+      });
+      if (
+        !joinedRunningTurn &&
+        boundTabId !== null &&
+        clientMessageId !== null
+      ) {
+        this.watchQueuedFollowUp(boundTabId, clientMessageId);
+      }
+    } else if (clientMessageId !== null) {
+      this.unwatchQueuedFollowUp(clientMessageId);
+    }
     return sent;
   }
   public getLatencyMarks(): ReturnType<VoiceSessionLoop['getLatencyMarks']> {
@@ -778,9 +849,275 @@ export class CommandCenterVoiceService {
 
   private clearArmedTurns(): void {
     this.openings.clearAll();
+    this.seenSteeredIds.clear();
+    this.pendingSteeredByTab.clear();
+    this.pendingArmClientMessageId = undefined;
+    this.queuedArmClientIds.length = 0;
+    this.cancelledQueuedClientIds.clear();
+    this.steeredCursors.clear();
+    this.clearFollowUpWatchers();
     this.clearGraceTimer();
     this.armedTurns.length = 0;
     this.voiceTurnToken.set(null);
+  }
+
+  private armVoiceTurn(
+    minPulseSeq: number | undefined,
+    context: Parameters<VoiceSessionLoop['armTypedTurn']>[1],
+  ): void {
+    const wasActive = this.active();
+    this.pendingArmClientMessageId = context.clientMessageId ?? null;
+    try {
+      this.voice.armTypedTurn(minPulseSeq, context);
+      if (
+        wasActive &&
+        !context.joinedRunningTurn &&
+        this.pendingArmClientMessageId !== undefined
+      ) {
+        this.queuedArmClientIds.push(this.pendingArmClientMessageId);
+      }
+    } finally {
+      this.pendingArmClientMessageId = undefined;
+    }
+  }
+
+  private clearFollowUpWatchers(): void {
+    for (const watcher of this.followUpWatchers.values())
+      watcher.cancelled = true;
+    this.followUpWatchers.clear();
+  }
+
+  private unwatchQueuedFollowUp(clientMessageId: string): void {
+    const watcher = this.followUpWatchers.get(clientMessageId);
+    if (!watcher) return;
+    watcher.cancelled = true;
+    this.followUpWatchers.delete(clientMessageId);
+  }
+
+  private watchQueuedFollowUp(tabId: string, clientMessageId: string): void {
+    if (!this.followUpStore || this.followUpWatchers.has(clientMessageId))
+      return;
+    const watcher = { cancelled: false };
+    this.followUpWatchers.set(clientMessageId, watcher);
+    this.followUpStore.onSettled(clientMessageId, (outcome) => {
+      if (this.followUpWatchers.get(clientMessageId) === watcher) {
+        this.followUpWatchers.delete(clientMessageId);
+      }
+      if (watcher.cancelled) return;
+      if (outcome === 'steered') {
+        this.handleSteeredMessageId(tabId, clientMessageId);
+      } else if (outcome === 'failed' || outcome === 'withdrawn') {
+        this.handleFailedOrWithdrawnFollowUp(tabId, clientMessageId);
+      }
+    });
+  }
+
+  private handleFailedOrWithdrawnFollowUp(
+    tabId: string,
+    clientMessageId: string,
+  ): void {
+    this.seenSteeredIds.add(clientMessageId);
+    this.pendingSteeredByTab.get(tabId)?.delete(clientMessageId);
+    if (!this.active()) return;
+    const index = this.armedTurns.findIndex(
+      (turn) =>
+        turn.tabId === tabId && turn.clientMessageId === clientMessageId,
+    );
+    if (index >= 0) {
+      const [removed] = this.armedTurns.splice(index, 1);
+      this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
+      this.voice.abandonTurn(removed.token, 'aborted');
+      this.retireCancelledArmedTurns();
+      return;
+    }
+    if (this.queuedArmClientIds.includes(clientMessageId)) {
+      this.cancelledQueuedClientIds.add(clientMessageId);
+    }
+  }
+
+  private retireCancelledArmedTurns(): void {
+    while (this.cancelledQueuedClientIds.size > 0) {
+      const index = this.armedTurns.findIndex(
+        (turn) =>
+          turn.clientMessageId !== null &&
+          this.cancelledQueuedClientIds.has(turn.clientMessageId),
+      );
+      if (index < 0) break;
+      const [removed] = this.armedTurns.splice(index, 1);
+      if (removed.clientMessageId !== null)
+        this.cancelledQueuedClientIds.delete(removed.clientMessageId);
+      this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
+      this.voice.abandonTurn(removed.token, 'aborted');
+    }
+  }
+
+  private currentStreamingState(
+    tabId: string,
+  ): StreamingState | null | undefined {
+    this.queued?.queuedRevision();
+    const tab = this.tabs.tabs().find((entry) => entry.id === tabId);
+    return this.queued?.queuedState(tabId) ?? tab?.streamingState;
+  }
+
+  private syncSteeredBoundaries(
+    tabId: string,
+    state?: StreamingState | null,
+  ): void {
+    const resolved =
+      state === undefined ? this.currentStreamingState(tabId) : state;
+    this.collectNewSteeredIds(tabId, resolved);
+    // Defer while a send is in flight so sendCommand itself can match the
+    // steered boundary directly against the arm it is about to place.
+    if (this.pendingSendTabs.has(tabId) || this.pendingUnboundSend) return;
+    this.drainPendingSteered(tabId);
+  }
+
+  private drainPendingSteered(tabId: string): void {
+    const pending = this.pendingSteeredByTab.get(tabId);
+    if (!pending || pending.size === 0) return;
+    const ids = [...pending];
+    pending.clear();
+    for (const id of ids) this.handleSteeredMessageId(tabId, id);
+  }
+
+  private consumePendingSteeredForMessage(
+    tabId: string,
+    clientMessageId: string,
+  ): boolean {
+    this.collectNewSteeredIds(
+      tabId,
+      untracked(() => this.currentStreamingState(tabId)),
+    );
+    const pending = this.pendingSteeredByTab.get(tabId);
+    if (!pending?.delete(clientMessageId)) return false;
+    this.seenSteeredIds.add(clientMessageId);
+    this.unwatchQueuedFollowUp(clientMessageId);
+    return true;
+  }
+
+  private handleSteeredMessageId(tabId: string, clientMessageId: string): void {
+    if (this.seenSteeredIds.has(clientMessageId)) return;
+    this.seenSteeredIds.add(clientMessageId);
+    this.unwatchQueuedFollowUp(clientMessageId);
+    if (!this.active()) return;
+    if (!this.armedTurns.some((turn) => turn.tabId === tabId)) return;
+    if (this.voice.collapseJoinedTurn(clientMessageId)) {
+      const idx = this.queuedArmClientIds.indexOf(clientMessageId);
+      if (idx >= 0) this.queuedArmClientIds.splice(idx, 1);
+      return;
+    }
+    const retiredToken = this.voice.retireJoinedAwaitingTurn(clientMessageId);
+    if (retiredToken !== null) {
+      const index = this.armedTurns.findIndex(
+        (turn) => turn.tabId === tabId && turn.token === retiredToken,
+      );
+      if (index >= 0) {
+        this.armedTurns.splice(index, 1);
+        this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
+      }
+      this.retireCancelledArmedTurns();
+    }
+  }
+
+  private collectNewSteeredIds(
+    tabId: string,
+    state: StreamingState | null | undefined,
+  ): void {
+    if (!state) {
+      this.steeredCursors.delete(tabId);
+      return;
+    }
+    const prev = this.steeredCursors.get(tabId);
+    const eventCount = state.events?.size ?? 0;
+    const messageIds = state.messageEventIds;
+    const hasMessageIndex = Array.isArray(messageIds) && messageIds.length > 0;
+    if (
+      prev &&
+      prev.state === state &&
+      state.revision !== undefined &&
+      prev.revision === state.revision &&
+      prev.eventCount === eventCount &&
+      (!hasMessageIndex || prev.messageCount === messageIds.length)
+    ) {
+      return;
+    }
+
+    const record = (event: FlatStreamEventUnion | undefined) => {
+      if (!event) return;
+      const id = steeredMessageId(event);
+      if (!id || this.seenSteeredIds.has(id)) return;
+      let pending = this.pendingSteeredByTab.get(tabId);
+      if (!pending) {
+        pending = new Set<string>();
+        this.pendingSteeredByTab.set(tabId, pending);
+      }
+      pending.add(id);
+    };
+
+    if (hasMessageIndex) {
+      const contiguous =
+        prev !== undefined &&
+        prev.state === state &&
+        messageIds.length >= prev.messageCount &&
+        (prev.messageCount === 0 ||
+          messageIds[prev.messageCount - 1] === prev.lastMessageId);
+      const start = contiguous ? prev.messageCount : 0;
+      for (let i = start; i < messageIds.length; i++) {
+        const msgId = messageIds[i];
+        const bucket = state.eventsByMessage?.get(msgId);
+        if (bucket) {
+          for (const event of bucket) record(event);
+        } else {
+          record(state.events?.get(msgId));
+        }
+      }
+      this.steeredCursors.set(tabId, {
+        state,
+        revision: state.revision,
+        messageCount: messageIds.length,
+        lastMessageId: messageIds[messageIds.length - 1],
+        eventCount,
+      });
+      return;
+    }
+
+    // Fallback for minimal test fixtures that populate `events` or
+    // `eventsByMessage` without `messageEventIds`.
+    if (state.events) {
+      const skip =
+        prev &&
+        prev.state === state &&
+        prev.messageCount === 0 &&
+        state.events.size >= prev.eventCount
+          ? prev.eventCount
+          : 0;
+      let index = 0;
+      for (const event of state.events.values()) {
+        if (index++ >= skip) record(event);
+      }
+    } else if (state.eventsByMessage) {
+      const skip =
+        prev &&
+        prev.state === state &&
+        prev.messageCount === 0 &&
+        prev.messageCountFallback !== undefined &&
+        state.eventsByMessage.size >= prev.messageCountFallback
+          ? prev.messageCountFallback
+          : 0;
+      let index = 0;
+      for (const list of state.eventsByMessage.values()) {
+        if (index++ < skip) continue;
+        for (const event of list) record(event);
+      }
+    }
+    this.steeredCursors.set(tabId, {
+      state,
+      revision: state.revision,
+      messageCount: 0,
+      lastMessageId: undefined,
+      eventCount,
+      messageCountFallback: state.eventsByMessage?.size ?? 0,
+    });
   }
 
   /** The marked tab's latest terminal pulse sequence, the fence for a newly armed turn. */
@@ -830,4 +1167,24 @@ export class CommandCenterVoiceService {
     if (this.graceTimer) clearTimeout(this.graceTimer);
     this.graceTimer = null;
   }
+}
+
+interface SteeredScanCursor {
+  readonly state: StreamingState;
+  readonly revision: number | undefined;
+  readonly messageCount: number;
+  readonly lastMessageId: string | undefined;
+  readonly eventCount: number;
+  readonly messageCountFallback?: number;
+}
+
+function steeredMessageId(event: FlatStreamEventUnion): string | null {
+  if (
+    event.eventType !== 'message_start' ||
+    event.role !== 'user' ||
+    event.promptBoundary !== 'steered'
+  ) {
+    return null;
+  }
+  return event.clientMessageId ?? event.messageId ?? event.id;
 }
