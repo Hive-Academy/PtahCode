@@ -4,24 +4,23 @@ import {
   input,
   output,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
 
 import type {
   IndexingActionMessage,
   IndexingUiState,
 } from '@ptah-extension/workspace-indexing';
-import { PtahButtonDirective, PtahMeterComponent } from '@ptah-extension/ui';
+import { PtahButtonDirective } from '@ptah-extension/ui';
 
 @Component({
   selector: 'ptah-memory-indexing-banner',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PtahButtonDirective, PtahMeterComponent, CommonModule],
+  imports: [PtahButtonDirective],
   template: `
     @let message = actionMessage();
     @if (message) {
       <div
-        class="mb-2 rounded-xl border px-4 py-2 text-sm"
+        class="flex min-h-10 items-center rounded-xl border px-3 py-1.5 text-sm"
         [class]="
           message.tone === 'error'
             ? 'border-error/40 bg-error/5 text-error'
@@ -33,169 +32,199 @@ import { PtahButtonDirective, PtahMeterComponent } from '@ptah-extension/ui';
         {{ message.text }}
       </div>
     }
-    @let banner = state();
-    @switch (banner.kind) {
-      @case ('never-indexed') {
-        <div
-          class="flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/5 px-4 py-3"
-          role="status"
-          data-testid="memory-banner-never-indexed"
-        >
-          <div class="flex flex-1 flex-col gap-0.5">
-            <span class="text-sm font-semibold">
-              Your workspace isn't indexed yet
+    @if (showStateBanner()) {
+      @let banner = state();
+      @switch (banner.kind) {
+        @case ('never-indexed') {
+          <div
+            class="flex min-h-10 flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/5 px-3 py-1.5 text-sm"
+            role="status"
+            data-testid="memory-banner-never-indexed"
+          >
+            <span
+              class="inline-block size-2 shrink-0 rounded-full bg-state-need"
+              aria-hidden="true"
+            ></span>
+            <span class="min-w-0 flex-1 font-medium">
+              This workspace has no code index yet.
             </span>
-            <span class="text-xs text-base-content-muted">
-              Memory search and code navigation need a local index. Files are
-              read on your machine; nothing is uploaded.
+            <button
+              type="button"
+              ptahButton
+              variant="primary"
+              size="xs"
+              class="!text-sm"
+              [disabled]="!hasWorkspace() || busy()"
+              (click)="indexNow.emit()"
+              aria-label="Index workspace now"
+            >
+              @if (busy()) {
+                <span class="loading loading-spinner loading-xs"></span>
+              }
+              Index now
+            </button>
+          </div>
+        }
+        @case ('code-only-no-memory') {
+          <div
+            class="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-0.5 rounded-xl border border-info/40 bg-info/5 px-3 py-1.5 text-sm"
+            role="status"
+            data-testid="memory-banner-code-only"
+          >
+            <span class="font-semibold">
+              Code index ready — chat to populate memory
+            </span>
+            <span class="text-base-content-muted">
+              Your codebase is indexed for symbol search ({{
+                banner.codeSymbolCount
+              }}
+              symbols). Memory entries will appear here after your next
+              qualifying conversation (5+ turns).
             </span>
           </div>
-          <button
-            type="button"
-            ptahButton
-            variant="primary"
-            [disabled]="!hasWorkspace() || busy()"
-            (click)="indexNow.emit()"
-            aria-label="Index workspace now"
+        }
+        @case ('indexing') {
+          <div
+            class="surface-2 flex min-h-10 flex-wrap items-center gap-3 rounded-xl border border-surface-border px-3 py-1.5 text-sm"
+            role="status"
+            data-testid="memory-banner-indexing"
           >
-            @if (busy()) {
-              <span class="loading loading-spinner loading-xs"></span>
-            }
-            Index now
-          </button>
-        </div>
-      }
-      @case ('code-only-no-memory') {
-        <div
-          class="flex flex-col gap-0.5 rounded-xl border border-info/40 bg-info/5 px-4 py-3 mb-2"
-          role="status"
-          data-testid="memory-banner-code-only"
-        >
-          <span class="text-sm font-semibold">
-            Code index ready — chat to populate memory
-          </span>
-          <span class="text-xs text-base-content-muted">
-            Your codebase is indexed for symbol search ({{
-              banner.codeSymbolCount
-            }}
-            symbols). Memory entries will appear here after your next qualifying
-            conversation (5+ turns).
-          </span>
-        </div>
-      }
-      @case ('indexing') {
-        <div
-          class="surface-2 mb-2 flex flex-wrap items-center gap-3 rounded-xl px-4 py-3"
-          role="status"
-          data-testid="memory-banner-indexing"
-        >
-          <div class="flex flex-1 flex-col gap-1">
-            <span class="text-sm font-semibold">
-              Indexing workspace… {{ banner.percent }}%
+            <span
+              class="inline-block size-2 shrink-0 rounded-full bg-state-run"
+              aria-hidden="true"
+            ></span>
+            <span class="font-semibold">
+              @if (banner.totalKnown) {
+                Indexing code {{ banner.percent }} %
+              } @else {
+                Indexing code…
+              }
             </span>
-            @if (banner.totalKnown) {
-              <ptah-meter
-                class="block w-full"
-                [value]="banner.percent"
-                [max]="100"
-                label="Workspace indexing progress"
-                size="sm"
-                tone="primary"
-                barRole="progressbar"
-                [hideLabel]="true"
-                [showValue]="false"
-              />
-            } @else {
-              <ptah-meter
-                class="block w-full"
-                [value]="0"
-                [max]="100"
-                label="Workspace indexing progress"
-                size="sm"
-                tone="primary"
-                barRole="progressbar"
-                [indeterminate]="true"
-                [hideLabel]="true"
-                [showValue]="false"
-              />
+            @if (banner.processed !== undefined && banner.total !== undefined) {
+              <span class="font-mono tabular-nums text-base-content-muted">
+                · {{ banner.processed.toLocaleString('en-US') }} of
+                {{ banner.total.toLocaleString('en-US') }} files
+              </span>
             }
+            <span class="flex-1"></span>
+            <button
+              type="button"
+              ptahButton
+              variant="ghost"
+              size="xs"
+              class="!text-sm"
+              (click)="cancelIndex.emit()"
+              aria-label="Cancel indexing"
+            >
+              Cancel
+            </button>
           </div>
-          <button
-            type="button"
-            ptahButton
-            variant="ghost"
-            (click)="cancelIndex.emit()"
-            aria-label="Cancel indexing"
+        }
+        @case ('paused') {
+          <div
+            class="flex min-h-10 flex-wrap items-center gap-2 rounded-xl border border-warning/40 bg-warning/5 px-3 py-1.5 text-sm"
+            role="status"
+            data-testid="memory-banner-paused"
           >
-            Cancel
-          </button>
-        </div>
-      }
-      @case ('paused') {
-        <div
-          class="flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/5 px-4 py-3 mb-2"
-          role="status"
-          data-testid="memory-banner-paused"
-        >
-          <span class="flex-1 text-sm">
-            Indexing paused at {{ banner.percent }}%.
-          </span>
-          <button
-            type="button"
-            ptahButton
-            variant="primary"
-            (click)="resumeIndex.emit()"
+            <span
+              class="inline-block size-2 shrink-0 rounded-full bg-state-need"
+              aria-hidden="true"
+            ></span>
+            <span class="min-w-0 flex-1 font-medium">
+              Code indexing is paused at {{ banner.percent }} %.
+            </span>
+            <div class="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                ptahButton
+                variant="primary"
+                size="xs"
+                class="!text-sm"
+                (click)="resumeIndex.emit()"
+              >
+                Resume
+              </button>
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                class="!text-sm"
+                (click)="cancelIndex.emit()"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        }
+        @case ('stale') {
+          <div
+            class="flex min-h-10 flex-wrap items-center gap-2 rounded-xl border border-warning/40 bg-warning/5 px-3 py-1.5 text-sm"
+            role="status"
+            data-testid="memory-banner-stale"
           >
-            Resume
-          </button>
-          <button
-            type="button"
-            ptahButton
-            variant="ghost"
-            (click)="cancelIndex.emit()"
+            <span
+              class="inline-block size-2 shrink-0 rounded-full bg-state-need"
+              aria-hidden="true"
+            ></span>
+            <span class="min-w-0 flex-1">
+              <span class="font-semibold">Code index is out of date.</span>
+              <span class="text-base-content-muted">
+                Workspace changed since last index.
+              </span>
+            </span>
+            <div class="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                ptahButton
+                variant="primary"
+                size="xs"
+                class="!text-sm"
+                [disabled]="!hasWorkspace() || busy()"
+                (click)="indexNow.emit()"
+              >
+                Re-index
+              </button>
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                class="!text-sm"
+                [disabled]="!hasWorkspace() || busy()"
+                (click)="dismissStale.emit()"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        }
+        @case ('error') {
+          <div
+            class="flex min-h-10 flex-wrap items-center gap-3 rounded-xl border border-error/40 bg-error/5 px-3 py-1.5 text-sm"
+            role="status"
+            data-testid="memory-banner-error"
           >
-            Cancel
-          </button>
-        </div>
-      }
-      @case ('stale') {
-        <div
-          class="flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/5 px-4 py-3 mb-2"
-          role="status"
-          data-testid="memory-banner-stale"
-        >
-          <span class="flex-1 text-sm">
-            Workspace changed since last index — re-index to keep memory search
-            accurate.
-          </span>
-          <button
-            type="button"
-            ptahButton
-            variant="primary"
-            (click)="indexNow.emit()"
-          >
-            Re-index
-          </button>
-        </div>
-      }
-      @case ('error') {
-        <div
-          class="flex flex-wrap items-center gap-3 rounded-xl border border-error/40 bg-error/5 px-4 py-3 mb-2"
-          role="status"
-          data-testid="memory-banner-error"
-        >
-          <span class="flex-1 text-sm text-error">
-            Indexing failed. See the logs for details.
-          </span>
-          <button
-            type="button"
-            ptahButton
-            variant="primary"
-            (click)="indexNow.emit()"
-          >
-            Try again
-          </button>
-        </div>
+            <span
+              class="inline-block size-2 shrink-0 rounded-full bg-state-err"
+              aria-hidden="true"
+            ></span>
+            <span class="min-w-0 flex-1 font-medium text-error">
+              Code indexing failed. Details are in Health.
+            </span>
+            <button
+              type="button"
+              ptahButton
+              variant="primary"
+              size="xs"
+              class="!text-sm"
+              [disabled]="!hasWorkspace() || busy()"
+              (click)="indexNow.emit()"
+            >
+              Index now
+            </button>
+          </div>
+        }
       }
     }
   `,
@@ -204,10 +233,11 @@ export class MemoryIndexingBannerComponent {
   public readonly state = input.required<IndexingUiState>();
   public readonly hasWorkspace = input<boolean>(false);
   public readonly busy = input<boolean>(false);
-  /** Result sentence of the last indexing action (fixed text, never raw). */
   public readonly actionMessage = input<IndexingActionMessage | null>(null);
+  public readonly showStateBanner = input<boolean>(true);
 
   public readonly indexNow = output<void>();
   public readonly resumeIndex = output<void>();
   public readonly cancelIndex = output<void>();
+  public readonly dismissStale = output<void>();
 }

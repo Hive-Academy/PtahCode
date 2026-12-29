@@ -32,6 +32,9 @@ export type MemoryTierFilter = 'all' | MemoryTierWire;
 /** UI-side filter for memory workspace scope (workspace-local vs cross-workspace). */
 export type MemoryScopeFilter = 'workspace' | 'all';
 
+/** Status of the latest `memory:stats` read for the active scope/workspace context. */
+export type MemoryStatsStatus = 'idle' | 'loading' | 'loaded' | 'error';
+
 /**
  * Per-tier totals derived from the currently-loaded entries. Used by the
  * stats panel as a fallback when {@link MemoryStatsResult} has not yet
@@ -75,6 +78,7 @@ export class MemoryStateService {
   private readonly _tierFilter = signal<MemoryTierFilter>('all');
   private readonly _scopeFilter = signal<MemoryScopeFilter>('workspace');
   private readonly _stats = signal<MemoryStatsResult | null>(null);
+  private readonly _statsStatus = signal<MemoryStatsStatus>('idle');
   private readonly _loading = signal<boolean>(false);
   private readonly _loadingMore = signal<boolean>(false);
   private readonly _total = signal<number>(0);
@@ -105,12 +109,14 @@ export class MemoryStateService {
   /** Workspace and tier of the list rows on the screen; null for none or a search. */
   private entriesContext: string | null = null;
   private statsReqSeq = 0;
+  private statsContext: string | null = null;
   private symbolsReqSeq = 0;
   public readonly entries = this._entries.asReadonly();
   public readonly query = this._query.asReadonly();
   public readonly tierFilter = this._tierFilter.asReadonly();
   public readonly scopeFilter = this._scopeFilter.asReadonly();
   public readonly stats = this._stats.asReadonly();
+  public readonly statsStatus = this._statsStatus.asReadonly();
   public readonly loading = this._loading.asReadonly();
   public readonly loadingMore = this._loadingMore.asReadonly();
   public readonly total = this._total.asReadonly();
@@ -184,7 +190,17 @@ export class MemoryStateService {
   }
 
   public setScopeFilter(value: MemoryScopeFilter): void {
+    if (value === this._scopeFilter()) return;
     this._scopeFilter.set(value);
+    this.invalidateStats();
+  }
+
+  /** Clear cached stats so the next workspace or scope never displays stale counts. */
+  public invalidateStats(): void {
+    this.statsReqSeq++;
+    this._stats.set(null);
+    this._statsStatus.set('idle');
+    this.statsContext = null;
   }
 
   /** Current workspace root (null when no workspace is open). */
@@ -445,23 +461,38 @@ export class MemoryStateService {
   public async loadStats(): Promise<void> {
     const scoped = this.resolveScopedWorkspaceRoot();
     if (!scoped.ok) {
+      this.statsReqSeq++;
+      this._stats.set(null);
+      this._statsStatus.set('error');
+      this.statsContext = null;
       this._error.set(scoped.error);
       return;
     }
     const seq = ++this.statsReqSeq;
+    const scopedRoot = scoped.workspaceRoot ?? null;
+    const context = JSON.stringify([scoped.scope, scopedRoot]);
+    if (this.statsContext !== context) {
+      this._stats.set(null);
+      this.statsContext = context;
+    }
+    this._statsStatus.set('loading');
     this._error.set(null);
     try {
-      const scopedRoot = scoped.workspaceRoot ?? null;
       // `scope` must go with it: in `'all'` mode `scopedRoot` is null, and null
       // on its own means "global/unscoped rows only" to the backend, not "every
       // workspace" — which silently zeroed the codeIndex tile.
       const stats = await this.rpcService.stats(scopedRoot, scoped.scope);
       if (seq !== this.statsReqSeq) return;
       this._stats.set(stats);
+      this._statsStatus.set('loaded');
+      this.statsContext = context;
     } catch (err) {
-      // degradation-audit: reported - shown to the user through _error; the
-      // stats strip keeps its previous counts. A stale response is dropped.
+      // degradation-audit: reported - shown to the user through _error; stale
+      // counts are cleared and statsStatus is set to 'error'. A stale response is dropped.
       if (seq !== this.statsReqSeq) return;
+      this._stats.set(null);
+      this._statsStatus.set('error');
+      this.statsContext = null;
       this._error.set(failureMessage('stats', err));
     }
   }

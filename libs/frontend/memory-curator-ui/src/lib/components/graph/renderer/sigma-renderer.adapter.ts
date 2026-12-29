@@ -3,7 +3,14 @@ import forceAtlas2 from 'graphology-layout-forceatlas2';
 import FA2Layout from 'graphology-layout-forceatlas2/worker';
 import Sigma from 'sigma';
 import type { GraphModel, RenderEdge, RenderNode } from '../model/graph.types';
+import {
+  edgeAppearance,
+  nodeAppearance,
+  sameIds,
+  type GraphAppearanceState,
+} from './graph-appearance';
 import type {
+  GraphFocusOptions,
   GraphRendererEvents,
   GraphRendererPort,
 } from './graph-renderer.port';
@@ -11,8 +18,6 @@ import type {
 export const SIGMA_ADAPTER_MARKER = 'ptah-sigma-adapter';
 
 type Point = { x: number; y: number };
-type NodeBase = { label: string; size: number; color: string };
-type EdgeBase = { size: number; color: string; source: string; target: string };
 
 function startPosition(id: string): Point {
   let hash = 2166136261;
@@ -22,15 +27,37 @@ function startPosition(id: string): Point {
   return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
 }
 
+function hexToRgb(hex: string): string | null {
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return null;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `${r}, ${g}, ${b}`;
+}
+
 function edgeColor(edge: RenderEdge): string {
-  const rgb =
+  const fallbackRgb =
     edge.kind === 'semantic'
-      ? '105, 179, 236'
+      ? '130, 196, 248'
       : edge.kind === 'subject'
         ? '244, 178, 85'
-        : '147, 171, 192';
-  return `rgba(${rgb}, ${Math.max(0, Math.min(1, edge.opacity))})`;
+        : '183, 188, 198';
+  const rgb = (edge.color ? hexToRgb(edge.color) : null) ?? fallbackRgb;
+  const alpha = Math.max(0.5, Math.min(1, edge.opacity));
+  return `rgba(${rgb}, ${alpha})`;
 }
+
+/** Pointer travel (px) after which a press on the canvas counts as a drag. */
+const DRAG_THRESHOLD_PX = 4;
+/** Minimum time between two layout progress events while ForceAtlas2 runs. */
+const LAYOUT_PROGRESS_INTERVAL_MS = 250;
+/** How long ForceAtlas2 runs before it stops and the camera fits the result. */
+const LAYOUT_DURATION_MS = 4000;
+/** Duration of an animated camera move (fit, pan to a node, zoom control). */
+const CAMERA_ANIMATION_MS = 300;
+/** Margin (px) inside the visible canvas that a revealed node must keep. */
+const REVEAL_MARGIN_PX = 48;
 
 class SigmaRenderer implements GraphRendererPort {
   private readonly graph = new Graph({ multi: true });
@@ -42,16 +69,29 @@ class SigmaRenderer implements GraphRendererPort {
     keyof GraphRendererEvents,
     Set<(payload: never) => void>
   >();
-  private readonly nodeBase = new Map<string, NodeBase>();
-  private readonly edgeBase = new Map<string, EdgeBase>();
   private readonly sigmaCleanup: Array<() => void> = [];
-  private selected = new Set<string>();
-  private highlighted: ReadonlySet<string> | null = null;
-  private labelsVisible = false;
+  private appearance: GraphAppearanceState = {
+    selected: new Set<string>(),
+    highlighted: null,
+    labelsVisible: false,
+  };
   private frozen = false;
   private reducedMotion = false;
   private destroyed = false;
   private hasModel = false;
+  private cachedPositions: ReadonlyMap<string, Point> | null = null;
+  /** Set only by a user gesture: wheel, drag, pinch or the zoom controls. */
+  private userMovedCamera = false;
+  /** A pan to a node since the last fit: the layout end must not undo it. */
+  private focusedSinceFit = false;
+  private pointerStart: { id: number; x: number; y: number } | null = null;
+  private lastObservedSize: { width: number; height: number } | null = null;
+  private resizeRafId: number | null = null;
+  private trailingResizeRafId: number | null = null;
+  private stopWatchingPixelRatio: (() => void) | null = null;
+  private refreshQueued = false;
+  private layoutsRun = 0;
+  private lastLayoutProgressAt = 0;
 
   public mount(
     container: HTMLElement,
@@ -61,7 +101,16 @@ class SigmaRenderer implements GraphRendererPort {
     this.reducedMotion = options.reducedMotion;
     container.dataset['renderer'] = SIGMA_ADAPTER_MARKER;
     const sigma = new Sigma(this.graph, container, {
-      settings: { allowInvalidContainer: true },
+      // Labels stay on: the reducer gives a label only to the selected and
+      // hovered nodes unless "Show labels" is on, so no settings toggle (and
+      // no extra full refresh) is needed when the selection changes.
+      settings: { allowInvalidContainer: true, renderLabels: true },
+      nodeReducer: (key, data, _attributes, state) =>
+        nodeAppearance(key, data, this.appearance, state.isHovered),
+      edgeReducer: (key, data) => {
+        const [source, target] = this.graph.extremities(key);
+        return edgeAppearance(source, target, data, this.appearance);
+      },
     });
     this.sigma = sigma;
     const clickNode = ({
@@ -79,51 +128,148 @@ class SigmaRenderer implements GraphRendererPort {
           (original.shiftKey || original.ctrlKey || original.metaKey),
       });
     };
-    const enterNode = ({ node }: { node: string }) =>
-      this.emit('nodeHover', { id: node });
+    const enterNode = ({ node }: { node: string }) => {
+      if (this.graph.hasNode(node)) {
+        const pos = sigma.graphToViewport({
+          x: this.graph.getNodeAttribute(node, 'x') as number,
+          y: this.graph.getNodeAttribute(node, 'y') as number,
+        });
+        this.emit('nodeHover', { id: node, x: pos.x, y: pos.y });
+      } else {
+        this.emit('nodeHover', { id: node });
+      }
+    };
     const leaveNode = () => this.emit('nodeHover', { id: null });
     const clickStage = () => this.emit('stageClick', undefined);
+    // A camera update alone does not tell who moved the camera (layout, fit,
+    // pan to a node, a gesture), so it only reports the new viewport.
     const viewportChange = () => this.emit('viewportChange', undefined);
+    const afterRender = () => {
+      if (!this.layout?.isRunning()) return;
+      const now = performance.now();
+      if (now - this.lastLayoutProgressAt < LAYOUT_PROGRESS_INTERVAL_MS) return;
+      this.lastLayoutProgressAt = now;
+      // Layout progress: positions moved, so listeners (the minimap) re-read them.
+      this.cachedPositions = null;
+      this.emit('layoutState', { running: true });
+    };
+    const onWheel = () => {
+      this.userMovedCamera = true;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      this.pointerStart = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+      };
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      const start = this.pointerStart;
+      if (!start) return;
+      if (event.buttons === 0) {
+        this.pointerStart = null;
+        return;
+      }
+      if (
+        Math.hypot(event.clientX - start.x, event.clientY - start.y) >=
+        DRAG_THRESHOLD_PX
+      ) {
+        this.userMovedCamera = true;
+        this.pointerStart = null;
+      }
+    };
+    const onPointerEnd = () => {
+      this.pointerStart = null;
+    };
     sigma.on('clickNode', clickNode);
     sigma.on('enterNode', enterNode);
     sigma.on('leaveNode', leaveNode);
     sigma.on('clickStage', clickStage);
+    sigma.on('afterRender', afterRender);
     sigma.getCamera().on('updated', viewportChange);
+    container.addEventListener('wheel', onWheel, { passive: true });
+    container.addEventListener('pointerdown', onPointerDown, { passive: true });
+    container.addEventListener('pointermove', onPointerMove, { passive: true });
+    container.addEventListener('pointerup', onPointerEnd, { passive: true });
+    container.addEventListener('pointercancel', onPointerEnd, {
+      passive: true,
+    });
     this.sigmaCleanup.push(
       () => sigma.off('clickNode', clickNode),
       () => sigma.off('enterNode', enterNode),
       () => sigma.off('leaveNode', leaveNode),
       () => sigma.off('clickStage', clickStage),
+      () => sigma.off('afterRender', afterRender),
       () => sigma.getCamera().off('updated', viewportChange),
+      () => container.removeEventListener('wheel', onWheel),
+      () => container.removeEventListener('pointerdown', onPointerDown),
+      () => container.removeEventListener('pointermove', onPointerMove),
+      () => container.removeEventListener('pointerup', onPointerEnd),
+      () => container.removeEventListener('pointercancel', onPointerEnd),
     );
-    this.observer = new ResizeObserver(() => this.resize());
+    this.lastObservedSize = {
+      width: Math.round(container.clientWidth),
+      height: Math.round(container.clientHeight),
+    };
+    this.observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      const width = Math.round(rect?.width ?? container.clientWidth);
+      const height = Math.round(rect?.height ?? container.clientHeight);
+      if (
+        this.lastObservedSize &&
+        width === this.lastObservedSize.width &&
+        height === this.lastObservedSize.height
+      ) {
+        return;
+      }
+      this.lastObservedSize = { width, height };
+      this.scheduleResize();
+    });
     this.observer.observe(container);
-    sigma.setSettings({ renderLabels: false });
+    this.watchPixelRatio();
   }
 
   public setModel(model: GraphModel): void {
     if (this.destroyed) return;
-    this.stopLayout();
     const incomingNodes = new Set(model.nodes.map((node) => node.id));
     const incomingEdges = new Set(model.edges.map((edge) => edge.id));
-    for (const id of this.graph.edges())
-      if (!incomingEdges.has(id)) this.graph.dropEdge(id);
-    for (const id of this.graph.nodes())
-      if (!incomingNodes.has(id)) this.graph.dropNode(id);
-    for (const id of this.nodeBase.keys())
-      if (!incomingNodes.has(id)) this.nodeBase.delete(id);
-    for (const id of this.edgeBase.keys())
-      if (!incomingEdges.has(id)) this.edgeBase.delete(id);
-    for (const node of model.nodes) this.upsertNode(node);
+    let topologyChanged = !this.hasModel;
+    for (const id of this.graph.edges()) {
+      if (!incomingEdges.has(id)) {
+        this.graph.dropEdge(id);
+        topologyChanged = true;
+      }
+    }
+    for (const id of this.graph.nodes()) {
+      if (!incomingNodes.has(id)) {
+        this.graph.dropNode(id);
+        topologyChanged = true;
+      }
+    }
+    for (const node of model.nodes) {
+      if (!this.graph.hasNode(node.id)) topologyChanged = true;
+      this.upsertNode(node);
+    }
     for (const edge of model.edges) {
       if (!incomingNodes.has(edge.source) || !incomingNodes.has(edge.target))
         continue;
+      if (
+        !this.graph.hasEdge(edge.id) ||
+        this.graph.source(edge.id) !== edge.source ||
+        this.graph.target(edge.id) !== edge.target
+      ) {
+        topologyChanged = true;
+      }
       this.upsertEdge(edge);
     }
     this.hasModel = true;
-    this.applyAppearance();
-    if (!this.frozen && this.graph.order > 0) this.startLayout();
-    this.sigma?.scheduleRender();
+    this.cachedPositions = null;
+    // No explicit refresh: Sigma listens to the graph events of the upserts
+    // above and schedules one render for the next frame.
+    if (topologyChanged) {
+      this.stopLayout();
+      if (!this.frozen && this.graph.order > 0) this.startLayout();
+    }
     this.emit('viewportChange', undefined);
   }
 
@@ -134,11 +280,6 @@ class SigmaRenderer implements GraphRendererPort {
           y: this.graph.getNodeAttribute(node.id, 'y') as number,
         }
       : startPosition(node.id);
-    this.nodeBase.set(node.id, {
-      label: node.label,
-      size: node.size,
-      color: node.color,
-    });
     const attributes = {
       ...point,
       size: node.size,
@@ -157,7 +298,6 @@ class SigmaRenderer implements GraphRendererPort {
       size: Math.max(0.5, edge.weight * 2),
       color: edgeColor(edge),
     };
-    this.edgeBase.set(edge.id, base);
     if (
       this.graph.hasEdge(edge.id) &&
       (this.graph.source(edge.id) !== edge.source ||
@@ -177,46 +317,34 @@ class SigmaRenderer implements GraphRendererPort {
   }
 
   public setSelection(ids: readonly string[]): void {
-    this.selected = new Set(ids);
-    this.applyAppearance();
+    const selected = new Set(ids);
+    if (sameIds(selected, this.appearance.selected)) return;
+    this.appearance = { ...this.appearance, selected };
+    this.requestRefresh();
   }
   public setHighlight(ids: ReadonlySet<string> | null): void {
-    this.highlighted = ids;
-    this.applyAppearance();
+    if (sameIds(ids, this.appearance.highlighted)) return;
+    this.appearance = { ...this.appearance, highlighted: ids };
+    this.requestRefresh();
   }
   public setLabelsVisible(on: boolean): void {
-    this.labelsVisible = on;
-    this.applyAppearance();
+    if (on === this.appearance.labelsVisible) return;
+    this.appearance = { ...this.appearance, labelsVisible: on };
+    this.requestRefresh();
   }
 
-  private applyAppearance(): void {
-    for (const [id, base] of this.nodeBase) {
-      if (!this.graph.hasNode(id)) continue;
-      const selected = this.selected.has(id);
-      const dimmed =
-        this.highlighted !== null && !this.highlighted.has(id) && !selected;
-      const color = dimmed ? '#56616d' : base.color;
-      this.graph.mergeNodeAttributes(id, {
-        color,
-        size: selected ? base.size * 1.35 : base.size,
-        label: this.labelsVisible || selected ? base.label : '',
-      });
-    }
-    for (const [id, base] of this.edgeBase) {
-      if (!this.graph.hasEdge(id)) continue;
-      const dimmed =
-        this.highlighted !== null &&
-        !this.highlighted.has(base.source) &&
-        !this.highlighted.has(base.target);
-      this.graph.mergeEdgeAttributes(id, {
-        color: dimmed ? 'rgba(86, 97, 109, 0.12)' : base.color,
-        size: base.size,
-      });
-    }
-    this.sigma?.setSettings({
-      renderLabels: this.labelsVisible || this.selected.size > 0,
+  /**
+   * Re-runs the reducers once for all appearance changes made in the same
+   * task (the canvas sets selection, highlight and labels from separate
+   * effects), and renders on the next frame.
+   */
+  private requestRefresh(): void {
+    if (this.refreshQueued || !this.sigma) return;
+    this.refreshQueued = true;
+    queueMicrotask(() => {
+      this.refreshQueued = false;
+      if (!this.destroyed) this.sigma?.refresh({ schedule: true });
     });
-    this.sigma?.scheduleRender();
   }
 
   public setFrozen(on: boolean): void {
@@ -231,14 +359,21 @@ class SigmaRenderer implements GraphRendererPort {
 
   private startLayout(): void {
     this.stopLayout();
+    this.cachedPositions = null;
+    // A pan from an earlier selection must not stop the fit of this layout; a
+    // pan made while it runs sets the flag again.
+    this.focusedSinceFit = false;
     if (this.reducedMotion) {
       this.emit('layoutState', { running: true });
       forceAtlas2.assign(this.graph, {
         iterations: 80,
         settings: forceAtlas2.inferSettings(this.graph),
       });
-      this.sigma?.scheduleRender();
+      this.cachedPositions = null;
       this.emit('layoutState', { running: false });
+      // The first layout needs no fit (the default camera frames the whole
+      // graph) and no extra full refresh before the first draw.
+      if (this.layoutsRun++ > 0) this.fitAfterLayout();
       this.emit('viewportChange', undefined);
       return;
     }
@@ -247,7 +382,24 @@ class SigmaRenderer implements GraphRendererPort {
     });
     this.layout.start();
     this.emit('layoutState', { running: true });
-    this.stopTimer = setTimeout(() => this.stopLayout(), 4000);
+    this.stopTimer = setTimeout(() => {
+      this.stopLayout();
+      this.fitAfterLayout();
+    }, LAYOUT_DURATION_MS);
+  }
+
+  /**
+   * The layout ends: fit the final node extent, unless the user moved the
+   * camera or panned to a node since the last fit. Sigma re-normalizes on
+   * every layout frame, but the last frame may not be rendered yet, so render
+   * first, as a resize does.
+   */
+  private fitAfterLayout(): void {
+    if (this.destroyed || !this.sigma || !this.hasModel || !this.graph.order)
+      return;
+    if (this.userMovedCamera || this.focusedSinceFit) return;
+    this.sigma.refresh();
+    this.applyFit(!this.reducedMotion);
   }
 
   private stopLayout(): void {
@@ -255,13 +407,20 @@ class SigmaRenderer implements GraphRendererPort {
     this.stopTimer = null;
     if (this.layout?.isRunning()) {
       this.layout.stop();
+      this.cachedPositions = null;
       this.emit('layoutState', { running: false });
       this.emit('viewportChange', undefined);
     }
   }
 
   public fit(): void {
+    this.userMovedCamera = false;
+    this.applyFit(!this.reducedMotion);
+  }
+
+  private applyFit(animate: boolean): void {
     if (!this.sigma || !this.graph.order) return;
+    this.focusedSinceFit = false;
     const points = [...this.positions().values()].map(
       (point) => this.sigma?.graphToFramedGraph(point) ?? point,
     );
@@ -275,35 +434,90 @@ class SigmaRenderer implements GraphRendererPort {
         Math.max(...xs) - Math.min(...xs),
         Math.max(...ys) - Math.min(...ys),
       ) * 1.25;
-    this.moveCamera({ x, y, ratio });
+    this.moveCamera({ x, y, ratio }, animate);
   }
 
   public zoom(delta: 1 | -1): void {
     if (!this.sigma) return;
+    this.userMovedCamera = true;
     const ratio =
       this.sigma.getCamera().getState().ratio * (delta === 1 ? 0.8 : 1.25);
     this.moveCamera({ ratio });
   }
 
-  public focus(id: string): void {
-    if (!this.sigma || !this.graph.hasNode(id)) return;
-    const point = this.sigma.graphToFramedGraph({
+  /**
+   * Pans to a node and centres it in the part of the canvas that a right-side
+   * panel does not cover. Not a user camera move: a later resize still
+   * re-fits, but the fit at the layout end does not undo the pan.
+   */
+  public focus(id: string, options: GraphFocusOptions = {}): void {
+    const sigma = this.sigma;
+    if (!sigma || !this.graph.hasNode(id)) return;
+    const node = {
       x: this.graph.getNodeAttribute(id, 'x') as number,
       y: this.graph.getNodeAttribute(id, 'y') as number,
-    });
-    this.moveCamera(point);
+    };
+    const { width, height } = sigma.getDimensions();
+    const inset =
+      width > 0 ? Math.min(Math.max(0, options.rightInset ?? 0), width / 2) : 0;
+    if (options.onlyIfHidden) {
+      const at = sigma.graphToViewport(node);
+      const margin = Math.min(
+        REVEAL_MARGIN_PX,
+        (width - inset) / 4,
+        height / 4,
+      );
+      if (
+        at.x >= margin &&
+        at.x <= width - inset - margin &&
+        at.y >= margin &&
+        at.y <= height - margin
+      )
+        return;
+    }
+    const point = sigma.graphToFramedGraph(node);
+    if (inset > 0) {
+      // Framed offset of half the inset at the current zoom and angle: the
+      // camera centre moves right by it, so the node sits left of centre.
+      const centre = sigma.viewportToFramedGraph({
+        x: width / 2,
+        y: height / 2,
+      });
+      const shifted = sigma.viewportToFramedGraph({
+        x: width / 2 + inset / 2,
+        y: height / 2,
+      });
+      point.x += shifted.x - centre.x;
+      point.y += shifted.y - centre.y;
+    }
+    this.focusedSinceFit = true;
+    this.moveCamera({ x: point.x, y: point.y });
   }
 
   private moveCamera(
     state: Partial<{ x: number; y: number; ratio: number }>,
+    animate = !this.reducedMotion,
   ): void {
     const camera = this.sigma?.getCamera();
     if (!camera) return;
-    if (this.reducedMotion) camera.setState(state);
-    else void camera.animate(state, { duration: 300 });
+    if (!animate || this.reducedMotion) {
+      // setState does not stop a running camera animation, whose next frames
+      // would overwrite this state (Sigma Camera.runAnimation).
+      camera.cancelAnimation();
+      camera.setState(state);
+      return;
+    }
+    void Promise.resolve(
+      camera.animate(state, { duration: CAMERA_ANIMATION_MS }),
+    ).catch(
+      () => undefined, // degradation-audit: an animation replaced by a newer one is not an error
+    );
   }
 
   public positions(): ReadonlyMap<string, Point> {
+    if (this.cachedPositions && !this.layout?.isRunning()) {
+      return this.cachedPositions;
+    }
     const points = new Map<string, Point>();
     this.graph.forEachNode((id, attributes) =>
       points.set(id, {
@@ -311,6 +525,9 @@ class SigmaRenderer implements GraphRendererPort {
         y: attributes['y'] as number,
       }),
     );
+    if (!this.layout?.isRunning()) {
+      this.cachedPositions = points;
+    }
     return points;
   }
 
@@ -357,22 +574,97 @@ class SigmaRenderer implements GraphRendererPort {
   }
 
   public resize(): void {
-    this.sigma?.resize();
+    this.cancelResizeFrames();
+    this.performResize(true);
+  }
+
+  /**
+   * Leading frame: resize at once so the canvas is never stretched or blank.
+   * Trailing frame: one frame after the last size change, resize again
+   * (forced) and re-fit, so the camera fits the size that settled and not an
+   * intermediate one (window resize, then a side panel that docks).
+   */
+  private scheduleResize(): void {
+    if (typeof requestAnimationFrame !== 'function') {
+      this.performResize(true);
+      return;
+    }
+    if (this.resizeRafId !== null) return;
+    this.resizeRafId = requestAnimationFrame(() => {
+      this.resizeRafId = null;
+      this.performResize(false);
+      if (this.trailingResizeRafId !== null) {
+        cancelAnimationFrame(this.trailingResizeRafId);
+      }
+      this.trailingResizeRafId = requestAnimationFrame(() => {
+        this.trailingResizeRafId = null;
+        this.performResize(true);
+      });
+    });
+  }
+
+  /**
+   * A change of the device pixel ratio (the window moves to another display,
+   * the display scale or the page zoom changes) does not change the CSS size,
+   * so no resize observer fires. Sigma reads the ratio on every render but
+   * resizes the canvas only on a size change, so the picture would be drawn
+   * at the wrong scale. Force a resize when the ratio changes.
+   */
+  private watchPixelRatio(): void {
+    this.stopWatchingPixelRatio?.();
+    this.stopWatchingPixelRatio = null;
+    if (this.destroyed || typeof matchMedia !== 'function') return;
+    const query = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    const onChange = (): void => {
+      this.watchPixelRatio();
+      this.performResize(true);
+    };
+    query.addEventListener('change', onChange);
+    this.stopWatchingPixelRatio = () =>
+      query.removeEventListener('change', onChange);
+  }
+
+  private cancelResizeFrames(): void {
+    if (typeof cancelAnimationFrame !== 'function') return;
+    if (this.resizeRafId !== null) cancelAnimationFrame(this.resizeRafId);
+    if (this.trailingResizeRafId !== null) {
+      cancelAnimationFrame(this.trailingResizeRafId);
+    }
+    this.resizeRafId = null;
+    this.trailingResizeRafId = null;
+  }
+
+  private performResize(force: boolean): void {
+    if (this.destroyed || !this.sigma) return;
+    this.sigma.resize(force);
+    // Render first, so the normalization that the fit reads is up to date.
+    this.sigma.refresh();
+    if (!this.userMovedCamera && this.hasModel && this.graph.order > 0) {
+      this.applyFit(false);
+    }
+    if (this.layout?.isRunning()) {
+      this.cachedPositions = null;
+      this.emit('layoutState', { running: true });
+    }
     this.emit('viewportChange', undefined);
   }
 
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.cancelResizeFrames();
     this.stopLayout();
     this.layout?.kill();
     this.layout = null;
     this.observer?.disconnect();
     this.observer = null;
+    this.stopWatchingPixelRatio?.();
+    this.stopWatchingPixelRatio = null;
     for (const cleanup of this.sigmaCleanup) cleanup();
     this.sigmaCleanup.length = 0;
     this.sigma?.kill();
     this.sigma = null;
+    this.cachedPositions = null;
     this.listeners.clear();
   }
 }

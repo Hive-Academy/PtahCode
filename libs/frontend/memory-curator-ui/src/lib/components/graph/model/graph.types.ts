@@ -1,4 +1,9 @@
-import type { MemoryGraphEdgeKind, MemoryGraphNodeWire, MemoryKindWire, MemoryTierWire } from '@ptah-extension/shared';
+import type {
+  MemoryGraphEdgeKind,
+  MemoryGraphNodeWire,
+  MemoryKindWire,
+  MemoryTierWire,
+} from '@ptah-extension/shared';
 
 export interface MemoryGraphFilters {
   readonly tiers: readonly MemoryTierWire[];
@@ -28,6 +33,8 @@ export interface GraphPalette {
   readonly session: readonly string[];
   readonly cluster: readonly string[];
   readonly fallback: string;
+  readonly edges?: Readonly<Record<MemoryGraphEdgeKind, string>>;
+  readonly edgeFloor?: number;
 }
 
 export interface RenderNode {
@@ -49,6 +56,7 @@ export interface RenderEdge {
   readonly weight: number;
   readonly dash: 'solid' | 'dashed' | 'dotted';
   readonly opacity: number;
+  readonly color?: string;
 }
 
 export interface GraphModel {
