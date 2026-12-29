@@ -51,8 +51,10 @@ import {
   TabManagerService,
   TabSessionBinding,
   CommandCenterSendLockService,
+  chatDelegateFirstModeFor,
   commandCenterPersonaFor,
   commandCenterSessionRoleFor,
+  sessionPersonaFor,
   type QueuedFollowUpRef,
   resolveTabModel,
   resolveTabEffort,
@@ -975,9 +977,8 @@ export class MessageSenderService {
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
       const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
-      const systemPrompt = activeTab
-        ? commandCenterPersonaFor(activeTab)
-        : undefined;
+      const systemPrompt = activeTab ? sessionPersonaFor(activeTab) : undefined;
+      const delegateFirst = activeTab && chatDelegateFirstModeFor(activeTab);
       const abortSignal = this.wireAbortDispatch(activeTabId);
       const folderKey = this.folderUnavailable.key(activeTabId);
       const narration = this.narration.stamp(
@@ -989,6 +990,7 @@ export class MessageSenderService {
         'chat:start',
         {
           ...(sessionRole ? { sessionRole } : {}),
+          ...(delegateFirst ? { delegateFirst } : {}),
           ...this.questionCardsField(activeTab),
           ...this.promptFields(
             content,
@@ -1203,8 +1205,9 @@ export class MessageSenderService {
     const folderKey = this.folderUnavailable.key(tabId);
     const effectiveModel = this.modelForTab(tab);
     const effectiveEffort = this.resolveEffort(options?.effort, tab);
-    const systemPrompt = tab && commandCenterPersonaFor(tab);
+    const systemPrompt = tab && sessionPersonaFor(tab);
     const sessionRole = tab && commandCenterSessionRoleFor(tab);
+    const delegateFirst = tab && chatDelegateFirstModeFor(tab);
     const images = options?.images;
     const narration = this.narration.stampQueued(
       clientMessageId,
@@ -1214,6 +1217,7 @@ export class MessageSenderService {
     );
     const result = await this.claudeRpcService.call('chat:continue', {
       ...(sessionRole ? { sessionRole } : {}),
+      ...(delegateFirst ? { delegateFirst } : {}),
       ...this.questionCardsField(tab),
       ...this.promptFields(content, narration.apply(content), tab, options),
       sessionId,
@@ -1512,9 +1516,8 @@ export class MessageSenderService {
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
       const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
-      const systemPrompt = activeTab
-        ? commandCenterPersonaFor(activeTab)
-        : undefined;
+      const systemPrompt = activeTab ? sessionPersonaFor(activeTab) : undefined;
+      const delegateFirst = activeTab && chatDelegateFirstModeFor(activeTab);
       const narration = this.narration.stamp(
         activeTabId,
         content,
@@ -1524,6 +1527,7 @@ export class MessageSenderService {
         'chat:continue',
         {
           ...(sessionRole ? { sessionRole } : {}),
+          ...(delegateFirst ? { delegateFirst } : {}),
           ...this.questionCardsField(activeTab),
           ...this.promptFields(
             content,

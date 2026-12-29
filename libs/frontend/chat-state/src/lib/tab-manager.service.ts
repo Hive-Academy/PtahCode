@@ -1505,7 +1505,11 @@ export class TabManagerService {
             ? { commandCenterHandsOn: true }
             : {}),
         }
-      : {};
+      : !sourceTab?.agentOrigin &&
+          !sourceTab?.isChildSession &&
+          typeof sourceTab?.delegateFirst === 'boolean'
+        ? { delegateFirst: sourceTab.delegateFirst }
+        : {};
     // The backend keeps the wizard's page-only questions on the successor, so
     // the tab must keep the wizard workflow and mount the project page.
     const workflow: Partial<TabState> =
@@ -1803,6 +1807,8 @@ export class TabManagerService {
       claudeSessionId: null,
       handoffFrom: undefined,
       providerId: undefined,
+      delegateFirst: undefined,
+      isChildSession: undefined,
       name: 'New Chat',
       title: 'New Chat',
       titleOrigin: 'default',
@@ -2442,6 +2448,29 @@ export class TabManagerService {
     this.updateTabInternal(tabId, {
       commandCenterHandsOn: enabled,
       commandCenterRolePending: false,
+    });
+  }
+
+  /** Set the per-tab Delegate first switch for an ordinary chat tab. */
+  setDelegateFirst(tabId: string, enabled: boolean): void {
+    const located = this.findTabByIdAcrossWorkspaces(tabId);
+    if (!located) return;
+    const { tab } = located;
+    if (
+      validCommandCenterOrigin(tab.commandCenterOrigin) ||
+      tab.agentOrigin != null ||
+      tab.isChildSession === true
+    ) {
+      return;
+    }
+    this.updateTabInternal(tabId, { delegateFirst: enabled });
+  }
+
+  /** Mark a tab as backed by a child/agent session and clear any chat-only delegateFirst flag. */
+  setChildSession(tabId: string, isChild: boolean): void {
+    this.updateTabInternal(tabId, {
+      isChildSession: isChild ? true : undefined,
+      ...(isChild ? { delegateFirst: undefined } : {}),
     });
   }
 

@@ -1575,6 +1575,53 @@ describe('MessageSenderService', () => {
       await service.send('hello again');
       expect('ptahUiFence' in payloadOf('chat:continue')).toBe(false);
     });
+
+    it('sends delegateFirst and answer-first systemPrompt when tab.delegateFirst is toggled', async () => {
+      rpcCall.mockResolvedValue({ success: true });
+      tabsSignal.set([makeTab({ id: 'tab-1', delegateFirst: true })]);
+      await service.send('build the feature');
+      const startPayload = payloadOf('chat:start');
+      expect(startPayload['delegateFirst']).toBe('delegate-first');
+      expect(
+        (startPayload['options'] as Record<string, unknown>)['systemPrompt'],
+      ).toContain('ONE short sentence');
+
+      rpcCall.mockClear();
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-X',
+          delegateFirst: false,
+        }),
+      ]);
+      rpcCall.mockImplementation(
+        (method: string): Promise<{ success: boolean; data?: unknown }> =>
+          Promise.resolve(
+            method === 'session:validate'
+              ? { success: true, data: { exists: true } }
+              : { success: true },
+          ),
+      );
+      await service.send('make a quick tweak');
+      const continuePayload = payloadOf('chat:continue');
+      expect(continuePayload['delegateFirst']).toBe('hands-on');
+      expect('systemPrompt' in continuePayload).toBe(false);
+
+      // Child/agent tabs never send chat delegateFirst overrides or persona
+      rpcCall.mockClear();
+      tabsSignal.set([
+        makeTab({
+          id: 'tab-1',
+          claudeSessionId: 'sess-child',
+          isChildSession: true,
+          delegateFirst: false,
+        }),
+      ]);
+      await service.send('child turn');
+      const childContinuePayload = payloadOf('chat:continue');
+      expect('delegateFirst' in childContinuePayload).toBe(false);
+      expect('systemPrompt' in childContinuePayload).toBe(false);
+    });
   });
 
   describe('continueConversation bootstrap-restore race recovery', () => {
@@ -1781,7 +1828,10 @@ describe('MessageSenderService', () => {
         stillDisplayed: true,
       });
       wireAndAbort('tab-1');
-      expect(tabManager.sessionViewOnClose).toHaveBeenCalledWith('tab-1', 'sess-X');
+      expect(tabManager.sessionViewOnClose).toHaveBeenCalledWith(
+        'tab-1',
+        'sess-X',
+      );
       expect(rpcCall).toHaveBeenCalledWith('chat:abort', {
         source: 'tab-close',
         sessionId: 'sess-X',

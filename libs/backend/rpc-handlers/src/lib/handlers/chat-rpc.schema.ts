@@ -71,6 +71,10 @@ const uuidString = (label: string) =>
       message: `${label} must be a UUID v4`,
     });
 
+const DelegateFirstModeSchema = z
+  .enum(['delegate-first', 'hands-on'])
+  .optional();
+
 /**
  * `chat:start` params — `tabId` is required (REQUIRED for new conversations
  * per `ChatStartParams` docs); surface mode and MCP tool profile are optional.
@@ -89,6 +93,7 @@ export const ChatStartParamsSchema = z
     sessionRole: z.literal('command-center').optional(),
     questionCards: z.enum(['page', 'cards']).optional(),
     ptahUiFence: z.boolean().optional(),
+    delegateFirst: DelegateFirstModeSchema,
     accountSelection: ProviderAccountSelectionSchema.optional(),
     clientMessageId: z.string().regex(CLIENT_MESSAGE_ID_PATTERN).optional(),
   })
@@ -134,6 +139,7 @@ export const ChatContinueParamsSchema = z
     sessionRole: z.literal('command-center').optional(),
     questionCards: z.enum(['page', 'cards']).optional(),
     ptahUiFence: z.boolean().optional(),
+    delegateFirst: DelegateFirstModeSchema,
     accountSelection: ProviderAccountSelectionSchema.optional(),
     /** Backend-owned follow-up (TASK_2026_884). */
     queueIntent: z.literal('next-turn').optional(),
@@ -215,6 +221,7 @@ export const ChatResumeParamsSchema = z
     tabId: uuidString('tabId'),
     sessionId: uuidString('sessionId'),
     ptahUiFence: z.boolean().optional(),
+    delegateFirst: DelegateFirstModeSchema,
     sessionRole: z.literal('command-center').optional(),
     questionCards: z.enum(['page', 'cards']).optional(),
     historyBlockOwners: z.literal(true).optional(),
@@ -300,7 +307,9 @@ export const ChatCarryOverParamsSchema = z
         z
           .object({
             role: z.enum(['user', 'assistant']),
-            text: z.string().max(CARRY_OVER_VISIBLE_TURNS_LIMITS.maxCharsPerTurn),
+            text: z
+              .string()
+              .max(CARRY_OVER_VISIBLE_TURNS_LIMITS.maxCharsPerTurn),
           })
           .strict(),
       )

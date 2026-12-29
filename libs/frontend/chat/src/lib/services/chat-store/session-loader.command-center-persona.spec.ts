@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
+  CHAT_DELEGATE_FIRST_PERSONA,
   commandCenterPersonaFor,
   TabManagerService,
 } from '@ptah-extension/chat-state';
@@ -23,16 +24,26 @@ describe('Command Center resume persona', () => {
     claudeSessionId: '00000000-0000-4000-8000-000000000001',
     status: 'loaded',
     name: 'Root',
-    commandCenterOrigin: { workspaceId: '/repo', createdAt: 1, version: 1 as const },
+    commandCenterOrigin: {
+      workspaceId: '/repo',
+      createdAt: 1,
+      version: 1 as const,
+    },
   };
   const plain = { ...marked, id: 'plain', commandCenterOrigin: undefined };
   const handsOn = { ...marked, commandCenterHandsOn: true };
   const setHint = jest.fn();
+  const setDelegateFirst = jest.fn();
+  const setChildSession = jest.fn();
   let selected: typeof marked | typeof plain = marked;
   let sessionRoleEnforced: boolean | undefined;
+  let resumeExtraData: Record<string, unknown> = {};
   const call = jest.fn(async (_method: string, _params: object) => ({
     success: true,
-    data: sessionRoleEnforced === undefined ? {} : { sessionRoleEnforced },
+    data: {
+      ...(sessionRoleEnforced === undefined ? {} : { sessionRoleEnforced }),
+      ...resumeExtraData,
+    },
   }));
   let loader: SessionLoaderService;
 
@@ -40,7 +51,10 @@ describe('Command Center resume persona', () => {
     selected = marked;
     call.mockClear();
     sessionRoleEnforced = undefined;
+    resumeExtraData = {};
     setHint.mockClear();
+    setDelegateFirst.mockClear();
+    setChildSession.mockClear();
     TestBed.configureTestingModule({
       providers: [
         SessionLoaderService,
@@ -56,6 +70,8 @@ describe('Command Center resume persona', () => {
           provide: TabManagerService,
           useValue: {
             setCommandCenterRoleUnenforced: setHint,
+            setDelegateFirst,
+            setChildSession,
             pendingSessionLoad: signal(null),
             clearPendingSessionLoad: jest.fn(),
             activeTabSessionId: signal(null),
@@ -108,21 +124,37 @@ describe('Command Center resume persona', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
-  it.each([false, true, undefined])('handles resume enforcement %p', async (enforced) => {
-    sessionRoleEnforced = enforced;
-    await loader.switchSession(SessionId.from(marked.claudeSessionId), { activate: true });
-    if (enforced === undefined) expect(setHint).not.toHaveBeenCalled();
-    else expect(setHint).toHaveBeenCalledWith(marked.id, !enforced);
-  });
+  it.each([false, true, undefined])(
+    'handles resume enforcement %p',
+    async (enforced) => {
+      sessionRoleEnforced = enforced;
+      await loader.switchSession(SessionId.from(marked.claudeSessionId), {
+        activate: true,
+      });
+      if (enforced === undefined) expect(setHint).not.toHaveBeenCalled();
+      else expect(setHint).toHaveBeenCalledWith(marked.id, !enforced);
+    },
+  );
 
-  it.each([true, false])('omits the role for Hands-on or passive resume (activate %p)', async (activate) => {
-    selected = activate ? handsOn : marked;
-    await loader.switchSession(SessionId.from(marked.claudeSessionId), { activate });
-    const params = call.mock.calls.find(([method]) => method === 'chat:resume')?.[1];
-    expect(params).not.toHaveProperty('sessionRole');
-    if (activate) expect(params).toHaveProperty('systemPrompt', commandCenterPersonaFor(handsOn));
-    else expect(params).not.toHaveProperty('systemPrompt');
-  });
+  it.each([true, false])(
+    'omits the role for Hands-on or passive resume (activate %p)',
+    async (activate) => {
+      selected = activate ? handsOn : marked;
+      await loader.switchSession(SessionId.from(marked.claudeSessionId), {
+        activate,
+      });
+      const params = call.mock.calls.find(
+        ([method]) => method === 'chat:resume',
+      )?.[1];
+      expect(params).not.toHaveProperty('sessionRole');
+      if (activate)
+        expect(params).toHaveProperty(
+          'systemPrompt',
+          commandCenterPersonaFor(handsOn),
+        );
+      else expect(params).not.toHaveProperty('systemPrompt');
+    },
+  );
 
   it('sends persona for activated marked resume and omits it for unmarked resume', async () => {
     await loader.switchSession(
@@ -131,7 +163,10 @@ describe('Command Center resume persona', () => {
     );
     expect(call).toHaveBeenCalledWith(
       'chat:resume',
-      expect.objectContaining({ systemPrompt: commandCenterPersonaFor(marked), sessionRole: 'command-center' }),
+      expect.objectContaining({
+        systemPrompt: commandCenterPersonaFor(marked),
+        sessionRole: 'command-center',
+      }),
       expect.anything(),
     );
     selected = plain;
@@ -144,5 +179,56 @@ describe('Command Center resume persona', () => {
     );
     expect(resumes[1]?.[1]).not.toHaveProperty('systemPrompt');
     expect(resumes[1]?.[1]).not.toHaveProperty('sessionRole');
+    expect(resumes[1]?.[1]).not.toHaveProperty('delegateFirst');
+  });
+
+  it('sends delegateFirst and answer-first systemPrompt on activated ordinary chat resume when enabled', async () => {
+    selected = { ...plain, delegateFirst: true } as typeof plain & {
+      delegateFirst: boolean;
+    };
+    await loader.switchSession(
+      SessionId.from('00000000-0000-4000-8000-000000000003'),
+      { activate: true },
+    );
+    expect(call).toHaveBeenCalledWith(
+      'chat:resume',
+      expect.objectContaining({
+        delegateFirst: 'delegate-first',
+        systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+      }),
+      expect.anything(),
+    );
+    expect(
+      call.mock.calls.find(([method]) => method === 'chat:resume')?.[1],
+    ).not.toHaveProperty('sessionRole');
+  });
+
+  it('syncs tab delegateFirst when a session is reopened from history and marks child sessions', async () => {
+    selected = plain;
+    resumeExtraData = { success: true, delegateFirst: 'delegate-first' };
+    await loader.switchSession(
+      SessionId.from('00000000-0000-4000-8000-000000000004'),
+    );
+    expect(setDelegateFirst).toHaveBeenCalledWith(plain.id, true);
+    expect(setChildSession).not.toHaveBeenCalled();
+
+    setDelegateFirst.mockClear();
+    resumeExtraData = { success: true, delegateFirst: 'hands-on' };
+    await loader.switchSession(
+      SessionId.from('00000000-0000-4000-8000-000000000005'),
+    );
+    expect(setDelegateFirst).toHaveBeenCalledWith(plain.id, false);
+
+    setDelegateFirst.mockClear();
+    resumeExtraData = {
+      success: true,
+      isChildSession: true,
+      delegateFirst: 'delegate-first',
+    };
+    await loader.switchSession(
+      SessionId.from('00000000-0000-4000-8000-000000000006'),
+    );
+    expect(setChildSession).toHaveBeenCalledWith(plain.id, true);
+    expect(setDelegateFirst).not.toHaveBeenCalled();
   });
 });

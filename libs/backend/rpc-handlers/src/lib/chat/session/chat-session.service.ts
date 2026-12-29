@@ -229,6 +229,7 @@ interface AutoResumePreflight extends MainSessionAccountSelection {
   questionCards?: ChatContinueParams['questionCards'];
   mcpToolProfile?: ChatContinueParams['mcpToolProfile'];
   ptahUiFence?: ChatContinueParams['ptahUiFence'];
+  delegateFirst?: ChatContinueParams['delegateFirst'];
   /** Attachments for a Codex resume turn. Claude resume does not receive them. */
   files?: ChatContinueParams['files'];
   images?: ChatContinueParams['images'];
@@ -737,6 +738,23 @@ export class ChatSessionService {
     return (requested === 'page') !== (record.config?.questionCards === 'page');
   }
 
+  /**
+   * True when an ordinary chat turn asks for a different delegate-first
+   * persona state than the live query was built with.
+   */
+  private needsDelegateFirstPromptRestart(
+    sessionId: SessionId,
+    params: AutoResumePreflight,
+  ): boolean {
+    if (params.delegateFirst === undefined || params.sessionRole) return false;
+    const record = this.handoffLifecycle?.find(sessionId);
+    if (!record) return false;
+    return (
+      (record.config?.systemPrompt ?? undefined) !==
+      (params.systemPrompt ?? undefined)
+    );
+  }
+
   private readonly pendingLineage = new Map<
     string,
     {
@@ -888,7 +906,7 @@ export class ChatSessionService {
     @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
     private readonly delegateFirst?: Pick<
       DelegateFirstService,
-      'begin' | 'inherit'
+      'begin' | 'inherit' | 'setMode' | 'sessionState'
     >,
     @inject(PLATFORM_TOKENS.SPACE_STATE_SERVICE, { isOptional: true })
     private readonly spaceState?: SpaceStateService,
@@ -1823,7 +1841,11 @@ export class ChatSessionService {
         beforeDispatch: () => {
           // Here, not earlier: a start refused before the launch must keep the
           // record of the session that still lives in this tab.
-          this.delegateFirst?.begin(tabId, 'chat');
+          if (params.delegateFirst && !params.sessionRole) {
+            this.delegateFirst?.begin(tabId, 'chat', params.delegateFirst);
+          } else {
+            this.delegateFirst?.begin(tabId, 'chat');
+          }
           return this.userLanePins?.noteChat(params, launch ? '' : prompt);
         },
         ...(params.surfaceMode || params.mcpToolProfile === 'apps'
@@ -3732,6 +3754,18 @@ export class ChatSessionService {
         }
         return ptahCliResult;
       }
+      const applyAdmittedDelegateFirstMode = () => {
+        if (params.delegateFirst === undefined || params.sessionRole) return;
+        const isChild =
+          this.delegateFirst?.sessionState({ tabId, sessionId })?.kind ===
+            'child' || !!this.sessionChildren?.get(sessionId);
+        if (isChild) return;
+        this.delegateFirst?.setMode(
+          { tabId, sessionId },
+          params.delegateFirst,
+          'chat',
+        );
+      };
       // Backend-owned follow-up (TASK_2026_884): sent while a turn may run, so
       // it is never refused as busy and never interrupts that turn.
       const followUp =
@@ -3944,7 +3978,10 @@ export class ChatSessionService {
         );
       if (slashResult) {
         sent = slashResult.success;
-        if (sent) pin?.accept?.();
+        if (sent) {
+          pin?.accept?.();
+          applyAdmittedDelegateFirstMode();
+        }
         await this.driverLock.abandonDrive(sessionId, driveAttempt);
         if (slashResult.success && slashLineage?.legacy) {
           await this.upgradeLegacyLineage(sessionId, slashLineage.roots);
@@ -4001,6 +4038,7 @@ export class ChatSessionService {
         if (!isSlashCommand) {
           this.admitHostRoutingTurn({ tabId, sessionId, prompt });
         }
+        applyAdmittedDelegateFirstMode();
         // The resumed native turn may have finished while slash routing and
         // prompt context were prepared. A running resume has no clientMessageId,
         // so omit enqueued to retire the pending prompt when the UI re-arms.
@@ -4114,6 +4152,7 @@ export class ChatSessionService {
       if (!isSlashCommand) {
         this.admitHostRoutingTurn({ tabId, sessionId, prompt });
       }
+      applyAdmittedDelegateFirstMode();
       // Only now has the model actually been told about them.
       await injection.commit();
 
@@ -4510,6 +4549,14 @@ export class ChatSessionService {
       let activated = false;
       let activationError: string | undefined;
       let activationErrorCode: ChatResumeResult['activationErrorCode'];
+      const initialDfState = this.delegateFirst?.sessionState({
+        ...(params.tabId ? { tabId: params.tabId } : {}),
+        sessionId,
+      });
+      const isChildSession =
+        initialDfState?.kind === 'child' ||
+        !!this.sessionChildren?.get(sessionId) ||
+        metadata?.isChildSession === true;
       if (params.activate === true && params.tabId) {
         try {
           driveAttempt = await this.driverLock.beginDrive(
@@ -4540,6 +4587,9 @@ export class ChatSessionService {
                 workspacePath: resolvedWorkspacePath,
                 preparationProviderId,
                 systemPrompt: params.systemPrompt,
+                ...(params.delegateFirst
+                  ? { delegateFirst: params.delegateFirst }
+                  : {}),
                 ...(params.sessionRole
                   ? { sessionRole: params.sessionRole }
                   : {}),
@@ -4579,9 +4629,28 @@ export class ChatSessionService {
         } else {
           activated = true;
         }
-        if (activated)
+        if (activated) {
+          if (
+            !isChildSession &&
+            params.delegateFirst !== undefined &&
+            !params.sessionRole
+          ) {
+            this.delegateFirst?.setMode(
+              { tabId: params.tabId, sessionId },
+              params.delegateFirst,
+              'chat',
+            );
+          }
           this.sdkAdapter.activateSessionTab?.(sessionId, params.tabId);
+        }
       }
+
+      const effectiveDelegateFirst = this.delegateFirst?.sessionState({
+        ...(params.tabId ? { tabId: params.tabId } : {}),
+        sessionId,
+      });
+      const effectiveChildSession =
+        isChildSession || effectiveDelegateFirst?.kind === 'child';
 
       // Read after every await above, so a dismiss (or an injection by a
       // concurrent chat:continue) that landed meanwhile is respected.
@@ -4602,6 +4671,10 @@ export class ChatSessionService {
         resumableSubagents,
         cliSessions,
         activated,
+        ...(effectiveDelegateFirst?.mode
+          ? { delegateFirst: effectiveDelegateFirst.mode }
+          : {}),
+        ...(effectiveChildSession ? { isChildSession: true } : {}),
         ...(page ? { historyPage: { olderCursor: page.olderCursor } } : {}),
         ...(params.historyBlockOwners === true
           ? {
@@ -5678,7 +5751,8 @@ export class ChatSessionService {
       live &&
       (!options.deliversFollowUp ||
         ((role === 'unsupported' || role === params.sessionRole) &&
-          !this.needsOtherQuestionCards(sessionId, params.questionCards)) ||
+          !this.needsOtherQuestionCards(sessionId, params.questionCards) &&
+          !this.needsDelegateFirstPromptRestart(sessionId, params)) ||
         !this.canRestartQuery(sessionId))
     ) {
       return { justResumed: false };

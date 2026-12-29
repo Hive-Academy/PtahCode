@@ -79,6 +79,7 @@ import {
 } from '../../../services/message-sender.service';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { PROMPT_CATALOGUE } from '@ptah-extension/chat-ui';
+import { PtahToggleDirective } from '@ptah-extension/ui';
 import { FilePickerService } from '../../../services/file-picker.service';
 import {
   AuthStateService,
@@ -164,6 +165,12 @@ describe('ChatInputComponent', () => {
       status: string;
       claudeSessionId?: string;
       providerId?: string;
+      delegateFirst?: boolean;
+      commandCenterOrigin?: {
+        workspaceId: string;
+        createdAt: number;
+        version: 1;
+      };
       streamingState?: { currentMessageId: string | null } | null;
     }>
   >([]);
@@ -180,6 +187,19 @@ describe('ChatInputComponent', () => {
     tabs: tabsSignal,
     activeTabId: activeTabIdSignal,
     activeTabQueuedContent: signal<string | null>(null),
+    createTab: jest.fn(() => {
+      const id = 'created-tab-1';
+      tabsSignal.update((tabs) => [...tabs, { id, status: 'fresh' }]);
+      activeTabIdSignal.set(id);
+      return id;
+    }),
+    setDelegateFirst: jest.fn((id: string, enabled: boolean) => {
+      tabsSignal.update((tabs) =>
+        tabs.map((tab) =>
+          tab.id === id ? { ...tab, delegateFirst: enabled } : tab,
+        ),
+      );
+    }),
     // Production resolves the Stop-button tab across workspaces, so a canvas
     // tile or a background-workspace tab is found. The fake mirrors the shape
     // (`{ tab, workspacePath }`), reading from the same tabs signal.
@@ -1937,6 +1957,251 @@ describe('ChatInputComponent', () => {
       expect(fixture.componentInstance.currentMessage()).toBe(
         'Draft while folder missing',
       );
+
+      fixture.destroy();
+    });
+  });
+
+  describe('Delegate first per-tab switch', () => {
+    it('renders off by default, toggles per-tab state, creates a tab when fresh, and hides on Command Center tabs', async () => {
+      tabsSignal.set([]);
+      activeTabIdSignal.set(null);
+      mockTabManager.createTab.mockClear();
+      mockTabManager.setDelegateFirst.mockClear();
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [ChatInputComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          { provide: ChatStore, useValue: mockChatStore },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: AutopilotStateService, useValue: mockAutopilotState },
+          { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
+          {
+            provide: FilePickerService,
+            useValue: { ...mockFilePicker, fetchError: signal(null) },
+          },
+          { provide: CommandDiscoveryFacade, useValue: mockCommandDiscovery },
+          { provide: ClaudeRpcService, useValue: mockRpcService },
+          {
+            provide: VSCodeService,
+            useValue: {
+              ...mockVSCodeService,
+              config: () => ({ workspaceRoot: '/ws' }),
+            },
+          },
+          { provide: VoiceInputService, useValue: mockVoiceInput },
+          {
+            provide: CommandCenterSendLockService,
+            useValue: { state: signal(null), isHeld: () => false },
+          },
+          {
+            provide: AuthStateService,
+            useValue: {
+              authMethodLabel: signal(null),
+              loadAuthStatus: jest.fn(),
+            },
+          },
+          { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
+          ComposerCompactStore,
+          PeerSessionSendState,
+        ],
+      })
+        .overrideComponent(ChatInputComponent, {
+          set: {
+            imports: [ComposerTypeToExpandDirective, PtahToggleDirective],
+            providers: [ComposerAttachmentsService, ComposerInputController],
+            schemas: [CUSTOM_ELEMENTS_SCHEMA],
+          },
+        })
+        .compileComponents();
+
+      const fixture = TestBed.createComponent(ChatInputComponent);
+      fixture.detectChanges();
+
+      const root = fixture.nativeElement as HTMLElement;
+      const toggle = (): HTMLInputElement | null =>
+        root.querySelector<HTMLInputElement>(
+          '[data-testid="composer-delegate-first-toggle"]',
+        );
+
+      expect(
+        root.querySelector('[data-testid="composer-delegate-first-switch"]')
+          ?.textContent,
+      ).toContain('Delegate first');
+      expect(toggle()?.getAttribute('role')).toBe('switch');
+      expect(toggle()?.checked).toBe(false);
+
+      // Toggling on a fresh chat creates a tab and sets delegateFirst = true
+      toggle()?.click();
+      fixture.detectChanges();
+      expect(mockTabManager.createTab).toHaveBeenCalledTimes(1);
+      expect(mockTabManager.setDelegateFirst).toHaveBeenCalledWith(
+        'created-tab-1',
+        true,
+      );
+      expect(toggle()?.checked).toBe(true);
+
+      // Switching to another tab shows that tab's independent switch state (off)
+      tabsSignal.update((tabs) => [
+        ...tabs,
+        { id: 'tab-2', status: 'loaded', delegateFirst: false },
+      ]);
+      activeTabIdSignal.set('tab-2');
+      fixture.detectChanges();
+      expect(toggle()?.checked).toBe(false);
+
+      // Switching to a Command Center tab hides the main-chat switch
+      tabsSignal.update((tabs) => [
+        ...tabs,
+        {
+          id: 'tab-cc',
+          status: 'loaded',
+          commandCenterOrigin: { workspaceId: '/ws', createdAt: 1, version: 1 },
+        },
+      ]);
+      activeTabIdSignal.set('tab-cc');
+      fixture.detectChanges();
+      expect(toggle()).toBeNull();
+
+      // Switching to a child/agent tab hides the switch so it cannot lift child gates
+      tabsSignal.update((tabs) => [
+        ...tabs,
+        {
+          id: 'tab-agent',
+          status: 'loaded',
+          agentOrigin: { parentTabId: 'tab-2', label: 'Child', startedAt: 1 },
+        },
+        {
+          id: 'tab-child',
+          status: 'loaded',
+          isChildSession: true,
+        },
+      ]);
+      activeTabIdSignal.set('tab-agent');
+      fixture.detectChanges();
+      expect(toggle()).toBeNull();
+      activeTabIdSignal.set('tab-child');
+      fixture.detectChanges();
+      expect(toggle()).toBeNull();
+
+      fixture.destroy();
+    });
+
+    it('disables the switch with a Claude-only tooltip for non-SDK providers and states the limit when provider is unknown', async () => {
+      const activeProviderId = signal<string | null>(null);
+      tabsSignal.set([
+        { id: 'tab-unknown', status: 'loaded', claudeSessionId: 'sess-1' },
+      ]);
+      activeTabIdSignal.set('tab-unknown');
+      mockTabManager.setDelegateFirst.mockClear();
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [ChatInputComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          { provide: ChatStore, useValue: mockChatStore },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: AutopilotStateService, useValue: mockAutopilotState },
+          { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
+          {
+            provide: FilePickerService,
+            useValue: { ...mockFilePicker, fetchError: signal(null) },
+          },
+          { provide: CommandDiscoveryFacade, useValue: mockCommandDiscovery },
+          { provide: ClaudeRpcService, useValue: mockRpcService },
+          {
+            provide: VSCodeService,
+            useValue: {
+              ...mockVSCodeService,
+              config: () => ({ workspaceRoot: '/ws' }),
+            },
+          },
+          { provide: VoiceInputService, useValue: mockVoiceInput },
+          {
+            provide: CommandCenterSendLockService,
+            useValue: { state: signal(null), isHeld: () => false },
+          },
+          {
+            provide: AuthStateService,
+            useValue: {
+              authMethodLabel: signal(null),
+              activeProviderId,
+              loadAuthStatus: jest.fn(),
+            },
+          },
+          { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
+          ComposerCompactStore,
+          PeerSessionSendState,
+        ],
+      })
+        .overrideComponent(ChatInputComponent, {
+          set: {
+            imports: [ComposerTypeToExpandDirective, PtahToggleDirective],
+            providers: [ComposerAttachmentsService, ComposerInputController],
+            schemas: [CUSTOM_ELEMENTS_SCHEMA],
+          },
+        })
+        .compileComponents();
+
+      const fixture = TestBed.createComponent(ChatInputComponent);
+      fixture.detectChanges();
+
+      const root = fixture.nativeElement as HTMLElement;
+      const toggle = (): HTMLInputElement | null =>
+        root.querySelector<HTMLInputElement>(
+          '[data-testid="composer-delegate-first-toggle"]',
+        );
+      const label = (): HTMLLabelElement | null =>
+        root.querySelector<HTMLLabelElement>(
+          '[data-testid="composer-delegate-first-switch"]',
+        );
+
+      // Unknown provider on a loaded session: enabled, tooltip states the Claude limit
+      expect(toggle()?.disabled).toBe(false);
+      expect(label()?.getAttribute('title')).toContain('Claude sessions');
+
+      // Known non-SDK providers (Codex, provider-session, ptah-cli): disabled with Claude-only tooltip
+      for (const providerId of [
+        'openai-codex',
+        'antigravity-cli',
+        'ptah-cli',
+      ]) {
+        tabsSignal.set([
+          {
+            id: `tab-${providerId}`,
+            status: 'loaded',
+            claudeSessionId: 'sess-2',
+            providerId,
+          },
+        ]);
+        activeTabIdSignal.set(`tab-${providerId}`);
+        fixture.detectChanges();
+        expect(toggle()?.disabled).toBe(true);
+        expect(label()?.getAttribute('title')).toContain('Claude sessions');
+      }
+
+      // Known Claude SDK provider: enabled
+      tabsSignal.set([
+        {
+          id: 'tab-claude',
+          status: 'loaded',
+          claudeSessionId: 'sess-3',
+          providerId: 'claude-cli',
+        },
+      ]);
+      activeTabIdSignal.set('tab-claude');
+      fixture.detectChanges();
+      expect(toggle()?.disabled).toBe(false);
+
+      // Fresh draft inherits activeProviderId when known
+      tabsSignal.set([]);
+      activeTabIdSignal.set(null);
+      activeProviderId.set('openai-codex');
+      fixture.detectChanges();
+      expect(toggle()?.disabled).toBe(true);
 
       fixture.destroy();
     });

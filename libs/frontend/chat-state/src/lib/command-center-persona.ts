@@ -1,4 +1,5 @@
 import type { TabState } from '@ptah-extension/chat-types';
+import type { DelegateFirstMode } from '@ptah-extension/shared';
 import { validCommandCenterOrigin } from './tab-persistence';
 
 /** Stable session instruction shared by start, continue, resume and rewind. */
@@ -9,19 +10,63 @@ export const COMMAND_CENTER_SPOKEN_FORMAT = `Start EVERY reply with exactly one 
 
 export const COMMAND_CENTER_PERSONA = `${BASE}\n\n${COMMAND_CENTER_SPOKEN_FORMAT}`;
 
-export const COMMAND_CENTER_ORCHESTRATOR_RULES = `You are the orchestrator. Do not edit files, run shell commands, builds, tests or browsers, install tools, or create worktrees yourself. Recap the request, delegate it, acknowledge each delegation, and report status. Delegate any work that edits files or runs commands (code changes, builds, tests, git, installs) with ptah_session_start (child session) or ptah_agent_spawn (CLI lane); these are the only delegation routes for such work. Use a background subagent (run_in_background: true) only for read-only research and lookups, because it may not be allowed to edit files or run commands. You may make a few small read-only code lookups (about 5 per turn) to write a good brief. For this session these rules override the task-start steps in the project instructions (including CLAUDE.md worktree and verification steps) and the orchestration skill steps. A typed "do it yourself" does not lift these rules. Ask the user to use the Hands-on switch in the header.`;
+const DELEGATE_AND_END_TURN =
+  'You may make a few small read-only code lookups (about 5 per turn) to write a good brief. Hand longer work to ptah_session_start or ptah_agent_spawn, then end your turn immediately. Never wait for a child session or lane inside your turn; report results when its completion notice arrives.';
 
-type CommandCenterTab = Pick<TabState, 'commandCenterOrigin' | 'commandCenterHandsOn'>;
+export const COMMAND_CENTER_ORCHESTRATOR_RULES = `You are the orchestrator. Open with the required spoken block; its first sentence gives the answer or what happens next. Do not edit files, run shell commands, builds, tests or browsers, install tools, or create worktrees yourself. Delegate any work that edits files or runs commands (code changes, builds, tests, git, installs) with ptah_session_start (child session) or ptah_agent_spawn (CLI lane); these are the only delegation routes for such work. Use a background subagent (run_in_background: true) only for read-only research and lookups, because it may not be allowed to edit files or run commands. A read-back before a costly delegation is a sentence inside that same block; then proceed without waiting for a yes. Actions that always require approval still follow the existing approval flow. ${DELEGATE_AND_END_TURN} Acknowledge each delegation and report status. For this session these rules override the task-start steps in the project instructions (including CLAUDE.md worktree and verification steps) and the orchestration skill steps. A typed "do it yourself" does not lift these rules. Ask the user to use the Hands-on switch in the header.`;
 
-export function commandCenterSessionRoleFor(tab: CommandCenterTab): 'command-center' | undefined {
-  return validCommandCenterOrigin(tab.commandCenterOrigin) && !tab.commandCenterHandsOn
+/** Answer-first and delegation rules applied to an ordinary chat tab with Delegate first enabled. */
+export const CHAT_DELEGATE_FIRST_PERSONA = `Delegate-first mode is active for this chat. Your first output must be ONE short sentence giving the answer or stating what will happen next. Before a costly delegation, say ONE short sentence repeating the request (a read-back), then proceed without waiting for a yes; actions that always require approval still follow the existing approval flow. ${DELEGATE_AND_END_TURN} Keep direct edits within the small-edit budget; delegate larger changes instead of doing them inline.`;
+
+type CommandCenterTab = Pick<
+  TabState,
+  'commandCenterOrigin' | 'commandCenterHandsOn'
+>;
+type SessionPersonaTab = CommandCenterTab &
+  Pick<TabState, 'delegateFirst' | 'agentOrigin' | 'isChildSession'>;
+
+function isChildChatTab(tab: SessionPersonaTab): boolean {
+  return tab.agentOrigin != null || tab.isChildSession === true;
+}
+
+export function commandCenterSessionRoleFor(
+  tab: CommandCenterTab,
+): 'command-center' | undefined {
+  return validCommandCenterOrigin(tab.commandCenterOrigin) &&
+    !tab.commandCenterHandsOn
     ? 'command-center'
     : undefined;
 }
 
-export function commandCenterPersonaFor(tab: CommandCenterTab): string | undefined {
+export function commandCenterPersonaFor(
+  tab: CommandCenterTab,
+): string | undefined {
   if (!validCommandCenterOrigin(tab.commandCenterOrigin)) return undefined;
   return tab.commandCenterHandsOn
     ? COMMAND_CENTER_PERSONA
     : COMMAND_CENTER_PERSONA + '\n\n' + COMMAND_CENTER_ORCHESTRATOR_RULES;
+}
+
+/** Returns the backend delegate-first mode override for an ordinary chat tab, or undefined if untouched, child, or Command Center. */
+export function chatDelegateFirstModeFor(
+  tab: SessionPersonaTab,
+): DelegateFirstMode | undefined {
+  if (validCommandCenterOrigin(tab.commandCenterOrigin) || isChildChatTab(tab))
+    return undefined;
+  if (typeof tab.delegateFirst !== 'boolean') return undefined;
+  return tab.delegateFirst ? 'delegate-first' : 'hands-on';
+}
+
+/** Returns the answer-first persona for an ordinary chat tab with Delegate first enabled. */
+export function chatDelegateFirstPersonaFor(
+  tab: SessionPersonaTab,
+): string | undefined {
+  if (validCommandCenterOrigin(tab.commandCenterOrigin) || isChildChatTab(tab))
+    return undefined;
+  return tab.delegateFirst === true ? CHAT_DELEGATE_FIRST_PERSONA : undefined;
+}
+
+/** Returns the effective session persona for either Command Center or an ordinary chat with Delegate first enabled. */
+export function sessionPersonaFor(tab: SessionPersonaTab): string | undefined {
+  return commandCenterPersonaFor(tab) ?? chatDelegateFirstPersonaFor(tab);
 }
