@@ -3,6 +3,7 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import {
   ClaudeRpcService,
   ProvidersSettingsStateService,
+  VSCodeService,
 } from '@ptah-extension/core';
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
@@ -72,18 +73,27 @@ describe('PerformanceRoutingSettingComponent', () => {
       .mockResolvedValueOnce(rpcSuccess({ success: true, value: true }))
       .mockResolvedValueOnce(rpcSuccess({ success: true }))
       .mockImplementationOnce(
-        () => new Promise<typeof result>((resolve) => {
-          finishRead = resolve;
-        }),
+        () =>
+          new Promise<typeof result>((resolve) => {
+            finishRead = resolve;
+          }),
       );
     await create();
 
     toggle()?.click();
     await settle();
     expect(call).toHaveBeenNthCalledWith(
-      2, 'settings:set', { key: KEY, value: false }, OPTIONS,
+      2,
+      'settings:set',
+      { key: KEY, value: false },
+      OPTIONS,
     );
-    expect(call).toHaveBeenNthCalledWith(3, 'settings:get', { key: KEY }, OPTIONS);
+    expect(call).toHaveBeenNthCalledWith(
+      3,
+      'settings:get',
+      { key: KEY },
+      OPTIONS,
+    );
     expect(toggle()?.checked).toBe(true);
     expect(toggle()?.getAttribute('aria-disabled')).toBe('true');
 
@@ -105,32 +115,53 @@ describe('PerformanceRoutingSettingComponent', () => {
     await settle();
 
     expect(call).toHaveBeenNthCalledWith(
-      4, 'settings:set', { key: KEY, value: true }, OPTIONS,
+      4,
+      'settings:set',
+      { key: KEY, value: true },
+      OPTIONS,
     );
-    expect(call).toHaveBeenNthCalledWith(5, 'settings:get', { key: KEY }, OPTIONS);
+    expect(call).toHaveBeenNthCalledWith(
+      5,
+      'settings:get',
+      { key: KEY },
+      OPTIONS,
+    );
     expect(toggle()?.checked).toBe(true);
   });
 
   it.each([
     { reply: rpcError('write refused'), scenario: 'is rejected' },
-    { reply: rpcSuccess({ success: true }), scenario: 'is acknowledged without persisting' },
-  ])('keeps the read-back value when the write $scenario', async ({ reply }) => {
-    call
-      .mockResolvedValueOnce(rpcSuccess({ success: true, value: true }))
-      .mockResolvedValueOnce(reply)
-      .mockResolvedValueOnce(rpcSuccess({ success: true, value: true }));
-    await create();
+    {
+      reply: rpcSuccess({ success: true }),
+      scenario: 'is acknowledged without persisting',
+    },
+  ])(
+    'keeps the read-back value when the write $scenario',
+    async ({ reply }) => {
+      call
+        .mockResolvedValueOnce(rpcSuccess({ success: true, value: true }))
+        .mockResolvedValueOnce(reply)
+        .mockResolvedValueOnce(rpcSuccess({ success: true, value: true }));
+      await create();
 
-    toggle()?.click();
-    await settle();
+      toggle()?.click();
+      await settle();
 
-    expect(call).toHaveBeenNthCalledWith(3, 'settings:get', { key: KEY }, OPTIONS);
-    expect(toggle()?.checked).toBe(true);
-    expect(TestBed.inject(SettingsSaveFeedbackService).toast()).toMatchObject({
-      tone: 'alert',
-      message: expect.stringContaining('The switch shows the saved value.'),
-    });
-  });
+      expect(call).toHaveBeenNthCalledWith(
+        3,
+        'settings:get',
+        { key: KEY },
+        OPTIONS,
+      );
+      expect(toggle()?.checked).toBe(true);
+      expect(TestBed.inject(SettingsSaveFeedbackService).toast()).toMatchObject(
+        {
+          tone: 'alert',
+          message: expect.stringContaining('The switch shows the saved value.'),
+        },
+      );
+    },
+  );
 
   it('reports a failed read-back and lets the user retry', async () => {
     call
@@ -144,10 +175,26 @@ describe('PerformanceRoutingSettingComponent', () => {
     await settle();
 
     expect(toggle()).toBeNull();
-    expect(root().textContent).toContain('Performance routing could not be read.');
-    expect(TestBed.inject(SettingsSaveFeedbackService).toast()?.tone).toBe('alert');
+    expect(root().textContent).toContain(
+      'Performance routing could not be read.',
+    );
+    expect(TestBed.inject(SettingsSaveFeedbackService).toast()?.tone).toBe(
+      'alert',
+    );
     root().querySelector<HTMLButtonElement>('ptah-alert button')?.click();
     await settle();
     expect(toggle()?.checked).toBe(false);
+  });
+
+  it('sends no read on a paired phone and shows the row without a switch or an error', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'settings:set');
+    await create();
+
+    expect(call).not.toHaveBeenCalled();
+    expect(root().textContent).toContain('Use measured performance');
+    expect(toggle()).toBeNull();
+    expect(root().querySelector('ptah-alert, ptah-skeleton')).toBeNull();
   });
 });

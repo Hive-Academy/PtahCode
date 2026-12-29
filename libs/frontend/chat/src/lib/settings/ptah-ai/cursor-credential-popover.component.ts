@@ -12,7 +12,10 @@ import {
   signal,
 } from '@angular/core';
 import { Eye, EyeOff, LucideAngularModule, X } from 'lucide-angular';
-import { ProvidersSettingsStateService } from '@ptah-extension/core';
+import {
+  ProvidersSettingsStateService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   runDrawerWrite,
   type DrawerWriteOutcome,
@@ -24,6 +27,8 @@ import {
   PtahIconButtonDirective,
   PtahInputDirective,
 } from '@ptah-extension/ui';
+
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 
 const FOCUS =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
@@ -49,6 +54,7 @@ const FOCUS =
   selector: 'ptah-cursor-credential-popover',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     PtahFieldComponent,
     LucideAngularModule,
     PtahBadgeDirective,
@@ -64,6 +70,8 @@ export class CursorCredentialPopoverComponent implements OnDestroy {
   protected readonly EyeIcon = Eye;
   protected readonly EyeOffIcon = EyeOff;
   protected readonly focusRing = FOCUS;
+  // agent:setConfig allows lane preferences remotely, but refuses the cursorApiKey field.
+  protected readonly canChangeKey = !inject(VSCodeService).isRemoteClient;
   private readonly state = inject(ProvidersSettingsStateService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -133,7 +141,7 @@ export class CursorCredentialPopoverComponent implements OnDestroy {
 
   protected async save(): Promise<void> {
     const key = this.key();
-    if (!key.trim() || this.busy()) return;
+    if (!this.canChangeKey || !key.trim() || this.busy()) return;
     this.action.set('save');
     await runDrawerWrite(
       this.state,
@@ -152,13 +160,13 @@ export class CursorCredentialPopoverComponent implements OnDestroy {
 
   /** The confirm replaces "Remove stored key", so focus moves to its Cancel. */
   protected askRemove(): void {
-    if (this.busy()) return;
+    if (!this.canChangeKey || this.busy()) return;
     this.confirmRemove.set(true);
     this.focusAfterRender('cursor-credential-remove-cancel');
   }
 
   protected cancelRemove(): void {
-    if (this.busy()) return;
+    if (!this.canChangeKey || this.busy()) return;
     this.confirmRemove.set(false);
     this.focusAfterRender('cursor-credential-remove');
   }
@@ -182,7 +190,7 @@ export class CursorCredentialPopoverComponent implements OnDestroy {
   }
 
   protected async remove(): Promise<void> {
-    if (this.busy()) return;
+    if (!this.canChangeKey || this.busy()) return;
     this.action.set('remove');
     await runDrawerWrite(
       this.state,
