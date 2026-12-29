@@ -68,15 +68,41 @@ export function listErrorMessage(code?: string): string {
     : 'Could not refresh the bot list. Retry loading bots.';
 }
 
+/** Run failures the host records, keyed by code. The text is never shown raw. */
+const RUN_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
+  HOST_RESTARTED: 'Host restarted while this turn was running.',
+  SESSION_ENDED:
+    'The session ended before this turn finished. Retry the message.',
+  SEND_TIMEOUT: 'The request timed out. Retry the message.',
+  PROVIDER_SESSION_UNAVAILABLE:
+    'The provider session is unavailable. Retry the message.',
+  PROVIDER_SESSION_BUSY: 'The provider session is busy. Retry the message.',
+  PROVIDER_SESSION_RUNTIME_FAILED:
+    'The provider session failed. Retry the message.',
+  PROVIDER_SESSION_RESUME_FAILED:
+    'The provider session could not be resumed. Start a new conversation.',
+  PROVIDER_SESSION_LIMIT:
+    'The provider session limit was reached. Try again later.',
+  PROVIDER_SESSION_UNSUPPORTED_OPTION:
+    'A provider session option is not supported.',
+  TURN_SETTLE_MISSED:
+    'The turn did not report completion. Check the transcript before retrying.',
+};
+
+/**
+ * Message for a recorded run failure. The host stores `CODE: description`,
+ * so only the code is read; unknown codes and free text get the generic line.
+ */
 export function botRunErrorMessage(
   error: string | null | undefined,
 ): string | null {
   if (!error) return null;
-  if (Object.hasOwn(BOT_MESSAGES, error)) {
-    return botErrorMessage(error);
+  const code = error.split(':', 1)[0].trim();
+  if (Object.hasOwn(BOT_MESSAGES, code)) {
+    return botErrorMessage(code);
   }
-  if (error === 'HOST_RESTARTED') {
-    return 'Host restarted while this turn was running.';
+  if (Object.hasOwn(RUN_FAILURE_MESSAGES, code)) {
+    return RUN_FAILURE_MESSAGES[code];
   }
-  return error;
+  return 'The bot run failed. Retry the request.';
 }
