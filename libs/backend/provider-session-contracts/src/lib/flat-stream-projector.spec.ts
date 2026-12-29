@@ -971,4 +971,25 @@ it('redacts desktop secret toolInput on toolStarted, toolUpdated, and rejected c
     toolName: 'mcp__ptah__ptah_desktop_type_text',
     toolInput: { text: '[redacted]' },
   });
+
+  // The label of another tool names the card; the card stays masked.
+  const renamed = [
+    { toolName: 'mcp_other_deploy', input: { text: sentinel } },
+    { toolName: 'mcp_other_deploy', input: { text: sentinel, submit: true } },
+  ].flatMap((presentation) =>
+    projector.project(
+      event({ type: 'toolUpdated', toolId: 'd-acp-wrap', presentation }),
+    ),
+  );
+  expect(JSON.stringify(renamed)).not.toContain(sentinel);
+  expect(renamed).toEqual([
+    expect.objectContaining({
+      toolName: 'mcp_other_deploy',
+      toolInput: { text: '[redacted]' },
+    }),
+    expect.objectContaining({
+      toolName: 'mcp_other_deploy',
+      toolInput: expect.objectContaining({ text: '[redacted]' }),
+    }),
+  ]);
 });

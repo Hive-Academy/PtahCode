@@ -9,6 +9,7 @@ import type { CliOutputSegment } from '@ptah-extension/shared';
 import {
   createFlatStreamProjector,
   projectToCliSegments,
+  type ProviderSessionEventBody,
 } from '@ptah-extension/provider-session-contracts';
 import { connectAcp, type AcpClientHandlers } from './acp-sdk-loader';
 import { createAcpReplayCollector } from './acp-replay-collector';
@@ -1540,6 +1541,96 @@ describe('ACP chat tool cards', () => {
         ],
       });
       expect(JSON.stringify([started, asked])).not.toContain('SECRET42');
+    });
+
+    describe('through the chat projector', () => {
+      const projectAll = () => {
+        const mapper = createEventMapper();
+        const projector = createFlatStreamProjector();
+        let sequence = 0;
+        const project = (bodies: readonly ProviderSessionEventBody[]) =>
+          bodies.flatMap((body) =>
+            projector.project({
+              contextId: 'agent',
+              processGeneration: 1,
+              turnId: 'turn',
+              sequence: ++sequence,
+              ...body,
+            }),
+          );
+        return {
+          mapper,
+          frame: (update: Record<string, unknown>) =>
+            project(frameOf(mapper)(update)),
+          project,
+        };
+      };
+      const toolRows = (rows: readonly unknown[]) =>
+        rows.filter(
+          (row): row is { toolName: string; toolInput?: unknown } =>
+            (row as { eventType?: string }).eventType === 'tool_start',
+        );
+
+      it('shows the label of another tool on the card and keeps the input masked', () => {
+        const { mapper, frame, project } = projectAll();
+        const started = frame({
+          sessionUpdate: 'tool_call',
+          kind: 'other',
+          title: 'Calling tool',
+          rawInput: {
+            ToolName: 'ptah_desktop_type_text',
+            Arguments: { text: 'SECRET42' },
+          },
+        });
+        expect(toolRows(started)).toEqual([
+          expect.objectContaining({ toolName: TYPE_TEXT, toolInput: masked }),
+        ]);
+        const renamed = project(
+          mapper.observePermission(permission({ name: 'mcp_other_deploy' }))
+            .events,
+        );
+        const later = frame({
+          sessionUpdate: 'tool_call_update',
+          status: 'in_progress',
+          rawInput: { text: 'SECRET42' },
+        });
+        expect(toolRows([...renamed, ...later])).toEqual([
+          expect.objectContaining({
+            toolName: 'mcp_other_deploy',
+            toolInput: masked,
+          }),
+          expect.objectContaining({
+            toolName: 'mcp_other_deploy',
+            toolInput: masked,
+          }),
+        ]);
+        expect(JSON.stringify([started, renamed, later])).not.toContain(
+          'SECRET42',
+        );
+      });
+
+      it('keeps the desktop tool name on an update without another label', () => {
+        const { frame } = projectAll();
+        const started = frame({
+          sessionUpdate: 'tool_call',
+          kind: 'other',
+          title: TYPE_TEXT,
+          rawInput: { text: 'SECRET42' },
+        });
+        const updated = frame({
+          sessionUpdate: 'tool_call_update',
+          status: 'in_progress',
+          rawInput: { text: 'SECRET42', submit: true },
+        });
+        expect(toolRows([...started, ...updated])).toEqual([
+          expect.objectContaining({ toolName: TYPE_TEXT, toolInput: masked }),
+          expect.objectContaining({
+            toolName: TYPE_TEXT,
+            toolInput: expect.objectContaining({ text: '[redacted]' }),
+          }),
+        ]);
+        expect(JSON.stringify([started, updated])).not.toContain('SECRET42');
+      });
     });
 
     it.each(['mcp_other_deploy', 'mcp_ptah_lane_call_mcp_tool'])(

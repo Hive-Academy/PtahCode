@@ -54,7 +54,8 @@ export function projectToCliSegments(
             type: 'tool-call',
             content: '',
             toolCallId: event.toolId,
-            toolName: desktopCanonicalName,
+            // A label of another tool names the operation; the input stays masked.
+            toolName: event.presentation?.toolName ?? desktopCanonicalName,
             toolArgs: safeStringify(safeInput),
             toolInput: safeInput as Record<string, unknown>,
           },

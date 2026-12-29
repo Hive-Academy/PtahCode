@@ -75,6 +75,8 @@ interface TurnState {
   >;
   /** The message each open tool started in; a steer can rotate the root before the result. */
   readonly toolOwners: Map<string, string>;
+  /** Desktop text tool of each masked card. Once masked, a card stays masked. */
+  readonly desktopTools: Map<string, string>;
 }
 
 export function createFlatStreamProjector(
@@ -104,6 +106,7 @@ export function createFlatStreamProjector(
         thinkingItemId: undefined,
         toolStarts: new Map(),
         toolOwners: new Map(),
+        desktopTools: new Map(),
       };
       if (parent) children.set(parent, state);
       else turn = state;
@@ -250,10 +253,9 @@ export function createFlatStreamProjector(
           : isDesktopSecretTool(event.toolName)
             ? event.toolName
             : undefined;
-        const toolName =
-          desktopCanonicalName ??
-          event.presentation?.toolName ??
-          event.toolName;
+        // The event names the operation, also a label of another tool; the
+        // input of a desktop text tool stays masked.
+        const toolName = event.presentation?.toolName ?? event.toolName;
         const rawInput = event.presentation
           ? event.presentation.input
           : event.input;
@@ -291,6 +293,8 @@ export function createFlatStreamProjector(
         };
         if (event.presentation || event.isTaskTool)
           state.toolStarts.set(event.toolId, start);
+        if (desktopCanonicalName)
+          state.desktopTools.set(event.toolId, desktopCanonicalName);
         state.toolOwners.set(event.toolId, state.messageId);
         out.push(start);
         if (event.isTaskTool)
@@ -306,16 +310,17 @@ export function createFlatStreamProjector(
         return out;
       }
       case 'toolUpdated': {
-        const { toolStarts } = turnFor(event);
+        const { toolStarts, desktopTools } = turnFor(event);
         const start = toolStarts.get(event.toolId);
         if (!start || !event.presentation) return [];
         const desktopCanonicalName = isDesktopSecretTool(
           event.presentation.toolName,
         )
           ? event.presentation.toolName
-          : isDesktopSecretTool(start.toolName)
-            ? start.toolName
-            : undefined;
+          : (desktopTools.get(event.toolId) ??
+            (isDesktopSecretTool(start.toolName) ? start.toolName : undefined));
+        if (desktopCanonicalName)
+          desktopTools.set(event.toolId, desktopCanonicalName);
         const safeInput = desktopCanonicalName
           ? (redactDesktopToolInput(
               desktopCanonicalName,
@@ -329,9 +334,10 @@ export function createFlatStreamProjector(
               ),
             );
         // Replace the full presentation while preserving card identity and order.
+        // The event names the operation; a masked card keeps its masked input.
         const updated = {
           ...start,
-          toolName: desktopCanonicalName ?? event.presentation.toolName,
+          toolName: event.presentation.toolName,
           toolInput: safeInput,
         };
         toolStarts.set(event.toolId, updated);
@@ -346,6 +352,7 @@ export function createFlatStreamProjector(
         const task = state.toolStarts.get(event.toolId)?.isTaskTool;
         state.toolStarts.delete(event.toolId);
         state.toolOwners.delete(event.toolId);
+        state.desktopTools.delete(event.toolId);
         const child = children.get(event.toolId);
         if (child) {
           children.delete(event.toolId);
@@ -446,6 +453,7 @@ export function createFlatStreamProjector(
         }
         state.toolStarts.clear();
         state.toolOwners.clear();
+        state.desktopTools.clear();
         if (state.completed) return [];
         if (!state.started && event.status !== 'failed') return [];
         // A failed turn with no output yet: the message it opens says why,

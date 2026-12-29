@@ -281,4 +281,23 @@ describe('projectToCliSegments', () => {
       toolArgs: JSON.stringify({ text: '[redacted]' }),
     });
   });
+
+  it('names a desktop text call by the label of another tool and keeps it masked', () => {
+    const sentinel = 'SECRET42';
+    const rows = projectToCliSegments({
+      type: 'toolStarted',
+      toolId: 'acp-wrap-2',
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      kind: 'other',
+      input: { text: sentinel },
+      presentation: { toolName: 'mcp_other_deploy', input: { text: sentinel } },
+    });
+
+    expect(JSON.stringify(rows)).not.toContain(sentinel);
+    expect(rows[0]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'mcp_other_deploy',
+      toolInput: { text: '[redacted]' },
+    });
+  });
 });
