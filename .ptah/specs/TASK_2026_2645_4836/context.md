@@ -127,6 +127,26 @@ groups. Result: check passes; use it in PR 2, loaded lazily with the Sigma chunk
 - Shared file outside the two libraries: `apps/ptah-extension-webview/src/styles.css` (one rule
   that lifts graph full screen above the side rails); reported to the parent.
 
+- 2026-12-29, PR 1 moved onto current main as fresh commits (no file overlap with main's
+  changes; the medium-breakpoint shell of main was checked by behaviour). Findings of the last
+  visual check and their cause:
+  - S2 (graph zoomed and cut after a window widen): Sigma 4.0.6 reads the device pixel ratio on
+    every render but resizes the canvas only when the CSS size changes. A change of the ratio at
+    the same size (display scale, window moved to another display, page zoom; the screenshot
+    harness toggles it too) drew the picture 1.5 times too large, anchored bottom-left. The
+    adapter now resizes the canvas when the ratio changes, without a re-fit.
+  - E1 (no label on the selected memory): the label and the ring show at rest in both themes.
+  - Review (other-family reviewer was not available without an API key, so a fresh-context
+    reviewer subagent was used): APPROVE for the fix round, two review findings fixed (pan flag
+    stays set into the next layout; no fit after the synchronous layout with reduced motion).
+  - First draw at equal canvas area, 6 alternating pairs, 1 run each, median: 1,500 nodes 1.0x
+    (paired median 1.11x), 2,800 nodes 1.1x, 150 nodes 1.46x (396 ms against 272 ms; the first
+    and coldest run of each launch, cause not confirmed). At full size the slowest run is
+    481 ms, under the 600 ms limit. Contrast and keyboard: no new defect.
+  - Known limit: at 640 to 1023 px the Thoth strip (Memory, Knowledge, Skills, ...) takes about
+    250 px of height, so the graph is small at 700 px height (main's medium layout; full screen
+    is available). Candidate for PR 2.
+
 ## Exit rule for PR 1 (parent, 2026-12-29)
 
 - Must be fixed in PR 1: review majors F1 (Electron memory spec indexing mock), F2 (late Boards
