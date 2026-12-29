@@ -98,7 +98,10 @@ const REFUSAL_MESSAGES: Readonly<
     tone: 'error',
     text: 'The code indexer is not ready yet. Open a workspace folder and try again.',
   },
-  'no-workspace': { tone: 'error', text: 'Open a workspace folder to index it.' },
+  'no-workspace': {
+    tone: 'error',
+    text: 'Open a workspace folder to index it.',
+  },
   'setup-failed': {
     tone: 'error',
     text: 'Could not start indexing. See the logs.',
@@ -123,6 +126,10 @@ const INDEXING_FAILED_MESSAGE: IndexingActionMessage = {
 const PAUSE_FAILED_MESSAGE: IndexingActionMessage = {
   tone: 'error',
   text: 'Could not pause indexing. See the logs.',
+};
+const DISMISS_FAILED_MESSAGE: IndexingActionMessage = {
+  tone: 'error',
+  text: 'Could not dismiss the notice. See the logs.',
 };
 const CANCEL_FAILED_MESSAGE: IndexingActionMessage = {
   tone: 'error',
@@ -560,9 +567,26 @@ export class WorkspaceIndexingService implements MessageHandler {
     }
   }
 
+  /**
+   * Dismisses the out-of-date notice. Host-only: a remote client is refused.
+   * A refusal or a transport failure becomes `actionMessage`. Never rejects.
+   */
   async dismissStale(workspaceRoot: string): Promise<void> {
-    await this.rpc.call('indexing:dismissStale', { workspaceRoot });
-    await this.loadStatus(workspaceRoot);
+    this.actionGeneration++;
+    this._actionMessage.set(null);
+    try {
+      const result = await this.rpc.call('indexing:dismissStale', {
+        workspaceRoot,
+      });
+      if (!result.isSuccess()) {
+        this._actionMessage.set(DISMISS_FAILED_MESSAGE);
+        return;
+      }
+      await this.loadStatus(workspaceRoot);
+    } catch (error: unknown) {
+      console.warn('[workspace-indexing] dismissStale failed', error);
+      this._actionMessage.set(DISMISS_FAILED_MESSAGE);
+    }
   }
 
   async acknowledgeDisclosure(workspaceRoot: string): Promise<void> {
