@@ -194,16 +194,17 @@ export async function* streamCodexChatTurn(
   let lastResult: CodexChatResult | undefined;
   let countedCompletedTurn = false;
   let turnSettled = false;
-  const settleTurn = () => {
-    if (turnSettled || terminalStatus === undefined) return;
+  let pendingTurnEnded: SdkAdapterTurnEndedEvent | undefined;
+  const settleTurn = (status = terminalStatus) => {
+    if (turnSettled || status === undefined) return;
     turnSettled = true;
     // The turn's stable correlation id, read while the turn is still open so a
     // second source of the same turn can dedupe on it (TASK_2026_2378 D11).
     // `0` when a host fake supplies no registry method.
     const turnRevision = deps.turnState.openTurn?.(session.id) ?? 0;
     const terminalReason =
-      terminalStatus === 'completed' ? 'completed' : 'aborted_streaming';
-    if (terminalStatus === 'failed') {
+      status === 'completed' ? 'completed' : 'aborted_streaming';
+    if (status === 'failed') {
       deps.turnState.recordFailure(session.id, {
         error: 'unknown',
         terminalReason: null,
@@ -224,18 +225,21 @@ export async function* streamCodexChatTurn(
       return settled;
     }
     const settled = deps.turnState.settleTurn(session.id, terminalReason);
-    deps.turnLifecycle?.turnEnded({
+    if (!deps.turnLifecycle) return settled;
+    const ended: SdkAdapterTurnEndedEvent = {
       sessionId: session.id,
       cwd: session.profile.cwd,
       lastAssistantMessage: lastResult?.text ?? null,
-      // Native children are drained inside the turn itself; nothing is still
-      // pending at the settlement point, and Codex has no session crons.
+      // Published after native children finish or the bounded drain closes.
+      // Codex has no session crons.
       backgroundTasks: [],
       sessionCrons: [],
       terminalReason,
       turnRevision,
       timestamp: Date.now(),
-    });
+    };
+    if (status === 'completed') pendingTurnEnded = ended;
+    else deps.turnLifecycle?.turnEnded(ended);
     return settled;
   };
   let exhausted = false;
@@ -792,6 +796,11 @@ export async function* streamCodexChatTurn(
       session.blocked = false;
       session.pendingInterrupt = false;
       session.stopRequested = false;
+      if (pendingTurnEnded) {
+        const ended = pendingTurnEnded;
+        pendingTurnEnded = undefined;
+        deps.turnLifecycle?.turnEnded(ended);
+      }
       deps.onIdle(session);
     };
     // Re-checked: the session can start closing during the time write.
@@ -946,8 +955,9 @@ async function drainInterruptedTurn(
   events: AsyncIterator<CodexRuntimeEvent>,
   projection: CodexChatEvents,
   deps: CodexChatTurnDependencies,
-  settleTurn: () =>
-    ReturnType<SessionTurnStateRegistry['settleTurn']> | undefined,
+  settleTurn: (
+    status?: CodexChatResult['status'],
+  ) => ReturnType<SessionTurnStateRegistry['settleTurn']> | undefined,
   publishStats: (result: CodexChatResult) => Promise<void>,
   observeUsage: (event: CodexRuntimeEvent) => void,
 ): Promise<void> {
@@ -983,6 +993,7 @@ async function drainInterruptedTurn(
             text: '',
             ...(next.value.usage ? { usage: next.value.usage } : {}),
           });
+          settleTurn('interrupted');
           if (next.value.status === 'failed') await deps.close(session);
           return;
         }
