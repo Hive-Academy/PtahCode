@@ -418,6 +418,7 @@ export function makeHarness(
       mcpStatus?: unknown;
       container?: DependencyContainer | null;
       router?: unknown;
+      coalescer?: unknown;
     } = {},
   ) =>
     new SessionSpawnerService(
@@ -458,6 +459,7 @@ export function makeHarness(
             setChildLimit: jest.fn().mockResolvedValue('written'),
           }
         : options.metadataStore) as never,
+      ('coalescer' in overrides ? overrides.coalescer : null) as never,
     );
   const scope = containerWith(host);
   const spawner = build({ container: scope });
@@ -1790,8 +1792,42 @@ describe('SessionSpawnerService.start — guards in order', () => {
 
       expect(
         await h.spawner.dismissFailedStart(ROOT, result.childSessionId),
+      ).toEqual({
+        kind: 'not-dismissable',
+      });
+      expect(h.spawner.listStartup(ROOT).rows).toHaveLength(1);
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('refuses to dismiss a failed start that still has an orphan quietCarry note', async () => {
+    const h = makeHarness();
+    try {
+      h.provisioner.create.mockResolvedValueOnce({
+        ok: false,
+        refusal: 'worktree-failed',
+        detail: 'disk full',
+      } as never);
+      const result = await h.spawner.start(h.request());
+      if (result.ok || !result.childSessionId)
+        throw new Error('expected retained start failure');
+
+      h.registry.update(result.childSessionId, {
+        quietCarry: 'Orphan quiet note',
+      });
+      expect(
+        await h.spawner.dismissFailedStart(ROOT, result.childSessionId),
       ).toEqual({ kind: 'not-dismissable' });
       expect(h.spawner.listStartup(ROOT).rows).toHaveLength(1);
+
+      expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
+        { childLabel: 'parser fix', text: 'Orphan quiet note' },
+      ]);
+      expect(
+        await h.spawner.dismissFailedStart(ROOT, result.childSessionId),
+      ).toEqual({ kind: 'dismissed' });
+      expect(h.spawner.listStartup(ROOT).rows).toEqual([]);
     } finally {
       h.spawner.dispose();
     }
@@ -3398,6 +3434,55 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
   });
 
+  it('passes turnRecap, lastRecapAt, and lastParentMessageAt into the subject and clears turnRecap when empty', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.idResolved.notifyAll({
+      tabId: child.childSessionId,
+      realSessionId: CHILD_SDK,
+      timestamp: 1,
+    });
+    h.phases.set(CHILD_SDK, 'idle');
+
+    // Turn 1 settles with a recap at timestamp 1000.
+    h.turnEnded(CHILD_SDK, {
+      lastAssistantMessage: '<!-- spoken: omitted -->\n  turn one recap  ',
+      timestamp: 1000,
+    });
+    await flush();
+
+    const subject1 = h.notifier.signalSessionChild.mock
+      .calls[0][0] as SessionChildCompletionSubject;
+    expect(subject1.turnRecap).toBe('turn one recap');
+    expect(subject1.lastRecap).toBe('turn one recap');
+    expect(subject1.lastRecapAt).toBe(new Date(1000).toISOString());
+    expect(subject1.lastParentMessageAt).toBeUndefined();
+
+    // Parent sends a message, setting lastParentMessageAt.
+    await h.spawner.send({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+      message: 'follow up',
+      mode: 'queue',
+    });
+    const sentAt = h.registry.get(child.childSessionId)?.lastParentMessageAt;
+    expect(sentAt).toEqual(expect.any(String));
+
+    // Turn 2 settles with an empty recap (only spoken block / whitespace).
+    h.turnEnded(CHILD_SDK, {
+      lastAssistantMessage: '<!-- spoken: omitted -->\n   ',
+      timestamp: 2000,
+    });
+    await flush();
+
+    const subject2 = h.notifier.signalSessionChild.mock
+      .calls[1][0] as SessionChildCompletionSubject;
+    expect(subject2.turnRecap).toBeUndefined();
+    expect(subject2.lastRecap).toBe('turn one recap');
+    expect(subject2.lastRecapAt).toBe(new Date(1000).toISOString());
+    expect(subject2.lastParentMessageAt).toBe(sentAt);
+  });
+
   it('keeps the deferred settle after a still-active refusal', async () => {
     const h = makeHarness();
     const { childSessionId } = await h.startChild();
@@ -4258,6 +4343,682 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
     });
   });
 
+  it('records a quiet delivery on lastCompletion without clearing an earlier heldCompletion', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const heldEnvelope: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 1,
+      verdict: 'delivered',
+      text: 'turn 1 held',
+    };
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: false,
+      reason: 'parent-session-not-active',
+      envelope: heldEnvelope,
+    } as SessionChildCompletionDelivery);
+
+    h.turnEnded(child.childSessionId, { timestamp: 1, turnRevision: 1 });
+    await flush();
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion?.envelope,
+    ).toEqual(heldEnvelope);
+
+    const quietEnvelope: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 2,
+      verdict: 'delivered',
+      text: 'turn 2 quiet',
+      cause: 'max-turns',
+    };
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: true,
+      quiet: true,
+      envelope: quietEnvelope,
+    });
+
+    h.turnEnded(child.childSessionId, { timestamp: 2, turnRevision: 2 });
+    await flush();
+
+    const record = h.registry.get(child.childSessionId);
+    expect(record?.lastCompletion).toEqual({
+      turn: 2,
+      verdict: 'delivered',
+      delivered: true,
+      quiet: true,
+      cause: 'max-turns',
+    });
+    expect(record?.heldCompletion?.envelope).toEqual(heldEnvelope);
+  });
+
+  it('stores a quiet heldCompletion when none exists and hands it over via takeQuietCarried or takeHeldCompletions', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const quietEnvelope: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 1,
+      verdict: 'delivered',
+      text: '<agent-lane-completed agent-id="c1" agent="auth-fix" cli="ptah-session" status="completed" verdict="delivered" turn="1">\nNot new, written after the report: Carried paraphrase\n</agent-lane-completed>',
+    };
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: true,
+      quiet: true,
+      envelope: quietEnvelope,
+    });
+
+    h.turnEnded(child.childSessionId, { timestamp: 1, turnRevision: 1 });
+    await flush();
+
+    const record = h.registry.get(child.childSessionId);
+    expect(record?.heldCompletion).toMatchObject({
+      quiet: true,
+      envelope: quietEnvelope,
+    });
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
+      { childLabel: child.label, text: 'Carried paraphrase' },
+    ]);
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion,
+    ).toBeUndefined();
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+      turn: 1,
+      delivered: true,
+      quiet: true,
+    });
+
+    // When taken via takeHeldCompletions instead, quiet: true stays on lastCompletion.
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: true,
+      quiet: true,
+      envelope: { ...quietEnvelope, turn: 2 },
+    });
+    h.turnEnded(child.childSessionId, { timestamp: 2, turnRevision: 2 });
+    await flush();
+    const [handed] = h.spawner.takeHeldCompletions(PARENT);
+    expect(handed.turn).toBe(2);
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+      turn: 2,
+      delivered: true,
+      quiet: true,
+    });
+  });
+
+  it('does not store a quiet heldCompletion when a quiet completion has no recap', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.registry.update(child.childSessionId, { lastRecap: 'Older recap' });
+    const plainQuietEnvelope: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 1,
+      verdict: 'delivered',
+      text: '<agent-lane-completed agent-id="c1" agent="auth-fix" cli="ptah-session" status="completed" verdict="delivered" turn="1">\nLast message: Older recap\n</agent-lane-completed>',
+    };
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: true,
+      quiet: true,
+      envelope: plainQuietEnvelope,
+    });
+
+    h.turnEnded(child.childSessionId, { timestamp: 1, turnRevision: 1 });
+    await flush();
+
+    const record = h.registry.get(child.childSessionId);
+    expect(record?.heldCompletion).toBeUndefined();
+    expect(record?.lastCompletion).toMatchObject({
+      turn: 1,
+      delivered: true,
+      quiet: true,
+    });
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
+  });
+
+  it('preserves an earlier quiet heldCompletion across another quiet turn and passes carriedQuietNote on wake', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const quiet1: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 1,
+      verdict: 'delivered',
+      text: '<agent-lane-completed agent-id="c1" agent="auth-fix" cli="ptah-session" status="completed" verdict="delivered" turn="1">\nNot new, written after the report: First quiet summary\n</agent-lane-completed>',
+    };
+    const quiet2: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 2,
+      verdict: 'delivered',
+      text: '<agent-lane-completed agent-id="c1" agent="auth-fix" cli="ptah-session" status="completed" verdict="delivered" turn="2">\nNot new, written after the report: Second quiet summary\n</agent-lane-completed>',
+    };
+    h.notifier.signalSessionChild
+      .mockResolvedValueOnce({
+        delivered: true,
+        quiet: true,
+        envelope: quiet1,
+      })
+      .mockResolvedValueOnce({
+        delivered: true,
+        quiet: true,
+        envelope: quiet2,
+      });
+
+    h.turnEnded(child.childSessionId, {
+      timestamp: 1,
+      turnRevision: 1,
+      lastAssistantMessage: 'First quiet summary',
+    });
+    await flush();
+    h.turnEnded(child.childSessionId, {
+      timestamp: 2,
+      turnRevision: 2,
+      lastAssistantMessage: 'Second quiet summary',
+    });
+    await flush();
+
+    const held = h.registry.get(child.childSessionId)?.heldCompletion;
+    expect(held?.quiet).toBe(true);
+    expect(held?.envelope.text).toContain('First quiet summary');
+    expect(held?.envelope.text).toContain('Second quiet summary');
+
+    // Next waking turn receives carriedQuietNote on the subject and clears heldCompletion once delivered.
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: true,
+      parentSessionId: PARENT,
+      envelope: {
+        childSessionId: child.childSessionId,
+        turn: 3,
+        verdict: 'failed',
+        text: '<agent-lane-completed turn="3"/>',
+      },
+    });
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: 'New failure recap',
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: null,
+      timestamp: 3,
+      turnRevision: 3,
+    });
+    await flush();
+
+    const wakeSubject = h.notifier.signalSessionChild.mock
+      .calls[2][0] as SessionChildCompletionSubject;
+    expect(wakeSubject.carriedQuietNote).toBe(
+      'First quiet summary\nSecond quiet summary',
+    );
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion,
+    ).toBeUndefined();
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
+  });
+
+  it('preserves a quiet carry note alongside a non-quiet heldCompletion and hands both over once via takeHeldCompletions or takeQuietCarried', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const heldEnvelope: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 1,
+      verdict: 'delivered',
+      text: '<agent-lane-completed agent-id="c1" agent="auth-fix" cli="ptah-session" status="completed" verdict="delivered" turn="1">\nturn 1 held\n</agent-lane-completed>',
+    };
+    const quietEnvelope: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 2,
+      verdict: 'delivered',
+      text: '<agent-lane-completed agent-id="c1" agent="auth-fix" cli="ptah-session" status="completed" verdict="delivered" turn="2">\nNot new, written after the report: Quiet note after held\n</agent-lane-completed>',
+    };
+
+    h.notifier.signalSessionChild
+      .mockResolvedValueOnce({
+        delivered: false,
+        reason: 'parent-session-not-active',
+        envelope: heldEnvelope,
+      } as SessionChildCompletionDelivery)
+      .mockResolvedValueOnce({
+        delivered: true,
+        quiet: true,
+        envelope: quietEnvelope,
+      });
+
+    h.turnEnded(child.childSessionId, { timestamp: 1, turnRevision: 1 });
+    await flush();
+    h.turnEnded(child.childSessionId, {
+      timestamp: 2,
+      turnRevision: 2,
+      lastAssistantMessage: 'Quiet note after held',
+    });
+    await flush();
+
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion?.envelope,
+    ).toEqual(heldEnvelope);
+    expect(h.registry.get(child.childSessionId)?.quietCarry).toBe(
+      'Quiet note after held',
+    );
+    const statusAfterQuiet = h.spawner.status({ callerSessionId: PARENT });
+    expect(statusAfterQuiet.ok).toBe(true);
+    if (statusAfterQuiet.ok) {
+      expect(statusAfterQuiet.children).toHaveLength(1);
+      expect(
+        (statusAfterQuiet.children[0] as unknown as Record<string, unknown>)[
+          'quietCarry'
+        ],
+      ).toBeUndefined();
+    }
+
+    // Path A: takeQuietCarried consumes quietCarry without dropping the non-quiet heldCompletion.
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
+      { childLabel: child.label, text: 'Quiet note after held' },
+    ]);
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
+    expect(h.registry.get(child.childSessionId)?.quietCarry).toBeUndefined();
+    expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([heldEnvelope]);
+    expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([]);
+
+    // Path B: takeHeldCompletions hands over both when quietCarry is still pending.
+    h.notifier.signalSessionChild
+      .mockResolvedValueOnce({
+        delivered: false,
+        reason: 'parent-session-not-active',
+        envelope: { ...heldEnvelope, turn: 3 },
+      } as SessionChildCompletionDelivery)
+      .mockResolvedValueOnce({
+        delivered: true,
+        quiet: true,
+        envelope: { ...quietEnvelope, turn: 4 },
+      });
+    h.turnEnded(child.childSessionId, { timestamp: 3, turnRevision: 3 });
+    await flush();
+    h.turnEnded(child.childSessionId, {
+      timestamp: 4,
+      turnRevision: 4,
+      lastAssistantMessage: 'Quiet note after held',
+    });
+    await flush();
+
+    const handed = h.spawner.takeHeldCompletions(PARENT);
+    expect(handed).toHaveLength(1);
+    expect(handed[0].text).toContain('turn 1 held');
+    expect(handed[0].text).toContain(
+      'Not new, written after the report: Quiet note after held',
+    );
+    expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([]);
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
+  });
+
+  it('re-stores quiet carried notes via restoreQuietCarried so a failed render batch does not drop them', async () => {
+    const h = makeHarness();
+    const child = await h.startChild({ label: 'worker-a' });
+    const quietEnvelope: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 1,
+      verdict: 'delivered',
+      text: '<agent-lane-completed agent-id="c1" agent="worker-a" cli="ptah-session" status="completed" verdict="delivered" turn="1">\nNot new, written after the report: Restored note\n</agent-lane-completed>',
+    };
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: true,
+      quiet: true,
+      envelope: quietEnvelope,
+    });
+
+    h.turnEnded(child.childSessionId, { timestamp: 1, turnRevision: 1 });
+    await flush();
+
+    const consumed = h.spawner.takeQuietCarried(PARENT);
+    expect(consumed).toEqual([
+      { childLabel: 'worker-a', text: 'Restored note' },
+    ]);
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
+
+    h.spawner.restoreQuietCarried(PARENT, consumed);
+    expect(h.registry.get(child.childSessionId)?.quietCarry).toBe(
+      'Restored note',
+    );
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
+      { childLabel: 'worker-a', text: 'Restored note' },
+    ]);
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
+  });
+
+  it('restores prior quiet note on throw and already-signalled, and restores on stale/hook-skip only when wake was not already sent', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const quietEnvelope: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 1,
+      verdict: 'delivered',
+      text: '<agent-lane-completed agent-id="c1" agent="auth-fix" cli="ptah-session" status="completed" verdict="delivered" turn="1">\nNot new, written after the report: Preserved quiet note\n</agent-lane-completed>',
+    };
+
+    // 1. Seed a quiet heldCompletion, then throw on turn 2 -> restored.
+    h.notifier.signalSessionChild
+      .mockResolvedValueOnce({
+        delivered: true,
+        quiet: true,
+        envelope: quietEnvelope,
+      })
+      .mockRejectedValueOnce(new Error('transient notifier failure'));
+    h.turnEnded(child.childSessionId, {
+      timestamp: 1,
+      turnRevision: 1,
+      lastAssistantMessage: 'Preserved quiet note',
+    });
+    await flush();
+    h.turnEnded(child.childSessionId, { timestamp: 2, turnRevision: 2 });
+    await flush();
+    expect(h.registry.get(child.childSessionId)?.heldCompletion?.quiet).toBe(
+      true,
+    );
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion?.envelope.text,
+    ).toContain('Preserved quiet note');
+
+    // 2. already-signalled -> restored.
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: false,
+      reason: 'already-signalled',
+    });
+    h.turnEnded(child.childSessionId, { timestamp: 3, turnRevision: 3 });
+    await flush();
+    expect(h.registry.get(child.childSessionId)?.heldCompletion?.quiet).toBe(
+      true,
+    );
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion?.envelope.text,
+    ).toContain('Preserved quiet note');
+
+    // 3. Stale turn (turn 4 deferred while turn 5 wakes) returning a WAKING delivery -> NOT restored.
+    let resolveStaleWake!: (d: SessionChildCompletionDelivery) => void;
+    h.notifier.signalSessionChild
+      .mockImplementationOnce(
+        () =>
+          new Promise<SessionChildCompletionDelivery>((resolve) => {
+            resolveStaleWake = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        delivered: true,
+        parentSessionId: PARENT,
+        envelope: {
+          childSessionId: child.childSessionId,
+          turn: 5,
+          verdict: 'delivered',
+          text: '<agent-lane-completed turn="5"/>',
+        },
+      });
+    h.turnEnded(child.childSessionId, { timestamp: 4, turnRevision: 4 });
+    await flush();
+    // Turn 5 settles and wakes while turn 4 is in flight -> lastCompletion.turn becomes 5, heldCompletion cleared.
+    h.turnEnded(child.childSessionId, {
+      timestamp: 5,
+      turnRevision: 5,
+      lastAssistantMessage: 'Turn 5 wake',
+    });
+    await flush();
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion,
+    ).toBeUndefined();
+    // Now turn 4's stale wake returns delivered: true (not quiet): must NOT restore turn 1's quiet note!
+    resolveStaleWake({
+      delivered: true,
+      parentSessionId: PARENT,
+      envelope: {
+        childSessionId: child.childSessionId,
+        turn: 4,
+        verdict: 'delivered',
+        text: '<agent-lane-completed turn="4"/>',
+      },
+    });
+    await flush();
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion,
+    ).toBeUndefined();
+
+    // 4. Stale turn returning refused/quiet -> prior quiet note IS restored.
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: true,
+      quiet: true,
+      envelope: {
+        ...quietEnvelope,
+        turn: 6,
+        text: '<agent-lane-completed turn="6">\nNot new, written after the report: Quiet turn 6\n</agent-lane-completed>',
+      },
+    });
+    h.turnEnded(child.childSessionId, {
+      timestamp: 6,
+      turnRevision: 6,
+      lastAssistantMessage: 'Quiet turn 6',
+    });
+    await flush();
+    let resolveStaleRefused!: (d: SessionChildCompletionDelivery) => void;
+    h.notifier.signalSessionChild
+      .mockImplementationOnce(
+        () =>
+          new Promise<SessionChildCompletionDelivery>((resolve) => {
+            resolveStaleRefused = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        delivered: true,
+        parentSessionId: PARENT,
+        envelope: {
+          childSessionId: child.childSessionId,
+          turn: 8,
+          verdict: 'delivered',
+          text: '<agent-lane-completed turn="8"/>',
+        },
+      });
+    h.turnEnded(child.childSessionId, { timestamp: 7, turnRevision: 7 });
+    await flush();
+    h.turnEnded(child.childSessionId, { timestamp: 8, turnRevision: 8 });
+    await flush();
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion,
+    ).toBeUndefined();
+    resolveStaleRefused({
+      delivered: false,
+      reason: 'parent-session-not-active',
+      envelope: {
+        childSessionId: child.childSessionId,
+        turn: 7,
+        verdict: 'delivered',
+        text: '<agent-lane-completed turn="7"/>',
+      },
+    });
+    await flush();
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion?.envelope.text,
+    ).toContain('Quiet turn 6');
+
+    // 5. Hook-skip path: wake already delivered -> NOT restored; refused/quiet -> restored.
+    let resolveHookWake!: (d: SessionChildCompletionDelivery) => void;
+    h.notifier.signalSessionChild
+      .mockImplementationOnce(
+        () =>
+          new Promise<SessionChildCompletionDelivery>((resolve) => {
+            resolveHookWake = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        delivered: true,
+        parentSessionId: PARENT,
+        envelope: {
+          childSessionId: child.childSessionId,
+          turn: 9,
+          verdict: 'failed',
+          text: '<agent-lane-completed turn="9"/>',
+        },
+      });
+    // Hook arrives first for turn 9 (status completed), taking Quiet turn 6.
+    h.turnEnded(child.childSessionId, { timestamp: 9, turnRevision: 9 });
+    await flush();
+    // Authoritative result flips turn 9 status to failed before the hook delivery resolves.
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: 'Failed turn 9',
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: null,
+      timestamp: 9,
+      turnRevision: 9,
+    });
+    await flush();
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion,
+    ).toBeUndefined();
+    // Hook's own wake returns delivered: true (not quiet) -> must NOT restore Quiet turn 6.
+    resolveHookWake({
+      delivered: true,
+      parentSessionId: PARENT,
+      envelope: {
+        childSessionId: child.childSessionId,
+        turn: 9,
+        verdict: 'delivered',
+        text: '<agent-lane-completed turn="9"/>',
+      },
+    });
+    await flush();
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion,
+    ).toBeUndefined();
+
+    // Seed another quiet note, then hook-skip with quiet delivery -> IS restored.
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: true,
+      quiet: true,
+      envelope: {
+        ...quietEnvelope,
+        turn: 10,
+        text: '<agent-lane-completed turn="10">\nNot new, written after the report: Quiet turn 10\n</agent-lane-completed>',
+      },
+    });
+    h.turnEnded(child.childSessionId, {
+      timestamp: 10,
+      turnRevision: 10,
+      lastAssistantMessage: 'Quiet turn 10',
+    });
+    await flush();
+    let resolveHookQuiet!: (d: SessionChildCompletionDelivery) => void;
+    h.notifier.signalSessionChild
+      .mockImplementationOnce(
+        () =>
+          new Promise<SessionChildCompletionDelivery>((resolve) => {
+            resolveHookQuiet = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        delivered: true,
+        parentSessionId: PARENT,
+        envelope: {
+          childSessionId: child.childSessionId,
+          turn: 11,
+          verdict: 'failed',
+          text: '<agent-lane-completed turn="11"/>',
+        },
+      });
+    h.turnEnded(child.childSessionId, { timestamp: 11, turnRevision: 11 });
+    await flush();
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: 'Failed turn 11',
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: null,
+      timestamp: 11,
+      turnRevision: 11,
+    });
+    await flush();
+    resolveHookQuiet({
+      delivered: true,
+      quiet: true,
+      envelope: {
+        childSessionId: child.childSessionId,
+        turn: 11,
+        verdict: 'delivered',
+        text: '<agent-lane-completed turn="11"/>',
+      },
+    });
+    await flush();
+    expect(
+      h.registry.get(child.childSessionId)?.heldCompletion?.envelope.text,
+    ).toContain('Quiet turn 10');
+  });
+
+  it('starts coalescer flush in dispose before closing children and awaits it in flushPendingNotices', async () => {
+    const h = makeHarness();
+    const events: string[] = [];
+    let finishFlush!: () => void;
+    const coalescer = {
+      dispose: jest.fn(() => {
+        events.push('coalescer-dispose-started');
+        return new Promise<void>((resolve) => {
+          finishFlush = () => {
+            events.push('coalescer-dispose-finished');
+            resolve();
+          };
+        });
+      }),
+    };
+    const spawner = h.build({ coalescer });
+    const started = await spawner.start(h.request());
+    if (!started.ok || !('child' in started)) {
+      throw new Error('expected child start');
+    }
+
+    spawner.dispose();
+    expect(events).toEqual(['coalescer-dispose-started']);
+    expect(h.registry.get(started.child.childSessionId)?.terminalStatus).toBe(
+      'stopped',
+    );
+
+    let flushSettled = false;
+    const pending = spawner.flushPendingNotices().then(() => {
+      flushSettled = true;
+    });
+    await flush();
+    expect(flushSettled).toBe(false);
+
+    finishFlush();
+    await pending;
+    expect(flushSettled).toBe(true);
+    expect(events).toEqual([
+      'coalescer-dispose-started',
+      'coalescer-dispose-finished',
+    ]);
+  });
+
+  it('sets pendingInput and hasNotice on the completion subject when applicable', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.emitPermission({
+      phase: 'requested',
+      requestId: 'req-1',
+      routingHint: child.childSessionId,
+      toolName: 'Bash',
+      description: 'run',
+      routable: true,
+    });
+    h.registry.update(child.childSessionId, {
+      paused: true,
+      notice: {
+        actor: 'ptah-budget',
+        action: 'paused',
+        reason: 'weighted-budget',
+        nextStep: 'write-notes-and-return',
+      },
+    });
+
+    h.turnEnded(child.childSessionId, { timestamp: 1, turnRevision: 1 });
+    await flush();
+
+    const subject = h.notifier.signalSessionChild.mock
+      .calls[0][0] as SessionChildCompletionSubject;
+    expect(subject.pendingInput).toBe(true);
+    expect(subject.hasNotice).toBe(true);
+  });
+
   it('marks a held completion stale when the child has since stopped', async () => {
     const h = makeHarness();
     const child = await h.startChild();
@@ -4666,6 +5427,9 @@ describe('SessionSpawnerService.send', () => {
     expect(h.adapter.sendMessageToSession.mock.calls[0][2]).toMatchObject({
       origin: { kind: 'peer' },
     });
+    expect(h.registry.get(child.childSessionId)?.lastParentMessageAt).toEqual(
+      expect.any(String),
+    );
   });
 
   it.each([
@@ -6232,6 +6996,34 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
       ],
     });
     expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([envelope(1)]);
+    expect(h.spawner.clearFinished({ callerSessionId: PARENT })).toEqual({
+      ok: true,
+      cleared: [child.childSessionId],
+      skipped: [],
+    });
+  });
+
+  it('skips a finished child with an orphan quietCarry note until takeQuietCarried consumes it', async () => {
+    const h = makeHarness();
+    const child = await h.startChild({ label: 'quiet-orphan' });
+    await h.spawner.stop({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+    });
+    h.registry.update(child.childSessionId, {
+      quietCarry: 'Orphan carry note',
+    });
+
+    expect(h.spawner.clearFinished({ callerSessionId: PARENT })).toEqual({
+      ok: true,
+      cleared: [],
+      skipped: [
+        { childSessionId: child.childSessionId, reason: 'held-completion' },
+      ],
+    });
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
+      { childLabel: 'quiet-orphan', text: 'Orphan carry note' },
+    ]);
     expect(h.spawner.clearFinished({ callerSessionId: PARENT })).toEqual({
       ok: true,
       cleared: [child.childSessionId],

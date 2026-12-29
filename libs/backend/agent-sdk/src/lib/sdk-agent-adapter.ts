@@ -2928,6 +2928,22 @@ export class SdkAgentAdapter implements IAgentAdapter {
     return this.sessionLifecycle.queuedInputCount(sessionId);
   }
 
+  batchesPeerNotices(sessionId: SessionId): boolean {
+    return this.sessionLifecycle.find(sessionId as string) !== undefined;
+  }
+
+  isTurnQueued(sessionId: SessionId, hook: () => string | undefined): boolean {
+    const rec = this.sessionLifecycle.find(sessionId as string);
+    return (
+      rec?.messageQueue.some((turn) => turn.renderAtDelivery === hook) ?? false
+    );
+  }
+
+  peerNoticeKey(sessionId: SessionId): string {
+    const rec = this.sessionLifecycle.find(sessionId as string);
+    return rec?.realSessionId ?? rec?.tabId ?? (sessionId as string);
+  }
+
   async sendMessageToSession(
     sessionId: SessionId,
     content: string,

@@ -1,10 +1,26 @@
-import { laneEnvelopePeerLabel, parseLaneEnvelope } from './lane-envelope';
+import {
+  JOINED_CARRIED_SECTION_HEADER,
+  joinedNoticeHeader,
+  joinedNoticePartHeader,
+  laneEnvelopePeerLabel,
+  parseJoinedLaneNotices,
+  parseLaneEnvelope,
+} from './lane-envelope';
 
 describe('parseLaneEnvelope', () => {
   it('reads a typed stop reason from a completion envelope', () => {
-    const text = '<agent-lane-completed agent-id="a" agent="worker" cli="claude" status="stopped" verdict="delivered" stop-reason="budget">\nDone\n</agent-lane-completed>';
-    expect(parseLaneEnvelope(text)).toMatchObject({ status: 'stopped', verdict: 'delivered', stopReason: 'budget' });
-    expect(parseLaneEnvelope(text.replace('stop-reason="budget"', 'stop-reason="unknown"'))?.stopReason).toBeUndefined();
+    const text =
+      '<agent-lane-completed agent-id="a" agent="worker" cli="claude" status="stopped" verdict="delivered" stop-reason="budget">\nDone\n</agent-lane-completed>';
+    expect(parseLaneEnvelope(text)).toMatchObject({
+      status: 'stopped',
+      verdict: 'delivered',
+      stopReason: 'budget',
+    });
+    expect(
+      parseLaneEnvelope(
+        text.replace('stop-reason="budget"', 'stop-reason="unknown"'),
+      )?.stopReason,
+    ).toBeUndefined();
   });
   it('parses a lane report', () => {
     const envelope = parseLaneEnvelope(
@@ -111,7 +127,11 @@ describe('parseLaneEnvelope', () => {
     const envelope = parseLaneEnvelope(
       '<agent-lane-completed agent-id="a-3" agent="Codex CLI" cli="codex" status="completed" verdict="delivered" report-delivery="0-sent" reportsFailed="1">\nbody\n</agent-lane-completed>',
     );
-    expect(envelope).toMatchObject({ kind: 'completed', verdict: 'delivered', body: 'body' });
+    expect(envelope).toMatchObject({
+      kind: 'completed',
+      verdict: 'delivered',
+      body: 'body',
+    });
   });
 
   it('unescapes attribute values', () => {
@@ -199,7 +219,9 @@ describe('laneEnvelopePeerLabel', () => {
     const envelope = parseLaneEnvelope(
       '<agent-report agent-id="a" agent="Subagent handoff · Explore" cli="ptah-budget-monitor">\nx\n</agent-report>',
     );
-    expect(envelope && laneEnvelopePeerLabel(envelope)).toBe('Ptah budget monitor');
+    expect(envelope && laneEnvelopePeerLabel(envelope)).toBe(
+      'Ptah budget monitor',
+    );
   });
 
   it('matches the origin name a CLI lane sends', () => {
@@ -216,5 +238,128 @@ describe('laneEnvelopePeerLabel', () => {
     expect(envelope && laneEnvelopePeerLabel(envelope)).toBe(
       'session · fix-lane',
     );
+  });
+});
+
+describe('parseJoinedLaneNotices', () => {
+  const first =
+    '<agent-report agent-id="a-1" agent="Glm" cli="ptah-cli">\nFirst\n</agent-report>';
+  const second =
+    '<agent-lane-completed agent-id="s-1" agent="Reviewer" cli="ptah-session" status="completed" verdict="delivered">\nSecond\n</agent-lane-completed>';
+
+  it('parses a joined notice batch when every part is a valid envelope', () => {
+    const text = [
+      joinedNoticeHeader(2),
+      '',
+      joinedNoticePartHeader(1, 2, 'ptah-cli · Glm'),
+      first,
+      '',
+      joinedNoticePartHeader(2, 2, 'session · Reviewer'),
+      second,
+    ].join('\n');
+
+    expect(parseJoinedLaneNotices(text)).toEqual([
+      {
+        kind: 'report',
+        agentId: 'a-1',
+        agent: 'Glm',
+        cli: 'ptah-cli',
+        body: 'First',
+      },
+      {
+        kind: 'completed',
+        agentId: 's-1',
+        agent: 'Reviewer',
+        cli: 'ptah-session',
+        status: 'completed',
+        verdict: 'delivered',
+        body: 'Second',
+      },
+    ]);
+    expect(parseLaneEnvelope(text)).toBeNull();
+  });
+
+  it('returns null when the joined header is absent or count mismatches', () => {
+    expect(parseJoinedLaneNotices(first)).toBeNull();
+    expect(
+      parseJoinedLaneNotices(
+        [
+          joinedNoticeHeader(3),
+          joinedNoticePartHeader(1, 3, 'one'),
+          first,
+          joinedNoticePartHeader(2, 3, 'two'),
+          second,
+        ].join('\n'),
+      ),
+    ).toBeNull();
+  });
+
+  it('returns null when any part is not a valid lane envelope', () => {
+    const text = [
+      joinedNoticeHeader(2),
+      joinedNoticePartHeader(1, 2, 'one'),
+      first,
+      joinedNoticePartHeader(2, 2, 'two'),
+      'plain non-envelope text',
+    ].join('\n');
+    expect(parseJoinedLaneNotices(text)).toBeNull();
+  });
+
+  it('strips a trailing carried-note section for a single-envelope batch', () => {
+    const text = [
+      joinedNoticeHeader(1),
+      '',
+      joinedNoticePartHeader(1, 1, 'ptah-cli · Glm'),
+      first,
+      '',
+      JOINED_CARRIED_SECTION_HEADER,
+      'Not new, written after the report (auth-fix): Already reported.',
+    ].join('\n');
+
+    expect(parseJoinedLaneNotices(text)).toEqual([
+      {
+        kind: 'report',
+        agentId: 'a-1',
+        agent: 'Glm',
+        cli: 'ptah-cli',
+        body: 'First',
+      },
+    ]);
+    expect(parseLaneEnvelope(text)).toBeNull();
+  });
+
+  it('strips a trailing carried-note section for a multi-envelope batch', () => {
+    const text = [
+      joinedNoticeHeader(2),
+      '',
+      joinedNoticePartHeader(1, 2, 'ptah-cli · Glm'),
+      first,
+      '',
+      joinedNoticePartHeader(2, 2, 'session · Reviewer'),
+      second,
+      '',
+      JOINED_CARRIED_SECTION_HEADER,
+      'Not new, written after the report (auth-fix): Note 1',
+      'Not new, written after the report (db-fix): Note 2',
+    ].join('\n');
+
+    expect(parseJoinedLaneNotices(text)).toEqual([
+      {
+        kind: 'report',
+        agentId: 'a-1',
+        agent: 'Glm',
+        cli: 'ptah-cli',
+        body: 'First',
+      },
+      {
+        kind: 'completed',
+        agentId: 's-1',
+        agent: 'Reviewer',
+        cli: 'ptah-session',
+        status: 'completed',
+        verdict: 'delivered',
+        body: 'Second',
+      },
+    ]);
   });
 });

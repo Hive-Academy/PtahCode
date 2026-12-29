@@ -1283,8 +1283,9 @@ export function buildAgentReportTool(): MCPToolDefinition {
       '"delivered": false with a reason. Rate-limited per agent; send considered ' +
       'updates. A final report may return pending: true with ' +
       'reason held-for-completion; do not resend it. ' +
-      'A child session started by ptah_session_start can call it too; ' +
-      'its report reaches the session that started it and ignores final.',
+      'A child session started by ptah_session_start can call it too: ' +
+      'with final: true it is a closing report that may be held up to 2 minutes ' +
+      'and joined into the settle signal; without it the report goes at once.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -2372,7 +2372,12 @@ async function handleIndividualTool(
             ...(final !== undefined ? { final } : {}),
           };
         } else if (callerSessionId !== undefined) {
-          reportInput = { childSessionId: callerSessionId, message, summary };
+          reportInput = {
+            childSessionId: callerSessionId,
+            message,
+            summary,
+            ...(final !== undefined ? { final } : {}),
+          };
         } else {
           return await createToolSuccessResponse(
             request,

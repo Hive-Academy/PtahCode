@@ -7,6 +7,7 @@
  */
 import 'reflect-metadata';
 
+import { SessionAdmissionRefusedError } from '@ptah-extension/agent-sdk';
 import { AgentProcessInfo, CliOutputSegment } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { AgentProcessManager } from './agent-process-manager.service';
@@ -27,6 +28,7 @@ import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.
 import { ParentEnvelopeStoreService } from './parent-delivery/parent-envelope-store.service';
 import { ParentDeliveryDrainerService } from './parent-delivery/parent-delivery-drainer.service';
 import { FakeStateStorage } from './parent-delivery/__fixtures__/fake-state-storage';
+import { ChildNoticeLedger } from './child-notice-ledger';
 
 const PARENT = '11111111-2222-4333-8444-555555555555';
 const AGENT_ID = 'agent-abc';
@@ -867,12 +869,10 @@ describe('AgentReportRouter.deliver — session child', () => {
           } as never)
         : options.handoffBinding
           ? ({
-              findBySuccessor: jest
-                .fn()
-                .mockResolvedValue({
-                  ...options.handoffBinding,
-                  state: 'recorded',
-                }),
+              findBySuccessor: jest.fn().mockResolvedValue({
+                ...options.handoffBinding,
+                state: 'recorded',
+              }),
               records: jest.fn().mockResolvedValue([]),
             } as never)
           : null,
@@ -1429,11 +1429,20 @@ describe('AgentReportRouter.deliver — session child', () => {
     it('returns the saved receipt when the same owner gains its SDK alias after the report was queued', async () => {
       const d = await durableSession();
       d.registry.reparent(CHILD, PARENT, undefined);
-      const first = await d.router.deliver({ childSessionId: CHILD, message: 'alias' });
+      const first = await d.router.deliver({
+        childSessionId: CHILD,
+        message: 'alias',
+      });
       expect(first).toMatchObject({ queued: true });
       d.registry.reparent(CHILD, PARENT, PARENT_SDK);
-      const repeat = await d.router.deliver({ childSessionId: CHILD, message: 'alias' });
-      expect(repeat).toMatchObject({ queued: true, receiptId: first.receiptId });
+      const repeat = await d.router.deliver({
+        childSessionId: CHILD,
+        message: 'alias',
+      });
+      expect(repeat).toMatchObject({
+        queued: true,
+        receiptId: first.receiptId,
+      });
       expect(d.store.list()).toHaveLength(1);
       d.drainer.dispose();
     });
@@ -1442,9 +1451,17 @@ describe('AgentReportRouter.deliver — session child', () => {
       const d = await durableSession();
       const legacyKey = (
         AgentReportRouter as unknown as {
-          legacySessionReportKey(id: string, binding: { tab: string; sdk?: string }, message: string): string;
+          legacySessionReportKey(
+            id: string,
+            binding: { tab: string; sdk?: string },
+            message: string,
+          ): string;
         }
-      ).legacySessionReportKey(CHILD, { tab: PARENT, sdk: PARENT_SDK }, 'legacy');
+      ).legacySessionReportKey(
+        CHILD,
+        { tab: PARENT, sdk: PARENT_SDK },
+        'legacy',
+      );
       expect(legacyKey).toMatch(/^session-report:v2:/);
       const seeded = await d.store.enqueue({
         id: `lane-delivery:${legacyKey}`,
@@ -1458,7 +1475,10 @@ describe('AgentReportRouter.deliver — session child', () => {
         originKind: 'session',
       });
       if ('refused' in seeded) throw new Error('seed failed');
-      const repeat = await d.router.deliver({ childSessionId: CHILD, message: 'legacy' });
+      const repeat = await d.router.deliver({
+        childSessionId: CHILD,
+        message: 'legacy',
+      });
       expect(repeat).toMatchObject({ queued: true, receiptId: seeded.id });
       expect(d.store.list()).toHaveLength(1);
       d.drainer.dispose();
@@ -1886,7 +1906,10 @@ describe('AgentReportRouter.deliver — session child', () => {
         await d.store.markDelivered(entry.dedupeKey);
         afterWindow();
         expect(
-          await d.router.deliver({ childSessionId: CHILD, message: 'done once' }),
+          await d.router.deliver({
+            childSessionId: CHILD,
+            message: 'done once',
+          }),
         ).toEqual({ delivered: true, parentSessionId: PARENT_SDK });
         d.drainer.dispose();
       });
@@ -1914,10 +1937,15 @@ describe('AgentReportRouter.deliver — session child', () => {
     });
 
     it('attributes an ended child resumed in a new tab through its SDK id', async () => {
-      const h = createSessionHarness({ lifecycleSessions: { [NEW_TAB]: CHILD_SDK } });
+      const h = createSessionHarness({
+        lifecycleSessions: { [NEW_TAB]: CHILD_SDK },
+      });
       h.registry.markEnded(CHILD, 'ended', 'provider-error');
 
-      const result = await h.router.deliver({ childSessionId: NEW_TAB, message: 'back' });
+      const result = await h.router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'back',
+      });
 
       expect(result).toEqual({ delivered: true, parentSessionId: PARENT });
       expect(String(h.sendMessageToSession.mock.calls[0][1])).toContain(
@@ -1938,22 +1966,33 @@ describe('AgentReportRouter.deliver — session child', () => {
       h.registry.reparent(C2, P2, P2_SDK);
       h.registry.markEnded(C2, 'ended', 'provider-error');
 
-      const result = await h.router.deliver({ childSessionId: NEW_TAB, message: 'both' });
+      const result = await h.router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'both',
+      });
 
       expect(result).toEqual({ delivered: true, parentSessionId: P2 });
       expect(h.sendMessageToSession.mock.calls.map((c) => c[0])).toEqual([P2]);
     });
 
     it('does not attribute through an SDK id inferred from the worktree path', async () => {
-      const h = createSessionHarness({ lifecycleSessions: { [NEW_TAB]: C2_SDK } });
+      const h = createSessionHarness({
+        lifecycleSessions: { [NEW_TAB]: C2_SDK },
+      });
       const reservation = h.registry.reserveSlot(3);
       if (!reservation) throw new Error('expected a slot');
       h.registry.add(successor(h, C1), reservation);
       h.registry.bindSdkSessionId(C1, C2_SDK, { inferred: true });
 
       // Another chat in the same worktree, with its own tab and that SDK id.
-      const viaTab = await h.router.deliver({ childSessionId: NEW_TAB, message: 'x' });
-      const viaSdk = await h.router.deliver({ childSessionId: C2_SDK, message: 'y' });
+      const viaTab = await h.router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'x',
+      });
+      const viaSdk = await h.router.deliver({
+        childSessionId: C2_SDK,
+        message: 'y',
+      });
       expect(viaTab.reason).toBe('unattributed-caller');
       expect(viaSdk.reason).toBe('unattributed-caller');
       expect(h.sendMessageToSession).not.toHaveBeenCalled();
@@ -1961,13 +2000,17 @@ describe('AgentReportRouter.deliver — session child', () => {
       // The child's own session-id event confirms the binding.
       h.registry.bindSdkSessionId(C1, C2_SDK);
       expect(
-        (await h.router.deliver({ childSessionId: NEW_TAB, message: 'z' })).delivered,
+        (await h.router.deliver({ childSessionId: NEW_TAB, message: 'z' }))
+          .delivered,
       ).toBe(true);
     });
 
     it('names the possible causes when no record matches', async () => {
       const h = createSessionHarness({ lifecycleSessions: {} });
-      const result = await h.router.deliver({ childSessionId: NEW_TAB, message: 'x' });
+      const result = await h.router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'x',
+      });
       expect(result.reason).toBe('unattributed-caller');
       expect(h.logger.warn).toHaveBeenCalledWith(
         expect.any(String),
@@ -1982,7 +2025,10 @@ describe('AgentReportRouter.deliver — session child', () => {
       const router = new AgentReportRouter(
         h.logger,
         h.manager,
-        { isSessionActive: h.isSessionActive, sendMessageToSession: h.sendMessageToSession } as never,
+        {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never,
         h.registry,
         null,
         null,
@@ -1993,9 +2039,162 @@ describe('AgentReportRouter.deliver — session child', () => {
           }),
         } as never,
       );
-      const result = await router.deliver({ childSessionId: NEW_TAB, message: 'x' });
+      const result = await router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'x',
+      });
       expect(result.reason).toBe('unattributed-caller');
       expect(h.logger.error).toHaveBeenCalled();
+    });
+  });
+
+  describe('child final hold and notice ledger', () => {
+    it('holds a final child report, refuses an identical repeat, and flushes durably via deliverStandalone even when parent is active', async () => {
+      const h = createSessionHarness({ activeIds: [PARENT] });
+      const storage = new FakeStateStorage();
+      const store = new ParentEnvelopeStoreService(h.logger, storage);
+      await store.ready;
+      const adapter = {
+        isSessionActive: h.isSessionActive,
+        sendMessageToSession: h.sendMessageToSession,
+      } as never;
+      const drainer = new ParentDeliveryDrainerService(
+        h.logger,
+        store,
+        adapter,
+        null,
+        null,
+        h.registry,
+      );
+      const coalescer = new AgentReportCoalescer(h.logger);
+      const router = new AgentReportRouter(
+        h.logger,
+        h.manager,
+        adapter,
+        h.registry,
+        drainer,
+        coalescer,
+      );
+
+      const heldResult = await router.deliver({
+        childSessionId: CHILD,
+        message: 'final closing report',
+        final: true,
+      });
+      expect(heldResult).toEqual({
+        delivered: false,
+        pending: true,
+        reason: 'held-for-completion',
+        parentSessionId: PARENT,
+      });
+      expect(h.sendMessageToSession).not.toHaveBeenCalled();
+      expect(h.registry.get(CHILD)?.reportsDelivered).toBe(0);
+
+      const repeat = await router.deliver({
+        childSessionId: CHILD,
+        message: 'final closing report',
+        final: true,
+      });
+      expect(repeat).toEqual({
+        delivered: false,
+        reason: 'duplicate-report',
+      });
+
+      const held = coalescer.take(`session:${CHILD}`);
+      expect(held).toBeDefined();
+      await held?.deliverStandalone();
+      expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+      expect(store.list(PARENT)).toHaveLength(1);
+      expect(h.registry.get(CHILD)?.reportsDelivered).toBe(1);
+
+      drainer.dispose();
+      await coalescer.dispose();
+    });
+
+    it('stamps noticeLedger only when the drainer actually delivers a queued child report, and never for lane reports', async () => {
+      jest.useFakeTimers();
+      try {
+        const h = createSessionHarness({ activeIds: [] });
+        const storage = new FakeStateStorage();
+        const store = new ParentEnvelopeStoreService(h.logger, storage);
+        await store.ready;
+        const ledger = new ChildNoticeLedger();
+        const adapter = {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never;
+        const drainer = new ParentDeliveryDrainerService(
+          h.logger,
+          store,
+          adapter,
+          null,
+          null,
+          h.registry,
+        );
+        const router = new AgentReportRouter(
+          h.logger,
+          h.manager,
+          adapter,
+          h.registry,
+          drainer,
+          null,
+          null,
+          null,
+          null,
+          ledger,
+        );
+
+        // Parent is offline: report is admitted/queued in durable store, NOT delivered yet.
+        const queued = await router.deliver({
+          childSessionId: CHILD,
+          message: 'Queued child report',
+        });
+        expect(queued).toMatchObject({ delivered: false, queued: true });
+        expect(ledger.snapshot(CHILD)).toBeUndefined();
+
+        // Parent comes online and fails once with a retryable refusal: still not stamped on ledger.
+        h.active.add(PARENT_SDK);
+        h.sendMessageToSession.mockRejectedValueOnce(
+          new SessionAdmissionRefusedError('busy', 'busy'),
+        );
+        await drainer.drain(PARENT_SDK);
+        expect(ledger.snapshot(CHILD)).toBeUndefined();
+
+        // Advance past retry backoff and drain again: drainer recordDelivered invokes onAccepted and stamps the ledger.
+        jest.advanceTimersByTime(10_000);
+        await drainer.drain(PARENT_SDK);
+        expect(ledger.snapshot(CHILD)?.reportSinceCompletion?.text).toBe(
+          'Queued child report',
+        );
+
+        // Direct lane send stamps nothing in the notice ledger.
+        const laneManager = {
+          findAgentInfo: jest.fn(() => createInfo()),
+          recordAgentNote: jest.fn(),
+          markReportDelivered: jest.fn(),
+        } as unknown as AgentProcessManager;
+        const laneRouter = new AgentReportRouter(
+          h.logger,
+          laneManager,
+          {
+            isSessionActive: () => true,
+            sendMessageToSession: h.sendMessageToSession,
+          } as never,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          ledger,
+        );
+        await laneRouter.deliver({ agentId: AGENT_ID, message: 'Lane report' });
+        expect(ledger.snapshot(AGENT_ID)).toBeUndefined();
+
+        drainer.dispose();
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 });

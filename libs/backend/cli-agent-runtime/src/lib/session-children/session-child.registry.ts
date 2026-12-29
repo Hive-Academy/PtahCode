@@ -30,6 +30,8 @@ export const SESSION_CHILD_ENDED_HISTORY_SIZE = 20;
 export interface SessionChildHeldCompletion {
   readonly heldSince: string;
   readonly envelope: SessionChildCompletionEnvelope;
+  /** True when the held item is a quiet carried note rather than an active wake. */
+  readonly quiet?: true;
 }
 
 /**
@@ -60,6 +62,8 @@ export interface SessionChildRecord extends Omit<
    */
   readonly endCause?: SessionChildEndCause;
   readonly heldCompletion?: SessionChildHeldCompletion;
+  /** Quiet completion carry text kept off the public snapshot. */
+  readonly quietCarry?: string;
   /**
    * The SDK id was inferred from the worktree path, not from the child's own
    * session-id event. Report attribution does not trust it. Kept off the

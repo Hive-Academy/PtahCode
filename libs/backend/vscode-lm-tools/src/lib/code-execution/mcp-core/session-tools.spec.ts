@@ -1019,6 +1019,41 @@ describe('handleSessionToolCall', () => {
       'model default (default); effort default (default)',
     );
   });
+  it('shows quiet lastCompletion delivery without altering normal delivered text', async () => {
+    const session = fakeSession({
+      status: jest.fn().mockResolvedValue({
+        ok: true,
+        children: [
+          {
+            ...CHILD,
+            childSessionId: 'c-quiet',
+            lastCompletion: {
+              turn: 2,
+              verdict: 'delivered',
+              delivered: true,
+              quiet: true,
+            },
+          },
+          {
+            ...CHILD,
+            childSessionId: 'c-normal',
+            lastCompletion: {
+              turn: 1,
+              verdict: 'delivered',
+              delivered: true,
+            },
+          },
+        ],
+      }),
+    });
+    const reply = await call('ptah_session_status', {}, session);
+    expect(reply.text).toContain(
+      'last completion: turn 2, delivered, delivered quietly (no parent turn started)',
+    );
+    expect(reply.text).toContain(
+      'last completion: turn 1, delivered, delivered\n',
+    );
+  });
   it('stop states that tab, transcript, worktree and branch remain', async () => {
     const reply = await call(
       'ptah_session_stop',

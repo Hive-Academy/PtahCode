@@ -7,7 +7,11 @@ import {
   ParentEnvelopeStoreService,
   type NewParentDeliveryEnvelope,
 } from './parent-envelope-store.service';
-import { ParentDeliveryDrainerService, type ParentDeliveryEvent } from './parent-delivery-drainer.service';
+import {
+  ParentDeliveryDrainerService,
+  type ParentDeliveryEvent,
+} from './parent-delivery-drainer.service';
+import { ParentNoticeGate } from './parent-notice-gate';
 import { PARENT_ENVELOPE_INDEX_KEY } from './parent-envelope.schema';
 import { SessionChildRegistry } from '../../session-children/session-child.registry';
 import type { SessionHandoffAckStore } from '../../session-children/session-handoff-ack.store';
@@ -19,21 +23,37 @@ const other = '99999999-2222-4333-8444-555555555555';
 
 function logger(): Logger {
   const log: Pick<Logger, 'info' | 'warn' | 'error' | 'debug'> = {
-    info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
   };
   return log as Logger;
 }
 
-function report(key: string, parentSessionId = parent): NewParentDeliveryEnvelope {
-  return { id: `lane-delivery:${key}`, dedupeKey: key, parentSessionId, agentId: 'lane',
-    kind: 'report', body: `body ${key}`, createdAt: Date.now() };
+function report(
+  key: string,
+  parentSessionId = parent,
+): NewParentDeliveryEnvelope {
+  return {
+    id: `lane-delivery:${key}`,
+    dedupeKey: key,
+    parentSessionId,
+    agentId: 'lane',
+    kind: 'report',
+    body: `body ${key}`,
+    createdAt: Date.now(),
+  };
 }
 
 interface Harness {
   readonly storage: FakeStateStorage;
   readonly store: ParentEnvelopeStoreService;
   readonly drainer: ParentDeliveryDrainerService;
-  readonly send: jest.Mock<Promise<void>, Parameters<IAgentAdapter['sendMessageToSession']>>;
+  readonly send: jest.Mock<
+    Promise<void>,
+    Parameters<IAgentAdapter['sendMessageToSession']>
+  >;
   readonly events: ParentDeliveryEvent[];
   readonly log: Logger;
   readonly state: { active: boolean };
@@ -44,22 +64,37 @@ const drainers: ParentDeliveryDrainerService[] = [];
 async function harness(
   storage = new FakeStateStorage(),
   activity: SessionActivityRegistry | null = null,
-  owningContainer: ReturnType<typeof container.createChildContainer> | null = null,
+  owningContainer: ReturnType<
+    typeof container.createChildContainer
+  > | null = null,
   registry: SessionChildRegistry | null = null,
 ): Promise<Harness> {
   const log = logger();
   const store = new ParentEnvelopeStoreService(log, storage);
   await store.ready;
-  const send = jest.fn<Promise<void>, Parameters<IAgentAdapter['sendMessageToSession']>>(
-    async () => undefined);
+  const send = jest.fn<
+    Promise<void>,
+    Parameters<IAgentAdapter['sendMessageToSession']>
+  >(async () => undefined);
   const events: ParentDeliveryEvent[] = [];
   const state = { active: true };
-  const adapter: Pick<IAgentAdapter, 'isSessionActive' | 'sendMessageToSession'> = {
+  const adapter: Pick<
+    IAgentAdapter,
+    'isSessionActive' | 'sendMessageToSession'
+  > = {
     isSessionActive: () => state.active,
     sendMessageToSession: send,
   };
-  const drainer = new ParentDeliveryDrainerService(log, store, adapter as IAgentAdapter, activity,
-    { emit: (event) => events.push(event) }, registry, null, owningContainer);
+  const drainer = new ParentDeliveryDrainerService(
+    log,
+    store,
+    adapter as IAgentAdapter,
+    activity,
+    { emit: (event) => events.push(event) },
+    registry,
+    null,
+    owningContainer,
+  );
   drainers.push(drainer);
   return { storage, store, send, events, log, state, drainer };
 }
@@ -73,7 +108,9 @@ describe('ParentDeliveryDrainerService', () => {
   it('runs another pass for an envelope enqueued while a send is in flight', async () => {
     const h = await harness();
     let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     h.send.mockImplementationOnce(() => gate);
     await h.drainer.enqueue(report('first'));
     await h.drainer.enqueue(report('second'));
@@ -87,18 +124,35 @@ describe('ParentDeliveryDrainerService', () => {
     const h = await harness();
     await h.drainer.enqueue(report('stable'));
     await h.drainer.drain(parent);
-    expect(h.send).toHaveBeenCalledWith(parent, 'body stable',
-      expect.objectContaining({ clientMessageId: 'lane-delivery:stable' }));
-    expect(h.send.mock.calls.every(([session]) => session === parent)).toBe(true);
+    expect(h.send).toHaveBeenCalledWith(
+      parent,
+      'body stable',
+      expect.objectContaining({ clientMessageId: 'lane-delivery:stable' }),
+    );
+    expect(h.send.mock.calls.every(([session]) => session === parent)).toBe(
+      true,
+    );
   });
 
   it('continues after a post-send callback and sink throw', async () => {
     const h = await harness();
-    const drainer = new ParentDeliveryDrainerService(h.log, h.store,
-      { isSessionActive: () => true, sendMessageToSession: h.send } as Pick<IAgentAdapter,
-        'isSessionActive' | 'sendMessageToSession'> as IAgentAdapter, null,
-      { emit: () => { throw new Error('sink failed'); } });
-    await drainer.enqueue(report('first'), () => { throw new Error('callback failed'); });
+    const drainer = new ParentDeliveryDrainerService(
+      h.log,
+      h.store,
+      { isSessionActive: () => true, sendMessageToSession: h.send } as Pick<
+        IAgentAdapter,
+        'isSessionActive' | 'sendMessageToSession'
+      > as IAgentAdapter,
+      null,
+      {
+        emit: () => {
+          throw new Error('sink failed');
+        },
+      },
+    );
+    await drainer.enqueue(report('first'), () => {
+      throw new Error('callback failed');
+    });
     await drainer.enqueue(report('second'));
     await drainer.drain(parent);
     expect(h.store.find('first')?.state).toBe('delivered');
@@ -112,10 +166,18 @@ describe('ParentDeliveryDrainerService', () => {
     const accepted = jest.fn();
     await h.drainer.enqueue(report('offline'), accepted);
     await h.drainer.drain(parent);
-    expect(h.store.find('offline')).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+    expect(h.store.find('offline')).toMatchObject({
+      state: 'pending',
+      waitingReason: 'parent-offline',
+    });
     expect(h.send).not.toHaveBeenCalled();
     h.state.active = true;
-    activity.notifyAll({ sessionId: parent, workspaceRoot: '/ws', role: 'user', timestamp: Date.now() });
+    activity.notifyAll({
+      sessionId: parent,
+      workspaceRoot: '/ws',
+      role: 'user',
+      timestamp: Date.now(),
+    });
     await h.drainer.drain(parent);
     expect(h.send).toHaveBeenCalledTimes(1);
     expect(accepted).toHaveBeenCalledTimes(1);
@@ -137,7 +199,10 @@ describe('ParentDeliveryDrainerService', () => {
     h.state.active = false;
     await h.drainer.enqueue(report('reactivated'));
     await h.drainer.drain(parent);
-    expect(h.store.find('reactivated')).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+    expect(h.store.find('reactivated')).toMatchObject({
+      state: 'pending',
+      waitingReason: 'parent-offline',
+    });
     expect(h.send).not.toHaveBeenCalled();
 
     h.state.active = true;
@@ -155,7 +220,9 @@ describe('ParentDeliveryDrainerService', () => {
     const h = await harness();
     h.state.active = false;
     await h.drainer.enqueue(report('write-failed'));
-    jest.spyOn(h.store, 'markWaiting').mockRejectedValueOnce(new Error('disk full'));
+    jest
+      .spyOn(h.store, 'markWaiting')
+      .mockRejectedValueOnce(new Error('disk full'));
     await h.drainer.drain(parent).catch(() => undefined);
     expect(h.send).not.toHaveBeenCalled();
     expect(jest.getTimerCount()).toBe(1);
@@ -178,7 +245,9 @@ describe('ParentDeliveryDrainerService', () => {
     beforeEach(() => {
       activate.mockReset();
       child = container.createChildContainer();
-      child.registerInstance<IParentActivationHost>(token, { activateParentForDelivery: activate });
+      child.registerInstance<IParentActivationHost>(token, {
+        activateParentForDelivery: activate,
+      });
     });
 
     const withHost = (activity: SessionActivityRegistry | null = null) =>
@@ -199,26 +268,41 @@ describe('ParentDeliveryDrainerService', () => {
       });
       await enqueueOffline(h);
       expect(activate).toHaveBeenCalledTimes(1);
-      expect(activate).toHaveBeenCalledWith({ parentSessionId: parent, deliveryId: completion.id });
+      expect(activate).toHaveBeenCalledWith({
+        parentSessionId: parent,
+        deliveryId: completion.id,
+      });
       expect(h.send).toHaveBeenCalledTimes(1);
-      expect(h.send).toHaveBeenCalledWith(parent, completion.body,
-        expect.objectContaining({ clientMessageId: completion.id }));
+      expect(h.send).toHaveBeenCalledWith(
+        parent,
+        completion.body,
+        expect.objectContaining({ clientMessageId: completion.id }),
+      );
       expect(h.store.find(completion.dedupeKey)?.state).toBe('delivered');
     });
 
     it('declines activation of a stopped child recipient with reason stopped', async () => {
       const registry = new SessionChildRegistry();
-      jest.spyOn(registry, 'get').mockImplementation((id) =>
-        id === parent ? { childSessionId: parent, terminalStatus: 'stopped' } as
-          NonNullable<ReturnType<SessionChildRegistry['get']>> : undefined);
+      jest
+        .spyOn(registry, 'get')
+        .mockImplementation((id) =>
+          id === parent
+            ? ({
+                childSessionId: parent,
+                terminalStatus: 'stopped',
+              } as NonNullable<ReturnType<SessionChildRegistry['get']>>)
+            : undefined,
+        );
       const h = await harness(new FakeStateStorage(), null, child, registry);
       activate.mockResolvedValue({ activated: false, reason: 'resume-failed' });
 
       await enqueueOffline(h);
 
       expect(activate).not.toHaveBeenCalled();
-      expect(h.log.info).toHaveBeenCalledWith('[ParentDeliveryDrainer] Completion deferred',
-        expect.objectContaining({ parentSessionId: parent, reason: 'stopped' }));
+      expect(h.log.info).toHaveBeenCalledWith(
+        '[ParentDeliveryDrainer] Completion deferred',
+        expect.objectContaining({ parentSessionId: parent, reason: 'stopped' }),
+      );
     });
 
     it('logs a stopped completion once and skips activation on the offline poll', async () => {
@@ -229,10 +313,20 @@ describe('ParentDeliveryDrainerService', () => {
       await jest.advanceTimersByTimeAsync(30_000);
       expect(activate).toHaveBeenCalledTimes(1);
       expect(h.send).not.toHaveBeenCalled();
-      expect(h.store.find(completion.dedupeKey)).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+      expect(h.store.find(completion.dedupeKey)).toMatchObject({
+        state: 'pending',
+        waitingReason: 'parent-offline',
+      });
       expect(h.log.info).toHaveBeenCalledTimes(1);
-      expect(h.log.info).toHaveBeenCalledWith('[ParentDeliveryDrainer] Completion deferred',
-        { parentSessionId: parent, deliveryIds: [completion.id], reason: 'stopped', detail: undefined });
+      expect(h.log.info).toHaveBeenCalledWith(
+        '[ParentDeliveryDrainer] Completion deferred',
+        {
+          parentSessionId: parent,
+          deliveryIds: [completion.id],
+          reason: 'stopped',
+          detail: undefined,
+        },
+      );
     });
 
     it('retries a failed resume only after the backoff', async () => {
@@ -240,7 +334,10 @@ describe('ParentDeliveryDrainerService', () => {
       const h = await withHost();
       activate.mockResolvedValue({ activated: false, reason: 'resume-failed' });
       await enqueueOffline(h);
-      expect(h.store.find(completion.dedupeKey)).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+      expect(h.store.find(completion.dedupeKey)).toMatchObject({
+        state: 'pending',
+        waitingReason: 'parent-offline',
+      });
       await jest.advanceTimersByTimeAsync(4_999);
       await h.drainer.drain(parent);
       expect(activate).toHaveBeenCalledTimes(1);
@@ -252,7 +349,10 @@ describe('ParentDeliveryDrainerService', () => {
     it('delivers after the user intent ends with the parent still offline', async () => {
       jest.useFakeTimers();
       const h = await withHost();
-      activate.mockResolvedValueOnce({ activated: false, reason: 'user-active' });
+      activate.mockResolvedValueOnce({
+        activated: false,
+        reason: 'user-active',
+      });
       await enqueueOffline(h);
       activate.mockImplementation(async () => {
         h.state.active = true;
@@ -276,9 +376,13 @@ describe('ParentDeliveryDrainerService', () => {
         return { activated: true };
       });
       h.state.active = true;
-      h.send.mockRejectedValueOnce(new SdkError(`Session not found: ${parent}`));
+      h.send.mockRejectedValueOnce(
+        new SdkError(`Session not found: ${parent}`),
+      );
       await h.drainer.drain(parent);
-      expect(h.store.find(completion.dedupeKey)?.state).toBe('blocked-retryable');
+      expect(h.store.find(completion.dedupeKey)?.state).toBe(
+        'blocked-retryable',
+      );
       h.state.active = false;
       await jest.advanceTimersByTimeAsync(5_000);
       await h.drainer.drain(parent);
@@ -291,36 +395,61 @@ describe('ParentDeliveryDrainerService', () => {
       const h = await withHost(activity);
       activate.mockResolvedValue({ activated: false, reason: 'stopped' });
       await enqueueOffline(h);
-      activity.notifyAll({ sessionId: parent, workspaceRoot: '/ws', role: 'user', timestamp: Date.now() });
+      activity.notifyAll({
+        sessionId: parent,
+        workspaceRoot: '/ws',
+        role: 'user',
+        timestamp: Date.now(),
+      });
       await h.drainer.drain(parent);
       expect(activate).toHaveBeenCalledTimes(2);
       expect(h.log.info).toHaveBeenCalledTimes(1);
-      await h.drainer.enqueue({ ...report('next-completion'), kind: 'completion' });
+      await h.drainer.enqueue({
+        ...report('next-completion'),
+        kind: 'completion',
+      });
       await h.drainer.drain(parent);
       expect(activate).toHaveBeenCalledTimes(3);
       expect(h.log.info).toHaveBeenCalledTimes(2);
     });
 
     it.each([
-      ['activation-threw', async () => { throw new Error('activation failed'); }],
-      ['inactive-after-activation', async () => ({ activated: true } as const)],
-    ] as const)('defers a completion with reason %s', async (reason, activateParent) => {
-      const h = await withHost();
-      activate.mockImplementation(activateParent);
-      await enqueueOffline(h);
-      expect(h.send).not.toHaveBeenCalled();
-      expect(h.store.find(completion.dedupeKey)).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
-      expect(h.log.info).toHaveBeenCalledWith('[ParentDeliveryDrainer] Completion deferred',
-        expect.objectContaining({ reason }));
-    });
+      [
+        'activation-threw',
+        async () => {
+          throw new Error('activation failed');
+        },
+      ],
+      ['inactive-after-activation', async () => ({ activated: true }) as const],
+    ] as const)(
+      'defers a completion with reason %s',
+      async (reason, activateParent) => {
+        const h = await withHost();
+        activate.mockImplementation(activateParent);
+        await enqueueOffline(h);
+        expect(h.send).not.toHaveBeenCalled();
+        expect(h.store.find(completion.dedupeKey)).toMatchObject({
+          state: 'pending',
+          waitingReason: 'parent-offline',
+        });
+        expect(h.log.info).toHaveBeenCalledWith(
+          '[ParentDeliveryDrainer] Completion deferred',
+          expect.objectContaining({ reason }),
+        );
+      },
+    );
 
     it('shares activation and sending between concurrent drains', async () => {
       const h = await withHost();
       h.state.active = false;
       let finishActivation: () => void = () => undefined;
-      const activationGate = new Promise<void>((resolve) => { finishActivation = resolve; });
+      const activationGate = new Promise<void>((resolve) => {
+        finishActivation = resolve;
+      });
       let startActivation: () => void = () => undefined;
-      const started = new Promise<void>((resolve) => { startActivation = resolve; });
+      const started = new Promise<void>((resolve) => {
+        startActivation = resolve;
+      });
       activate.mockImplementation(async () => {
         startActivation();
         await activationGate;
@@ -352,9 +481,14 @@ describe('ParentDeliveryDrainerService', () => {
     await h.drainer.enqueue({ ...report('no-host'), kind: 'completion' });
     await h.drainer.drain(parent);
     expect(h.send).not.toHaveBeenCalled();
-    expect(h.store.find('no-host')).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
-    expect(h.log.info).toHaveBeenCalledWith('[ParentDeliveryDrainer] Completion deferred',
-      expect.objectContaining({ reason: 'no-activation-host' }));
+    expect(h.store.find('no-host')).toMatchObject({
+      state: 'pending',
+      waitingReason: 'parent-offline',
+    });
+    expect(h.log.info).toHaveBeenCalledWith(
+      '[ParentDeliveryDrainer] Completion deferred',
+      expect.objectContaining({ reason: 'no-activation-host' }),
+    );
   });
 
   it('does not let the offline poll alone keep the process alive', async () => {
@@ -365,14 +499,20 @@ describe('ParentDeliveryDrainerService', () => {
     await h.drainer.enqueue(report('poll-only'));
     await h.drainer.drain(parent);
     const lastTimer = (): { hasRef(): boolean } =>
-      timers.mock.results[timers.mock.results.length - 1].value as { hasRef(): boolean };
+      timers.mock.results[timers.mock.results.length - 1].value as {
+        hasRef(): boolean;
+      };
     const poll = timers.mock.calls.findIndex(([, delay]) => delay === 30_000);
     expect(poll).toBeGreaterThanOrEqual(0);
-    expect((timers.mock.results[poll].value as { hasRef(): boolean }).hasRef()).toBe(false);
+    expect(
+      (timers.mock.results[poll].value as { hasRef(): boolean }).hasRef(),
+    ).toBe(false);
 
     // A later send retry rides the earlier poll timer, which then keeps the process alive.
     h.drainer.scheduleRetry(60_000);
-    expect((timers.mock.results[poll].value as { hasRef(): boolean }).hasRef()).toBe(true);
+    expect(
+      (timers.mock.results[poll].value as { hasRef(): boolean }).hasRef(),
+    ).toBe(true);
 
     // An earlier send retry replaces the poll timer and keeps the process alive.
     h.drainer.scheduleRetry(1_000);
@@ -391,7 +531,9 @@ describe('ParentDeliveryDrainerService', () => {
     await h.drainer.drain(parent);
     const poll = timers.mock.calls.findIndex(([, delay]) => delay === 30_000);
     expect(poll).toBeGreaterThanOrEqual(0);
-    expect((timers.mock.results[poll].value as { hasRef(): boolean }).hasRef()).toBe(true);
+    expect(
+      (timers.mock.results[poll].value as { hasRef(): boolean }).hasRef(),
+    ).toBe(true);
     timers.mockRestore();
     h.drainer.dispose();
   });
@@ -403,19 +545,36 @@ describe('ParentDeliveryDrainerService', () => {
     await store.ready;
     const hung = '99999999-2222-4333-8444-555555555555';
     const active = new Set<string>([hung]);
-    const send = jest.fn<Promise<void>, Parameters<IAgentAdapter['sendMessageToSession']>>(
-      async (sessionId) => (String(sessionId) === hung ? new Promise<void>(() => undefined) : undefined));
-    const adapter: Pick<IAgentAdapter, 'isSessionActive' | 'sendMessageToSession'> = {
+    const send = jest.fn<
+      Promise<void>,
+      Parameters<IAgentAdapter['sendMessageToSession']>
+    >(async (sessionId) =>
+      String(sessionId) === hung
+        ? new Promise<void>(() => undefined)
+        : undefined,
+    );
+    const adapter: Pick<
+      IAgentAdapter,
+      'isSessionActive' | 'sendMessageToSession'
+    > = {
       isSessionActive: (id) => active.has(String(id)),
       sendMessageToSession: send,
     };
-    const drainer = new ParentDeliveryDrainerService(log, store, adapter as IAgentAdapter, null,
-      { emit: () => undefined });
+    const drainer = new ParentDeliveryDrainerService(
+      log,
+      store,
+      adapter as IAgentAdapter,
+      null,
+      { emit: () => undefined },
+    );
     drainers.push(drainer);
     await drainer.enqueue(report('stuck', hung));
     await drainer.enqueue(report('offline', parent));
     await jest.advanceTimersByTimeAsync(0);
-    expect(store.find('offline')).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+    expect(store.find('offline')).toMatchObject({
+      state: 'pending',
+      waitingReason: 'parent-offline',
+    });
 
     // Several rechecks pass while the hung send holds its parent's drain.
     await jest.advanceTimersByTimeAsync(90_000);
@@ -423,7 +582,9 @@ describe('ParentDeliveryDrainerService', () => {
     active.add(parent);
     await jest.advanceTimersByTimeAsync(30_000);
     expect(store.find('offline')?.state).toBe('delivered');
-    expect(send.mock.calls.filter(([id]) => String(id) === hung)).toHaveLength(1);
+    expect(send.mock.calls.filter(([id]) => String(id) === hung)).toHaveLength(
+      1,
+    );
   });
 
   it('does not poll for a parent id that is not a session id', async () => {
@@ -459,7 +620,8 @@ describe('ParentDeliveryDrainerService', () => {
     h.state.active = false;
     await h.drainer.enqueue(report('fail-closed'));
     await h.drainer.drain(parent);
-    h.storage.failWrites = (key, value) => key === PARENT_ENVELOPE_INDEX_KEY &&
+    h.storage.failWrites = (key, value) =>
+      key === PARENT_ENVELOPE_INDEX_KEY &&
       JSON.stringify(value).includes('"sending"');
     h.state.active = true;
     await h.drainer.drain(parent);
@@ -473,13 +635,16 @@ describe('ParentDeliveryDrainerService', () => {
     h.send.mockRejectedValueOnce(new SdkError(`Session not found: ${parent}`));
     await h.drainer.enqueue(report('backoff'));
     await h.drainer.drain(parent);
-    expect(h.store.find('backoff')).toMatchObject({ state: 'blocked-retryable' });
+    expect(h.store.find('backoff')).toMatchObject({
+      state: 'blocked-retryable',
+    });
     await jest.advanceTimersByTimeAsync(4_000);
     expect(h.send).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(1_500);
     expect(h.send).toHaveBeenCalledTimes(2);
-    expect(h.send.mock.calls.map(([, , options]) => options?.clientMessageId))
-      .toEqual(['lane-delivery:backoff', 'lane-delivery:backoff']);
+    expect(
+      h.send.mock.calls.map(([, , options]) => options?.clientMessageId),
+    ).toEqual(['lane-delivery:backoff', 'lane-delivery:backoff']);
     expect(h.store.find('backoff')?.state).toBe('delivered');
   });
 
@@ -507,8 +672,12 @@ describe('ParentDeliveryDrainerService', () => {
     expect(h.store.find('uncertain')?.state).toBe('outcome-unknown');
     await jest.advanceTimersByTimeAsync(15 * 60_000);
     expect(h.send).toHaveBeenCalledTimes(1);
-    expect(await h.drainer.retry('lane-delivery:uncertain')).toEqual({ refused: 'confirmation-required' });
-    await h.drainer.retry('lane-delivery:uncertain', { confirmDuplicateRisk: true });
+    expect(await h.drainer.retry('lane-delivery:uncertain')).toEqual({
+      refused: 'confirmation-required',
+    });
+    await h.drainer.retry('lane-delivery:uncertain', {
+      confirmDuplicateRisk: true,
+    });
     await h.drainer.drain(parent);
     expect(h.send).toHaveBeenCalledTimes(2);
   });
@@ -522,7 +691,10 @@ describe('ParentDeliveryDrainerService', () => {
     expect(h.store.find('gone')?.nextRetryAt).toBeDefined();
     h.state.active = false;
     await jest.advanceTimersByTimeAsync(6_000);
-    expect(h.store.find('gone')).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+    expect(h.store.find('gone')).toMatchObject({
+      state: 'pending',
+      waitingReason: 'parent-offline',
+    });
     expect(h.store.find('gone')?.nextRetryAt).toBeUndefined();
     expect(jest.getTimerCount()).toBe(1);
     expect(h.send).toHaveBeenCalledTimes(1);
@@ -531,33 +703,43 @@ describe('ParentDeliveryDrainerService', () => {
   it.each([
     ['not-accepted', new SdkError(`Session not found: ${parent}`)],
     ['uncertain', new Error('timed out')],
-  ])('keeps a cancel made during an in-flight send that then fails (%s)', async (_label, error) => {
-    const h = await harness();
-    let reject: (reason: Error) => void = () => undefined;
-    let started = false;
-    h.send.mockImplementationOnce(() => {
-      started = true;
-      return new Promise<void>((_resolve, fail) => { reject = fail; });
-    });
-    await h.drainer.enqueue(report('cancel-race'));
-    const draining = h.drainer.drain(parent);
-    while (!started) await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(await h.drainer.cancel('lane-delivery:cancel-race')).toMatchObject({ state: 'cancelled' });
-    reject(error);
-    await draining;
-    expect(h.store.find('cancel-race')).toMatchObject({ state: 'cancelled' });
-    expect(h.store.find('cancel-race')?.nextRetryAt).toBeUndefined();
-    expect(h.send).toHaveBeenCalledTimes(1);
-  });
+  ])(
+    'keeps a cancel made during an in-flight send that then fails (%s)',
+    async (_label, error) => {
+      const h = await harness();
+      let reject: (reason: Error) => void = () => undefined;
+      let started = false;
+      h.send.mockImplementationOnce(() => {
+        started = true;
+        return new Promise<void>((_resolve, fail) => {
+          reject = fail;
+        });
+      });
+      await h.drainer.enqueue(report('cancel-race'));
+      const draining = h.drainer.drain(parent);
+      while (!started)
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await h.drainer.cancel('lane-delivery:cancel-race')).toMatchObject(
+        { state: 'cancelled' },
+      );
+      reject(error);
+      await draining;
+      expect(h.store.find('cancel-race')).toMatchObject({ state: 'cancelled' });
+      expect(h.store.find('cancel-race')?.nextRetryAt).toBeUndefined();
+      expect(h.send).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('skips an entry cancelled after the drain snapshot but before markSending', async () => {
     const h = await harness();
     await h.drainer.enqueue(report('cancel-first'));
     const original = h.store.markSending.bind(h.store);
-    const markSending = jest.spyOn(h.store, 'markSending').mockImplementationOnce(async (id: string) => {
-      await h.store.cancel(id);
-      return original(id);
-    });
+    const markSending = jest
+      .spyOn(h.store, 'markSending')
+      .mockImplementationOnce(async (id: string) => {
+        await h.store.cancel(id);
+        return original(id);
+      });
     await h.drainer.drain(parent);
     expect(markSending).toHaveBeenCalledTimes(1);
     await expect(markSending.mock.results[0]?.value).resolves.toBeUndefined();
@@ -568,7 +750,8 @@ describe('ParentDeliveryDrainerService', () => {
   it('does not resend when the delivered write fails after adapter acceptance', async () => {
     const h = await harness();
     await h.drainer.enqueue(report('accepted'));
-    h.storage.failWrites = (key, value) => key === PARENT_ENVELOPE_INDEX_KEY &&
+    h.storage.failWrites = (key, value) =>
+      key === PARENT_ENVELOPE_INDEX_KEY &&
       JSON.stringify(value).includes('"delivered"');
     await h.drainer.drain(parent);
     await h.drainer.drain(parent);
@@ -581,7 +764,8 @@ describe('ParentDeliveryDrainerService', () => {
   });
 
   it.each(['intent', 'metadata-deleted', 'purged'] as const)(
-    'never drains a frozen parent (%s)', async (phase) => {
+    'never drains a frozen parent (%s)',
+    async (phase) => {
       const h = await harness();
       h.state.active = false;
       await h.drainer.enqueue(report('frozen'));
@@ -591,7 +775,8 @@ describe('ParentDeliveryDrainerService', () => {
       h.state.active = true;
       await h.drainer.drain(parent);
       expect(h.send).not.toHaveBeenCalled();
-    });
+    },
+  );
 
   it('runs retry-tick listeners on its one timer until unregistered or disposed', async () => {
     jest.useFakeTimers();
@@ -600,7 +785,9 @@ describe('ParentDeliveryDrainerService', () => {
     const listener = jest.fn();
     const unregister = h.drainer.onRetryTick(listener);
     h.storage.failWrites = (key) => key === PARENT_ENVELOPE_INDEX_KEY;
-    expect(await h.drainer.enqueue(report('tick'))).toEqual({ refused: 'storage-unavailable' });
+    expect(await h.drainer.enqueue(report('tick'))).toEqual({
+      refused: 'storage-unavailable',
+    });
     h.storage.failWrites = () => false;
     await jest.advanceTimersByTimeAsync(5_000);
     expect(listener).toHaveBeenCalledTimes(1);
@@ -619,7 +806,9 @@ describe('ParentDeliveryDrainerService', () => {
   it('reschedules the tick while a listener still has work', async () => {
     jest.useFakeTimers();
     const h = await harness();
-    const listener = jest.fn().mockRejectedValueOnce(new Error('still unsaved'))
+    const listener = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('still unsaved'))
       .mockResolvedValue(undefined);
     h.drainer.onRetryTick(listener);
     h.storage.failWrites = (key) => key === PARENT_ENVELOPE_INDEX_KEY;
@@ -635,8 +824,14 @@ describe('ParentDeliveryDrainerService', () => {
   it('publishes and clears a view-only unsaved delivery through the sink', async () => {
     const h = await harness();
     const view: ParentDeliveryView = {
-      deliveryId: 'lane-delivery:unsaved', agentId: 'lane', parentSessionId: other,
-      kind: 'completion', state: 'not-saved', createdAt: 1, updatedAt: 1, attempts: 0,
+      deliveryId: 'lane-delivery:unsaved',
+      agentId: 'lane',
+      parentSessionId: other,
+      kind: 'completion',
+      state: 'not-saved',
+      createdAt: 1,
+      updatedAt: 1,
+      attempts: 0,
       lastError: 'storage-unavailable',
     };
     h.drainer.publishUnsaved(view);
@@ -655,7 +850,9 @@ describe('ParentDeliveryDrainerService accepted callbacks', () => {
     try {
       const h = await harness();
       const accepted = jest.fn();
-      h.send.mockRejectedValueOnce(new SdkError(`Session not found: ${parent}`));
+      h.send.mockRejectedValueOnce(
+        new SdkError(`Session not found: ${parent}`),
+      );
       await h.drainer.enqueue(report('blocked'), accepted);
       await h.drainer.drain(parent);
       expect(h.store.find('blocked')?.state).toBe('blocked-retryable');
@@ -675,9 +872,16 @@ describe('ParentDeliveryDrainerService child session reports', () => {
   const child = '33333333-2222-4333-8444-555555555555';
   const successor = '77777777-2222-4333-8444-555555555555';
 
-  function sessionReport(key: string, parentSessionId = parent): NewParentDeliveryEnvelope {
-    return { ...report(key, parentSessionId), agentId: child, originName: 'auth-fix',
-      originKind: 'session' };
+  function sessionReport(
+    key: string,
+    parentSessionId = parent,
+  ): NewParentDeliveryEnvelope {
+    return {
+      ...report(key, parentSessionId),
+      agentId: child,
+      originName: 'auth-fix',
+      originKind: 'session',
+    };
   }
 
   function registryWith(
@@ -687,19 +891,35 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     if (!owner) return registry;
     const reservation = registry.reserveSlot(3);
     if (!reservation) throw new Error('expected a slot');
-    registry.add({
-      childSessionId: child, parentSessionId: owner.parentSessionId,
-      ...(owner.parentSdkSessionId ? { parentSdkSessionId: owner.parentSdkSessionId } : {}),
-      label: 'auth-fix', task: 'fix auth', branch: 'feat/auth-fix', baseRef: 'abc',
-      workspaceRoot: '/ws', worktreePath: '/ws-wt/auth-fix', deliverables: [],
-      subagentPtahTools: 'available', startedAt: '2026-10-01T10:00:00.000Z',
-      turnsSettled: 0, reportsDelivered: 0, reportsRefused: 0,
-    }, reservation);
+    registry.add(
+      {
+        childSessionId: child,
+        parentSessionId: owner.parentSessionId,
+        ...(owner.parentSdkSessionId
+          ? { parentSdkSessionId: owner.parentSdkSessionId }
+          : {}),
+        label: 'auth-fix',
+        task: 'fix auth',
+        branch: 'feat/auth-fix',
+        baseRef: 'abc',
+        workspaceRoot: '/ws',
+        worktreePath: '/ws-wt/auth-fix',
+        deliverables: [],
+        subagentPtahTools: 'available',
+        startedAt: '2026-10-01T10:00:00.000Z',
+        turnsSettled: 0,
+        reportsDelivered: 0,
+        reportsRefused: 0,
+      },
+      reservation,
+    );
     return registry;
   }
 
   function acks(records: readonly object[]): SessionHandoffAckStore {
-    return { records: jest.fn().mockResolvedValue(records) } as unknown as SessionHandoffAckStore;
+    return {
+      records: jest.fn().mockResolvedValue(records),
+    } as unknown as SessionHandoffAckStore;
   }
 
   async function sessionDrainer(
@@ -707,38 +927,67 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     ackStore: SessionHandoffAckStore | null = null,
   ): Promise<{ h: Harness; drainer: ParentDeliveryDrainerService }> {
     const h = await harness();
-    const adapter: Pick<IAgentAdapter, 'isSessionActive' | 'sendMessageToSession'> = {
-      isSessionActive: () => h.state.active, sendMessageToSession: h.send,
+    const adapter: Pick<
+      IAgentAdapter,
+      'isSessionActive' | 'sendMessageToSession'
+    > = {
+      isSessionActive: () => h.state.active,
+      sendMessageToSession: h.send,
     };
-    const drainer = new ParentDeliveryDrainerService(h.log, h.store, adapter as IAgentAdapter,
-      null, null, registry, ackStore);
+    const drainer = new ParentDeliveryDrainerService(
+      h.log,
+      h.store,
+      adapter as IAgentAdapter,
+      null,
+      null,
+      registry,
+      ackStore,
+    );
     drainers.push(drainer);
     return { h, drainer };
   }
 
   it('sends a session envelope with a ptah-session origin and its name', async () => {
-    const { h, drainer } = await sessionDrainer(registryWith({ parentSessionId: parent }));
+    const { h, drainer } = await sessionDrainer(
+      registryWith({ parentSessionId: parent }),
+    );
     await drainer.enqueue(sessionReport('s1'));
     await drainer.drain(parent);
     expect(h.send).toHaveBeenCalledTimes(1);
-    expect(h.send).toHaveBeenCalledWith(parent, 'body s1', expect.objectContaining({
-      clientMessageId: 'lane-delivery:s1',
-      origin: { kind: 'peer', from: `ptah-session:${child}`, name: 'auth-fix' },
-    }));
+    expect(h.send).toHaveBeenCalledWith(
+      parent,
+      'body s1',
+      expect.objectContaining({
+        clientMessageId: 'lane-delivery:s1',
+        origin: {
+          kind: 'peer',
+          from: `ptah-session:${child}`,
+          name: 'auth-fix',
+        },
+      }),
+    );
     expect(h.store.find('s1')?.state).toBe('delivered');
   });
 
   it('keeps the ptah-agent origin for a lane envelope', async () => {
-    const { h, drainer } = await sessionDrainer(registryWith({ parentSessionId: parent }));
+    const { h, drainer } = await sessionDrainer(
+      registryWith({ parentSessionId: parent }),
+    );
     await drainer.enqueue({ ...report('lane1'), originName: 'codex · lane' });
     await drainer.drain(parent);
-    expect(h.send).toHaveBeenCalledWith(parent, 'body lane1', expect.objectContaining({
-      origin: { kind: 'peer', from: 'ptah-agent:lane', name: 'codex · lane' },
-    }));
+    expect(h.send).toHaveBeenCalledWith(
+      parent,
+      'body lane1',
+      expect.objectContaining({
+        origin: { kind: 'peer', from: 'ptah-agent:lane', name: 'codex · lane' },
+      }),
+    );
   });
 
   it('cancels a session envelope whose child now has another owner and never sends it', async () => {
-    const { h, drainer } = await sessionDrainer(registryWith({ parentSessionId: other }));
+    const { h, drainer } = await sessionDrainer(
+      registryWith({ parentSessionId: other }),
+    );
     await drainer.enqueue(sessionReport('changed'));
     await drainer.drain(parent);
     expect(h.send).not.toHaveBeenCalled();
@@ -752,9 +1001,14 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     await drainer.drain(parent);
     expect(h.send).not.toHaveBeenCalled();
     const entry = h.store.find('unknown');
-    expect(entry).toMatchObject({ state: 'blocked-retryable', lastError: 'waiting-for-binding' });
+    expect(entry).toMatchObject({
+      state: 'blocked-retryable',
+      lastError: 'waiting-for-binding',
+    });
     expect((entry?.nextRetryAt ?? 0) - (entry?.updatedAt ?? 0)).toBe(5_000);
-    await expect(h.store.getBody('lane-delivery:unknown')).resolves.toBe('body unknown');
+    await expect(h.store.getBody('lane-delivery:unknown')).resolves.toBe(
+      'body unknown',
+    );
   });
 
   it('defers a session envelope when no registry is wired', async () => {
@@ -763,7 +1017,8 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     await h.drainer.drain(parent);
     expect(h.send).not.toHaveBeenCalled();
     expect(h.store.find('no-registry')).toMatchObject({
-      state: 'blocked-retryable', lastError: 'waiting-for-binding',
+      state: 'blocked-retryable',
+      lastError: 'waiting-for-binding',
     });
   });
 
@@ -788,21 +1043,35 @@ describe('ParentDeliveryDrainerService child session reports', () => {
 
   it('cancels a session envelope whose binding stays unknown for 24 hours', async () => {
     const { h, drainer } = await sessionDrainer(registryWith(null));
-    await drainer.enqueue({ ...sessionReport('stale'), createdAt: Date.now() - 25 * 3_600_000 });
+    await drainer.enqueue({
+      ...sessionReport('stale'),
+      createdAt: Date.now() - 25 * 3_600_000,
+    });
     await drainer.drain(parent);
     expect(h.send).not.toHaveBeenCalled();
     expect(h.store.find('stale')).toMatchObject({
-      state: 'cancelled', lastError: 'binding-unavailable',
+      state: 'cancelled',
+      lastError: 'binding-unavailable',
     });
   });
 
   it('delivers to a successor reachable only from the recorded SDK alias', async () => {
     const sdkAlias = '88888888-2222-4333-8444-555555555555';
-    const ackStore = acks([{ predecessorTabId: null, predecessorSdkId: sdkAlias,
-      successorTabId: successor, successorSdkId: null, workspaceRoot: '/ws',
-      handoffPath: '/ws/h.md', state: 'recorded' }]);
+    const ackStore = acks([
+      {
+        predecessorTabId: null,
+        predecessorSdkId: sdkAlias,
+        successorTabId: successor,
+        successorSdkId: null,
+        workspaceRoot: '/ws',
+        handoffPath: '/ws/h.md',
+        state: 'recorded',
+      },
+    ]);
     const { h, drainer } = await sessionDrainer(
-      registryWith({ parentSessionId: other, parentSdkSessionId: sdkAlias }), ackStore);
+      registryWith({ parentSessionId: other, parentSdkSessionId: sdkAlias }),
+      ackStore,
+    );
     await drainer.enqueue(sessionReport('alias', successor));
     await drainer.drain(successor);
     expect(h.send).toHaveBeenCalledTimes(1);
@@ -814,19 +1083,33 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     let clock = start;
     const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
     try {
-      const ackStore = acks([{ predecessorTabId: other, predecessorSdkId: null,
-        successorTabId: successor, successorSdkId: null, workspaceRoot: '/ws',
-        handoffPath: '/ws/h.md', state: 'recorded' }]);
+      const ackStore = acks([
+        {
+          predecessorTabId: other,
+          predecessorSdkId: null,
+          successorTabId: successor,
+          successorSdkId: null,
+          workspaceRoot: '/ws',
+          handoffPath: '/ws/h.md',
+          state: 'recorded',
+        },
+      ]);
       const records = ackStore.records as jest.Mock;
       records.mockRejectedValueOnce(new Error('ack store unreadable'));
-      const { h, drainer } = await sessionDrainer(registryWith({ parentSessionId: other }), ackStore);
+      const { h, drainer } = await sessionDrainer(
+        registryWith({ parentSessionId: other }),
+        ackStore,
+      );
       await drainer.enqueue(sessionReport('lookup', successor));
       await drainer.drain(successor);
       expect(h.send).not.toHaveBeenCalled();
       expect(h.store.find('lookup')).toMatchObject({
-        state: 'blocked-retryable', lastError: 'owner-lookup-failed',
+        state: 'blocked-retryable',
+        lastError: 'owner-lookup-failed',
       });
-      await expect(h.store.getBody('lane-delivery:lookup')).resolves.toBe('body lookup');
+      await expect(h.store.getBody('lane-delivery:lookup')).resolves.toBe(
+        'body lookup',
+      );
       clock = start + 6_000;
       await drainer.drain(successor);
       expect(h.send).toHaveBeenCalledTimes(1);
@@ -850,20 +1133,42 @@ describe('ParentDeliveryDrainerService child session reports', () => {
       await drainer.drain(parent);
       expect(h.send).not.toHaveBeenCalled();
       expect(h.store.find('moved')).toMatchObject({
-        state: 'cancelled', lastError: 'owner-changed',
+        state: 'cancelled',
+        lastError: 'owner-changed',
       });
-    });
+    },
+  );
 
   it('does not send a report that was cancelled during the final owner lookup', async () => {
-    const ackStore = acks([{ predecessorTabId: other, predecessorSdkId: null,
-      successorTabId: successor, successorSdkId: null, workspaceRoot: '/ws',
-      handoffPath: '/ws/h.md', state: 'recorded' }]);
-    const { h, drainer } = await sessionDrainer(registryWith({ parentSessionId: other }), ackStore);
+    const ackStore = acks([
+      {
+        predecessorTabId: other,
+        predecessorSdkId: null,
+        successorTabId: successor,
+        successorSdkId: null,
+        workspaceRoot: '/ws',
+        handoffPath: '/ws/h.md',
+        state: 'recorded',
+      },
+    ]);
+    const { h, drainer } = await sessionDrainer(
+      registryWith({ parentSessionId: other }),
+      ackStore,
+    );
     await drainer.enqueue(sessionReport('cancelled-late', successor));
     (ackStore.records as jest.Mock).mockImplementation(async () => {
       await h.store.cancel('lane-delivery:cancelled-late', 'user');
-      return [{ predecessorTabId: other, predecessorSdkId: null, successorTabId: successor,
-        successorSdkId: null, workspaceRoot: '/ws', handoffPath: '/ws/h.md', state: 'recorded' }];
+      return [
+        {
+          predecessorTabId: other,
+          predecessorSdkId: null,
+          successorTabId: successor,
+          successorSdkId: null,
+          workspaceRoot: '/ws',
+          handoffPath: '/ws/h.md',
+          state: 'recorded',
+        },
+      ];
     });
     await drainer.drain(successor);
     expect(h.send).not.toHaveBeenCalled();
@@ -876,13 +1181,19 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
     const timer = jest.spyOn(global, 'setTimeout');
     try {
-      const { h, drainer } = await sessionDrainer(registryWith({ parentSessionId: other }));
-      const cancel = jest.spyOn(h.store, 'cancel').mockRejectedValueOnce(new Error('disk full'));
+      const { h, drainer } = await sessionDrainer(
+        registryWith({ parentSessionId: other }),
+      );
+      const cancel = jest
+        .spyOn(h.store, 'cancel')
+        .mockRejectedValueOnce(new Error('disk full'));
       await drainer.enqueue(sessionReport('retry-cancel'));
       await drainer.drain(parent);
       expect(timer).toHaveBeenCalledWith(expect.any(Function), 5_000);
       expect(h.log.error).toHaveBeenCalledWith(
-        '[ParentDeliveryDrainer] Could not cancel stale child report', expect.any(Error));
+        '[ParentDeliveryDrainer] Could not cancel stale child report',
+        expect.any(Error),
+      );
       await drainer.drain(parent);
       expect(cancel).toHaveBeenCalledTimes(1);
       clock = start + 6_000;
@@ -890,7 +1201,8 @@ describe('ParentDeliveryDrainerService child session reports', () => {
       expect(cancel).toHaveBeenCalledTimes(2);
       expect(h.send).not.toHaveBeenCalled();
       expect(h.store.find('retry-cancel')).toMatchObject({
-        state: 'cancelled', lastError: 'owner-changed',
+        state: 'cancelled',
+        lastError: 'owner-changed',
       });
     } finally {
       timer.mockRestore();
@@ -903,8 +1215,12 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     const { h, drainer } = await sessionDrainer(registryWith(null));
     await drainer.enqueue(sessionReport('hot'));
     await drainer.drain(parent);
-    expect(h.store.find('hot')).toMatchObject({ lastError: 'waiting-for-binding' });
-    const deferred = jest.spyOn(h.store, 'markDeferred').mockRejectedValue(new Error('disk full'));
+    expect(h.store.find('hot')).toMatchObject({
+      lastError: 'waiting-for-binding',
+    });
+    const deferred = jest
+      .spyOn(h.store, 'markDeferred')
+      .mockRejectedValue(new Error('disk full'));
     const timer = jest.spyOn(global, 'setTimeout');
     // The 5 s deferral comes due; its next write fails on every attempt.
     await jest.advanceTimersByTimeAsync(5_000);
@@ -917,7 +1233,9 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     expect(deferred).toHaveBeenCalledTimes(2);
     const delays = timer.mock.calls.map((call) => call[1]);
     expect(delays.length).toBeGreaterThan(0);
-    expect(delays.every((delay) => typeof delay === 'number' && delay > 0)).toBe(true);
+    expect(
+      delays.every((delay) => typeof delay === 'number' && delay > 0),
+    ).toBe(true);
     expect(h.send).not.toHaveBeenCalled();
     timer.mockRestore();
   });
@@ -927,13 +1245,26 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     let clock = start;
     const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
     try {
-      const edge = { predecessorTabId: other, predecessorSdkId: null, successorTabId: successor,
-        successorSdkId: null, workspaceRoot: '/ws', handoffPath: '/ws/h.md', state: 'recorded' };
+      const edge = {
+        predecessorTabId: other,
+        predecessorSdkId: null,
+        successorTabId: successor,
+        successorSdkId: null,
+        workspaceRoot: '/ws',
+        handoffPath: '/ws/h.md',
+        state: 'recorded',
+      };
       const ackStore = acks([edge]);
       // The second read (after the claim) omits the edge, as a failed shard would.
-      (ackStore.records as jest.Mock).mockResolvedValueOnce([edge]).mockResolvedValueOnce([]);
-      const { h, drainer } = await sessionDrainer(registryWith({ parentSessionId: other }), ackStore);
-      const blocked = jest.spyOn(h.store, 'markBlocked')
+      (ackStore.records as jest.Mock)
+        .mockResolvedValueOnce([edge])
+        .mockResolvedValueOnce([]);
+      const { h, drainer } = await sessionDrainer(
+        registryWith({ parentSessionId: other }),
+        ackStore,
+      );
+      const blocked = jest
+        .spyOn(h.store, 'markBlocked')
         .mockRejectedValueOnce(new Error('index write failed'));
       await drainer.enqueue(sessionReport('claim', successor));
       await drainer.drain(successor);
@@ -944,7 +1275,8 @@ describe('ParentDeliveryDrainerService child session reports', () => {
       expect(blocked).toHaveBeenCalledTimes(2);
       expect(h.send).not.toHaveBeenCalled();
       expect(h.store.find('claim')).toMatchObject({
-        state: 'blocked-retryable', lastError: 'owner-lineage-unverified',
+        state: 'blocked-retryable',
+        lastError: 'owner-lineage-unverified',
       });
       clock = start + 12_000;
       await drainer.drain(successor);
@@ -959,16 +1291,21 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     const registry = registryWith({ parentSessionId: parent });
     const { h, drainer } = await sessionDrainer(registry);
     const original = h.store.getBody.bind(h.store);
-    jest.spyOn(h.store, 'getBody').mockImplementationOnce(async (id: string) => {
-      registry.reparent(child, other, undefined);
-      return original(id);
-    });
-    jest.spyOn(h.store, 'cancel').mockResolvedValueOnce({ refused: 'parent-session-deleted' });
+    jest
+      .spyOn(h.store, 'getBody')
+      .mockImplementationOnce(async (id: string) => {
+        registry.reparent(child, other, undefined);
+        return original(id);
+      });
+    jest
+      .spyOn(h.store, 'cancel')
+      .mockResolvedValueOnce({ refused: 'parent-session-deleted' });
     await drainer.enqueue(sessionReport('refused'));
     await drainer.drain(parent);
     expect(h.send).not.toHaveBeenCalled();
     expect(h.store.find('refused')).toMatchObject({
-      state: 'blocked-retryable', lastError: 'owner-changed',
+      state: 'blocked-retryable',
+      lastError: 'owner-changed',
     });
   });
 
@@ -976,22 +1313,26 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     const registry = registryWith({ parentSessionId: parent });
     const { h, drainer } = await sessionDrainer(registry);
     const original = h.store.getBody.bind(h.store);
-    jest.spyOn(h.store, 'getBody').mockImplementationOnce(async (id: string) => {
-      registry.reparent(child, other, undefined);
-      return original(id);
-    });
+    jest
+      .spyOn(h.store, 'getBody')
+      .mockImplementationOnce(async (id: string) => {
+        registry.reparent(child, other, undefined);
+        return original(id);
+      });
     jest.spyOn(h.store, 'cancel').mockRejectedValueOnce(new Error('disk full'));
     await drainer.enqueue(sessionReport('claimed'));
     await drainer.drain(parent);
     expect(h.send).not.toHaveBeenCalled();
     expect(h.store.find('claimed')).toMatchObject({
-      state: 'blocked-retryable', lastError: 'owner-changed',
+      state: 'blocked-retryable',
+      lastError: 'owner-changed',
     });
   });
 
   it('sends when the recorded parent tab id owns the child', async () => {
     const { h, drainer } = await sessionDrainer(
-      registryWith({ parentSessionId: parent, parentSdkSessionId: other }));
+      registryWith({ parentSessionId: parent, parentSdkSessionId: other }),
+    );
     await drainer.enqueue(sessionReport('tab'));
     await drainer.drain(parent);
     expect(h.send).toHaveBeenCalledTimes(1);
@@ -999,7 +1340,8 @@ describe('ParentDeliveryDrainerService child session reports', () => {
 
   it('sends when the recorded parent SDK id owns the child', async () => {
     const { h, drainer } = await sessionDrainer(
-      registryWith({ parentSessionId: 'tab-1', parentSdkSessionId: parent }));
+      registryWith({ parentSessionId: 'tab-1', parentSdkSessionId: parent }),
+    );
     await drainer.enqueue(sessionReport('sdk'));
     await drainer.drain(parent);
     expect(h.send).toHaveBeenCalledTimes(1);
@@ -1008,36 +1350,67 @@ describe('ParentDeliveryDrainerService child session reports', () => {
   it('sends to the kept handoff successor of the recorded owner', async () => {
     const { h, drainer } = await sessionDrainer(
       registryWith({ parentSessionId: other }),
-      acks([{ predecessorTabId: other, predecessorSdkId: null, successorTabId: successor,
-        successorSdkId: null, workspaceRoot: '/ws', handoffPath: '/ws/h.md', state: 'recorded' }]));
+      acks([
+        {
+          predecessorTabId: other,
+          predecessorSdkId: null,
+          successorTabId: successor,
+          successorSdkId: null,
+          workspaceRoot: '/ws',
+          handoffPath: '/ws/h.md',
+          state: 'recorded',
+        },
+      ]),
+    );
     await drainer.enqueue(sessionReport('succ', successor));
     await drainer.drain(successor);
     expect(h.send).toHaveBeenCalledTimes(1);
-    expect(h.send).toHaveBeenCalledWith(successor, 'body succ', expect.anything());
+    expect(h.send).toHaveBeenCalledWith(
+      successor,
+      'body succ',
+      expect.anything(),
+    );
   });
 
   it('defers, not cancels, when the handoff lineage points to a different successor', async () => {
     const { h, drainer } = await sessionDrainer(
       registryWith({ parentSessionId: other }),
-      acks([{ predecessorTabId: other, predecessorSdkId: null, successorTabId: successor,
-        successorSdkId: null, workspaceRoot: '/ws', handoffPath: '/ws/h.md', state: 'recorded' }]));
+      acks([
+        {
+          predecessorTabId: other,
+          predecessorSdkId: null,
+          successorTabId: successor,
+          successorSdkId: null,
+          workspaceRoot: '/ws',
+          handoffPath: '/ws/h.md',
+          state: 'recorded',
+        },
+      ]),
+    );
     await drainer.enqueue(sessionReport('wrong', parent));
     await drainer.drain(parent);
     expect(h.send).not.toHaveBeenCalled();
     expect(h.store.find('wrong')).toMatchObject({
-      state: 'blocked-retryable', lastError: 'owner-lineage-unverified',
+      state: 'blocked-retryable',
+      lastError: 'owner-lineage-unverified',
     });
   });
 
   it('keeps a successor report when a partial lineage read omits the handoff edge', async () => {
-    const { h, drainer } = await sessionDrainer(registryWith({ parentSessionId: other }), acks([]));
+    const { h, drainer } = await sessionDrainer(
+      registryWith({ parentSessionId: other }),
+      acks([]),
+    );
     await drainer.enqueue(sessionReport('partial', successor));
     await drainer.drain(successor);
     expect(h.send).not.toHaveBeenCalled();
     expect(h.store.find('partial')).toMatchObject({
-      state: 'blocked-retryable', lastError: 'owner-lineage-unverified',
+      state: 'blocked-retryable',
+      lastError: 'owner-lineage-unverified',
     });
-    await expect(h.store.getBody('lane-delivery:partial')).resolves.toBe('body partial');
+    await expect(h.store.getBody('lane-delivery:partial')).resolves.toBe(
+      'body partial',
+    );
   });
 
   it('does not send when a handoff reparents the child between the owner check and the send', async () => {
@@ -1046,14 +1419,21 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     await drainer.enqueue(sessionReport('fence', parent));
     const original = h.store.markDispatching.bind(h.store);
     // The reparent lands while the durable dispatch mark is written.
-    jest.spyOn(h.store, 'markDispatching').mockImplementationOnce(async (id, attemptId) => {
-      registry.reparent(child, other, undefined);
-      return original(id, attemptId);
-    });
+    jest
+      .spyOn(h.store, 'markDispatching')
+      .mockImplementationOnce(async (id, attemptId) => {
+        registry.reparent(child, other, undefined);
+        return original(id, attemptId);
+      });
     await drainer.drain(parent);
-    expect(h.send).not.toHaveBeenCalledWith(parent, expect.anything(), expect.anything());
+    expect(h.send).not.toHaveBeenCalledWith(
+      parent,
+      expect.anything(),
+      expect.anything(),
+    );
     expect(h.store.find('fence')).toMatchObject({
-      state: 'blocked-retryable', lastError: 'owner-changed-during-claim',
+      state: 'blocked-retryable',
+      lastError: 'owner-changed-during-claim',
     });
     expect(h.store.find('fence')?.dispatchStarted).toBeUndefined();
   });
@@ -1063,8 +1443,18 @@ describe('ParentDeliveryDrainerService child session reports', () => {
     try {
       const { h, drainer } = await sessionDrainer(
         registryWith({ parentSessionId: other }),
-        acks([{ predecessorTabId: parent, predecessorSdkId: null, successorTabId: other,
-          successorSdkId: null, workspaceRoot: '/ws', handoffPath: '/ws/h.md', state: 'recorded' }]));
+        acks([
+          {
+            predecessorTabId: parent,
+            predecessorSdkId: null,
+            successorTabId: other,
+            successorSdkId: null,
+            workspaceRoot: '/ws',
+            handoffPath: '/ws/h.md',
+            state: 'recorded',
+          },
+        ]),
+      );
       jest.spyOn(h.store, 'rerouteReport').mockResolvedValue(undefined);
       await drainer.enqueue(sessionReport('frozen-target', parent));
       await drainer.drain(parent);
@@ -1080,23 +1470,118 @@ describe('ParentDeliveryDrainerService child session reports', () => {
   it('reroutes a queued report to the owner when a committed edge hands the recipient off to it', async () => {
     const { h, drainer } = await sessionDrainer(
       registryWith({ parentSessionId: other }),
-      acks([{ predecessorTabId: parent, predecessorSdkId: null, successorTabId: other,
-        successorSdkId: null, workspaceRoot: '/ws', handoffPath: '/ws/h.md', state: 'recorded' }]));
+      acks([
+        {
+          predecessorTabId: parent,
+          predecessorSdkId: null,
+          successorTabId: other,
+          successorSdkId: null,
+          workspaceRoot: '/ws',
+          handoffPath: '/ws/h.md',
+          state: 'recorded',
+        },
+      ]),
+    );
     await drainer.enqueue(sessionReport('handed-off', parent));
     await drainer.drain(parent);
     // Not sent to the predecessor and not lost: the row now belongs to the successor owner.
-    expect(h.send).not.toHaveBeenCalledWith(parent, expect.anything(), expect.anything());
+    expect(h.send).not.toHaveBeenCalledWith(
+      parent,
+      expect.anything(),
+      expect.anything(),
+    );
     expect(h.store.find('handed-off')?.parentSessionId).toBe(other);
     await drainer.drain(other);
-    expect(h.send).toHaveBeenCalledWith(other, 'body handed-off', expect.anything());
+    expect(h.send).toHaveBeenCalledWith(
+      other,
+      'body handed-off',
+      expect.anything(),
+    );
     expect(h.store.find('handed-off')?.state).toBe('delivered');
   });
 
   it('cancels an unverified-lineage report after 24 hours', async () => {
-    const { h, drainer } = await sessionDrainer(registryWith({ parentSessionId: other }), acks([]));
-    await drainer.enqueue({ ...sessionReport('old', successor), createdAt: Date.now() - 25 * 3_600_000 });
+    const { h, drainer } = await sessionDrainer(
+      registryWith({ parentSessionId: other }),
+      acks([]),
+    );
+    await drainer.enqueue({
+      ...sessionReport('old', successor),
+      createdAt: Date.now() - 25 * 3_600_000,
+    });
     await drainer.drain(successor);
     expect(h.send).not.toHaveBeenCalled();
-    expect(h.store.find('old')).toMatchObject({ state: 'cancelled', lastError: 'owner-changed' });
+    expect(h.store.find('old')).toMatchObject({
+      state: 'cancelled',
+      lastError: 'owner-changed',
+    });
+  });
+
+  it('batches two pending rows for one parent into one adapter send via ParentNoticeGate', async () => {
+    const log = logger();
+    const store = new ParentEnvelopeStoreService(log, new FakeStateStorage());
+    await store.ready;
+    const queued: Array<{
+      content: string;
+      renderAtDelivery?: () => string | undefined;
+    }> = [];
+    const send = jest.fn<
+      Promise<void>,
+      Parameters<IAgentAdapter['sendMessageToSession']>
+    >(async (_id, content, opts) => {
+      queued.push({ content, renderAtDelivery: opts?.renderAtDelivery });
+    });
+    const adapter: Pick<
+      IAgentAdapter,
+      | 'isSessionActive'
+      | 'sendMessageToSession'
+      | 'batchesPeerNotices'
+      | 'isTurnQueued'
+      | 'peerNoticeKey'
+    > = {
+      isSessionActive: () => true,
+      batchesPeerNotices: () => true,
+      isTurnQueued: (_id, hook) =>
+        queued.some((turn) => turn.renderAtDelivery === hook),
+      peerNoticeKey: (id) => id,
+      sendMessageToSession: send,
+    };
+    const gate = new ParentNoticeGate();
+    const drainer = new ParentDeliveryDrainerService(
+      log,
+      store,
+      adapter as IAgentAdapter,
+      null,
+      null,
+      null,
+      null,
+      null,
+      gate,
+    );
+    drainers.push(drainer);
+
+    await drainer.enqueue({
+      ...report('row-1'),
+      agentId: 'lane-1',
+      originName: 'codex · First',
+      body: '<agent-report agent-id="lane-1" agent="First" cli="codex">\nOne\n</agent-report>',
+    });
+    await drainer.enqueue({
+      ...report('row-2'),
+      agentId: 'lane-2',
+      originName: 'codex · Second',
+      body: '<agent-report agent-id="lane-2" agent="Second" cli="codex">\nTwo\n</agent-report>',
+    });
+    await drainer.drain(parent);
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(store.find('row-1')?.state).toBe('delivered');
+    expect(store.find('row-2')?.state).toBe('delivered');
+    const deliveredText = queued[0]?.renderAtDelivery?.() ?? '';
+    expect(deliveredText).toContain('Notices while you were busy (2):');
+    expect(deliveredText).toContain('--- Notice 1 of 2: codex · First ---');
+    expect(deliveredText).toContain('--- Notice 2 of 2: codex · Second ---');
+    expect(deliveredText).toContain('One');
+    expect(deliveredText).toContain('Two');
   });
 });

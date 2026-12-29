@@ -14,10 +14,28 @@
  * sender and must never be used as an identity or to authorize anything.
  */
 
-import { LANE_STOP_REASONS, type LaneStopReason } from '../types/agent-process.types';
+import {
+  LANE_STOP_REASONS,
+  type LaneStopReason,
+} from '../types/agent-process.types';
 
 export const BUDGET_MONITOR_CLI = 'ptah-budget-monitor';
 export const BUDGET_MONITOR_LABEL = 'Ptah budget monitor';
+
+export const JOINED_NOTICE_HEADER_PREFIX = 'Notices while you were busy';
+
+export function joinedNoticeHeader(count: number): string {
+  return `${JOINED_NOTICE_HEADER_PREFIX} (${count}):`;
+}
+
+export function joinedNoticePartHeader(
+  index: number,
+  total: number,
+  label: string,
+): string {
+  const safeLabel = label.replace(/[\r\n]+/g, ' ').trim() || 'peer';
+  return `--- Notice ${index} of ${total}: ${safeLabel} ---`;
+}
 
 export type LaneEnvelopeKind = 'report' | 'completed';
 
@@ -134,7 +152,9 @@ export function parseLaneEnvelope(text: string): LaneEnvelope | null {
   if (!agentId || !agent || !cli) return null;
   const status = attributes.get('status');
   const verdict = attributes.get('verdict');
-  const stopReason = LANE_STOP_REASONS.find(reason => reason === attributes.get('stop-reason'));
+  const stopReason = LANE_STOP_REASONS.find(
+    (reason) => reason === attributes.get('stop-reason'),
+  );
   return {
     kind: TAG_KIND[match[1]],
     agentId,
@@ -160,4 +180,55 @@ export function laneEnvelopePeerLabel(envelope: LaneEnvelope): string {
   if (envelope.cli === BUDGET_MONITOR_CLI) return BUDGET_MONITOR_LABEL;
   const sender = envelope.cli === SESSION_CHILD_CLI ? 'session' : envelope.cli;
   return `${sender} · ${envelope.agent}`;
+}
+
+export const JOINED_CARRIED_SECTION_HEADER =
+  '--- Not new, written after the report ---';
+
+const JOINED_NOTICE_HEADER_PATTERN =
+  /^\s*Notices while you were busy \((\d+)\):[ \t]*(?:\r?\n|$)/;
+const JOINED_NOTICE_PART_PATTERN =
+  /^--- Notice (\d+) of (\d+): [^\r\n]+ ---$/gm;
+const JOINED_CARRIED_SECTION_PATTERN =
+  /^--- Not new, written after the report ---[ \t]*(?:\r?\n|$)/m;
+
+/**
+ * Parse a joined peer-notice batch produced by `ParentNoticeGate`. Returns
+ * `null` unless the text starts with `Notices while you were busy (N):`,
+ * contains exactly `N` ordered `--- Notice i of N: <label> ---` parts with
+ * no preamble text before part 1, and every part parses via `parseLaneEnvelope`.
+ * An optional trailing `--- Not new, written after the report ---` section is
+ * stripped before parsing the envelope parts.
+ */
+export function parseJoinedLaneNotices(
+  text: string,
+): readonly LaneEnvelope[] | null {
+  const headerMatch = JOINED_NOTICE_HEADER_PATTERN.exec(text);
+  if (!headerMatch) return null;
+  const count = Number(headerMatch[1]);
+  if (!Number.isInteger(count) || count < 1) return null;
+
+  const rawRest = text.slice(headerMatch[0].length);
+  const carriedMatch = JOINED_CARRIED_SECTION_PATTERN.exec(rawRest);
+  const rest = carriedMatch ? rawRest.slice(0, carriedMatch.index) : rawRest;
+  const partMatches = [...rest.matchAll(JOINED_NOTICE_PART_PATTERN)];
+  if (partMatches.length !== count) return null;
+
+  const firstStart = partMatches[0]?.index ?? 0;
+  if (rest.slice(0, firstStart).trim().length > 0) return null;
+
+  const envelopes: LaneEnvelope[] = [];
+  for (let i = 0; i < count; i++) {
+    const match = partMatches[i];
+    if (Number(match[1]) !== i + 1 || Number(match[2]) !== count) {
+      return null;
+    }
+    const bodyStart = (match.index ?? 0) + match[0].length;
+    const bodyEnd =
+      i + 1 < count ? (partMatches[i + 1].index ?? rest.length) : rest.length;
+    const envelope = parseLaneEnvelope(rest.slice(bodyStart, bodyEnd));
+    if (!envelope) return null;
+    envelopes.push(envelope);
+  }
+  return envelopes;
 }

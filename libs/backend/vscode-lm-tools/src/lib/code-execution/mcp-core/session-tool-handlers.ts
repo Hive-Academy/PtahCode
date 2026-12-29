@@ -159,7 +159,11 @@ export function displayStatus(child: SessionChildSnapshot): string {
 function deliveryText(
   last: NonNullable<SessionChildSnapshot['lastCompletion']>,
 ): string {
-  if (last.delivered) return 'delivered';
+  if (last.delivered) {
+    return last.quiet
+      ? 'delivered quietly (no parent turn started)'
+      : 'delivered';
+  }
   return `not delivered${parenthesised(last.refusal)}`;
 }
 

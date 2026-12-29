@@ -4,11 +4,17 @@ import { SDK_TOKENS, SessionActivityRegistry } from '@ptah-extension/agent-sdk';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
   SessionId,
+  type AIMessageOrigin,
   type IAgentAdapter,
   type ParentDeliveryView,
 } from '@ptah-extension/shared';
+import { ParentNoticeGate } from './parent-notice-gate';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
-import type { IParentActivationHost, ParentActivationDeclineReason, ParentActivationResult } from './parent-activation-host.port';
+import type {
+  IParentActivationHost,
+  ParentActivationDeclineReason,
+  ParentActivationResult,
+} from './parent-activation-host.port';
 import {
   ParentEnvelopeStoreService,
   type NewParentDeliveryEnvelope,
@@ -26,8 +32,7 @@ import { latestDeliveryTarget } from '../../session-children/session-handoff-lin
 
 /** A stored envelope, or a view-only `not-saved` delivery (with `removed` once saved). */
 export type ParentDeliveryEvent =
-  | ParentDeliveryEnvelope
-  | (ParentDeliveryView & { readonly removed?: true });
+  ParentDeliveryEnvelope | (ParentDeliveryView & { readonly removed?: true });
 export interface ParentDeliveryEventSink {
   emit(envelope: ParentDeliveryEvent): void;
 }
@@ -45,7 +50,8 @@ const BINDING_WAIT_MS = 24 * 60 * 60 * 1000;
  * `unverified`: the lineage read did not lead to the recipient, but it can be
  * partial (an unreadable shard drops its edges), so it does not prove a new owner.
  */
-type SessionOwnerState = 'matches' | 'changed' | 'unknown' | 'lookup-failed' | 'unverified';
+type SessionOwnerState =
+  'matches' | 'changed' | 'unknown' | 'lookup-failed' | 'unverified';
 /**
  * `reroute`: a committed handoff edge leads from the recipient into the owner's lineage, so the
  * owner is the recipient's successor and now holds the report's conversation. The report goes
@@ -65,8 +71,11 @@ interface RetryFloor {
   readonly delayMs: number;
 }
 
-type ActivationDeferralReason = ParentActivationDeclineReason |
-  'no-activation-host' | 'activation-threw' | 'inactive-after-activation';
+type ActivationDeferralReason =
+  | ParentActivationDeclineReason
+  | 'no-activation-host'
+  | 'activation-threw'
+  | 'inactive-after-activation';
 
 interface ActivationDeferral {
   readonly signature: string;
@@ -103,24 +112,37 @@ export class ParentDeliveryDrainerService {
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
-    @inject(ParentEnvelopeStoreService) private readonly store: ParentEnvelopeStoreService,
-    @inject(TOKENS.AGENT_ADAPTER, { isOptional: true }) private readonly adapter: IAgentAdapter | null,
+    @inject(ParentEnvelopeStoreService)
+    private readonly store: ParentEnvelopeStoreService,
+    @inject(TOKENS.AGENT_ADAPTER, { isOptional: true })
+    private readonly adapter: IAgentAdapter | null,
     @inject(SDK_TOKENS.SDK_SESSION_ACTIVITY_REGISTRY, { isOptional: true })
     activity: SessionActivityRegistry | null,
-    @inject(CLI_AGENT_RUNTIME_TOKENS.PARENT_DELIVERY_EVENT_SINK, { isOptional: true })
+    @inject(CLI_AGENT_RUNTIME_TOKENS.PARENT_DELIVERY_EVENT_SINK, {
+      isOptional: true,
+    })
     private readonly sink: ParentDeliveryEventSink | null,
     /** Rechecks a child session's recorded owner before its queued report is sent. */
     @inject(SessionChildRegistry, { isOptional: true })
     private readonly sessionChildren: SessionChildRegistry | null = null,
-    @inject(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE, { isOptional: true })
+    @inject(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE, {
+      isOptional: true,
+    })
     private readonly handoffAcks: SessionHandoffAckStore | null = null,
     @inject(PLATFORM_TOKENS.DI_CONTAINER, { isOptional: true })
     private readonly owningContainer: DependencyContainer | null = null,
+    @inject(ParentNoticeGate, { isOptional: true })
+    private readonly noticeGate: ParentNoticeGate | null = null,
   ) {
     this.unregisterActivity = activity?.register(({ sessionId }) => {
-      if (this.activationDeferrals.has(sessionId) || this.draining.has(sessionId))
+      if (
+        this.activationDeferrals.has(sessionId) ||
+        this.draining.has(sessionId)
+      )
         this.activationActivity.add(sessionId);
-      void this.drain(sessionId).catch((error: unknown) => this.logCallbackError(error));
+      void this.drain(sessionId).catch((error: unknown) =>
+        this.logCallbackError(error),
+      );
     });
     void this.startupDrain();
   }
@@ -158,7 +180,10 @@ export class ParentDeliveryDrainerService {
     return this.store.isParentFrozen(parentSessionId);
   }
 
-  isCompletionSatisfied(parentSessionId: string, dedupeKey: string): Promise<boolean> {
+  isCompletionSatisfied(
+    parentSessionId: string,
+    dedupeKey: string,
+  ): Promise<boolean> {
     return this.store.isCompletionSatisfied(parentSessionId, dedupeKey);
   }
 
@@ -200,7 +225,10 @@ export class ParentDeliveryDrainerService {
     return result;
   }
 
-  async consumeCompletion(parentSessionId: string, dedupeKey: string): Promise<void> {
+  async consumeCompletion(
+    parentSessionId: string,
+    dedupeKey: string,
+  ): Promise<void> {
     await this.store.consumeCompletion(parentSessionId, dedupeKey);
   }
 
@@ -213,7 +241,9 @@ export class ParentDeliveryDrainerService {
     this.activationDeferrals.delete(result.parentSessionId);
     this.activationActivity.delete(result.parentSessionId);
     this.emitSafely(result);
-    void this.drain(result.parentSessionId).catch((error: unknown) => this.logCallbackError(error));
+    void this.drain(result.parentSessionId).catch((error: unknown) =>
+      this.logCallbackError(error),
+    );
     return result;
   }
 
@@ -252,20 +282,29 @@ export class ParentDeliveryDrainerService {
           await this.drainOnce(parentSessionId);
         } while (this.dirty.has(parentSessionId));
       } finally {
-        if ((this.activationDeferrals.has(parentSessionId) || this.activationActivity.has(parentSessionId)) &&
-          !this.store.list(parentSessionId).some((entry) => this.isPendingCompletion(entry))) {
+        if (
+          (this.activationDeferrals.has(parentSessionId) ||
+            this.activationActivity.has(parentSessionId)) &&
+          !this.store
+            .list(parentSessionId)
+            .some((entry) => this.isPendingCompletion(entry))
+        ) {
           this.activationDeferrals.delete(parentSessionId);
           this.activationActivity.delete(parentSessionId);
         }
         this.draining.delete(parentSessionId);
-        if (this.dirty.delete(parentSessionId)) await this.drain(parentSessionId);
+        if (this.dirty.delete(parentSessionId))
+          await this.drain(parentSessionId);
       }
     });
     this.draining.set(parentSessionId, task);
     return task;
   }
 
-  async resolveParentSessionId(tabId: string, sessionId: string): Promise<void> {
+  async resolveParentSessionId(
+    tabId: string,
+    sessionId: string,
+  ): Promise<void> {
     await this.store.resolveParentSessionId(tabId, sessionId);
     await this.drain(sessionId);
   }
@@ -277,21 +316,29 @@ export class ParentDeliveryDrainerService {
       if (state === undefined || state === 'delivered' || state === 'cancelled')
         this.accepted.delete(key);
     }
-    if (onAccepted && saved.state === 'pending') this.accepted.set(saved.dedupeKey, onAccepted);
+    if (onAccepted && saved.state === 'pending')
+      this.accepted.set(saved.dedupeKey, onAccepted);
     if (saved.state === 'pending') this.emitSafely(saved);
-    void this.drain(saved.parentSessionId).catch((error: unknown) => this.logCallbackError(error));
+    void this.drain(saved.parentSessionId).catch((error: unknown) =>
+      this.logCallbackError(error),
+    );
   }
 
   private async startupDrain(): Promise<void> {
     try {
       await this.store.restore();
       if (this.disposed) return;
-      const parents = new Set(this.store.list().map((entry) => entry.parentSessionId));
+      const parents = new Set(
+        this.store.list().map((entry) => entry.parentSessionId),
+      );
       for (const parentSessionId of parents) await this.drain(parentSessionId);
       this.scheduleNext();
     } catch (error: unknown) {
       // Degradation: a failed restore is retried before any adapter call.
-      this.logger.error('[ParentDeliveryDrainer] Startup restore failed', this.error(error));
+      this.logger.error(
+        '[ParentDeliveryDrainer] Startup restore failed',
+        this.error(error),
+      );
       this.schedule(5_000);
     }
   }
@@ -317,11 +364,18 @@ export class ParentDeliveryDrainerService {
     this.activationDeferrals.delete(parentSessionId);
     this.activationActivity.delete(parentSessionId);
     if (!this.adapter) return;
-    for (const pending of this.store.list(parentSessionId).filter((entry) =>
-      entry.state === 'pending' || entry.state === 'blocked-retryable')) {
+    for (const pending of this.store
+      .list(parentSessionId)
+      .filter(
+        (entry) =>
+          entry.state === 'pending' || entry.state === 'blocked-retryable',
+      )) {
       if (this.disposed || this.store.isParentFrozen(parentSessionId)) return;
       if (this.unsentClaims.has(pending.id)) continue;
-      const due = Math.max(pending.nextRetryAt ?? 0, this.retryNotBefore.get(pending.id)?.at ?? 0);
+      const due = Math.max(
+        pending.nextRetryAt ?? 0,
+        this.retryNotBefore.get(pending.id)?.at ?? 0,
+      );
       if (due > Date.now()) {
         this.schedule(due - Date.now());
         continue;
@@ -338,12 +392,18 @@ export class ParentDeliveryDrainerService {
         }
       }
       // Taken before the claim write and the body read, so a reparent during either is seen.
-      const ownersBefore = pending.originKind === 'session' ? this.ownersSignature(pending.agentId) : undefined;
+      const ownersBefore =
+        pending.originKind === 'session'
+          ? this.ownersSignature(pending.agentId)
+          : undefined;
       let sending: ParentDeliveryEnvelope | undefined;
       try {
         sending = await this.store.markSending(pending.id);
       } catch (error: unknown) {
-        this.logger.error('[ParentDeliveryDrainer] Could not persist sending state', this.error(error));
+        this.logger.error(
+          '[ParentDeliveryDrainer] Could not persist sending state',
+          this.error(error),
+        );
         this.holdAfterWriteFailure(pending.id);
         this.schedule(this.backoff(pending.attempts));
         break;
@@ -353,7 +413,10 @@ export class ParentDeliveryDrainerService {
       this.emitSafely(sending);
       const body = await this.store.getBody(sending.id);
       if (body === undefined) {
-        const unknown = await this.store.markOutcomeUnknown(sending.id, 'body-unavailable');
+        const unknown = await this.store.markOutcomeUnknown(
+          sending.id,
+          'body-unavailable',
+        );
         if (unknown) this.emitSafely(unknown);
         break;
       }
@@ -368,39 +431,72 @@ export class ParentDeliveryDrainerService {
       // The durable dispatch mark comes first: after it a restart cannot tell whether the parent
       // got the message, and before it a restart releases the claim safely.
       try {
-        if (!(await this.store.markDispatching(sending.id, sending.attemptId))) continue;
+        if (!(await this.store.markDispatching(sending.id, sending.attemptId)))
+          continue;
       } catch (error: unknown) {
         // Degradation: nothing was sent; the claim is released and retried.
-        this.logger.error('[ParentDeliveryDrainer] Could not persist dispatch state', this.error(error));
-        await this.releaseClaim(sending.id, 'dispatch-mark-failed', BACKOFF_MS[0]);
+        this.logger.error(
+          '[ParentDeliveryDrainer] Could not persist dispatch state',
+          this.error(error),
+        );
+        await this.releaseClaim(
+          sending.id,
+          'dispatch-mark-failed',
+          BACKOFF_MS[0],
+        );
         continue;
       }
       if (sending.originKind === 'session') {
         // The lookup and the mark awaited: a cancel, a recipient rewrite or a reparent can have
         // landed. Check the claim and the owner binding now; no await may follow before the send.
         const current = this.store.findById(sending.id);
-        if (!current || current.state !== 'sending' || current.attemptId !== sending.attemptId) continue;
+        if (
+          !current ||
+          current.state !== 'sending' ||
+          current.attemptId !== sending.attemptId
+        )
+          continue;
         if (current.parentSessionId !== parentSessionId) {
-          await this.releaseClaim(sending.id, 'recipient-changed', BACKOFF_MS[0]);
+          await this.releaseClaim(
+            sending.id,
+            'recipient-changed',
+            BACKOFF_MS[0],
+          );
           continue;
         }
         if (this.ownersSignature(sending.agentId) !== ownersBefore) {
-          await this.releaseClaim(sending.id, 'owner-changed-during-claim', BACKOFF_MS[0]);
+          await this.releaseClaim(
+            sending.id,
+            'owner-changed-during-claim',
+            BACKOFF_MS[0],
+          );
           continue;
         }
       }
       if (this.unsentClaims.has(sending.id)) continue;
+      const origin: AIMessageOrigin = {
+        kind: 'peer',
+        from:
+          sending.originKind === 'session'
+            ? `ptah-session:${sending.agentId}`
+            : `ptah-agent:${sending.agentId}`,
+        name: sending.originName,
+      };
       try {
-        await this.adapter.sendMessageToSession(id, body, {
-          clientMessageId: sending.id,
-          origin: {
-            kind: 'peer',
-            from: sending.originKind === 'session'
-              ? `ptah-session:${sending.agentId}`
-              : `ptah-agent:${sending.agentId}`,
-            name: sending.originName,
-          },
-        });
+        if (this.noticeGate) {
+          await this.noticeGate.send(this.adapter, id, {
+            id: sending.id,
+            text: body,
+            label: sending.originName ?? sending.agentId,
+            origin,
+            clientMessageId: sending.id,
+          });
+        } else {
+          await this.adapter.sendMessageToSession(id, body, {
+            clientMessageId: sending.id,
+            origin,
+          });
+        }
       } catch (error: unknown) {
         await this.recordSendFailure(sending, error);
         break;
@@ -410,13 +506,24 @@ export class ParentDeliveryDrainerService {
   }
 
   private isPendingCompletion(entry: ParentDeliveryEnvelope): boolean {
-    return entry.kind === 'completion' && (entry.state === 'pending' || entry.state === 'blocked-retryable');
+    return (
+      entry.kind === 'completion' &&
+      (entry.state === 'pending' || entry.state === 'blocked-retryable')
+    );
   }
 
   private async activateParent(parentSessionId: SessionId): Promise<boolean> {
-    const deliveryIds = this.store.list(parentSessionId)
-      .filter((entry) => this.isPendingCompletion(entry) && !this.unsentClaims.has(entry.id) &&
-        Math.max(entry.nextRetryAt ?? 0, this.retryNotBefore.get(entry.id)?.at ?? 0) <= Date.now())
+    const deliveryIds = this.store
+      .list(parentSessionId)
+      .filter(
+        (entry) =>
+          this.isPendingCompletion(entry) &&
+          !this.unsentClaims.has(entry.id) &&
+          Math.max(
+            entry.nextRetryAt ?? 0,
+            this.retryNotBefore.get(entry.id)?.at ?? 0,
+          ) <= Date.now(),
+      )
       .map((entry) => entry.id);
     const [deliveryId] = deliveryIds;
     if (deliveryId === undefined) return false;
@@ -426,8 +533,12 @@ export class ParentDeliveryDrainerService {
       this.schedule(previous.retryAt - Date.now(), { keepAlive: false });
       return false;
     }
-    if (previous?.signature === signature && !this.activationActivity.has(parentSessionId) &&
-      previous.retryAt === undefined) return false;
+    if (
+      previous?.signature === signature &&
+      !this.activationActivity.has(parentSessionId) &&
+      previous.retryAt === undefined
+    )
+      return false;
     this.activationActivity.delete(parentSessionId);
 
     let reason: ActivationDeferralReason = 'no-activation-host';
@@ -438,29 +549,47 @@ export class ParentDeliveryDrainerService {
       const token = CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST;
       // A late lane or session completion must never resume a stopped session child.
       // Reading the live registry leaves no tombstone to evict.
-      if (this.sessionChildren?.get(parentSessionId)?.terminalStatus === 'stopped') {
+      if (
+        this.sessionChildren?.get(parentSessionId)?.terminalStatus === 'stopped'
+      ) {
         result = { activated: false, reason: 'stopped' };
       } else if (this.owningContainer?.isRegistered(token, true)) {
-        result = await this.owningContainer.resolve<IParentActivationHost>(token)
+        result = await this.owningContainer
+          .resolve<IParentActivationHost>(token)
           .activateParentForDelivery({ parentSessionId, deliveryId });
       }
     } catch (error: unknown) {
       reason = 'activation-threw';
       detail = this.reason(error);
     }
-    if (this.disposed || this.store.isParentFrozen(parentSessionId)) return false;
-    if (result?.activated && this.adapter?.isSessionActive(parentSessionId)) return true;
+    if (this.disposed || this.store.isParentFrozen(parentSessionId))
+      return false;
+    if (result?.activated && this.adapter?.isSessionActive(parentSessionId))
+      return true;
     if (result?.activated) reason = 'inactive-after-activation';
     else if (result) ({ reason, detail } = result);
     if (previous?.signature !== signature || previous.reason !== reason) {
-      this.logger.info('[ParentDeliveryDrainer] Completion deferred', { parentSessionId, deliveryIds, reason, detail });
+      this.logger.info('[ParentDeliveryDrainer] Completion deferred', {
+        parentSessionId,
+        deliveryIds,
+        reason,
+        detail,
+      });
     }
-    const retryable = reason === 'user-active' || reason === 'resume-failed' ||
-      reason === 'inactive-after-activation' || reason === 'activation-threw';
-    const failedAttempts = retryable ? Math.min((previous?.failedAttempts ?? 0) + 1, BACKOFF_MS.length) : 0;
+    const retryable =
+      reason === 'user-active' ||
+      reason === 'resume-failed' ||
+      reason === 'inactive-after-activation' ||
+      reason === 'activation-threw';
+    const failedAttempts = retryable
+      ? Math.min((previous?.failedAttempts ?? 0) + 1, BACKOFF_MS.length)
+      : 0;
     const delay = this.backoff(failedAttempts);
     this.activationDeferrals.set(parentSessionId, {
-      signature, reason, failedAttempts, retryAt: retryable ? Date.now() + delay : undefined,
+      signature,
+      reason,
+      failedAttempts,
+      retryAt: retryable ? Date.now() + delay : undefined,
     });
     if (retryable) this.schedule(delay, { keepAlive: false });
     return false;
@@ -486,10 +615,18 @@ export class ParentDeliveryDrainerService {
     let recipientForwarded: string;
     try {
       const records = await this.handoffAcks.records();
-      forwardedTargets = owners.map((owner) => latestDeliveryTarget(records, owner));
-      recipientForwarded = latestDeliveryTarget(records, envelope.parentSessionId);
+      forwardedTargets = owners.map((owner) =>
+        latestDeliveryTarget(records, owner),
+      );
+      recipientForwarded = latestDeliveryTarget(
+        records,
+        envelope.parentSessionId,
+      );
     } catch (error: unknown) {
-      this.logger.error('[ParentDeliveryDrainer] Handoff lineage read failed', this.error(error));
+      this.logger.error(
+        '[ParentDeliveryDrainer] Handoff lineage read failed',
+        this.error(error),
+      );
       return 'lookup-failed';
     }
     const after = this.recordedOwners(envelope.agentId);
@@ -509,7 +646,9 @@ export class ParentDeliveryDrainerService {
     return this.recordedOwners(childSessionId)?.join('\0');
   }
 
-  private recordedOwners(childSessionId: string): readonly string[] | undefined {
+  private recordedOwners(
+    childSessionId: string,
+  ): readonly string[] | undefined {
     const child = this.sessionChildren?.get(childSessionId);
     if (!child || child.childSessionId !== childSessionId) return undefined;
     return [child.parentSessionId, child.parentSdkSessionId]
@@ -539,15 +678,22 @@ export class ParentDeliveryDrainerService {
       await this.cancelStaleSessionReport(snapshot, 'owner-changed', claimed);
       return;
     }
-    if (owner !== 'lookup-failed' && Date.now() - snapshot.createdAt > BINDING_WAIT_MS) {
+    if (
+      owner !== 'lookup-failed' &&
+      Date.now() - snapshot.createdAt > BINDING_WAIT_MS
+    ) {
       await this.cancelStaleSessionReport(
-        snapshot, owner === 'unknown' ? 'binding-unavailable' : 'owner-changed', claimed);
+        snapshot,
+        owner === 'unknown' ? 'binding-unavailable' : 'owner-changed',
+        claimed,
+      );
       return;
     }
     const reason = HOLD_REASONS[owner];
     const delay = this.deferral(snapshot, reason);
     if (claimed) {
-      if (await this.releaseClaim(snapshot.id, reason, delay)) this.retryNotBefore.delete(snapshot.id);
+      if (await this.releaseClaim(snapshot.id, reason, delay))
+        this.retryNotBefore.delete(snapshot.id);
       return;
     }
     try {
@@ -557,7 +703,10 @@ export class ParentDeliveryDrainerService {
       this.schedule(delay);
     } catch (error: unknown) {
       // Degradation: the entry keeps its body; the retry floor rechecks the owner later.
-      this.logger.error('[ParentDeliveryDrainer] Could not defer child report', this.error(error));
+      this.logger.error(
+        '[ParentDeliveryDrainer] Could not defer child report',
+        this.error(error),
+      );
       this.holdAfterWriteFailure(snapshot.id);
     }
   }
@@ -567,7 +716,11 @@ export class ParentDeliveryDrainerService {
    * write keeps it in `unsentClaims` so later passes retry it. `true` once the
    * release persisted or the row left `sending` another way.
    */
-  private async releaseClaim(id: string, reason: string, delayMs: number): Promise<boolean> {
+  private async releaseClaim(
+    id: string,
+    reason: string,
+    delayMs: number,
+  ): Promise<boolean> {
     try {
       const next = await this.store.markBlocked(id, reason, delayMs);
       this.unsentClaims.delete(id);
@@ -576,7 +729,10 @@ export class ParentDeliveryDrainerService {
       return true;
     } catch (error: unknown) {
       // Degradation: the row stays `sending` but is never sent; drain passes and retry ticks retry the release.
-      this.logger.error('[ParentDeliveryDrainer] Could not release claimed child report', this.error(error));
+      this.logger.error(
+        '[ParentDeliveryDrainer] Could not release claimed child report',
+        this.error(error),
+      );
       this.unsentClaims.set(id, reason);
       this.holdAfterWriteFailure(id);
       return false;
@@ -591,24 +747,31 @@ export class ParentDeliveryDrainerService {
         this.schedule(floor - Date.now());
         continue;
       }
-      if (await this.releaseClaim(id, reason, BACKOFF_MS[0])) this.retryNotBefore.delete(id);
+      if (await this.releaseClaim(id, reason, BACKOFF_MS[0]))
+        this.retryNotBefore.delete(id);
     }
   }
 
   /** Sets the next retry floor so a failing write never re-arms a zero-delay timer. */
   private holdAfterWriteFailure(id: string): void {
     const previous = this.retryNotBefore.get(id)?.delayMs ?? 0;
-    const delayMs = BACKOFF_MS.find((delay) => delay > previous) ?? BACKOFF_MS[BACKOFF_MS.length - 1];
+    const delayMs =
+      BACKOFF_MS.find((delay) => delay > previous) ??
+      BACKOFF_MS[BACKOFF_MS.length - 1];
     this.retryNotBefore.set(id, { at: Date.now() + delayMs, delayMs });
     this.schedule(delayMs);
   }
 
   /** Grows through `BACKOFF_MS` while the same reason repeats. */
   private deferral(entry: ParentDeliveryEnvelope, reason: string): number {
-    const previous = entry.lastError === reason && entry.nextRetryAt !== undefined
-      ? entry.nextRetryAt - entry.updatedAt
-      : 0;
-    return BACKOFF_MS.find((delay) => delay > previous + 1_000) ?? BACKOFF_MS[BACKOFF_MS.length - 1];
+    const previous =
+      entry.lastError === reason && entry.nextRetryAt !== undefined
+        ? entry.nextRetryAt - entry.updatedAt
+        : 0;
+    return (
+      BACKOFF_MS.find((delay) => delay > previous + 1_000) ??
+      BACKOFF_MS[BACKOFF_MS.length - 1]
+    );
   }
 
   /**
@@ -620,10 +783,16 @@ export class ParentDeliveryDrainerService {
     target: string,
     claimed: boolean,
   ): Promise<void> {
-    this.logger.info('[ParentDeliveryDrainer] Child session report rerouted to the handed-off owner', {
-      parentSessionId: envelope.parentSessionId, targetSessionId: target, childSessionId: envelope.agentId,
-    });
-    if (claimed && !(await this.releaseClaim(envelope.id, 'owner-rerouted', 0))) return;
+    this.logger.info(
+      '[ParentDeliveryDrainer] Child session report rerouted to the handed-off owner',
+      {
+        parentSessionId: envelope.parentSessionId,
+        targetSessionId: target,
+        childSessionId: envelope.agentId,
+      },
+    );
+    if (claimed && !(await this.releaseClaim(envelope.id, 'owner-rerouted', 0)))
+      return;
     try {
       const next = await this.store.rerouteReport(envelope.id, target);
       if (!next) {
@@ -634,10 +803,15 @@ export class ParentDeliveryDrainerService {
       }
       this.retryNotBefore.delete(envelope.id);
       this.emitSafely(next);
-      void this.drain(target).catch((error: unknown) => this.logCallbackError(error));
+      void this.drain(target).catch((error: unknown) =>
+        this.logCallbackError(error),
+      );
     } catch (error: unknown) {
       // Degradation: the row keeps its body and old recipient; the retry floor checks the owner again.
-      this.logger.error('[ParentDeliveryDrainer] Could not reroute child report', this.error(error));
+      this.logger.error(
+        '[ParentDeliveryDrainer] Could not reroute child report',
+        this.error(error),
+      );
       this.holdAfterWriteFailure(envelope.id);
     }
   }
@@ -649,25 +823,37 @@ export class ParentDeliveryDrainerService {
     claimed: boolean,
   ): Promise<void> {
     this.logger.warn('[ParentDeliveryDrainer] Child session report cancelled', {
-      parentSessionId: envelope.parentSessionId, childSessionId: envelope.agentId, reason,
+      parentSessionId: envelope.parentSessionId,
+      childSessionId: envelope.agentId,
+      reason,
     });
     let result: ParentMutationResult | undefined;
     try {
       result = await this.cancel(envelope.id, reason);
     } catch (error: unknown) {
       // Degradation: the body is kept; the retry floor rechecks the owner and cancels again.
-      this.logger.error('[ParentDeliveryDrainer] Could not cancel stale child report', this.error(error));
+      this.logger.error(
+        '[ParentDeliveryDrainer] Could not cancel stale child report',
+        this.error(error),
+      );
     }
-    if (result && (!('refused' in result) || result.refused === 'storage-unavailable')) {
+    if (
+      result &&
+      (!('refused' in result) || result.refused === 'storage-unavailable')
+    ) {
       // Cancelled, or the row is gone (`storage-unavailable` means no such row).
       this.unsentClaims.delete(envelope.id);
       this.retryNotBefore.delete(envelope.id);
       return;
     }
     if (result) {
-      this.logger.warn('[ParentDeliveryDrainer] Stale child report cancel refused', {
-        parentSessionId: envelope.parentSessionId, refused: result.refused,
-      });
+      this.logger.warn(
+        '[ParentDeliveryDrainer] Stale child report cancel refused',
+        {
+          parentSessionId: envelope.parentSessionId,
+          refused: result.refused,
+        },
+      );
     }
     // A claimed row left `sending` is never drained again, so release it for the retry.
     if (claimed || this.unsentClaims.has(envelope.id))
@@ -676,13 +862,18 @@ export class ParentDeliveryDrainerService {
   }
 
   /** A failed `delivered` write stays `sending` on disk, which restore makes outcome-unknown. */
-  private async recordDelivered(sending: ParentDeliveryEnvelope): Promise<void> {
+  private async recordDelivered(
+    sending: ParentDeliveryEnvelope,
+  ): Promise<void> {
     this.retryNotBefore.delete(sending.id);
     try {
       const delivered = await this.store.markDelivered(sending.dedupeKey);
       if (delivered) this.emitSafely(delivered);
     } catch (error: unknown) {
-      this.logger.error('[ParentDeliveryDrainer] Could not persist delivered state', this.error(error));
+      this.logger.error(
+        '[ParentDeliveryDrainer] Could not persist delivered state',
+        this.error(error),
+      );
     }
     try {
       this.accepted.get(sending.dedupeKey)?.();
@@ -699,27 +890,47 @@ export class ParentDeliveryDrainerService {
   ): Promise<void> {
     const failure = classifyParentSendFailure(error);
     this.logger.warn('[ParentDeliveryDrainer] Parent send failed', {
-      parentSessionId: sending.parentSessionId, kind: sending.kind, failure,
+      parentSessionId: sending.parentSessionId,
+      kind: sending.kind,
+      failure,
     });
-    const next = failure === 'not-accepted'
-      ? await this.store.markBlocked(sending.id, this.reason(error), this.backoff(sending.attempts))
-      : await this.store.markOutcomeUnknown(sending.id, this.reason(error));
+    const next =
+      failure === 'not-accepted'
+        ? await this.store.markBlocked(
+            sending.id,
+            this.reason(error),
+            this.backoff(sending.attempts),
+          )
+        : await this.store.markOutcomeUnknown(sending.id, this.reason(error));
     if (!next) return;
     this.emitSafely(next);
-    if (next.nextRetryAt !== undefined) this.schedule(next.nextRetryAt - Date.now());
+    if (next.nextRetryAt !== undefined)
+      this.schedule(next.nextRetryAt - Date.now());
   }
 
-  private async waitForParent(parentSessionId: string, recheck: boolean): Promise<void> {
+  private async waitForParent(
+    parentSessionId: string,
+    recheck: boolean,
+  ): Promise<void> {
     let marked = false;
     try {
       await this.store.markWaiting(parentSessionId);
       marked = true;
     } finally {
       // A failed offline write leaves the rows unmarked; recheck them anyway.
-      if (recheck && !this.disposed && !this.store.isParentFrozen(parentSessionId) &&
-        this.store.list(parentSessionId).some((entry) =>
-          (entry.state === 'pending' || entry.state === 'blocked-retryable') &&
-          (!marked || entry.waitingReason === 'parent-offline'))) {
+      if (
+        recheck &&
+        !this.disposed &&
+        !this.store.isParentFrozen(parentSessionId) &&
+        this.store
+          .list(parentSessionId)
+          .some(
+            (entry) =>
+              (entry.state === 'pending' ||
+                entry.state === 'blocked-retryable') &&
+              (!marked || entry.waitingReason === 'parent-offline'),
+          )
+      ) {
         // The poll alone must not keep a host process (CLI engine) alive.
         this.schedule(PARENT_OFFLINE_RECHECK_MS, { keepAlive: false });
       }
@@ -730,8 +941,11 @@ export class ParentDeliveryDrainerService {
   private scheduleNext(): void {
     const entries = this.store.list();
     if (this.activationDeferrals.size > 0) {
-      const completionParents = new Set(entries.filter((entry) => this.isPendingCompletion(entry))
-        .map((entry) => entry.parentSessionId));
+      const completionParents = new Set(
+        entries
+          .filter((entry) => this.isPendingCompletion(entry))
+          .map((entry) => entry.parentSessionId),
+      );
       for (const id of this.activationDeferrals.keys()) {
         if (!completionParents.has(id)) {
           this.activationDeferrals.delete(id);
@@ -740,23 +954,31 @@ export class ParentDeliveryDrainerService {
       }
     }
     const live = new Set<string>(entries.map((entry) => entry.id));
-    for (const id of [...this.unsentClaims.keys()]) if (!live.has(id)) this.unsentClaims.delete(id);
-    for (const id of [...this.retryNotBefore.keys()]) if (!live.has(id)) this.retryNotBefore.delete(id);
+    for (const id of [...this.unsentClaims.keys()])
+      if (!live.has(id)) this.unsentClaims.delete(id);
+    for (const id of [...this.retryNotBefore.keys()])
+      if (!live.has(id)) this.retryNotBefore.delete(id);
     let next = Number.POSITIVE_INFINITY;
     for (const entry of entries) {
       const floor = this.retryNotBefore.get(entry.id)?.at;
       let due: number | undefined;
-      if (entry.state === 'sending' && this.unsentClaims.has(entry.id)) due = floor ?? Date.now();
-      else if ((entry.state === 'pending' || entry.state === 'blocked-retryable') &&
+      if (entry.state === 'sending' && this.unsentClaims.has(entry.id))
+        due = floor ?? Date.now();
+      else if (
+        (entry.state === 'pending' || entry.state === 'blocked-retryable') &&
         entry.waitingReason !== 'parent-offline' &&
-        (entry.nextRetryAt !== undefined || floor !== undefined))
+        (entry.nextRetryAt !== undefined || floor !== undefined)
+      )
         due = Math.max(entry.nextRetryAt ?? 0, floor ?? 0);
       if (due !== undefined) next = Math.min(next, due);
     }
     if (Number.isFinite(next)) this.schedule(Math.max(0, next - Date.now()));
   }
 
-  private schedule(delayMs: number, options: { keepAlive?: boolean } = {}): void {
+  private schedule(
+    delayMs: number,
+    options: { keepAlive?: boolean } = {},
+  ): void {
     if (this.disposed) return;
     const due = Date.now() + Math.max(0, delayMs);
     if (this.timer && this.timerAt !== undefined && this.timerAt <= due) {
@@ -768,15 +990,22 @@ export class ParentDeliveryDrainerService {
       return;
     }
     // A replaced timer that held a send retry passes its keep-alive on.
-    const keepAlive = (options.keepAlive ?? true) || (this.timer !== undefined && this.timerKeepAlive);
+    const keepAlive =
+      (options.keepAlive ?? true) ||
+      (this.timer !== undefined && this.timerKeepAlive);
     if (this.timer) clearTimeout(this.timer);
     this.timerAt = due;
     this.timerKeepAlive = keepAlive;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      this.timerAt = undefined;
-      void this.retryTick().catch((error: unknown) => this.logCallbackError(error));
-    }, Math.max(0, delayMs));
+    this.timer = setTimeout(
+      () => {
+        this.timer = undefined;
+        this.timerAt = undefined;
+        void this.retryTick().catch((error: unknown) =>
+          this.logCallbackError(error),
+        );
+      },
+      Math.max(0, delayMs),
+    );
     if (!keepAlive) this.timer.unref?.();
   }
 
@@ -792,16 +1021,23 @@ export class ParentDeliveryDrainerService {
     try {
       await this.store.restore();
       await this.releaseUnsentClaims();
-      const parents = new Set(this.store.list().map((entry) => entry.parentSessionId));
+      const parents = new Set(
+        this.store.list().map((entry) => entry.parentSessionId),
+      );
       // Concurrent: one parent's unsettled send must not hold another's drain.
-      await Promise.all([...parents].map((parentSessionId) => this.drain(parentSessionId)));
+      await Promise.all(
+        [...parents].map((parentSessionId) => this.drain(parentSessionId)),
+      );
       await this.store.backfillCompletionKeys();
       const listenersFailed = await this.runRetryTickListeners();
       this.scheduleNext();
       if (listenersFailed) this.schedule(BACKOFF_MS[0]);
     } catch (error: unknown) {
       // Degradation: restore and completion backfill retry on the same drainer timer.
-      this.logger.error('[ParentDeliveryDrainer] Retry tick failed', this.error(error));
+      this.logger.error(
+        '[ParentDeliveryDrainer] Retry tick failed',
+        this.error(error),
+      );
       this.schedule(5_000);
     } finally {
       this.tickInFlight = false;
@@ -809,10 +1045,14 @@ export class ParentDeliveryDrainerService {
   }
 
   private drainIdleParents(): void {
-    const parents = new Set(this.store.list().map((entry) => entry.parentSessionId));
+    const parents = new Set(
+      this.store.list().map((entry) => entry.parentSessionId),
+    );
     for (const parentSessionId of parents) {
       if (this.draining.has(parentSessionId)) continue;
-      void this.drain(parentSessionId).catch((error: unknown) => this.logCallbackError(error));
+      void this.drain(parentSessionId).catch((error: unknown) =>
+        this.logCallbackError(error),
+      );
     }
   }
 
@@ -831,7 +1071,9 @@ export class ParentDeliveryDrainerService {
   }
 
   private backoff(attempts: number): number {
-    return BACKOFF_MS[Math.min(Math.max(0, attempts - 1), BACKOFF_MS.length - 1)];
+    return BACKOFF_MS[
+      Math.min(Math.max(0, attempts - 1), BACKOFF_MS.length - 1)
+    ];
   }
 
   private emitSafely(envelope: ParentDeliveryEvent): void {
@@ -843,14 +1085,21 @@ export class ParentDeliveryDrainerService {
   }
 
   private reason(error: unknown): string {
-    return error instanceof Error ? error.message.slice(0, 200) : 'delivery-failed';
+    return error instanceof Error
+      ? error.message.slice(0, 200)
+      : 'delivery-failed';
   }
 
   private error(error: unknown): Error {
-    return error instanceof Error ? error : new Error('Parent delivery operation failed');
+    return error instanceof Error
+      ? error
+      : new Error('Parent delivery operation failed');
   }
 
   private logCallbackError(error: unknown): void {
-    this.logger.error('[ParentDeliveryDrainer] Delivery callback failed', this.error(error));
+    this.logger.error(
+      '[ParentDeliveryDrainer] Delivery callback failed',
+      this.error(error),
+    );
   }
 }

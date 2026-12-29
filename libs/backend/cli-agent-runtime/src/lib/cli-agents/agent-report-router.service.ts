@@ -28,7 +28,10 @@
 import { inject, injectable } from 'tsyringe';
 import { createHash } from 'node:crypto';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
-import { SDK_TOKENS, type SessionLifecycleManager } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  type SessionLifecycleManager,
+} from '@ptah-extension/agent-sdk';
 import { SessionId } from '@ptah-extension/shared';
 import type {
   AgentProcessInfo,
@@ -45,6 +48,8 @@ import {
   AgentReportCoalescer,
   type HeldReport,
 } from './agent-report-coalescer';
+import { ParentNoticeGate } from './parent-delivery/parent-notice-gate';
+import { ChildNoticeLedger } from './child-notice-ledger';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import type { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
 import { deliveryTarget } from '../session-children/session-handoff-lineage';
@@ -182,6 +187,7 @@ export type AgentReportInput =
       readonly childSessionId: string;
       readonly message: string;
       readonly summary?: string;
+      readonly final?: boolean;
     };
 
 export interface AgentReportDelivery {
@@ -333,7 +339,14 @@ export class AgentReportRouter {
     private readonly handoffAcks: SessionHandoffAckStore | null = null,
     /** Maps a resumed child's new tab id to its SDK session id. */
     @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
-    private readonly lifecycle: Pick<SessionLifecycleManager, 'find'> | null = null,
+    private readonly lifecycle: Pick<
+      SessionLifecycleManager,
+      'find'
+    > | null = null,
+    @inject(ParentNoticeGate, { isOptional: true })
+    private readonly noticeGate: ParentNoticeGate | null = null,
+    @inject(ChildNoticeLedger, { isOptional: true })
+    private readonly noticeLedger: ChildNoticeLedger | null = null,
   ) {}
 
   /** Delivery only: a report addressed to a handed-off session goes to its successor. */
@@ -491,8 +504,8 @@ export class AgentReportRouter {
             '[AgentReportRouter] Older held report delivery failed',
             error instanceof Error ? error : new Error(String(error)),
           );
-          this.coalescer.hold(agentId, older, (expired) => {
-            void expired
+          this.coalescer.hold(agentId, older, (expired) =>
+            expired
               .deliverStandalone()
               .catch((retryError: unknown) =>
                 this.logger.error(
@@ -501,8 +514,8 @@ export class AgentReportRouter {
                     ? retryError
                     : new Error(String(retryError)),
                 ),
-              );
-          });
+              ),
+          );
           return this.refuse('delivery-failed', agentId, { parentSessionId });
         }
       }
@@ -534,16 +547,16 @@ export class AgentReportRouter {
       };
       // A host crash during the window loses this in-memory report; the lane
       // process also dies, while its deliverable file and completion replay remain.
-      this.coalescer.hold(agentId, held, (expired) => {
-        void expired
+      this.coalescer.hold(agentId, held, (expired) =>
+        expired
           .deliverStandalone()
           .catch((error: unknown) =>
             this.logger.error(
               '[AgentReportRouter] Held report delivery failed',
               error instanceof Error ? error : new Error(String(error)),
             ),
-          );
-      });
+          ),
+      );
       return {
         delivered: false,
         pending: true,
@@ -585,18 +598,26 @@ export class AgentReportRouter {
         parentSessionId,
       };
     }
+    const laneOriginName = `${info.cli} · ${agentLabel(info)}`;
+    const laneOrigin = {
+      kind: 'peer' as const,
+      from: `ptah-agent:${agentId}`,
+      name: laneOriginName,
+    };
     try {
-      await this.agentAdapter.sendMessageToSession(
-        SessionId.from(parentSessionId),
-        envelope,
-        {
-          origin: {
-            kind: 'peer',
-            from: `ptah-agent:${agentId}`,
-            name: `${info.cli} · ${agentLabel(info)}`,
-          },
-        },
-      );
+      if (this.noticeGate) {
+        await this.noticeGate.send(this.agentAdapter, parentSessionId, {
+          text: envelope,
+          label: laneOriginName,
+          origin: laneOrigin,
+        });
+      } else {
+        await this.agentAdapter.sendMessageToSession(
+          SessionId.from(parentSessionId),
+          envelope,
+          { origin: laneOrigin },
+        );
+      }
     } catch (_error: unknown) {
       return this.refuse('delivery-failed', agentId, {
         parentSessionId,
@@ -707,6 +728,7 @@ export class AgentReportRouter {
    */
   private async deliverFromSessionChild(
     input: SessionChildReportInput,
+    options: { readonly skipHold?: boolean } = {},
   ): Promise<AgentReportDelivery> {
     const { message } = input;
     const reportedId = input.childSessionId.trim();
@@ -740,7 +762,7 @@ export class AgentReportRouter {
           }),
         );
       }
-      return this.deliverSessionChildReport(input, current);
+      return this.deliverSessionChildReport(input, current, options);
     });
   }
 
@@ -799,6 +821,7 @@ export class AgentReportRouter {
   private async deliverSessionChildReport(
     input: SessionChildReportInput,
     child: SessionChildRecord,
+    options: { readonly skipHold?: boolean } = {},
   ): Promise<AgentReportDelivery> {
     const { message, summary } = input;
     const childSessionId = child.childSessionId;
@@ -833,8 +856,7 @@ export class AgentReportRouter {
     let parentSessionId = forwardedOwner;
     if (!adapter.isSessionActive(parentSessionId) && this.handoffAcks) {
       try {
-        const handoff =
-          await this.handoffAcks.findBySuccessor(parentSessionId);
+        const handoff = await this.handoffAcks.findBySuccessor(parentSessionId);
         if (
           handoff?.successorTabId === parentSessionId &&
           handoff.state !== 'starting' &&
@@ -883,7 +905,10 @@ export class AgentReportRouter {
         return this.refuseSessionChild(
           'parent-session-not-active',
           childSessionId,
-          { parentSessionIds: candidates, detail: 'the recorded owner changed' },
+          {
+            parentSessionIds: candidates,
+            detail: 'the recorded owner changed',
+          },
         );
       }
     }
@@ -898,18 +923,21 @@ export class AgentReportRouter {
     // Before the delivery branch, so the bounds also apply to queued reports.
     const rateKey = `session:${childSessionId}`;
     const now = Date.now();
-    if (this.recentDeliveryCount(rateKey, now) >= AGENT_REPORT_BURST_LIMIT) {
-      return this.refuseSessionChild('rate-limited', childSessionId, {
-        limit: AGENT_REPORT_BURST_LIMIT,
-        windowMs: AGENT_REPORT_BURST_WINDOW_MS,
-      });
-    }
-    if (
-      this.recentBodyEntries(rateKey, now).some((e) => e.message === message)
-    ) {
-      return this.refuseSessionChild('duplicate-report', childSessionId, {
-        detail: 'an identical report from this session was delivered recently',
-      });
+    if (!options.skipHold) {
+      if (this.recentDeliveryCount(rateKey, now) >= AGENT_REPORT_BURST_LIMIT) {
+        return this.refuseSessionChild('rate-limited', childSessionId, {
+          limit: AGENT_REPORT_BURST_LIMIT,
+          windowMs: AGENT_REPORT_BURST_WINDOW_MS,
+        });
+      }
+      if (
+        this.recentBodyEntries(rateKey, now).some((e) => e.message === message)
+      ) {
+        return this.refuseSessionChild('duplicate-report', childSessionId, {
+          detail:
+            'an identical report from this session was delivered recently',
+        });
+      }
     }
 
     const attrs = [
@@ -934,17 +962,103 @@ export class AgentReportRouter {
     }
     const originName = `session · ${child.label}`;
 
-    if (!adapter.isSessionActive(parentSessionId)) {
+    if (
+      input.final === true &&
+      this.coalescer &&
+      this.parentDelivery &&
+      !options.skipHold
+    ) {
+      if (this.coalescer.peek(rateKey)?.message === message) {
+        return this.refuseSessionChild('duplicate-report', childSessionId, {
+          detail:
+            'an identical final report is already held for the completion signal',
+        });
+      }
+      const older = this.coalescer.take(rateKey);
+      if (older) {
+        try {
+          await older.deliverStandalone();
+        } catch (error: unknown) {
+          this.logger.error(
+            '[AgentReportRouter] Older held session report delivery failed',
+            error instanceof Error ? error : new Error(String(error)),
+          );
+          this.coalescer.hold(rateKey, older, (expired) =>
+            expired
+              .deliverStandalone()
+              .catch((retryError: unknown) =>
+                this.logger.error(
+                  '[AgentReportRouter] Held session report retry failed',
+                  retryError instanceof Error
+                    ? retryError
+                    : new Error(String(retryError)),
+                ),
+              ),
+          );
+          return this.refuseSessionChild('delivery-failed', childSessionId, {
+            parentSessionId,
+          });
+        }
+      }
+      const held: HeldReport = {
+        message,
+        summary,
+        envelopeBody: envelope,
+        heldAt: now,
+        deliverStandalone: async () => {
+          const flushed = await this.deliverFromSessionChild(input, {
+            skipHold: true,
+          });
+          if (
+            !flushed.delivered &&
+            !flushed.queued &&
+            flushed.reason !== 'unattributed-caller' &&
+            flushed.reason !== 'parent-session-not-active' &&
+            flushed.reason !== 'no-parent-recorded'
+          ) {
+            throw new Error(
+              `Standalone session report delivery failed: ${flushed.reason ?? 'unknown'}`,
+            );
+          }
+        },
+        markEnqueued: () => {
+          this.sessionChildren?.markReportDelivered(childSessionId);
+        },
+      };
+      this.remember(rateKey, { at: now, message });
+      this.coalescer.hold(rateKey, held, (expired) =>
+        expired
+          .deliverStandalone()
+          .catch((error: unknown) =>
+            this.logger.error(
+              '[AgentReportRouter] Held session report delivery failed',
+              error instanceof Error ? error : new Error(String(error)),
+            ),
+          ),
+      );
+      return {
+        delivered: false,
+        pending: true,
+        reason: 'held-for-completion',
+        parentSessionId,
+      };
+    }
+
+    const activeParent = adapter.isSessionActive(parentSessionId);
+    if (!activeParent || (options.skipHold && this.parentDelivery)) {
       // An offline owner is addressed by the id it comes back under: a
       // verified successor when lineage moved it, else the SDK session a
       // reopened parent keeps on any new tab, else the recorded tab.
-      const sdk = SessionId.safeParse(binding.sdk);
-      const offlineTarget =
-        forwardedOwner !== owner
-          ? forwardedOwner
-          : sdk && sdk !== owner
-            ? SessionId.from(await this.forwardTarget(sdk))
-            : forwardedOwner;
+      let targetParent = parentSessionId;
+      if (!activeParent) {
+        const sdk = SessionId.safeParse(binding.sdk);
+        targetParent =
+          forwardedOwner !== owner
+            ? forwardedOwner
+            : sdk && sdk !== owner
+              ? SessionId.from(await this.forwardTarget(sdk))
+              : forwardedOwner;
+      }
       if (!this.ownerBindingHolds(childSessionId, binding)) {
         this.sessionChildren?.markReportRefused(childSessionId, refusedSummary);
         return this.refuseSessionChild(
@@ -958,7 +1072,7 @@ export class AgentReportRouter {
       }
       return this.queueSessionChildReport({
         childSessionId,
-        parentSessionId: offlineTarget,
+        parentSessionId: targetParent,
         binding,
         rateKey,
         envelope,
@@ -966,17 +1080,28 @@ export class AgentReportRouter {
         message,
         refusedSummary,
         candidates,
+        skipRemember: options.skipHold,
+        drainAfterQueue: options.skipHold,
       });
     }
 
+    const childOrigin = {
+      kind: 'peer' as const,
+      from: `ptah-session:${childSessionId}`,
+      name: originName,
+    };
     try {
-      await adapter.sendMessageToSession(parentSessionId, envelope, {
-        origin: {
-          kind: 'peer',
-          from: `ptah-session:${childSessionId}`,
-          name: originName,
-        },
-      });
+      if (this.noticeGate) {
+        await this.noticeGate.send(adapter, parentSessionId, {
+          text: envelope,
+          label: originName,
+          origin: childOrigin,
+        });
+      } else {
+        await adapter.sendMessageToSession(parentSessionId, envelope, {
+          origin: childOrigin,
+        });
+      }
     } catch (error: unknown) {
       return this.refuseSessionChild('delivery-failed', childSessionId, {
         parentSessionId,
@@ -984,8 +1109,11 @@ export class AgentReportRouter {
       });
     }
 
-    this.remember(rateKey, { at: now, message });
+    if (!options.skipHold) {
+      this.remember(rateKey, { at: now, message });
+    }
     this.sessionChildren?.markReportDelivered(childSessionId);
+    this.noticeLedger?.recordReportSent(childSessionId, message);
 
     this.logger.info('[AgentReportRouter] Session child report delivered', {
       childSessionId,
@@ -1023,6 +1151,8 @@ export class AgentReportRouter {
     readonly message: string;
     readonly refusedSummary: string;
     readonly candidates: readonly string[];
+    readonly skipRemember?: boolean;
+    readonly drainAfterQueue?: boolean;
   }): Promise<AgentReportDelivery> {
     const { childSessionId, parentSessionId, refusedSummary } = report;
     if (!this.parentDelivery) {
@@ -1051,7 +1181,12 @@ export class AgentReportRouter {
       report.message,
       refusedSummary,
     );
-    if (previous) return previous;
+    if (previous) {
+      if (report.drainAfterQueue && previous.queued) {
+        await this.parentDelivery.drain(parentSessionId);
+      }
+      return previous;
+    }
 
     const saved = await this.parentDelivery.enqueueAdmitted(
       {
@@ -1072,6 +1207,7 @@ export class AgentReportRouter {
         (!existing || ownsRow(existing)),
       () => {
         this.sessionChildren?.markReportDelivered(childSessionId);
+        this.noticeLedger?.recordReportSent(childSessionId, report.message);
       },
     );
     if ('refused' in saved) {
@@ -1094,13 +1230,25 @@ export class AgentReportRouter {
     // here; anything else is a stored outcome, mapped without new budget.
     if (saved.state !== 'pending')
       return this.sessionReceipt(saved, childSessionId, refusedSummary);
-    this.remember(report.rateKey, { at: Date.now(), message: report.message });
+    if (!report.skipRemember) {
+      this.remember(report.rateKey, {
+        at: Date.now(),
+        message: report.message,
+      });
+    }
     this.logger.info('[AgentReportRouter] Session child report queued', {
       childSessionId,
       parentSessionId: saved.parentSessionId,
       receiptId: saved.id,
       state: saved.state,
     });
+    if (report.drainAfterQueue) {
+      await this.parentDelivery.drain(saved.parentSessionId);
+      const updated = this.parentDelivery.find(dedupeKey);
+      if (updated && updated.state !== 'pending') {
+        return this.sessionReceipt(updated, childSessionId, refusedSummary);
+      }
+    }
     return {
       delivered: false,
       queued: true,
@@ -1126,7 +1274,10 @@ export class AgentReportRouter {
       message,
     )) {
       const previous = this.parentDelivery.find(key);
-      if (previous && AgentReportRouter.ownsSessionRow(previous, childSessionId))
+      if (
+        previous &&
+        AgentReportRouter.ownsSessionRow(previous, childSessionId)
+      )
         return this.sessionReceipt(previous, childSessionId, refusedSummary);
     }
     return null;
@@ -1231,12 +1382,17 @@ export class AgentReportRouter {
   ): readonly string[] {
     return [
       AgentReportRouter.sessionReportKey(childSessionId, binding, message),
-      AgentReportRouter.legacySessionReportKey(childSessionId, binding, message),
+      AgentReportRouter.legacySessionReportKey(
+        childSessionId,
+        binding,
+        message,
+      ),
     ];
   }
 
   private static keyIdPart(childSessionId: string): string {
-    return /^\S+$/.test(childSessionId) && childSessionId.length <= MAX_KEY_ID_LENGTH
+    return /^\S+$/.test(childSessionId) &&
+      childSessionId.length <= MAX_KEY_ID_LENGTH
       ? childSessionId
       : createHash('sha256').update(childSessionId).digest('hex');
   }

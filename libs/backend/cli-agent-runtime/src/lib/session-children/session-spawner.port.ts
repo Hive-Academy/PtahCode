@@ -67,6 +67,8 @@ export interface SessionChildLastCompletion {
   readonly turn: number;
   readonly verdict: LaneCompletionVerdict;
   readonly delivered: boolean;
+  /** True when the turn settled quietly without starting a parent turn. */
+  readonly quiet?: true;
   /** Why the completion was not delivered. Present only when `delivered` is false. */
   readonly refusal?: string;
   /** Why the turn ended, when known (e.g. `max-turns`). */
@@ -130,8 +132,13 @@ export interface SessionChildSnapshot {
     readonly turn: number;
     readonly verdict: LaneCompletionVerdict;
     readonly heldSince: string;
+    readonly quiet?: true;
   };
   readonly lastRecap?: string;
+  /** ISO timestamp of the settle whose recap is stored in `lastRecap`. */
+  readonly lastRecapAt?: string;
+  /** ISO timestamp of the parent's latest message to this child. */
+  readonly lastParentMessageAt?: string;
   readonly lastCompletion?: SessionChildLastCompletion;
   /** How the child ended (TASK_2026_932). Present exactly when it is terminal. */
   readonly outcome?: SessionChildOutcome;
@@ -550,11 +557,13 @@ export interface SessionChildReadResult {
 
 /** The child as the completion notifier needs to see it. */
 export interface SessionChildCompletionSubject {
-  readonly endState?: () => {
-    readonly status: 'stopped';
-    readonly endedAt: string;
-    readonly reason: string;
-  } | undefined;
+  readonly endState?: () =>
+    | {
+        readonly status: 'stopped';
+        readonly endedAt: string;
+        readonly reason: string;
+      }
+    | undefined;
   readonly childSessionId: string;
   readonly rollback?: readonly SessionChildRollbackStep[];
   /** Terminal admission before a child tab or worktree was created. */
@@ -584,6 +593,20 @@ export interface SessionChildCompletionSubject {
   readonly startedAt: string;
   readonly reportsDelivered: number;
   readonly lastRecap?: string;
+  /** ISO timestamp of the settle whose recap is stored in `lastRecap`. */
+  readonly lastRecapAt?: string;
+  /** Recap of this settled turn only, after stripping spoken blocks and trimming. */
+  readonly turnRecap?: string;
+  /** ISO timestamp of the parent's latest message to this child. */
+  readonly lastParentMessageAt?: string;
+  /** Text of a held closing report to append under `Closing report:`. */
+  readonly closingReport?: string;
+  /** Carried quiet note(s) from earlier quiet turn(s) of this child, not yet handed to the parent. */
+  readonly carriedQuietNote?: string;
+  /** True when the child has an open question or pending permission at settle time. */
+  readonly pendingInput?: boolean;
+  /** True when the child is paused with an action notice at settle time. */
+  readonly hasNotice?: boolean;
   /** Set when the child was started with a phase. Absent leaves today's envelope. */
   readonly phaseKind?: PhaseKind;
   /** Copied from the phase tool profile. An empty list records no adapter result. */
@@ -640,6 +663,12 @@ export type SessionChildCompletionDelivery =
   | {
       readonly delivered: true;
       readonly parentSessionId: string;
+      readonly envelope: SessionChildCompletionEnvelope;
+    }
+  | {
+      readonly delivered: true;
+      readonly quiet: true;
+      readonly parentSessionId?: string;
       readonly envelope: SessionChildCompletionEnvelope;
     }
   /** This turn was already signalled; nothing was built or sent. */
@@ -759,5 +788,22 @@ export interface ISessionSpawner {
   takeHeldCompletions(
     callerSessionId: string | undefined,
   ): readonly SessionChildCompletionEnvelope[];
+  /**
+   * Quiet carried completion notes of `parentSessionId`'s children, returned
+   * and cleared once when a notice batch is rendered for that parent.
+   */
+  takeQuietCarried?(
+    parentSessionId: string,
+  ): readonly { readonly childLabel: string; readonly text: string }[];
+  /**
+   * Re-store quiet carried completion notes when a rendered notice batch fails
+   * before delivery.
+   */
+  restoreQuietCarried?(
+    parentSessionId: string,
+    items: readonly { readonly childLabel: string; readonly text: string }[],
+  ): void;
+  /** Await any in-flight durable notice flush started by `dispose()`. */
+  flushPendingNotices?(): Promise<void>;
   dispose(): void;
 }

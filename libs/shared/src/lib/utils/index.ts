@@ -25,7 +25,11 @@ export { classifyTestCommand } from './test-command-matcher';
 export {
   BUDGET_MONITOR_CLI,
   BUDGET_MONITOR_LABEL,
+  JOINED_NOTICE_HEADER_PREFIX,
+  joinedNoticeHeader,
+  joinedNoticePartHeader,
   laneEnvelopePeerLabel,
+  parseJoinedLaneNotices,
   parseLaneEnvelope,
   type LaneEnvelope,
   type LaneEnvelopeKind,
@@ -140,7 +144,11 @@ export {
   hasReportedCliCacheTokens,
   type CliUsageTotals,
 } from './cli-usage.utils';
-export { isValidTokenCount, messageTokenTotal, sessionTokenTotal } from './token-usage.utils';
+export {
+  isValidTokenCount,
+  messageTokenTotal,
+  sessionTokenTotal,
+} from './token-usage.utils';
 export {
   contextFillTokens,
   trustedContextWindow,

@@ -55,13 +55,24 @@ import {
   type HeldReport,
 } from './agent-report-coalescer';
 import { buildLaneCompletionEnvelope } from './lane-completion-envelope';
-import { clearPendingCompletionRead, reconcilePendingCompletionRead, wasTerminalReadAcknowledged } from './completion-read-ack';
+import {
+  clearPendingCompletionRead,
+  reconcilePendingCompletionRead,
+  wasTerminalReadAcknowledged,
+} from './completion-read-ack';
 import {
   buildLaneCompletionResult,
   buildSessionCompletionResult,
   phaseKindFromAgentInfo,
 } from './lane-completion-result';
 import { ParentDeliveryDrainerService } from './parent-delivery/parent-delivery-drainer.service';
+import { ParentNoticeGate } from './parent-delivery/parent-notice-gate';
+import { ChildNoticeLedger } from './child-notice-ledger';
+import {
+  decideCompletionWake,
+  formatStaleRecapLine,
+  type ChildNoticeFacts,
+} from './parent-notice-policy';
 import { readReviewDeliverables } from './review-deliverable.reader';
 import type {
   LaneTerminalCheckpoint,
@@ -268,7 +279,9 @@ function sessionChildNextAction(verdict: LaneCompletionVerdict): string {
 /** `settle` with the cause that is authoritative now (TASK_2026_2378 D16). */
 function withLatestCause(settle: SessionChildSettle): SessionChildSettle {
   const latest = settle.latestCause?.();
-  return latest && latest !== settle.cause ? { ...settle, cause: latest } : settle;
+  return latest && latest !== settle.cause
+    ? { ...settle, cause: latest }
+    : settle;
 }
 
 export function buildSessionChildCompletionEnvelope(
@@ -277,8 +290,11 @@ export function buildSessionChildCompletionEnvelope(
   deliverables: readonly LaneDeliverableCheck[],
   stopped?: ReturnType<NonNullable<SessionChildCompletionSubject['endState']>>,
 ): SessionChildCompletionEnvelope {
-  const verdict = subject.neverStartedReason?.startsWith('cancelled before start')
-    ? 'unverified' : sessionChildVerdictOf(settle.status, deliverables);
+  const verdict = subject.neverStartedReason?.startsWith(
+    'cancelled before start',
+  )
+    ? 'unverified'
+    : sessionChildVerdictOf(settle.status, deliverables);
   const startedMs = Date.parse(subject.startedAt);
   const completedMs = Date.parse(settle.completedAt);
   const durationMs =
@@ -303,7 +319,11 @@ export function buildSessionChildCompletionEnvelope(
     `Task: ${headline(subject.task) || '(no task headline)'}`,
     `Branch: ${subject.branch}`,
     subject.neverStartedReason
-      ? rollbackResourceLine(subject.rollback, subject.worktreePath, subject.branch)
+      ? rollbackResourceLine(
+          subject.rollback,
+          subject.worktreePath,
+          subject.branch,
+        )
       : `Worktree: ${subject.worktreePath}`,
   ];
   if (stopped) {
@@ -340,14 +360,32 @@ export function buildSessionChildCompletionEnvelope(
   }
   lines.push(`Reports sent by this child so far: ${subject.reportsDelivered}.`);
   const recap = subject.lastRecap?.trim();
-  if (recap) lines.push(`Last message: ${recap}`);
-  lines.push(subject.neverStartedReason
-    ? 'Next: review the reason and start a new child if the task still needs work; this admission holds no slot.'
-    : sessionChildNextAction(verdict));
+  if (recap) {
+    const recapAtMs = subject.lastRecapAt
+      ? Date.parse(subject.lastRecapAt)
+      : undefined;
+    const parentMessageAtMs = subject.lastParentMessageAt
+      ? Date.parse(subject.lastParentMessageAt)
+      : undefined;
+    lines.push(formatStaleRecapLine(recap, recapAtMs, parentMessageAtMs));
+  }
+  lines.push(
+    subject.neverStartedReason
+      ? 'Next: review the reason and start a new child if the task still needs work; this admission holds no slot.'
+      : sessionChildNextAction(verdict),
+  );
 
-  const text = `<agent-lane-completed ${attrs}>\n${lines.join(
+  const baseText = `<agent-lane-completed ${attrs}>\n${lines.join(
     '\n',
   )}\n</agent-lane-completed>`;
+  const closingReport = subject.closingReport?.trim();
+  const withReport = closingReport
+    ? attachFinalReport(baseText, closingReport)
+    : baseText;
+  const carriedQuietNote = subject.carriedQuietNote?.trim();
+  const text = carriedQuietNote
+    ? appendQuietNoteToEnvelopeText(withReport, carriedQuietNote)
+    : withReport;
   return {
     childSessionId: subject.childSessionId,
     turn: settle.turn,
@@ -375,11 +413,16 @@ function rollbackResourceLine(
   if (!failed.length) return 'No worktree or child tab was created.';
   const resources = failed.map(({ step }) => {
     switch (step) {
-      case 'remove-worktree': return `worktree ${worktreePath}`;
-      case 'delete-branch': return `branch ${branch}`;
-      case 'remove-link': return 'child tab or link';
-      case 'release-mcp-root': return 'Ptah tool access for the worktree';
-      case 'release-policy': return 'child permission policy';
+      case 'remove-worktree':
+        return `worktree ${worktreePath}`;
+      case 'delete-branch':
+        return `branch ${branch}`;
+      case 'remove-link':
+        return 'child tab or link';
+      case 'release-mcp-root':
+        return 'Ptah tool access for the worktree';
+      case 'release-policy':
+        return 'child permission policy';
     }
   });
   return `Rollback incomplete; may remain: ${resources.join(', ')}.`;
@@ -455,10 +498,17 @@ export class LaneCompletionNotifier {
     private readonly handoffs: SessionHandoffAckStore | null = null,
     /** Read at each event: the host can register the port after this service. */
     private readonly terminalPort: () => LaneTerminalPort | null = () => null,
+    private readonly noticeGate: ParentNoticeGate | null = null,
+    private readonly noticeLedger: ChildNoticeLedger | null = null,
   ) {
     this.pendingReplays = new PendingCompletionReplays(logger);
     this.parentDelivery?.onRetryTick(() => this.retryTick());
     void this.scheduleStartupOutboxReplay();
+  }
+
+  /** Flush held coalesced reports durably on shutdown. */
+  dispose(): Promise<void> {
+    return this.coalescer ? this.coalescer.dispose() : Promise.resolve();
   }
 
   /** Delivery only: a completion addressed to a handed-off session goes to its successor. */
@@ -508,10 +558,18 @@ export class LaneCompletionNotifier {
         throw new Error(`Lane notice enqueue refused: ${saved.refused}`);
       }
       const target = SessionId.safeParse(parentSessionId);
-      if (!this.agentAdapter || !target || !this.agentAdapter.isSessionActive(target))
+      if (
+        !this.agentAdapter ||
+        !target ||
+        !this.agentAdapter.isSessionActive(target)
+      )
         throw new Error('Parent session is not active');
       await this.agentAdapter.sendMessageToSession(target, text, {
-        origin: { kind: 'peer', from: `ptah-agent:${info.agentId}`, name: originName },
+        origin: {
+          kind: 'peer',
+          from: `ptah-agent:${info.agentId}`,
+          name: originName,
+        },
       });
       return 'delivered';
     } catch (error: unknown) {
@@ -615,6 +673,22 @@ export class LaneCompletionNotifier {
         ? this.noteLaneEnded(info, signal, context, key, parentSessionId)
         : undefined;
     const activeParentSessionId = this.activeParent(parentSessionId);
+    if (this.skipAcknowledged(key, info.agentId)) {
+      if (firstSignal) {
+        if (this.parentDelivery) this.remember(key);
+        if (parentSessionId && this.isParentGated(parentSessionId)) {
+          this.enqueueOutcome(
+            info,
+            context,
+            key,
+            signal,
+            activeParentSessionId,
+            onChanges,
+          );
+        }
+      }
+      return { delivered: false, reason: 'already-signalled', signal };
+    }
     const held = this.coalescer?.take(info.agentId);
     const withReport = held
       ? { ...signal, reportsDelivered: signal.reportsDelivered + 1 }
@@ -633,22 +707,6 @@ export class LaneCompletionNotifier {
       signal = { ...signal, reportsDelivered: signal.reportsDelivered + 1 };
       completionSignal = signal;
       completionBody = this.completionEnvelope(signal, info);
-    }
-    if (this.skipAcknowledged(key, info.agentId)) {
-      if (firstSignal) {
-        if (this.parentDelivery) this.remember(key);
-        if (parentSessionId && this.isParentGated(parentSessionId)) {
-          this.enqueueOutcome(
-            info,
-            context,
-            key,
-            signal,
-            activeParentSessionId,
-            onChanges,
-          );
-        }
-      }
-      return { delivered: false, reason: 'already-signalled', signal };
     }
     const completion = buildLaneCompletionResult({
       signal: completionSignal,
@@ -687,6 +745,9 @@ export class LaneCompletionNotifier {
       !parentSessionId ||
       (!this.parentDelivery && !SessionId.safeParse(parentSessionId))
     ) {
+      if (held && fits) {
+        await this.releaseStandalone(info.agentId, held);
+      }
       queueReviewCapture();
       if (firstSignal) this.remember(key);
       return {
@@ -700,6 +761,9 @@ export class LaneCompletionNotifier {
     }
 
     if (!this.agentAdapter) {
+      if (held && fits) {
+        await this.releaseStandalone(info.agentId, held);
+      }
       queueReviewCapture();
       if (firstSignal) this.remember(key);
       return {
@@ -727,17 +791,31 @@ export class LaneCompletionNotifier {
       try {
         await reconcilePendingCompletionRead(key, async () => {
           const queued = this.parentDelivery?.find(key);
-          if (queued && queued.state !== 'delivered' && queued.state !== 'cancelled') {
+          if (
+            queued &&
+            queued.state !== 'delivered' &&
+            queued.state !== 'cancelled'
+          ) {
             const cancelled = await this.parentDelivery?.cancel(queued.id);
             if (cancelled && 'refused' in cancelled)
-              throw new Error(`Completion cancellation refused: ${cancelled.refused}`);
+              throw new Error(
+                `Completion cancellation refused: ${cancelled.refused}`,
+              );
           }
         });
       } catch (error: unknown) {
-        this.logger.warn('[LaneCompletionNotifier] Completion read reconciliation deferred', error instanceof Error ? error : new Error('Completion reconciliation failed'));
+        this.logger.warn(
+          '[LaneCompletionNotifier] Completion read reconciliation deferred',
+          error instanceof Error
+            ? error
+            : new Error('Completion reconciliation failed'),
+        );
       }
       const checkpoint = await this.checkpoint(entry);
       if (this.skipAcknowledged(key, info.agentId)) {
+        if (held && fits) {
+          await this.releaseStandalone(info.agentId, held);
+        }
         await this.consumeAcknowledged(parentSessionId, key);
         return { delivered: false, reason: 'already-signalled', signal };
       }
@@ -762,20 +840,39 @@ export class LaneCompletionNotifier {
         try {
           await reconcilePendingCompletionRead(key, async () => {
             try {
-              await this.parentDelivery?.consumeCompletion(parentSessionId, key);
+              await this.parentDelivery?.consumeCompletion(
+                parentSessionId,
+                key,
+              );
               const queued = this.parentDelivery?.find(key);
-              if (queued && queued.state !== 'delivered' && queued.state !== 'cancelled') {
+              if (
+                queued &&
+                queued.state !== 'delivered' &&
+                queued.state !== 'cancelled'
+              ) {
                 const cancelled = await this.parentDelivery?.cancel(deliveryId);
                 if (cancelled && 'refused' in cancelled)
-                  throw new Error(`Completion cancellation refused: ${cancelled.refused}`);
+                  throw new Error(
+                    `Completion cancellation refused: ${cancelled.refused}`,
+                  );
               }
             } catch (error: unknown) {
-              this.logger.warn('[LaneCompletionNotifier] Could not cancel acknowledged completion', error instanceof Error ? error : new Error('Completion cancellation failed'));
+              this.logger.warn(
+                '[LaneCompletionNotifier] Could not cancel acknowledged completion',
+                error instanceof Error
+                  ? error
+                  : new Error('Completion cancellation failed'),
+              );
               throw error;
             }
           });
         } catch (error: unknown) {
-          this.logger.warn('[LaneCompletionNotifier] Completion cancellation remains pending', error instanceof Error ? error : new Error('Completion cancellation failed'));
+          this.logger.warn(
+            '[LaneCompletionNotifier] Completion cancellation remains pending',
+            error instanceof Error
+              ? error
+              : new Error('Completion cancellation failed'),
+          );
         }
       }
       if (result.reason !== 'storage-unavailable') this.remember(key);
@@ -852,8 +949,8 @@ export class LaneCompletionNotifier {
         '[LaneCompletionNotifier] Standalone report delivery failed',
         error instanceof Error ? error : new Error(String(error)),
       );
-      this.coalescer?.hold(agentId, report, (expired) => {
-        void expired
+      this.coalescer?.hold(agentId, report, (expired) =>
+        expired
           .deliverStandalone()
           .catch((retryError: unknown) =>
             this.logger.error(
@@ -862,8 +959,8 @@ export class LaneCompletionNotifier {
                 ? retryError
                 : new Error(String(retryError)),
             ),
-          );
-      });
+          ),
+      );
       return false;
     }
   }
@@ -1064,9 +1161,16 @@ export class LaneCompletionNotifier {
       try {
         const cancelled = await parentDelivery?.cancel(saved.id);
         if (cancelled && 'refused' in cancelled)
-          throw new Error(`Completion cancellation refused: ${cancelled.refused}`);
+          throw new Error(
+            `Completion cancellation refused: ${cancelled.refused}`,
+          );
       } catch (error: unknown) {
-        this.logger.warn('[LaneCompletionNotifier] Could not cancel acknowledged completion', error instanceof Error ? error : new Error('Completion cancellation failed'));
+        this.logger.warn(
+          '[LaneCompletionNotifier] Could not cancel acknowledged completion',
+          error instanceof Error
+            ? error
+            : new Error('Completion cancellation failed'),
+        );
         this.pendingReplays.set(entry);
       }
       this.skipAcknowledged(entry.dedupeKey, entry.agentId);
@@ -1138,117 +1242,262 @@ export class LaneCompletionNotifier {
     }
     this.remember(key);
 
-    const startedMs = Date.parse(subject.startedAt);
-    const measured = await this.checkDeliverables(
-      {
-        deliverables: subject.deliverables,
-        taskFolder: subject.taskFolder,
-        workingDirectory: subject.worktreePath,
-        id: subject.childSessionId,
-      },
-      startedMs,
-    );
-    // Without a reference time nothing can prove a deliverable is this
-    // child's work, and in a fresh worktree every tracked file already
-    // exists. Fail closed: every deliverable counts as NOT written by this run
-    // (verdict `no-deliverable`), never as delivered. Session subjects only —
-    // the lane path keeps omitting the flag.
-    let checks = measured;
-    if (!Number.isFinite(startedMs)) {
-      this.logger.warn(
-        '[LaneCompletionNotifier] Session child startedAt is not a date; ' +
-          'treating every deliverable as not written by this run',
+    const held = !settle.correction
+      ? this.coalescer?.take(`session:${subject.childSessionId}`)
+      : undefined;
+    let joinedSent = false;
+
+    try {
+      const startedMs = Date.parse(subject.startedAt);
+      const measured = await this.checkDeliverables(
+        {
+          deliverables: subject.deliverables,
+          taskFolder: subject.taskFolder,
+          workingDirectory: subject.worktreePath,
+          id: subject.childSessionId,
+        },
+        startedMs,
+      );
+      // Without a reference time nothing can prove a deliverable is this
+      // child's work, and in a fresh worktree every tracked file already
+      // exists. Fail closed: every deliverable counts as NOT written by this run
+      // (verdict `no-deliverable`), never as delivered. Session subjects only —
+      // the lane path keeps omitting the flag.
+      let checks = measured;
+      if (!Number.isFinite(startedMs)) {
+        this.logger.warn(
+          '[LaneCompletionNotifier] Session child startedAt is not a date; ' +
+            'treating every deliverable as not written by this run',
+          {
+            childSessionId: subject.childSessionId,
+            startedAt: subject.startedAt,
+          },
+        );
+        checks = measured.map((check) => ({
+          ...check,
+          writtenAfterSpawn: false,
+        }));
+      }
+      const latestSettle = withLatestCause(settle);
+      const plainEnvelope = buildSessionChildCompletionEnvelope(
+        subject,
+        latestSettle,
+        checks,
+      );
+      const joinedSubject: SessionChildCompletionSubject = held
+        ? {
+            ...subject,
+            closingReport: held.message,
+            reportsDelivered: subject.reportsDelivered + 1,
+          }
+        : subject;
+      let envelope = held
+        ? buildSessionChildCompletionEnvelope(
+            joinedSubject,
+            latestSettle,
+            checks,
+          )
+        : plainEnvelope;
+
+      const candidates = subject.parentSessionIds
+        .map((id) => SessionId.safeParse(id?.trim()))
+        .filter((id): id is SessionId => !!id);
+      if (candidates.length === 0) {
+        return this.refuseSessionChild('no-parent-recorded', plainEnvelope, {
+          detail: 'the child records no parent session id',
+        });
+      }
+
+      if (!this.agentAdapter) {
+        return this.refuseSessionChild(
+          'chat-runtime-unavailable',
+          plainEnvelope,
+          {
+            detail:
+              'no agent adapter is registered in this host, so no chat session ' +
+              'can be driven',
+          },
+        );
+      }
+
+      const adapter = this.agentAdapter;
+      // The first recorded parent is the owner. An unreachable owner never
+      // authorizes delivery to a later session in the list.
+      const parentSessionId = SessionId.from(
+        await this.forwardTarget(candidates[0]),
+      );
+
+      const facts: ChildNoticeFacts = {
+        status: settle.status,
+        verdict: plainEnvelope.verdict,
+        deliverableSignature: buildDeliverableSignature(checks),
+      };
+      const recapText =
+        subject.turnRecap?.trim() || subject.lastRecap?.trim() || '';
+
+      if (!held && this.noticeLedger) {
+        const ledgerSnapshot = this.noticeLedger.snapshot(
+          subject.childSessionId,
+        );
+        const parentMsgMs = subject.lastParentMessageAt
+          ? Date.parse(subject.lastParentMessageAt)
+          : undefined;
+        const parentMessagedSinceLastTold =
+          parentMsgMs !== undefined &&
+          Number.isFinite(parentMsgMs) &&
+          ledgerSnapshot?.lastToldAtMs !== undefined &&
+          parentMsgMs > ledgerSnapshot.lastToldAtMs;
+        const parsedSettleMs = Date.parse(settle.completedAt);
+        const nowMs = Date.now();
+        const settleMs = Number.isFinite(parsedSettleMs)
+          ? parsedSettleMs
+          : nowMs;
+        const decision = decideCompletionWake({
+          status: settle.status,
+          verdict: plainEnvelope.verdict,
+          correction: !!settle.correction,
+          stopped: !!subject.endState?.(),
+          neverStarted: !!subject.neverStartedReason,
+          handedOff: settle.status === 'handed-off',
+          hasNotice: subject.hasNotice ?? false,
+          pendingInput: subject.pendingInput ?? false,
+          rollbackFailed: subject.rollback?.some((step) => !step.ok) ?? false,
+          cause: latestSettle.cause,
+          turnRecap: subject.turnRecap,
+          facts,
+          ledger: ledgerSnapshot,
+          parentMessagedSinceLastTold,
+          nowMs,
+          settleMs,
+        });
+        if (!decision.wake) {
+          const quietCarryText = subject.turnRecap?.trim() ?? '';
+          this.noticeLedger.recordQuietCompletion(
+            subject.childSessionId,
+            facts,
+            quietCarryText || undefined,
+            nowMs,
+          );
+          const quietBase = subject.carriedQuietNote?.trim()
+            ? buildSessionChildCompletionEnvelope(
+                { ...subject, carriedQuietNote: undefined },
+                latestSettle,
+                checks,
+              )
+            : plainEnvelope;
+          const quietEnvelope = attachQuietNote(quietBase, quietCarryText);
+          this.logger.info(
+            '[LaneCompletionNotifier] Session child completion suppressed (quiet)',
+            {
+              childSessionId: subject.childSessionId,
+              parentSessionId,
+              turn: settle.turn,
+              reason: decision.reason,
+              verdict: quietEnvelope.verdict,
+            },
+          );
+          return {
+            delivered: true,
+            quiet: true,
+            parentSessionId,
+            envelope: quietEnvelope,
+          };
+        }
+      }
+
+      if (!adapter.isSessionActive(parentSessionId)) {
+        return this.refuseSessionChild(
+          'parent-session-not-active',
+          plainEnvelope,
+          {
+            parentSessionIds: candidates,
+          },
+        );
+      }
+
+      // Called here and again by the adapter at its enqueue (D16, D18), so the
+      // envelope returned below is the one the parent queue accepted.
+      const admitText = (): string => {
+        const latest = withLatestCause(settle);
+        if (latest.cause !== envelope.cause) {
+          envelope = buildSessionChildCompletionEnvelope(
+            joinedSubject,
+            latest,
+            checks,
+          );
+        }
+        return envelope.text;
+      };
+      const origin = {
+        kind: 'peer' as const,
+        from: `ptah-session:${subject.childSessionId}`,
+        name: `session · ${subject.label}`,
+      };
+      const render = (): string | undefined => {
+        const stopped = joinedSubject.endState?.();
+        if (!stopped) return admitText();
+        return buildSessionChildCompletionEnvelope(
+          joinedSubject,
+          withLatestCause(settle),
+          checks,
+          stopped,
+        ).text;
+      };
+      try {
+        if (this.noticeGate) {
+          await this.noticeGate.send(adapter, parentSessionId, {
+            text: admitText(),
+            label: `session · ${subject.label}`,
+            origin,
+            resolveContent: admitText,
+            render,
+          });
+        } else {
+          await adapter.sendMessageToSession(parentSessionId, admitText(), {
+            origin,
+            resolveContent: admitText,
+            renderAtDelivery: render,
+          });
+        }
+      } catch (error: unknown) {
+        return this.refuseSessionChild('delivery-failed', plainEnvelope, {
+          parentSessionId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+
+      if (held) {
+        held.markEnqueued();
+        joinedSent = true;
+        this.noticeLedger?.recordReportSent(
+          subject.childSessionId,
+          held.message,
+        );
+      }
+      this.noticeLedger?.recordCompletionTold(
+        subject.childSessionId,
+        facts,
+        recapText,
+      );
+
+      this.logger.info(
+        '[LaneCompletionNotifier] Session child completion delivered',
         {
           childSessionId: subject.childSessionId,
-          startedAt: subject.startedAt,
+          parentSessionId,
+          turn: settle.turn,
+          status: settle.status,
+          verdict: envelope.verdict,
+          deliverables: checks.length,
         },
       );
-      checks = measured.map((check) => ({
-        ...check,
-        writtenAfterSpawn: false,
-      }));
-    }
-    let envelope = buildSessionChildCompletionEnvelope(
-      subject,
-      withLatestCause(settle),
-      checks,
-    );
 
-    const candidates = subject.parentSessionIds
-      .map((id) => SessionId.safeParse(id?.trim()))
-      .filter((id): id is SessionId => !!id);
-    if (candidates.length === 0) {
-      return this.refuseSessionChild('no-parent-recorded', envelope, {
-        detail: 'the child records no parent session id',
-      });
-    }
-
-    if (!this.agentAdapter) {
-      return this.refuseSessionChild('chat-runtime-unavailable', envelope, {
-        detail:
-          'no agent adapter is registered in this host, so no chat session ' +
-          'can be driven',
-      });
-    }
-
-    const adapter = this.agentAdapter;
-    // The first recorded parent is the owner. An unreachable owner never
-    // authorizes delivery to a later session in the list.
-    const parentSessionId = SessionId.from(await this.forwardTarget(candidates[0]));
-    if (!adapter.isSessionActive(parentSessionId)) {
-      return this.refuseSessionChild('parent-session-not-active', envelope, {
-        parentSessionIds: candidates,
-      });
-    }
-
-    // Called here and again by the adapter at its enqueue (D16, D18), so the
-    // envelope returned below is the one the parent queue accepted.
-    const admitText = (): string => {
-      const latest = withLatestCause(settle);
-      if (latest.cause !== envelope.cause) {
-        envelope = buildSessionChildCompletionEnvelope(subject, latest, checks);
+      return { delivered: true, parentSessionId, envelope };
+    } finally {
+      if (held && !joinedSent) {
+        await this.releaseStandalone(`session:${subject.childSessionId}`, held);
       }
-      return envelope.text;
-    };
-    try {
-      await adapter.sendMessageToSession(parentSessionId, admitText(), {
-        origin: {
-          kind: 'peer',
-          from: `ptah-session:${subject.childSessionId}`,
-          name: `session · ${subject.label}`,
-        },
-        resolveContent: admitText,
-        renderAtDelivery: () => {
-          const stopped = subject.endState?.();
-          if (!stopped) return admitText();
-          return buildSessionChildCompletionEnvelope(
-            subject,
-            withLatestCause(settle),
-            checks,
-            stopped,
-          ).text;
-        },
-      });
-    } catch (error: unknown) {
-      return this.refuseSessionChild('delivery-failed', envelope, {
-        parentSessionId,
-        detail: error instanceof Error ? error.message : String(error),
-      });
     }
-
-    this.logger.info(
-      '[LaneCompletionNotifier] Session child completion delivered',
-      {
-        childSessionId: subject.childSessionId,
-        parentSessionId,
-        turn: settle.turn,
-        status: settle.status,
-        verdict: envelope.verdict,
-        deliverables: checks.length,
-      },
-    );
-
-    return { delivered: true, parentSessionId, envelope };
   }
 
   private refuseSessionChild(
@@ -1439,11 +1688,16 @@ export class LaneCompletionNotifier {
   ): string {
     const failed = signal.reportsFailed ?? 0;
     const reports = `Report delivery: ${signal.reportsDelivered} sent; ${failed} failed.`;
-    const body = buildLaneCompletionEnvelope(signal).replace(
-      `verdict="${signal.verdict}"`,
-      `verdict="${signal.verdict}"` +
-        ` report-delivery="${signal.reportsDelivered}-sent" reports-failed="${failed}"`,
-    ).replace('\nDeliverables:', `\n${reports}${failed ? `\nNext: ${failed} report attempts failed; inspect the lane output and deliverable.` : ''}\nDeliverables:`);
+    const body = buildLaneCompletionEnvelope(signal)
+      .replace(
+        `verdict="${signal.verdict}"`,
+        `verdict="${signal.verdict}"` +
+          ` report-delivery="${signal.reportsDelivered}-sent" reports-failed="${failed}"`,
+      )
+      .replace(
+        '\nDeliverables:',
+        `\n${reports}${failed ? `\nNext: ${failed} report attempts failed; inspect the lane output and deliverable.` : ''}\nDeliverables:`,
+      );
     if (info.stopReason !== 'usage-limit' && info.stopReason !== 'auth')
       return body;
     const resetDate =
@@ -1685,19 +1939,77 @@ export class LaneCompletionNotifier {
 
   private skipAcknowledged(key: string, agentId: string): boolean {
     if (!wasTerminalReadAcknowledged(key)) return false;
-    this.logger.debug('[LaneCompletionNotifier] Skipped acknowledged completion', {
-      agentId,
-      key,
-    });
+    this.logger.debug(
+      '[LaneCompletionNotifier] Skipped acknowledged completion',
+      {
+        agentId,
+        key,
+      },
+    );
     return true;
   }
 
-  private async consumeAcknowledged(parentSessionId: string | undefined, key: string): Promise<void> {
+  private async consumeAcknowledged(
+    parentSessionId: string | undefined,
+    key: string,
+  ): Promise<void> {
     if (!parentSessionId) return;
     try {
       await this.parentDelivery?.consumeCompletion(parentSessionId, key);
     } catch (error: unknown) {
-      this.logger.warn('[LaneCompletionNotifier] Could not settle acknowledged completion', error instanceof Error ? error : new Error('Completion settlement failed'));
+      this.logger.warn(
+        '[LaneCompletionNotifier] Could not settle acknowledged completion',
+        error instanceof Error
+          ? error
+          : new Error('Completion settlement failed'),
+      );
     }
   }
+}
+
+function buildDeliverableSignature(
+  checks: readonly LaneDeliverableCheck[],
+): string {
+  return checks
+    .map(
+      (check) =>
+        `${check.path}:${check.exists ? '1' : '0'}:${(check.bytes ?? 0) > 0 ? '1' : '0'}:${
+          check.writtenAfterSpawn === undefined
+            ? 'u'
+            : check.writtenAfterSpawn
+              ? '1'
+              : '0'
+        }`,
+    )
+    .join('|');
+}
+
+function appendQuietNoteToEnvelopeText(
+  envelopeText: string,
+  carriedText: string,
+): string {
+  const trimmed = carriedText.trim();
+  if (!trimmed) return envelopeText;
+  const closing = '</agent-lane-completed>';
+  if (!envelopeText.endsWith(closing)) return envelopeText;
+  return (
+    envelopeText.slice(0, -closing.length) +
+    `\nNot new, written after the report: ${trimmed}\n` +
+    closing
+  );
+}
+
+function attachQuietNote(
+  envelope: SessionChildCompletionEnvelope,
+  carriedText: string,
+): SessionChildCompletionEnvelope {
+  const text = appendQuietNoteToEnvelopeText(envelope.text, carriedText);
+  if (text === envelope.text) return envelope;
+  return {
+    ...envelope,
+    text,
+    ...(envelope.completion
+      ? { completion: { ...envelope.completion, parentSignal: text } }
+      : {}),
+  };
 }

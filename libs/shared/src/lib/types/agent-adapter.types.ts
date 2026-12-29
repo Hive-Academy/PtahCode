@@ -374,9 +374,7 @@ export interface AgentModelInfo {
  * runtime MUST throw an Error rather than silently no-op.
  */
 export interface IAgentAdapter
-  extends IAIProvider,
-    FollowUpQueueOperations,
-    ClientMessageLivenessProbe {
+  extends IAIProvider, FollowUpQueueOperations, ClientMessageLivenessProbe {
   /** Atomically remove undelivered peer turns from this session's queue. */
   claimHeldPeerMessages(sessionId: SessionId): readonly HeldPeerMessage[];
   /** Pre-warm any heavy SDK modules (no-op if nothing to pre-load). */
@@ -400,19 +398,32 @@ export interface IAgentAdapter
    */
   startChatSession(
     config: AgentSessionStartConfig,
-  ): Promise<AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }>;
+  ): Promise<
+    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+  >;
 
   /** Resume an existing session by its real SDK UUID. */
   resumeSession(
     sessionId: SessionId,
     config?: AgentSessionResumeConfig,
-  ): Promise<AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }>;
+  ): Promise<
+    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+  >;
 
   /** Whether a session is currently active in memory. */
   isSessionActive(sessionId: SessionId): boolean;
 
   /** Counts pending input messages from all origins awaiting delivery. */
   queuedInputCount?(sessionId: SessionId): number;
+
+  /** Whether peer notices for this session may be coalesced into one queued turn. */
+  batchesPeerNotices?(sessionId: SessionId): boolean;
+
+  /** Whether a queued turn carrying `hook` is still awaiting delivery on this session. */
+  isTurnQueued?(sessionId: SessionId, hook: () => string | undefined): boolean;
+
+  /** Canonical batch key for the live record currently registered under `sessionId`. */
+  peerNoticeKey?(sessionId: SessionId): string;
 
   /**
    * Whether host shutdown has begun. Automatic work (such as a continuation
@@ -447,7 +458,10 @@ export interface IAgentAdapter
   ): Promise<AsyncIterable<FlatStreamEventUnion>>;
 
   /** Interrupt the current assistant turn; session stays alive. */
-  interruptCurrentTurn(sessionId: SessionId, cause?: TurnStopCause): Promise<boolean>;
+  interruptCurrentTurn(
+    sessionId: SessionId,
+    cause?: TurnStopCause,
+  ): Promise<boolean>;
 
   /** Interrupt and clean up the session entirely. */
   interruptSession(
