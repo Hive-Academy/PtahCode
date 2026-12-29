@@ -168,7 +168,15 @@ function parseGitQuotedPath(
   return null;
 }
 
-function parseDiffGitHeader(line: string): [string, string] | null {
+/**
+ * The two names of a `diff --git` line. Without quotes the line has no unique
+ * split when a name contains ` b/`, so the names in `expected` are tried
+ * first. A rename or copy also prints each name on a line of its own.
+ */
+function parseDiffGitHeader(
+  line: string,
+  expected: ReadonlySet<string>,
+): [string, string] | null {
   if (!line.startsWith('diff --git ')) return null;
   const rest = line.slice('diff --git '.length);
   let leftPath: string;
@@ -190,6 +198,9 @@ function parseDiffGitHeader(line: string): [string, string] | null {
       leftPath = leftRaw.slice(2);
       rightRest = rest.slice(firstQuote);
     } else {
+      for (const left of expected)
+        for (const right of expected)
+          if (rest === `a/${left} b/${right}`) return [left, right];
       const match = /^a\/(.+) b\/(.+)$/.exec(rest);
       if (!match || /["\\]/.test(match[1]) || /["\\]/.test(match[2])) {
         return null;
@@ -2211,7 +2222,7 @@ export class GitInfoService {
         for (const line of patch.split('\n')) {
           let names: string[] = [];
           if (line.startsWith('diff --git ')) {
-            const parsed = parseDiffGitHeader(line);
+            const parsed = parseDiffGitHeader(line, allowed);
             if (!parsed) throw new Error('File is not available.');
             names = parsed;
           } else if (/^(rename|copy) (from|to) /.test(line)) {

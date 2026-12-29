@@ -402,7 +402,8 @@ export class OutputStyleStore {
   ): Promise<OutputStyleDetail | null> {
     const result = await this.rpc.call('outputStyle:get', { name, tier });
 
-    if (result.isSuccess()) {
+    // Hidden content arrives as an empty body, which must never be saved back.
+    if (result.isSuccess() && !result.data.style?.contentHidden) {
       return result.data.style;
     }
 

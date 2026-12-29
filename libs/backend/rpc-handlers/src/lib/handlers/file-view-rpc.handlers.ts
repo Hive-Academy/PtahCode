@@ -176,6 +176,7 @@ export class FileViewRpcHandlers {
           resolution.root,
           remote,
           resolution.realRegisteredRoots,
+          resolution.realRoot,
         );
         if (!verification.ok) {
           this.logger.warn('[file:viewContent] verification refused', {
@@ -279,6 +280,7 @@ export class FileViewRpcHandlers {
           resolution.root,
           remote,
           resolution.realRegisteredRoots,
+          resolution.realRoot,
         );
         if (!verification.ok) {
           this.logger.warn('[file:viewBinary] verification refused', {
@@ -456,6 +458,8 @@ async function verifyOpenedFile(
   root: string,
   remote: boolean,
   realRegisteredRoots: readonly string[] = [],
+  /** The real root that authorized the target, when it is not `root`. */
+  authorizedRealRoot?: string,
 ): Promise<OpenedFileVerification> {
   const opened = await handle.stat({ bigint: true });
   const [realTarget, realRoot] = await Promise.all([
@@ -479,7 +483,11 @@ async function verifyOpenedFile(
   if (
     remote &&
     (opened.nlink > 1n ||
-      !checkRemoteOpenedFile(realTarget, realRoot, realRegisteredRoots))
+      !checkRemoteOpenedFile(
+        realTarget,
+        authorizedRealRoot ?? realRoot,
+        realRegisteredRoots,
+      ))
   )
     return {
       ok: false,

@@ -237,6 +237,8 @@ export type LinkedFileResolution =
       realPath: string;
       root: string;
       realRegisteredRoots?: readonly string[];
+      /** The real root that authorized `realPath`; `root` is for display. */
+      realRoot?: string;
       sizeBytes: number;
     }
   | {
@@ -464,7 +466,7 @@ export async function resolveLinkedFilePath(
     fs,
   );
   const realRoots = [...realRegistered, ...realExtraAndWorktrees];
-  const realRoot = matchRoot(realTarget, realRoots, platform);
+  let realRoot = matchRoot(realTarget, realRoots, platform);
   if (realRoot === undefined) {
     // No `lexicalPath`: a symlink escape must not be offered for external
     // open, and the escaped target must not be disclosed.
@@ -489,6 +491,7 @@ export async function resolveLinkedFilePath(
         options.realCheck(realTarget, widenedRealRoot, realRegistered)
       ) {
         root = matchRoot(lexical, authorized, platform) ?? root;
+        realRoot = widenedRealRoot;
       } else {
         return rejected('not-available-remotely');
       }
@@ -532,6 +535,7 @@ export async function resolveLinkedFilePath(
     lexicalPath: lexical,
     realPath: realTarget,
     root,
+    realRoot,
     realRegisteredRoots: realRegistered,
     sizeBytes: stat.size,
   };

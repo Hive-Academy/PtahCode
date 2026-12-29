@@ -80,6 +80,7 @@ import {
   type ClaudeSettingsWriter,
   type OutputStyleActivationResolver,
   type OutputStyleDiscoveryService,
+  type OutputStyleFileLocation,
   type OutputStyleFileWriter,
   type OutputStyleSelectionContext,
 } from '@ptah-extension/output-styles';
@@ -98,7 +99,9 @@ import type {
   InvalidOutputStyle,
   OutputStyleDetail,
   OutputStyleEntry,
+  OutputStyleOperationError,
   OutputStyleTier,
+  WritableOutputStyleTier,
   RpcMethodName,
   OutputStyleListParams,
   OutputStyleListResult,
@@ -266,6 +269,13 @@ export class OutputStyleRpcHandlers {
             return { style: entry as OutputStyleDetail };
           }
 
+          if (remote) {
+            // Hidden content gets no stamp: nothing was read that a save could
+            // be based on.
+            const visible = await this.remoteStyle(entry, parsed.workspaceRoot);
+            if (visible.contentHidden) return { style: visible };
+          }
+
           const stamped = await this.fileWriter.stat({
             tier: parsed.tier,
             name: parsed.name,
@@ -279,11 +289,7 @@ export class OutputStyleRpcHandlers {
                 byteLength: stamped.stamp.byteLength,
               }
             : entry;
-          return {
-            style: remote
-              ? await this.remoteStyle(style, parsed.workspaceRoot)
-              : style,
-          };
+          return { style };
         } catch (error: unknown) {
           throw this.sanitize(
             error,
@@ -323,6 +329,7 @@ export class OutputStyleRpcHandlers {
     tier: OutputStyleTier,
     fileName: string | undefined,
     explicitRoot?: string,
+    absolutePath?: string,
   ): Promise<boolean> {
     if (tier !== 'project' && tier !== 'user') return true;
     const workspaceRoot = this.discovery.resolveWorkspaceRoot(explicitRoot);
@@ -337,7 +344,7 @@ export class OutputStyleRpcHandlers {
       (
         await checkRemoteReadable(
           root,
-          [path.join(directory, fileName)],
+          [absolutePath ?? path.join(directory, fileName)],
           undefined,
           registeredFolders,
         )
@@ -345,10 +352,51 @@ export class OutputStyleRpcHandlers {
     );
   }
 
-  private async remoteStyle<T extends OutputStyleEntry>(
-    entry: T,
+  /**
+   * The check a remote save or delete applies to each file it would touch. It
+   * reads the writer's own path: when the active workspace changed after the
+   * writer chose the file, that path is outside the new root and is refused.
+   */
+  private remoteWriteCheck(
+    tier: WritableOutputStyleTier,
     explicitRoot?: string,
-  ): Promise<T> {
+  ): (
+    location: OutputStyleFileLocation,
+  ) => Promise<OutputStyleOperationError | null> {
+    return async ({ fileName, absolutePath }) => {
+      if (
+        tier === 'user' &&
+        (await this.isAbsent(path.dirname(absolutePath)))
+      ) {
+        // The first user style creates the directory, so no file is replaced.
+        return null;
+      }
+      return (await this.isRemoteStyleFileReadable(
+        tier,
+        fileName,
+        explicitRoot,
+        absolutePath,
+      ))
+        ? null
+        : { code: 'IMMUTABLE', message: REMOTE_FILE_REFUSAL_MESSAGE };
+    };
+  }
+
+  private async isAbsent(target: string): Promise<boolean> {
+    try {
+      await lstat(target);
+      return false;
+    } catch (error: unknown) {
+      // degradation-audit: reported - any other failure counts as present, so
+      // the read check runs and refuses the write.
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+  }
+
+  private async remoteStyle(
+    entry: OutputStyleEntry,
+    explicitRoot?: string,
+  ): Promise<OutputStyleEntry> {
     if (
       await this.isRemoteStyleFileReadable(
         entry.tier,
@@ -357,7 +405,15 @@ export class OutputStyleRpcHandlers {
       )
     )
       return entry;
-    return { ...entry, body: '', description: '', contentHidden: true };
+    return {
+      ...entry,
+      body: '',
+      description: '',
+      contentHidden: true,
+      editable: false,
+      deletable: false,
+      immutableReason: REMOTE_FILE_REFUSAL_MESSAGE,
+    };
   }
 
   private async remoteInvalidStyle(
@@ -569,8 +625,10 @@ export class OutputStyleRpcHandlers {
       OutputStyleSaveParams,
       OutputStyleSaveResult
     >('outputStyle:save', async (params) => {
+      const remote = isRemoteCaller();
       const parsed = this.parse(OutputStyleSaveParamsSchema, params);
       try {
+        if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
         const result = await this.fileWriter.save({
           tier: parsed.tier,
           name: parsed.name,
@@ -582,6 +640,9 @@ export class OutputStyleRpcHandlers {
           expectedByteLength: parsed.expectedByteLength,
           overwrite: parsed.overwrite,
           workspaceRoot: parsed.workspaceRoot,
+          checkWrite: remote
+            ? this.remoteWriteCheck(parsed.tier, parsed.workspaceRoot)
+            : undefined,
         });
 
         if (!result.ok) return { success: false, error: result.error };
@@ -618,12 +679,17 @@ export class OutputStyleRpcHandlers {
       OutputStyleDeleteParams,
       OutputStyleDeleteResult
     >('outputStyle:delete', async (params) => {
+      const remote = isRemoteCaller();
       const parsed = this.parse(OutputStyleDeleteParamsSchema, params);
       try {
+        if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
         const result = await this.fileWriter.delete({
           tier: parsed.tier,
           name: parsed.name,
           workspaceRoot: parsed.workspaceRoot,
+          checkWrite: remote
+            ? this.remoteWriteCheck(parsed.tier, parsed.workspaceRoot)
+            : undefined,
         });
 
         if (!result.ok) {

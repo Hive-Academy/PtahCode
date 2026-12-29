@@ -79,7 +79,8 @@ const NO_SELECTION: ActiveOutputStyleState = {
 class HostComponent {
   readonly usingFallback = signal(false);
   readonly saving = signal(false);
-  readonly copies: { readonly name: string; readonly overwrite: boolean }[] = [];
+  readonly copies: { readonly name: string; readonly overwrite: boolean }[] =
+    [];
   readonly styles = signal<readonly OutputStyleEntry[]>([
     BUILT_IN_DEFAULT,
     USER_STYLE,
@@ -133,11 +134,15 @@ describe('OutputStyleListComponent — CLI parity control', () => {
     expect(grid).not.toBeNull();
     expect(grid.classList).toContain('grid');
     expect(grid.querySelectorAll('[role="radio"]')).toHaveLength(2);
-    expect(grid.querySelector('[data-testid="output-style-row-default"]').classList).toContain('border-primary');
+    expect(
+      grid.querySelector('[data-testid="output-style-row-default"]').classList,
+    ).toContain('border-primary');
   });
 
   it('opens the built-in preview without changing selection', () => {
-    const preview = fixture.nativeElement.querySelector('button[aria-label="Preview default"]') as HTMLButtonElement;
+    const preview = fixture.nativeElement.querySelector(
+      'button[aria-label="Preview default"]',
+    ) as HTMLButtonElement;
     expect(preview.textContent?.trim()).toBe('');
     preview.click();
     fixture.detectChanges();
@@ -202,7 +207,11 @@ describe('OutputStyleListComponent — CLI parity control', () => {
   });
 
   function radios(): HTMLInputElement[] {
-    return Array.from(fixture.nativeElement.querySelectorAll('input[name="active-output-style"]'));
+    return Array.from(
+      fixture.nativeElement.querySelectorAll(
+        'input[name="active-output-style"]',
+      ),
+    );
   }
 
   it('puts the radio back on the saved style when the parity confirm is cancelled (Batch 49b)', () => {
@@ -211,7 +220,11 @@ describe('OutputStyleListComponent — CLI parity control', () => {
     clickStyleRow(1);
     expect(radios()[1].checked).toBe(true);
 
-    (fixture.nativeElement.querySelector('[data-testid="parity-cancel-button"]') as HTMLButtonElement).click();
+    (
+      fixture.nativeElement.querySelector(
+        '[data-testid="parity-cancel-button"]',
+      ) as HTMLButtonElement
+    ).click();
     fixture.detectChanges();
 
     expect(radios().map((radio) => radio.checked)).toEqual([true, false]);
@@ -232,9 +245,13 @@ describe('OutputStyleListComponent — CLI parity control', () => {
 
   describe('delete confirm (P8, Batch 49b)', () => {
     const deleteButton = (): HTMLButtonElement =>
-      fixture.nativeElement.querySelectorAll('[data-testid="output-style-delete-button"]')[1];
+      fixture.nativeElement.querySelectorAll(
+        '[data-testid="output-style-delete-button"]',
+      )[1];
     const confirm = (): HTMLElement | null =>
-      fixture.nativeElement.querySelector('[data-testid="output-style-delete-confirm"]');
+      fixture.nativeElement.querySelector(
+        '[data-testid="output-style-delete-confirm"]',
+      );
 
     beforeEach(() => document.body.appendChild(fixture.nativeElement));
     afterEach(() => fixture.nativeElement.remove());
@@ -248,7 +265,9 @@ describe('OutputStyleListComponent — CLI parity control', () => {
         expect(confirm()).not.toBeNull();
         expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
 
-        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
         fixture.detectChanges();
 
         expect(confirm()).toBeNull();
@@ -291,7 +310,9 @@ describe('OutputStyleListComponent — CLI parity control', () => {
     parityCheckbox().click();
     fixture.detectChanges();
 
-    const select = fixture.debugElement.query(By.directive(PtahRichSelectComponent)).componentInstance as PtahRichSelectComponent;
+    const select = fixture.debugElement.query(
+      By.directive(PtahRichSelectComponent),
+    ).componentInstance as PtahRichSelectComponent;
     select.value.set('local');
     fixture.detectChanges();
 
@@ -318,8 +339,14 @@ describe('OutputStyleListComponent — CLI parity control', () => {
     expect(text()).toContain('Ptah did not change it.');
     expect(text()).toContain('still active in Ptah');
     // 12 px minimum: no 10-11 px helper text left anywhere in the list, its banners or the parity section.
-    expect(fixture.nativeElement.querySelector('[class*="text-[10px]"], [class*="text-[11px]"]')).toBeNull();
-    const body = fixture.nativeElement.querySelector('[data-testid="output-style-parity-warning"] p') as HTMLElement;
+    expect(
+      fixture.nativeElement.querySelector(
+        '[class*="text-[10px]"], [class*="text-[11px]"]',
+      ),
+    ).toBeNull();
+    const body = fixture.nativeElement.querySelector(
+      '[data-testid="output-style-parity-warning"] p',
+    ) as HTMLElement;
     expect(body.classList).toContain('text-xs');
     expect(body.classList).toContain('text-base-content');
     // A warning, not the error banner — that one is `role="alert"`.
@@ -341,7 +368,13 @@ describe('OutputStyleListComponent — CLI parity control', () => {
     expect(alert?.textContent).toContain('Could not read the output styles.');
   });
 
-  it.each<OutputStyleFailedOperation>(['activate', 'save', 'delete', 'open', 'copy'])(
+  it.each<OutputStyleFailedOperation>([
+    'activate',
+    'save',
+    'delete',
+    'open',
+    'copy',
+  ])(
     'leaves a failed %s write to the page toast: no inline alert',
     (operation) => {
       host.failedOperation.set(operation);
@@ -363,16 +396,26 @@ describe('OutputStyleListComponent — CLI parity control', () => {
       fixture.detectChanges();
 
       clickStyleRow(0);
-      expect(fixture.nativeElement.querySelector('[data-testid="parity-confirm"]')).not.toBeNull();
-      (fixture.nativeElement.querySelector('[data-testid="parity-confirm-button"]') as HTMLButtonElement).click();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="parity-confirm"]'),
+      ).not.toBeNull();
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="parity-confirm-button"]',
+        ) as HTMLButtonElement
+      ).click();
       fixture.detectChanges();
-      expect(host.emitted).toEqual([{ name: null, parity: { enabled: true, tier: 'project' } }]);
+      expect(host.emitted).toEqual([
+        { name: null, parity: { enabled: true, tier: 'project' } },
+      ]);
       // The config reports the activation succeeded.
       list().parityActivated('project');
 
       clickStyleRow(0);
       expect(host.emitted).toHaveLength(1);
-      expect(fixture.nativeElement.querySelector('[data-testid="parity-confirm"]')).toBeNull();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="parity-confirm"]'),
+      ).toBeNull();
     });
 
     it('a failed activation does not count the parity file as written: the next click asks again (N3)', () => {
@@ -380,32 +423,97 @@ describe('OutputStyleListComponent — CLI parity control', () => {
       fixture.detectChanges();
 
       clickStyleRow(0);
-      (fixture.nativeElement.querySelector('[data-testid="parity-confirm-button"]') as HTMLButtonElement).click();
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="parity-confirm-button"]',
+        ) as HTMLButtonElement
+      ).click();
       fixture.detectChanges();
       expect(host.emitted).toHaveLength(1);
       // No parityActivated call: the activation failed.
 
       clickStyleRow(0);
-      expect(fixture.nativeElement.querySelector('[data-testid="parity-confirm"]')).not.toBeNull();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="parity-confirm"]'),
+      ).not.toBeNull();
     });
   });
 
   it('keeps built-in edit and delete hooks hidden from display and interaction', () => {
-    const row = fixture.nativeElement.querySelector('[data-testid="output-style-row-default"]') as HTMLElement;
-    for (const id of ['output-style-edit-button', 'output-style-delete-button']) {
-      const button = row.querySelector('[data-testid="' + id + '"]') as HTMLButtonElement;
+    const row = fixture.nativeElement.querySelector(
+      '[data-testid="output-style-row-default"]',
+    ) as HTMLElement;
+    for (const id of [
+      'output-style-edit-button',
+      'output-style-delete-button',
+    ]) {
+      const button = row.querySelector(
+        '[data-testid="' + id + '"]',
+      ) as HTMLButtonElement;
       expect(button.disabled).toBe(true);
       expect(button.hidden).toBe(true);
       expect(button.style.display).toBe('none');
     }
   });
 
+  it('offers no edit, delete or copy for a style whose content is hidden, and shows the reason', () => {
+    const reason = 'This file is not available on a remote device.';
+    host.styles.set([
+      BUILT_IN_DEFAULT,
+      {
+        ...USER_STYLE,
+        description: '',
+        body: '',
+        contentHidden: true,
+        editable: false,
+        deletable: false,
+        immutableReason: reason,
+      },
+    ]);
+    host.usingFallback.set(true);
+    host.active.set({ name: 'Terse', tier: 'user', missing: false });
+    fixture.detectChanges();
+
+    const row = fixture.nativeElement.querySelector(
+      '[data-testid="output-style-row-Terse"]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain(reason);
+    for (const id of [
+      'output-style-edit-button',
+      'output-style-delete-button',
+    ]) {
+      const button = row.querySelector(
+        '[data-testid="' + id + '"]',
+      ) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      expect(button.title).toBe(reason);
+    }
+    expect(
+      fixture.nativeElement.querySelector(
+        '[data-testid="output-style-fallback-banner"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      fixture.nativeElement.querySelector(
+        '[data-testid="output-style-copy-to-project"]',
+      ),
+    ).toBeNull();
+  });
+
   describe('copy to this project (review item 16)', () => {
-    const PROJECT_TERSE: OutputStyleEntry = { ...USER_STYLE, tier: 'project', relativePath: '.claude/output-styles/terse.md' };
+    const PROJECT_TERSE: OutputStyleEntry = {
+      ...USER_STYLE,
+      tier: 'project',
+      relativePath: '.claude/output-styles/terse.md',
+    };
     const copyButton = (): HTMLButtonElement =>
-      fixture.nativeElement.querySelector('[data-testid="output-style-copy-to-project"]');
+      fixture.nativeElement.querySelector(
+        '[data-testid="output-style-copy-to-project"]',
+      );
     const confirm = (): HTMLElement | null =>
-      fixture.nativeElement.querySelector('[data-testid="output-style-copy-confirm"]');
+      fixture.nativeElement.querySelector(
+        '[data-testid="output-style-copy-confirm"]',
+      );
 
     beforeEach(() => {
       document.body.appendChild(fixture.nativeElement);
@@ -436,7 +544,11 @@ describe('OutputStyleListComponent — CLI parity control', () => {
     });
 
     it('asks first when a project style of that name exists; Replace it copies with overwrite, no Undo', () => {
-      host.styles.set([BUILT_IN_DEFAULT, PROJECT_TERSE, { ...USER_STYLE, shadowed: true }]);
+      host.styles.set([
+        BUILT_IN_DEFAULT,
+        PROJECT_TERSE,
+        { ...USER_STYLE, shadowed: true },
+      ]);
       fixture.detectChanges();
 
       copyButton().click();
@@ -444,7 +556,9 @@ describe('OutputStyleListComponent — CLI parity control', () => {
       expect(host.copies).toEqual([]);
       expect(confirm()?.getAttribute('role')).toBe('alertdialog');
       expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
-      const replace = fixture.nativeElement.querySelector('[data-testid="output-style-confirm-copy"]') as HTMLButtonElement;
+      const replace = fixture.nativeElement.querySelector(
+        '[data-testid="output-style-confirm-copy"]',
+      ) as HTMLButtonElement;
       expect(replace.className).toContain('btn-outline');
       expect(replace.className).toContain('border-error');
       expect(replace.className).toContain('text-base-content');
@@ -464,7 +578,9 @@ describe('OutputStyleListComponent — CLI parity control', () => {
       try {
         copyButton().click();
         fixture.detectChanges();
-        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
         fixture.detectChanges();
 
         expect(confirm()).toBeNull();
@@ -479,17 +595,26 @@ describe('OutputStyleListComponent — CLI parity control', () => {
 
   describe('parity section visibility and dismissal (Serious 2, Moderate 7)', () => {
     const details = (): HTMLDetailsElement =>
-      fixture.nativeElement.querySelector('[data-testid="output-style-parity-details"]');
+      fixture.nativeElement.querySelector(
+        '[data-testid="output-style-parity-details"]',
+      );
 
     beforeEach(() => document.body.appendChild(fixture.nativeElement));
     afterEach(() => fixture.nativeElement.remove());
 
     it('the "Command-line parity" summary has the Settings Tab ring, not the browser default (Batch 55b F5)', () => {
-      const summary = fixture.nativeElement.querySelector('[data-testid="output-style-parity-summary"]') as HTMLElement;
+      const summary = fixture.nativeElement.querySelector(
+        '[data-testid="output-style-parity-summary"]',
+      ) as HTMLElement;
       expect(summary.textContent?.trim()).toBe('Command-line parity');
-      expect(summary.className.split(/\s+/)).toEqual(expect.arrayContaining([
-        'focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-base-content',
-      ]));
+      expect(summary.className.split(/\s+/)).toEqual(
+        expect.arrayContaining([
+          'focus-visible:outline',
+          'focus-visible:outline-2',
+          'focus-visible:outline-offset-2',
+          'focus-visible:outline-base-content',
+        ]),
+      );
     });
 
     it('opens the collapsed section when a confirm is pending, with Cancel focused', () => {
@@ -500,7 +625,9 @@ describe('OutputStyleListComponent — CLI parity control', () => {
       clickStyleRow(1);
 
       expect(details().open).toBe(true);
-      expect(document.activeElement?.getAttribute('data-testid')).toBe('parity-cancel-button');
+      expect(document.activeElement?.getAttribute('data-testid')).toBe(
+        'parity-cancel-button',
+      );
     });
 
     it('collapsing the section with a pending confirm cancels it and puts the radios back', () => {
@@ -513,7 +640,9 @@ describe('OutputStyleListComponent — CLI parity control', () => {
       details().dispatchEvent(new Event('toggle'));
       fixture.detectChanges();
 
-      expect(fixture.nativeElement.querySelector('[data-testid="parity-confirm"]')).toBeNull();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="parity-confirm"]'),
+      ).toBeNull();
       expect(radios().map((radio) => radio.checked)).toEqual([true, false]);
       expect(host.emitted).toEqual([]);
     });
@@ -526,10 +655,14 @@ describe('OutputStyleListComponent — CLI parity control', () => {
         fixture.detectChanges();
         clickStyleRow(1);
 
-        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
         fixture.detectChanges();
 
-        expect(fixture.nativeElement.querySelector('[data-testid="parity-confirm"]')).toBeNull();
+        expect(
+          fixture.nativeElement.querySelector('[data-testid="parity-confirm"]'),
+        ).toBeNull();
         expect(outer).not.toHaveBeenCalled();
         expect(document.activeElement).toBe(radios()[0]);
         expect(host.emitted).toEqual([]);
@@ -540,7 +673,9 @@ describe('OutputStyleListComponent — CLI parity control', () => {
 
     it('opens the collapsed section when a parity warning arrives', () => {
       details().open = false;
-      host.parityWarning.set('.claude/settings.json is not a valid settings file.');
+      host.parityWarning.set(
+        '.claude/settings.json is not a valid settings file.',
+      );
       fixture.detectChanges();
 
       expect(details().open).toBe(true);
@@ -550,7 +685,9 @@ describe('OutputStyleListComponent — CLI parity control', () => {
       parityCheckbox().click();
       fixture.detectChanges();
       clickStyleRow(1);
-      const button = fixture.nativeElement.querySelector('[data-testid="parity-confirm-button"]') as HTMLElement;
+      const button = fixture.nativeElement.querySelector(
+        '[data-testid="parity-confirm-button"]',
+      ) as HTMLElement;
       expect(button.classList).toContain('btn-outline');
       expect(button.classList).not.toContain('btn-warning');
     });
@@ -558,31 +695,52 @@ describe('OutputStyleListComponent — CLI parity control', () => {
 
   describe('delete confirm shape (D5) and built-in note (M4)', () => {
     it('renders the delete confirm in its own full-width row with an outline button', () => {
-      (fixture.nativeElement.querySelectorAll('[data-testid="output-style-delete-button"]')[1] as HTMLButtonElement).click();
+      (
+        fixture.nativeElement.querySelectorAll(
+          '[data-testid="output-style-delete-button"]',
+        )[1] as HTMLButtonElement
+      ).click();
       fixture.detectChanges();
 
-      const confirm = fixture.nativeElement.querySelector('[data-testid="output-style-delete-confirm"]') as HTMLElement;
+      const confirm = fixture.nativeElement.querySelector(
+        '[data-testid="output-style-delete-confirm"]',
+      ) as HTMLElement;
       const cell = confirm.parentElement as HTMLElement;
       expect(cell.classList).toContain('col-span-full');
       expect(cell.getAttribute('data-testid')).toBeNull();
       expect(confirm.className).not.toMatch(/bg-error|border-error/);
-      const button = fixture.nativeElement.querySelector('[data-testid="output-style-confirm-delete"]') as HTMLElement;
+      const button = fixture.nativeElement.querySelector(
+        '[data-testid="output-style-confirm-delete"]',
+      ) as HTMLElement;
       expect(button.classList).toContain('btn-outline');
       expect(button.classList).not.toContain('btn-error');
     });
 
     it('states the built-in note once, as the badge tooltip and one footnote, not per row', () => {
-      host.styles.set([BUILT_IN_DEFAULT, { ...BUILT_IN_DEFAULT, name: 'Explanatory' }, USER_STYLE]);
+      host.styles.set([
+        BUILT_IN_DEFAULT,
+        { ...BUILT_IN_DEFAULT, name: 'Explanatory' },
+        USER_STYLE,
+      ]);
       fixture.detectChanges();
 
-      const note = 'Built into the agent — Ptah can select it but not change it.';
-      expect((text().match(/Ptah can select it but not change it/g) ?? []).length).toBe(0);
-      expect(fixture.nativeElement.querySelectorAll('[data-testid="output-style-builtin-note"]')).toHaveLength(1);
-      const badges = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('[data-ptah-badge]')).filter(
-        (badge) => badge.textContent?.trim() === 'Built in',
-      );
+      const note =
+        'Built into the agent — Ptah can select it but not change it.';
+      expect(
+        (text().match(/Ptah can select it but not change it/g) ?? []).length,
+      ).toBe(0);
+      expect(
+        fixture.nativeElement.querySelectorAll(
+          '[data-testid="output-style-builtin-note"]',
+        ),
+      ).toHaveLength(1);
+      const badges = Array.from<HTMLElement>(
+        fixture.nativeElement.querySelectorAll('[data-ptah-badge]'),
+      ).filter((badge) => badge.textContent?.trim() === 'Built in');
       expect(badges).toHaveLength(2);
-      expect(badges.every((badge) => badge.getAttribute('title') === note)).toBe(true);
+      expect(
+        badges.every((badge) => badge.getAttribute('title') === note),
+      ).toBe(true);
     });
   });
 });
@@ -614,9 +772,7 @@ describe('OutputStyleListComponent — shadowed rows (E4/M1)', () => {
   };
 
   function rows(): (HTMLInputElement | HTMLButtonElement)[] {
-    return Array.from(
-      fixture.nativeElement.querySelectorAll('[role="radio"]'),
-    );
+    return Array.from(fixture.nativeElement.querySelectorAll('[role="radio"]'));
   }
 
   /** Index 1 is the project winner, index 2 the shadowed user copy. */
@@ -743,7 +899,9 @@ describe('OutputStyleListComponent — missing active style (E5/N1)', () => {
 
   it('names removal only when no file failed to parse', () => {
     expect(host.invalid()).toEqual([]);
-    fixture.nativeElement.querySelector('[aria-label="Why this style is unavailable"]').click();
+    fixture.nativeElement
+      .querySelector('[aria-label="Why this style is unavailable"]')
+      .click();
     fixture.detectChanges();
     expect(overlay().textContent).toContain(
       'is no longer available. Its file was removed or renamed outside Ptah, ' +
@@ -756,7 +914,9 @@ describe('OutputStyleListComponent — missing active style (E5/N1)', () => {
     host.invalid.set([BROKEN_FILE]);
     fixture.detectChanges();
 
-    fixture.nativeElement.querySelector('[aria-label="Why this style is unavailable"]').click();
+    fixture.nativeElement
+      .querySelector('[aria-label="Why this style is unavailable"]')
+      .click();
     fixture.detectChanges();
     const copy = overlay().textContent ?? '';
 

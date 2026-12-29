@@ -1150,6 +1150,26 @@ describe('remote file viewer policy', () => {
         );
       };
 
+      // A link in the main checkout to a document of the nested worktree.
+      const document = path.join(nestedWt, '.ptah', 'specs', 'T', 'context.md');
+      await fs.symlink(document, path.join(mainRoot, 'alias.md'));
+      await fs.symlink(
+        path.join(nestedWt, 'pkg', '.ptah', 'specs', 'T', 'context.md'),
+        path.join(mainRoot, 'nested-alias.md'),
+      );
+      await fs.symlink(
+        path.join(nestedWt, '.env'),
+        path.join(mainRoot, 'other-alias.md'),
+      );
+      expect(await invoke('alias.md', mainRoot, true)).toMatchObject({
+        success: true,
+        content: 'example-context',
+        workspaceRoot: mainRoot,
+        relativePath: 'alias.md',
+      });
+      for (const denied of ['nested-alias.md', 'other-alias.md'])
+        expect(await invoke(denied, mainRoot, true)).toEqual(refusal);
+
       for (const wt of [nestedWt, siblingWt]) {
         for (const guarded of [false, true]) {
           expect(

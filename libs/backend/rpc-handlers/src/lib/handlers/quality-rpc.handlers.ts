@@ -1,7 +1,6 @@
-import * as path from 'node:path';
 import {
+  checkRemoteReadable,
   isRemoteCaller,
-  withoutRestrictedContent,
   REMOTE_FILE_REFUSAL_MESSAGE,
 } from '../remote-access/remote-file-access-policy';
 /**
@@ -145,23 +144,7 @@ export class QualityRpcHandlers {
 
         return {
           intelligence: remote
-            ? {
-                ...intelligence,
-                qualityAssessment: {
-                  ...intelligence.qualityAssessment,
-                  antiPatterns: withoutRestrictedContent(
-                    intelligence.qualityAssessment.antiPatterns,
-                    (item) =>
-                      path.isAbsolute(item.location.file)
-                        ? path.relative(workspaceRoot, item.location.file)
-                        : item.location.file,
-                    (item) => ({
-                      ...item,
-                      message: REMOTE_FILE_REFUSAL_MESSAGE,
-                    }),
-                  ),
-                },
-              }
+            ? await this.forRemoteCaller(intelligence, workspaceRoot)
             : intelligence,
           fromCache,
         };
@@ -177,6 +160,60 @@ export class QualityRpcHandlers {
         throw error;
       }
     });
+  }
+
+  /**
+   * A copy without text taken from files the remote caller may not read.
+   *
+   * A finding message quotes the source, and a recommendation `issue` repeats
+   * the message of the first finding of its group. The file of that finding is
+   * the first example file. All other guidance text is fixed.
+   */
+  private async forRemoteCaller(
+    intelligence: QualityGetAssessmentResult['intelligence'],
+    workspaceRoot: string,
+  ): Promise<QualityGetAssessmentResult['intelligence']> {
+    const { qualityAssessment, prescriptiveGuidance } = intelligence;
+    const { antiPatterns } = qualityAssessment;
+    if (antiPatterns.length === 0) return intelligence;
+
+    const sourceOf = (item: { exampleFiles?: string[] }): string =>
+      item.exampleFiles?.[0] ?? '';
+    const files = new Set([
+      ...antiPatterns.map((item) => item.location.file),
+      ...prescriptiveGuidance.recommendations.map(sourceOf),
+    ]);
+    const folders = this.workspaceProvider.getWorkspaceFolders();
+    const readable = new Set<string>();
+    for (const file of files) {
+      const checked = await checkRemoteReadable(
+        workspaceRoot,
+        [file],
+        undefined,
+        folders,
+      );
+      if (checked.ok) readable.add(file);
+    }
+
+    return {
+      ...intelligence,
+      qualityAssessment: {
+        ...qualityAssessment,
+        antiPatterns: antiPatterns.map((item) =>
+          readable.has(item.location.file)
+            ? item
+            : { ...item, message: REMOTE_FILE_REFUSAL_MESSAGE },
+        ),
+      },
+      prescriptiveGuidance: {
+        ...prescriptiveGuidance,
+        recommendations: prescriptiveGuidance.recommendations.map((item) =>
+          readable.has(sourceOf(item))
+            ? item
+            : { ...item, issue: REMOTE_FILE_REFUSAL_MESSAGE },
+        ),
+      },
+    };
   }
 
   /**

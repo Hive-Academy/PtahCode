@@ -1171,6 +1171,28 @@ describe('OutputStyleStore', () => {
       expect(saveCall?.[1]).not.toHaveProperty('overwrite');
     });
 
+    it('never opens or copies a style whose content is hidden', async () => {
+      responses['outputStyle:get'] = ok({
+        style: {
+          ...USER_STYLE,
+          description: '',
+          body: '',
+          contentHidden: true,
+        },
+      });
+
+      expect(await store.load(USER_STYLE.name, 'user')).toBeNull();
+      expect(store.failedOperation()).toBe('open');
+      expect(
+        await store.copyToProjectTier(USER_STYLE.name, true),
+      ).not.toBeNull();
+      expect(store.failedOperation()).toBe('copy');
+      expect(call).not.toHaveBeenCalledWith(
+        'outputStyle:save',
+        expect.anything(),
+      );
+    });
+
     it('reads the user-tier style and re-saves it into the project tier (Req 5.5)', async () => {
       responses['outputStyle:get'] = ok({
         style: { ...USER_STYLE, body: '# Style\n\nShort sentences.' },

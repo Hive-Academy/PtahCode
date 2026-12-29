@@ -11,7 +11,6 @@ import {
   isCanonicalRepoRelativePath,
   isRemoteCaller,
   isRemoteRestrictedPath,
-  withoutRestrictedContent,
 } from './remote-file-access-policy';
 
 describe('remote file access policy', () => {
@@ -96,20 +95,6 @@ describe('remote file access policy', () => {
         clientId: 'client-a',
       }),
     ).toBe(true);
-  });
-  it('returns a filtered copy without changing the input', () => {
-    const items = [
-      { path: '.env', patch: 'example-token-value' },
-      { path: 'notes.md', patch: 'example text' },
-    ];
-    const filtered = withoutRestrictedContent(
-      items,
-      (item) => item.path,
-      (item) => ({ ...item, patch: '' }),
-    );
-    expect(filtered[0].patch).toBe('');
-    expect(items[0].patch).toBe('example-token-value');
-    expect(filtered[1]).toBe(items[1]);
   });
   it('checks resolved paths and missing parents', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'remote-policy-'));
@@ -403,5 +388,46 @@ describe('remote root policy', () => {
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }
+  });
+});
+
+describe('remote containment on a case-sensitive volume', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const usePlatform = (value: NodeJS.Platform): void => {
+    Object.defineProperty(process, 'platform', { ...platform, value });
+  };
+  afterEach(() => {
+    if (platform) Object.defineProperty(process, 'platform', platform);
+  });
+
+  it('keeps sibling folders whose names differ only in case apart on macOS', () => {
+    usePlatform('darwin');
+    expect(checkRemoteOpenedFile('/base/Notes/a.md', '/base/notes', [])).toBe(
+      false,
+    );
+    expect(checkRemoteOpenedFile('/base/notes/a.md', '/base/notes', [])).toBe(
+      true,
+    );
+  });
+
+  it('still matches listed names without regard to case on macOS', () => {
+    usePlatform('darwin');
+    for (const name of ['.ENV', '.Git/config', '.SSH/x'])
+      expect(
+        checkRemoteOpenedFile(`/base/notes/${name}`, '/base/notes', [
+          '/base/notes',
+        ]),
+      ).toBe(false);
+  });
+
+  it('accepts a differently spelled root through its real path on macOS', async () => {
+    usePlatform('darwin');
+    const realpath = (async (value: string) =>
+      value.toLowerCase()) as typeof fs.realpath;
+    expect(
+      await checkRemoteRoot('/Base/.Config/Work', ['/base/.config/work'], {
+        realpath,
+      }),
+    ).toBe(true);
   });
 });
