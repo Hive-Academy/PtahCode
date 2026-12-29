@@ -23,13 +23,25 @@ import 'reflect-metadata';
 const mockCallOrder: string[] = [];
 
 jest.mock('@ptah-extension/agent-generation', () => ({
-  ...jest.requireActual<object>('../../../../libs/backend/agent-generation/src/lib/di/tokens'),
-  migrateWorkspaceAnalysisIndex: jest.fn(async (...args: Parameters<typeof import('../../../../libs/backend/agent-generation/src/lib/services/migrate-workspace-analysis-index').migrateWorkspaceAnalysisIndex>) => {
-    mockCallOrder.push('analysisIndex.migrate');
-    await jest.requireActual<typeof import('../../../../libs/backend/agent-generation/src/lib/services/migrate-workspace-analysis-index')>(
-      '../../../../libs/backend/agent-generation/src/lib/services/migrate-workspace-analysis-index',
-    ).migrateWorkspaceAnalysisIndex(...args);
-  }),
+  ...jest.requireActual<object>(
+    '../../../../libs/backend/agent-generation/src/lib/di/tokens',
+  ),
+  migrateWorkspaceAnalysisIndex: jest.fn(
+    async (
+      ...args: Parameters<
+        typeof import('../../../../libs/backend/agent-generation/src/lib/services/migrate-workspace-analysis-index').migrateWorkspaceAnalysisIndex
+      >
+    ) => {
+      mockCallOrder.push('analysisIndex.migrate');
+      await jest
+        .requireActual<
+          typeof import('../../../../libs/backend/agent-generation/src/lib/services/migrate-workspace-analysis-index')
+        >(
+          '../../../../libs/backend/agent-generation/src/lib/services/migrate-workspace-analysis-index',
+        )
+        .migrateWorkspaceAnalysisIndex(...args);
+    },
+  ),
 }));
 
 jest.mock('./table-size-report-start', () => ({
@@ -70,15 +82,20 @@ jest.mock('@ptah-extension/thoth-runtime', () => ({
 }));
 
 // Only the class token is needed; the real barrel pulls the whole RPC graph.
+const mockExpireDueBotDrafts = jest.fn(async (..._args: unknown[]) => 0);
 jest.mock('@ptah-extension/rpc-handlers', () => ({
   InstallScopeMigrationService: class InstallScopeMigrationService {},
+  expireDueBotDrafts: (...args: unknown[]) => mockExpireDueBotDrafts(...args),
 }));
 
 import type { DependencyContainer } from 'tsyringe';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { InstallScopeMigrationService } from '@ptah-extension/rpc-handlers';
-import { AGENT_GENERATION_TOKENS, migrateWorkspaceAnalysisIndex } from '@ptah-extension/agent-generation';
+import {
+  AGENT_GENERATION_TOKENS,
+  migrateWorkspaceAnalysisIndex,
+} from '@ptah-extension/agent-generation';
 
 import { BootCoordinator } from './boot-coordinator';
 import { createHeavyServicesBooter } from './boot-heavy-services';
@@ -124,7 +141,10 @@ interface Harness {
  * `run` is the migration's `run()`. Pass `null` to leave the service
  * unregistered, so resolving it throws.
  */
-function makeHarness(run: jest.Mock | null, migrateLegacyBlock: () => Promise<void> = jest.fn(async () => undefined)): Harness {
+function makeHarness(
+  run: jest.Mock | null,
+  migrateLegacyBlock: () => Promise<void> = jest.fn(async () => undefined),
+): Harness {
   const logger = { error: jest.fn(), warn: jest.fn(), info: jest.fn() };
   const entries: Array<[unknown, unknown]> = [
     [TOKENS.LOGGER, logger],
@@ -179,6 +199,31 @@ afterEach(() => {
 });
 
 describe('Electron heavy boot — install-scope migration trigger', () => {
+  it('expires due bot drafts once at boot and then every hour, not once per workspace', async () => {
+    jest.useFakeTimers();
+    const { container } = makeHarness(null);
+    const boot = driveBoot(container, ['/ws-a', '/ws-b']);
+    await jest.advanceTimersByTimeAsync(2000);
+    await boot;
+    expect(mockExpireDueBotDrafts).toHaveBeenCalledTimes(1);
+    expect(mockExpireDueBotDrafts).toHaveBeenCalledWith(container);
+    await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(mockExpireDueBotDrafts).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs a failed bot draft expiry and keeps booting', async () => {
+    jest.useFakeTimers();
+    mockExpireDueBotDrafts.mockRejectedValueOnce(new Error('db busy'));
+    const { container } = makeHarness(null);
+    const boot = driveBoot(container);
+    await jest.advanceTimersByTimeAsync(2000);
+    await boot;
+    expect(console.warn).toHaveBeenCalledWith(
+      '[Ptah Electron] Bot draft expiry failed (non-fatal):',
+      'db busy',
+    );
+  });
+
   it('finishes boot after the timeout while analysis index migration remains pending', async () => {
     jest.useFakeTimers();
     const pending = jest.fn(() => new Promise<void>(() => undefined));
@@ -188,14 +233,26 @@ describe('Electron heavy boot — install-scope migration trigger', () => {
     expect(refreshUserLayer).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
     await boot;
-    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledWith(container, '/ws');
-    expect(refreshUserLayer).toHaveBeenCalledWith(container, '/ws', 'activation');
+    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledWith(
+      container,
+      '/ws',
+    );
+    expect(refreshUserLayer).toHaveBeenCalledWith(
+      container,
+      '/ws',
+      'activation',
+    );
     expect(mockCallOrder).toContain('reconcileHarness');
   });
 
   it('waits for migration completion before activating the workspace', async () => {
     let finish: (() => void) | undefined;
-    const pending = jest.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const pending = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
     const { container } = makeHarness(null, pending);
     const boot = driveBoot(container);
     await new Promise((resolve) => setImmediate(resolve));
@@ -209,8 +266,14 @@ describe('Electron heavy boot — install-scope migration trigger', () => {
   it('migrates the analysis index for each opened workspace before harness activation', async () => {
     const { container } = makeHarness(null);
     await driveBoot(container, ['/first', '/second']);
-    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledWith(container, '/first');
-    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledWith(container, '/second');
+    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledWith(
+      container,
+      '/first',
+    );
+    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledWith(
+      container,
+      '/second',
+    );
     expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledTimes(2);
     expect(mockCallOrder.indexOf('analysisIndex.migrate')).toBeGreaterThan(
       mockCallOrder.indexOf('createMainWindow'),
@@ -385,9 +448,12 @@ describe('Electron heavy boot — install-scope migration trigger', () => {
     let release: ((outcome: 'clear') => void) | undefined;
     const governor = {
       isClear: jest.fn(() => false),
-      whenClear: jest.fn(() => new Promise<'clear'>((resolve) => {
-        release = resolve;
-      })),
+      whenClear: jest.fn(
+        () =>
+          new Promise<'clear'>((resolve) => {
+            release = resolve;
+          }),
+      ),
     };
     const { container } = makeHarness(run);
 

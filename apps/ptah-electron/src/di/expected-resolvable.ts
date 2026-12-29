@@ -27,6 +27,7 @@ import { CODEX_RUNTIME_TOKENS } from '@ptah-extension/codex-runtime';
 import {
   AnalyticsRpcHandlers,
   BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BotDraftsRpcHandlers,
   BotsRpcHandlers,
   ConfigScopeRpcHandlers,
   EnhancedPromptsRpcHandlers,
@@ -111,6 +112,7 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['SPACE_STATE_SERVICE', SPACE_STATE_SERVICE],
   ['DESKTOP_CAPABILITIES', DESKTOP_CAPABILITIES_TOKEN],
   ['BOTS_RPC_HANDLERS', BotsRpcHandlers],
+  ['BOT_DRAFTS_RPC_HANDLERS', BotDraftsRpcHandlers],
   ['BOT_REPOSITORY', PERSISTENCE_TOKENS.BOT_REPOSITORY],
   ['BOT_RUN_REPOSITORY', PERSISTENCE_TOKENS.BOT_RUN_REPOSITORY],
   ['BOT_APPLICATION', BOTS_TOKENS.APPLICATION],

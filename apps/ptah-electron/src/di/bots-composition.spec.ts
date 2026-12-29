@@ -4,9 +4,19 @@ import { join } from 'node:path';
 import { container as rootContainer, type InjectionToken } from 'tsyringe';
 import {
   BOTS_TOKENS,
+  BOT_DRAFT_TOKENS,
   BotApplicationService,
   BotConversationService,
 } from '@ptah-extension/bots';
+import { BOT_DRAFT_TOOL_NAMES } from '@ptah-extension/shared';
+import {
+  BOT_DRAFT_SESSION_LOOKUP_TOKEN,
+  BOT_DRAFT_TOOLS_TOKEN,
+  BOT_SESSION_PROBE_TOKEN,
+  handleBotDraftToolCall,
+  type BotDraftToolsPort,
+  type BotSessionProbe,
+} from '@ptah-extension/vscode-lm-tools';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
@@ -23,8 +33,10 @@ import {
 import {
   BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
   BOT_TRANSCRIPT_READER_TOKEN,
+  BotDraftsRpcHandlers,
   BotsRpcHandlers,
   CHAT_TOKENS,
+  registerBotDraftToolBindings,
   registerHarnessServices,
 } from '@ptah-extension/rpc-handlers';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
@@ -228,6 +240,10 @@ describe('Electron bots composition (B10)', () => {
       BOT_TRANSCRIPT_READER_TOKEN,
       BOTS_TOKENS.APPLICATION,
       BOTS_TOKENS.CONVERSATION,
+      BOT_DRAFT_TOKENS.DESKTOP_CONTROL,
+      BOT_DRAFT_TOKENS.BOTS_PORT,
+      BOT_DRAFT_TOKENS.SERVICE,
+      BotDraftsRpcHandlers,
       BotsRpcHandlers,
     ]);
     expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
@@ -245,6 +261,109 @@ describe('Electron bots composition (B10)', () => {
     expect(
       [...methods.keys()].some((name) => /schedule|trigger/.test(name)),
     ).toBe(false);
+  });
+
+  it('serves the six draft methods and leaves the MCP tool ports unbound', () => {
+    const { c, methods, hostLogger } = setup();
+    registerBotsComposition(c, hostLogger);
+    c.resolve(BotDraftsRpcHandlers).register();
+    expect([...methods.keys()]).toEqual([...BotDraftsRpcHandlers.METHODS]);
+    expect(methods.size).toBe(6);
+    for (const token of [
+      BOT_DRAFT_TOOLS_TOKEN,
+      BOT_SESSION_PROBE_TOKEN,
+      BOT_DRAFT_SESSION_LOOKUP_TOKEN,
+      BOT_DRAFT_TOKENS.CHANGE_NOTIFIER,
+    ]) {
+      expect(c.isRegistered(token, true)).toBe(false);
+    }
+  });
+
+  describe('direct calls of the ptah_bot_* tools', () => {
+    const caller = {
+      sessionId: 'chat-tab-1',
+      binding: {
+        kind: 'session' as const,
+        sessionId: 'chat-tab-1',
+        capability: 'privileged' as const,
+      },
+      capability: 'privileged' as const,
+      workspaceRoot: null,
+      surface: 'chat' as const,
+    };
+    const draftCount = (c: ReturnType<typeof setup>['c']): number =>
+      (
+        c
+          .resolve<SqliteConnectionService>(
+            PERSISTENCE_TOKENS.SQLITE_CONNECTION,
+          )
+          .db.prepare('SELECT COUNT(*) AS n FROM bot_drafts')
+          .get() as { n: number }
+      ).n;
+    // The host passes these to the dispatcher the way HttpMcpServerService
+    // resolves them: optional, so an unbound token is `undefined`.
+    const toolDeps = (c: ReturnType<typeof setup>['c']) => ({
+      botDraftTools: c.isRegistered(BOT_DRAFT_TOOLS_TOKEN, true)
+        ? c.resolve<BotDraftToolsPort>(BOT_DRAFT_TOOLS_TOKEN)
+        : undefined,
+      botSessionProbe: c.isRegistered(BOT_SESSION_PROBE_TOKEN, true)
+        ? c.resolve<BotSessionProbe>(BOT_SESSION_PROBE_TOKEN)
+        : undefined,
+      isChildCaller: () => false,
+      getParentSessionId: () => null,
+    });
+    const args = {
+      draft: {
+        name: 'Review Bot',
+        whyBot: 'Reviews.',
+        instructions: 'Do it.',
+        scope: 'user',
+      },
+    };
+
+    it.each(BOT_DRAFT_TOOL_NAMES)(
+      'refuses %s and writes no draft row while the tokens are unbound',
+      async (name) => {
+        const { c, hostLogger } = setup();
+        registerBotsComposition(c, hostLogger);
+        await c
+          .resolve<SqliteConnectionService>(
+            PERSISTENCE_TOKENS.SQLITE_CONNECTION,
+          )
+          .openAndMigrate();
+        const reply = await handleBotDraftToolCall(
+          name,
+          name.includes('propose') ? args : {},
+          caller,
+          toolDeps(c),
+        );
+        expect(reply).toMatchObject({
+          isError: true,
+          errorCode: 'UNAVAILABLE',
+        });
+        expect(draftCount(c)).toBe(0);
+      },
+    );
+
+    it('writes a draft row only once the host binds the tool ports (control)', async () => {
+      const { c, hostLogger } = setup();
+      registerBotsComposition(c, hostLogger);
+      await c
+        .resolve<SqliteConnectionService>(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
+        .openAndMigrate();
+      registerBotDraftToolBindings(c);
+      c.registerInstance(BOT_SESSION_PROBE_TOKEN, {
+        isBotOrBotChild: async () => false,
+      });
+      const reply = await handleBotDraftToolCall(
+        'ptah_bot_propose',
+        args,
+        caller,
+        toolDeps(c),
+      );
+      expect(reply.isError).toBe(false);
+      expect(draftCount(c)).toBe(1);
+    });
   });
 
   it('registers every method without persistence and resolves storage only on a request', async () => {
