@@ -700,6 +700,14 @@ const draftsDirLocks = new Map<string, Promise<void>>();
 export const SKILL_DRAFTS_BUSY_MESSAGE =
   'Skill drafts are busy in another Ptah window. Try again in a moment.';
 
+/** Another Ptah process holds the drafts lock; nothing was changed. */
+export class SkillDraftsBusyError extends Error {
+  constructor() {
+    super(SKILL_DRAFTS_BUSY_MESSAGE);
+    this.name = 'SkillDraftsBusyError';
+  }
+}
+
 const DRAFTS_LOCK_FILE_NAME = '.drafts.lock';
 
 /**
@@ -722,7 +730,7 @@ async function withDraftsFileLock<T>(
     );
   } catch (error: unknown) {
     if (isFileLockTimeoutError(error)) {
-      throw new Error(SKILL_DRAFTS_BUSY_MESSAGE);
+      throw new SkillDraftsBusyError();
     }
     throw error;
   }

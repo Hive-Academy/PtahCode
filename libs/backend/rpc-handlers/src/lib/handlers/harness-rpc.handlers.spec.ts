@@ -3640,6 +3640,66 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
       );
     });
 
+    it('harness:skill-draft-accept and -discard report a busy drafts lock as a user message', async () => {
+      await withTempPtahHome('ptah-rpc-busy-', async ({ wsDir, store }) => {
+        const { SkillDraftsBusyError, SkillDraftStore: ActualStore } =
+          jest.requireActual(
+            '../../../../vscode-lm-tools/src/lib/code-execution/namespace-builders/skill-drafts',
+          ) as typeof import('@ptah-extension/vscode-lm-tools');
+        const draft = await store.save({
+          skillId: 'busy',
+          name: 'Busy',
+          description: 'desc',
+          allowedTools: [],
+          scope: 'workspace',
+          workspaceRoot: wsDir,
+          destinationPath: join(
+            wsDir,
+            '.ptah',
+            'plugins',
+            'ptah-harness-busy',
+            'skills',
+            'busy',
+            'SKILL.md',
+          ),
+          pluginId: 'ptah-harness-busy',
+          content: '# busy',
+          sessionId: 'sess-1',
+        });
+        const suite = buildSuite([wsDir]);
+        suite.handlers.register();
+        const acceptSpy = jest
+          .spyOn(ActualStore.prototype, 'acceptExclusive')
+          .mockRejectedValue(new SkillDraftsBusyError());
+        const discardSpy = jest
+          .spyOn(ActualStore.prototype, 'discard')
+          .mockRejectedValue(new SkillDraftsBusyError());
+        try {
+          const accepted = await getHandler(
+            suite.rpc,
+            'harness:skill-draft-accept',
+          )({
+            draftId: draft.draftId,
+            contentHash: draft.contentHash,
+          }).catch((e: unknown) => e);
+          const discarded = await getHandler(
+            suite.rpc,
+            'harness:skill-draft-discard',
+          )({ draftId: draft.draftId }).catch((e: unknown) => e);
+
+          for (const error of [accepted, discarded]) {
+            expect(error).toBeInstanceOf(RpcUserError);
+            expect(error).toMatchObject({ errorCode: 'SKILL_DRAFTS_BUSY' });
+            expect((error as Error).message).toContain('another Ptah window');
+          }
+          expect(suite.sentry.captureException).not.toHaveBeenCalled();
+        } finally {
+          acceptSpy.mockRestore();
+          discardSpy.mockRestore();
+        }
+      });
+    });
+
     it('harness:skill-draft-accept refuses missing draft, hash mismatch, and existing skill without overwriting', async () => {
       await withTempPtahHome(
         'ptah-rpc-accept-err-',

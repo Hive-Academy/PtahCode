@@ -156,6 +156,8 @@ export const RPC_USER_ERROR_CODES = [
   'SKILL_DESTINATION_UNSAFE',
   /** A skill draft could not be removed from the drafts folder; the draft stays and the user can try again. */
   'SKILL_DRAFT_DISCARD_FAILED',
+  /** Another Ptah window holds the skill drafts lock; nothing was changed and the user can try again. */
+  'SKILL_DRAFTS_BUSY',
 ] as const;
 
 export type RpcUserErrorCode = (typeof RPC_USER_ERROR_CODES)[number];

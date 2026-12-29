@@ -65,6 +65,7 @@ import {
   SKILL_DRAFT_CHANGED_ERROR_MESSAGE,
   SKILL_DRAFT_NOT_FOUND_ERROR_MESSAGE,
   SkillDraftRefusalError,
+  SkillDraftsBusyError,
   SkillDraftStore,
   checkSkillDraftConflict,
   computeSkillDraftContentHash,
@@ -813,6 +814,13 @@ export class HarnessRpcHandlers {
     }
   }
 
+  /** An expected wait for another Ptah window is a user message, not a fault. */
+  private mapSkillDraftsBusy(error: unknown): unknown {
+    return error instanceof SkillDraftsBusyError
+      ? new RpcUserError(error.message, 'SKILL_DRAFTS_BUSY')
+      : error;
+  }
+
   private registerSkillDraftsList(): void {
     this.wire<HarnessSkillDraftListParams, HarnessSkillDraftListResponse>(
       'harness:skill-drafts-list',
@@ -854,7 +862,11 @@ export class HarnessRpcHandlers {
       async (params) => {
         this.assertNotRemoteSkillDraftCaller();
         const parsed = HarnessSkillDraftAcceptParamsSchema.parse(params);
-        return this.acceptSkillDraft(parsed);
+        try {
+          return await this.acceptSkillDraft(parsed);
+        } catch (error: unknown) {
+          throw this.mapSkillDraftsBusy(error);
+        }
       },
     );
   }
@@ -1055,6 +1067,10 @@ export class HarnessRpcHandlers {
         try {
           discarded = await this.skillDraftStore.discard(draftId);
         } catch (error: unknown) {
+          const busy = this.mapSkillDraftsBusy(error);
+          if (busy !== error) {
+            throw busy;
+          }
           // The store error names a file in the drafts folder; the user gets
           // fixed text and the log keeps the detail.
           this.logger.warn('[harness] Skill draft discard failed.', {
