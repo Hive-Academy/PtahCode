@@ -109,6 +109,12 @@ describe('ArtifactViewerComponent', () => {
     }).compileComponents();
   });
 
+  it('keeps the artifact iframe origin opaque (P2-D14)', () => {
+    const fixture = createViewer();
+    const iframe = fixture.nativeElement.querySelector('iframe');
+    expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+  });
+
   it('fills a display panel instead of using the page intrinsic height', () => {
     const fixture = createViewer();
     fixture.componentRef.setInput('fillAvailable', true);

@@ -1,9 +1,10 @@
 import matter from 'gray-matter';
+import { YAML_FRONTMATTER_OPTIONS } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import { PhaseDispatchSchema, renderPhaseDiscipline } from '@ptah-extension/shared/schemas';
 import { PHASE_KINDS, PHASE_CONTRACT_VERSION, MACHINE_CAPABILITIES, type PhaseDefinitionV1, type PhaseDispatchV1, type PhaseKind, type PhaseSkillV1 } from '@ptah-extension/shared';
 
-const MATTER_OPTIONS = { language: 'yaml' } as const;
+const MATTER_OPTIONS = YAML_FRONTMATTER_OPTIONS;
 const list = z.array(z.string().trim().min(1)).min(1);
 const metadataSchema = z.object({
   version: z.union([z.literal(1), z.literal(PHASE_CONTRACT_VERSION)]),

@@ -42,6 +42,7 @@ export class ChatAttentionHostMessageHandler implements MessageHandler {
   readonly handledMessageTypes = [
     MESSAGE_TYPES.ATTENTION_CHANGED,
     MESSAGE_TYPES.ATTENTION_OPEN_TARGET,
+    MESSAGE_TYPES.REMOTE_RECONNECTED,
   ] as const;
 
   private readonly document = inject(DOCUMENT);
@@ -97,6 +98,13 @@ export class ChatAttentionHostMessageHandler implements MessageHandler {
   }
 
   handleMessage(message: { type: string; payload?: unknown }): void {
+    if (message.type === MESSAGE_TYPES.REMOTE_RECONNECTED) {
+      this.snapshotFailures = 0;
+      if (this.retryTimeout) clearTimeout(this.retryTimeout);
+      this.retryTimeout = undefined;
+      void this.reconcile();
+      return;
+    }
     if (message.type === MESSAGE_TYPES.ATTENTION_CHANGED) {
       const parsed = AttentionChangedPayloadSchema.safeParse(message.payload);
       if (!parsed.success) {

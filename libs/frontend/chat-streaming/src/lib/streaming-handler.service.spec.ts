@@ -420,7 +420,11 @@ describe('StreamingHandlerService', () => {
   }
 
   it('routes a task snapshot by claudeSessionId without creating streaming state', () => {
-    const other = makeTab({ id: 'other-tab', claudeSessionId: ORPHAN_SESSION_ID, streamingState: null });
+    const other = makeTab({
+      id: 'other-tab',
+      claudeSessionId: ORPHAN_SESSION_ID,
+      streamingState: null,
+    });
     const owner = makeTab({ streamingState: null });
     tabsSignal.set([other, owner]);
     activeTabIdSignal.set('other-tab');
@@ -430,19 +434,33 @@ describe('StreamingHandlerService', () => {
       timestamp: 1,
       sessionId: SESSION_ID,
       messageId: 'background-tasks-' + SESSION_ID,
-      tasks: [{ taskId: 'bash-1', taskType: 'local_bash', description: 'Compile', status: 'running' }],
+      tasks: [
+        {
+          taskId: 'bash-1',
+          taskType: 'local_bash',
+          description: 'Compile',
+          status: 'running',
+        },
+      ],
     };
 
     service.processStreamEvent(event);
 
-    expect(TestBed.inject(BackgroundTaskStore).tasksForSession(SESSION_ID)).toEqual(event.tasks);
-    expect(TestBed.inject(BackgroundTaskStore).tasksForSession(ORPHAN_SESSION_ID)).toEqual([]);
+    expect(
+      TestBed.inject(BackgroundTaskStore).tasksForSession(SESSION_ID),
+    ).toEqual(event.tasks);
+    expect(
+      TestBed.inject(BackgroundTaskStore).tasksForSession(ORPHAN_SESSION_ID),
+    ).toEqual([]);
     expect(tabManager.setStreamingState).not.toHaveBeenCalled();
     expect(tabsSignal().every((tab) => tab.streamingState === null)).toBe(true);
   });
 
   it('claims once before resolving tabs and leaves a late subagent event off the tab', () => {
-    const event = textDelta({ id: 'late-subagent', messageId: 'child-message' });
+    const event = textDelta({
+      id: 'late-subagent',
+      messageId: 'child-message',
+    });
     const retained: FlatStreamEventUnion[] = [];
     claim.mockImplementation((received) => {
       retained.push(received);
@@ -617,15 +635,18 @@ describe('StreamingHandlerService', () => {
       tabsSignal.set([makeTab({ messages: [prompt] })]);
       service.processStreamEvent(msgStart(), TAB_ID);
       service.recordUserPromptBoundary(TAB_ID, prompt);
-      service.processStreamEvent(msgStart({
-        id: 'native-boundary',
-        role: 'user',
-        source: 'complete',
-        timestamp: 80,
-        messageId: prompt.id,
-        clientMessageId: prompt.id,
-        promptBoundary: 'steered',
-      }), TAB_ID);
+      service.processStreamEvent(
+        msgStart({
+          id: 'native-boundary',
+          role: 'user',
+          source: 'complete',
+          timestamp: 80,
+          messageId: prompt.id,
+          clientMessageId: prompt.id,
+          promptBoundary: 'steered',
+        }),
+        TAB_ID,
+      );
 
       expect(tabsSignal()[0].messages).toEqual([{ ...prompt, timestamp: 80 }]);
       expect(currentState().currentMessageId).toBe(MESSAGE_ID);
@@ -737,7 +758,8 @@ describe('StreamingHandlerService', () => {
       // Synthesise STREAMING_EVENT_CAP + 1 unique text deltas.
       // Note: events.size after `evt-prime` is 1, so we generate 5000 deltas
       // to drive size to 5001 and trigger one eviction. We then check the
-      // FIRST inserted event (`evt-prime`) is the one that got evicted.
+      // oldest delta is evicted: the message start stays, or the whole answer
+      // would disappear.
       for (let i = 0; i < STREAMING_EVENT_CAP; i++) {
         service.processStreamEvent(
           textDelta({
@@ -754,8 +776,8 @@ describe('StreamingHandlerService', () => {
       const state = currentState();
       // Cap held: total events count must equal STREAMING_EVENT_CAP.
       expect(state.events.size).toBe(STREAMING_EVENT_CAP);
-      // The first-inserted event (msg_start) is the one evicted FIFO.
-      expect(state.events.has('evt-prime')).toBe(false);
+      expect(state.events.has('evt-prime')).toBe(true);
+      expect(state.events.has('evt-cap-0')).toBe(false);
       // The most recently inserted event survives.
       expect(state.events.has(`evt-cap-${STREAMING_EVENT_CAP - 1}`)).toBe(true);
       // The cap-warning console.warn is fired at least once.

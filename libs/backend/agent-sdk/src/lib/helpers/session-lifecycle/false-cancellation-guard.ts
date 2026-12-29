@@ -229,7 +229,7 @@ export class FalseCancellationGuard {
   private readonly hostRecoveries = new Map<string, HostRecoveries>();
 
   constructor(
-    private readonly logger: Pick<Logger, 'info'>,
+    private readonly logger: Pick<Logger, 'info' | 'debug'>,
     private readonly now: () => number,
   ) {}
 
@@ -339,7 +339,7 @@ export class FalseCancellationGuard {
         toolUseIds: [toolUseId],
         callback,
         elapsedMs: repliedAt - receivedAt,
-      });
+      }, 'debug');
     };
   }
 
@@ -482,7 +482,7 @@ export class FalseCancellationGuard {
             ...this.identity(query, turn),
             toolUseIds: [toolUseId],
             classification: 'other-tool-error',
-          });
+          }, 'debug');
         }
       }
     }
@@ -631,9 +631,9 @@ export class FalseCancellationGuard {
     };
   }
 
-  private log(event: string, fields: object): void {
+  private log(event: string, fields: object, level: 'info' | 'debug' = 'info'): void {
     try {
-      this.logger.info('[SessionLifecycle] ' + event, fields);
+      this.logger[level]('[SessionLifecycle] ' + event, fields);
     } catch {
       // Diagnostics must never change permission or recovery behavior.
     }

@@ -102,7 +102,15 @@ const TIGHTEN_RANK = sessionBudgetStageRank('tighten');
 const HANDOFF_RANK = sessionBudgetStageRank('handoff');
 const LIMIT_RANK = sessionBudgetStageRank('limit');
 
+const TURN_TOOL_THRESHOLD = 60;
+const TURN_TOOL_NOTICE =
+  `At least ${TURN_TOOL_THRESHOLD} tool calls requested this turn. ` +
+  'Consider delegating remaining edits or handing off at the next milestone.';
+
 interface BudgetEntry {
+  /** Drop the IDs on disable, but never post twice within a turn. */
+  turnToolIds?: Set<string>;
+  turnToolNoticePosted?: boolean;
   readonly sessionId: string;
   readonly handoff: SessionBudgetHandoff;
   /** Last accepted snapshot; re-evaluated on compaction. */
@@ -214,6 +222,34 @@ export class SessionBudgetService {
     return entry?.liveFigure ?? entry?.figure ?? undefined;
   }
 
+  /** Independent of token stages and automatic handoff routing. */
+  observeToolUses(sessionId: string, ids: readonly string[]): void {
+    if (!this.noticeQueue || !ids.length) return;
+    const entry = this.trackedEntry(sessionId, 'live');
+    if (!entry) return;
+    try {
+      if (!this.configSource.getConfig().enabled) {
+        this.clearToolUses(entry);
+        return;
+      }
+    } catch (error: unknown) {
+      // degradation-audit: reported — skip this frame and retry config on the next tool request.
+      this.warnOnce(entry, sessionId, 'observe-tool-uses', error);
+      return;
+    }
+    if (entry.turnToolNoticePosted) return;
+    const seen = (entry.turnToolIds ??= new Set<string>());
+    for (const id of ids) {
+      seen.add(id);
+      if (seen.size === TURN_TOOL_THRESHOLD) {
+        entry.turnToolNoticePosted = true;
+        entry.turnToolIds = undefined;
+        this.noticeQueue.post(sessionId, TURN_TOOL_NOTICE);
+        return;
+      }
+    }
+  }
+
   /** Synchronous per-message path. Never advances rotation or the window. */
   observeInTurn(snapshot: SessionStatsEntry): SessionBudgetFigure | undefined {
     return this.estimate(snapshot, true) ?? undefined;
@@ -311,7 +347,15 @@ export class SessionBudgetService {
     entry.liveLoggedRank = UNKNOWN_RANK;
   }
 
+  private clearToolUses(entry: BudgetEntry): void {
+    entry.turnToolIds = undefined;
+    if (entry.turnToolNoticePosted) {
+      this.noticeQueue?.withdraw(entry.sessionId, TURN_TOOL_NOTICE);
+    }
+  }
+
   private resetBudget(entry: BudgetEntry): void {
+    this.clearToolUses(entry);
     entry.handoff.settle();
     this.clearEstimate(entry);
     entry.figure = null;
@@ -342,6 +386,8 @@ export class SessionBudgetService {
   onBudgetStreamEnd(sessionId: string): void {
     const entry = this.entries.get(sessionId);
     if (!entry) return;
+    this.clearToolUses(entry);
+    entry.turnToolNoticePosted = false;
     // A result already cleared its estimate and settled its notice. Consume
     // this signal before publishing so overlapping teardown paths send once.
     const unsettled =

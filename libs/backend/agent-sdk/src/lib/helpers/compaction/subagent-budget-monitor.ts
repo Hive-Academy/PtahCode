@@ -957,7 +957,7 @@ export class SubagentBudgetMonitor {
     const record = resolved.record ?? (hookRecord?.parentSessionId === session.sessionId ? hookRecord : null);
     // An explicit user stop is not a Ptah handoff: never manufacture a completed record for it.
     if (invalidated() || record?.status === 'interrupted') {
-      this.logger.info('[SubagentBudgetMonitor] Normal exit skipped: the subagent was stopped externally', { sessionId: session.sessionId, toolCallId, agentId });
+      this.logger.debug('[SubagentBudgetMonitor] Normal exit skipped: the subagent was stopped externally', { sessionId: session.sessionId, toolCallId, agentId });
       return;
     }
     const taskId = started?.taskId ?? record?.taskId;
@@ -997,7 +997,7 @@ export class SubagentBudgetMonitor {
       prepared = { handoff: { text: redactBudgetSecrets(withLead(fallback, formatHandoffRecordFailure(agentId))), subject: who } };
     }
     if (!prepared) {
-      this.logger.info('[SubagentBudgetMonitor] Normal exit skipped: handoff unavailable', { sessionId: session.sessionId, toolCallId, agentId });
+      this.logger.debug('[SubagentBudgetMonitor] Normal exit skipped: handoff unavailable', { sessionId: session.sessionId, toolCallId, agentId });
       return;
     }
     const scrubbed = await this.finalizeNotes(prepared, recordKey, ownsInvocation);
@@ -1031,7 +1031,7 @@ export class SubagentBudgetMonitor {
     }
     const live = this.liveSession(session);
     if (!live) {
-      this.logger.info('[SubagentBudgetMonitor] Normal exit skipped: session released', { sessionId: session.sessionId, agentId, toolCallId });
+      this.logger.debug('[SubagentBudgetMonitor] Normal exit skipped: session released', { sessionId: session.sessionId, agentId, toolCallId });
       return;
     }
     const liveState = state;

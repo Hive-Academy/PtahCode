@@ -17,7 +17,13 @@ import {
   createEvent,
   type IFileSystemProvider,
   type IFileWatcher,
+  type IDisposable,
+  type IWorkspaceProvider,
+  type IWorkspaceWatcher,
   type DirectoryEntry,
+  type WorkspaceChangeBatch,
+  type WorkspaceChangeListener,
+  type WorkspaceWatchOptions,
 } from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
@@ -68,6 +74,8 @@ class FakeFs implements Partial<IFileSystemProvider> {
   fireChange!: (p: string) => void;
   fireCreate!: (p: string) => void;
   fireDelete!: (p: string) => void;
+  /** Whether the most recently created file watcher was disposed. */
+  lastWatcherDisposed = false;
 
   setFile(p: string, content: string): void {
     this.files.set(norm(p), content);
@@ -134,7 +142,15 @@ class FakeFs implements Partial<IFileSystemProvider> {
     this.fireChange = fireChange;
     this.fireCreate = fireCreate;
     this.fireDelete = fireDelete;
-    return { onDidChange, onDidCreate, onDidDelete, dispose: jest.fn() };
+    this.lastWatcherDisposed = false;
+    return {
+      onDidChange,
+      onDidCreate,
+      onDidDelete,
+      dispose: () => {
+        this.lastWatcherDisposed = true;
+      },
+    };
   }
 }
 
@@ -2446,5 +2462,497 @@ describe('TaskIndexService restart without a full scan (TASK_2026_2416, 0a.6)', 
     expect(result.excludedCount).toBe(2);
     service.dispose();
     db.close();
+  });
+});
+
+/**
+ * TASK_2026_2502 F1/F2 — the watcher is the workspace watch host, and roots are
+ * released.
+ *
+ * These specs own the COST of watching, which the rest of this file does not
+ * see: which mechanism is armed, on which directory, and how many roots keep
+ * one. The event semantics they assert are the batched ones — a rename is a
+ * delete plus a create, and `overflow` means "rescan once".
+ */
+describe('TaskIndexService watch host', () => {
+  interface FakeHostWatch {
+    readonly root: string;
+    readonly options: WorkspaceWatchOptions;
+    readonly listener: WorkspaceChangeListener;
+    disposed: boolean;
+  }
+
+  /** An `IWorkspaceWatcher` that records its subscriptions and can fire them. */
+  class FakeWorkspaceWatcher implements IWorkspaceWatcher {
+    readonly watches: FakeHostWatch[] = [];
+    /** Set to make `watch` throw, as a refused or unavailable host does. */
+    throwOnWatch: Error | null = null;
+
+    watch(
+      root: string,
+      options: WorkspaceWatchOptions,
+      listener: WorkspaceChangeListener,
+    ): IDisposable {
+      if (this.throwOnWatch) throw this.throwOnWatch;
+      const entry: FakeHostWatch = {
+        root,
+        options,
+        listener,
+        disposed: false,
+      };
+      this.watches.push(entry);
+      return {
+        dispose: () => {
+          entry.disposed = true;
+        },
+      };
+    }
+
+    get live(): FakeHostWatch[] {
+      return this.watches.filter((entry) => !entry.disposed);
+    }
+
+    fire(batch: Partial<WorkspaceChangeBatch> & { root?: string }): void {
+      const target = this.live[this.live.length - 1];
+      if (!target) throw new Error('no live subscription to fire');
+      target.listener({
+        root: batch.root ?? target.root,
+        changes: batch.changes ?? [],
+        truncated: batch.truncated ?? false,
+        overflow: batch.overflow ?? false,
+        droppedCount: batch.droppedCount ?? 0,
+      });
+    }
+  }
+
+  function buildWithHost(
+    fs: FakeFs,
+    options: {
+      watcher?: FakeWorkspaceWatcher;
+      openFolders?: string[] | (() => string[]);
+    } = {},
+  ): {
+    service: TaskIndexService;
+    watcher: FakeWorkspaceWatcher;
+    logger: Logger;
+    fileWatcher: jest.SpyInstance;
+  } {
+    const logger = makeLogger();
+    const scanner = new TaskScannerService(
+      fs as unknown as IFileSystemProvider,
+      logger,
+    );
+    const store = new InMemoryTaskIndexStore(logger);
+    const watcher = options.watcher ?? new FakeWorkspaceWatcher();
+    const folders = options.openFolders;
+    const provider = {
+      getWorkspaceFolders: () =>
+        typeof folders === 'function' ? folders() : (folders ?? []),
+    } as unknown as IWorkspaceProvider;
+    const fileWatcher = jest.spyOn(fs, 'createFileWatcher');
+    const service = new TaskIndexService(
+      logger,
+      fs as unknown as IFileSystemProvider,
+      scanner,
+      store,
+      undefined,
+      undefined,
+      watcher,
+      provider,
+    );
+    return { service, watcher, logger, fileWatcher };
+  }
+
+  it('subscribes the specs DIRECTORY through the host instead of a per-file glob watcher', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher, fileWatcher } = buildWithHost(fs);
+
+    await service.ensureStarted(ROOT);
+
+    expect(watcher.live).toHaveLength(1);
+    expect(norm(watcher.live[0].root)).toBe(norm(specsDir()));
+    // The whole point of F1: no chokidar watcher, so no watch per file.
+    expect(fileWatcher).not.toHaveBeenCalled();
+    service.dispose();
+  });
+
+  it('subscribes with NO exclusions, so no segment name or .git marker can hide a task folder', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher } = buildWithHost(fs);
+
+    await service.ensureStarted(ROOT);
+
+    const { options } = watcher.live[0];
+    // `excludeDirNames` matches every segment, so the shared policy would hide
+    // a task folder named `dist` or `tmp`; nested-repo detection would hide one
+    // that ever contained a `.git` entry, permanently. This index filters in
+    // `extractFolder` instead.
+    expect(options.excludeDirNames).toEqual([]);
+    expect(options.excludeGlobs).toEqual([]);
+    expect(options.excludeSegmentRules).toEqual([]);
+    expect(options.nestedRepoDetection).toBe(false);
+    service.dispose();
+  });
+
+  it('keeps indexing a task folder whose name matches a default workspace exclusion', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher } = buildWithHost(fs);
+    await service.ensureStarted(ROOT);
+
+    // The scanner accepts any non-dot folder name, so the watcher must not
+    // apply the workspace's directory-name exclusions.
+    fs.setFile(path.join(specsDir(), 'dist', 'task.md'), validTask('dist'));
+    watcher.fire({
+      changes: [{ path: path.join(specsDir(), 'dist', 'task.md'), kind: 'create' }],
+    });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await flush();
+
+    expect((await service.list(ROOT)).tasks.map((task) => task.title)).toContain(
+      'dist',
+    );
+    service.dispose();
+  });
+
+  it('indexes an added task folder reported in a batch', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher } = buildWithHost(fs);
+    await service.ensureStarted(ROOT);
+
+    const added = 'TASK_2026_004';
+    fs.setFile(carrier(added), validTask(added));
+    watcher.fire({ changes: [{ path: carrier(added), kind: 'create' }] });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await flush();
+
+    expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain(
+      added,
+    );
+    service.dispose();
+  });
+
+  it('drops a deleted task folder reported in a batch', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher } = buildWithHost(fs);
+    await service.ensureStarted(ROOT);
+
+    const removed = 'TASK_2026_001';
+    fs.deleteFile(carrier(removed));
+    watcher.fire({ changes: [{ path: carrier(removed), kind: 'delete' }] });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await flush();
+
+    expect(
+      (await service.list(ROOT)).tasks.map((task) => task.id),
+    ).not.toContain(removed);
+    service.dispose();
+  });
+
+  it('applies a rename as the delete and the create it arrives as', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher } = buildWithHost(fs);
+    await service.ensureStarted(ROOT);
+
+    const from = 'TASK_2026_001';
+    const to = 'TASK_2026_009';
+    fs.deleteFile(carrier(from));
+    fs.setFile(carrier(to), validTask(to));
+    watcher.fire({
+      changes: [
+        { path: carrier(from), kind: 'delete' },
+        { path: carrier(to), kind: 'create' },
+      ],
+    });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await flush();
+
+    const ids = (await service.list(ROOT)).tasks.map((task) => task.id);
+    expect(ids).toContain(to);
+    expect(ids).not.toContain(from);
+    service.dispose();
+  });
+
+  it.each([
+    ['overflow', { overflow: true, droppedCount: 12 }],
+    ['truncated', { truncated: true, droppedCount: 7 }],
+  ])('rescans the whole root once after a %s batch', async (_label, batch) => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher } = buildWithHost(fs);
+    await service.ensureStarted(ROOT);
+
+    // A folder the batch cannot name, because its paths were lost.
+    const unseen = 'TASK_2026_005';
+    fs.setFile(carrier(unseen), validTask(unseen));
+    watcher.fire(batch);
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await flush();
+
+    expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain(
+      unseen,
+    );
+    service.dispose();
+  });
+
+  it('falls back to the file watcher when no watch host is wired', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const logger = makeLogger();
+    const scanner = new TaskScannerService(
+      fs as unknown as IFileSystemProvider,
+      logger,
+    );
+    const fileWatcher = jest.spyOn(fs, 'createFileWatcher');
+    const service = new TaskIndexService(
+      logger,
+      fs as unknown as IFileSystemProvider,
+      scanner,
+      new InMemoryTaskIndexStore(logger),
+    );
+
+    await service.ensureStarted(ROOT);
+
+    expect(fileWatcher).toHaveBeenCalledWith('.ptah/specs/**', {
+      cwd: normalizeWorkspaceRoot(ROOT),
+    });
+    service.dispose();
+  });
+
+  it('falls back to the file watcher when the host refuses the subscription', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const watcher = new FakeWorkspaceWatcher();
+    watcher.throwOnWatch = new Error('host is degraded');
+    const { service, fileWatcher, logger } = buildWithHost(fs, { watcher });
+
+    await service.ensureStarted(ROOT);
+
+    expect(watcher.live).toHaveLength(0);
+    expect(fileWatcher).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('falling back to the file watcher'),
+      expect.objectContaining({ error: 'host is degraded' }),
+    );
+    service.dispose();
+  });
+
+  it('watches with the fallback until the specs directory exists, then swaps to the host', async () => {
+    const fs = new FakeFs();
+    const { service, watcher, fileWatcher } = buildWithHost(fs);
+
+    // Nothing on disk: the directory cannot be subscribed, so the fallback —
+    // which walks up and prunes every branch away from `.ptah/specs` — keeps a
+    // created directory visible.
+    await service.ensureStarted(ROOT);
+    expect(fileWatcher).toHaveBeenCalledTimes(1);
+    expect(watcher.live).toHaveLength(0);
+
+    const added = 'TASK_2026_006';
+    fs.setFile(carrier(added), validTask(added));
+    await service.ensureStarted(ROOT);
+
+    expect(watcher.live).toHaveLength(1);
+    expect(norm(watcher.live[0].root)).toBe(norm(specsDir()));
+    // Still one call, and the first watcher is gone: the fallback was
+    // replaced, not doubled.
+    expect(fileWatcher).toHaveBeenCalledTimes(1);
+    expect(fs.lastWatcherDisposed).toBe(true);
+
+    // The handoff must also rescan. A watch host takes its first snapshot
+    // silently, and this root was scanned while the tree was still empty, so
+    // without the rescan the task created in between stays invisible.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await flush();
+    expect((await service.list(ROOT)).tasks.map((task) => task.id)).toContain(
+      added,
+    );
+    service.dispose();
+  });
+
+  it('never arms a watcher for a root released while its directory probe ran', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher, fileWatcher } = buildWithHost(fs);
+    let releaseProbe: (() => void) | undefined;
+    jest.spyOn(fs, 'exists').mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseProbe = () => resolve(true);
+        }),
+    );
+
+    const starting = service.ensureStarted(ROOT);
+    await flush();
+    // The folder closes while the probe is still pending.
+    service.stop(ROOT);
+    releaseProbe?.();
+    await starting;
+    await flush();
+
+    // A watcher armed now would hang off a state nobody can reach.
+    expect(watcher.live).toHaveLength(0);
+    expect(fileWatcher).not.toHaveBeenCalled();
+    service.dispose();
+  });
+
+  it('arms exactly one watcher when two callers start the same root at once', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher, fileWatcher } = buildWithHost(fs);
+
+    await Promise.all([
+      service.ensureStarted(ROOT),
+      service.ensureStarted(ROOT),
+      service.ensureStarted(ROOT),
+    ]);
+
+    expect(watcher.watches).toHaveLength(1);
+    expect(fileWatcher).not.toHaveBeenCalled();
+    service.dispose();
+  });
+
+  it('skips the cap entirely when the workspace provider cannot be read', async () => {
+    const fs = new FakeFs();
+    const roots = Array.from({ length: 9 }, (_, index) => `${ROOT}-throw-${index}`);
+    for (const root of roots) {
+      fs.setFile(
+        path.join(normalizeWorkspaceRoot(root), '.ptah', 'specs', 'TASK_2026_001', 'task.md'),
+        validTask('TASK_2026_001'),
+      );
+    }
+    const { service, logger } = buildWithHost(fs, {
+      openFolders: () => {
+        throw new Error('provider is gone');
+      },
+    });
+
+    for (const root of roots) {
+      await service.ensureStarted(root);
+      await flush();
+    }
+
+    // Without the open list, releasing anything could take a root the user has
+    // open: every root is kept instead.
+    expect(roots.every((root) => service.isStarted(root))).toBe(true);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('could not read the open workspace folders'),
+      expect.objectContaining({ error: 'provider is gone' }),
+    );
+    service.dispose();
+  });
+
+  it('stop() releases one root, and a later ensureStarted arms it again', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher } = buildWithHost(fs);
+    await service.ensureStarted(ROOT);
+    expect(service.isStarted(ROOT)).toBe(true);
+
+    service.stop(ROOT);
+
+    expect(service.isStarted(ROOT)).toBe(false);
+    expect(watcher.watches[0].disposed).toBe(true);
+    expect(watcher.live).toHaveLength(0);
+
+    await service.ensureStarted(ROOT);
+    expect(watcher.live).toHaveLength(1);
+    service.dispose();
+  });
+
+  it('stop() on an unknown root is a no-op', () => {
+    const fs = new FakeFs();
+    const { service } = buildWithHost(fs);
+    expect(() => service.stop('d:/tmp/never-started')).not.toThrow();
+    service.dispose();
+  });
+
+  it('releases the least recently used idle root beyond the cap', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, watcher } = buildWithHost(fs);
+    const roots = Array.from({ length: 9 }, (_, index) => `${ROOT}-${index}`);
+
+    for (const root of roots) {
+      fs.setFile(
+        path.join(normalizeWorkspaceRoot(root), '.ptah', 'specs', 'TASK_2026_001', 'task.md'),
+        validTask('TASK_2026_001'),
+      );
+    }
+    for (const root of roots) {
+      await service.ensureStarted(root);
+      await flush();
+    }
+
+    // Nine roots warmed, cap of eight: the first one is the least recently
+    // used, is idle, and is not open, so it is the one released.
+    expect(service.isStarted(roots[0])).toBe(false);
+    expect(service.isStarted(roots[8])).toBe(true);
+    expect(watcher.live).toHaveLength(8);
+    service.dispose();
+  });
+
+  it('keeps a root the workspace provider still lists as open', async () => {
+    const fs = new FakeFs();
+    const roots = Array.from({ length: 9 }, (_, index) => `${ROOT}-open-${index}`);
+    for (const root of roots) {
+      fs.setFile(
+        path.join(normalizeWorkspaceRoot(root), '.ptah', 'specs', 'TASK_2026_001', 'task.md'),
+        validTask('TASK_2026_001'),
+      );
+    }
+    const { service, watcher, logger } = buildWithHost(fs, {
+      openFolders: [roots[0]],
+    });
+
+    for (const root of roots) {
+      await service.ensureStarted(root);
+      await flush();
+    }
+
+    // The least recently used root is open, so the cap keeps it and the second
+    // one goes instead.
+    expect(service.isStarted(roots[0])).toBe(true);
+    expect(service.isStarted(roots[1])).toBe(false);
+    expect(watcher.live).toHaveLength(8);
+    expect(logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('released an idle workspace root'),
+      expect.objectContaining({ root: normalizeWorkspaceRoot(roots[1]) }),
+    );
+    service.dispose();
+  });
+
+  it('keeps every root when they are all open, rather than re-scanning one in use', async () => {
+    const fs = new FakeFs();
+    const roots = Array.from({ length: 9 }, (_, index) => `${ROOT}-all-${index}`);
+    for (const root of roots) {
+      fs.setFile(
+        path.join(normalizeWorkspaceRoot(root), '.ptah', 'specs', 'TASK_2026_001', 'task.md'),
+        validTask('TASK_2026_001'),
+      );
+    }
+    const { service, logger } = buildWithHost(fs, { openFolders: roots });
+
+    for (const root of roots) {
+      await service.ensureStarted(root);
+      await flush();
+    }
+
+    expect(roots.every((root) => service.isStarted(root))).toBe(true);
+    expect(logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('more roots are in use than the watcher cap'),
+      expect.objectContaining({ cap: 8, watchedRoots: 9 }),
+    );
+    service.dispose();
   });
 });

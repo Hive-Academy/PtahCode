@@ -1,3 +1,4 @@
+import { policyEffortForModel } from '../pipeline/tier-effort-policy';
 /**
  * Card `why` (R3): one sentence built from ids, enums and numbers only
  * (R6.9). The decisive factor comes first so a cut never drops it (R3.2).
@@ -40,8 +41,9 @@ export function chosenWhy(
     : `${executorLabel(runner.candidate)} ${Math.round(runner.total)} (${signed(confidence.margin ?? 0)})`;
   const base = `${confidence.decidedBy}: ${executorLabel(chosen.candidate)} ${total} vs ${versus}, n=${confidence.n}`;
   const qualifiers: string[] = [];
-  if (facts.effortFloor && chosen.effort === facts.policyEffort) {
-    qualifiers.push(`effort held at policy ${facts.policyEffort}`);
+  const policyEffort = policyEffortForModel(chosen.model, facts.policyEffort);
+  if (facts.effortFloor && chosen.effort === policyEffort) {
+    qualifiers.push(`effort held at policy ${policyEffort}`);
   }
   if (facts.coverage !== undefined && facts.coverage.authorFamilies.length > 0) {
     qualifiers.push(`author families ${[...new Set(facts.coverage.authorFamilies)].join(', ')} excluded`);

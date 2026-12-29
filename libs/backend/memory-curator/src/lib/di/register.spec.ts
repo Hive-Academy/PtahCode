@@ -287,6 +287,23 @@ describe('registerMemoryCuratorServices — memory retention reach', () => {
       MEMORY_TOKENS.MEMORY_CURATOR,
     );
     expect(curator).toBeInstanceOf(MemoryCuratorService);
+    const coordinator = child.resolve(MEMORY_TOKENS.REEMBED_COORDINATOR);
+    expect(child.resolve('memory.reembedCoordinator')).toBe(coordinator);
+    const router = child.resolve(MEMORY_TOKENS.EMBEDDING_ROUTER);
+    expect(child.resolve('memory.codeQueryResolver')).toBe(router);
+    expect(child.resolve('memory.queryResolver')).toBe(router);
+    expect(child.resolve(MEMORY_TOKENS.MEMORY_STORE)).toHaveProperty(
+      'coordinator',
+      coordinator,
+    );
+    expect(child.resolve(MEMORY_TOKENS.CODE_SYMBOL_STORE)).toHaveProperty(
+      'resolver',
+      router,
+    );
+    expect(child.resolve(MEMORY_TOKENS.EMBEDDER_STATUS)).toHaveProperty(
+      'coordinator',
+      coordinator,
+    );
 
     const stats = await curator.curate({
       sessionId: 'di-reach-session',

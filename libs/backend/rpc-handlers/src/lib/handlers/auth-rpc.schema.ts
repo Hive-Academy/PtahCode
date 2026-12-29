@@ -60,21 +60,13 @@ export const AuthSetCodexActiveAccountConsentSchema = z.discriminatedUnion('use'
   z.strictObject({ use: z.literal(false), expectedRevision }),
 ]);
 
-const codexKey = {
+const CodexSaveSchema = z.strictObject({
   provider: z.literal(CODEX_API_KEY_PROVIDER_ID),
   apiKey: z.string().trim().min(1),
-  expectedRevision,
-};
-const CodexSaveSchema = z.discriminatedUnion('intent', [
-  z.strictObject({ ...codexKey, intent: z.literal('store-only') }),
-  z.strictObject({
-    ...codexKey,
-    intent: z.literal('store-and-activate'),
-    confirmation: activationConfirmation,
-  }),
-]);
+  expectedKeyRevision: expectedRevision,
+});
 
-// Dispatch before parsing consent. Other providers keep their existing stripping
+// Dispatch before validating the key revision. Other providers keep their existing stripping
 // and validation behavior. Invalid Codex commands cannot fall through to it.
 function keyCommand<Native extends z.ZodType, Other extends z.ZodType>(
   field: 'provider' | 'providerId',
@@ -174,8 +166,7 @@ export const AuthDeleteStoredKeySchema = keyCommand(
   'providerId',
   z.strictObject({
     providerId: z.literal(CODEX_API_KEY_PROVIDER_ID),
-    expectedRevision,
-    confirmation: z.enum(['C', 'D', 'I']),
+    expectedKeyRevision: expectedRevision,
   }),
   OtherDeleteSchema,
 );

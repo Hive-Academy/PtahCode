@@ -1,5 +1,5 @@
 ---
-status: backlog
+status: done
 type: refactoring
 title: Move synchronous SQLite reads off the Electron main thread
 description: >-

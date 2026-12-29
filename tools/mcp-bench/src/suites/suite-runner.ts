@@ -166,8 +166,10 @@ export interface ToolSuiteDefinition<Q extends { readonly id: string }> {
 }
 
 export interface NativeOutcome {
-  readonly result: NativeResult;
-  readonly answer: Answer;
+  readonly commands: number;
+  readonly latencyMs: number;
+  readonly error: string | null;
+  readonly answer?: Answer;
   readonly tokens: number;
 }
 
@@ -218,15 +220,22 @@ export async function runNativeBaselines<Q extends { readonly id: string }>(
       `[native] ${definition.id} ${native.id}: ${definition.questions.length} questions`,
     );
     for (const question of definition.questions) {
-      const result = await native.run(question);
-      const answer = native.mapAnswer
-        ? native.mapAnswer(result.answer, question)
-        : result.answer;
-      const perQuestion = outcomes.get(question.id) ?? new Map();
+      const { answer, commands, latencyMs, error, resultText } =
+        await native.run(question);
+      // Keep raw output local to this iteration. Outcomes live for the entire run.
+      const perQuestion =
+        outcomes.get(question.id) ?? new Map<string, NativeOutcome>();
       perQuestion.set(native.id, {
-        result,
-        answer: result.error === null ? answer : ERRORED_ANSWER,
-        tokens: resultTokens(result.resultText),
+        commands,
+        latencyMs,
+        error,
+        tokens: resultTokens(resultText),
+        ...(native.scored && {
+          answer:
+            error === null
+              ? (native.mapAnswer?.(answer, question) ?? answer)
+              : ERRORED_ANSWER,
+        }),
       });
       outcomes.set(question.id, perQuestion);
     }
@@ -365,14 +374,12 @@ function nativeMetrics<Q>(
   const quality = native.scored
     ? qualityMetrics(
         outcomes.map(({ outcome, truth }) => ({
-          answer: outcome.answer,
+          answer: outcome.answer ?? ERRORED_ANSWER,
           truth,
         })),
       )
     : {};
-  const errored = outcomes.filter(
-    ({ outcome }) => outcome.result.error !== null,
-  );
+  const errored = outcomes.filter(({ outcome }) => outcome.error !== null);
   return {
     ...quality,
     result_tokens_p50: median(outcomes.map(({ outcome }) => outcome.tokens)),
@@ -380,16 +387,12 @@ function nativeMetrics<Q>(
       outcomes.length === 0
         ? null
         : round(
-            outcomes.reduce(
-              (sum, { outcome }) => sum + outcome.result.commands,
-              0,
-            ) / outcomes.length,
+            outcomes.reduce((sum, { outcome }) => sum + outcome.commands, 0) /
+              outcomes.length,
           ),
-    latency_ms_p50: median(
-      outcomes.map(({ outcome }) => outcome.result.latencyMs),
-    ),
+    latency_ms_p50: median(outcomes.map(({ outcome }) => outcome.latencyMs)),
     latency_ms_p95: percentile95(
-      outcomes.map(({ outcome }) => outcome.result.latencyMs),
+      outcomes.map(({ outcome }) => outcome.latencyMs),
     ),
     error_rate:
       outcomes.length === 0 ? null : round(errored.length / outcomes.length),
@@ -514,8 +517,8 @@ function listFailures<Q extends { readonly id: string }>(
     for (const native of definition.natives) {
       if (failures.length >= MAX_LISTED_FAILURES) break;
       const outcome = record.natives.get(native.id);
-      if (outcome === undefined || outcome.result.error === null) continue;
-      const errorKey = `${native.id}\u0000${outcome.result.error}`;
+      if (outcome === undefined || outcome.error === null) continue;
+      const errorKey = `${native.id}\u0000${outcome.error}`;
       if (listedNativeErrors.has(errorKey)) continue;
       listedNativeErrors.add(errorKey);
       failures.push({
@@ -523,7 +526,7 @@ function listFailures<Q extends { readonly id: string }>(
         expected: record.truth.abstain
           ? ['(abstain)']
           : record.truth.items.slice(0, LISTED_ITEMS),
-        got: [`native ${native.id} error: ${outcome.result.error}`],
+        got: [`native ${native.id} error: ${outcome.error}`],
       });
     }
   }

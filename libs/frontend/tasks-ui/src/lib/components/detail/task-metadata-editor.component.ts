@@ -100,7 +100,7 @@ import {
                 <span class="truncate">{{ label }}</span>
                 <button
                   type="button"
-                  class="opacity-60 hover:opacity-100 shrink-0"
+                  class="opacity-60 hover:opacity-100 shrink-0 compact:flex compact:min-h-11 compact:min-w-11 compact:items-center compact:justify-center"
                   data-testid="task-editor-label-remove"
                   [disabled]="busy()"
                   [attr.aria-label]="'Remove label ' + label"

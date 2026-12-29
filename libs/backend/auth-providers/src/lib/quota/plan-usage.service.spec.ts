@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { runFallbackUsage, type FallbackProcess } from './readers/fallback-usage.runner';
+import { FRESHNESS_MS } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
@@ -37,6 +38,7 @@ import { readAntigravityCliUsage, resetAntigravityCliUsageForTests } from './rea
 import { parseAntigravityUsageTsv } from './readers/antigravity-usage.parser';
 import { ANTIGRAVITY_USAGE_FIXTURE } from './readers/antigravity-usage.fixture';
 import { mapClaudePlanUsage } from './readers/claude-plan-usage.reader';
+import * as grokPlanUsageReader from './readers/grok-plan-usage.reader';
 
 const T0 = Date.UTC(2026, 9, 4, 12, 0, 0);
 const SECRET = 'sk-plan-usage-secret-123';
@@ -779,6 +781,48 @@ describe('PlanUsageService', () => {
       return reader;
     };
 
+    describe('Grok account read through the real reader', () => {
+      function grokAccountWithOutput(output: { status: string }) {
+        const h = harness();
+        const ownerRef = quotaOwnerRefFromKey(accountOwnerKey('grok', 'account'));
+        const run = {
+          pid: 1,
+          result: Promise.resolve(JSON.stringify(output)),
+          closed: Promise.resolve(),
+          exited: () => true,
+          kill: () => undefined,
+        };
+        const logger = createMockLogger() as unknown as Logger;
+        const reader = grokPlanUsageReader.createGrokPlanUsageReader(logger, () => T0, {
+          runner: () => run,
+          treeKill: async () => undefined,
+          resolveExecutable: () => '/usr/bin/grok',
+          tempDir: { create: () => '/tmp/grok-signed-out', remove: async () => undefined },
+        });
+        const readers = h.service as unknown as { readers: Record<string, jest.Mock> };
+        readers.readers.grok = jest.fn(reader);
+        return h.service.getOwnerSnapshot({ providerId: 'grok', ownerRef });
+      }
+
+      it('shows a signed-out Grok account as no usage source, with the sign-in reason', async () => {
+        const snapshot = await grokAccountWithOutput({ status: 'login-required' });
+
+        expect(snapshot).toMatchObject({
+          status: 'no-usage-source',
+          statusReason: 'cli-not-signed-in',
+        });
+      });
+
+      it('keeps a failed Grok read as service-unavailable', async () => {
+        const snapshot = await grokAccountWithOutput({ status: 'rate-limited' });
+
+        expect(snapshot).toMatchObject({
+          status: 'service-unavailable',
+          statusReason: 'cli-exit-error',
+        });
+      });
+    });
+
     it.each(['opencode-go', 'grok'] as const)(
       '%s combines account windows and local usage when either source fails',
       async (providerId) => {
@@ -980,14 +1024,30 @@ describe('PlanUsageService', () => {
       const localReader = jest.fn(async () => ({
         status: 'available', windowSetEstablished: false, windows: [], localUsage,
       }));
-      (h.service as unknown as { localReaders: Record<string, jest.Mock> }).localReaders.grok = localReader;
+      const weekly = {
+        key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080,
+        used: { kind: 'percent', percent: 67.1 }, usedSource: 'provider-api',
+        usedObservedAt: T0, observedAt: T0,
+      };
+      const accountReader = jest.fn(async () => ({
+        status: 'available', fetchedAt: T0, windowSetEstablished: true, windows: [weekly],
+      }));
+      const services = h.service as unknown as {
+        localReaders: Record<string, jest.Mock>;
+        readers: Record<string, jest.Mock>;
+      };
+      services.localReaders.grok = localReader;
+      services.readers.grok = accountReader;
 
+      // The account plan limit comes from `grok usage --json`; the session
+      // totals stay local and need a Ptah-started session.
       await expect(h.service.getOwnerSnapshot(target)).resolves.toMatchObject({
-        owner: ownerRef, status: 'no-usage-source', windows: [],
+        owner: ownerRef, status: 'available', windows: [expect.objectContaining({ key: 'weekly' })],
       });
+      expect(accountReader).toHaveBeenCalled();
       expect(localReader).not.toHaveBeenCalled();
       await expect(h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session1' })).resolves.toMatchObject({
-        owner: ownerRef, windows: [], localUsage,
+        owner: ownerRef, windows: [expect.objectContaining({ key: 'weekly' })], localUsage,
       });
     });
 
@@ -1636,6 +1696,155 @@ describe('PlanUsageService', () => {
       expect((await next).staleSince).toBeUndefined();
     });
 
+    it('lets a read started by a background caller finish after its wait ends', async () => {
+      const h = harness();
+      const gate = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(gate.promise);
+      const controller = new AbortController();
+      const pending = h.service.getOwnerSnapshot(codexTarget(), {
+        signal: controller.signal, background: true,
+      });
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(h.getAccountUsage.mock.calls[0][0]?.signal?.aborted).toBe(false);
+
+      gate.resolve(codexAvailable(h.time()));
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'available' });
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(1);
+    });
+
+    it('serves a background caller the saved reading at once and refreshes it with one read', async () => {
+      const h = harness();
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.advance(FRESHNESS_MS);
+      const gate = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(gate.promise);
+
+      for (let call = 0; call < 2; call += 1) {
+        await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+          .resolves.toMatchObject({ status: 'available' });
+      }
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(2);
+      gate.resolve(codexAvailable(h.time()));
+      await expect(h.service.getOwnerSnapshot(codexTarget())).resolves.toMatchObject({ status: 'available' });
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['an older reading', FRESHNESS_MS + 1, { background: true }],
+      ['a caller that did not ask for it', PLAN_USAGE_CACHE_TTL_MS + 1, {}],
+      ['a refresh', PLAN_USAGE_CACHE_TTL_MS + 1, { background: true, refresh: true }],
+    ])('waits for a new read for %s', async (_case, age, options) => {
+      const h = harness();
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.advance(age);
+      const gate = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(gate.promise);
+      let settled = false;
+      const pending = h.service.getOwnerSnapshot(codexTarget(), options).then((value) => { settled = true; return value; });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      gate.resolve(codexAvailable(h.time()));
+      await expect(pending).resolves.toMatchObject({ status: 'available' });
+    });
+
+    it('stops serving the saved reading once a background read has failed', async () => {
+      const h = harness();
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.advance(PLAN_USAGE_CACHE_TTL_MS + 1);
+      h.getAccountUsage.mockRejectedValue(new Error('signed out'));
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'available' });
+      await new Promise((resolve) => setImmediate(resolve));
+
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'stale' });
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(3);
+    });
+
+    it('measures the age of a saved reading from the time the provider was read', async () => {
+      const h = harness();
+      h.getAccountUsage.mockResolvedValueOnce(codexAvailable(h.time() - FRESHNESS_MS));
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.advance(PLAN_USAGE_CACHE_TTL_MS + 1);
+      h.getAccountUsage.mockRejectedValueOnce(new Error('offline'));
+
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'stale' });
+    });
+
+    it.each([
+      ['a refresh failed', 0, true],
+      ['the provider was read more than 15 minutes ago', FRESHNESS_MS + 1, false],
+    ])('does not serve a just-saved reading to a background caller when %s', async (_case, age, failRefresh) => {
+      const h = harness();
+      h.getAccountUsage.mockResolvedValueOnce(codexAvailable(h.time() - age));
+      await h.service.getOwnerSnapshot(codexTarget());
+      h.getAccountUsage.mockRejectedValue(new Error('signed out'));
+      if (failRefresh) await h.service.getOwnerSnapshot(codexTarget(), { refresh: true });
+
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'stale' });
+    });
+
+    it.each([
+      ['a saved reading', true],
+      ['an empty cache', false],
+    ])('keeps the mark of a newer failure when an older read succeeds after it, with %s', async (_case, saved) => {
+      const h = harness();
+      if (saved) await h.service.getOwnerSnapshot(codexTarget());
+      const slow = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(slow.promise);
+      const older = h.service.getOwnerSnapshot(codexTarget(), { refresh: true });
+      h.getAccountUsage.mockRejectedValue(new Error('signed out'));
+      await h.service.getOwnerSnapshot(codexTarget(), { refresh: true, allowCliFallback: true });
+      slow.resolve(codexAvailable(h.time()));
+      await older;
+
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'stale' });
+      h.getAccountUsage.mockResolvedValue(codexAvailable(h.time()));
+      await h.service.getOwnerSnapshot(codexTarget(), { refresh: true });
+      h.getAccountUsage.mockClear();
+      await expect(h.service.getOwnerSnapshot(codexTarget(), { background: true }))
+        .resolves.toMatchObject({ status: 'available' });
+      expect(h.getAccountUsage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['stale when a newer read failed', true, 'stale'],
+      ['available when a newer read succeeded', false, 'available'],
+    ])('gives a background caller that joined a slow read %s', async (_case, fails, status) => {
+      const h = harness();
+      const slow = deferred<CodexAccountUsageResult>();
+      h.getAccountUsage.mockReturnValueOnce(slow.promise);
+      const cli = { background: true, allowCliFallback: true };
+      const first = h.service.getOwnerSnapshot(codexTarget(), cli);
+      const card = h.service.getOwnerSnapshot(codexTarget(), { allowCliFallback: true });
+      if (fails) h.getAccountUsage.mockRejectedValueOnce(new Error('signed out'));
+      await h.service.getOwnerSnapshot(codexTarget(), { refresh: true });
+      const joined = fails ? h.service.getOwnerSnapshot(codexTarget(), cli) : first;
+      slow.resolve(codexAvailable(h.time()));
+
+      await expect(first).resolves.toMatchObject({ status });
+      await expect(joined).resolves.toMatchObject({ status });
+      await expect(card).resolves.toMatchObject({ status: 'available' });
+      expect(h.getAccountUsage).toHaveBeenCalledTimes(2);
+    });
+
+    it('still cancels a background refresh when its caller leaves', async () => {
+      const h = harness();
+      h.getAccountUsage.mockReturnValueOnce(deferred<CodexAccountUsageResult>().promise);
+      const controller = new AbortController();
+      const pending = h.service.getOwnerSnapshot(codexTarget(), {
+        signal: controller.signal, background: true, refresh: true,
+      });
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(h.getAccountUsage.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    });
+
     it('rejects at once for an already-aborted signal without reading', async () => {
       const h = harness();
       await expect(
@@ -1911,6 +2120,17 @@ describe('service disposal of fallback runs', () => {
     expect(killTree).toHaveBeenCalled();
     expect(kill).toHaveBeenCalled();
     await pending;
+  });
+
+  it('ends the live Grok usage runs', async () => {
+    const h = harness();
+    const dispose = jest.spyOn(grokPlanUsageReader, 'disposeGrokPlanUsageRuns');
+    try {
+      await h.service.dispose();
+      expect(dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose.mockRestore();
+    }
   });
 });
 

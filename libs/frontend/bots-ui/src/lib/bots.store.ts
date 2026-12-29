@@ -1,5 +1,9 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  RpcResult,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   BotEditableSchema,
   type BotAvatarGetResult,
@@ -94,6 +98,7 @@ function asDraft(record: BotRecord): BotDraft {
 export class BotsStore {
   private readonly client = inject(BotsClient);
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly vscode = inject(VSCodeService);
   private readonly _list = signal<BotsListResult | null>(null);
   private readonly _selected = signal<BotRecord | null>(null);
   private readonly _draft = signal<BotDraft | null>(null);
@@ -151,6 +156,21 @@ export class BotsStore {
   public readonly avatarCacheBytes = this.avatarCache.bytes;
   public readonly avatarUpload = this._upload.asReadonly();
   public readonly workspaceRoots = this._roots.asReadonly();
+  /**
+   * Create and update are host-only. A remote client (phone) can still list,
+   * enable, archive and delete, so the UI hides create and edit controls and
+   * never sends a call that the host refuses.
+   */
+  public readonly canCreate = computed(() =>
+    this.vscode.isAvailableRemotely('bots:create'),
+  );
+  public readonly canUpdate = computed(() =>
+    this.vscode.isAvailableRemotely('bots:update'),
+  );
+  /** Whether this client can save the current draft: update for a saved bot, create for a new one. */
+  public readonly canSave = computed(() =>
+    this._selected() ? this.canUpdate() : this.canCreate(),
+  );
   public readonly requiresCreateScope = computed(
     () => this._roots().length > 1,
   );
@@ -315,11 +335,12 @@ export class BotsStore {
   public async save(): Promise<void> {
     const draft = this._draft();
     if (!draft || this.readonly() || this._conflict()) return;
+    const selected = this._selected();
+    if (!this.canSave()) return;
     if (this.validation().length) {
       this._saveState.set('error');
       return;
     }
-    const selected = this._selected();
     await this.write(
       () =>
         selected
@@ -353,7 +374,8 @@ export class BotsStore {
   }
   public async resubmitConflict(): Promise<void> {
     const conflict = this._conflict();
-    if (!conflict || !this._draft() || this.readonly()) return;
+    if (!conflict || !this._draft() || this.readonly() || !this.canSave())
+      return;
     this._draft.update((d) =>
       d
         ? {

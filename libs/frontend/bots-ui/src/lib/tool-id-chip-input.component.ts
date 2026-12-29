@@ -26,19 +26,22 @@ let toolInputId = 0;
     >
       @for (id of displayIds(); track id) {
         <span
-          class="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs"
+          class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-1 text-xs"
           [style.background]="'var(--surface-2)'"
         >
-          {{ id }}
+          <span class="min-w-0 truncate compact:max-w-40" [attr.title]="id">{{
+            id
+          }}</span>
           @if (catalogLoaded() && !knownIds().includes(id)) {
-            <span>(unresolved)</span>
+            <span>&#32;(unresolved)</span>
           }
           @if (overlapIds().includes(id)) {
-            <span>in both lists</span>
+            <span>&#32;in both lists</span>
           }
           <button
             #removeButton
             type="button"
+            class="compact:flex compact:min-h-11 compact:min-w-11 compact:items-center compact:justify-center"
             [disabled]="readonly()"
             [attr.aria-label]="'Remove tool ' + id"
             [attr.aria-describedby]="
@@ -66,6 +69,7 @@ let toolInputId = 0;
     </ptah-field>
     <button
       type="button"
+      class="compact:min-h-11 compact:px-3"
       [disabled]="readonly() || !draft().trim()"
       (click)="add()"
     >
