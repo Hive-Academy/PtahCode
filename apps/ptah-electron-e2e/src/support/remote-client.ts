@@ -108,7 +108,9 @@ function writeSeededSession(
 ): string {
   const id = randomUUID();
   const timestamp = (seconds: number): string =>
-    new Date(Date.now() - (index + 1) * 3_600_000 + seconds * 1000).toISOString();
+    new Date(
+      Date.now() - (index + 1) * 3_600_000 + seconds * 1000,
+    ).toISOString();
 
   let parentUuid: string | null = null;
   const lines: string[] = [];
@@ -158,7 +160,10 @@ function writeSeededSession(
   };
 
   push('user', { role: 'user', content: title }, 0);
-  assistant([{ type: 'text', text: `I will look at \`${longFile}\` first.` }], 2);
+  assistant(
+    [{ type: 'text', text: `I will look at \`${longFile}\` first.` }],
+    2,
+  );
   assistant(
     [
       {
@@ -234,8 +239,15 @@ export function seedWorkspace(): SeededRemoteWorkspace {
     repo.write('README.md', '# Acme storefront\n');
     repo.write('src/index.ts', 'console.log("hello");\n');
     repo.git('add', '-A');
-    repo.git('commit', '-m', 'feat: initial storefront with checkout and payment method selector');
-    repo.git('branch', 'feature/very-long-branch-name-for-checkout-redesign-2026');
+    repo.git(
+      'commit',
+      '-m',
+      'feat: initial storefront with checkout and payment method selector',
+    );
+    repo.git(
+      'branch',
+      'feature/very-long-branch-name-for-checkout-redesign-2026',
+    );
     repo.write(
       longFile,
       'export const a = 10;\nexport const b = 2;\nexport const reallyLongIdentifierNameForTheSelectedPaymentMethod = "card_visa_debit_international";\n',
@@ -245,7 +257,12 @@ export function seedWorkspace(): SeededRemoteWorkspace {
     repo.git('add', 'src/index.ts');
 
     const workspaceRoot = path.resolve(repo.root);
-    const sessionsDir = path.join(home, '.claude', 'projects', escapeWorkspacePath(workspaceRoot));
+    const sessionsDir = path.join(
+      home,
+      '.claude',
+      'projects',
+      escapeWorkspacePath(workspaceRoot),
+    );
     fs.mkdirSync(sessionsDir, { recursive: true });
 
     const sessionIds = SEEDED_SESSION_TITLES.map((title, index) =>
@@ -288,6 +305,7 @@ export function seedWorkspace(): SeededRemoteWorkspace {
  */
 export async function launchIsolated(
   seed: SeededRemoteWorkspace,
+  extraEnv: Record<string, string> = {},
 ): Promise<IsolatedElectronContext> {
   const entry = resolveElectronEntry();
   if (!fs.existsSync(entry)) {
@@ -306,7 +324,12 @@ export async function launchIsolated(
   for (const key of Object.keys(env)) {
     if (key.startsWith('PTAH_')) delete env[key];
   }
-  for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GROK_HOME', 'KIMI_CODE_HOME']) {
+  for (const key of [
+    'CLAUDE_CONFIG_DIR',
+    'CODEX_HOME',
+    'GROK_HOME',
+    'KIMI_CODE_HOME',
+  ]) {
     delete env[key];
   }
 
@@ -321,6 +344,7 @@ export async function launchIsolated(
     XDG_DATA_HOME: path.join(seed.home, '.local', 'share'),
     PTAH_DB_PATH: seed.dbPath,
   });
+  Object.assign(env, extraEnv);
 
   // A real window by default: Electron exits at launch under
   // `--ozone-platform=headless` on Linux (TASK_2026_2617 audit). Opt in with
@@ -344,7 +368,10 @@ export async function launchIsolated(
 
   try {
     const win = await app.firstWindow({ timeout: 120_000 });
-    await win.waitForURL((url) => url.pathname.endsWith('/renderer/index.html'), { timeout: 120_000 });
+    await win.waitForURL(
+      (url) => url.pathname.endsWith('/renderer/index.html'),
+      { timeout: 120_000 },
+    );
     await win.waitForSelector('ptah-electron-shell', { timeout: 120_000 });
     return { app, win };
   } catch (error) {
@@ -614,23 +641,24 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
       : document.querySelector('[data-shell-surface]');
     const hostEl = configHost ?? routedHost;
     const hostRect = hostEl?.getBoundingClientRect();
-    const mainHost: MainHostMeasurement = hostEl && hostRect
-      ? {
-          found: true,
-          selector: configHost
-            ? '[data-test="configuration-surface-host"]'
-            : '[data-shell-surface]',
-          left: Math.round(hostRect.left),
-          right: Math.round(hostRect.right),
-          width: Math.round(hostRect.width),
-        }
-      : {
-          found: false,
-          selector: '[data-test="configuration-surface-host"]',
-          left: 0,
-          right: 0,
-          width: 0,
-        };
+    const mainHost: MainHostMeasurement =
+      hostEl && hostRect
+        ? {
+            found: true,
+            selector: configHost
+              ? '[data-test="configuration-surface-host"]'
+              : '[data-shell-surface]',
+            left: Math.round(hostRect.left),
+            right: Math.round(hostRect.right),
+            width: Math.round(hostRect.width),
+          }
+        : {
+            found: false,
+            selector: '[data-test="configuration-surface-host"]',
+            left: 0,
+            right: 0,
+            width: 0,
+          };
 
     const small = controls.filter((el) => {
       const rect = el.getBoundingClientRect();
@@ -644,7 +672,8 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
       const cy = rect.y + rect.height / 2;
       const scroll = inLegitimateScroller(el);
       if (cx > vw || cx < 0) {
-        if (!scroll) unreachable.push(`${describe(el)} offscreen x=${Math.round(cx)}`);
+        if (!scroll)
+          unreachable.push(`${describe(el)} offscreen x=${Math.round(cx)}`);
         continue;
       }
       if (cy > vh || cy < 0) continue;
@@ -657,10 +686,7 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
       ) {
         const style = getComputedStyle(p);
         const pr = p.getBoundingClientRect();
-        if (
-          style.overflowX !== 'visible' &&
-          (cx > pr.right || cx < pr.left)
-        ) {
+        if (style.overflowX !== 'visible' && (cx > pr.right || cx < pr.left)) {
           clip = p;
           break;
         }
@@ -679,7 +705,9 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
 
     const hover = [...document.body.querySelectorAll('*')].filter((el) => {
       const cls = typeof el.className === 'string' ? el.className : '';
-      if (!/(group-hover|peer-hover|hover:opacity-100|hover:visible)/.test(cls)) {
+      if (
+        !/(group-hover|peer-hover|hover:opacity-100|hover:visible)/.test(cls)
+      ) {
         return false;
       }
       if (!/(^|\s)(opacity-0|invisible|hidden)(\s|$)/.test(cls)) return false;

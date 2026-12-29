@@ -13,6 +13,7 @@ import {
   type Logger,
 } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { BOTS_TOKENS, type BotConversationService } from '@ptah-extension/bots';
 import {
   PERSISTENCE_TOKENS,
   type SqliteIntegrityService,
@@ -242,6 +243,7 @@ export function createHeavyServicesBooter(
   // every registered workspace folder and follows folder changes itself. Set
   // synchronously so two roots booting at once cannot both start it.
   let taskEndHookClaimed = false;
+  let botConversationReconciled = false;
 
   const bootHeavyServicesOnce = async (
     workspaceRoot: string | undefined,
@@ -293,6 +295,26 @@ export function createHeavyServicesBooter(
     if (thoth.sqliteConnection?.isOpen) {
       refs.walCheckpointScheduler =
         startWalCheckpointsAfterMigrations(container);
+    }
+    if (
+      !botConversationReconciled &&
+      !signal.aborted &&
+      thoth.sqliteConnection?.isOpen &&
+      container.isRegistered(BOTS_TOKENS.CONVERSATION, true)
+    ) {
+      botConversationReconciled = true;
+      try {
+        await container
+          .resolve<BotConversationService>(BOTS_TOKENS.CONVERSATION)
+          .reconcile();
+      } catch (reconcileError: unknown) {
+        console.warn(
+          '[Ptah Electron] Bot conversation reconcile failed (non-fatal):',
+          reconcileError instanceof Error
+            ? reconcileError.message
+            : String(reconcileError),
+        );
+      }
     }
     // Background usage import in its own utility process (TASK_2026_2422). It
     // writes sessions.sqlite, not ptah.sqlite, so it is not gated on the

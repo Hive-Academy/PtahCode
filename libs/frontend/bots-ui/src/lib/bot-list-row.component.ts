@@ -8,11 +8,16 @@ import {
   signal,
 } from '@angular/core';
 import type { BotSummary, BotsListResult } from '@ptah-extension/shared';
-import { PtahBadgeDirective, PtahStatusComponent } from '@ptah-extension/ui';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahStatusComponent,
+} from '@ptah-extension/ui';
 import {
   Bot,
   Code,
   LucideAngularModule,
+  MessageSquare,
   Shield,
   Sparkles,
   Wrench,
@@ -23,7 +28,12 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
 @Component({
   selector: 'ptah-bot-list-row',
   standalone: true,
-  imports: [PtahBadgeDirective, PtahStatusComponent, LucideAngularModule],
+  imports: [
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahStatusComponent,
+    LucideAngularModule,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (unreadable(); as item) {
@@ -44,43 +54,60 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
         }
       </div>
     } @else if (bot(); as item) {
-      <button
-        type="button"
-        class="bot-row"
-        [attr.aria-label]="accessibleName()"
-        [attr.title]="accessibleName()"
-        [attr.aria-current]="selected() ? 'true' : null"
-        (click)="selectedBot.emit(item.id)"
-      >
-        <span class="avatar" aria-hidden="true">
-          @if (imageUrl(); as url) {
-            <img
-              [src]="url"
-              alt=""
-              width="32"
-              height="32"
-              (error)="imageFailed.set(true)"
-            />
-          } @else {
-            <lucide-icon [img]="avatarIcon()" [size]="24" />
+      <div class="row-shell">
+        <button
+          type="button"
+          class="bot-row"
+          [attr.aria-label]="accessibleName()"
+          [attr.title]="accessibleName()"
+          [attr.aria-current]="selected() ? 'true' : null"
+          (click)="selectedBot.emit(item.id)"
+        >
+          <span class="avatar" aria-hidden="true">
+            @if (imageUrl(); as url) {
+              <img
+                [src]="url"
+                alt=""
+                width="32"
+                height="32"
+                (error)="imageFailed.set(true)"
+              />
+            } @else {
+              <lucide-icon [img]="avatarIcon()" [size]="24" />
+            }
+          </span>
+          <span class="name">{{ item.name }}</span>
+          <ptah-status
+            [status]="status() === 'enabled' ? 'online' : 'pending'"
+            [label]="statusLabel()"
+          />
+          @if (item.description) {
+            <span class="description">{{ item.description }}</span>
           }
-        </span>
-        <span class="name">{{ item.name }}</span>
-        <ptah-status
-          [status]="status() === 'enabled' ? 'online' : 'pending'"
-          [label]="statusLabel()"
-        />
-        @if (item.description) {
-          <span class="description">{{ item.description }}</span>
+          <span class="metadata">
+            <span ptahBadge>{{
+              item.scope.kind === 'user' ? 'User' : 'Workspace'
+            }}</span>
+            <span class="font-mono">{{ runtimeLabel() }}</span>
+            <span>{{ lastEdit() }}</span>
+          </span>
+        </button>
+        @if (canTalk()) {
+          <button
+            type="button"
+            ptahButton
+            variant="ghost"
+            size="xs"
+            class="talk-btn"
+            data-testid="row-talk-to-bot"
+            [attr.aria-label]="talkAccessibleName()"
+            (click)="talkToBot.emit(item.id)"
+          >
+            <lucide-icon [img]="talkIcon" [size]="14" aria-hidden="true" />
+            Talk to bot
+          </button>
         }
-        <span class="metadata">
-          <span ptahBadge>{{
-            item.scope.kind === 'user' ? 'User' : 'Workspace'
-          }}</span>
-          <span class="font-mono">{{ runtimeLabel() }}</span>
-          <span>{{ lastEdit() }}</span>
-        </span>
-      </button>
+      </div>
       @if (avatarFailed()) {
         <p class="px-3 text-xs">{{ avatarError() }}</p>
         <button
@@ -98,17 +125,26 @@ import { avatarErrorMessage, botErrorMessage } from './bot-error-messages';
       :host {
         display: block;
       }
+      .row-shell {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
       .bot-row {
         display: grid;
         grid-template-columns: 32px minmax(0, 1fr) auto;
         gap: 4px 8px;
-        width: 100%;
+        flex: 1 1 auto;
+        min-width: 0;
         text-align: left;
         padding: 10px 12px;
         border: 1px solid transparent;
         border-radius: var(--glass-radius-inner, 8px);
         background: transparent;
         position: relative;
+      }
+      .talk-btn {
+        flex-shrink: 0;
       }
       .bot-row:hover {
         background: var(--surface-1);
@@ -182,11 +218,17 @@ export class BotListRowComponent implements OnChanges {
   >(null);
   public readonly avatar = input<AvatarState | null>(null);
   public readonly selected = input(false);
+  public readonly executionAvailable = input(false);
   /** Parent supplies the same localized relative edit text used in the accessible name. */
   public readonly lastEdit = input('');
   public readonly selectedBot = output<string>();
+  public readonly talkToBot = output<string>();
   public readonly avatarNeeded = output<string>();
   public readonly avatarRetry = output<string>();
+  protected readonly talkIcon = MessageSquare;
+  protected readonly canTalk = computed(
+    () => this.executionAvailable() && this.status() === 'enabled',
+  );
   protected diagnosticMessage(code: string): string {
     const message = botErrorMessage(code);
     return message === botErrorMessage()
@@ -231,6 +273,10 @@ export class BotListRowComponent implements OnChanges {
           .filter((part) => part.trim().length > 0)
           .join(', ')
       : '';
+  });
+  public readonly talkAccessibleName = computed(() => {
+    const bot = this.bot();
+    return bot ? `Talk to bot - ${bot.name}` : '';
   });
   protected readonly avatarIcon = computed(() => {
     const avatar = this.bot()?.avatar;

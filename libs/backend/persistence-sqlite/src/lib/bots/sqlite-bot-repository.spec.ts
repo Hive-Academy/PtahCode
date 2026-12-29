@@ -849,6 +849,29 @@ describe('SqliteBotRepository', () => {
     });
   });
 
+  describe('isTombstoned', () => {
+    it('returns true only for deleted bots and false for active, archived, or missing bots', () => {
+      const active = definition();
+      const archived = definition({ archivedAt: 500 });
+      const deleted = definition();
+      store.repo.save(active, null);
+      store.repo.save(archived, null);
+      store.repo.save(deleted, null);
+      store.repo.delete(deleted.id, user, 1, {
+        memory: 'keep',
+        history: 'keep',
+      });
+
+      expect(store.repo.isTombstoned(active.id)).toBe(false);
+      expect(store.repo.isTombstoned(archived.id)).toBe(false);
+      expect(store.repo.isTombstoned(deleted.id)).toBe(true);
+      expect(store.repo.isTombstoned(randomUUID())).toBe(false);
+      expect(() => store.repo.isTombstoned('')).toThrow(
+        new BotRepositoryError('invalid', 'Bot repository: invalid'),
+      );
+    });
+  });
+
   describe('delete inTransaction hooks', () => {
     const purge = { memory: 'purge', history: 'purge' } as const;
     function sideRows(): number {
