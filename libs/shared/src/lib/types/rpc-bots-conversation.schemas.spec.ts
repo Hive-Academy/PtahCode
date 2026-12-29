@@ -1,0 +1,375 @@
+import { z } from 'zod';
+import {
+  BOT_PROMPT_MAX_LENGTH,
+  BOT_RUNS_MAX_LIMIT,
+  BOT_TRANSCRIPT_MAX_LIMIT,
+  BOT_TRANSCRIPT_TEXT_MAX_LENGTH,
+  BotConversationSchema,
+  BotResolvedConfigSchema,
+  BotRunPolicySnapshotSchema,
+  BotRunSchema,
+  BotRunStateSchema,
+  BotSessionLinkSchema,
+  BotTranscriptEntrySchema,
+  BotsConversationRpcSchemas,
+  BotsMessageParamsSchema,
+  BotsRolloverResultSchema,
+  BotsRunsParamsSchema,
+  BotsRunsResultSchema,
+  BotsStartParamsSchema,
+  BotsStatusResultSchema,
+  BotsStopResultSchema,
+  BotsTranscriptParamsSchema,
+  BotsTranscriptResultSchema,
+} from './rpc-bots-conversation.schemas';
+
+const botId = 'b4a8bb4a-67e9-4b59-a943-4f5873c40d16';
+const conversationId = '3e401c31-93f8-4f25-88c5-6721f56de7b1';
+const runId = '01955b3c-8f8a-7f2a-9a3b-1a2b3c4d5e6f';
+const linkId = '2d6f49e8-23a1-4b54-9e77-c43f48f5a1e9';
+const successorId = '8f3c5c9c-1f25-44dc-8a2b-98b2c4e1c2e3';
+const clientMessageId = '7a11a5a1-7e52-49d0-94db-36a7a85d0b1c';
+const workspaceRoot = '/workspace/project';
+
+const policy = {
+  mode: 'ask' as const,
+  initialLevel: 'ask' as const,
+  allow: ['Read'],
+  deny: ['Bash'],
+  hostDeny: ['execute_code'],
+};
+
+const config = {
+  schemaVersion: 1 as const,
+  runtime: 'claude-sdk' as const,
+  providerId: 'claude-cli',
+  model: 'claude-sonnet-4-6',
+  effort: 'high',
+  accountLabel: 'user@example.com',
+  skills: [{ id: 'skill-a' }],
+  memoryScope: { kind: 'private' as const },
+  policy,
+};
+
+const activeLink = {
+  id: linkId,
+  ordinal: 1,
+  tabId: 'tab-1',
+  sessionId: 'sdk-session-1',
+  state: 'active' as const,
+  predecessorId: null,
+  successorId: null,
+  failure: null,
+  createdAt: 100,
+  endedAt: null,
+};
+
+const activeRun = {
+  id: runId,
+  sequence: 1,
+  kind: 'message' as const,
+  source: 'ui' as const,
+  state: 'running' as const,
+  prompt: 'Check status',
+  botName: 'Helper',
+  revision: 1,
+  config,
+  steersRunId: null,
+  sessionId: 'sdk-session-1',
+  error: null,
+  queuedAt: 100,
+  startedAt: 101,
+  endedAt: null,
+};
+
+const conversation = {
+  id: conversationId,
+  botId,
+  botName: 'Helper',
+  workspaceRoot,
+  phase: 'working' as const,
+  currentRevision: 1,
+  activeRun,
+  queued: [],
+  activeLink,
+  rolloverPrompt: null,
+  lastRolloverFailure: null,
+};
+
+describe('bot conversation contracts', () => {
+  it('defines all seven conversation RPC DTOs as strict ZodObjects', () => {
+    expect(Object.keys(BotsConversationRpcSchemas)).toEqual([
+      'bots:start',
+      'bots:message',
+      'bots:stop',
+      'bots:status',
+      'bots:rollover',
+      'bots:runs',
+      'bots:transcript',
+    ]);
+    for (const entry of Object.values(BotsConversationRpcSchemas)) {
+      expect(entry.params).toBeInstanceOf(z.ZodObject);
+      expect(entry.result).toBeInstanceOf(z.ZodObject);
+      expect(entry.params.safeParse({ injected: true }).success).toBe(false);
+      expect(entry.result.safeParse({ injected: true }).success).toBe(false);
+    }
+  });
+
+  it.each([
+    'queued',
+    'starting',
+    'running',
+    'completed',
+    'failed',
+    'stopped',
+    'steered',
+    'interrupted',
+    'cancelled',
+  ])('accepts BotRunState %s', (state) => {
+    expect(BotRunStateSchema.parse(state)).toBe(state);
+  });
+
+  it('rejects unknown BotRunState values', () => {
+    expect(BotRunStateSchema.safeParse('pending').success).toBe(false);
+  });
+
+  it('validates BotRunPolicySnapshot, BotResolvedConfig, and BotConversation', () => {
+    expect(BotRunPolicySnapshotSchema.parse(policy)).toEqual(policy);
+    expect(
+      BotRunPolicySnapshotSchema.parse({ ...policy, noTools: true }),
+    ).toEqual({ ...policy, noTools: true });
+    expect(
+      BotRunPolicySnapshotSchema.safeParse({ ...policy, noTools: 'yes' })
+        .success,
+    ).toBe(false);
+    expect(BotResolvedConfigSchema.parse(config)).toEqual(config);
+    expect(BotConversationSchema.parse(conversation)).toEqual(conversation);
+    expect(
+      BotResolvedConfigSchema.safeParse({ ...config, runtime: 'codex' })
+        .success,
+    ).toBe(false);
+    expect(
+      BotResolvedConfigSchema.safeParse({ ...config, schemaVersion: 2 })
+        .success,
+    ).toBe(false);
+    expect(
+      BotConversationSchema.safeParse({
+        ...conversation,
+        rolloverPrompt: { usedTokens: 180_000, limitTokens: 200_000 },
+      }).success,
+    ).toBe(true);
+    expect(
+      BotConversationSchema.safeParse({ ...conversation, extra: 1 }).success,
+    ).toBe(false);
+  });
+
+  it('requires derived nullable successorId on BotSessionLinkSchema', () => {
+    const withSuccessor = {
+      ...activeLink,
+      state: 'superseded' as const,
+      successorId,
+      endedAt: 200,
+    };
+    expect(BotSessionLinkSchema.parse(withSuccessor).successorId).toBe(
+      successorId,
+    );
+    expect(BotSessionLinkSchema.parse(activeLink).successorId).toBeNull();
+    const { successorId: omitted, ...missingSuccessor } = activeLink;
+    expect(omitted).toBeNull();
+    expect(BotSessionLinkSchema.safeParse(missingSuccessor).success).toBe(
+      false,
+    );
+  });
+
+  it('allows null revision and config on queued or cancelled runs and enforces prompt bound', () => {
+    const queuedRun = {
+      ...activeRun,
+      state: 'queued' as const,
+      revision: null,
+      config: null,
+      sessionId: null,
+      startedAt: null,
+    };
+    expect(BotRunSchema.parse(queuedRun)).toEqual(queuedRun);
+    expect(
+      BotRunSchema.safeParse({
+        ...queuedRun,
+        prompt: 'a'.repeat(BOT_PROMPT_MAX_LENGTH),
+      }).success,
+    ).toBe(true);
+    expect(
+      BotRunSchema.safeParse({
+        ...queuedRun,
+        prompt: 'a'.repeat(BOT_PROMPT_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      BotRunSchema.safeParse({
+        ...activeRun,
+        botName: '   ',
+      }).success,
+    ).toBe(false);
+    const { botName: omittedBotName, ...withoutBotName } = activeRun;
+    expect(omittedBotName).toBe('Helper');
+    expect(BotRunSchema.safeParse(withoutBotName).success).toBe(false);
+  });
+
+  it('enforces prompt length, non-blank prompt, and host-owned source on bots:message', () => {
+    const valid = {
+      botId,
+      workspaceRoot,
+      prompt: '  Keep leading and trailing whitespace  ',
+      clientMessageId,
+      mode: 'queue' as const,
+    };
+    expect(BotsMessageParamsSchema.parse(valid)).toEqual(valid);
+    expect(
+      BotsMessageParamsSchema.safeParse({ ...valid, source: 'cli' }).success,
+    ).toBe(false);
+    expect(
+      BotsMessageParamsSchema.safeParse({ ...valid, prompt: '   \n  ' })
+        .success,
+    ).toBe(false);
+    expect(
+      BotsMessageParamsSchema.safeParse({
+        ...valid,
+        prompt: 'x'.repeat(BOT_PROMPT_MAX_LENGTH),
+      }).success,
+    ).toBe(true);
+    expect(
+      BotsMessageParamsSchema.safeParse({
+        ...valid,
+        prompt: 'x'.repeat(BOT_PROMPT_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      BotsMessageParamsSchema.safeParse({
+        ...valid,
+        clientMessageId: 'not-a-uuid',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('enforces limit <= 100 on bots:runs and validates result envelopes', () => {
+    expect(BotsStartParamsSchema.parse({ botId, workspaceRoot })).toEqual({
+      botId,
+      workspaceRoot,
+    });
+    expect(BotsRunsParamsSchema.parse({ botId, workspaceRoot })).toEqual({
+      botId,
+      workspaceRoot,
+    });
+    expect(
+      BotsRunsParamsSchema.parse({
+        botId,
+        workspaceRoot,
+        cursor: 'seq:50',
+        limit: BOT_RUNS_MAX_LIMIT,
+      }),
+    ).toEqual({
+      botId,
+      workspaceRoot,
+      cursor: 'seq:50',
+      limit: BOT_RUNS_MAX_LIMIT,
+    });
+    for (const limit of [0, -1, 1.5, BOT_RUNS_MAX_LIMIT + 1]) {
+      expect(
+        BotsRunsParamsSchema.safeParse({ botId, workspaceRoot, limit }).success,
+      ).toBe(false);
+    }
+    expect(
+      BotsRunsResultSchema.parse({
+        runs: [activeRun],
+        links: [activeLink],
+        nextCursor: null,
+      }).nextCursor,
+    ).toBeNull();
+    expect(
+      BotsStopResultSchema.parse({
+        stoppedRunId: runId,
+        cancelled: [],
+        conversation,
+      }).stoppedRunId,
+    ).toBe(runId);
+    expect(
+      BotsStatusResultSchema.parse({ conversation: null }).conversation,
+    ).toBeNull();
+    expect(
+      BotsRolloverResultSchema.parse({
+        conversation,
+        outcome: 'kept',
+        reason: 'Context is still within threshold',
+      }).outcome,
+    ).toBe('kept');
+  });
+
+  it('validates bots:transcript params, bounded entry text, and strict result envelopes', () => {
+    expect(BotsTranscriptParamsSchema.parse({ botId, workspaceRoot })).toEqual({
+      botId,
+      workspaceRoot,
+    });
+    expect(
+      BotsTranscriptParamsSchema.parse({
+        botId,
+        workspaceRoot,
+        runId,
+        linkId,
+        cursor: '25',
+        limit: BOT_TRANSCRIPT_MAX_LIMIT,
+      }),
+    ).toEqual({
+      botId,
+      workspaceRoot,
+      runId,
+      linkId,
+      cursor: '25',
+      limit: BOT_TRANSCRIPT_MAX_LIMIT,
+    });
+    for (const limit of [0, -1, 1.5, BOT_TRANSCRIPT_MAX_LIMIT + 1]) {
+      expect(
+        BotsTranscriptParamsSchema.safeParse({ botId, workspaceRoot, limit })
+          .success,
+      ).toBe(false);
+    }
+    expect(
+      BotsTranscriptParamsSchema.safeParse({
+        botId,
+        workspaceRoot,
+        runId: 'not-a-uuid',
+      }).success,
+    ).toBe(false);
+
+    const validEntry = {
+      runId,
+      role: 'assistant' as const,
+      text: 'x'.repeat(BOT_TRANSCRIPT_TEXT_MAX_LENGTH),
+      timestamp: 1_700_000_000_000,
+      truncated: true,
+    };
+    expect(BotTranscriptEntrySchema.parse(validEntry).role).toBe('assistant');
+    expect(
+      BotTranscriptEntrySchema.safeParse({
+        ...validEntry,
+        text: 'x'.repeat(BOT_TRANSCRIPT_TEXT_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      BotTranscriptEntrySchema.safeParse({
+        ...validEntry,
+        role: 'tool',
+      }).success,
+    ).toBe(false);
+    expect(
+      BotTranscriptEntrySchema.safeParse({
+        ...validEntry,
+        timestamp: 1_700_000_000_000.5,
+      }).success,
+    ).toBe(false);
+    expect(
+      BotsTranscriptResultSchema.parse({
+        entries: [validEntry],
+        nextCursor: null,
+      }).entries,
+    ).toHaveLength(1);
+  });
+});

@@ -15,7 +15,27 @@
 import {
   isLimitedChildPolicy,
   limitSdkPermissionMode,
+  resolveSdkPermissionMode,
 } from '../permission/sdk-permission-mode';
+import { BOT_HOST_DENIED_TOOLS } from '../permission/bot-host-denied-tools';
+import { createBotRunPolicyGate } from '../permission/bot-run-policy-gate';
+import { parseBotRunPolicySnapshot } from '../permission/bot-run-policy-snapshot';
+import {
+  botPolicyInitialLevel,
+  type BotRunPolicyLookup,
+  type BotRunPolicyLookupIds,
+  type BotRunPolicyProvider,
+} from '../permission/bot-run-policy.provider';
+import {
+  MEMORY_CONTRACT_TOKENS,
+  MemoryOwnershipError,
+  type AdmittedBotAccess,
+  type IMemoryOwnerResolver,
+} from '@ptah-extension/memory-contracts';
+import {
+  sessionBotId,
+  type SessionMetadataStore,
+} from '../session-metadata-store';
 import { injectable, inject } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -86,6 +106,7 @@ import {
   type PhaseKind,
   type PhaseDispatchV1,
   type PhaseSkillV1,
+  type BotRunPolicySnapshot,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
 import {
@@ -1309,6 +1330,35 @@ export function withPhaseDelivery(
   };
 }
 
+export class BotPolicyUnavailableError extends SdkError {
+  readonly code = 'BOT_POLICY_UNAVAILABLE' as const;
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'BotPolicyUnavailableError';
+  }
+}
+
+type ResolvedBotSession =
+  | {
+      readonly isBotSession: false;
+      readonly hasProvider: boolean;
+    }
+  | {
+      readonly isBotSession: true;
+      readonly hasProvider: true;
+      readonly botId: string;
+      readonly runId: string;
+      readonly policy: BotRunPolicySnapshot;
+      readonly getBotLookupIds: () => BotRunPolicyLookupIds;
+    };
+
+function normalizeBotId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 /**
  * Complete query configuration returned by builder
  */
@@ -1317,6 +1367,8 @@ export interface QueryConfig {
   readonly firstCallSections?: FirstCallSections;
   /** Phase denials merged into the built options (builder evidence). */
   readonly toolProfileApplied?: true;
+  /** Initial permission level dictated by the bot policy when active. */
+  readonly botInitialLevel?: 'ask' | 'yolo';
   /** Prompt for SDK: async iterable of user messages */
   prompt: AsyncIterable<SDKUserMessage>;
   /** SDK query options (typed directly as SDK's Options) */
@@ -1509,10 +1561,195 @@ export class SdkQueryOptionsBuilder {
       isOptional: true,
     })
     private readonly unattendedPolicies?: UnattendedSessionPolicyRegistry,
+    @inject(SDK_TOKENS.BOT_RUN_POLICY_PROVIDER, { isOptional: true })
+    private readonly botRunPolicies?: BotRunPolicyProvider,
+    @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly metadataStore?: Pick<SessionMetadataStore, 'get'>,
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, { isOptional: true })
+    private readonly memoryOwnerResolver?: IMemoryOwnerResolver,
     /** Delegate-first edit gate. LAST and optional; without it no gate exists. */
     @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
     private readonly delegateFirst?: DelegateFirstService,
   ) {}
+
+  /**
+   * Resolves the initial permission level dictated by an active bot policy for
+   * this session identity, or `undefined` for an ordinary session. Refuses
+   * fail-closed if the session is marked with `botId` and has no active policy.
+   */
+  async resolveBotInitialLevel(input: {
+    readonly sessionConfig?: AISessionConfig;
+    readonly resumeSessionId?: string;
+    readonly sessionId?: string;
+    readonly sessionIdResolver?: () => string | undefined;
+  }): Promise<'ask' | 'yolo' | undefined> {
+    const botSession = await this.resolveBotSession(input);
+    return botSession.isBotSession
+      ? botPolicyInitialLevel(botSession.policy)
+      : undefined;
+  }
+
+  private async resolveBotSession(input: {
+    readonly sessionConfig?: AISessionConfig;
+    readonly resumeSessionId?: string;
+    readonly sessionId?: string;
+    readonly sessionIdResolver?: () => string | undefined;
+  }): Promise<ResolvedBotSession> {
+    const { sessionConfig, resumeSessionId, sessionId, sessionIdResolver } =
+      input;
+    if (
+      sessionConfig?.botId !== undefined &&
+      normalizeBotId(sessionConfig.botId) === undefined
+    ) {
+      throw new BotPolicyUnavailableError('Invalid botId in sessionConfig');
+    }
+    const configBotId = normalizeBotId(sessionConfig?.botId);
+    const storedMetadata =
+      resumeSessionId && this.metadataStore
+        ? await this.metadataStore.get(resumeSessionId)
+        : null;
+    const storedBotId = sessionBotId(storedMetadata);
+    if (configBotId && storedBotId && configBotId !== storedBotId) {
+      throw new BotPolicyUnavailableError(
+        'Session botId disagrees with stored botId marker',
+      );
+    }
+    const resolvedBotId = configBotId ?? storedBotId;
+    const routingId = sessionConfig?.tabId ?? sessionId;
+    const getBotLookupIds = (): BotRunPolicyLookupIds => ({
+      routingId,
+      sessionId: sessionIdResolver?.() ?? resumeSessionId ?? sessionId,
+    });
+
+    if (!this.botRunPolicies) {
+      if (resolvedBotId) {
+        throw new BotPolicyUnavailableError(
+          'Bot run policy provider is unavailable for bot session',
+        );
+      }
+      return { isBotSession: false, hasProvider: false };
+    }
+
+    let lookup: BotRunPolicyLookup;
+    try {
+      lookup = this.botRunPolicies.lookup(getBotLookupIds());
+    } catch (error: unknown) {
+      lookup = {
+        kind: 'unavailable',
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (
+      !lookup ||
+      typeof lookup !== 'object' ||
+      typeof lookup.kind !== 'string'
+    ) {
+      lookup = {
+        kind: 'unavailable',
+        reason: 'Bot run policy provider returned an invalid lookup result',
+      };
+    }
+
+    switch (lookup.kind) {
+      case 'active': {
+        const policy = parseBotRunPolicySnapshot(lookup.policy);
+        if (!policy) {
+          throw new BotPolicyUnavailableError(
+            'Active bot run policy snapshot is malformed',
+          );
+        }
+        if (resolvedBotId && lookup.botId !== resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            'Active bot run policy botId does not match session botId',
+          );
+        }
+        return {
+          isBotSession: true,
+          hasProvider: true,
+          botId: lookup.botId,
+          runId: lookup.runId,
+          policy,
+          getBotLookupIds,
+        };
+      }
+      case 'refused': {
+        throw new BotPolicyUnavailableError(
+          lookup.reason?.trim()
+            ? `Bot run policy refused: ${lookup.reason}`
+            : 'Bot run policy refused',
+        );
+      }
+      case 'none': {
+        if (resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            'Bot run policy is missing for bot session',
+          );
+        }
+        return { isBotSession: false, hasProvider: true };
+      }
+      case 'unavailable': {
+        if (resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            lookup.reason?.trim()
+              ? `Bot run policy unavailable: ${lookup.reason}`
+              : 'Bot run policy store is unavailable',
+          );
+        }
+        this.logger.warn(
+          '[SdkQueryOptionsBuilder] Bot run policy store unavailable; continuing ordinary session',
+          { reason: lookup.reason },
+        );
+        return { isBotSession: false, hasProvider: true };
+      }
+      default: {
+        if (resolvedBotId) {
+          throw new BotPolicyUnavailableError(
+            'Bot run policy lookup returned an unknown status',
+          );
+        }
+        this.logger.warn(
+          '[SdkQueryOptionsBuilder] Unknown bot run policy lookup status; continuing ordinary session',
+        );
+        return { isBotSession: false, hasProvider: true };
+      }
+    }
+  }
+
+  private resolveBotMemoryAccess(
+    botId: string,
+    memorySessionId: string | undefined,
+    cwd: string | undefined,
+  ): AdmittedBotAccess {
+    if (!memorySessionId || memorySessionId.trim().length === 0) {
+      throw new MemoryOwnershipError(
+        'OWNER_CONTEXT_MISSING',
+        'Bot session has no session identity for memory ownership resolution',
+      );
+    }
+    if (!this.memoryOwnerResolver) {
+      throw new MemoryOwnershipError(
+        'MEMORY_UNAVAILABLE',
+        'Memory owner resolver is not available for bot session',
+      );
+    }
+    const resolution = this.memoryOwnerResolver.resolveForSession(
+      memorySessionId,
+      cwd ?? null,
+    );
+    if (resolution.kind !== 'bot') {
+      throw new MemoryOwnershipError(
+        'PROVENANCE_UNRESOLVED',
+        `Bot session ${memorySessionId} has no admitted memory ownership`,
+      );
+    }
+    if (resolution.access.principalBotId !== botId) {
+      throw new MemoryOwnershipError(
+        'PROVENANCE_UNRESOLVED',
+        `Bot session ${memorySessionId} memory owner does not match botId ${botId}`,
+      );
+    }
+    return resolution.access;
+  }
 
   /**
    * Build complete SDK query configuration
@@ -1574,6 +1811,22 @@ export class SdkQueryOptionsBuilder {
     }
     // A named run starts in the directory its launch was certified for.
     const cwd = named ? named.launch.cwd : sessionConfig.projectPath;
+    const botSession = await this.resolveBotSession({
+      sessionConfig,
+      resumeSessionId,
+      sessionId,
+      sessionIdResolver,
+    });
+    const botMemoryAccess = botSession.isBotSession
+      ? this.resolveBotMemoryAccess(
+          botSession.botId,
+          sessionIdResolver?.() ??
+            resumeSessionId ??
+            sessionConfig?.tabId ??
+            sessionId,
+          cwd,
+        )
+      : undefined;
     const ambientSeed =
       this.ambientEnvSeed ?? new AmbientEnvSeed({}, process.platform);
     // The real per-scope env (#1715, B11), resolved once and used only on
@@ -1714,11 +1967,13 @@ export class SdkQueryOptionsBuilder {
       model,
       fullPrompt ? { outputStyleBody: fullPromptStyleBody } : undefined,
       lengths,
+      botMemoryAccess,
     );
     const queryContext = await this.buildInitialQueryContext(
       initialUserQuery,
       cwd,
       lengths,
+      botMemoryAccess,
     );
     const routingId = sessionConfig?.tabId ?? sessionId;
     const routingSessionId = SessionId.safeParse(routingId);
@@ -1737,15 +1992,25 @@ export class SdkQueryOptionsBuilder {
         { tabId: sessionConfig.tabId },
       );
     }
-    const permissionCallback: CanUseTool =
-      this.permissionHandler.createCallback(
-        routingSessionId ?? undefined,
-        undefined,
-        routingTabId ?? undefined,
-        permissionLevelResolver,
-        sessionConfig?.tabId,
-        sessionIdResolver,
-      );
+    const permissionCallback: CanUseTool = botSession.hasProvider
+      ? this.permissionHandler.createCallback(
+          routingSessionId ?? undefined,
+          undefined,
+          routingTabId ?? undefined,
+          permissionLevelResolver,
+          sessionConfig?.tabId,
+          sessionIdResolver,
+          undefined,
+          botSession.isBotSession,
+        )
+      : this.permissionHandler.createCallback(
+          routingSessionId ?? undefined,
+          undefined,
+          routingTabId ?? undefined,
+          permissionLevelResolver,
+          sessionConfig?.tabId,
+          sessionIdResolver,
+        );
     // A session that asks on the project page loses `AskUserQuestion` (see
     // `disallowedTools` below). The tab stays registered with the permission
     // handler while the query lives, so a call that still arrives is denied.
@@ -1795,8 +2060,26 @@ export class SdkQueryOptionsBuilder {
       cronApprovalGate.canUseTool,
       this.logger,
     );
-    const canUseToolCallback: CanUseTool =
+    const baseCanUseToolCallback: CanUseTool =
       gatewayGate?.canUseTool ?? cronApprovalGate.canUseTool;
+    const botRunPolicyGate = botSession.isBotSession
+      ? createBotRunPolicyGate({
+          provider: this.botRunPolicies,
+          getIds: botSession.getBotLookupIds,
+          next: baseCanUseToolCallback,
+          isBotSession: true,
+          onError: (error, toolName) =>
+            this.logger.warn(
+              '[SdkQueryOptionsBuilder] Bot run policy gate failed; denying the call',
+              {
+                toolName,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            ),
+        })
+      : undefined;
+    const canUseToolCallback: CanUseTool =
+      botRunPolicyGate?.canUseTool ?? baseCanUseToolCallback;
     const hooks = this.createHooks(
       cwd,
       sessionId,
@@ -1934,6 +2217,7 @@ export class SdkQueryOptionsBuilder {
         : undefined;
     const desktopSubagentGate = createDesktopSubagentGate();
     hooks.PreToolUse = [
+      ...(botRunPolicyGate ? [botRunPolicyGate.hookMatcher] : []),
       ...(commandCenter ? [{ hooks: [commandCenter.gate] }] : []),
       { matcher: 'SendMessage', hooks: [budgetMessageGate] },
       { hooks: [pausedToolGate] },
@@ -1962,10 +2246,13 @@ export class SdkQueryOptionsBuilder {
       source: autoCompact.source,
       modelClass,
     });
-    const sessionTools = {
-      type: 'preset' as const,
-      preset: 'claude_code' as const,
-    };
+    const sessionTools =
+      botSession.isBotSession && botSession.policy.noTools === true
+        ? []
+        : {
+            type: 'preset' as const,
+            preset: 'claude_code' as const,
+          };
     // Claude built-ins Ptah does not use stay off unless the user opted in
     // (TASK_2026_853). Read on every build so a settings change applies to
     // the next session; a read failure counts as no opt-ins.
@@ -2002,6 +2289,13 @@ export class SdkQueryOptionsBuilder {
       ...(phaseDisallowedTools ?? []),
       ...(commandCenter ? COMMAND_CENTER_DISALLOWED_TOOLS : []),
       ...(pageQuestions ? ['AskUserQuestion'] : []),
+      ...(botSession.isBotSession
+        ? [
+            ...BOT_HOST_DENIED_TOOLS,
+            ...botSession.policy.hostDeny,
+            ...botSession.policy.deny,
+          ]
+        : []),
     ]);
     // The host env var wins inside the SDK (it inherits `process.env` below);
     // `sdkValue` still follows the setting so clearing the env restores it.
@@ -2078,10 +2372,9 @@ export class SdkQueryOptionsBuilder {
     // own check, before `canUseTool` runs, so a limited child could write a
     // protected settings file without a prompt. `default` hands every call to
     // the permission handler, which already allows the in-root edits.
-    const effectivePermissionMode = limitSdkPermissionMode(
-      permissionMode,
-      limitedChild,
-    );
+    const effectivePermissionMode = botSession.isBotSession
+      ? resolveSdkPermissionMode(botPolicyInitialLevel(botSession.policy))
+      : limitSdkPermissionMode(permissionMode, limitedChild);
     if (limitedChild && named) {
       // A certified launch fixes its setting sources. Fail closed.
       throw new Error(
@@ -2181,6 +2474,7 @@ export class SdkQueryOptionsBuilder {
           abortController.signal,
           phase,
           phaseDisallowedTools,
+          botSession.isBotSession,
         ),
         mcpServersOverride,
       ),
@@ -2277,6 +2571,9 @@ export class SdkQueryOptionsBuilder {
         phaseDisallowedTools.every((tool) => disallowedTools.includes(tool)))
         ? { toolProfileApplied: true as const }
         : {}),
+      ...(botSession.isBotSession
+        ? { botInitialLevel: botPolicyInitialLevel(botSession.policy) }
+        : {}),
       options: {
         abortController,
         cwd,
@@ -2327,7 +2624,9 @@ export class SdkQueryOptionsBuilder {
           gatewayServesPtah(this.mcpGateway, configuredMcpServers),
         ),
         permissionMode: effectivePermissionMode,
-        allowDangerouslySkipPermissions: permissionMode === 'bypassPermissions',
+        allowDangerouslySkipPermissions:
+          !botSession.isBotSession &&
+          effectivePermissionMode === 'bypassPermissions',
         canUseTool:
           delegateFirstHooks?.watchPermission(canUseToolCallback) ??
           canUseToolCallback,
@@ -2829,6 +3128,7 @@ export class SdkQueryOptionsBuilder {
     resolvedModel?: string,
     fullPrompt?: { outputStyleBody?: string },
     lengths: SectionLengths = emptySections(),
+    botMemoryAccess?: AdmittedBotAccess,
   ): Promise<SdkQueryOptions['systemPrompt']> {
     const activeProviderId = getActiveProviderId(effectiveAuthEnv);
 
@@ -2839,13 +3139,18 @@ export class SdkQueryOptionsBuilder {
     }
 
     let sessionStartBlock = '';
-    if (cwd) {
+    if (botMemoryAccess) {
+      sessionStartBlock =
+        await this.memoryPromptInjector.buildBotSessionStartBlock(
+          botMemoryAccess,
+        );
+    } else if (cwd) {
       sessionStartBlock =
         await this.memoryPromptInjector.buildSessionStartBlock(cwd);
     }
     let corpusPrimeBlock = '';
     const corpusName = sessionConfig?.corpusName?.trim();
-    if (corpusName) {
+    if (corpusName && !botMemoryAccess) {
       corpusPrimeBlock =
         await this.memoryPromptInjector.buildCorpusBlock(corpusName);
     }
@@ -2907,10 +3212,13 @@ export class SdkQueryOptionsBuilder {
     query?: string,
     cwd?: string,
     lengths: SectionLengths = emptySections(),
+    botMemoryAccess?: AdmittedBotAccess,
   ): Promise<string | undefined> {
     if (!query?.trim()) return undefined;
     if (query.trimStart().startsWith('/')) return undefined;
-    const memoryBlock = await this.memoryPromptInjector.buildBlock(query, cwd);
+    const memoryBlock = botMemoryAccess
+      ? await this.memoryPromptInjector.buildBotBlock(query, botMemoryAccess)
+      : await this.memoryPromptInjector.buildBlock(query, cwd);
     const codeSymbolBlock = await this.codeSymbolPromptInjector?.buildBlock(
       query,
       cwd,
@@ -2965,6 +3273,7 @@ export class SdkQueryOptionsBuilder {
     signal?: AbortSignal,
     phase?: PhaseDispatchV1,
     phaseDisallowedTools?: readonly string[],
+    isBotSession = false,
   ): Record<string, McpHttpServerConfig> {
     if (!mcpServerRunning) {
       this.logger.info(
@@ -3013,11 +3322,12 @@ export class SdkQueryOptionsBuilder {
         // This host asks the user before every cron write: the cron branch
         // of `SdkPermissionHandler` runs in `canUseTool` and, ahead of SDK
         // allow rules, in `PreToolUse` (permission/cron-approval-gate.ts).
-        cronWriteApproval: true,
+        // A bot run has no interactive user approval surface.
+        cronWriteApproval: !isBotSession,
         // A chat tab has a person who can answer the approval card that the
         // MCP server shows for an action on a real browser profile.
-        // A sender in a messaging app is not that person.
-        browserApproval: !isGatewayRoutingId(routingSessionId),
+        // A sender in a messaging app or a bot run is not that person.
+        browserApproval: !isBotSession && !isGatewayRoutingId(routingSessionId),
         // A bound gateway means the gateway gate is installed (see above).
         ...(this.mcpGateway && {
           gatewayApproval: { mode: 'host-prompted' },

@@ -1,4 +1,7 @@
 import 'reflect-metadata';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Same stub as chat-session-session-folder.spec: the barrel pulls a module
 // that ts-jest's CJS transform cannot parse.
@@ -39,13 +42,17 @@ import {
   PLATFORM_TOKENS,
   type IStateStorage,
 } from '@ptah-extension/platform-core';
+import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import {
   MESSAGE_TYPES,
+  type AgentSessionResumeConfig,
   type FlatStreamEventUnion,
   type IAgentAdapter,
   type SessionId,
 } from '@ptah-extension/shared';
 import { TOKENS } from '@ptah-extension/vscode-core';
+
+import { createMockModelSettings } from '../../../test-utils/mock-settings';
 
 import { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
 import { ChatFollowUpQueueService } from '../follow-up/chat-follow-up-queue.service';
@@ -77,7 +84,11 @@ type UserActivation = {
   ): Promise<T>;
 };
 
-function harness() {
+function harness(options?: {
+  useRealAutoResume?: boolean;
+  workspacePath?: string;
+}) {
+  const workspacePath = options?.workspacePath ?? '/work/tree';
   type BroadcasterArgs = ConstructorParameters<typeof ChatStreamBroadcaster>;
   let token: string | null = 'initial';
   const closeInitial = deferred<Error | undefined>();
@@ -111,7 +122,7 @@ function harness() {
   >;
   const adapter = {
     isSessionActive: () => token !== null,
-    getSessionToken: () => token,
+    getSessionToken: jest.fn(() => token),
     endSessionIfTokenMatches: jest.fn(
       async (_id: SessionId, expected: string) => {
         if (token !== expected) return false;
@@ -137,10 +148,19 @@ function harness() {
         });
       },
     ),
-    resumeSession: jest.fn(async () => {
-      token = 'replacement';
-      return replacementEvents();
-    }),
+    resumeSession: jest.fn(
+      async (
+        _id?: SessionId,
+        _config?: AgentSessionResumeConfig,
+      ): Promise<
+        AsyncGenerator<FlatStreamEventUnion, void, unknown> & {
+          readonly createdSessionToken?: string;
+        }
+      > => {
+        token = 'replacement';
+        return replacementEvents();
+      },
+    ),
   };
   const turnState = new SessionTurnStateRegistry();
   const broadcast = new ChatStreamBroadcaster(
@@ -193,10 +213,10 @@ function harness() {
     return { justResumed: true };
   };
   const historyRead = {
-    resolveSessionFolder: jest.fn(async () => '/work/tree'),
+    resolveSessionFolder: jest.fn(async () => workspacePath),
     readForResume: jest.fn(async () => ({
       events: [],
-      resolvedWorkspacePath: '/work/tree',
+      resolvedWorkspacePath: workspacePath,
     })),
   };
   type QueueArgs = ConstructorParameters<typeof ChatFollowUpQueueService>;
@@ -228,8 +248,40 @@ function harness() {
       beginDrive: jest.fn(async () => 'attempt'),
       abandonDrive: jest.fn(async () => undefined),
       settleDrive: jest.fn(async () => undefined),
+      assertDriveHeld: jest.fn(async () => undefined),
     },
-    autoResumeIfInactive,
+    ...(options?.useRealAutoResume
+      ? {
+          workspaceProvider: createMockWorkspaceProvider({
+            folders: [workspacePath],
+          }),
+          platformInfo: {
+            type: 'cli',
+            extensionPath: '/tmp/ptah',
+            globalStoragePath: '/tmp/storage',
+            workspaceStoragePath: '/tmp/workspace',
+          },
+          sdkContext: {
+            isMcpServerRunning: () => false,
+            resolveEnhancedPromptsContent: jest.fn(async () => undefined),
+          },
+          codeExecutionMcp: { getPort: () => 0 },
+          outputStyleActivation: {
+            resolveSessionFields: jest.fn(async () => ({})),
+          },
+          modelSettings: createMockModelSettings(),
+          workspaceProviderProfileResolver: {
+            resolveStoredModel: jest.fn(
+              (_p: string, m: string) => m || 'default',
+            ),
+            resolveProviderProfileForWorkspace: jest.fn(async () => ({
+              providerId: 'anthropic',
+              model: 'claude-sonnet-4-5',
+            })),
+          },
+          pendingLineage: new Map(),
+        }
+      : { autoResumeIfInactive }),
   }) as ChatSessionService;
   const host = new ParentActivationHostAdapter(service);
 
@@ -243,7 +295,7 @@ function harness() {
       service.resumeSession({
         sessionId: id,
         tabId,
-        workspacePath: '/work/tree',
+        workspacePath,
         activate: false,
       }),
     deleteSession: async () => {
@@ -594,5 +646,111 @@ describe('offline parent delivery activation', () => {
       reason: 'resume-failed',
       detail: 'resume failed',
     });
+  });
+
+  it('Major 1 (real autoResumeIfInactive): opening the same parent history during billing does not end the recovered parent query or block delivery', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ptah-parent-real-resume-'));
+    const workspaceDir = join(tempRoot, 'workspace');
+    mkdirSync(workspaceDir, { recursive: true });
+    const realHarness = harness({
+      useRealAutoResume: true,
+      workspacePath: workspaceDir,
+    });
+    try {
+      await realHarness.endInitial();
+      realHarness.adapter.getSessionToken.mockClear();
+      realHarness.adapter.endSessionIfTokenMatches.mockClear();
+
+      const state = new Map<string, unknown>();
+      const storage = {
+        get: <T>(key: string) => state.get(key) as T | undefined,
+        keys: () => [...state.keys()],
+        update: async (key: string, value: unknown) => {
+          if (value === undefined) state.delete(key);
+          else state.set(key, value);
+        },
+      } satisfies Pick<IStateStorage, 'get' | 'keys' | 'update'>;
+      const child = container.createChildContainer();
+      child.register(TOKENS.LOGGER, {
+        useValue: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      });
+      child.register(PLATFORM_TOKENS.STATE_STORAGE, { useValue: storage });
+      child.register(TOKENS.AGENT_ADAPTER, { useValue: realHarness.adapter });
+      child.registerInstance(PLATFORM_TOKENS.DI_CONTAINER, child);
+      child.registerInstance(
+        CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST,
+        realHarness.host,
+      );
+      const drainer = child.resolve(ParentDeliveryDrainerService);
+
+      const billingStarted = deferred<void>();
+      const releaseBilling = deferred<void>();
+      const defaultResume =
+        realHarness.adapter.resumeSession.getMockImplementation();
+      if (!defaultResume) throw new Error('Missing fake resume');
+      realHarness.adapter.resumeSession.mockImplementationOnce(
+        async (id, config) => {
+          // Real autoResumeIfInactive must NOT wire checkBeforeDispatch for non-bot parent recovery.
+          expect(config?.checkBeforeDispatch).toBeUndefined();
+          const stream = await defaultResume(id, config);
+          // Simulate billing await after the replacement parent query is already registered.
+          billingStarted.resolve();
+          await releaseBilling.promise;
+          return stream;
+        },
+      );
+
+      try {
+        await drainer.enqueue({
+          id: deliveryId,
+          parentSessionId: sessionId,
+          agentId: 'cli-lane',
+          kind: 'completion',
+          dedupeKey: deliveryId,
+          body,
+          createdAt: Date.now(),
+        });
+
+        const drainPromise = drainer.drain(sessionId);
+        await billingStarted.promise;
+
+        // Open the same parent session's history while the SDK resume awaits billing.
+        // beginUserIntent sets watch.userArrived = true, so preflight() now reports 'user-active'.
+        const reading = deferred<{
+          events: never[];
+          resolvedWorkspacePath: string;
+        }>();
+        realHarness.historyRead.readForResume.mockImplementationOnce(
+          () => reading.promise,
+        );
+        const ownHistoryOpen = realHarness.resumeHistory(sessionId);
+
+        releaseBilling.resolve();
+        await drainPromise;
+
+        expect(
+          realHarness.adapter.endSessionIfTokenMatches,
+        ).not.toHaveBeenCalled();
+        expect(realHarness.adapter.interruptSession).not.toHaveBeenCalled();
+        expect(realHarness.adapter.isSessionActive()).toBe(true);
+        // Broadcaster performs the sole getSessionToken lookup during attachment.
+        expect(realHarness.adapter.getSessionToken).toHaveBeenCalledTimes(1);
+        expect(realHarness.adapter.sendMessageToSession).toHaveBeenCalledTimes(
+          1,
+        );
+        await expect(realHarness.yielded).resolves.toEqual({
+          body,
+          deliveryId,
+        });
+
+        reading.resolve({ events: [], resolvedWorkspacePath: workspaceDir });
+        await expect(ownHistoryOpen).resolves.toMatchObject({ success: true });
+      } finally {
+        drainer.dispose();
+      }
+    } finally {
+      await realHarness.dispose();
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });
