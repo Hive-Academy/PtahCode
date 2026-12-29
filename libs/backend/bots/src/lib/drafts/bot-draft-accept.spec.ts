@@ -74,6 +74,7 @@ class FakeRepo implements BotDraftRepositoryPort {
     });
     return true;
   }
+  failComplete = false;
   completeAccept(
     draftId: string,
     claim: string,
@@ -83,6 +84,7 @@ class FakeRepo implements BotDraftRepositoryPort {
     finalName: string,
     now: number,
   ): boolean {
+    if (this.failComplete) throw new Error('disk full');
     const row = this.rows.get(draftId);
     if (!row || row.status !== 'accepting' || row.acceptClaim !== claim)
       return false;
@@ -179,7 +181,9 @@ class FakeBots implements BotDraftBotsPort {
   }> {
     throw new Error('unused');
   }
+  brokenOriginDrafts = new Set<string>();
   async findByOriginDraft(draftId: string) {
+    if (this.brokenOriginDrafts.has(draftId)) throw new Error('corrupt bot');
     const id = this.originDrafts.get(draftId);
     const bot = id ? this.bots.get(id) : undefined;
     return bot
@@ -454,5 +458,123 @@ describe('BotDraftAcceptCoordinator', () => {
     });
     expect(replayed).toEqual({ ...created, replayed: true });
     expect(replayChecks).toBe(0);
+  });
+
+  describe('after the bot was saved', () => {
+    function setup() {
+      let now = 1_000_000;
+      let seq = 0;
+      const repo = new FakeRepo();
+      const bots = new FakeBots();
+      const coordinator = new BotDraftAcceptCoordinator({
+        repository: repo,
+        bots,
+        desktopControl: { isAgentDesktopControlActive: async () => false },
+        now: () => now,
+        newId: () => `claim-${++seq}`,
+      });
+      const proposed = BotDraftInputSchema.parse({
+        name: 'Saved Bot',
+        whyBot: 'Why',
+        instructions: 'Do work',
+      });
+      const insertDraft = (draftId: string) => {
+        const proposedHash = computeBotDraftHash({
+          operation: 'create',
+          targetBotId: null,
+          baseRevision: null,
+          workspaceRoot: WS_A,
+          rationale: null,
+          proposed,
+        });
+        repo.insert(
+          buildInitialDraftRow({
+            draftId,
+            sessionId: 's1',
+            rootSessionId: 's1',
+            sessionKind: 'top-level',
+            sessionTitle: null,
+            workspaceRoot: WS_A,
+            surface: 'chat',
+            operation: 'create',
+            targetBotId: null,
+            baseRevision: null,
+            clientKey: null,
+            normalizedName: 'saved bot',
+            proposed,
+            proposedHash,
+            rationale: null,
+            hints: [],
+            suggested: {},
+            now,
+          }),
+        );
+        return {
+          operation: 'create' as const,
+          draftId,
+          draftRevision: 1,
+          proposedHash,
+          instructionsShown: true as const,
+          confirmations: {},
+          definition: proposed,
+          enableAfterCreate: false,
+        };
+      };
+      return {
+        repo,
+        bots,
+        coordinator,
+        insertDraft,
+        advance: (ms: number) => {
+          now += ms;
+        },
+      };
+    }
+
+    it('keeps the claim when finishing the row fails, and recovery finishes it from the saved bot', async () => {
+      const { repo, bots, coordinator, insertDraft, advance } = setup();
+      const draftId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000003';
+      const params = insertDraft(draftId);
+
+      repo.failComplete = true;
+      await expect(
+        coordinator.accept(params, { workspaceRoots: [WS_A] }),
+      ).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+      repo.failComplete = false;
+
+      // The bot exists, so the row must not go back to pending-review.
+      expect(bots.createCalls).toBe(1);
+      expect(repo.get(draftId)?.status).toBe('accepting');
+
+      advance(5 * 60 * 1000 + 1);
+      const replayed = await coordinator.accept(params, {
+        workspaceRoots: [WS_A],
+      });
+      expect(replayed).toMatchObject({ status: 'created', replayed: true });
+      expect(bots.createCalls).toBe(1);
+    });
+
+    it('does not let one broken stale row block another accept', async () => {
+      const { repo, bots, coordinator, insertDraft, advance } = setup();
+      const brokenId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000004';
+      const brokenParams = insertDraft(brokenId);
+      repo.claimAccept(
+        brokenId,
+        1,
+        brokenParams.proposedHash,
+        'crashed',
+        1_000_000,
+      );
+      bots.brokenOriginDrafts.add(brokenId);
+      advance(5 * 60 * 1000 + 1);
+
+      const okId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000005';
+      const okParams = insertDraft(okId);
+      const created = await coordinator.accept(okParams, {
+        workspaceRoots: [WS_A],
+      });
+      expect(created.status).toBe('created');
+      expect(repo.get(brokenId)?.status).toBe('accepting');
+    });
   });
 });

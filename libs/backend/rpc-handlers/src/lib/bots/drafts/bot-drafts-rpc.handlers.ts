@@ -47,6 +47,21 @@ function mapDraftErrorToRpcCode(error: BotDraftError): BotDraftRpcErrorCode {
   return 'PERSISTENCE_UNAVAILABLE';
 }
 
+/**
+ * RpcUserError carries only a message and a code, so the confirmations that
+ * are missing and the invalid field go into the message text for the card.
+ */
+function describeDraftError(error: BotDraftError): string {
+  const parts: string[] = [];
+  if (error.confirmations && error.confirmations.length > 0) {
+    parts.push(`confirmations: ${error.confirmations.join(', ')}`);
+  }
+  if (error.field) parts.push(`field: ${error.field}`);
+  return parts.length > 0
+    ? `${error.message} (${parts.join('; ')})`
+    : error.message;
+}
+
 export class BotDraftsRpcHandlers {
   private registered = false;
 
@@ -153,7 +168,10 @@ export class BotDraftsRpcHandlers {
       throw error;
     }
     if (error instanceof BotDraftError) {
-      throw new RpcUserError(error.message, mapDraftErrorToRpcCode(error));
+      throw new RpcUserError(
+        describeDraftError(error),
+        mapDraftErrorToRpcCode(error),
+      );
     }
     this.logger.error(
       '[RPC] Bot draft request failed',

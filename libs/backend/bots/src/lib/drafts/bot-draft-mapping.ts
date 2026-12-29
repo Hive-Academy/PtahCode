@@ -495,6 +495,8 @@ function hiddenCharacterFieldTexts(
  * shows them through the shared reveal helper; the hash and the accepted
  * bot use the stored text, never the revealed display text.
  */
+const BOT_DRAFT_HIDDEN_CHARACTERS_MAX = 500;
+
 export function collectStoredHiddenCharacters(
   proposed: BotDraftInput,
   rationale: string | null,
@@ -505,7 +507,9 @@ export function collectStoredHiddenCharacters(
       found.push({ field, codePoint: entry.codePoint, count: entry.count });
     }
   }
-  return found;
+  // The list is a summary for the card. The revealed text still marks every
+  // character, so a cap here must not make the draft unreadable.
+  return found.slice(0, BOT_DRAFT_HIDDEN_CHARACTERS_MAX);
 }
 
 export function buildBotDraftView(input: {
@@ -607,11 +611,12 @@ export function requireViewerDraftRow(
 ): BotDraftRow {
   const row = runDraftRepo(() => repository.get(draftId));
   if (!row) throw new BotDraftError('NOT_FOUND');
-  const proposed = parseProposedDraft(row);
+  // A draft proposed from a workspace stays visible only to a window that has
+  // that workspace open, whatever scope the draft proposes. Accept re-checks
+  // the workspace for workspace scope and workspace memory.
   const authorized =
-    proposed.scope === 'user' ||
-    (row.workspaceRoot !== null &&
-      viewer.workspaceRoots.includes(row.workspaceRoot));
+    row.workspaceRoot === null ||
+    viewer.workspaceRoots.includes(row.workspaceRoot);
   if (!authorized) throw new BotDraftError('NOT_FOUND');
   return row;
 }

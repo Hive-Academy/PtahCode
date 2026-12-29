@@ -587,6 +587,7 @@ export class BotDraftService {
           operation: input.operation,
           targetBotId: input.targetBotId,
           baseRevision: input.baseRevision,
+          boundWorkspaceRoot: input.boundWorkspaceRoot,
           proposed: input.proposed,
           proposedHash,
           normalizedName,
@@ -676,6 +677,7 @@ export class BotDraftService {
     operation: BotDraftOperation;
     targetBotId: string | null;
     baseRevision: number | null;
+    boundWorkspaceRoot: string | null;
     proposed: BotDraftInput;
     proposedHash: string;
     normalizedName: string;
@@ -714,6 +716,15 @@ export class BotDraftService {
     }
     if (existing.baseRevision !== input.baseRevision)
       throw new BotDraftError('REVISION_CONFLICT');
+    // The hash covers the workspace root. A replace from another root would
+    // leave a row whose stored root and hash disagree.
+    if (existing.workspaceRoot !== input.boundWorkspaceRoot) {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'Client key belongs to a draft from another workspace.',
+        { field: 'clientKey' },
+      );
+    }
 
     const diagnostics = await collectProposalDiagnostics(
       this.deps.bots,

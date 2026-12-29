@@ -179,6 +179,10 @@ export function registerBotDraftAdapters(container: DependencyContainer): void {
           disposed = true;
           unsubscribe();
         });
+      } else {
+        logger?.warn(
+          'Bot drafts: session store not registered; deleted sessions will not expire their drafts early.',
+        );
       }
 
       return service;

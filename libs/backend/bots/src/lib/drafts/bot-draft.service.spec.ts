@@ -1093,6 +1093,14 @@ describe('BotDraftService', () => {
         scope: 'user',
       });
 
+      // A user-scope draft still belongs to the workspace it was proposed from.
+      for (const roots of [[WS_B], []]) {
+        await expectDraftError(
+          service.view(res.draftId, { workspaceRoots: roots }),
+          'NOT_FOUND',
+        );
+      }
+
       const wsWide = await service.propose(
         {
           draft: {
@@ -1494,7 +1502,7 @@ describe('BotDraftService', () => {
             scope: 'user',
           },
         },
-        caller,
+        { ...caller, workspaceRoot: null },
       );
       const vUser = await service.view(dUser.draftId, { workspaceRoots: [] });
       await expectDraftError(

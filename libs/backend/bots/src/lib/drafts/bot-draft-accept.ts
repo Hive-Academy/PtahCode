@@ -271,6 +271,10 @@ export class BotDraftAcceptCoordinator {
     });
     const editedByUser = acceptedHash !== row.proposedHash;
 
+    // Once the bot write has succeeded the claim must stay: releasing it would
+    // show a pending draft whose bot already exists (and may be turned on).
+    // Stale-claim recovery finishes the row from the bot that was written.
+    let botWritten = false;
     try {
       await assertDesktopControlInactive(this.deps.desktopControl);
       let result: BotDraftAcceptResult;
@@ -280,6 +284,7 @@ export class BotDraftAcceptCoordinator {
           enabled: parsed.enableAfterCreate,
           draftId: row.draftId,
         });
+        botWritten = true;
         result = {
           status: 'created',
           botId: created.id,
@@ -296,6 +301,7 @@ export class BotDraftAcceptCoordinator {
           expectedRevision: row.baseRevision,
           definition: editable,
         });
+        botWritten = true;
         result = {
           status: 'updated',
           botId: updated.id,
@@ -304,7 +310,7 @@ export class BotDraftAcceptCoordinator {
           replayed: false,
         };
       }
-      runDraftRepo(() =>
+      const completed = runDraftRepo(() =>
         this.deps.repository.completeAccept(
           row.draftId,
           claim,
@@ -315,8 +321,22 @@ export class BotDraftAcceptCoordinator {
           this.deps.now(),
         ),
       );
+      if (!completed) {
+        this.deps.logger?.warn('Bot draft accept claim was lost after save.', {
+          draftId: row.draftId,
+        });
+      }
       return result;
     } catch (error: unknown) {
+      if (botWritten) {
+        this.deps.logger?.warn(
+          'Bot draft row not finished after the bot was saved.',
+          {
+            draftId: row.draftId,
+          },
+        );
+        throw error;
+      }
       try {
         this.deps.repository.releaseAccept(row.draftId, claim);
       } catch (releaseError: unknown) {
@@ -335,34 +355,61 @@ export class BotDraftAcceptCoordinator {
       this.deps.repository.listStaleAccepting(now - STALE_ACCEPT_CLAIM_MS),
     );
     for (const stale of staleRows) {
-      const claim = stale.acceptClaim;
-      if (!claim) continue;
-      const existingBot = await this.deps.bots.findByOriginDraft(stale.draftId);
-      if (existingBot) {
-        const result: BotDraftAcceptResult = {
-          status: stale.operation === 'update' ? 'updated' : 'created',
-          botId: existingBot.id,
-          revision: existingBot.revision,
-          enabled: existingBot.enabled,
-          replayed: false,
-        };
-        const proposed = parseProposedDraft(stale);
-        runDraftRepo(() =>
-          this.deps.repository.completeAccept(
-            stale.draftId,
-            claim,
-            result.status,
-            JSON.stringify(result),
-            stale.editedByUser,
-            stale.finalName ?? proposed.name,
-            now,
-          ),
-        );
-      } else {
-        runDraftRepo(() =>
-          this.deps.repository.releaseAccept(stale.draftId, claim),
-        );
+      try {
+        await this.recoverStaleClaim(stale, now);
+      } catch (error: unknown) {
+        // One bad row must not block every accept.
+        this.deps.logger?.warn('Failed to recover a stale bot draft claim.', {
+          draftId: stale.draftId,
+          error: error instanceof Error ? error.name : 'UnknownError',
+        });
       }
+    }
+  }
+
+  private async recoverStaleClaim(
+    stale: BotDraftRow,
+    now: number,
+  ): Promise<void> {
+    const claim = stale.acceptClaim;
+    if (!claim) return;
+    // A create leaves a bot with the draft as its origin. An update leaves no
+    // origin, so a target whose revision moved past the draft base counts as
+    // the saved update (any later change needs a new draft either way).
+    let existingBot = await this.deps.bots.findByOriginDraft(stale.draftId);
+    if (
+      !existingBot &&
+      stale.operation === 'update' &&
+      stale.targetBotId !== null &&
+      stale.baseRevision !== null
+    ) {
+      const target = await this.deps.bots.get(stale.targetBotId);
+      if (target && target.revision > stale.baseRevision) existingBot = target;
+    }
+    if (existingBot) {
+      const result: BotDraftAcceptResult = {
+        status: stale.operation === 'update' ? 'updated' : 'created',
+        botId: existingBot.id,
+        revision: existingBot.revision,
+        enabled: existingBot.enabled,
+        replayed: false,
+      };
+      const proposed = parseProposedDraft(stale);
+      runDraftRepo(() =>
+        this.deps.repository.completeAccept(
+          stale.draftId,
+          claim,
+          result.status,
+          JSON.stringify(result),
+          stale.editedByUser,
+          stale.finalName ?? proposed.name,
+          now,
+        ),
+      );
+    } else {
+      runDraftRepo(() =>
+        this.deps.repository.releaseAccept(stale.draftId, claim),
+      );
     }
   }
 }
