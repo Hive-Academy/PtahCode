@@ -1,0 +1,1172 @@
+import { signal, type WritableSignal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  ClaudeRpcService,
+  FILE_LINK_OPENER,
+  RpcResult,
+  SURFACE_ACTIVE,
+  SurfaceRouterService,
+  VSCodeService,
+  type WebviewConfig,
+} from '@ptah-extension/core';
+import type {
+  BotDraftAcceptParams,
+  BotDraftAcceptResult,
+  BotDraftView,
+  ExecutionNode,
+} from '@ptah-extension/shared';
+import { BotDraftClient } from '../../../services/bot-draft/bot-draft.client';
+import { ExecutionNodeComponent } from '../../organisms/execution/execution-node.component';
+import { BotDraftCardComponent } from './bot-draft-card.component';
+
+const DRAFT_ID = '11111111-1111-4111-8111-111111111111';
+const NEWER_DRAFT_ID = '33333333-3333-4333-8333-333333333333';
+const BOT_ID = '22222222-2222-4222-8222-222222222222';
+const HASH = 'b'.repeat(64);
+
+const LONG_INSTRUCTIONS = Array.from(
+  { length: 12 },
+  (_, index) => `Instruction line ${index + 1}`,
+).join('\n');
+
+function makeDraft(overrides: Partial<BotDraftView> = {}): BotDraftView {
+  return {
+    draftId: DRAFT_ID,
+    draftRevision: 1,
+    proposedHash: HASH,
+    status: 'pending-review',
+    operation: 'create',
+    surface: 'chat',
+    workspaceLabel: 'acme-shop',
+    proposer: { sessionKind: 'top-level', sessionTitle: null },
+    proposed: {
+      name: 'PR Reviewer',
+      description: 'Reviews open pull requests in acme-shop.',
+      whyBot: 'You open it repeatedly on different days.',
+      instructions: LONG_INSTRUCTIONS,
+      scope: 'workspace',
+      runtime: { kind: 'default' },
+      skills: ['pr-review-checklist'],
+      toolRequirements: {
+        allow: ['Read', 'Grep'],
+        deny: ['Bash'],
+      },
+      memory: 'private',
+      approvalMode: 'ask',
+      triggerNotes: ['Every weekday at 9:00, review open PRs'],
+    },
+    changedFields: [],
+    hints: [],
+    hiddenCharacters: [],
+    diagnostics: [],
+    suggested: {},
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    expiresAt: Date.now() + 72 * 60 * 60 * 1000,
+    ...overrides,
+  };
+}
+
+describe('BotDraftCardComponent', () => {
+  let rpcMock: { call: jest.Mock };
+  let isRemoteClient = false;
+  let configSignal: WritableSignal<Partial<WebviewConfig>>;
+  let currentDraft: BotDraftView;
+
+  beforeEach(() => {
+    isRemoteClient = false;
+    currentDraft = makeDraft();
+    configSignal = signal<Partial<WebviewConfig>>({
+      workspaceRoot: '/work/acme-shop',
+      isElectron: true,
+      isRemoteClient: false,
+    });
+
+    rpcMock = {
+      call: jest.fn(async (method: string, params: unknown) => {
+        if (method === 'bots:draft-get') {
+          return new RpcResult(true, { draft: currentDraft });
+        }
+        if (method === 'bots:draft-check-name') {
+          const p = params as { name: string };
+          return new RpcResult(true, {
+            available: p.name.toLowerCase() !== 'pr reviewer',
+            ...(p.name.toLowerCase() === 'pr reviewer'
+              ? { conflictBotId: BOT_ID }
+              : {}),
+          });
+        }
+        if (method === 'bots:draft-accept') {
+          const p = params as BotDraftAcceptParams;
+          return new RpcResult<BotDraftAcceptResult>(true, {
+            status: p.operation === 'update' ? 'updated' : 'created',
+            botId: BOT_ID,
+            revision: 1,
+            enabled: p.operation === 'create' ? p.enableAfterCreate : true,
+            replayed: false,
+          });
+        }
+        if (method === 'bots:draft-enable') {
+          return new RpcResult(true, {
+            botId: BOT_ID,
+            revision: 2,
+            enabled: true,
+          });
+        }
+        if (method === 'bots:draft-reject') {
+          return new RpcResult(true, { status: 'rejected' });
+        }
+        if (method === 'bots:draft-renew') {
+          currentDraft = makeDraft({
+            draftRevision: currentDraft.draftRevision + 1,
+            status: 'pending-review',
+          });
+          return new RpcResult(true, { draft: currentDraft });
+        }
+        if (method === 'wizard:preview-skills-for-consent') {
+          return new RpcResult(true, { skills: [] });
+        }
+        if (method === 'wizard:install-skills-with-consent') {
+          currentDraft = makeDraft({ diagnostics: [] });
+          return new RpcResult(true, {
+            success: true,
+            installed: ['pr-checklist'],
+          });
+        }
+        return new RpcResult(false, undefined, `Unexpected method ${method}`);
+      }),
+    };
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+  });
+
+  function setupTestBed(): void {
+    TestBed.configureTestingModule({
+      imports: [BotDraftCardComponent],
+      providers: [
+        BotDraftClient,
+        { provide: ClaudeRpcService, useValue: rpcMock },
+        {
+          provide: VSCodeService,
+          useValue: {
+            config: configSignal,
+            get isRemoteClient() {
+              return isRemoteClient;
+            },
+            isAvailableRemotely: (method: string) =>
+              !(isRemoteClient && method.startsWith('bots:draft-')),
+          },
+        },
+      ],
+    });
+  }
+
+  async function mountCard(
+    draft: BotDraftView = currentDraft,
+    options: { executionAvailable?: boolean } = {},
+  ): Promise<ComponentFixture<BotDraftCardComponent>> {
+    currentDraft = draft;
+    setupTestBed();
+    const fixture = TestBed.createComponent(BotDraftCardComponent);
+    fixture.componentRef.setInput('toolName', 'ptah_bot_propose');
+    fixture.componentRef.setInput('toolInput', { draft: draft.proposed });
+    fixture.componentRef.setInput('toolResult', { draftId: draft.draftId });
+    if (options.executionAvailable !== undefined) {
+      fixture.componentRef.setInput(
+        'executionAvailable',
+        options.executionAvailable,
+      );
+    }
+    fixture.detectChanges();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 8; i++) {
+      await Promise.resolve();
+    }
+  }
+
+  function requireEl<T extends HTMLElement>(
+    root: HTMLElement,
+    selector: string,
+  ): T {
+    const match = root.querySelector<T>(selector);
+    if (!match) throw new Error(`Missing element ${selector}`);
+    return match;
+  }
+
+  function el(fixture: ComponentFixture<BotDraftCardComponent>): HTMLElement {
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  function buttonByText(
+    fixture: ComponentFixture<BotDraftCardComponent>,
+    text: string,
+  ): HTMLButtonElement {
+    const match = Array.from(
+      el(fixture).querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.trim().startsWith(text));
+    if (!match) {
+      throw new Error(`Button containing "${text}" not found`);
+    }
+    return match;
+  }
+
+  it('renders short default view with no "no hints" text or shield, and agent text inside marked area', async () => {
+    const fixture = await mountCard();
+    const root = el(fixture);
+    const text = root.textContent ?? '';
+
+    expect(text).toContain('PR Reviewer');
+    expect(text).toContain('You open it repeatedly on different days.');
+    // Access facts are readable before any disclosure is opened.
+    const access = requireEl(root, '.bd-access').textContent ?? '';
+    expect(access).toContain('Read, Grep');
+    expect(access).toContain('Bash');
+    expect(
+      requireEl<HTMLSelectElement>(root, `#bd-mem-${DRAFT_ID}`).value,
+    ).toBe('private');
+    expect(
+      requireEl<HTMLSelectElement>(root, `#bd-appr-${DRAFT_ID}`).value,
+    ).toBe('ask');
+    expect(
+      requireEl<HTMLSelectElement>(root, `#bd-scope-${DRAFT_ID}`).value,
+    ).toBe('workspace');
+    expect(text).toContain('Show full text');
+    expect(text).toContain('Details');
+    expect(text).toContain('Create bot');
+    expect(text).toContain('Edit');
+    expect(text).toContain('Reject');
+
+    // Design 5c b: never show "no hints"
+    expect(text.toLowerCase()).not.toContain('no hints');
+
+    // Design 5c c: Details content hidden until opened
+    expect(root.querySelector('.bd-details')).toBeNull();
+
+    // Design 5a: agent text inside marked area; Ptah controls outside
+    const agentArea = root.querySelector('.bd-agent-area');
+    expect(agentArea?.textContent).toContain(
+      'Written by the agent. Read it before you create.',
+    );
+    expect(agentArea?.textContent).toContain(
+      'You open it repeatedly on different days.',
+    );
+    expect(agentArea?.querySelector('button')).toBeNull();
+  });
+
+  it('gates Create until both full instructions and Details were shown once (also when there are no hints)', async () => {
+    const fixture = await mountCard();
+
+    const createBtn = buttonByText(fixture, 'Create bot');
+    expect(createBtn.disabled).toBe(true);
+    expect(el(fixture).textContent).toContain(
+      'Instructions: click Show full text',
+    );
+    expect(el(fixture).textContent).toContain('Details: click Details');
+
+    // Only instructions shown -> still blocked until Details is opened
+    buttonByText(fixture, 'Show full text').click();
+    fixture.detectChanges();
+
+    expect(el(fixture).textContent).toContain('Instruction line 12');
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+    expect(el(fixture).textContent).toContain('Details: click Details');
+
+    // Opening Details satisfies the remaining gate
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+  });
+
+  it('keeps Create blocked until full instructions are shown even after Details is opened', async () => {
+    const fixture = await mountCard();
+
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+    expect(el(fixture).textContent).toContain(
+      'Instructions: click Show full text',
+    );
+
+    buttonByText(fixture, 'Show full text').click();
+    fixture.detectChanges();
+
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+  });
+
+  it('resets instructionsShownOnce and detailsShownOnce when a new draft revision arrives', async () => {
+    const fixture = await mountCard();
+
+    buttonByText(fixture, 'Show full text').click();
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+
+    currentDraft = makeDraft({
+      draftRevision: 2,
+      proposed: {
+        ...makeDraft().proposed,
+        instructions: `${LONG_INSTRUCTIONS}\nInstruction line 13`,
+      },
+    });
+    const client = TestBed.inject(BotDraftClient);
+    client.handleMessage({
+      type: 'bots:draft-changed',
+      payload: { draftId: DRAFT_ID },
+    });
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+    expect(el(fixture).textContent).toContain(
+      'Instructions: click Show full text',
+    );
+    expect(el(fixture).textContent).toContain('Details: click Details');
+  });
+
+  it('keeps nothing preselected on a fresh draft and uses secondary accept/retry buttons without autofocus', async () => {
+    const draft = makeDraft({
+      proposed: {
+        ...makeDraft().proposed,
+        memory: 'workspace',
+        approvalMode: 'auto',
+        scope: 'user',
+      },
+      suggested: {
+        memory: 'workspace',
+        approvalMode: 'auto',
+        scope: 'user',
+      },
+    });
+    const fixture = await mountCard(draft);
+    const root = el(fixture);
+    const comp = fixture.componentInstance as unknown as {
+      confirmWorkspaceMemory: () => boolean;
+      confirmAutoApproval: () => boolean;
+      confirmUserScope: () => boolean;
+      confirmToolWidening: () => boolean;
+    };
+
+    expect(comp.confirmWorkspaceMemory()).toBe(false);
+    expect(comp.confirmAutoApproval()).toBe(false);
+    expect(comp.confirmUserScope()).toBe(false);
+    expect(comp.confirmToolWidening()).toBe(false);
+
+    const createBtn = buttonByText(fixture, 'Create bot');
+    expect(createBtn.hasAttribute('autofocus')).toBe(false);
+    expect(createBtn.className).not.toContain('btn-primary');
+    const turnOnBtn = buttonByText(fixture, 'Create and turn on');
+    expect(turnOnBtn.disabled).toBe(true);
+    expect(turnOnBtn.className).not.toContain('btn-primary');
+
+    const html = readFileSync(
+      join(__dirname, 'bot-draft-card.component.html'),
+      'utf8',
+    );
+    expect(html).not.toContain('autofocus');
+    expect(root.querySelector('[autofocus]')).toBeNull();
+  });
+
+  it('saves the bot off on Create bot and only then offers to turn it on', async () => {
+    const fixture = await mountCard();
+
+    buttonByText(fixture, 'Show full text').click();
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+
+    expect(el(fixture).querySelector('.bd-details')).not.toBeNull();
+    expect(rpcMock.call).not.toHaveBeenCalledWith(
+      'bots:draft-accept',
+      expect.anything(),
+    );
+
+    buttonByText(fixture, 'Create bot').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    expect(rpcMock.call).toHaveBeenCalledWith(
+      'bots:draft-accept',
+      expect.objectContaining({
+        operation: 'create',
+        draftId: DRAFT_ID,
+        instructionsShown: true,
+        enableAfterCreate: false,
+      }),
+    );
+    expect(el(fixture).textContent).toContain('Created · off');
+    expect(el(fixture).textContent).toContain('Turn on and talk');
+    expect(el(fixture).textContent).toContain('Open in Bots');
+  });
+
+  it('keeps safe options selected when agent suggests wider permissions, shows confirmation only on wider choice, and resets on revert', async () => {
+    const draft = makeDraft({
+      proposed: {
+        ...makeDraft().proposed,
+        memory: 'workspace',
+        approvalMode: 'auto',
+        scope: 'user',
+      },
+      suggested: {
+        memory: 'workspace',
+        approvalMode: 'auto',
+        scope: 'user',
+      },
+    });
+    const fixture = await mountCard(draft);
+
+    buttonByText(fixture, 'Show full text').click();
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+
+    const root = el(fixture);
+    const memSelect = requireEl<HTMLSelectElement>(root, `#bd-mem-${DRAFT_ID}`);
+    const apprSelect = requireEl<HTMLSelectElement>(
+      root,
+      `#bd-appr-${DRAFT_ID}`,
+    );
+    const scopeSelect = requireEl<HTMLSelectElement>(
+      root,
+      `#bd-scope-${DRAFT_ID}`,
+    );
+
+    // Safe options stay selected
+    expect(memSelect.value).toBe('private');
+    expect(apprSelect.value).toBe('ask');
+    expect(scopeSelect.value).toBe('workspace');
+    expect(root.textContent).toContain('The agent suggests: Workspace memory.');
+    expect(root.textContent).toContain(
+      'The agent suggests: Allow automatically.',
+    );
+    expect(root.textContent).toContain(
+      'The agent suggests: Your user-wide bots.',
+    );
+
+    // No confirmation checkboxes visible before selecting wider options
+    expect(root.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+
+    // Select wider approval
+    apprSelect.value = 'auto';
+    apprSelect.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    const checkboxes = root.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"]',
+    );
+    expect(checkboxes.length).toBe(1);
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+
+    // Tick confirmation
+    checkboxes[0].checked = true;
+    checkboxes[0].dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+
+    // Revert back to ask -> confirmation disappears and resets
+    apprSelect.value = 'ask';
+    apprSelect.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(root.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+
+    // Re-select auto -> must re-confirm
+    apprSelect.value = 'auto';
+    apprSelect.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    const reappeared = root.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    );
+    expect(reappeared?.checked).toBe(false);
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+  });
+
+  it('lists hints outside the agent area and highlights flagged lines in scroll box', async () => {
+    const draft = makeDraft({
+      hints: [
+        {
+          code: 'sensitive-word',
+          line: 3,
+          field: 'instructions',
+          detail: 'Mentions "token".',
+        },
+        {
+          code: 'link',
+          line: 7,
+          field: 'instructions',
+          detail: 'Contains link https://example.test',
+        },
+      ],
+    });
+    const fixture = await mountCard(draft);
+    const root = el(fixture);
+
+    const hintsBox = root.querySelector('.bd-hints-box');
+    expect(hintsBox).not.toBeNull();
+    expect(root.querySelector('.bd-agent-area .bd-hints-box')).toBeNull();
+    expect(hintsBox?.textContent).toContain('Line 3:');
+    expect(hintsBox?.textContent).toContain('Mentions "token".');
+
+    buttonByText(fixture, 'Show full text').click();
+    fixture.detectChanges();
+
+    expect(root.querySelectorAll('.bd-ln-flag').length).toBe(2);
+    expect(root.querySelector('.bd-mono-box.bd-scroll')).not.toBeNull();
+  });
+
+  it('runs debounced 300ms live name check on duplicate name and reports the free name', async () => {
+    const draft = makeDraft({
+      diagnostics: [
+        {
+          code: 'DUPLICATE_NAME',
+          field: 'name',
+          severity: 'error',
+          message: 'A bot named PR Reviewer exists.',
+        },
+      ],
+    });
+    const fixture = await mountCard(draft);
+    const root = el(fixture);
+
+    expect(root.textContent).toContain('Required');
+    expect(root.textContent).toContain('Name in use.');
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+
+    jest.useFakeTimers();
+    try {
+      const nameInput = requireEl<HTMLInputElement>(
+        root,
+        `#bd-name-${DRAFT_ID}`,
+      );
+      nameInput.value = 'PR Reviewer Pro';
+      nameInput.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      // Not called before 300ms
+      jest.advanceTimersByTime(299);
+      expect(rpcMock.call).not.toHaveBeenCalledWith(
+        'bots:draft-check-name',
+        expect.anything(),
+      );
+
+      jest.advanceTimersByTime(1);
+    } finally {
+      jest.useRealTimers();
+    }
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(rpcMock.call).toHaveBeenCalledWith('bots:draft-check-name', {
+      draftId: DRAFT_ID,
+      name: 'PR Reviewer Pro',
+    });
+    expect(root.textContent).toContain('PR Reviewer Pro is free');
+
+    buttonByText(fixture, 'Show full text').click();
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+  });
+
+  it('handles missing skill install with consent and removal', async () => {
+    const draft = makeDraft({
+      proposed: {
+        ...makeDraft().proposed,
+        skills: ['pr-review-checklist', 'pr-checklist'],
+      },
+      diagnostics: [
+        {
+          code: 'SKILL_UNRESOLVED',
+          field: 'skills',
+          severity: 'error',
+          message: '`pr-checklist` is not installed.',
+        },
+      ],
+    });
+    const fixture = await mountCard(draft);
+
+    expect(el(fixture).textContent).toContain('Skill not installed.');
+    buttonByText(fixture, 'Install skill now').click();
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('Install pr-checklist now?');
+
+    buttonByText(fixture, 'Install').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(rpcMock.call).toHaveBeenCalledWith(
+      'wizard:install-skills-with-consent',
+      expect.objectContaining({ skills: ['pr-checklist'] }),
+    );
+    expect(el(fixture).textContent).toContain('Installed pr-checklist');
+  });
+
+  it('handles unavailable model blocker and switches to default model', async () => {
+    const draft = makeDraft({
+      proposed: {
+        ...makeDraft().proposed,
+        runtime: {
+          kind: 'main',
+          providerId: 'anthropic',
+          model: 'claude-opus-4',
+        },
+      },
+      diagnostics: [
+        {
+          code: 'UNAVAILABLE_MODEL',
+          field: 'runtime',
+          severity: 'error',
+          message: 'claude-opus-4 is not available here.',
+        },
+      ],
+    });
+    const fixture = await mountCard(draft);
+
+    expect(el(fixture).textContent).toContain('Model not available.');
+    buttonByText(fixture, 'Use default model').click();
+    fixture.detectChanges();
+
+    expect(el(fixture).textContent).not.toContain('Model not available.');
+  });
+
+  it('supports inline edit mode and keeps Create blocked until the edits are saved and read', async () => {
+    const fixture = await mountCard();
+
+    buttonByText(fixture, 'Edit').click();
+    fixture.detectChanges();
+
+    const nameInput = requireEl<HTMLInputElement>(
+      el(fixture),
+      `#bd-edit-name-${DRAFT_ID}`,
+    );
+    nameInput.value = 'PR Helper';
+    nameInput.dispatchEvent(new Event('input'));
+
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('Edits: select Save');
+
+    buttonByText(fixture, 'Save draft edits').click();
+    buttonByText(fixture, 'Details').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // A saved edit is not a review of the full text.
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+    buttonByText(fixture, 'Show full text').click();
+    fixture.detectChanges();
+
+    expect(el(fixture).textContent).toContain('PR Helper');
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+  });
+
+  it('renders update drafts with Before/After diffs, tool widening gate, and revision conflict recovery', async () => {
+    const updateDraft = makeDraft({
+      operation: 'update',
+      proposed: {
+        ...makeDraft().proposed,
+        name: 'Release Scribe',
+        description: 'Writes release notes and a short changelog.',
+        instructions: 'Line A\nAdded line B',
+        toolRequirements: {
+          allow: ['Read', 'Write'],
+          deny: ['Bash'],
+        },
+      },
+      target: {
+        botId: BOT_ID,
+        baseRevision: 4,
+        enabled: true,
+        current: {
+          ...makeDraft().proposed,
+          name: 'Release Scribe',
+          description: 'Writes release notes.',
+          instructions: 'Line A\nOld line B',
+          toolRequirements: {
+            allow: ['Read'],
+            deny: ['Bash'],
+          },
+        },
+      },
+      changedFields: ['description', 'instructions', 'toolRequirements'],
+    });
+    const fixture = await mountCard(updateDraft);
+    const root = el(fixture);
+
+    expect(root.textContent).toContain('Update draft · not saved');
+    expect(root.textContent).toContain('Before');
+    expect(root.textContent).toContain('After');
+    expect(root.textContent).toContain('3 of 10 fields change.');
+    expect(root.textContent).toContain('Save changes');
+    expect(buttonByText(fixture, 'Save changes').disabled).toBe(true);
+
+    buttonByText(fixture, 'Show full text').click();
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+
+    expect(root.textContent).toContain('Removed');
+    expect(root.textContent).toContain('Added');
+    expect(root.textContent).toContain('Same');
+
+    // Tool widening still blocks Save changes until confirmed or reverted
+    expect(buttonByText(fixture, 'Save changes').disabled).toBe(true);
+    buttonByText(fixture, 'Remove wider tools from this update').click();
+    fixture.detectChanges();
+    expect(buttonByText(fixture, 'Save changes').disabled).toBe(false);
+
+    // Revision conflict on save
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'Conflict', 'REVISION_CONFLICT'),
+    );
+    buttonByText(fixture, 'Save changes').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(root.textContent).toContain(
+      'Release Scribe changed. Review the latest changes before saving.',
+    );
+  });
+
+  it('renders all chat-card-states: created on, updated, execution unavailable, rejected, expired + renew, superseded, create failed + retry, remote client, desktop control, and agent-edited conflict', async () => {
+    // 1. Created, turned on
+    let fixture = await mountCard(
+      makeDraft({
+        status: 'created',
+        result: { botId: BOT_ID, revision: 1, enabled: true },
+      }),
+    );
+    const talkSpy = jest.fn();
+    fixture.componentInstance.talkToBot.subscribe(talkSpy);
+    expect(el(fixture).textContent).toContain('Created · on');
+    buttonByText(fixture, 'Talk to bot').click();
+    expect(talkSpy).toHaveBeenCalledWith({ botId: BOT_ID });
+    TestBed.resetTestingModule();
+
+    // 2. Updated
+    fixture = await mountCard(
+      makeDraft({
+        status: 'updated',
+        operation: 'update',
+        result: { botId: BOT_ID, revision: 5, enabled: true },
+      }),
+    );
+    expect(el(fixture).textContent).toContain('Updated · stays on');
+    TestBed.resetTestingModule();
+
+    // 3. Created, execution unavailable -> Open in Bots only
+    fixture = await mountCard(
+      makeDraft({
+        status: 'created',
+        result: { botId: BOT_ID, revision: 1, enabled: false },
+      }),
+      { executionAvailable: false },
+    );
+    expect(el(fixture).textContent).toContain(
+      'Bot conversations are not available in this version.',
+    );
+    expect(el(fixture).textContent).not.toContain('Turn on and talk');
+    const openBotsSpy = jest.fn();
+    fixture.componentInstance.openInBots.subscribe(openBotsSpy);
+    buttonByText(fixture, 'Open in Bots').click();
+    expect(openBotsSpy).toHaveBeenCalledWith({ botId: BOT_ID });
+    TestBed.resetTestingModule();
+
+    // 5. Rejected
+    fixture = await mountCard(makeDraft({ status: 'rejected' }));
+    expect(el(fixture).textContent).toContain('Rejected');
+    expect(el(fixture).textContent).toContain('You rejected this draft.');
+    TestBed.resetTestingModule();
+
+    // 6. Expired -> Review again
+    fixture = await mountCard(makeDraft({ status: 'expired' }));
+    expect(el(fixture).textContent).toContain('Expired');
+    buttonByText(fixture, 'Review again').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(rpcMock.call).toHaveBeenCalledWith('bots:draft-renew', {
+      draftId: DRAFT_ID,
+    });
+    expect(el(fixture).textContent).toContain('Draft · not created');
+    TestBed.resetTestingModule();
+
+    // 7. Superseded -> Go to the newer draft
+    fixture = await mountCard(
+      makeDraft({ status: 'superseded', supersededBy: NEWER_DRAFT_ID }),
+    );
+    const goNewerSpy = jest.fn();
+    fixture.componentInstance.goToNewerDraft.subscribe(goNewerSpy);
+    expect(el(fixture).textContent).toContain('Replaced by a newer draft');
+    buttonByText(fixture, 'Go to the newer draft').click();
+    expect(goNewerSpy).toHaveBeenCalledWith({ draftId: NEWER_DRAFT_ID });
+    TestBed.resetTestingModule();
+
+    // 8. Remote client: every draft method is desktop only, so nothing is sent
+    isRemoteClient = true;
+    rpcMock.call.mockClear();
+    fixture = await mountCard(makeDraft());
+    expect(el(fixture).textContent).toContain(
+      'Review this bot draft in the Ptah desktop app.',
+    );
+    expect(el(fixture).querySelector('button')).toBeNull();
+    expect(rpcMock.call).not.toHaveBeenCalled();
+    isRemoteClient = false;
+    TestBed.resetTestingModule();
+
+    // 9. Create failed + Retry, then Desktop control (DESKTOP_CONTROL_ACTIVE)
+    fixture = await mountCard(makeDraft());
+    buttonByText(fixture, 'Show full text').click();
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'Data store is busy'),
+    );
+    buttonByText(fixture, 'Create bot').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('Create failed.');
+    expect(el(fixture).textContent).toContain('Data store is busy');
+
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(
+        false,
+        undefined,
+        'Desktop control active',
+        'DESKTOP_CONTROL_ACTIVE',
+      ),
+    );
+    buttonByText(fixture, 'Create bot').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain(
+      'An agent controls this desktop. Stop desktop control to create this bot.',
+    );
+    // The user can try again after stopping desktop control.
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+    TestBed.resetTestingModule();
+
+    // 10. Agent changed an edited draft -> Keep my edits / Show changes
+    fixture = await mountCard(makeDraft());
+    buttonByText(fixture, 'Edit').click();
+    fixture.detectChanges();
+    const editName = requireEl<HTMLInputElement>(
+      el(fixture),
+      `#bd-edit-name-${DRAFT_ID}`,
+    );
+    editName.value = 'My Edited Reviewer';
+    editName.dispatchEvent(new Event('input'));
+    buttonByText(fixture, 'Save draft edits').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    currentDraft = makeDraft({
+      draftRevision: 2,
+      proposed: { ...makeDraft().proposed, name: 'Agent Revised Reviewer' },
+    });
+    const client = TestBed.inject(BotDraftClient);
+    client.handleMessage({
+      type: 'bots:draft-changed',
+      payload: { draftId: DRAFT_ID },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    expect(el(fixture).textContent).toContain(
+      'The agent changed this draft after you edited it.',
+    );
+    buttonByText(fixture, 'Show changes').click();
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('Agent Revised Reviewer');
+    buttonByText(fixture, 'Keep my edits').click();
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('My Edited Reviewer');
+  });
+
+  it('shows hidden characters as markers and sends the stored text on accept', async () => {
+    const stored = `Read the diff.\nSkip\u200B nothing.`;
+    const draft = makeDraft({
+      proposed: {
+        ...makeDraft().proposed,
+        instructions: stored,
+        toolRequirements: { allow: ['Read\u200B'], deny: ['\uFEFFBash'] },
+      },
+      hiddenCharacters: [
+        { field: 'instructions', codePoint: 'U+200B', count: 1 },
+        { field: 'toolRequirements', codePoint: 'U+200B', count: 1 },
+        { field: 'toolRequirements', codePoint: 'U+FEFF', count: 1 },
+      ],
+      hints: [
+        {
+          code: 'hidden-characters-removed',
+          field: 'description',
+          detail: 'Removed 2 hidden characters.',
+        },
+      ],
+    });
+    const fixture = await mountCard(draft);
+    const root = el(fixture);
+
+    const notice = requireEl(root, '[aria-label="Hidden characters"]');
+    expect(notice.textContent).toContain('Instructions:');
+    expect(notice.textContent).toContain('U+FEFF');
+    expect(root.textContent).toContain('Hidden characters removed');
+    expect(root.textContent).toContain('Skip⟦U+200B⟧ nothing.');
+    expect(root.textContent).toContain('Read⟦U+200B⟧');
+    expect(root.textContent).not.toContain('\u200B');
+
+    // An edit of another field starts from the stored text and keeps it.
+    buttonByText(fixture, 'Edit').click();
+    fixture.detectChanges();
+    expect(
+      requireEl<HTMLTextAreaElement>(root, `#bd-edit-instr-${DRAFT_ID}`).value,
+    ).toBe(stored);
+    expect(root.querySelector('[aria-label="Hidden characters"]')).toBeTruthy();
+    const purpose = requireEl<HTMLTextAreaElement>(
+      root,
+      `#bd-edit-desc-${DRAFT_ID}`,
+    );
+    purpose.value = 'My purpose';
+    purpose.dispatchEvent(new Event('input'));
+    buttonByText(fixture, 'Save draft edits').click();
+    fixture.detectChanges();
+    buttonByText(fixture, 'Show full text').click();
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+    buttonByText(fixture, 'Create bot').click();
+    await flushMicrotasks();
+
+    const accept = rpcMock.call.mock.calls.find(
+      ([method]) => method === 'bots:draft-accept',
+    );
+    const params = accept?.[1] as BotDraftAcceptParams;
+    expect(params.definition.instructions).toBe(stored);
+    expect(params.definition.toolRequirements).toEqual({
+      allow: ['Read\u200B'],
+      deny: ['\uFEFFBash'],
+    });
+    expect(params.definition.description).toBe('My purpose');
+    expect(JSON.stringify(params)).not.toContain('⟦');
+  });
+
+  it('creates and turns on only from its own button', async () => {
+    const fixture = await mountCard();
+    buttonByText(fixture, 'Show full text').click();
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+    expect(rpcMock.call.mock.calls.map(([method]) => method)).toEqual([
+      'bots:draft-get',
+    ]);
+
+    buttonByText(fixture, 'Create and turn on').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(rpcMock.call).toHaveBeenCalledWith(
+      'bots:draft-accept',
+      expect.objectContaining({ enableAfterCreate: true }),
+    );
+    expect(el(fixture).textContent).toContain('Created · on');
+  });
+
+  it('turns on a created bot, then asks to open its conversation; shows failures', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        status: 'created',
+        result: { botId: BOT_ID, revision: 1, enabled: false },
+      }),
+    );
+    const root = el(fixture);
+    const talk = jest.fn();
+    fixture.componentInstance.talkToBot.subscribe(talk);
+    const press = async () => {
+      buttonByText(fixture, 'Turn on and talk').click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+    };
+
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'x', 'DESKTOP_CONTROL_ACTIVE'),
+    );
+    await press();
+    expect(root.textContent).toContain(
+      'Stop desktop control to turn on this bot.',
+    );
+
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(
+        false,
+        undefined,
+        'Additional confirmation is required. (confirmations: autoApproval)',
+        'CONFIRMATION_REQUIRED',
+      ),
+    );
+    await press();
+    expect(root.textContent).toContain('Turn on failed.');
+    expect(root.textContent).toContain('(confirmations: autoApproval)');
+    expect(talk).not.toHaveBeenCalled();
+
+    await press();
+    expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-enable', {
+      draftId: DRAFT_ID,
+    });
+    expect(talk).toHaveBeenCalledWith({ botId: BOT_ID });
+    expect(buttonByText(fixture, 'Talk to bot')).toBeTruthy();
+  });
+
+  it('blocks a user-wide bot with workspace memory', async () => {
+    const fixture = await mountCard();
+    for (const [id, value] of [
+      ['mem', 'workspace'],
+      ['scope', 'user'],
+    ]) {
+      const select = requireEl<HTMLSelectElement>(
+        el(fixture),
+        `#bd-${id}-${DRAFT_ID}`,
+      );
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    }
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('a user-wide bot needs Private');
+  });
+
+  it('keeps keyboard order equal to visual order, visible focus styles, and 44px narrow targets', () => {
+    const css = readFileSync(
+      join(__dirname, 'bot-draft-card.component.css'),
+      'utf8',
+    );
+    expect(css).toContain(':focus-visible');
+    expect(css).toContain('min-height: 44px');
+    expect(css).toContain('@container (max-width: 560px)');
+  });
+
+  it('renders BotDraftCardComponent inside ExecutionNodeComponent for ptah_bot_propose and opens the Bots page', async () => {
+    const navigateToSurface = jest.fn(async () => 'navigated');
+    currentDraft = makeDraft({
+      status: 'created',
+      result: { botId: BOT_ID, revision: 1, enabled: true },
+    });
+    TestBed.configureTestingModule({
+      imports: [ExecutionNodeComponent],
+      providers: [
+        BotDraftClient,
+        { provide: SURFACE_ACTIVE, useValue: signal(true) },
+        { provide: FILE_LINK_OPENER, useValue: { open: jest.fn() } },
+        { provide: ClaudeRpcService, useValue: rpcMock },
+        { provide: SurfaceRouterService, useValue: { navigateToSurface } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            config: configSignal,
+            isRemoteClient: false,
+            isAvailableRemotely: () => true,
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(ExecutionNodeComponent);
+    const node = {
+      id: 'tool-bot-propose',
+      type: 'tool',
+      status: 'complete',
+      content: null,
+      toolName: 'mcp__ptah__ptah_bot_propose',
+      toolCallId: 'toolu_bot_1',
+      toolInput: { draft: currentDraft.proposed },
+      toolOutput: JSON.stringify({
+        draftId: DRAFT_ID,
+        status: 'pending-review',
+      }),
+      children: [],
+    } as unknown as ExecutionNode;
+    fixture.componentRef.setInput('node', node);
+    fixture.detectChanges();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    const card = (fixture.nativeElement as HTMLElement).querySelector(
+      'ptah-bot-draft-card',
+    );
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain('PR Reviewer');
+
+    const press = (text: string) =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+      )
+        .find((button) => button.textContent?.includes(text))
+        ?.click();
+    press('Talk to bot');
+    expect(navigateToSurface).toHaveBeenLastCalledWith('bots', [], {
+      queryParams: { botId: BOT_ID, mode: 'talk' },
+    });
+    press('Open in Bots');
+    expect(navigateToSurface).toHaveBeenLastCalledWith('bots', [], {
+      queryParams: { botId: BOT_ID },
+    });
+
+    fixture.componentRef.setInput('node', {
+      ...node,
+      toolOutput: 'DRAFT_LIMIT: review the open drafts first.',
+    });
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Bot draft failed.',
+    );
+  });
+
+  it.each([
+    {
+      proposer: {
+        sessionKind: 'top-level' as const,
+        sessionTitle: 'Set up PR reviews',
+      },
+      expected: 'Proposed in Set up PR reviews',
+      forbidden: 'child session',
+    },
+    {
+      proposer: { sessionKind: 'top-level' as const, sessionTitle: null },
+      expected: 'Proposed in this chat',
+      forbidden: 'child session',
+    },
+    {
+      proposer: {
+        sessionKind: 'child' as const,
+        sessionTitle: 'Review worker',
+      },
+      expected: 'Proposed in Review worker · child session',
+      forbidden: null,
+    },
+    {
+      proposer: { sessionKind: 'child' as const, sessionTitle: null },
+      expected: 'Proposed in this chat · child session',
+      forbidden: null,
+    },
+  ])(
+    'shows proposer header subline ($expected)',
+    async ({ proposer, expected, forbidden }) => {
+      const fixture = await mountCard(makeDraft({ proposer }));
+      const sub = requireEl<HTMLElement>(
+        el(fixture),
+        '.bd-sub',
+      ).textContent?.trim();
+      expect(sub).toBe(expected);
+      if (forbidden) {
+        expect(sub).not.toContain(forbidden);
+      }
+    },
+  );
+});

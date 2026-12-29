@@ -1,0 +1,289 @@
+import { signal, type WritableSignal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import {
+  ClaudeRpcService,
+  MESSAGE_HANDLERS,
+  RpcResult,
+  VSCodeService,
+  type WebviewConfig,
+} from '@ptah-extension/core';
+import {
+  BOT_DRAFT_CHANGED_MESSAGE,
+  type BotDraftAcceptParams,
+  type BotDraftAcceptResult,
+  type BotDraftView,
+} from '@ptah-extension/shared';
+import {
+  BotDraftClient,
+  provideBotDraftClientMessageHandler,
+} from './bot-draft.client';
+
+const DRAFT_ID = '11111111-1111-4111-8111-111111111111';
+const BOT_ID = '22222222-2222-4222-8222-222222222222';
+const HASH = 'a'.repeat(64);
+
+function sampleDraft(overrides: Partial<BotDraftView> = {}): BotDraftView {
+  return {
+    draftId: DRAFT_ID,
+    draftRevision: 1,
+    proposedHash: HASH,
+    status: 'pending-review',
+    operation: 'create',
+    surface: 'chat',
+    workspaceLabel: 'acme-shop',
+    proposer: { sessionKind: 'top-level', sessionTitle: null },
+    proposed: {
+      name: 'PR Reviewer',
+      description: 'Reviews pull requests.',
+      whyBot: 'You open it repeatedly on different days.',
+      instructions: 'Line 1\nLine 2',
+      scope: 'workspace',
+      runtime: { kind: 'default' },
+      skills: [],
+      toolRequirements: { allow: ['Read'], deny: ['Bash'] },
+      memory: 'private',
+      approvalMode: 'ask',
+      triggerNotes: [],
+    },
+    changedFields: [],
+    hints: [],
+    hiddenCharacters: [],
+    diagnostics: [],
+    suggested: {},
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    expiresAt: 1_700_259_200_000,
+    ...overrides,
+  };
+}
+
+describe('BotDraftClient', () => {
+  let client: BotDraftClient;
+  let rpcMock: { call: jest.Mock };
+  let configSignal: WritableSignal<Partial<WebviewConfig>>;
+  let isRemoteClient: boolean;
+  let isAvailableRemotelyMock: jest.Mock;
+
+  beforeEach(() => {
+    rpcMock = {
+      call: jest.fn(),
+    };
+    configSignal = signal<Partial<WebviewConfig>>({
+      workspaceRoot: '/work/acme-shop',
+      isElectron: true,
+      isRemoteClient: false,
+    });
+    isRemoteClient = false;
+    isAvailableRemotelyMock = jest.fn(
+      () => configSignal().isRemoteClient !== true && !isRemoteClient,
+    );
+
+    TestBed.configureTestingModule({
+      providers: [
+        BotDraftClient,
+        provideBotDraftClientMessageHandler(),
+        { provide: ClaudeRpcService, useValue: rpcMock },
+        {
+          provide: VSCodeService,
+          useValue: {
+            config: configSignal,
+            get isRemoteClient() {
+              return isRemoteClient;
+            },
+            isAvailableRemotely: isAvailableRemotelyMock,
+          },
+        },
+      ],
+    });
+    client = TestBed.inject(BotDraftClient);
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+  });
+
+  it('registers itself as a MESSAGE_HANDLERS entry for bots:draft-changed', () => {
+    const handlers = TestBed.inject(MESSAGE_HANDLERS);
+    expect(handlers).toContain(client);
+    expect(client.handledMessageTypes).toEqual([BOT_DRAFT_CHANGED_MESSAGE]);
+  });
+
+  it('loads and caches a draft via bots:draft-get', async () => {
+    const draft = sampleDraft();
+    rpcMock.call.mockResolvedValue(new RpcResult(true, { draft }));
+
+    const result = await client.get(DRAFT_ID);
+
+    expect(rpcMock.call).toHaveBeenCalledWith('bots:draft-get', {
+      draftId: DRAFT_ID,
+    });
+    expect(result.isSuccess()).toBe(true);
+    expect(client.draftFor(DRAFT_ID)()).toEqual(draft);
+  });
+
+  it('checks name availability via bots:draft-check-name', async () => {
+    rpcMock.call.mockResolvedValue(
+      new RpcResult(true, { available: false, conflictBotId: BOT_ID }),
+    );
+
+    const result = await client.checkName(DRAFT_ID, 'PR Reviewer');
+
+    expect(rpcMock.call).toHaveBeenCalledWith('bots:draft-check-name', {
+      draftId: DRAFT_ID,
+      name: 'PR Reviewer',
+    });
+    expect(result.isSuccess()).toBe(true);
+    if (result.isSuccess()) {
+      expect(result.data).toEqual({ available: false, conflictBotId: BOT_ID });
+    }
+  });
+
+  it('accepts a draft via bots:draft-accept and updates cached status', async () => {
+    const draft = sampleDraft();
+    rpcMock.call
+      .mockResolvedValueOnce(new RpcResult(true, { draft }))
+      .mockResolvedValueOnce(
+        new RpcResult<BotDraftAcceptResult>(true, {
+          status: 'created',
+          botId: BOT_ID,
+          revision: 1,
+          enabled: false,
+          replayed: false,
+        }),
+      );
+
+    await client.get(DRAFT_ID);
+    const params: BotDraftAcceptParams = {
+      operation: 'create',
+      draftId: DRAFT_ID,
+      draftRevision: 1,
+      proposedHash: HASH,
+      instructionsShown: true,
+      confirmations: {},
+      definition: draft.proposed,
+      enableAfterCreate: false,
+    };
+    const result = await client.accept(params);
+
+    expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-accept', params);
+    expect(result.isSuccess()).toBe(true);
+    expect(client.draftFor(DRAFT_ID)()?.status).toBe('created');
+    expect(client.draftFor(DRAFT_ID)()?.result).toEqual({
+      botId: BOT_ID,
+      revision: 1,
+      enabled: false,
+    });
+  });
+
+  it('rejects a draft via bots:draft-reject and updates cached status', async () => {
+    const draft = sampleDraft();
+    rpcMock.call
+      .mockResolvedValueOnce(new RpcResult(true, { draft }))
+      .mockResolvedValueOnce(new RpcResult(true, { status: 'rejected' }));
+
+    await client.get(DRAFT_ID);
+    const result = await client.reject(DRAFT_ID);
+
+    expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-reject', {
+      draftId: DRAFT_ID,
+    });
+    expect(result.isSuccess()).toBe(true);
+    expect(client.draftFor(DRAFT_ID)()?.status).toBe('rejected');
+  });
+
+  it('renews an expired draft via bots:draft-renew and replaces cached draft', async () => {
+    const renewed = sampleDraft({ draftRevision: 2, status: 'pending-review' });
+    rpcMock.call.mockResolvedValue(new RpcResult(true, { draft: renewed }));
+
+    const result = await client.renew(DRAFT_ID);
+
+    expect(rpcMock.call).toHaveBeenCalledWith('bots:draft-renew', {
+      draftId: DRAFT_ID,
+    });
+    expect(result.isSuccess()).toBe(true);
+    expect(client.draftFor(DRAFT_ID)()).toEqual(renewed);
+  });
+
+  it('reloads draft on valid bots:draft-changed push and ignores invalid payloads', async () => {
+    const updated = sampleDraft({ draftRevision: 2 });
+    rpcMock.call.mockResolvedValue(new RpcResult(true, { draft: updated }));
+
+    client.handleMessage({
+      type: BOT_DRAFT_CHANGED_MESSAGE,
+      payload: { draftId: 'not-a-uuid' },
+    });
+    expect(rpcMock.call).not.toHaveBeenCalled();
+
+    client.handleMessage({
+      type: BOT_DRAFT_CHANGED_MESSAGE,
+      payload: { draftId: DRAFT_ID },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(rpcMock.call).toHaveBeenCalledWith('bots:draft-get', {
+      draftId: DRAFT_ID,
+    });
+    expect(client.draftFor(DRAFT_ID)()?.draftRevision).toBe(2);
+  });
+
+  it('makes one request for a burst of pushes and ignores other messages', async () => {
+    let resolveGet!: (value: unknown) => void;
+    rpcMock.call.mockReturnValue(
+      new Promise((resolve) => {
+        resolveGet = resolve;
+      }),
+    );
+    const push = {
+      type: BOT_DRAFT_CHANGED_MESSAGE,
+      payload: { draftId: DRAFT_ID },
+    };
+
+    client.handleMessage({ type: 'other', payload: { draftId: DRAFT_ID } });
+    client.handleMessage(push);
+    client.handleMessage(push);
+
+    expect(rpcMock.call).toHaveBeenCalledTimes(1);
+    expect(rpcMock.call).toHaveBeenCalledWith('bots:draft-get', {
+      draftId: DRAFT_ID,
+    });
+    resolveGet(new RpcResult(true, { draft: sampleDraft() }));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(client.draftFor(DRAFT_ID)()?.draftRevision).toBe(1);
+  });
+
+  it('turns on the created bot via bots:draft-enable and updates the result', async () => {
+    const created = sampleDraft({
+      status: 'created',
+      result: { botId: BOT_ID, revision: 1, enabled: false },
+    });
+    rpcMock.call
+      .mockResolvedValueOnce(new RpcResult(true, { draft: created }))
+      .mockResolvedValueOnce(
+        new RpcResult(true, { botId: BOT_ID, revision: 2, enabled: true }),
+      );
+
+    await client.get(DRAFT_ID);
+    await client.enable(DRAFT_ID);
+
+    expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-enable', {
+      draftId: DRAFT_ID,
+    });
+    expect(client.draftFor(DRAFT_ID)()?.result).toEqual({
+      botId: BOT_ID,
+      revision: 2,
+      enabled: true,
+    });
+  });
+
+  it('exposes host accept availability from VSCodeService.isAvailableRemotely', () => {
+    expect(client.canAcceptOnHost()).toBe(true);
+    isRemoteClient = true;
+    configSignal.set({
+      workspaceRoot: '/work/acme-shop',
+      isRemoteClient: true,
+    });
+    expect(client.canAcceptOnHost()).toBe(false);
+    expect(isAvailableRemotelyMock).toHaveBeenCalledWith('bots:draft-accept');
+  });
+});

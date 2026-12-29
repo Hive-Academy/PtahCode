@@ -1,6 +1,7 @@
 import {
   Component,
   DestroyRef,
+  Injector,
   effect,
   inject,
   input,
@@ -15,7 +16,11 @@ import {
   StreamingMarkdownRenderer,
   type StreamingMarkdownBlock,
 } from '@ptah-extension/markdown';
-import { LoggingService, SURFACE_ACTIVE } from '@ptah-extension/core';
+import {
+  LoggingService,
+  SURFACE_ACTIVE,
+  SurfaceRouterService,
+} from '@ptah-extension/core';
 import { INCREMENTAL_STREAMING_PRESENTATION_ENABLED } from '../../../services/scroll-dirty.service';
 import { LucideAngularModule, Info } from 'lucide-angular';
 import { InlineAgentBubbleComponent } from './inline-agent-bubble.component';
@@ -40,6 +45,8 @@ import { TaskCardComponent } from './task-card.component';
 import { MonitorCardComponent } from './monitor-card.component';
 import { SendMessageChipComponent } from './send-message-chip.component';
 import { ScheduleWakeupChipComponent } from './schedule-wakeup-chip.component';
+import { BotDraftCardComponent } from '../../molecules/bot-draft-card/bot-draft-card.component';
+import { parseBotDraftToolResult } from '../../molecules/bot-draft-card/bot-draft-card.helpers';
 import {
   stripSpokenBlock,
   isWorkflowTool,
@@ -47,6 +54,7 @@ import {
   isMonitorTool,
   isSendMessageTool,
   isScheduleWakeupTool,
+  isBotDraftProposalTool,
 } from '@ptah-extension/shared';
 import type {
   ExecutionNode,
@@ -98,7 +106,13 @@ export function samePtahUiContext(
  * generic tool-call item. `null` means "fall through to the tool card".
  */
 type SdkCardKind =
-  'workflow' | 'task' | 'monitor' | 'sendMessage' | 'scheduleWakeup' | null;
+  | 'workflow'
+  | 'task'
+  | 'monitor'
+  | 'sendMessage'
+  | 'scheduleWakeup'
+  | 'botDraft'
+  | null;
 
 /** Trailing-edge delay used when no animation frame source exists (SSR, node). */
 const FALLBACK_FRAME_MS = 50;
@@ -167,6 +181,7 @@ function scheduleFrame(cb: () => void): FrameHandle {
     MonitorCardComponent,
     SendMessageChipComponent,
     ScheduleWakeupChipComponent,
+    BotDraftCardComponent,
     // Used only inside `@defer` (see the import above).
     PtahUiMessageTextComponent,
     MermaidMessageTextComponent,
@@ -181,7 +196,11 @@ function scheduleFrame(cb: () => void): FrameHandle {
                doesn't stack on top of the finalize layout settle. We swap to
                a class-driven keyframe so the gate can flip dynamically
                (animate.enter is a static dir). -->
-          <div class="exec-text-branch" dir="auto" [class.exec-fade-in]="!isFinalizing()">
+          <div
+            class="exec-text-branch"
+            dir="auto"
+            [class.exec-fade-in]="!isFinalizing()"
+          >
             <ptah-agent-summary [content]="node().content || ''" />
           </div>
         } @else if (ptahUiHost(); as host) {
@@ -265,6 +284,7 @@ function scheduleFrame(cb: () => void): FrameHandle {
                   <div class="contents" [innerHTML]="block.html"></div>
                 }
                 @if (streamingTail()) {
+                  <!-- prettier-ignore -->
                   <p class="whitespace-pre-line" dir="auto">{{ streamingTail() }}</p>
                 }
               </div>
@@ -334,6 +354,19 @@ function scheduleFrame(cb: () => void): FrameHandle {
             <!-- ScheduleWakeup tool: loop-pacing wakeup chip. -->
             <div [class.exec-fade-in]="!isFinalizing()">
               <ptah-schedule-wakeup-chip [node]="node()" />
+            </div>
+          }
+          @case ('botDraft') {
+            <div [class.exec-fade-in]="!isFinalizing()">
+              <ptah-bot-draft-card
+                [toolName]="node().toolName"
+                [toolInput]="node().toolInput"
+                [toolResult]="botDraftToolResult()"
+                [isError]="botDraftFailed()"
+                [nodeError]="node().error"
+                (talkToBot)="openBot($event.botId, true)"
+                (openInBots)="openBot($event.botId, false)"
+              />
             </div>
           }
           @default {
@@ -447,17 +480,26 @@ function scheduleFrame(cb: () => void): FrameHandle {
         display: block;
       }
 
+      /* prettier-ignore */
       :host ::ng-deep .exec-text-branch :is(markdown, .ptah-markdown-root) :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, th, td, .code-block-note) {
         unicode-bidi: plaintext;
         text-align: start;
       }
 
-      :host ::ng-deep .exec-text-branch :is(markdown, .ptah-markdown-root) :is(pre, code) {
+      :host
+        ::ng-deep
+        .exec-text-branch
+        :is(markdown, .ptah-markdown-root)
+        :is(pre, code) {
         direction: ltr;
         unicode-bidi: isolate;
       }
 
-      :host ::ng-deep .exec-text-branch :is(markdown, .ptah-markdown-root) .code-block-container {
+      :host
+        ::ng-deep
+        .exec-text-branch
+        :is(markdown, .ptah-markdown-root)
+        .code-block-container {
         direction: ltr;
         unicode-bidi: isolate;
       }
@@ -489,7 +531,19 @@ function scheduleFrame(cb: () => void): FrameHandle {
         padding-left: 0.5rem;
       }
 
-      :host(.exec-rail-flat) ::ng-deep > div > :is(ptah-inline-agent-bubble, ptah-subagent-tile, ptah-workflow-card, ptah-task-card, ptah-monitor-card, ptah-send-message-chip, ptah-schedule-wakeup-chip) > :first-child {
+      :host(.exec-rail-flat)
+        ::ng-deep
+        > div
+        > :is(
+          ptah-inline-agent-bubble,
+          ptah-subagent-tile,
+          ptah-workflow-card,
+          ptah-task-card,
+          ptah-monitor-card,
+          ptah-send-message-chip,
+          ptah-schedule-wakeup-chip
+        )
+        > :first-child {
         border-width: 0;
         border-radius: 0;
         background: transparent;
@@ -608,6 +662,7 @@ export class ExecutionNodeComponent {
   readonly InfoIcon = Info;
 
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
 
   /**
    * Whether this node's own content is still growing.
@@ -813,6 +868,27 @@ export class ExecutionNodeComponent {
     if (isMonitorTool(name)) return 'monitor';
     if (isSendMessageTool(name)) return 'sendMessage';
     if (isScheduleWakeupTool(name)) return 'scheduleWakeup';
+    if (isBotDraftProposalTool(name)) return 'botDraft';
     return null;
   });
+
+  protected readonly botDraftToolResult = computed(() =>
+    parseBotDraftToolResult(this.node().toolOutput),
+  );
+
+  /** A result without a draft id is a refusal, also without an error flag. */
+  protected readonly botDraftFailed = computed(() => {
+    const node = this.node();
+    return (
+      node.isError === true ||
+      (node.toolOutput != null && this.botDraftToolResult() === null)
+    );
+  });
+
+  /** Opens the Bots page at one bot; `talk` opens its conversation. */
+  protected openBot(botId: string, talk: boolean): void {
+    void this.injector.get(SurfaceRouterService).navigateToSurface('bots', [], {
+      queryParams: talk ? { botId, mode: 'talk' } : { botId },
+    });
+  }
 }

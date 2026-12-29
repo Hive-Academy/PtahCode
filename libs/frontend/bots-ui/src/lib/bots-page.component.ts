@@ -9,6 +9,8 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router } from '@angular/router';
 import {
   ClaudeRpcService,
   ElectronLayoutService,
@@ -324,6 +326,12 @@ export class BotsPageComponent {
   private readonly layout = inject(ElectronLayoutService);
   private readonly coordinator = inject(WORKSPACE_COORDINATOR);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute, { optional: true });
+  /** `?botId=<id>` opens one bot; `&mode=talk` opens its conversation. */
+  private readonly query = this.route
+    ? toSignal(this.route.queryParamMap)
+    : null;
   protected readonly search = signal('');
   protected readonly scope = signal('all');
   protected readonly createScope = signal('');
@@ -459,6 +467,14 @@ export class BotsPageComponent {
         void this.loadCatalogs();
       });
     });
+    effect(() => {
+      const query = this.query?.();
+      const botId = query?.get('botId');
+      // The first list answer also says whether bots can run here.
+      if (!botId || this.store.list() === null || this.busy()) return;
+      const talk = query?.get('mode') === 'talk';
+      untracked(() => void this.openLinkedBot(botId, talk));
+    });
   }
   protected reload(): void {
     void this.store.refresh();
@@ -586,6 +602,18 @@ export class BotsPageComponent {
     } finally {
       this.navigating.set(false);
     }
+  }
+  /** Handles a deep link once: the query goes away before the bot opens. */
+  private async openLinkedBot(id: string, talk: boolean): Promise<void> {
+    await this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: {},
+      replaceUrl: true,
+    });
+    if (this.destroyRef.destroyed) return;
+    await (talk && this.store.canTalk()
+      ? this.talkToBot(id)
+      : this.selectBot(id));
   }
   private conversationHasActiveWork(): boolean {
     return conversationHasActiveWork(

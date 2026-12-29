@@ -1,0 +1,1580 @@
+<article
+  class="bd-card"
+  [attr.data-bot-draft-id]="draftId()"
+  [attr.aria-labelledby]="'bd-title-' + (draftId() ?? 'pending')"
+>
+  @if (isError() && !draftId()) {
+    <!-- Tool call failed before creating a draft -->
+    <div class="bd-issue bd-issue-err" role="alert">
+      <p class="bd-issue-msg">
+        <lucide-angular
+          [img]="icons.xCircle"
+          class="bd-ic"
+          aria-hidden="true"
+        />
+        <span>
+          <strong>Bot draft failed.</strong>
+          {{ nodeError() || 'Could not propose a bot draft.' }}
+        </span>
+      </p>
+    </div>
+  } @else if (!canAcceptOnHost()) {
+    <header class="bd-head">
+      <span class="bd-avatar" aria-hidden="true">{{ initials() }}</span>
+      <div class="bd-head-text">
+        <h3 class="bd-title" [id]="'bd-title-' + (draftId() ?? 'pending')">
+          {{ currentName() }}
+        </h3>
+        <span class="bd-sub"
+          >Review this bot draft in the Ptah desktop app.</span
+        >
+      </div>
+    </header>
+  } @else if (!draftId() || (!draft() && !loadError())) {
+    <!-- Streaming tool_use or initial fetch -->
+    <header class="bd-head">
+      <span class="bd-avatar" aria-hidden="true">{{ initials() }}</span>
+      <div class="bd-head-text">
+        <div class="bd-title-line">
+          <h3 class="bd-title" [id]="'bd-title-' + (draftId() ?? 'pending')">
+            {{ currentName() }}
+          </h3>
+          <span ptahBadge tone="neutral" size="xs">Draft · not created</span>
+        </div>
+        <span class="bd-sub">Loading bot draft…</span>
+      </div>
+    </header>
+  } @else if (loadError() && !draft()) {
+    <div class="bd-issue bd-issue-err" role="alert">
+      <p class="bd-issue-msg">
+        <lucide-angular
+          [img]="icons.xCircle"
+          class="bd-ic"
+          aria-hidden="true"
+        />
+        <span><strong>Could not load draft.</strong> {{ loadError() }}</span>
+      </p>
+      <div class="bd-actions">
+        <button ptahButton variant="outline" size="sm" (click)="retryLoad()">
+          <lucide-angular
+            [img]="icons.refresh"
+            class="bd-ic"
+            aria-hidden="true"
+          />
+          Retry
+        </button>
+      </div>
+    </div>
+  } @else if (draft(); as current) {
+    <!-- Final / terminal states -->
+    @if (current.status === 'created' || current.status === 'updated') {
+      <header class="bd-head">
+        <span class="bd-avatar" aria-hidden="true">{{ initials() }}</span>
+        <div class="bd-head-text">
+          <div class="bd-title-line">
+            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+              {{ currentName() }}
+            </h3>
+            <span ptahBadge tone="ok" size="xs">
+              @if (current.status === 'updated') {
+                {{
+                  current.result?.enabled
+                    ? 'Updated · stays on'
+                    : 'Updated · stays off'
+                }}
+              } @else {
+                {{ current.result?.enabled ? 'Created · on' : 'Created · off' }}
+              }
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <div class="bd-body-pad" role="status">
+        @if (!executionAvailable()) {
+          <p>
+            Bot conversations are not available in this version. Open the bot in
+            Bots instead.
+          </p>
+        } @else if (current.status === 'updated') {
+          <p>
+            Your changes to {{ currentName() }}
+            are saved.
+            {{
+              current.result?.enabled
+                ? 'It was on and stays on.'
+                : 'It was off and stays off.'
+            }}
+          </p>
+        } @else if (current.result?.enabled) {
+          <p>{{ currentName() }} is on. It waits until you talk to it.</p>
+        } @else {
+          <p>
+            {{ currentName() }} is saved in {{ locationText() }} and is off.
+            Nothing runs.
+          </p>
+        }
+
+        @if (desktopControlBlocked()) {
+          <div class="bd-note bd-note-amber" role="alert">
+            <lucide-angular
+              [img]="icons.monitor"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            <span [id]="'bd-dc-' + current.draftId">
+              <strong>An agent controls this desktop.</strong> Stop desktop
+              control to turn on this bot.
+            </span>
+          </div>
+        }
+        @if (acceptError(); as err) {
+          <div class="bd-issue bd-issue-err" role="alert">
+            <p class="bd-issue-msg">
+              <lucide-angular
+                [img]="icons.xCircle"
+                class="bd-ic"
+                aria-hidden="true"
+              />
+              <span><strong>Turn on failed.</strong> {{ err }}</span>
+            </p>
+          </div>
+        }
+      </div>
+
+      <footer class="bd-foot">
+        <div class="bd-actions">
+          @if (!executionAvailable()) {
+            <button
+              ptahButton
+              variant="primary"
+              size="sm"
+              (click)="onOpenInBots()"
+            >
+              Open in Bots
+            </button>
+          } @else {
+            <button
+              ptahButton
+              variant="outline"
+              size="sm"
+              (click)="onOpenInBots()"
+            >
+              Open in Bots
+            </button>
+            @if (current.status === 'created' && !current.result?.enabled) {
+              <button
+                ptahButton
+                variant="primary"
+                size="sm"
+                [busy]="submitting()"
+                [disabled]="submitting()"
+                [attr.aria-describedby]="
+                  desktopControlBlocked() ? 'bd-dc-' + current.draftId : null
+                "
+                (click)="onTurnOnAndTalk()"
+              >
+                <lucide-angular
+                  [img]="icons.power"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                Turn on and talk
+              </button>
+            } @else {
+              <button
+                ptahButton
+                variant="primary"
+                size="sm"
+                (click)="onTalkToBot()"
+              >
+                <lucide-angular
+                  [img]="icons.message"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                Talk to bot
+              </button>
+            }
+          }
+        </div>
+      </footer>
+    } @else if (current.status === 'rejected') {
+      <header class="bd-head">
+        <span class="bd-avatar bd-avatar-off" aria-hidden="true">{{
+          initials()
+        }}</span>
+        <div class="bd-head-text">
+          <div class="bd-title-line">
+            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+              {{ shownProposed().name }}
+            </h3>
+            <span ptahBadge tone="neutral" size="xs">Rejected</span>
+          </div>
+        </div>
+      </header>
+      <div class="bd-body-pad">
+        <p>
+          {{
+            current.operation === 'update'
+              ? 'You rejected these changes. No bot was changed.'
+              : 'You rejected this draft. No bot was created.'
+          }}
+        </p>
+      </div>
+    } @else if (current.status === 'expired') {
+      <header class="bd-head">
+        <span class="bd-avatar bd-avatar-off" aria-hidden="true">{{
+          initials()
+        }}</span>
+        <div class="bd-head-text">
+          <div class="bd-title-line">
+            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+              {{ shownProposed().name }}
+            </h3>
+            <span ptahBadge tone="neutral" size="xs">Expired</span>
+          </div>
+        </div>
+      </header>
+      <div class="bd-body-pad">
+        <p>
+          Not created. Drafts expire 72 hours after the last change. The content
+          is kept.
+        </p>
+        <p class="bd-muted bd-small">
+          Review again makes a new pending revision. You review it in full
+          again.
+        </p>
+        @if (acceptError(); as err) {
+          <div class="bd-issue bd-issue-err" role="alert">
+            <p class="bd-issue-msg">{{ err }}</p>
+          </div>
+        }
+      </div>
+      <footer class="bd-foot">
+        <div class="bd-actions">
+          <button
+            ptahButton
+            variant="outline"
+            size="sm"
+            [busy]="submitting()"
+            [disabled]="submitting()"
+            (click)="renewDraft()"
+          >
+            <lucide-angular
+              [img]="icons.refresh"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            Review again
+          </button>
+        </div>
+      </footer>
+    } @else if (current.status === 'superseded') {
+      <header class="bd-head">
+        <span class="bd-avatar bd-avatar-off" aria-hidden="true">{{
+          initials()
+        }}</span>
+        <div class="bd-head-text">
+          <div class="bd-title-line">
+            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+              {{ shownProposed().name }}
+            </h3>
+            <span ptahBadge tone="neutral" size="xs"
+              >Replaced by a newer draft</span
+            >
+          </div>
+        </div>
+      </header>
+      <div class="bd-body-pad">
+        <p>
+          The agent wrote a newer draft of {{ shownProposed().name }} further
+          down in this chat. This one cannot be created.
+        </p>
+      </div>
+      @if (current.supersededBy) {
+        <footer class="bd-foot">
+          <div class="bd-actions">
+            <button
+              ptahButton
+              variant="ghost"
+              size="sm"
+              (click)="navigateToNewerDraft()"
+            >
+              Go to the newer draft
+            </button>
+          </div>
+        </footer>
+      }
+    } @else {
+      <!-- Pending review -->
+      <header class="bd-head">
+        <span
+          class="bd-avatar"
+          [class.bd-avatar-gen]="editing()"
+          aria-hidden="true"
+        >
+          @if (editing()) {
+            <lucide-angular [img]="icons.bot" class="bd-ic" />
+          } @else {
+            {{ initials() }}
+          }
+        </span>
+        <div class="bd-head-text">
+          <div class="bd-title-line">
+            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+              @if (editing()) {
+                Bot draft · editing
+              } @else {
+                {{ currentName() }}
+              }
+            </h3>
+            <span ptahBadge tone="neutral" size="xs">
+              {{
+                operation() === 'update'
+                  ? 'Update draft · not saved'
+                  : 'Draft · not created'
+              }}
+            </span>
+          </div>
+          <span class="bd-sub">
+            @if (editing()) {
+              Your edits stay on this card. Nothing is saved until you decide
+              below.
+            } @else if (operation() === 'update') {
+              Changes to your saved bot {{ shownSaved()?.name }} ·
+              {{ proposerSubline() }}
+            } @else {
+              {{ proposerSubline() }}
+            }
+          </span>
+        </div>
+
+        <div class="bd-head-actions">
+          <button
+            ptahButton
+            variant="ghost"
+            size="xs"
+            [attr.aria-expanded]="detailsOpen()"
+            [attr.aria-controls]="'bd-details-' + current.draftId"
+            (click)="toggleDetails()"
+          >
+            Details
+          </button>
+        </div>
+      </header>
+
+      <!-- Outcome line -->
+      <p class="bd-outcome">
+        <lucide-angular [img]="icons.info" class="bd-ic" aria-hidden="true" />
+        <span>{{ outcomeLine() }}</span>
+      </p>
+
+      <!-- Host / transport / conflict banners (outside agent area) -->
+      @if (agentChangedWhileEdited()) {
+        <div class="bd-mx">
+          <div class="bd-note bd-note-info" role="status">
+            <lucide-angular
+              [img]="icons.info"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            <div class="bd-stack">
+              <span
+                >The agent changed this draft after you edited it. Ptah cleared
+                your confirmations.</span
+              >
+              <div class="bd-fix-row">
+                <button
+                  ptahButton
+                  variant="outline"
+                  size="xs"
+                  (click)="keepMyEdits()"
+                >
+                  Keep my edits
+                </button>
+                <button
+                  ptahButton
+                  variant="primary"
+                  size="xs"
+                  (click)="toggleShowAgentChanges()"
+                >
+                  Show changes
+                </button>
+              </div>
+              @if (showingAgentChanges()) {
+                <div class="bd-diff">
+                  <div class="bd-diff-row">
+                    <span class="bd-diff-lbl">Your edit</span>
+                    <span>{{ shown().name }} — {{ shown().whyBot }}</span>
+                  </div>
+                  <div class="bd-diff-row">
+                    <span class="bd-diff-lbl"
+                      >Agent rev {{ current.draftRevision }}</span
+                    >
+                    <span
+                      >{{ shownProposed().name }} —
+                      {{ shownProposed().whyBot }}</span
+                    >
+                  </div>
+                  <p class="bd-small">
+                    Different fields: {{ agentRevisionFields() || 'none' }}.
+                  </p>
+                  <div>
+                    <button
+                      ptahButton
+                      variant="outline"
+                      size="xs"
+                      (click)="adoptAgentRevision()"
+                    >
+                      Use agent revision
+                    </button>
+                  </div>
+                </div>
+              }
+            </div>
+          </div>
+        </div>
+      }
+
+      @if (revisionConflict()) {
+        <div class="bd-mx">
+          <div class="bd-issue bd-issue-err" role="alert">
+            <p class="bd-issue-msg">
+              <lucide-angular
+                [img]="icons.alertCircle"
+                class="bd-ic"
+                aria-hidden="true"
+              />
+              <span>
+                <strong
+                  >{{ shownProposed().name }} changed. Review the latest changes
+                  before saving.</strong
+                >
+                Someone saved it while this draft waited. Before now shows the
+                latest saved version, and Ptah cleared your confirmations.
+              </span>
+            </p>
+          </div>
+        </div>
+      }
+
+      @if (desktopControlBlocked()) {
+        <div class="bd-mx">
+          <div class="bd-note bd-note-amber" role="alert">
+            <lucide-angular
+              [img]="icons.monitor"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            <span [id]="'bd-dc-' + current.draftId">
+              <strong>An agent controls this desktop.</strong> Stop desktop
+              control to
+              {{
+                operation() === 'update'
+                  ? 'save these changes.'
+                  : 'create this bot.'
+              }}
+            </span>
+          </div>
+        </div>
+      }
+
+      @if (acceptError(); as err) {
+        <div class="bd-mx">
+          <div class="bd-issue bd-issue-err" role="alert">
+            <p class="bd-issue-msg">
+              <lucide-angular
+                [img]="icons.xCircle"
+                class="bd-ic"
+                aria-hidden="true"
+              />
+              <span>
+                <strong>{{ errorTitle() }}</strong>
+                {{ err }}
+              </span>
+            </p>
+          </div>
+        </div>
+      }
+
+      <!-- Required blockers FIRST (name, missing skills, unavailable model) -->
+      @if (showNameBox() && !editing()) {
+        <div class="bd-mx">
+          <div
+            class="bd-issue"
+            [class.bd-issue-err]="nameCheckState() !== 'ok'"
+            [class.bd-issue-ok]="nameCheckState() === 'ok'"
+          >
+            <p class="bd-issue-msg">
+              @if (nameCheckState() === 'ok') {
+                <lucide-angular
+                  [img]="icons.check"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                <span>
+                  <strong>Name</strong> · {{ shown().name }} is free in
+                  {{ locationText() }}.
+                </span>
+              } @else if (nameCheckState() === 'checking') {
+                <lucide-angular
+                  [img]="icons.clock"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                <span>
+                  <strong>Checking the name…</strong> Approval waits for the
+                  check.
+                </span>
+              } @else if (nameCheckState() === 'empty') {
+                <lucide-angular
+                  [img]="icons.alertCircle"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                <span>
+                  <span class="bd-req">Required</span>
+                  <strong>Name missing.</strong> Enter a name of 1-60
+                  characters.
+                </span>
+              } @else if (nameCheckState() === 'error') {
+                <lucide-angular
+                  [img]="icons.alertCircle"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                <span>
+                  <span class="bd-req">Required</span>
+                  <strong>Could not check the name.</strong> Change the name to
+                  check again.
+                </span>
+              } @else {
+                <lucide-angular
+                  [img]="icons.alertCircle"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                <span>
+                  <span class="bd-req">Required</span>
+                  <strong>Name in use.</strong> A bot named
+                  {{ shown().name }} exists in {{ locationText() }}. Rename this
+                  bot, or reject the draft and ask the agent to change the
+                  existing bot.
+                </span>
+              }
+            </p>
+
+            <div class="bd-fix-row">
+              <div class="bd-fix-field">
+                <label class="bd-lbl" [for]="'bd-name-' + current.draftId">
+                  Name
+                </label>
+                <input
+                  ptahInput
+                  size="sm"
+                  type="text"
+                  [id]="'bd-name-' + current.draftId"
+                  [value]="workingDefinition().name"
+                  maxlength="60"
+                  [attr.aria-invalid]="nameCheckState() !== 'ok'"
+                  (input)="onNameInput(inputValue($event))"
+                />
+              </div>
+              @if (nameCheckState() !== 'ok') {
+                <button
+                  ptahButton
+                  variant="outline"
+                  size="sm"
+                  (click)="applySuggestedName()"
+                >
+                  Use "{{ reveal(suggestedAlternateName()) }}"
+                </button>
+              }
+            </div>
+          </div>
+        </div>
+      }
+
+      @if (missingSkillIds().length > 0) {
+        <div class="bd-mx">
+          @for (skillId of missingSkillIds(); track skillId) {
+            @let diag = unresolvedSkills().get(skillId);
+            <div class="bd-issue bd-issue-err">
+              <p class="bd-issue-msg">
+                <lucide-angular
+                  [img]="icons.alertCircle"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                <span>
+                  <span class="bd-req">Required</span>
+                  @if (diag?.notInRegistry) {
+                    <strong>Skill not found.</strong>
+                    <span class="bd-mono-inline">{{ reveal(skillId) }}</span>
+                    was not found. Remove it to continue.
+                  } @else {
+                    <strong>Skill not installed.</strong>
+                    <span class="bd-mono-inline">{{ reveal(skillId) }}</span> is
+                    not installed. It is in the registry.
+                  }
+                </span>
+              </p>
+
+              @if (skillConsentId() === skillId) {
+                <div class="bd-consent">
+                  <p>
+                    <strong>Install {{ reveal(skillId) }} now?</strong> Every
+                    agent in {{ locationText() }} can load it. It stays
+                    installed if you reject this draft.
+                  </p>
+                  <div class="bd-fix-row">
+                    <button
+                      ptahButton
+                      variant="outline"
+                      size="sm"
+                      (click)="confirmInstallSkill(skillId)"
+                    >
+                      <lucide-angular
+                        [img]="icons.download"
+                        class="bd-ic"
+                        aria-hidden="true"
+                      />
+                      Install
+                    </button>
+                    <button
+                      ptahButton
+                      variant="ghost"
+                      size="sm"
+                      (click)="cancelInstallSkill()"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              } @else if (installingSkillId() === skillId) {
+                <p class="bd-small bd-muted">
+                  Installing {{ reveal(skillId) }}…
+                </p>
+              } @else {
+                <div class="bd-fix-row">
+                  @if (!diag?.notInRegistry) {
+                    <button
+                      ptahButton
+                      variant="outline"
+                      size="sm"
+                      (click)="beginInstallSkill(skillId)"
+                    >
+                      <lucide-angular
+                        [img]="icons.download"
+                        class="bd-ic"
+                        aria-hidden="true"
+                      />
+                      Install skill now
+                    </button>
+                  }
+                  <button
+                    ptahButton
+                    variant="ghost"
+                    size="sm"
+                    (click)="removeSkill(skillId)"
+                  >
+                    Remove from this bot
+                  </button>
+                </div>
+              }
+            </div>
+          }
+          @if (skillInstallError(); as skErr) {
+            <p class="bd-small bd-err" role="alert">{{ skErr }}</p>
+          }
+        </div>
+      }
+
+      @if (showModelBlocker()) {
+        <div class="bd-mx">
+          <div class="bd-issue bd-issue-err">
+            <p class="bd-issue-msg">
+              <lucide-angular
+                [img]="icons.alertCircle"
+                class="bd-ic"
+                aria-hidden="true"
+              />
+              <span>
+                <span class="bd-req">Required</span>
+                <strong>Model not available.</strong>
+                {{
+                  reveal(unavailableModelDiag()?.message ?? '') ||
+                    'The agent chose ' +
+                      formatRuntime(workingDefinition().runtime) +
+                      '. This model is not available here.'
+                }}
+              </span>
+            </p>
+            <div class="bd-fix-row">
+              <button
+                ptahButton
+                variant="outline"
+                size="sm"
+                (click)="useDefaultModel()"
+              >
+                Use default model
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
+      @if (actionFeedback(); as feedback) {
+        <p class="bd-mx bd-small bd-ok" role="status">{{ feedback }}</p>
+      }
+
+      @if (current.hiddenCharacters.length > 0) {
+        <section class="bd-hints-box" aria-label="Hidden characters">
+          <h4 class="bd-hints-title">
+            <lucide-angular
+              [img]="icons.alertTriangle"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            Hidden characters in this draft
+          </h4>
+          <p class="bd-small">
+            You cannot see these characters in normal text. This card shows each
+            one as a marker, for example ⟦U+200B⟧.
+            @if (editing()) {
+              The edit fields hold the original text without markers.
+            }
+          </p>
+          <ul class="bd-hints">
+            @for (hidden of current.hiddenCharacters; track $index) {
+              <li class="bd-hint">
+                <strong>{{ formatField(hidden.field) }}:</strong>
+                <span>
+                  <span class="bd-mono-inline">{{ hidden.codePoint }}</span>
+                  × {{ hidden.count }}
+                </span>
+              </li>
+            }
+          </ul>
+        </section>
+      }
+
+      <!-- Inline Edit Mode OR Marked Agent Area -->
+      @if (editing()) {
+        <section class="bd-agent-area" aria-label="Edit bot draft">
+          <span class="bd-agent-label">
+            <lucide-angular
+              [img]="icons.pencil"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            Editing draft fields
+          </span>
+          <div class="bd-edit-grid">
+            <div class="bd-ef">
+              <label [for]="'bd-edit-name-' + current.draftId">Name</label>
+              <input
+                ptahInput
+                size="sm"
+                type="text"
+                [id]="'bd-edit-name-' + current.draftId"
+                [value]="editBuffer().name"
+                maxlength="60"
+                (input)="updateEditField('name', inputValue($event))"
+              />
+            </div>
+            <div class="bd-ef">
+              <label [for]="'bd-edit-why-' + current.draftId">Why a bot</label>
+              <textarea
+                ptahTextarea
+                size="sm"
+                rows="2"
+                [id]="'bd-edit-why-' + current.draftId"
+                [value]="editBuffer().whyBot"
+                maxlength="500"
+                (input)="updateEditField('whyBot', inputValue($event))"
+              ></textarea>
+            </div>
+            <div class="bd-ef">
+              <label [for]="'bd-edit-desc-' + current.draftId">Purpose</label>
+              <textarea
+                ptahTextarea
+                size="sm"
+                rows="2"
+                [id]="'bd-edit-desc-' + current.draftId"
+                [value]="editBuffer().description"
+                maxlength="300"
+                (input)="updateEditField('description', inputValue($event))"
+              ></textarea>
+            </div>
+            <div class="bd-ef">
+              <label [for]="'bd-edit-instr-' + current.draftId">
+                Instructions (plain text)
+              </label>
+              <textarea
+                ptahTextarea
+                size="sm"
+                rows="12"
+                maxlength="16000"
+                [id]="'bd-edit-instr-' + current.draftId"
+                [value]="editBuffer().instructions"
+                (input)="updateEditField('instructions', inputValue($event))"
+              ></textarea>
+            </div>
+            <div class="bd-ef">
+              <label [for]="'bd-edit-allow-' + current.draftId">
+                Allowed tools (one per line)
+              </label>
+              <textarea
+                ptahTextarea
+                size="sm"
+                rows="3"
+                [id]="'bd-edit-allow-' + current.draftId"
+                [value]="editAllowToolsText()"
+                (input)="editAllowToolsText.set(inputValue($event))"
+              ></textarea>
+            </div>
+            <div class="bd-ef">
+              <label [for]="'bd-edit-deny-' + current.draftId">
+                Denied tools (one per line)
+              </label>
+              <textarea
+                ptahTextarea
+                size="sm"
+                rows="3"
+                [id]="'bd-edit-deny-' + current.draftId"
+                [value]="editDenyToolsText()"
+                (input)="editDenyToolsText.set(inputValue($event))"
+              ></textarea>
+            </div>
+          </div>
+          <div class="bd-edit-actions">
+            <div class="bd-actions">
+              <button
+                ptahButton
+                variant="ghost"
+                size="sm"
+                (click)="cancelEdit()"
+              >
+                Cancel
+              </button>
+              <button
+                ptahButton
+                variant="primary"
+                size="sm"
+                (click)="saveEdit()"
+              >
+                Save draft edits
+              </button>
+            </div>
+          </div>
+        </section>
+      } @else {
+        <!-- Marked agent-written text area -->
+        <section
+          class="bd-agent-area"
+          [attr.aria-label]="
+            operation() === 'update'
+              ? 'Written by the agent. Read it before you save.'
+              : 'Written by the agent. Read it before you create.'
+          "
+        >
+          <span class="bd-agent-label">
+            <lucide-angular
+              [img]="icons.bot"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            {{
+              operation() === 'update'
+                ? 'Written by the agent. Read it before you save.'
+                : 'Written by the agent. Read it before you create.'
+            }}
+          </span>
+
+          <dl class="bd-fields">
+            @if (operation() === 'update') {
+              <div class="bd-field">
+                <dt>Why this change</dt>
+                <dd class="bd-text">
+                  {{ reveal(current.rationale || current.proposed.whyBot) }}
+                </dd>
+              </div>
+              @if (changedFields().has('name')) {
+                <div class="bd-field">
+                  <dt>Name</dt>
+                  <dd class="bd-diff">
+                    <div class="bd-diff-row">
+                      <span class="bd-diff-lbl">Before</span>
+                      <del class="bd-text">{{ shownSaved()?.name }}</del>
+                    </div>
+                    <div class="bd-diff-row">
+                      <span class="bd-diff-lbl">After</span>
+                      <ins class="bd-text">{{ shown().name }}</ins>
+                    </div>
+                  </dd>
+                </div>
+              }
+            } @else {
+              <div class="bd-field">
+                <dt>Why a bot</dt>
+                <dd class="bd-text">{{ shown().whyBot }}</dd>
+              </div>
+            }
+
+            <div class="bd-field">
+              <dt>Purpose</dt>
+              @if (changedFields().has('description')) {
+                <dd class="bd-diff">
+                  <div class="bd-diff-row">
+                    <span class="bd-diff-lbl">Before</span>
+                    <del class="bd-text">{{
+                      shownSaved()?.description || '—'
+                    }}</del>
+                  </div>
+                  <div class="bd-diff-row">
+                    <span class="bd-diff-lbl">After</span>
+                    <ins class="bd-text">{{ shown().description || '—' }}</ins>
+                  </div>
+                </dd>
+              } @else {
+                <dd class="bd-text">{{ shown().description || '—' }}</dd>
+              }
+            </div>
+
+            <div class="bd-field">
+              <dt>Instructions</dt>
+              <dd>
+                @if (changedFields().has('instructions')) {
+                  <div class="bd-diff bd-mb-sm">
+                    <div class="bd-diff-row">
+                      <span class="bd-diff-lbl">Before</span>
+                      <span>
+                        <del
+                          >{{
+                            shownSaved()?.instructions?.split('\n')?.length
+                          }}
+                          lines (saved)</del
+                        >
+                      </span>
+                    </div>
+                    <div class="bd-diff-row">
+                      <span class="bd-diff-lbl">After</span>
+                      <span>
+                        <ins>{{ instructionLines().length }} lines</ins>
+                      </span>
+                    </div>
+                  </div>
+                }
+
+                @if (!instructionsExpanded()) {
+                  <div
+                    class="bd-mono-box"
+                    role="region"
+                    tabindex="0"
+                    aria-label="Instructions preview, plain text"
+                  >
+                    @for (line of previewLines(); track $index) {
+                      <div
+                        class="bd-ln"
+                        [class.bd-ln-flag]="flaggedLines().has($index + 1)"
+                        [attr.data-n]="$index + 1"
+                      >
+                        {{ line || '\u00a0' }}
+                      </div>
+                    }
+                  </div>
+                } @else if (changedFields().has('instructions')) {
+                  <div
+                    class="bd-mono-box bd-scroll"
+                    role="region"
+                    tabindex="0"
+                    aria-label="Instruction changes, plain text. Scroll to read."
+                  >
+                    @for (entry of instructionDiffLines(); track $index) {
+                      <div
+                        class="bd-ln"
+                        [class.bd-ln-del]="entry.kind === 'removed'"
+                        [class.bd-ln-add]="entry.kind === 'added'"
+                      >
+                        <span class="bd-ln-k">
+                          {{
+                            entry.kind === 'removed'
+                              ? 'Removed'
+                              : entry.kind === 'added'
+                                ? 'Added'
+                                : 'Same'
+                          }}
+                        </span>
+                        <span>{{ reveal(entry.text) || '\u00a0' }}</span>
+                      </div>
+                    }
+                  </div>
+                } @else {
+                  <div
+                    class="bd-mono-box bd-scroll"
+                    role="region"
+                    tabindex="0"
+                    [attr.aria-label]="
+                      'Instructions, all ' +
+                      instructionLines().length +
+                      ' lines, plain text. Scroll to read.'
+                    "
+                  >
+                    @for (line of instructionLines(); track $index) {
+                      <div
+                        class="bd-ln"
+                        [class.bd-ln-flag]="flaggedLines().has($index + 1)"
+                        [attr.data-n]="$index + 1"
+                      >
+                        {{ line || '\u00a0' }}
+                      </div>
+                    }
+                  </div>
+                }
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <!-- Outside agent area: Show full text bar -->
+        <div class="bd-preview-bar">
+          <span class="bd-small bd-muted">
+            @if (instructionsExpanded()) {
+              Instructions: showing all {{ instructionLines().length }} lines.
+            } @else {
+              Instructions: showing {{ previewLines().length }} of
+              {{ instructionLines().length }} lines.
+            }
+          </span>
+          <button
+            ptahButton
+            variant="outline"
+            size="xs"
+            [attr.aria-expanded]="instructionsExpanded()"
+            (click)="toggleInstructions()"
+          >
+            {{
+              instructionsExpanded()
+                ? 'Show less'
+                : 'Show full text (' + instructionLines().length + ' lines)'
+            }}
+          </button>
+        </div>
+      }
+
+      <!-- What the bot may do: always visible, never behind a disclosure -->
+      <section class="bd-access" aria-label="What this bot can do">
+        <h4 class="bd-access-title">What this bot can do</h4>
+        <dl class="bd-fields">
+          <div class="bd-field">
+            <dt>Tools</dt>
+            <dd class="bd-tools-list">
+              <div>
+                <span class="bd-tool-k">Allowed</span>
+                <span class="bd-mono-inline">{{
+                  shown().toolRequirements.allow.join(', ') || 'Default tools'
+                }}</span>
+              </div>
+              <div>
+                <span class="bd-tool-k">Denied</span>
+                <span class="bd-mono-inline">{{
+                  shown().toolRequirements.deny.join(', ') || 'None'
+                }}</span>
+              </div>
+              @if (changedFields().has('toolRequirements')) {
+                <p class="bd-small bd-muted">
+                  Saved now: allowed
+                  {{
+                    shownSaved()?.toolRequirements?.allow?.join(', ') ||
+                      'default tools'
+                  }}, denied
+                  {{
+                    shownSaved()?.toolRequirements?.deny?.join(', ') || 'none'
+                  }}.
+                </p>
+              }
+              @if (toolWidening().widened) {
+                <label class="bd-tick">
+                  <input
+                    ptahCheckbox
+                    size="sm"
+                    type="checkbox"
+                    [checked]="confirmToolWidening()"
+                    (change)="confirmToolWidening.set(inputChecked($event))"
+                  />
+                  <span>
+                    <span class="bd-req">Required</span>
+                    I understand that {{ shown().name }} gains wider tool
+                    access.
+                  </span>
+                </label>
+                <div>
+                  <button
+                    ptahButton
+                    variant="ghost"
+                    size="xs"
+                    (click)="revertToolWidening()"
+                  >
+                    Remove wider tools from this update
+                  </button>
+                </div>
+              }
+            </dd>
+          </div>
+
+          <div class="bd-field">
+            <dt>
+              <label [for]="'bd-mem-' + current.draftId">Memory</label>
+            </dt>
+            <dd class="bd-stack">
+              <select
+                ptahSelect
+                size="sm"
+                class="bd-select"
+                [id]="'bd-mem-' + current.draftId"
+                [value]="workingDefinition().memory"
+                (change)="onMemoryChange(inputValue($event))"
+              >
+                <option value="private">Private to this bot</option>
+                <option value="workspace">Workspace memory</option>
+              </select>
+              @if (current.target; as target) {
+                @if (changedFields().has('memory')) {
+                  <p class="bd-small bd-muted">
+                    Saved now: {{ formatMemory(target.current.memory) }}.
+                  </p>
+                }
+              }
+              @if (suggestions().memory) {
+                <p class="bd-note bd-note-amber">
+                  <lucide-angular
+                    [img]="icons.alertTriangle"
+                    class="bd-ic"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    <strong>The agent suggests: Workspace memory.</strong>
+                    Select it only if other bots and sessions should share what
+                    this bot remembers.
+                  </span>
+                </p>
+              }
+              @if (confirmNeeds().memory) {
+                <label class="bd-tick">
+                  <input
+                    ptahCheckbox
+                    size="sm"
+                    type="checkbox"
+                    [checked]="confirmWorkspaceMemory()"
+                    (change)="confirmWorkspaceMemory.set(inputChecked($event))"
+                  />
+                  <span>
+                    <span class="bd-req">Required</span>
+                    I understand that every bot and session in
+                    {{ workspaceLabel() || 'this workspace' }} can read and
+                    change what this bot remembers.
+                  </span>
+                </label>
+              }
+            </dd>
+          </div>
+
+          <div class="bd-field">
+            <dt>
+              <label [for]="'bd-appr-' + current.draftId">Approvals</label>
+            </dt>
+            <dd class="bd-stack">
+              <select
+                ptahSelect
+                size="sm"
+                class="bd-select"
+                [id]="'bd-appr-' + current.draftId"
+                [value]="workingDefinition().approvalMode"
+                (change)="onApprovalChange(inputValue($event))"
+              >
+                <option value="ask">Ask before each change</option>
+                <option value="auto">Allow automatically</option>
+                <option value="deny">Deny</option>
+              </select>
+              @if (current.target; as target) {
+                @if (changedFields().has('approvalMode')) {
+                  <p class="bd-small bd-muted">
+                    Saved now:
+                    {{ formatApproval(target.current.approvalMode) }}.
+                  </p>
+                }
+              }
+              @if (suggestions().approval) {
+                <p class="bd-note bd-note-amber">
+                  <lucide-angular
+                    [img]="icons.alertTriangle"
+                    class="bd-ic"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    <strong>The agent suggests: Allow automatically.</strong>
+                    Select it only if you trust every instruction above.
+                  </span>
+                </p>
+              }
+              @if (confirmNeeds().approval) {
+                <label class="bd-tick">
+                  <input
+                    ptahCheckbox
+                    size="sm"
+                    type="checkbox"
+                    [checked]="confirmAutoApproval()"
+                    (change)="confirmAutoApproval.set(inputChecked($event))"
+                  />
+                  <span>
+                    <span class="bd-req">Required</span>
+                    I understand that this bot changes files and runs commands
+                    without asking.
+                  </span>
+                </label>
+              }
+            </dd>
+          </div>
+
+          <div class="bd-field">
+            <dt>
+              <label [for]="'bd-scope-' + current.draftId">Where</label>
+            </dt>
+            <dd class="bd-stack">
+              <select
+                ptahSelect
+                size="sm"
+                class="bd-select"
+                [id]="'bd-scope-' + current.draftId"
+                [value]="workingDefinition().scope"
+                (change)="onScopeChange(inputValue($event))"
+              >
+                <option value="workspace">
+                  {{ formatScope('workspace', workspaceLabel()) }}
+                </option>
+                <option value="user">Your user-wide bots</option>
+              </select>
+              @if (current.target; as target) {
+                @if (changedFields().has('scope')) {
+                  <p class="bd-small bd-muted">
+                    Saved now:
+                    {{ formatScope(target.current.scope, workspaceLabel()) }}.
+                  </p>
+                }
+              }
+              @if (suggestions().scope) {
+                <p class="bd-note bd-note-amber">
+                  <lucide-angular
+                    [img]="icons.alertTriangle"
+                    class="bd-ic"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    <strong>The agent suggests: Your user-wide bots.</strong>
+                    Select it only if this bot should be available in every
+                    workspace.
+                  </span>
+                </p>
+              }
+              @if (confirmNeeds().scope) {
+                <label class="bd-tick">
+                  <input
+                    ptahCheckbox
+                    size="sm"
+                    type="checkbox"
+                    [checked]="confirmUserScope()"
+                    (change)="confirmUserScope.set(inputChecked($event))"
+                  />
+                  <span>
+                    <span class="bd-req">Required</span>
+                    I understand that this bot will be available across every
+                    workspace.
+                  </span>
+                </label>
+              }
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <!-- Hints (shown ONLY when hints.length > 0; never show "no hints") -->
+      @if (hasHints()) {
+        <section class="bd-hints-box" aria-label="Text hints">
+          <h4 class="bd-hints-title">
+            <lucide-angular
+              [img]="icons.alertTriangle"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            Hints in the agent text (non-blocking)
+          </h4>
+          <ul class="bd-hints">
+            @for (hint of current.hints; track $index) {
+              <li class="bd-hint">
+                <span class="bd-hint-k">{{ formatHint(hint.code) }}</span>
+                <span>
+                  <strong>
+                    {{ formatField(hint.field) }}
+                    @if (hint.line !== undefined) {
+                      · Line {{ hint.line }}:
+                    }
+                  </strong>
+                  {{ reveal(hint.detail) }}
+                </span>
+              </li>
+            }
+          </ul>
+        </section>
+      }
+
+      <!-- Update summary & tool-widening gate (visible for update drafts) -->
+      @if (operation() === 'update' && current.target; as target) {
+        <div class="bd-mx">
+          <p class="bd-small bd-muted">
+            {{ changedFieldList().length }} of 10 fields change. Other fields
+            stay as saved.
+          </p>
+        </div>
+      }
+
+      <!-- Details disclosure (5c c): model, skills, state, later notes, technical data -->
+      @if (detailsOpen()) {
+        <section
+          class="bd-details"
+          [id]="'bd-details-' + current.draftId"
+          aria-label="Bot draft details"
+        >
+          <dl class="bd-fields">
+            <div class="bd-field">
+              <dt>Model</dt>
+              <dd>
+                @if (
+                  operation() === 'update' &&
+                  current.target &&
+                  formatRuntime(current.target.current.runtime) !==
+                    formatRuntime(workingDefinition().runtime)
+                ) {
+                  <div class="bd-diff">
+                    <div class="bd-diff-row">
+                      <span class="bd-diff-lbl">Before</span>
+                      <del>{{
+                        formatRuntime(current.target.current.runtime)
+                      }}</del>
+                    </div>
+                    <div class="bd-diff-row">
+                      <span class="bd-diff-lbl">After</span>
+                      <ins>{{
+                        formatRuntime(workingDefinition().runtime)
+                      }}</ins>
+                    </div>
+                  </div>
+                } @else {
+                  <span>{{ formatRuntime(workingDefinition().runtime) }}</span>
+                }
+              </dd>
+            </div>
+
+            <div class="bd-field">
+              <dt>Skills</dt>
+              <dd>
+                @if (
+                  operation() === 'update' &&
+                  current.target &&
+                  current.target.current.skills.join(',') !==
+                    workingDefinition().skills.join(',')
+                ) {
+                  <div class="bd-diff">
+                    <div class="bd-diff-row">
+                      <span class="bd-diff-lbl">Before</span>
+                      <span>{{
+                        shownSaved()?.skills?.join(', ') || 'none'
+                      }}</span>
+                    </div>
+                    <div class="bd-diff-row">
+                      <span class="bd-diff-lbl">After</span>
+                      <span>{{ shown().skills.join(', ') || 'none' }}</span>
+                    </div>
+                  </div>
+                } @else if (workingDefinition().skills.length === 0) {
+                  <span class="bd-muted">None</span>
+                } @else {
+                  <ul class="bd-chips" aria-label="Skills">
+                    @for (
+                      skillId of workingDefinition().skills;
+                      track skillId
+                    ) {
+                      <li class="bd-chip">
+                        <span class="bd-mono-inline">{{
+                          reveal(skillId)
+                        }}</span>
+                      </li>
+                    }
+                  </ul>
+                }
+              </dd>
+            </div>
+
+            @if (current.target; as target) {
+              <div class="bd-field">
+                <dt>Current state</dt>
+                <dd>
+                  <span>
+                    {{ target.enabled ? 'On — stays on.' : 'Off — stays off.' }}
+                    Updates never change whether a bot is on or off.
+                  </span>
+                </dd>
+              </div>
+            }
+
+            @if (
+              shown().triggerNotes.length > 0 ||
+              changedFields().has('triggerNotes')
+            ) {
+              <div class="bd-field">
+                <dt>Later notes</dt>
+                <dd class="bd-stack">
+                  <ul class="bd-later-notes">
+                    @for (note of shown().triggerNotes; track $index) {
+                      <li>{{ note }}</li>
+                    }
+                  </ul>
+                  @if (changedFields().has('triggerNotes')) {
+                    <p class="bd-small bd-muted">
+                      Saved now:
+                      {{ shownSaved()?.triggerNotes?.join('; ') || 'none' }}
+                    </p>
+                  }
+                  <p class="bd-small bd-muted">
+                    Not active. Schedules and message triggers come in a later
+                    release. Ptah saves this note and does nothing with it.
+                  </p>
+                </dd>
+              </div>
+            }
+
+            <div class="bd-field">
+              <dt>Technical data</dt>
+              <dd class="bd-tech">
+                <span>Tool: {{ toolName() || 'ptah_bot_propose' }}</span>
+                <span
+                  >Draft: {{ current.draftId }} · rev
+                  {{ current.draftRevision }}</span
+                >
+                @if (current.target; as target) {
+                  <span>
+                    Saved bot: {{ target.botId }} · rev
+                    {{ target.baseRevision }}
+                  </span>
+                }
+              </dd>
+            </div>
+          </dl>
+        </section>
+      }
+
+      <!-- Footer: blockers live status + expiry + action buttons -->
+      <footer class="bd-foot">
+        @if (blockers().length > 0) {
+          <ul
+            class="bd-blockers"
+            [id]="'bd-blockers-' + current.draftId"
+            aria-live="polite"
+          >
+            @for (blocker of blockers(); track $index) {
+              <li class="bd-blocker">{{ blocker.message }}</li>
+            }
+          </ul>
+        }
+
+        <div class="bd-foot-row">
+          <span class="bd-expiry">
+            <lucide-angular
+              [img]="icons.clock"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            {{ expiryLabel() }}
+          </span>
+
+          <div class="bd-actions">
+            <button
+              ptahButton
+              variant="ghost"
+              size="sm"
+              [disabled]="submitting()"
+              (click)="rejectDraft()"
+            >
+              Reject
+            </button>
+            @if (!editing()) {
+              <button
+                ptahButton
+                variant="outline"
+                size="sm"
+                [disabled]="submitting()"
+                (click)="startEdit()"
+              >
+                <lucide-angular
+                  [img]="icons.pencil"
+                  class="bd-ic"
+                  aria-hidden="true"
+                />
+                Edit
+              </button>
+            }
+            @if (operation() === 'update') {
+              <button
+                ptahButton
+                variant="secondary"
+                size="sm"
+                [busy]="submitting()"
+                [disabled]="primaryDisabled()"
+                [attr.aria-describedby]="
+                  blockers().length > 0
+                    ? 'bd-blockers-' + current.draftId
+                    : null
+                "
+                (click)="acceptDraft(false)"
+              >
+                Save changes
+              </button>
+            } @else {
+              <button
+                ptahButton
+                variant="secondary"
+                size="sm"
+                [busy]="submitting() && !turningOn()"
+                [disabled]="primaryDisabled()"
+                [attr.aria-describedby]="
+                  blockers().length > 0
+                    ? 'bd-blockers-' + current.draftId
+                    : null
+                "
+                (click)="acceptDraft(false)"
+              >
+                Create bot
+              </button>
+              <button
+                ptahButton
+                variant="secondary"
+                size="sm"
+                [busy]="submitting() && turningOn()"
+                [disabled]="primaryDisabled()"
+                [attr.aria-describedby]="
+                  blockers().length > 0
+                    ? 'bd-blockers-' + current.draftId
+                    : null
+                "
+                (click)="acceptDraft(true)"
+              >
+                Create and turn on
+              </button>
+            }
+          </div>
+        </div>
+      </footer>
+    }
+  }
+</article>

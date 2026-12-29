@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
+import { ActivatedRoute, convertToParamMap, Router } from '@angular/router';
 import {
   ClaudeRpcService,
   ElectronLayoutService,
@@ -11,6 +12,7 @@ import type {
   BotSummary,
   BotsListResult,
 } from '@ptah-extension/shared';
+import { BehaviorSubject } from 'rxjs';
 import { BotConversationStore } from './bot-conversation.store';
 import { BotsClient } from './bots-client';
 import { BotsPageComponent } from './bots-page.component';
@@ -187,6 +189,61 @@ describe('Bots page Talk to bot integration', () => {
     fixture.detectChanges();
     expect(root.querySelector('ptah-bot-conversation-panel')).toBeNull();
     expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+  });
+
+  describe('bot link in the query', () => {
+    async function openWith(params: Record<string, string>) {
+      const queryParamMap = new BehaviorSubject(convertToParamMap(params));
+      TestBed.overrideProvider(ActivatedRoute, {
+        useValue: { queryParamMap },
+      });
+      const navigate = jest
+        .spyOn(TestBed.inject(Router), 'navigate')
+        .mockImplementation(async () => {
+          queryParamMap.next(convertToParamMap({}));
+          return true;
+        });
+      fixture = TestBed.createComponent(BotsPageComponent);
+      root = fixture.nativeElement;
+      for (let i = 0; i < 4; i++) {
+        fixture.detectChanges();
+        await fixture.whenStable();
+      }
+      return { navigate, queryParamMap };
+    }
+
+    it('opens the conversation once for mode=talk and clears the query', async () => {
+      const { navigate } = await openWith({ botId: record.id, mode: 'talk' });
+
+      expect(root.querySelector('ptah-bot-conversation-panel')).not.toBeNull();
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(
+        [],
+        expect.objectContaining({ queryParams: {}, replaceUrl: true }),
+      );
+    });
+
+    it('opens the editor and starts nothing without mode=talk', async () => {
+      await openWith({ botId: record.id });
+
+      expect(root.querySelector('ptah-bot-conversation-panel')).toBeNull();
+      expect(root.querySelector('ptah-bot-editor')).not.toBeNull();
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it('opens a second link while the page stays open', async () => {
+      const { queryParamMap } = await openWith({});
+      expect(get).not.toHaveBeenCalled();
+
+      queryParamMap.next(convertToParamMap({ botId: record.id, mode: 'talk' }));
+      for (let i = 0; i < 4; i++) {
+        fixture.detectChanges();
+        await fixture.whenStable();
+      }
+      expect(start).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('CR-5076076353: keeps current view and shows selection error when bots:get fails in talkToBot', async () => {
