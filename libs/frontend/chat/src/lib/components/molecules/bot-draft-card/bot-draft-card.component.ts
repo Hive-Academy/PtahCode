@@ -365,7 +365,7 @@ export class BotDraftCardComponent {
     });
   }
 
-  /** A renewed draft keeps its revision, but needs the whole review again. */
+  /** A draft that returns to pending at the same revision needs the whole review again. */
   private onDraftStatusChanged(d: BotDraftView): void {
     if (d.status === 'created' || d.status === 'updated') {
       this.acceptError.set(null);
@@ -753,6 +753,13 @@ export class BotDraftCardComponent {
         'Ptah did not answer in time. The bot may still be saving. This card updates when the save ends.',
       );
       await this.client.get(d.draftId);
+      // A save that ends well replaces this text through the push. If the
+      // draft still reads as pending, the host has not confirmed the save.
+      if (this.draft()?.status === 'pending-review') {
+        this.acceptError.set(
+          'Ptah has not confirmed the save. Check the Bots page for this bot before you try again.',
+        );
+      }
       this.submitting.set(false);
       return;
     }

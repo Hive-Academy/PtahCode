@@ -840,7 +840,8 @@ describe('BotDraftCardComponent', () => {
     await flushMicrotasks();
     fixture.detectChanges();
 
-    expect(el(fixture).textContent).toContain('The bot may still be saving.');
+    // The refetch still reads pending: the text says the save is unconfirmed.
+    expect(el(fixture).textContent).toContain('has not confirmed the save');
     expect(el(fixture).textContent).not.toContain('Create failed.');
     expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-get', {
       draftId: DRAFT_ID,
@@ -858,10 +859,10 @@ describe('BotDraftCardComponent', () => {
     await flushMicrotasks();
     fixture.detectChanges();
     expect(el(fixture).textContent).toContain('Created · off');
-    expect(el(fixture).textContent).not.toContain('may still be saving');
+    expect(el(fixture).textContent).not.toContain('confirmed the save');
   });
 
-  it('asks for the whole review again when a renewed draft keeps its revision', async () => {
+  it('asks for the whole review again when a draft is renewed', async () => {
     const fixture = await mountCard();
     review(fixture);
     expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
@@ -872,6 +873,7 @@ describe('BotDraftCardComponent', () => {
     fixture.detectChanges();
 
     const renewed = makeDraft({
+      draftRevision: 2,
       diagnostics: [
         {
           code: 'DUPLICATE_NAME',
@@ -890,7 +892,8 @@ describe('BotDraftCardComponent', () => {
     expect(blockers).toContain('Name in use.');
     expect(blockers).toContain('Instructions: click Show full text');
     expect(blockers).toContain('Details: click Details');
-    expect(el(fixture).textContent).not.toContain('has a new version');
+    // A renewal bumps the revision, so the new-version notice asks for a re-read.
+    expect(el(fixture).textContent).toContain('has a new version');
   });
 
   it('renders all chat-card-states: created on, updated, execution unavailable, rejected, expired + renew, superseded, create failed + retry, remote client, desktop control, and agent-edited conflict', async () => {
