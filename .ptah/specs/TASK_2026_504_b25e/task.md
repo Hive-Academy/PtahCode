@@ -1,12 +1,12 @@
 ---
-status: backlog
+status: cancelled
 type: refactoring
-title: >-
-  Replace uuid with crypto.randomUUID, then take uuid 14
+title: 'Replace uuid with crypto.randomUUID, then take uuid 14'
 description: >-
-  uuid is ESM-only from version 12, and three libs build as CommonJS. Replace the seven
-  non-spec uuid imports with crypto.randomUUID() and drop the dependency.
-updated: 2026-11-07T00:00:00.000Z
+  uuid is ESM-only from version 12, and three libs build as CommonJS. Replace
+  the seven non-spec uuid imports with crypto.randomUUID() and drop the
+  dependency.
+updated: '2026-12-29T13:14:59.042Z'
 ---
 
 # uuid 11 -> 14
