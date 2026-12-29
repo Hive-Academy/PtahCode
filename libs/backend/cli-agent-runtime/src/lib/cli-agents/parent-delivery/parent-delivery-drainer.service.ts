@@ -758,8 +758,22 @@ export class ParentDeliveryDrainerService {
     for (const entry of this.unsentSessionReports(parentSessionId)) {
       if (this.disposed) return;
       if (!entry.sessionOwner || this.liveOwners(entry.agentId)) continue;
-      if (Date.now() - entry.createdAt > RECORDED_OWNER_WAIT_MS)
-        await this.cancelStaleSessionReport(entry, 'parent-unavailable', false);
+      if (Date.now() - entry.createdAt <= RECORDED_OWNER_WAIT_MS) continue;
+      const owner = await this.sessionOwner(entry);
+      if (owner === 'lookup-failed') {
+        await this.holdSessionReport(entry, owner, false);
+        continue;
+      }
+      if (typeof owner === 'object') {
+        await this.rerouteSessionReport(entry, owner.reroute, false);
+        continue;
+      }
+      if (owner === 'matches') continue;
+      await this.cancelStaleSessionReport(
+        entry,
+        owner === 'changed' ? 'owner-changed' : 'parent-unavailable',
+        false,
+      );
     }
   }
 

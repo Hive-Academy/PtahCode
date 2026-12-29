@@ -197,6 +197,8 @@ const JOINED_PART_BOUNDARY_PATTERN =
 const JOINED_CARRIED_BOUNDARY_PATTERN =
   /<\/(?:agent-report|agent-lane-completed)>[ \t]*\r?\n[ \t]*\r?\n(?=--- Not new, written after the report ---[ \t]*(?:\r?\n|$))/g;
 const JOINED_PART_HEADER_LINE_PATTERN = /^--- Notice \d+ of \d+: /m;
+const JOINED_CARRIED_HEADER_LINE_PATTERN =
+  /^--- Not new, written after the report ---[ \t]*$/m;
 
 export interface JoinedLaneNoticeBatch {
   readonly envelopes: readonly LaneEnvelope[];
@@ -244,7 +246,11 @@ export function parseJoinedLaneBatch(
     .slice(partsEnd)
     .replace(JOINED_CARRIED_SECTION_HEADER, '')
     .trim();
-  if (JOINED_PART_HEADER_LINE_PATTERN.test(carriedText)) return null;
+  if (
+    JOINED_PART_HEADER_LINE_PATTERN.test(carriedText) ||
+    JOINED_CARRIED_HEADER_LINE_PATTERN.test(carriedText)
+  )
+    return null;
 
   const envelopes: LaneEnvelope[] = [];
   let start = first[0].length;

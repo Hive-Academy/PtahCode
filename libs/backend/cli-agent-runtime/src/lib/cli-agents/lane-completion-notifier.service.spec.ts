@@ -2250,6 +2250,48 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       });
       expect(h.sendMessageToSession).toHaveBeenCalledTimes(2);
     });
+
+    it('releases held reports when the full completion envelope exceeds PARENT_ENVELOPE_MAX_BODY_CHARS even if closingReport alone fits', async () => {
+      const h = createHarness();
+      const coalescer = new AgentReportCoalescer();
+      const deliverStandalone = jest.fn().mockResolvedValue(undefined);
+      const body = 'x'.repeat(524_001);
+      coalescer.hold(`session:${CHILD}`, {
+        message: body,
+        envelopeBody: `<agent-report>${body}</agent-report>`,
+        heldAt: Date.now(),
+        deliverStandalone,
+        markEnqueued: jest.fn(),
+      });
+      coalescer.hold(`session:${CHILD}`, {
+        message: body,
+        envelopeBody: `<agent-report>${body}</agent-report>`,
+        heldAt: Date.now(),
+        deliverStandalone,
+        markEnqueued: jest.fn(),
+      });
+      const notifier = new LaneCompletionNotifier(
+        h.logger,
+        { exists: h.exists, stat: h.stat } as never,
+        {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never,
+        () => null,
+        null,
+        () => null,
+        coalescer,
+      );
+
+      const res = await notifier.signalSessionChild(subject(), settle());
+      expect(res.delivered).toBe(true);
+      expect(deliverStandalone).toHaveBeenCalledTimes(2);
+      if (res.delivered) {
+        expect(res.envelope.text).not.toContain('Closing report:');
+        expect(res.envelope.text.length).toBeLessThanOrEqual(1_048_576);
+      }
+      await coalescer.dispose();
+    });
   });
 
   describe('envelope', () => {

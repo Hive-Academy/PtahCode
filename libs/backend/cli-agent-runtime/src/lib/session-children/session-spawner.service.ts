@@ -538,6 +538,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   >();
   private readonly admissions = new Map<string, StartAdmission>();
   private readonly startupRecords = new Map<string, SessionChildRecord>();
+  private readonly clearedQuietTargets = new Map<string, SessionChildRecord>();
   private readonly startupRows = new Map<string, SessionChildStartupRow>();
   private readonly startupListeners = new Set<
     (update: SessionChildStartupUpdate) => void
@@ -3062,6 +3063,17 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.registry.update(childSessionId, { clearWhenCollected: true });
       return true;
     }
+    if (child?.clearWhenCollected) {
+      if (this.clearedQuietTargets.size >= 64) {
+        const oldest = this.clearedQuietTargets.keys().next().value;
+        if (oldest !== undefined) this.clearedQuietTargets.delete(oldest);
+      }
+      this.clearedQuietTargets.set(childSessionId, {
+        ...child,
+        quietCarry: undefined,
+        heldCompletion: undefined,
+      });
+    }
     const durable = this.startupRecords.has(childSessionId);
     const removed = this.registry.removeEnded(childSessionId);
     if (removed && durable)
@@ -3298,6 +3310,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         envelope = replaceQuietCarriedText(envelope, combinedNote);
       }
       envelopes.push(envelope);
+      this.clearedQuietTargets.delete(child.childSessionId);
       this.registry.update(child.childSessionId, {
         heldCompletion: undefined,
         quietCarry: undefined,
@@ -3331,6 +3344,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           text,
         });
       }
+      this.clearedQuietTargets.delete(child.childSessionId);
       this.registry.update(child.childSessionId, {
         quietCarry: undefined,
         ...(held
@@ -3353,22 +3367,45 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): void {
     const caller = SessionId.safeParse(parentSessionId?.trim());
     if (!caller || items.length === 0) return;
-    const children = this.registry.childrenOf(this.ownerIds(caller));
+    const callerIds = this.ownerIds(caller);
+    const callerIdSet = new Set(callerIds);
+    const children = this.registry.childrenOf(callerIds);
     for (const item of items) {
       const text = item.text.trim();
       if (!text) continue;
       const target = children.find(
         (child) => child.childSessionId === item.childSessionId,
       );
-      if (!target) {
+      if (target) {
+        this.clearedQuietTargets.delete(target.childSessionId);
+        this.restorePriorQuietState(target.childSessionId, undefined, text);
         this.log(
-          `quiet note of ${item.childSessionId} not restored: ${caller} no longer owns that child`,
+          `quiet carried completion of ${target.childSessionId} restored for ${caller}`,
         );
         continue;
       }
-      this.restorePriorQuietState(target.childSessionId, undefined, text);
+      const cleared = this.clearedQuietTargets.get(item.childSessionId);
+      const ownedCleared =
+        cleared &&
+        (callerIdSet.has(cleared.parentSessionId) ||
+          (!!cleared.parentSdkSessionId &&
+            callerIdSet.has(cleared.parentSdkSessionId)));
+      if (ownedCleared && !this.registry.get(item.childSessionId)) {
+        this.clearedQuietTargets.delete(item.childSessionId);
+        const reservation = this.registry.reserveSlot(0);
+        if (reservation) {
+          this.registry.add(
+            { ...cleared, quietCarry: text, clearWhenCollected: true },
+            reservation,
+          );
+          this.log(
+            `quiet carried completion of ${cleared.childSessionId} restored for ${caller}`,
+          );
+          continue;
+        }
+      }
       this.log(
-        `quiet carried completion of ${target.childSessionId} restored for ${caller}`,
+        `quiet note of ${item.childSessionId} not restored: ${caller} no longer owns that child`,
       );
     }
   }
@@ -4185,6 +4222,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!runtime) return;
     if (event.phase === 'requested') {
       runtime.pendingRequestId = event.requestId;
+      this.clearedQuietTargets.delete(child.childSessionId);
       this.registry.update(child.childSessionId, {
         pendingPermission: {
           toolName: event.toolName,

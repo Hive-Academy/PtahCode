@@ -54,6 +54,9 @@ interface PendingJoinedItem {
 
 interface OpenBatch {
   readonly key: string;
+  readonly adapter: IAgentAdapter;
+  readonly target: SessionId;
+  readonly parentSessionId: string;
   readonly items: GateNotice[];
   readonly joinedItems: PendingJoinedItem[];
   readonly seenPromises: Map<string, Promise<void>>;
@@ -141,6 +144,7 @@ export class ParentNoticeGate {
     parentSessionId: string,
     notice: GateNotice,
   ): Promise<void> {
+    this.pruneInactiveBatches();
     const target = parentSessionId as SessionId;
     if (!adapter.batchesPeerNotices?.(target)) {
       await this.sendDirect(adapter, target, notice);
@@ -221,6 +225,9 @@ export class ParentNoticeGate {
 
     const batch: OpenBatch = {
       key,
+      adapter,
+      target,
+      parentSessionId,
       items: [notice],
       joinedItems: [],
       seenPromises,
@@ -366,6 +373,19 @@ export class ParentNoticeGate {
     }
   }
 
+  private pruneInactiveBatches(): void {
+    for (const batch of [...this.batches.values()]) {
+      if (batch.state !== 'queued') continue;
+      const alive =
+        batch.adapter.isSessionActive(batch.target) &&
+        batch.adapter.isTurnQueued?.(batch.target, batch.hook) === true;
+      if (!alive) {
+        this.restoreConsumedCarry(batch, batch.parentSessionId);
+        this.closeBatch(batch);
+      }
+    }
+  }
+
   private markBatchDead(batch: OpenBatch): void {
     batch.state = 'dead';
     if (this.batches.get(batch.key) === batch) {
@@ -419,7 +439,10 @@ export class ParentNoticeGate {
           String(item.childLabel)
             .replace(/[\r\n]+/g, ' ')
             .trim() || 'child';
-        const text = String(item.text).trim();
+        // Indented continuation lines cannot frame a part or a new carried section.
+        const text = String(item.text)
+          .trim()
+          .replace(/\r\n?|\n/g, '\n  ');
         if (text.length > 0) {
           lines.push(`Not new, written after the report (${label}): ${text}`);
           consumed.push(item);

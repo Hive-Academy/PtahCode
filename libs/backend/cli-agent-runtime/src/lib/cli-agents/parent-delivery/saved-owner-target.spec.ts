@@ -122,4 +122,83 @@ describe('readCompleteHandoffRecords', () => {
       ),
     ).rejects.toThrow('Invalid handoff acknowledgement record');
   });
+
+  it('preserves conflicting edges for the same predecessor across shards so savedOwnerTarget returns undefined', async () => {
+    const TAB_C = '55555555-2222-4333-8444-555555555555';
+    const SDK_C = '66666666-2222-4333-8444-555555555555';
+    const shardA = new FakeStateStorage();
+    const shardB = new FakeStateStorage();
+    const edgeB = makeRecord({
+      successorTabId: TAB_B,
+      successorSdkId: SDK_B,
+      workspaceRoot: '/ws-a',
+      generation: 1,
+    });
+    const edgeC = makeRecord({
+      successorTabId: TAB_C,
+      successorSdkId: SDK_C,
+      workspaceRoot: '/ws-b',
+      generation: 2,
+    });
+    await shardA.update(HANDOFF_ACK_STORAGE_KEY, {
+      schemaVersion: 1,
+      records: [edgeB],
+    });
+    await shardB.update(HANDOFF_ACK_STORAGE_KEY, {
+      schemaVersion: 1,
+      records: [edgeC],
+    });
+
+    const records = await readCompleteHandoffRecords(
+      scopedStorage({ '/ws-a': shardA, '/ws-b': shardB }),
+    );
+    expect(records).toEqual([edgeB, edgeC]);
+    expect(
+      savedOwnerTarget(records, { tab: TAB_A, sdk: SDK_A }, false, true),
+    ).toBeUndefined();
+  });
+
+  it('deduplicates copies of the same edge across shards using compareAckMatches', async () => {
+    const shardA = new FakeStateStorage();
+    const fallback = new FakeStateStorage();
+    const older = makeRecord({ state: 'recorded', generation: 1 });
+    const newer = makeRecord({ state: 'closeCompleted', generation: 2 });
+    await fallback.update(HANDOFF_ACK_STORAGE_KEY, {
+      schemaVersion: 1,
+      records: [older],
+    });
+    await shardA.update(HANDOFF_ACK_STORAGE_KEY, {
+      schemaVersion: 1,
+      records: [newer],
+    });
+
+    const records = await readCompleteHandoffRecords(
+      scopedStorage({ '/ws-a': shardA }, fallback),
+    );
+    expect(records).toEqual([newer]);
+    expect(
+      savedOwnerTarget(records, { tab: TAB_A, sdk: SDK_A }, false, true),
+    ).toBe(SDK_B);
+  });
+
+  it('rejects when a workspace shard reports loadFailed', async () => {
+    const shardA = new FakeStateStorage();
+    const unreadableB = Object.assign(new FakeStateStorage(), {
+      loadFailed: true,
+    });
+    await expect(
+      readCompleteHandoffRecords(
+        scopedStorage({ '/ws-a': shardA, '/ws-b': unreadableB }),
+      ),
+    ).rejects.toThrow('Handoff acknowledgement storage unreadable: /ws-b');
+  });
+
+  it('rejects when a non-scoped storage reports loadFailed', async () => {
+    const unreadable = Object.assign(new FakeStateStorage(), {
+      loadFailed: true,
+    });
+    await expect(readCompleteHandoffRecords(unreadable)).rejects.toThrow(
+      'Handoff acknowledgement storage unreadable: default',
+    );
+  });
 });

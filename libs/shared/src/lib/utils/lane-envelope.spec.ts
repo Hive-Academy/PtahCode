@@ -492,4 +492,19 @@ describe('parseJoinedLaneNotices', () => {
     ]);
     expect(batch).not.toHaveProperty('carried');
   });
+
+  it('returns null when a trailing carried section contains a second standalone carried header', () => {
+    const text = [
+      joinedNoticeHeader(1),
+      '',
+      joinedNoticePartHeader(1, 1, 'one'),
+      first,
+      '',
+      JOINED_CARRIED_SECTION_HEADER,
+      'first note',
+      JOINED_CARRIED_SECTION_HEADER,
+      'second note',
+    ].join('\n');
+    expect(parseJoinedLaneBatch(text)).toBeNull();
+  });
 });

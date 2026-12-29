@@ -1253,12 +1253,6 @@ export class LaneCompletionNotifier {
       let closingReport = held
         .map((report) => reportBody(report.message, report.summary))
         .join('\n\n');
-      if (claim && closingReport.length > PARENT_ENVELOPE_MAX_BODY_CHARS) {
-        // Each report fits into one turn, but all of them together do not.
-        reportsDelivered = subject.reportsDelivered + (await claim.release());
-        held = [];
-        closingReport = '';
-      }
       const startedMs = Date.parse(subject.startedAt);
       const measured = await this.checkDeliverables(
         {
@@ -1295,7 +1289,7 @@ export class LaneCompletionNotifier {
         latestSettle,
         checks,
       );
-      const joinedSubject: SessionChildCompletionSubject = {
+      let joinedSubject: SessionChildCompletionSubject = {
         ...subject,
         closingReport,
         reportsDelivered,
@@ -1305,6 +1299,22 @@ export class LaneCompletionNotifier {
         latestSettle,
         checks,
       );
+      if (
+        claim &&
+        held.length > 0 &&
+        envelope.text.length > PARENT_ENVELOPE_MAX_BODY_CHARS
+      ) {
+        // Each report fits into one turn, but the joined completion envelope does not.
+        reportsDelivered = subject.reportsDelivered + (await claim.release());
+        held = [];
+        closingReport = '';
+        joinedSubject = { ...subject, closingReport, reportsDelivered };
+        envelope = buildSessionChildCompletionEnvelope(
+          joinedSubject,
+          latestSettle,
+          checks,
+        );
+      }
 
       const candidates = subject.parentSessionIds
         .map((id) => SessionId.safeParse(id?.trim()))

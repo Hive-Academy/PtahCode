@@ -4658,6 +4658,50 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
     expect(h.spawner.takeQuietCarried(PARENT)).toEqual([]);
   });
 
+  it('restores a quiet note for a clearWhenCollected child even if takeHeldCompletions removed it before delivery failed', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const quietEnvelope: SessionChildCompletionEnvelope = {
+      childSessionId: child.childSessionId,
+      turn: 1,
+      verdict: 'delivered',
+      text: '<agent-lane-completed agent-id="c1" agent="auth-fix" cli="ptah-session" status="completed" verdict="delivered" turn="1">\nNot new, written after the report: Pending carry\n</agent-lane-completed>',
+    };
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: true,
+      quiet: true,
+      envelope: quietEnvelope,
+    });
+    h.turnEnded(child.childSessionId, { timestamp: 1, turnRevision: 1 });
+    await flush();
+    await h.spawner.stop({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+    });
+    expect(
+      h.spawner.clearFinished({
+        callerSessionId: PARENT,
+        childSessionIds: [child.childSessionId],
+      }),
+    ).toMatchObject({ ok: true, cleared: [child.childSessionId] });
+
+    const taken = h.spawner.takeQuietCarried(PARENT);
+    expect(taken).toEqual([
+      {
+        childSessionId: child.childSessionId,
+        childLabel: child.label,
+        text: 'Pending carry',
+      },
+    ]);
+    // Concurrent session tool call clears the ended record while the batch awaits delivery.
+    expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([]);
+    expect(h.registry.get(child.childSessionId)).toBeUndefined();
+
+    // Send fails: restoring the quiet note brings back the record and note for the next attempt.
+    h.spawner.restoreQuietCarried(PARENT, taken);
+    expect(h.spawner.takeQuietCarried(PARENT)).toEqual(taken);
+  });
+
   describe('undelivered quiet notes', () => {
     const quietEnvelope = (
       childSessionId: string,

@@ -1709,4 +1709,55 @@ describe('ParentDeliveryDrainerService child session reports', () => {
       lastError: 'owner-lookup-failed',
     });
   });
+
+  it('keeps an expired saved-owner report deferred when handoff lineage lookup fails', async () => {
+    const start = Date.now();
+    let clock = start;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const parentSdk = '44444444-2222-4333-8444-555555555555';
+      const fallback = new FakeStateStorage();
+      const failingShard = {
+        get: () => undefined,
+        update: async () => undefined,
+        keys: () => [],
+        getReadinessState: () => ({ status: 'not-ready' as const }),
+        whenReady: async () => {
+          throw new Error('shard unavailable');
+        },
+      };
+      const scopedStorage: IStateStorage & {
+        getAllWorkspacePaths: () => string[];
+        getStorageForWorkspace: (root: string) => IStateStorage | undefined;
+        getDefaultStorage: () => IStateStorage;
+      } = {
+        get: <T>(key: string) => fallback.get<T>(key),
+        update: (key, value) => fallback.update(key, value),
+        keys: () => fallback.keys(),
+        getAllWorkspacePaths: () => ['/ws-a'],
+        getStorageForWorkspace: (root: string) =>
+          root === '/ws-a' ? failingShard : undefined,
+        getDefaultStorage: () => fallback,
+      };
+      const ackStore = new SessionHandoffAckStore(scopedStorage, logger());
+      const { h, drainer } = await sessionDrainer(registryWith(null), ackStore);
+      h.state.active = false;
+      await drainer.enqueue({
+        ...sessionReport('expired-shard-fail', parentSdk),
+        sessionOwner: { tab: parent, sdk: parentSdk },
+      });
+
+      clock = start + 31 * 24 * 60 * 60 * 1000;
+      await drainer.drain(parentSdk);
+
+      expect(h.send).not.toHaveBeenCalled();
+      expect(h.store.find('expired-shard-fail')).toMatchObject({
+        parentSessionId: parentSdk,
+        state: 'pending',
+        lastError: 'owner-lookup-failed',
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
 });

@@ -18,6 +18,31 @@ import type { ParentSessionOwner } from './parent-envelope.schema';
 
 const MAX_HOPS = 64;
 
+function hasLoadFailed(
+  storage: IStateStorage,
+): storage is IStateStorage & { readonly loadFailed: boolean } {
+  return (
+    'loadFailed' in storage &&
+    typeof (storage as { loadFailed?: unknown }).loadFailed === 'boolean'
+  );
+}
+
+function unreadableStorageLabel(
+  storage: IStateStorage,
+  candidate: IStateStorage,
+): string {
+  if (isWorkspaceScopedStateStorage(storage)) {
+    const root = storage
+      .getAllWorkspacePaths()
+      .find(
+        (workspacePath) =>
+          storage.getStorageForWorkspace(workspacePath) === candidate,
+      );
+    if (root) return root;
+  }
+  return 'default';
+}
+
 const HandoffAckRecordSchema = z
   .object({
     predecessorTabId: z.string().min(1),
@@ -68,6 +93,11 @@ export async function readCompleteHandoffRecords(
   >();
   for (const candidate of storageCandidates(storage)) {
     if (hasStateStorageReadiness(candidate)) await candidate.whenReady();
+    if (hasLoadFailed(candidate) && candidate.loadFailed) {
+      throw new Error(
+        `Handoff acknowledgement storage unreadable: ${unreadableStorageLabel(storage, candidate)}`,
+      );
+    }
     const raw: unknown = isAsyncStateStorage(candidate)
       ? await candidate.getAsync(HANDOFF_ACK_STORAGE_KEY)
       : candidate.get(HANDOFF_ACK_STORAGE_KEY);
@@ -82,11 +112,15 @@ export async function readCompleteHandoffRecords(
         throw new Error('Invalid handoff acknowledgement record');
       }
       const record: HandoffAckRecord = parsed.data;
-      const existing = found.get(record.predecessorTabId);
+      const edgeKey = JSON.stringify([
+        record.predecessorTabId,
+        record.successorTabId,
+      ]);
+      const existing = found.get(edgeKey);
       const pinned =
         candidate === storageForRoot(storage, record.workspaceRoot);
       if (!existing || compareAckMatches({ record, pinned }, existing) > 0) {
-        found.set(record.predecessorTabId, { record, pinned });
+        found.set(edgeKey, { record, pinned });
       }
     }
   }

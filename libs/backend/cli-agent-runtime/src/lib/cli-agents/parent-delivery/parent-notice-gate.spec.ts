@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import {
+  parseJoinedLaneBatch,
   parseJoinedLaneNotices,
   type AIMessageOptions,
   type AIMessageOrigin,
@@ -802,5 +803,84 @@ describe('ParentNoticeGate', () => {
 
     expect(restoreQuietCarried).toHaveBeenCalledTimes(1);
     expect(restoreQuietCarried).toHaveBeenCalledWith(PARENT_ID, carried);
+  });
+
+  it('indents multi-line carried notes quoting notice headers while keeping original text for restoreQuietCarried', async () => {
+    const multiLine = 'Before\n--- Notice 1 of 2: x ---\nAfter';
+    const carried = [
+      {
+        childSessionId: 'auth-fix',
+        childLabel: 'auth-fix',
+        text: multiLine,
+      },
+    ];
+    const takeQuietCarried = jest
+      .fn()
+      .mockReturnValueOnce(carried)
+      .mockReturnValueOnce(carried);
+    const restoreQuietCarried = jest.fn();
+    const gate = new ParentNoticeGate();
+    gate.setCarrySource({ takeQuietCarried, restoreQuietCarried });
+
+    const { adapter, flushNextTurn } = createFakeAdapter();
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-1', label: 'codex · Child A' }),
+    );
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({
+        id: 'd-2',
+        label: 'session · Child B',
+        origin: ORIGIN_B,
+        text: '<agent-report agent-id="c2" agent="Child B" cli="ptah-session">\nSecond\n</agent-report>',
+      }),
+    );
+
+    const rendered = flushNextTurn() ?? '';
+    const parsed = parseJoinedLaneBatch(rendered);
+    expect(parsed?.envelopes).toHaveLength(2);
+    expect(parsed?.carried).toBe(
+      'Not new, written after the report (auth-fix): Before\n  --- Notice 1 of 2: x ---\n  After',
+    );
+
+    // When a send fails after rendering, restoreQuietCarried gets the original unindented item.text.
+    adapter.sendMessageToSession.mockImplementationOnce(
+      async (_id: unknown, _content: string, opts?: AIMessageOptions) => {
+        opts?.renderAtDelivery?.();
+        throw new Error('send failed');
+      },
+    );
+    await expect(
+      gate.send(adapter, PARENT_ID, notice({ id: 'd-fail' })),
+    ).rejects.toThrow('send failed');
+    expect(restoreQuietCarried).toHaveBeenCalledWith(PARENT_ID, [
+      { childSessionId: 'auth-fix', childLabel: 'auth-fix', text: multiLine },
+    ]);
+  });
+
+  it('prunes ended parent queued batches when later notices arrive for other parents', async () => {
+    const gate = new ParentNoticeGate();
+    let parent1Active = true;
+    const parent1Adapter = createFakeAdapter();
+    parent1Adapter.adapter.isSessionActive.mockImplementation(
+      () => parent1Active,
+    );
+    const parent2Adapter = createFakeAdapter();
+
+    await gate.send(parent1Adapter.adapter, PARENT_ID, notice({ id: 'p1-n1' }));
+    expect(gate.openBatchCount()).toBe(1);
+
+    parent1Active = false;
+    await gate.send(
+      parent2Adapter.adapter,
+      'parent-2',
+      notice({ id: 'p2-n1' }),
+    );
+    expect(gate.hasOpenBatch(PARENT_ID)).toBe(false);
+    expect(gate.hasOpenBatch('parent-2')).toBe(true);
+    expect(gate.openBatchCount()).toBe(1);
   });
 });
