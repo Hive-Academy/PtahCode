@@ -249,3 +249,17 @@ existing chat patterns". The mandatory Electron visual check (both themes) appli
   after selecting another bot the work continues; the user enables the bot and presses Stop.
 - Visual check (Electron, 800 px, both themes): `narrow-back-same-row-talk` and
   `narrow-back-same-row-stop` (Talk after Back and the same row, then an enabled Stop).
+
+## Review of the merged tree (R20, R21)
+
+- R20 (`review-logic-20.md`, `DEFECTS FOUND`): merge of PR 2086 is clean (14 files, disjoint paths,
+  one `0105` migration). Two races fixed: (A2, MAJOR) Back during a pending send cleared the
+  store and lost the reply: Back keeps the store while `busy()`; (A3, MINOR) a deleted bot kept its
+  working snapshot and polled: status `BOT_NOT_FOUND` clears the held conversation and stops polling.
+- R21 (`review-logic-21.md`, `DEFECTS FOUND`, all MINOR): the `BOT_NOT_FOUND` clear also wiped the
+  error of a failed send. Fixed: the error is kept. Two test gaps closed: the panel must be gone after
+  Back during a send; no timer may remain after the deletion.
+- Reviewed by R21 only on this diff: the fix itself was not re-reviewed by a second lane.
+- Checks: prettier, lint and typecheck (bots-ui), related tests (bots-ui), focused Jest (138 tests).
+  Each new test fails without its fix.
+- Visual check: not required (no template or style change in this round).
