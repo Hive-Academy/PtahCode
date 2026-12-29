@@ -4586,7 +4586,7 @@ describe('VoiceSessionLoop', () => {
         '<!-- spoken: I will check the build. -->\nWork.\n<!-- spoken: The build passed. -->',
         token,
         true,
-        ['I will check the build.'],
+        { blocks: ['The build passed.'], heardAny: true },
       );
       await flush();
       await flush();
@@ -4607,7 +4607,7 @@ describe('VoiceSessionLoop', () => {
         '<!-- spoken: I will look. --> Text.',
         token,
         true,
-        ['I will look.'],
+        { blocks: [], heardAny: true },
       );
       await flush();
       await flush();
@@ -4620,9 +4620,10 @@ describe('VoiceSessionLoop', () => {
       const token = armUserTurn(h);
       h.loop.speakOpening('I will look.', token);
       await flush();
-      h.loop.onTurnBoundary('<!-- spoken: All done. -->', token, true, [
-        'I will look.',
-      ]);
+      h.loop.onTurnBoundary('<!-- spoken: All done. -->', token, true, {
+        blocks: ['All done.'],
+        heardAny: true,
+      });
       await flush();
       await flush();
       expect(synthesizedTexts(h)).toEqual(['I will look.', 'All done.']);
@@ -4727,7 +4728,10 @@ describe('VoiceSessionLoop', () => {
       h.loop.toggleOutputMute();
       expect(h.loop.speakOpening('Muted plan.', token)).toBe('dropped');
       h.loop.toggleOutputMute();
-      h.loop.onTurnBoundary('Done.', token, true, ['Muted plan.']);
+      h.loop.onTurnBoundary('Done.', token, true, {
+        blocks: [],
+        heardAny: false,
+      });
       await flush();
       await flush();
       expect(synthesizedTexts(h)).toEqual(['Done.']);
@@ -4774,7 +4778,10 @@ describe('VoiceSessionLoop', () => {
       // Only the first send began waiting; the second stays queued behind the boundary.
       expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
       expect(h.store.micState()).toBe(mic);
-      h.loop.onTurnBoundary('Result.', token, true, ['Plan.']);
+      h.loop.onTurnBoundary('Result.', token, true, {
+        blocks: [],
+        heardAny: true,
+      });
       expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
     });
 
@@ -4791,7 +4798,7 @@ describe('VoiceSessionLoop', () => {
         '<!-- spoken: I will check. -->\nx\n<!-- spoken: Done. -->',
         token,
         true,
-        ['I will check.'],
+        { blocks: ['Done.'], heardAny: true },
       );
       await flush();
       await flush();
@@ -4808,7 +4815,10 @@ describe('VoiceSessionLoop', () => {
       expect(h.loop['playback'].hasPending).toBe(true);
       // The first turn is still the awaited one; the second waits behind it.
       expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
-      h.loop.onTurnBoundary('Done.', token, true, ['I will check.']);
+      h.loop.onTurnBoundary('Done.', token, true, {
+        blocks: [],
+        heardAny: true,
+      });
       expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
     });
 
@@ -4821,7 +4831,7 @@ describe('VoiceSessionLoop', () => {
         '<!-- spoken: First. -->\nx\n<!-- spoken: Second. -->',
         token,
         true,
-        ['First.'],
+        { blocks: ['Second.'], heardAny: true },
       );
       await flush();
       await flush();
@@ -4840,7 +4850,10 @@ describe('VoiceSessionLoop', () => {
       await flush();
       await flush();
       expect(retryTargetOf(h)?.text).toBe('I will check.');
-      h.loop.onTurnBoundary('Done.', token, true, ['I will check.']);
+      h.loop.onTurnBoundary('Done.', token, true, {
+        blocks: [],
+        heardAny: true,
+      });
       expect(retryTargetOf(h)).toBeNull();
     });
 
@@ -4855,7 +4868,7 @@ describe('VoiceSessionLoop', () => {
         '<!-- spoken: I will check. -->\nx\n<!-- spoken: Done. -->',
         token,
         true,
-        ['I will check.'],
+        { blocks: ['Done.'], heardAny: true },
       );
       await flush();
       await flush();
@@ -4884,7 +4897,10 @@ describe('VoiceSessionLoop', () => {
       await flush();
       await flush();
       expect(retryTargetOf(h)?.text).toBe('I will check.');
-      h.loop.onTurnBoundary('Done.', token, true, ['I will check.']);
+      h.loop.onTurnBoundary('Done.', token, true, {
+        blocks: [],
+        heardAny: true,
+      });
       expect(retryTargetOf(h)).toBeNull();
     });
 
@@ -4936,10 +4952,502 @@ describe('VoiceSessionLoop', () => {
       await flush();
       await flush();
       h.advance(900);
-      h.loop.onTurnBoundary('Done.', token, true, ['On it.']);
+      h.loop.onTurnBoundary('Done.', token, true, {
+        blocks: [],
+        heardAny: true,
+      });
       await flush();
       await flush();
       expect(h.loop.getLatencyMarks()).toHaveLength(1);
+    });
+  });
+
+  describe('streamed speech per block (speakStreamChunk)', () => {
+    const synthesizedTexts = (h: Harness): string[] =>
+      h.rpc.call.mock.calls
+        .filter(([method]) => method === 'voice:synthesize')
+        .map(([, params]) => (params as { text: string }).text);
+
+    const armUserTurn = (h: Harness): number => {
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      return h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+    };
+
+    it('speaks sentences of one block as they arrive and treats an empty closesBlock as close-only', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+
+      expect(
+        h.loop.speakStreamChunk('m1:0', 'Sentence one.', false, token),
+      ).toBe('spoken');
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Sentence one.']);
+      expect(h.loop['awaitingTurnToken']).toBe(token);
+
+      expect(
+        h.loop.speakStreamChunk('m1:0', 'Sentence two.', false, token),
+      ).toBe('spoken');
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Sentence one.', 'Sentence two.']);
+
+      expect(h.loop.speakStreamChunk('m1:0', '', true, token)).toBe('dropped');
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Sentence one.', 'Sentence two.']);
+
+      // Further chunks on a closed block are dropped.
+      expect(h.loop.speakStreamChunk('m1:0', 'Late extra.', false, token)).toBe(
+        'dropped',
+      );
+    });
+
+    it('drops sentences 3+ and later chunks of a block after barge-in during sentence 2', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+
+      h.loop.speakStreamChunk('m1:0', 'Sentence one.', false, token);
+      await flush();
+      await flush();
+      // Finish sentence 1 so sentence 2 starts playing.
+      h.audio.ended.shift()?.();
+      await flush();
+
+      h.loop.speakStreamChunk('m1:0', 'Sentence two.', false, token);
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Sentence one.', 'Sentence two.']);
+
+      // User barges in during sentence 2.
+      h.frame('start');
+      endUtteranceClip = clip('barge');
+      h.frame('end');
+      await h.transcribe('barge', 'Wait a second');
+
+      expect(
+        h.loop.speakStreamChunk(
+          'm1:0',
+          'Sentence three. Sentence four.',
+          true,
+          token,
+        ),
+      ).toBe('dropped');
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Sentence one.', 'Sentence two.']);
+    });
+
+    it('cuts the active block on Skip while keeping a later block valid', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+
+      h.loop.speakStreamChunk('m1:0', 'First part.', false, token);
+      await flush();
+      await flush();
+      h.loop.interruptSpeech();
+
+      expect(
+        h.loop.speakStreamChunk('m1:0', 'Rest of first block.', true, token),
+      ).toBe('dropped');
+      expect(
+        h.loop.speakStreamChunk('m1:1', 'Second block.', true, token),
+      ).toBe('spoken');
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['First part.', 'Second block.']);
+    });
+
+    it('cuts an open block when a newer user send bumps the epoch', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      const first = armUserTurn(h);
+
+      expect(h.loop.speakStreamChunk('m1:0', 'Old first.', false, first)).toBe(
+        'spoken',
+      );
+      await flush();
+      armUserTurn(h);
+
+      expect(h.loop.speakStreamChunk('m1:0', 'Old second.', true, first)).toBe(
+        'dropped',
+      );
+      expect(synthesizedTexts(h)).toEqual(['Old first.']);
+    });
+
+    it('drops chunks while muted and speaks a mid-turn block between tools when unmuted', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+
+      h.loop.toggleOutputMute();
+      expect(
+        h.loop.speakStreamChunk('m1:0', 'Muted first.', false, token),
+      ).toBe('dropped');
+      h.loop.toggleOutputMute();
+      // The block started while muted remains cut so it does not resume mid-block.
+      expect(
+        h.loop.speakStreamChunk('m1:0', 'Muted second.', true, token),
+      ).toBe('dropped');
+
+      // A new mid-turn block between tools speaks immediately.
+      expect(
+        h.loop.speakStreamChunk('m1:1', 'Checking tests next.', true, token),
+      ).toBe('spoken');
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Checking tests next.']);
+    });
+
+    it('speaks only the remainder at turn end across full, partial, none-offered, and skipCurrent cases', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      // 1) Full reply already offered live: nothing more at turn end.
+      const t1 = armUserTurn(h);
+      h.loop.speakStreamChunk('m1:0', 'All done.', true, t1);
+      h.loop.onTurnBoundary('<!-- spoken: All done. -->', t1, true, {
+        blocks: [],
+        heardAny: true,
+      });
+      await flush();
+      await flush();
+
+      // 2) Partial reply offered live: speaks only the remaining sentences/blocks.
+      const t2 = armUserTurn(h);
+      h.loop.speakStreamChunk('m2:0', 'First part.', false, t2);
+      h.loop.onTurnBoundary(
+        '<!-- spoken: First part. Second part. -->\n<!-- spoken: Final block. -->',
+        t2,
+        true,
+        { blocks: ['Second part.', 'Final block.'], heardAny: true },
+      );
+      await flush();
+      await flush();
+
+      // 3) Nothing offered live with multiple authored blocks: speaks only the last block.
+      const t3 = armUserTurn(h);
+      h.loop.onTurnBoundary(
+        '<!-- spoken: Opening. -->\n<!-- spoken: Closing. -->',
+        t3,
+        true,
+        { blocks: ['Opening.', 'Closing.'], heardAny: false },
+      );
+      await flush();
+      await flush();
+
+      // 4) skipCurrent consumed all authored blocks (blocks=[], heardAny=false): no fallback line.
+      const t4 = armUserTurn(h);
+      h.loop.onTurnBoundary('<!-- spoken: Already skipped. -->', t4, true, {
+        blocks: [],
+        heardAny: false,
+      });
+      await flush();
+      await flush();
+
+      expect(synthesizedTexts(h)).toEqual([
+        'All done.',
+        'First part.',
+        'Second part.',
+        'Final block.',
+        'Closing.',
+      ]);
+    });
+
+    it('applies a promoted queued turn pending bump on its first non-empty streamed chunk and records one latency mark', async () => {
+      const stops: jest.Mock[] = [];
+      const h = createHarness(
+        'hands-free',
+        {},
+        {
+          audioFactory: (): PlaybackHandle => {
+            const stop = jest.fn();
+            stops.push(stop);
+            return {
+              play: async () => undefined,
+              stop,
+              onEnded: () => undefined,
+            };
+          },
+        },
+      );
+      await h.loop.start();
+
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      h.submitDraft.mockImplementationOnce(async () => {
+        h.loop.armTypedTurn(1, { origin: 'user' });
+        return 'sent';
+      });
+      await h.transcribe('a', 'First');
+      await flush();
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+
+      h.frame('start');
+      endUtteranceClip = clip('b');
+      h.frame('end');
+      h.submitDraft.mockImplementationOnce(async () => {
+        h.loop.armTypedTurn(2, { origin: 'user' });
+        return 'sent';
+      });
+      await h.transcribe('b', 'Second');
+      await flush();
+
+      h.loop.onTurnBoundary('Reply A.', tokenA);
+      await flush();
+      await flush();
+      const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      expect(stops[0]).not.toHaveBeenCalled();
+
+      // An empty closesBlock chunk must not trigger the pending bump.
+      expect(h.loop.speakStreamChunk('m2:0', '', true, tokenB)).toBe('dropped');
+      expect(stops[0]).not.toHaveBeenCalled();
+
+      // First non-empty streamed chunk applies the pending bump and captures latency once.
+      h.advance(250);
+      expect(
+        h.loop.speakStreamChunk('m2:1', 'Streaming B.', false, tokenB),
+      ).toBe('spoken');
+      expect(stops[0]).toHaveBeenCalledTimes(1);
+      await flush();
+      await flush();
+
+      h.advance(400);
+      h.loop.speakStreamChunk('m2:1', 'More B.', true, tokenB);
+      h.loop.onTurnBoundary(
+        '<!-- spoken: Streaming B. More B. -->',
+        tokenB,
+        true,
+        { blocks: [], heardAny: true },
+      );
+      await flush();
+      await flush();
+      expect(h.loop.getLatencyMarks()).toHaveLength(2);
+    });
+
+    it('drops a cut block tail at turn end after Skip or barge-in even when closing delta landed without pending()', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      // 1) Skip cuts m1:0, then closing tail arrives directly at turn end without pending().
+      const t1 = armUserTurn(h);
+      h.loop.speakStreamChunk('m1:0', 'First sentence.', false, t1);
+      await flush();
+      await flush();
+      h.loop.interruptSpeech();
+
+      h.loop.onTurnBoundary(
+        '<!-- spoken: First sentence. Held tail. -->',
+        t1,
+        true,
+        {
+          blocks: ['Held tail.'],
+          heardAny: true,
+          entries: [{ blockKey: 'm1:0', text: 'Held tail.' }],
+        },
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['First sentence.']);
+
+      // 2) Barge-in cuts m2:0; closing tail of m2:0 is dropped while unseen block m2:1 still speaks.
+      const t2 = armUserTurn(h);
+      h.loop.speakStreamChunk('m2:0', 'Before barge-in.', false, t2);
+      await flush();
+      await flush();
+      h.frame('start');
+      endUtteranceClip = clip('barge-tail');
+      h.frame('end');
+      await h.transcribe('barge-tail', 'Hold on');
+
+      h.loop.onTurnBoundary(
+        '<!-- spoken: Before barge-in. Cut tail. -->\n<!-- spoken: Second block. -->',
+        t2,
+        true,
+        {
+          blocks: ['Cut tail.', 'Second block.'],
+          heardAny: true,
+          entries: [
+            { blockKey: 'm2:0', text: 'Cut tail.' },
+            { blockKey: 'm2:1', text: 'Second block.' },
+          ],
+        },
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual([
+        'First sentence.',
+        'Before barge-in.',
+        'Second block.',
+      ]);
+    });
+
+    it('retains only unplayed sentences for Retry when a later streamed sentence fails TTS', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+
+      h.loop.speakStreamChunk('m1:0', 'First heard.', false, token);
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      h.loop.speakStreamChunk('m1:0', 'Second failed.', true, token);
+      await flush();
+      await flush();
+
+      // Finish playing the first sentence; the second sentence fails synthesis.
+      h.audio.ended.shift()?.();
+      await flush();
+      await flush();
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(retryTargetOf(h)?.text).toBe('Second failed.');
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual([
+        'First heard.',
+        'Second failed.',
+        'Second failed.',
+      ]);
+    });
+
+    it('does not cut a block on TTS synthesis failure: later chunks play, Retry stays available at turn end, and user Skip still cuts', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      expect(
+        h.loop.speakStreamChunk('m1:0', 'Sentence one.', false, token),
+      ).toBe('spoken');
+      await flush();
+      await flush();
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(retryTargetOf(h)?.text).toBe('Sentence one.');
+
+      expect(
+        h.loop.speakStreamChunk('m1:0', 'Sentence two.', true, token),
+      ).toBe('spoken');
+      await flush();
+      await flush();
+      h.audio.ended.shift()?.();
+      await flush();
+
+      h.loop.onTurnBoundary(
+        '<!-- spoken: Sentence one. Sentence two. -->',
+        token,
+        true,
+        { blocks: [], heardAny: true, entries: [] },
+      );
+      await flush();
+      await flush();
+
+      expect(synthesizedTexts(h)).toEqual(['Sentence one.', 'Sentence two.']);
+      expect(retryTargetOf(h)?.text).toBe('Sentence one.');
+      expect(h.store.toast()?.action).toBe('retry-speech');
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual([
+        'Sentence one.',
+        'Sentence two.',
+        'Sentence one.',
+      ]);
+
+      // A user Skip still cuts the block and drops later chunks + turn-end tail.
+      const token2 = armUserTurn(h);
+      h.loop.speakStreamChunk('m2:0', 'Skip first.', false, token2);
+      await flush();
+      await flush();
+      h.loop.interruptSpeech();
+      expect(
+        h.loop.speakStreamChunk('m2:0', 'Skip second.', false, token2),
+      ).toBe('dropped');
+      h.loop.onTurnBoundary(
+        '<!-- spoken: Skip first. Skip tail. -->',
+        token2,
+        true,
+        {
+          blocks: ['Skip tail.'],
+          heardAny: true,
+          entries: [{ blockKey: 'm2:0', text: 'Skip tail.' }],
+        },
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual([
+        'Sentence one.',
+        'Sentence two.',
+        'Sentence one.',
+        'Skip first.',
+      ]);
+    });
+
+    it('does not cut a block on playback failure: turn-end tail plays and Retry stays available for the failed sentence', async () => {
+      let playCall = 0;
+      const h = createHarness(
+        'hands-free',
+        {},
+        {
+          audioFactory: (): PlaybackHandle => ({
+            play: () => {
+              playCall++;
+              return playCall === 1
+                ? Promise.reject(new Error('audio blocked'))
+                : Promise.resolve();
+            },
+            stop: jest.fn(),
+            onEnded: () => undefined,
+          }),
+        },
+      );
+      await h.loop.start();
+      const token = armUserTurn(h);
+
+      expect(
+        h.loop.speakStreamChunk('m1:0', 'Sentence one.', false, token),
+      ).toBe('spoken');
+      await flush();
+      await flush();
+      expect(h.store.voiceError()?.kind).toBe('playback');
+      expect(retryTargetOf(h)?.text).toBe('Sentence one.');
+
+      h.loop.onTurnBoundary(
+        '<!-- spoken: Sentence one. Sentence two. -->',
+        token,
+        true,
+        {
+          blocks: ['Sentence two.'],
+          heardAny: true,
+          entries: [{ blockKey: 'm1:0', text: 'Sentence two.' }],
+        },
+      );
+      await flush();
+      await flush();
+
+      expect(synthesizedTexts(h)).toEqual(['Sentence one.', 'Sentence two.']);
+      expect(retryTargetOf(h)?.text).toBe('Sentence one.');
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual([
+        'Sentence one.',
+        'Sentence two.',
+        'Sentence one.',
+      ]);
     });
   });
 
@@ -5396,7 +5904,10 @@ describe('VoiceSessionLoop', () => {
       expect(synthesizedTexts(h)).toContain('Working on B.');
 
       // B's own closing reply survives its earlier opening bump and speaks too.
-      h.loop.onTurnBoundary('Final B.', tokenB, true, ['Working on B.']);
+      h.loop.onTurnBoundary('Final B.', tokenB, true, {
+        blocks: [],
+        heardAny: true,
+      });
       await flush();
       await flush();
       expect(synthesizedTexts(h)).toContain('Final B.');
@@ -5807,6 +6318,36 @@ describe('VoiceSessionLoop', () => {
         [...h.loop['replies'].values()].filter((record) => record.epoch === 1),
       ).toEqual([]);
       expect(h.store.toast()).toBeNull();
+    });
+
+    it('keeps a queued backend reply silent when a newer immediate user send bumps past it (Math.min path)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+
+      // Turn A is awaited at epoch 1; backend turn is queued behind A at epoch 1.
+      h.loop.armTypedTurn(1, { origin: 'user', clientMessageId: 'msg-a' });
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+
+      // A newer immediate user send (tap mode) bumps replyEpoch to 2 before the backend turn runs.
+      h.store.setMicMode('tap');
+      h.loop.armTypedTurn(2, { origin: 'user', clientMessageId: 'msg-c' });
+
+      h.loop.onTurnBoundary('Reply to A.', tokenA);
+      await flush();
+      await flush();
+      const tokenBackend = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+
+      // Backend turn is promoted with Math.min(1, 2) === 1 !== 2, so its reply stays silent.
+      h.loop.onTurnBoundary('Stale backend reply.', tokenBackend);
+      await flush();
+      await flush();
+      const tokenC = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+
+      h.loop.onTurnBoundary('Reply to C.', tokenC);
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Reply to C.']);
     });
   });
 });

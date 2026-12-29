@@ -54,10 +54,14 @@ import {
   browserAudioFactory,
 } from './tts-playback-queue';
 import type {
+  VoiceSurfacePort,
   SubmitDraftResult,
   VoiceLoopOptions,
-  VoiceSurfacePort,
 } from './voice-surface.port';
+import {
+  type SpeechRemainder,
+  type SpeechRemainderEntry,
+} from '../state/live-speech';
 
 export type { SubmitDraftResult, VoiceLoopOptions, VoiceSurfacePort };
 
@@ -87,13 +91,22 @@ interface CancelledDraft {
   readonly expiresAt: number;
 }
 
-interface ReplyRecord {
+interface TrackedSentence {
+  readonly id: number;
   readonly text: string;
+  played?: boolean;
+}
+
+interface ReplyRecord {
+  text: string;
+  sentences: TrackedSentence[];
   /** The 'reply' group epoch this reply is valid under, kept across a retry's own re-key. */
   readonly epoch: number;
   status: 'active' | 'failed' | 'retrying';
   /** The opening block of a turn: its Retry ends with the turn, as it is stale after the work. */
   opening?: true;
+  /** Streamed reply chunk(s) of a turn: Retry survives turn end for unplayed failed sentences. */
+  streamed?: true;
   /** An opening whose turn ended: if it still fails, nothing offers its Retry. */
   stale?: true;
   /**
@@ -105,6 +118,14 @@ interface ReplyRecord {
    * this, not `attempt` (TASK_2026_2553_03d0 round 5c, re-confirmed round 6).
    */
   failedAt: number;
+}
+
+/** Per-block speech group and sticky cut/close state for the current streamed turn. */
+interface StreamBlockEntry {
+  readonly group: SpeechGroup;
+  readonly epoch: number;
+  cut: boolean;
+  closed: boolean;
 }
 
 /** The speech group key of an opening block: a new user send, Stop, Skip and barge-in cut it on their own. */
@@ -295,6 +316,10 @@ export class VoiceSessionLoop {
    * never gets one.
    */
   private readonly replies = new Map<number, ReplyRecord>();
+  private lastEnqueuedSentences: TrackedSentence[] = [];
+  private readonly streamBlocks = new Map<string, StreamBlockEntry>();
+  private readonly failedSentenceIds = new Set<number>();
+  private retryingDiscard = false;
   private nextFailureSeq = 0;
   private captionTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly latencyMarks: VoiceLatencyMark[] = [];
@@ -442,6 +467,7 @@ export class VoiceSessionLoop {
     sentence: SpeechSentence,
     stage: 'synthesis' | 'playback',
   ): void {
+    this.failedSentenceIds.add(sentence.id);
     // Identifies the specific reply that failed by its unique attempt id, not
     // by the shared 'reply' epoch several backend replies can share, so a
     // later, unrelated reply's own boundary cannot clobber what Retry acts on
@@ -466,6 +492,13 @@ export class VoiceSessionLoop {
         this.replies.delete(attempt);
         if (!(error instanceof SpeechNotApprovedError)) return;
       } else {
+        const failedSentence = record.sentences.find(
+          (entry) => entry.id === sentence.id,
+        );
+        if (failedSentence) {
+          failedSentence.played = false;
+          record.text = this.unplayedReplyText(record.sentences);
+        }
         record.status = 'failed';
         record.failedAt = ++this.nextFailureSeq;
         // The record that was just marked `'failed'` is now the newest failure
@@ -505,6 +538,18 @@ export class VoiceSessionLoop {
     if (event.state === 'playing') {
       this.rememberSpoken(sentence);
       this.lastSpokenGroup = sentence.group;
+      if (isReplyKey(sentence.group.key)) {
+        const record = this.replies.get(sentence.group.attempt);
+        const playedSentence =
+          record?.opening || record?.streamed
+            ? record.sentences.find((entry) => entry.id === sentence.id)
+            : undefined;
+        if (record && playedSentence) {
+          playedSentence.played = true;
+          const nextText = this.unplayedReplyText(record.sentences);
+          if (nextText) record.text = nextText;
+        }
+      }
       if (this.active && !this.outputMuted)
         this.showCaption('agent', sentence.text);
       const origin = this.sentenceOrigins.get(sentence.id);
@@ -518,6 +563,16 @@ export class VoiceSessionLoop {
       }
     } else if (event.state === 'held' || event.state === 'paused') {
       this.closeSpokenEntry(sentence);
+      if (isReplyKey(sentence.group.key)) {
+        const record = this.replies.get(sentence.group.attempt);
+        const parkedSentence = record?.sentences.find(
+          (entry) => entry.id === sentence.id,
+        );
+        if (record && parkedSentence) {
+          parkedSentence.played = false;
+          record.text = this.unplayedReplyText(record.sentences);
+        }
+      }
       if (this.active && !this.outputMuted)
         this.showCaption('held', sentence.text);
     } else {
@@ -528,9 +583,31 @@ export class VoiceSessionLoop {
       // sentences, so this only fires once the last of them has settled. A
       // record that never failed leaves immediately; a `'failed'` one stays
       // for Retry (TASK_2026_2553_03d0 round 6).
-      const { key, attempt } = sentence.group;
+      const { key, epoch, attempt } = sentence.group;
+      const failedDiscard =
+        event.state === 'discarded' &&
+        this.failedSentenceIds.delete(sentence.id);
+      if (
+        event.state === 'discarded' &&
+        !this.retryingDiscard &&
+        !failedDiscard
+      ) {
+        this.cutStreamBlocks(
+          (entry) =>
+            entry.group.key === key &&
+            entry.group.epoch === epoch &&
+            entry.group.attempt === attempt,
+        );
+      }
       if (isReplyKey(key)) {
         const record = this.replies.get(attempt);
+        if (record && event.state === 'ended') {
+          record.sentences = record.sentences.filter(
+            (entry) => entry.id !== sentence.id,
+          );
+          const nextText = this.unplayedReplyText(record.sentences);
+          if (nextText) record.text = nextText;
+        }
         if (
           !this.playback.hasAttempt(attempt) &&
           (record?.status !== 'failed' || this.isSupersededFailure(record))
@@ -588,6 +665,7 @@ export class VoiceSessionLoop {
     replace?: number,
   ): void {
     const enqueued = this.enqueueSpoken(text, group, origin);
+    const sentences = enqueued > 0 ? this.takeEnqueuedSentences(text) : [];
     // A retry of an opening is still an opening.
     const replaced =
       replace === undefined ? undefined : this.replies.get(replace);
@@ -595,11 +673,26 @@ export class VoiceSessionLoop {
     if (enqueued > 0)
       this.replies.set(group.attempt, {
         text,
+        sentences,
         epoch,
         status,
         failedAt: 0,
         ...(replaced?.opening && { opening: true as const }),
+        ...(replaced?.streamed && { streamed: true as const }),
       });
+  }
+
+  private takeEnqueuedSentences(fallbackText: string): TrackedSentence[] {
+    const captured = this.lastEnqueuedSentences;
+    this.lastEnqueuedSentences = [];
+    return captured.length > 0 ? captured : [{ id: -1, text: fallbackText }];
+  }
+
+  private unplayedReplyText(sentences: readonly TrackedSentence[]): string {
+    return sentences
+      .filter((entry) => !entry.played)
+      .map((entry) => entry.text)
+      .join(' ');
   }
 
   /** Applies a new hands-free endpoint; the next utterance end uses it. */
@@ -733,6 +826,7 @@ export class VoiceSessionLoop {
     group: SpeechGroup,
     origin: number | null = null,
   ): number {
+    this.lastEnqueuedSentences = [];
     if (!spoken || !this.active || this.outputMuted) return 0;
     const chunker = new SentenceChunker();
     let first = true;
@@ -741,6 +835,7 @@ export class VoiceSessionLoop {
       const id = ++this.nextSentenceId;
       if (first && origin !== null) this.sentenceOrigins.set(id, origin);
       first = false;
+      this.lastEnqueuedSentences.push({ id, text });
       this.playback.enqueue({ id, group, text });
       count++;
     }
@@ -789,6 +884,7 @@ export class VoiceSessionLoop {
 
   public toggleOutputMute(): void {
     this.outputMuted = !this.outputMuted;
+    if (this.outputMuted) this.cutStreamBlocks();
     this.playback.setMuted(this.outputMuted);
     if (this.outputMuted && this.port.state.caption()?.role !== 'user')
       this.cutCaption();
@@ -801,8 +897,22 @@ export class VoiceSessionLoop {
     this.updateOutputState();
   }
 
+  private cutStreamBlocks(
+    predicate: (entry: StreamBlockEntry) => boolean = () => true,
+  ): void {
+    for (const entry of this.streamBlocks.values()) {
+      if (predicate(entry)) entry.cut = true;
+    }
+  }
+
   /** Cancels the speech the user spoke over; a newer reply of the same key stays. */
   private cancelSpeechGroup(group: SpeechGroup): void {
+    this.cutStreamBlocks(
+      (entry) =>
+        entry.group.key === group.key &&
+        entry.group.epoch === group.epoch &&
+        entry.group.attempt <= group.attempt,
+    );
     this.playback.invalidate(group);
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
@@ -817,6 +927,7 @@ export class VoiceSessionLoop {
 
   /** Stop work: every queued and active reply or status falls silent; mute is unchanged. */
   public silenceSpeech(): void {
+    this.cutStreamBlocks();
     this.playback.skipAll();
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
@@ -885,7 +996,12 @@ export class VoiceSessionLoop {
     // multi-sentence reply can still have a sibling of `target.attempt`
     // playing when a later sibling's failure made the record retryable
     // (CodeRabbit #1961 finding 2 follow-up).
-    this.playback.discardQueued(target.attempt);
+    this.retryingDiscard = true;
+    try {
+      this.playback.discardQueued(target.attempt);
+    } finally {
+      this.retryingDiscard = false;
+    }
     const group = this.nextGroup('reply:retry', target.attempt);
     this.submitReply(
       target.record.text,
@@ -1128,6 +1244,10 @@ export class VoiceSessionLoop {
     this.groupEpochs.set('reply', targetEpoch);
     if (targetEpoch > this.reservedReplyEpoch)
       this.reservedReplyEpoch = targetEpoch;
+    this.cutStreamBlocks(
+      (entry) =>
+        entry.epoch <= previous && entry.group.attempt <= attemptThreshold,
+    );
     this.playback.invalidateMany(
       retryEpoch === undefined
         ? [
@@ -1228,22 +1348,111 @@ export class VoiceSessionLoop {
   }
 
   /**
+   * Speaks one streamed sentence chunk of `blockKey` as the model writes.
+   * Each `blockKey` owns one 'reply:opening' speech group with a sticky cut
+   * flag so barge-in, Skip, Stop, mute, or a newer user send drops all later
+   * chunks of that block. An empty `closesBlock` chunk closes the group
+   * without enqueuing audio or applying a pending bump.
+   */
+  public speakStreamChunk(
+    blockKey: string,
+    text: string,
+    closesBlock: boolean,
+    turnToken?: number,
+  ): 'spoken' | 'dropped' {
+    if (!blockKey || !this.active) return 'dropped';
+    if (
+      turnToken !== undefined &&
+      (turnToken !== this.awaitingTurnToken || !this.awaitingBoundary)
+    )
+      return 'dropped';
+    let entry = this.streamBlocks.get(blockKey);
+    if (entry && (entry.cut || entry.closed)) return 'dropped';
+    if (!text) {
+      if (closesBlock && entry) entry.closed = true;
+      return 'dropped';
+    }
+    if (this.outputMuted) {
+      if (entry) entry.cut = true;
+      else {
+        const mutedEpoch = this.replyEpoch();
+        this.streamBlocks.set(blockKey, {
+          group: {
+            key: OPENING_KEY,
+            epoch: mutedEpoch,
+            attempt: ++this.nextAttempt,
+          },
+          epoch: mutedEpoch,
+          cut: true,
+          closed: closesBlock,
+        });
+      }
+      return 'dropped';
+    }
+    let epoch = this.replyEpoch();
+    if (turnToken !== undefined) {
+      this.applyPendingBump();
+      const turnGroup = this.replyGroupForTurn();
+      if (!turnGroup) return 'dropped';
+      epoch = turnGroup.epoch;
+    }
+    if (entry && entry.epoch !== epoch) {
+      entry.cut = true;
+      return 'dropped';
+    }
+    if (!entry) {
+      entry = {
+        group: { key: OPENING_KEY, epoch, attempt: ++this.nextAttempt },
+        epoch,
+        cut: false,
+        closed: false,
+      };
+      this.streamBlocks.set(blockKey, entry);
+    }
+    const enqueued = this.enqueueSpoken(
+      text,
+      entry.group,
+      this.currentReplyOrigin,
+    );
+    if (enqueued === 0) {
+      if (closesBlock) entry.closed = true;
+      return 'dropped';
+    }
+    const added = this.takeEnqueuedSentences(text);
+    const existing = this.replies.get(entry.group.attempt);
+    const sentences = existing ? [...existing.sentences, ...added] : added;
+    this.replies.set(entry.group.attempt, {
+      text: this.unplayedReplyText(sentences),
+      sentences,
+      epoch,
+      status: existing?.status === 'failed' ? 'failed' : 'active',
+      failedAt: existing?.failedAt ?? 0,
+      streamed: true,
+    });
+    if (closesBlock) entry.closed = true;
+    // The first streamed audio of this send carries its latency mark.
+    this.currentReplyOrigin = null;
+    return 'spoken';
+  }
+
+  /**
    * Called after the assistant stream and its tool calls settle. Pass
    * `speak: false` when the caller already showed the reply as a caption and
    * the text itself must not be spoken (e.g. a recap cut to its character
    * cap, unreadable aloud mid-sentence or mid-word).
    *
-   * `alreadySpoken` lists the opening blocks the user heard while the turn
-   * worked. Leading blocks equal to them are not spoken again. A reply with
-   * authored blocks that has none left speaks nothing more. When nothing was
-   * heard early and the reply has several blocks, only the last one, the
-   * result, is spoken: an opening is stale once the work is done.
+   * `remainder` comes from `SpeechStreamLedger.remainderAtTurnEnd`: when any
+   * chunk was heard live (`heardAny`), every remaining block is spoken; when
+   * nothing was heard live and the reply has authored blocks, only the last
+   * block is spoken. When `skipCurrent` consumed every authored block
+   * (`remainder.blocks` is empty while `spokenBlocks(assistantText).length > 0`),
+   * nothing more is spoken and no empty fallback is played.
    */
   public onTurnBoundary(
     assistantText: string,
     turnToken: number,
     speak = true,
-    alreadySpoken: readonly string[] = [],
+    remainder?: SpeechRemainder,
   ): void {
     if (
       !this.active ||
@@ -1257,20 +1466,25 @@ export class VoiceSessionLoop {
     if (this.port.state.voiceError()?.kind === 'chat')
       this.port.state.setVoiceError(null);
     if (speak) {
-      const blocks = spokenBlocks(assistantText);
-      let heard = 0;
-      while (
-        heard < alreadySpoken.length &&
-        blocks[heard] === alreadySpoken[heard]
-      )
-        heard++;
-      const remaining = heard > 0 ? blocks.slice(heard) : blocks.slice(-1);
-      const finished = blocks.length > 0 && remaining.length === 0;
+      const authored = spokenBlocks(assistantText);
+      const rawEntries: readonly SpeechRemainderEntry[] = remainder?.entries
+        ? remainder.entries
+        : (remainder ? remainder.blocks : authored).map((text) => ({ text }));
+      const blocks = rawEntries
+        .filter(
+          (entry) =>
+            !(entry.blockKey && this.streamBlocks.get(entry.blockKey)?.cut),
+        )
+        .map((entry) => entry.text);
+      const heardAny = remainder?.heardAny ?? false;
+      const remaining =
+        blocks.length === 0 ? [] : heardAny ? blocks : blocks.slice(-1);
+      const finished = authored.length > 0 && remaining.length === 0;
       const spokenText =
-        blocks.length > 0
+        authored.length > 0
           ? remaining.join(' ')
           : toSpokenText(assistantText, 'reply');
-      if (!finished) this.applyPendingBump();
+      this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (group && !finished) {
         // The text actually enqueued below, fallback included: pinning
@@ -1363,6 +1577,7 @@ export class VoiceSessionLoop {
     this.currentClientMessageId = null;
     this.currentWasQueued = false;
     this.currentPendingBump = false;
+    this.streamBlocks.clear();
     if (this.port.state.caption()?.role === 'user' && !this.playback.hasPending)
       this.lingerCaption(USER_CAPTION_LINGER_MS);
     const next = this.queuedTurns.shift();
@@ -2330,10 +2545,18 @@ export class VoiceSessionLoop {
       if (isEchoOfSpeech(text, spokenOver)) text = '';
       else if (
         overGroup !== null &&
-        this.playback.hasPending &&
         sameGroup(overGroup, this.lastSpokenGroup)
-      )
-        this.cancelSpeechGroup(overGroup);
+      ) {
+        if (this.playback.hasPending) this.cancelSpeechGroup(overGroup);
+        else
+          this.cutStreamBlocks(
+            (entry) =>
+              !entry.closed &&
+              entry.group.key === overGroup.key &&
+              entry.group.epoch === overGroup.epoch &&
+              entry.group.attempt <= overGroup.attempt,
+          );
+      }
     }
     let done = false;
     if (this.port.state.micMode() === 'tap')
@@ -2775,6 +2998,7 @@ export class VoiceSessionLoop {
     if (this.port.state.toast()?.action === 'retry-speech')
       this.port.state.setToast(null);
     this.playback.clear();
+    this.failedSentenceIds.clear();
     if (this.outputMuted) this.toggleOutputMute();
     this.cutCaption();
     const released = this.releaseDevice();
@@ -2794,6 +3018,7 @@ export class VoiceSessionLoop {
     this.reservedReplyEpoch = this.replyEpoch();
     this.pendingSendOrigin = null;
     this.queuedTurns.length = 0;
+    this.streamBlocks.clear();
     this.sentenceOrigins.clear();
   }
 }

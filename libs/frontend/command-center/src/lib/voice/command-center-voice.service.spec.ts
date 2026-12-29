@@ -575,8 +575,8 @@ describe('CommandCenterVoiceService', () => {
       expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
     });
 
-    it('speaks no opening before a tool call starts', async () => {
-      const { rpc, tabs, service, tabId } = await start();
+    it('streams a reply without tools as sentences close without waiting for a tool call', async () => {
+      const { rpc, tabs, pulses, service, tabId } = await start();
       await service.sendCommand('Check the build.');
       tabs.update((items) =>
         items.map((tab) =>
@@ -586,7 +586,190 @@ describe('CommandCenterVoiceService', () => {
         ),
       );
       await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: OPENING,
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
+    });
+
+    it('streams sentences of a block as they arrive and speaks a mid-turn block between tools', async () => {
+      const { rpc, tabs, pulses, service, tabId } = await start();
+      await service.sendCommand('Check the build.');
+      const setStream = (deltas: string[]) =>
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId
+              ? {
+                  ...tab,
+                  status: 'streaming',
+                  streamingState: {
+                    currentMessageId: 'm1',
+                    eventsByMessage: new Map([
+                      [
+                        'm1',
+                        deltas.map((delta, index) => ({
+                          id: `e${index}`,
+                          eventType: 'text_delta' as const,
+                          timestamp: index + 1,
+                          messageId: 'm1',
+                          blockIndex: 0,
+                          delta,
+                        })),
+                      ],
+                    ]),
+                  },
+                }
+              : tab,
+          ),
+        );
+
+      setStream(['<!-- spoken: First sentence. Second ']);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['First sentence.']);
+
+      setStream([
+        '<!-- spoken: First sentence. Second ',
+        'sentence. -->\n',
+        '<!-- spoken: Mid-turn note. -->',
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([
+        'First sentence.',
+        'Second sentence.',
+        'Mid-turn note.',
+      ]);
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage:
+            '<!-- spoken: First sentence. Second sentence. -->\n<!-- spoken: Mid-turn note. -->\n<!-- spoken: Final answer. -->',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([
+        'First sentence.',
+        'Second sentence.',
+        'Mid-turn note.',
+        'Final answer.',
+      ]);
+    });
+
+    it('replays pre-arm deltas of the same user send once armed, while ignoring text of an earlier turn', async () => {
+      const { rpc, tabs, sender, service, tabId } = await start();
+      // Earlier backend turn already streaming before the user sends.
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                status: 'streaming',
+                streamingState: {
+                  currentMessageId: 'm0',
+                  messageEventIds: ['m0'],
+                  eventsByMessage: new Map([
+                    [
+                      'm0',
+                      [
+                        {
+                          id: 'e0',
+                          eventType: 'text_delta' as const,
+                          timestamp: 1,
+                          messageId: 'm0',
+                          blockIndex: 0,
+                          delta: '<!-- spoken: Earlier turn text. -->',
+                        },
+                      ],
+                    ],
+                  ]),
+                },
+              }
+            : tab,
+        ),
+      );
+      await flushTurn();
       expect(spokenTexts(rpc)).toEqual([]);
+
+      let accept!: () => void;
+      sender.send.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            accept = () => resolve({ success: true });
+          }),
+      );
+      const sent = service.sendCommand('Check the build.');
+
+      // Deltas for the new user send arrive before armVoiceTurn runs.
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                status: 'streaming',
+                streamingState: {
+                  currentMessageId: 'm1',
+                  messageEventIds: ['m0', 'u1', 'm1'],
+                  eventsByMessage: new Map([
+                    [
+                      'm0',
+                      [
+                        {
+                          id: 'e0',
+                          eventType: 'text_delta' as const,
+                          timestamp: 1,
+                          messageId: 'm0',
+                          blockIndex: 0,
+                          delta: '<!-- spoken: Earlier turn text. -->',
+                        },
+                      ],
+                    ],
+                    [
+                      'u1',
+                      [
+                        {
+                          id: 'u1-start',
+                          eventType: 'message_start' as const,
+                          timestamp: 2,
+                          messageId: 'u1',
+                          role: 'user' as const,
+                        },
+                      ],
+                    ],
+                    [
+                      'm1',
+                      [
+                        {
+                          id: 'e1',
+                          eventType: 'text_delta' as const,
+                          timestamp: 3,
+                          messageId: 'm1',
+                          blockIndex: 0,
+                          delta: '<!-- spoken: Replayed start. -->',
+                        },
+                      ],
+                    ],
+                  ]),
+                },
+              }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+
+      accept();
+      expect(await sent).toBe(true);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Replayed start.']);
     });
 
     it('gives a backend-started turn no opening and speaks its result at the end', async () => {
@@ -625,6 +808,416 @@ describe('CommandCenterVoiceService', () => {
       );
       await flushTurn();
       expect(spokenTexts(rpc)).toEqual([]);
+    });
+
+    it('drops streamed chunks while the tab is marked stopped even with an armed turn', async () => {
+      const { rpc, tabs, service, tabId } = await start();
+      await service.sendCommand('Check the build.');
+      service['stoppedTabId'] = tabId;
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(false) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+    });
+
+    it('drops a cut block closing tail at turn end after Skip even without a pending() poll in between', async () => {
+      const { rpc, tabs, pulses, service, tabId } = await start();
+      await service.sendCommand('Check the build.');
+      const setStream = (deltas: string[]) =>
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId
+              ? {
+                  ...tab,
+                  status: 'streaming',
+                  streamingState: {
+                    currentMessageId: 'm1',
+                    messageEventIds: ['m1'],
+                    eventsByMessage: new Map([
+                      [
+                        'm1',
+                        deltas.map((delta, index) => ({
+                          id: `e${index}`,
+                          eventType: 'text_delta' as const,
+                          timestamp: index + 1,
+                          messageId: 'm1',
+                          blockIndex: 0,
+                          delta,
+                        })),
+                      ],
+                    ]),
+                  },
+                }
+              : tab,
+          ),
+        );
+
+      setStream(['<!-- spoken: First sentence. Held ']);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['First sentence.']);
+
+      // Skip cuts the block; closing delta and terminal pulse land together with no pending() in between.
+      service.interruptSpeech();
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage:
+            '<!-- spoken: First sentence. Held second sentence. -->',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['First sentence.']);
+    });
+
+    it('keeps mute sticky for a block started while muted so unmuting does not play from the middle', async () => {
+      const { rpc, tabs, pulses, service, tabId } = await start();
+      await service.sendCommand('Check the build.');
+      service.voice.toggleOutputMute();
+      const setStream = (deltas: string[]) =>
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId
+              ? {
+                  ...tab,
+                  status: 'streaming',
+                  streamingState: {
+                    currentMessageId: 'm1',
+                    messageEventIds: ['m1'],
+                    eventsByMessage: new Map([
+                      [
+                        'm1',
+                        deltas.map((delta, index) => ({
+                          id: `e${index}`,
+                          eventType: 'text_delta' as const,
+                          timestamp: index + 1,
+                          messageId: 'm1',
+                          blockIndex: 0,
+                          delta,
+                        })),
+                      ],
+                    ]),
+                  },
+                }
+              : tab,
+          ),
+        );
+
+      setStream(['<!-- spoken: Muted start. Middle ']);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+
+      service.voice.toggleOutputMute();
+      setStream([
+        '<!-- spoken: Muted start. Middle ',
+        'part. -->\n<!-- spoken: Fresh block. -->',
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Fresh block.']);
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage:
+            '<!-- spoken: Muted start. Middle part. -->\n<!-- spoken: Fresh block. -->',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Fresh block.']);
+    });
+
+    it('skips all later messages of a running backend turn at sendCommand until a user message_start', async () => {
+      const { rpc, tabs, service, tabId } = await start();
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                status: 'loaded',
+                streamingState: {
+                  currentMessageId: 'm0',
+                  messageEventIds: ['m0'],
+                  eventsByMessage: new Map([
+                    [
+                      'm0',
+                      [
+                        {
+                          id: 'e0',
+                          eventType: 'text_delta' as const,
+                          timestamp: 1,
+                          messageId: 'm0',
+                          blockIndex: 0,
+                          delta: '<!-- spoken: Running turn first message. -->',
+                        },
+                      ],
+                    ],
+                  ]),
+                },
+              }
+            : tab,
+        ),
+      );
+
+      await service.sendCommand('New command.');
+
+      // A later message of the still-running backend turn (no user message_start yet) must not stream.
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                status: 'streaming',
+                streamingState: {
+                  currentMessageId: 'm1',
+                  messageEventIds: ['m0', 'm1'],
+                  eventsByMessage: new Map([
+                    [
+                      'm0',
+                      [
+                        {
+                          id: 'e0',
+                          eventType: 'text_delta' as const,
+                          timestamp: 1,
+                          messageId: 'm0',
+                          blockIndex: 0,
+                          delta: '<!-- spoken: Running turn first message. -->',
+                        },
+                      ],
+                    ],
+                    [
+                      'm1',
+                      [
+                        {
+                          id: 'e1',
+                          eventType: 'text_delta' as const,
+                          timestamp: 2,
+                          messageId: 'm1',
+                          blockIndex: 0,
+                          delta:
+                            '<!-- spoken: Running turn second message. -->',
+                        },
+                      ],
+                    ],
+                  ]),
+                },
+              }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+
+      // Once user message_start u1 arrives, m2 streams under the new send.
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                status: 'streaming',
+                streamingState: {
+                  currentMessageId: 'm2',
+                  messageEventIds: ['m0', 'm1', 'u1', 'm2'],
+                  eventsByMessage: new Map([
+                    [
+                      'u1',
+                      [
+                        {
+                          id: 'u1-start',
+                          eventType: 'message_start' as const,
+                          timestamp: 3,
+                          messageId: 'u1',
+                          role: 'user' as const,
+                        },
+                      ],
+                    ],
+                    [
+                      'm2',
+                      [
+                        {
+                          id: 'e2',
+                          eventType: 'text_delta' as const,
+                          timestamp: 4,
+                          messageId: 'm2',
+                          blockIndex: 0,
+                          delta: '<!-- spoken: User turn reply. -->',
+                        },
+                      ],
+                    ],
+                  ]),
+                },
+              }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['User turn reply.']);
+    });
+
+    it('passes a skipCurrent-trimmed single-block remainder with heardAny false so the skipped prefix is not repeated', async () => {
+      const { rpc, tabs, pulses, service, tabId } = await start();
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                status: 'streaming',
+                streamingState: {
+                  currentMessageId: 'm0',
+                  messageEventIds: ['m0'],
+                  eventsByMessage: new Map([
+                    [
+                      'm0',
+                      [
+                        {
+                          id: 'e0',
+                          eventType: 'text_delta' as const,
+                          timestamp: 1,
+                          messageId: 'm0',
+                          blockIndex: 0,
+                          delta: '<!-- spoken: Skipped prefix. ',
+                        },
+                      ],
+                    ],
+                  ]),
+                },
+              }
+            : tab,
+        ),
+      );
+      await service.sendCommand('Check next.');
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage:
+            '<!-- spoken: Skipped prefix. Untrimmed tail. -->',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Untrimmed tail.']);
+    });
+
+    it('streams a new reply when an idle reused streamingState object appends a message without a user message_start', async () => {
+      const { rpc, tabs, pulses, service, tabId } = await start();
+
+      // Case A: leftover completed state on a loaded tab (message_complete) reused for the next turn.
+      const reusedCompleted: NonNullable<
+        ReturnType<typeof tabs>[number]['streamingState']
+      > = {
+        currentMessageId: 'm0',
+        messageEventIds: ['m0'],
+        eventsByMessage: new Map([
+          [
+            'm0',
+            [
+              {
+                id: 'e0',
+                eventType: 'text_delta' as const,
+                timestamp: 1,
+                messageId: 'm0',
+                blockIndex: 0,
+                delta: '<!-- spoken: Old finished turn. -->',
+              },
+              {
+                id: 'e0-done',
+                eventType: 'message_complete' as const,
+                timestamp: 2,
+                messageId: 'm0',
+                stopReason: 'end_turn',
+              },
+            ],
+          ],
+        ]),
+      };
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'loaded', streamingState: reusedCompleted }
+            : tab,
+        ),
+      );
+
+      await service.sendCommand('New question.');
+
+      reusedCompleted.currentMessageId = 'm1';
+      reusedCompleted.messageEventIds.push('m1');
+      reusedCompleted.eventsByMessage.set('m1', [
+        {
+          id: 'e1',
+          eventType: 'text_delta' as const,
+          timestamp: 3,
+          messageId: 'm1',
+          blockIndex: 0,
+          delta: '<!-- spoken: Reply on reused state. -->',
+        },
+      ]);
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                status: 'streaming',
+                streamingState: { ...reusedCompleted },
+              }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Reply on reused state.']);
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: '<!-- spoken: Reply on reused state. -->',
+        },
+      ]);
+      await flushTurn();
+
+      // Case B: previous turn settled via terminal pulse without clearing streamingState or adding message_complete.
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'loaded', streamingState: reusedCompleted }
+            : tab,
+        ),
+      );
+      await service.sendCommand('Second question.');
+
+      reusedCompleted.currentMessageId = 'm2';
+      reusedCompleted.messageEventIds.push('m2');
+      reusedCompleted.eventsByMessage.set('m2', [
+        {
+          id: 'e2',
+          eventType: 'text_delta' as const,
+          timestamp: 4,
+          messageId: 'm2',
+          blockIndex: 0,
+          delta: '<!-- spoken: Second turn on reused state. -->',
+        },
+      ]);
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: reusedCompleted }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([
+        'Reply on reused state.',
+        'Second turn on reused state.',
+      ]);
     });
   });
 

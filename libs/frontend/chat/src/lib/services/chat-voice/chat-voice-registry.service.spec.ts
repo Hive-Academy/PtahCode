@@ -577,17 +577,17 @@ describe('ChatVoiceRegistry', () => {
     const OPENING = '<!-- spoken: I will check the build. -->';
     const BOTH = `${OPENING}\nChecking.\n<!-- spoken: The build passed. -->\nDone.`;
 
-    it('speaks the opening when the work starts and the closing block once at the end', async () => {
+    it('streams spoken blocks as they complete and speaks only the closing block at the end', async () => {
       const harness = setup();
       await harness.registry.turnOn('a', () => '');
       stream(harness, [{ text: OPENING }]);
       await flush();
-      // Complete, but no tool has started: nothing yet.
-      expect(harness.spoken()).toEqual([]);
-      stream(harness, [{ text: OPENING }, { tool: 't1' }]);
-      await flush();
       expect(harness.spoken()).toEqual(['I will check the build.']);
-      stream(harness, [{ text: OPENING }, { tool: 't1' }, { text: 'more' }]);
+      stream(harness, [
+        { text: OPENING },
+        { tool: 't1' },
+        { text: '\nChecking.' },
+      ]);
       await flush();
       expect(harness.spoken()).toHaveLength(1);
       await finish(harness, BOTH);
@@ -597,12 +597,12 @@ describe('ChatVoiceRegistry', () => {
       ]);
     });
 
-    it('speaks a reply without tools only at the end, as before', async () => {
+    it('streams a reply without tools as blocks complete and does not repeat it at the end', async () => {
       const harness = setup();
       await harness.registry.turnOn('a', () => '');
       stream(harness, [{ text: '<!-- spoken: The answer is four. --> Four.' }]);
       await flush();
-      expect(harness.spoken()).toEqual([]);
+      expect(harness.spoken()).toEqual(['The answer is four.']);
       await finish(harness, '<!-- spoken: The answer is four. --> Four.');
       expect(harness.spoken()).toEqual(['The answer is four.']);
     });
@@ -618,7 +618,7 @@ describe('ChatVoiceRegistry', () => {
       expect(harness.spoken()).toEqual([]);
     });
 
-    it('never speaks a block that was completed after the work started', async () => {
+    it('speaks a mid-turn block that completes after a tool start', async () => {
       const harness = setup();
       await harness.registry.turnOn('a', () => '');
       stream(harness, [
@@ -627,7 +627,7 @@ describe('ChatVoiceRegistry', () => {
         { text: ' the build. -->' },
       ]);
       await flush();
-      expect(harness.spoken()).toEqual([]);
+      expect(harness.spoken()).toEqual(['I will check the build.']);
     });
 
     it('speaks an opening once however often the stream updates', async () => {
@@ -766,20 +766,31 @@ describe('ChatVoiceRegistry', () => {
       ]);
     });
 
-    it('speaks all openings of a message in one call and records each block', async () => {
+    it('streams each spoken block via speakStreamChunk as it arrives', async () => {
       const harness = setup();
       await harness.registry.turnOn('a', () => '');
       const loop = harness.registry.activeFor('a')?.loop;
       if (!loop) throw new Error('live voice is off');
-      const speakOpening = jest.spyOn(loop, 'speakOpening');
+      const speakChunk = jest.spyOn(loop, 'speakStreamChunk');
       stream(harness, [
         { text: '<!-- spoken: First plan. --> <!-- spoken: Second plan. -->' },
         { tool: 't1' },
       ]);
       await flush();
-      expect(speakOpening).toHaveBeenCalledTimes(1);
-      expect(speakOpening).toHaveBeenCalledWith('First plan. Second plan.');
-      expect(harness.spoken().join(' ')).toBe('First plan. Second plan.');
+      expect(speakChunk).toHaveBeenCalledTimes(2);
+      expect(speakChunk).toHaveBeenNthCalledWith(
+        1,
+        'm1:0',
+        'First plan.',
+        true,
+      );
+      expect(speakChunk).toHaveBeenNthCalledWith(
+        2,
+        'm1:1',
+        'Second plan.',
+        true,
+      );
+      expect(harness.spoken()).toEqual(['First plan.', 'Second plan.']);
     });
 
     it('does not repeat the opening for a new session of the same tab', async () => {
@@ -853,6 +864,102 @@ describe('ChatVoiceRegistry', () => {
       await harness.registry.turnOn('a', () => '');
       await finish(harness, BOTH);
       expect(harness.spoken()).toEqual(['The build passed.']);
+    });
+
+    it('does not speak the fallback line when skipCurrent consumed the entire reply', async () => {
+      const harness = setup();
+      stream(harness, [{ text: OPENING }]);
+      await harness.registry.turnOn('a', () => '');
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+      await finish(harness, OPENING);
+      expect(harness.spoken()).toEqual([]);
+    });
+
+    it('drops a cut block closing tail at turn end after Skip even without pending() in between', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      stream(harness, [{ text: '<!-- spoken: First sentence. Held ' }]);
+      await flush();
+      expect(harness.spoken()).toEqual(['First sentence.']);
+
+      harness.registry.activeFor('a')?.loop.interruptSpeech();
+      await finish(
+        harness,
+        '<!-- spoken: First sentence. Held second sentence. -->',
+      );
+      expect(harness.spoken()).toEqual(['First sentence.']);
+    });
+
+    it('keeps mute sticky for a block started while muted so unmuting does not play from the middle', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      harness.registry.toggleMute();
+      stream(harness, [{ text: '<!-- spoken: Muted start. Middle ' }]);
+      await flush();
+      expect(harness.spoken()).toEqual([]);
+
+      harness.registry.toggleMute();
+      stream(harness, [
+        { text: '<!-- spoken: Muted start. Middle ' },
+        { text: 'part. -->\n<!-- spoken: Fresh block. -->' },
+      ]);
+      await flush();
+      expect(harness.spoken()).toEqual(['Fresh block.']);
+
+      await finish(
+        harness,
+        '<!-- spoken: Muted start. Middle part. -->\n<!-- spoken: Fresh block. -->',
+      );
+      expect(harness.spoken()).toEqual(['Fresh block.']);
+    });
+
+    it('arms chat turns as backend so a newer turn lets the older answer keep playing and follows it (D5)', async () => {
+      const harness = setup();
+      await harness.registry.turnOn('a', () => '');
+      const loop = harness.registry.activeFor('a')?.loop;
+      if (!loop) throw new Error('live voice is off');
+      const invalidate = jest.spyOn(loop['playback'], 'invalidate');
+      const invalidateMany = jest.spyOn(loop['playback'], 'invalidateMany');
+
+      stream(harness, [{ text: '<!-- spoken: First answer. -->' }], 'm1');
+      await flush();
+      await finish(harness, '<!-- spoken: First answer. -->', {
+        finalAssistantMessageId: 'm1',
+      });
+      expect(loop['playback'].hasPending).toBe(true);
+
+      // A newer turn streams and ends while the first turn's audio is still playing.
+      stream(harness, [{ text: '<!-- spoken: Second answer. -->' }], 'm2');
+      await flush();
+      harness.tabs.tabs.set([
+        {
+          id: 'a',
+          status: 'loaded',
+          claudeSessionId: 'sa',
+          messages: [
+            finalReply('<!-- spoken: First answer. -->'),
+            {
+              id: 'm2',
+              role: 'assistant',
+              streamingState: {
+                type: 'message',
+                children: [
+                  { type: 'text', content: '<!-- spoken: Second answer. -->' },
+                ],
+              },
+            },
+          ],
+        },
+      ]);
+      harness.tabs.finishTurn('a', '<!-- spoken: Second answer. -->', {
+        sessionId: 'sa' as never,
+        finalAssistantMessageId: 'm2',
+      });
+      await flush();
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(invalidateMany).not.toHaveBeenCalled();
+      expect(harness.spoken()).toEqual(['First answer.', 'Second answer.']);
     });
   });
 

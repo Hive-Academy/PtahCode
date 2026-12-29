@@ -1399,4 +1399,290 @@ describe('SpeechStreamLedger', () => {
       heardAny: true,
     });
   });
+
+  it('skipCurrent with wholeMessage skips later messages of the running turn until a user message_start or settle', () => {
+    const ledger = new SpeechStreamLedger();
+    const m0 = makeState(
+      [
+        {
+          id: 'm0',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Running backend start. -->' }],
+        },
+      ],
+      'm0',
+    );
+    ledger.skipCurrent('tab', m0, true, { wholeMessage: true });
+
+    // A later message of the same running backend turn (no user message_start) is also skipped.
+    const m1 = makeState(
+      [
+        {
+          id: 'm0',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Running backend start. -->' }],
+        },
+        {
+          id: 'm1',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Running backend next. -->' }],
+        },
+      ],
+      'm1',
+    );
+    expect(ledger.pending('tab', m1, true)).toBeNull();
+
+    // Once a user message_start arrives, the subsequent assistant message speaks.
+    const m2 = makeState(
+      [
+        {
+          id: 'm0',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Running backend start. -->' }],
+        },
+        {
+          id: 'm1',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Running backend next. -->' }],
+        },
+        { id: 'u1', role: 'user' },
+        {
+          id: 'm2',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: New user reply. -->' }],
+        },
+      ],
+      'm2',
+    );
+    expect(ledger.pending('tab', m2, true)).toEqual({
+      messageId: 'm2',
+      chunks: [
+        { blockKey: 'm2:0', text: 'New user reply.', closesBlock: true },
+      ],
+    });
+
+    // Settling (streaming = false) also ends the skipped turn so a new message speaks.
+    const ledger2 = new SpeechStreamLedger();
+    ledger2.skipCurrent('tab', m0, true, { wholeMessage: true });
+    expect(ledger2.pending('tab', m1, true)).toBeNull();
+    expect(ledger2.pending('tab', m1, false)).toBeNull();
+    const afterSettle = makeState(
+      [
+        {
+          id: 'm0',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Running backend start. -->' }],
+        },
+        {
+          id: 'm1',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Running backend next. -->' }],
+        },
+        {
+          id: 'm2',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: After settle reply. -->' }],
+        },
+      ],
+      'm2',
+    );
+    expect(ledger2.pending('tab', afterSettle, true)).toEqual({
+      messageId: 'm2',
+      chunks: [
+        { blockKey: 'm2:0', text: 'After settle reply.', closesBlock: true },
+      ],
+    });
+  });
+
+  it('tracks a current message never listed in messageEventIds and starts a new turn when an old message is gone from state', () => {
+    const ledger = new SpeechStreamLedger();
+    const first = makeState(
+      [
+        {
+          id: 'm1',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: First part. -->' }],
+        },
+      ],
+      'm1',
+      ['m1'],
+    );
+    expect(ledger.pending('tab', first, true)?.chunks).toEqual([
+      { blockKey: 'm1:0', text: 'First part.', closesBlock: true },
+    ]);
+
+    // Current message m2 is never listed in messageEventIds (stays ['m1']): still part of the running turn.
+    const unlistedCurrent = makeState(
+      [
+        {
+          id: 'm1',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: First part. -->' }],
+        },
+        {
+          id: 'm2',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Unlisted continuation. -->' }],
+        },
+      ],
+      'm2',
+      ['m1'],
+    );
+    expect(ledger.pending('tab', unlistedCurrent, true)).toEqual({
+      messageId: 'm2',
+      chunks: [
+        { blockKey: 'm2:0', text: 'Unlisted continuation.', closesBlock: true },
+      ],
+    });
+
+    // Old message m2 is gone from messageEventIds while current m3 is listed: starts a new turn.
+    const oldGone = makeState(
+      [
+        {
+          id: 'm3',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Fresh turn. -->' }],
+        },
+      ],
+      'm3',
+      ['m3'],
+    );
+    expect(ledger.pending('tab', oldGone, true)).toEqual({
+      messageId: 'm3',
+      chunks: [{ blockKey: 'm3:0', text: 'Fresh turn.', closesBlock: true }],
+    });
+  });
+
+  it('allows a new session to take over an unsettled turn without repeating heard sentences', () => {
+    const ledger = new SpeechStreamLedger();
+    const part1 = singleMessageState([
+      { text: '<!-- spoken: Already spoken. Still ' },
+    ]);
+    // Unsettled turn: skipCurrent consumes what the prior session or pre-voice stream wrote.
+    ledger.skipCurrent('tab', part1, true);
+    expect(ledger.pending('tab', part1, true)).toBeNull();
+
+    const part2 = singleMessageState([
+      { text: '<!-- spoken: Already spoken. Still ' },
+      { text: 'continuing live. -->' },
+    ]);
+    expect(ledger.pending('tab', part2, true)).toEqual({
+      messageId: 'm1',
+      chunks: [
+        { blockKey: 'm1:0', text: 'Still continuing live.', closesBlock: true },
+      ],
+    });
+    expect(
+      ledger.remainderAtTurnEnd(
+        'tab',
+        '<!-- spoken: Already spoken. Still continuing live. -->',
+      ),
+    ).toEqual({ blocks: [], heardAny: true });
+  });
+
+  it('speaks a new turn after a settled baseline', () => {
+    const ledger = new SpeechStreamLedger();
+    const oldTurn = singleMessageState(
+      [{ text: '<!-- spoken: Old settled reply. -->' }],
+      'm0',
+    );
+    ledger.skipCurrent('tab', oldTurn, false);
+
+    const newTurn = makeState(
+      [
+        {
+          id: 'm0',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: Old settled reply. -->' }],
+        },
+        {
+          id: 'm1',
+          role: 'assistant',
+          events: [{ text: '<!-- spoken: New turn speaks. -->' }],
+        },
+      ],
+      'm1',
+    );
+    expect(ledger.pending('tab', newTurn, true)).toEqual({
+      messageId: 'm1',
+      chunks: [
+        { blockKey: 'm1:0', text: 'New turn speaks.', closesBlock: true },
+      ],
+    });
+  });
+
+  it('does not let a quoted open marker at the baseline swallow a later authored block', () => {
+    const ledger = new SpeechStreamLedger();
+    const baseline = singleMessageState([
+      { text: 'Use `<!-- spoken: example` or\n> <!-- spoken: quoted' },
+    ]);
+    ledger.skipCurrent('tab', baseline, true);
+
+    const after = singleMessageState([
+      { text: 'Use `<!-- spoken: example` or\n> <!-- spoken: quoted' },
+      { text: '\n<!-- spoken: Authored after quote. -->' },
+    ]);
+    expect(ledger.pending('tab', after, true)).toEqual({
+      messageId: 'm1',
+      chunks: [
+        {
+          blockKey: 'm1:0',
+          text: 'Authored after quote.',
+          closesBlock: true,
+        },
+      ],
+    });
+  });
+
+  it('handles missing or null state safely', () => {
+    const ledger = new SpeechStreamLedger();
+    expect(ledger.pending('tab', null, true)).toBeNull();
+    expect(ledger.pending('tab', undefined, true)).toBeNull();
+    expect(ledger.pending('tab', null, false)).toBeNull();
+    expect(() => ledger.skipCurrent('tab', null, true)).not.toThrow();
+    expect(() =>
+      ledger.skipCurrent('tab', undefined, true, { wholeMessage: true }),
+    ).not.toThrow();
+    expect(
+      ledger.pending(
+        'tab',
+        {
+          currentMessageId: null,
+          eventsByMessage: new Map(),
+        } as unknown as StreamingState,
+        true,
+      ),
+    ).toBeNull();
+    expect(ledger.remainderAtTurnEnd('tab', '<!-- spoken: Reply. -->')).toEqual(
+      {
+        blocks: ['Reply.'],
+        heardAny: false,
+      },
+    );
+  });
+
+  it('remainderWithKeysAtTurnEnd keys tracked remainder entries by messageId:ordinal', () => {
+    const ledger = new SpeechStreamLedger();
+    const state = singleMessageState([
+      {
+        text: '<!-- spoken: First spoken. Held ',
+      },
+    ]);
+    expect(ledger.pending('tab', state, true)?.chunks).toEqual([
+      { blockKey: 'm1:0', text: 'First spoken.', closesBlock: false },
+    ]);
+    expect(
+      ledger.remainderWithKeysAtTurnEnd(
+        'tab',
+        '<!-- spoken: First spoken. Held tail. -->\n<!-- spoken: Second block. -->',
+      ),
+    ).toEqual({
+      blocks: ['Held tail.', 'Second block.'],
+      heardAny: true,
+      entries: [
+        { blockKey: 'm1:0', text: 'Held tail.' },
+        { blockKey: 'm1:1', text: 'Second block.' },
+      ],
+    });
+  });
 });

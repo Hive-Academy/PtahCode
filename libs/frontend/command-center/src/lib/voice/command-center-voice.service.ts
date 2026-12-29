@@ -38,8 +38,9 @@ import {
 import { CommandCenterStore } from '../model/command-center.store';
 import {
   type DraftSource,
-  OpeningLedger,
   replyExcerpt,
+  SpeechStreamLedger,
+  spokenBlocks,
   type SubmitDraftResult,
   summarizeVoiceProviders,
   type VoiceReplySource,
@@ -131,8 +132,8 @@ export class CommandCenterVoiceService {
     clientMessageId: string | null;
   }[] = [];
   private deliveredPulseSeq = 0;
-  /** Opening blocks already handled per tab, so no block is spoken twice. */
-  private readonly openings = new OpeningLedger();
+  /** Streamed spoken chunks already handled per tab, so no sentence repeats. */
+  private readonly speech = new SpeechStreamLedger();
   /** Steered `message_start` boundary ids already processed for arm collapsing. */
   private readonly seenSteeredIds = new Set<string>();
   /** Newly observed steered message ids waiting for an in-flight send or drain. */
@@ -147,6 +148,18 @@ export class CommandCenterVoiceService {
   private readonly followUpWatchers = new Map<string, { cancelled: boolean }>();
   /** Per-tab incremental scan cursor over `StreamingState` to avoid full-map rescans. */
   private readonly steeredCursors = new Map<string, SteeredScanCursor>();
+  /** Snapshot of the state already settled by the latest terminal pulse per tab. */
+  private readonly settledStateByTab = new Map<
+    string,
+    {
+      readonly state: StreamingState;
+      readonly eventsByMessage: StreamingState['eventsByMessage'];
+      readonly currentMessageId: string | null;
+      readonly messageCount: number;
+      readonly eventCount: number;
+      readonly currentEventsLength: number;
+    }
+  >();
   /** Tabs with a send RPC in flight, so a fast terminal pulse cannot steal the arm. */
   private readonly pendingSendTabs = new Set<string>();
   /**
@@ -285,6 +298,7 @@ export class CommandCenterVoiceService {
       });
     });
     const unsubscribe = this.tabs.onTabClosed(({ tabId }) => {
+      this.settledStateByTab.delete(tabId);
       if (tabId === this.store.markedTabId()) void this.endVoice('tab-closed');
     });
     const onHide = () => void this.endVoice('page-hide');
@@ -397,6 +411,7 @@ export class CommandCenterVoiceService {
         // completion) reaches here with no prior armTypedTurn call. Arm it
         // retroactively so its reply still speaks exactly once.
         if (!activeNow) {
+          this.recordSettledState(tabId, state);
           this.deliveredPulseSeq = candidate.seq;
           return;
         }
@@ -418,25 +433,38 @@ export class CommandCenterVoiceService {
       if (!(candidate.seq > armed.minPulseSeq)) return;
       const turnToken = armed.token;
       this.clearGraceTimer();
+      this.recordSettledState(tabId, state);
       this.deliveredPulseSeq = candidate.seq;
       this.armedTurns.shift();
       this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
-      const heard = this.openings.spokenFor(tabId);
-      this.openings.clear(tabId);
       if (candidate.classification === 'success') {
         const source = this.replySource(candidate);
+        const remainder = this.speech.remainderWithKeysAtTurnEnd(
+          tabId,
+          source.text,
+        );
+        this.speech.clear(tabId);
         // A cut recap is unreadable aloud (mid-sentence or mid-word): caption
         // it instead of speaking it. Otherwise this pulse would go unspoken
         // for an unrelated reason (voice off, muted, no synthesis), and
         // captionUnspokenReply already captions it without this detour.
         const excerpt = source.truncated ? replyExcerpt(source.text) : '';
+        const authored = spokenBlocks(source.text);
+        const hasStreamRemainder =
+          remainder.heardAny ||
+          remainder.blocks.length !== authored.length ||
+          remainder.blocks.some((block, index) => block !== authored[index]) ||
+          Boolean(
+            remainder.entries?.some((entry) => entry.blockKey !== undefined),
+          );
         if (source.truncated && excerpt && this.voice.speaksReplies) {
           this.voice.showReplyCaption(excerpt);
           this.voice.onTurnBoundary(source.text, turnToken, false);
-        } else if (heard.length)
-          this.voice.onTurnBoundary(source.text, turnToken, true, heard);
+        } else if (hasStreamRemainder)
+          this.voice.onTurnBoundary(source.text, turnToken, true, remainder);
         else this.voice.onTurnBoundary(source.text, turnToken);
-      } else
+      } else {
+        this.speech.clear(tabId);
         this.voice.abandonTurn(
           turnToken,
           this.stoppedTabId === tabId ||
@@ -445,6 +473,7 @@ export class CommandCenterVoiceService {
             ? 'aborted'
             : 'failed',
         );
+      }
       this.retireCancelledArmedTurns();
       this.stoppedTabId = null;
     });
@@ -462,7 +491,7 @@ export class CommandCenterVoiceService {
       const streaming = tab?.status === 'streaming';
       untracked(() => {
         this.syncSteeredBoundaries(tabId, state);
-        this.speakOpenings(tabId, state, streaming);
+        this.speakStream(tabId, state, streaming);
       });
     });
     effect(() => {
@@ -516,7 +545,7 @@ export class CommandCenterVoiceService {
           return;
         this.armedTurns.shift();
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
-        this.openings.clear(armed.tabId);
+        this.speech.clear(armed.tabId);
         this.voice.abandonTurn(armed.token, 'timed-out');
         this.retireCancelledArmedTurns();
       }, 12_000);
@@ -750,11 +779,14 @@ export class CommandCenterVoiceService {
     // own stream can start before the send settles and arms the turn.
     if (tabId && !this.armedTurns.some((turn) => turn.tabId === tabId)) {
       const tab = this.tabs.tabs().find((entry) => entry.id === tabId);
-      this.openings.skipCurrent(
+      const state = this.queued?.queuedState(tabId) ?? tab?.streamingState;
+      const running =
+        tab?.status === 'streaming' || this.isStateRunning(tabId, state);
+      this.speech.skipCurrent(
         tabId,
-        this.queued?.queuedState(tabId) ?? tab?.streamingState,
-        tab?.status === 'streaming',
-        { wholeMessage: true },
+        state,
+        running,
+        running ? { wholeMessage: true } : undefined,
       );
     }
     if (tabId) {
@@ -840,29 +872,36 @@ export class CommandCenterVoiceService {
   }
 
   /**
-   * Speaks the opening blocks of the turn that the voice awaits. Only a turn
-   * the user started has a token while it streams; a backend-started turn is
-   * armed at its end and gets no opening.
+   * Speaks streamed spoken chunks of the turn that the voice awaits. Only a
+   * turn the user started has a token while it streams; a backend-started turn
+   * is armed at its end and speaks at turn end. Deltas arriving before the
+   * turn is armed wait until `armed` exists and are then replayed from start.
    */
-  private speakOpenings(
+  private speakStream(
     tabId: string,
     state: StreamingState | null | undefined,
     streaming: boolean,
   ): void {
     const armed = this.armedTurns[0];
     if (!this.active() || !armed || armed.tabId !== tabId) return;
-    const pending = this.openings.pending(tabId, state, streaming);
+    const pending = this.speech.pending(tabId, state, streaming);
     if (!pending) return;
-    // One speech attempt for all openings of the message, so Skip cuts them together.
-    // A stopped, superseded or muted turn drops its opening; it is never spoken late.
-    if (this.stoppedTabId !== tabId && this.voice.speaksReplies)
-      this.voice.speakOpening(pending.blocks.join(' '), armed.token);
-    for (const block of pending.blocks)
-      this.openings.record(tabId, pending.messageId, block);
+    // A stopped or synthesis-less turn drops its chunks; muted chunks still
+    // reach the loop so the block is marked cut and never resumes after unmute.
+    if (this.stoppedTabId !== tabId && this.store.provider().synthesis) {
+      for (const chunk of pending.chunks) {
+        this.voice.speakStreamChunk(
+          chunk.blockKey,
+          chunk.text,
+          chunk.closesBlock,
+          armed.token,
+        );
+      }
+    }
   }
 
   private clearArmedTurns(): void {
-    this.openings.clearAll();
+    this.speech.clearAll();
     this.seenSteeredIds.clear();
     this.pendingSteeredByTab.clear();
     this.pendingArmClientMessageId = undefined;
@@ -963,6 +1002,68 @@ export class CommandCenterVoiceService {
       this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
       this.voice.abandonTurn(removed.token, 'aborted');
     }
+  }
+
+  private recordSettledState(
+    tabId: string,
+    state: StreamingState | null | undefined,
+  ): void {
+    if (!state) {
+      this.settledStateByTab.delete(tabId);
+      return;
+    }
+    const currentMessageId = state.currentMessageId ?? null;
+    this.settledStateByTab.set(tabId, {
+      state,
+      eventsByMessage: state.eventsByMessage,
+      currentMessageId,
+      messageCount: state.messageEventIds?.length ?? 0,
+      eventCount: state.events?.size ?? 0,
+      currentEventsLength: currentMessageId
+        ? (state.eventsByMessage?.get(currentMessageId)?.length ?? 0)
+        : 0,
+    });
+  }
+
+  private isSettledStateSnapshot(
+    tabId: string,
+    state: StreamingState,
+  ): boolean {
+    const settled = this.settledStateByTab.get(tabId);
+    if (!settled) return false;
+    if (
+      settled.state !== state &&
+      settled.eventsByMessage !== state.eventsByMessage
+    )
+      return false;
+    const currentMessageId = state.currentMessageId ?? null;
+    return (
+      settled.currentMessageId === currentMessageId &&
+      settled.messageCount === (state.messageEventIds?.length ?? 0) &&
+      settled.eventCount === (state.events?.size ?? 0) &&
+      settled.currentEventsLength ===
+        (currentMessageId
+          ? (state.eventsByMessage?.get(currentMessageId)?.length ?? 0)
+          : 0)
+    );
+  }
+
+  private isStateRunning(
+    tabId: string,
+    state: StreamingState | null | undefined,
+  ): boolean {
+    const currentMessageId = state?.currentMessageId;
+    if (!state || !currentMessageId) return false;
+    if (this.isSettledStateSnapshot(tabId, state)) return false;
+    const events = state.eventsByMessage?.get(currentMessageId);
+    if (!events?.length) return false;
+    const hasTerminalComplete = events.some(
+      (event) =>
+        event.eventType === 'message_complete' &&
+        !event.parentToolUseId &&
+        event.stopReason !== 'tool_use',
+    );
+    return !hasTerminalComplete;
   }
 
   private currentStreamingState(

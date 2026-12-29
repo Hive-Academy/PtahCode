@@ -73,6 +73,8 @@ function makeRun(opts: {
   beforeSendClip?: VoiceSessionLoop['port']['beforeSendClip'];
   isStillOwner?: () => boolean;
   onStartSpeech?: () => void;
+  audioFactory?: VoiceSessionLoop['port']['audioFactory'];
+  onSubmit?: () => void;
 }): Run {
   const store = new VoiceSurfaceStore();
   store.setMicMode(opts.mode ?? 'hands-free');
@@ -161,19 +163,22 @@ function makeRun(opts: {
       handsFreePreset: opts.preset ?? 'normal',
       submitDraft: async (text): Promise<SubmitDraftResult> => {
         sends.push({ at: Date.now(), text });
+        opts.onSubmit?.();
         return 'sent';
       },
       onVoiceSend: () => undefined,
       now: () => Date.now(),
-      audioFactory: (): PlaybackHandle => ({
-        play: async () => {
-          plays.push(Date.now());
-        },
-        stop: () => {
-          stops.push(Date.now());
-        },
-        onEnded: () => undefined,
-      }),
+      audioFactory:
+        opts.audioFactory ??
+        ((): PlaybackHandle => ({
+          play: async () => {
+            plays.push(Date.now());
+          },
+          stop: () => {
+            stops.push(Date.now());
+          },
+          onEnded: () => undefined,
+        })),
     },
     rpc as unknown as ClaudeRpcService,
   );
@@ -856,6 +861,67 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
       expect(run.store.draft().failedClip).toBe(true);
       expect(run.store.toast()?.tone).toBe('error');
       expect(run.sends).toHaveLength(0);
+      await run.loop.exit();
+    });
+  });
+
+  describe('streamed reply first-audio timing', () => {
+    it('speaks first streamed audio before the turn end and records one latency mark', async () => {
+      let latestToken: number | undefined;
+      const endedCallbacks: (() => void)[] = [];
+      const customPlays: number[] = [];
+      const run = makeRun({
+        provider: 'local',
+        preset: 'normal',
+        sttMs: 100,
+        ttsMs: 100,
+        transcripts: ['Check the build.'],
+        onSubmit: () => run.loop.armTypedTurn(undefined, { origin: 'user' }),
+        audioFactory: (): PlaybackHandle => ({
+          play: async () => {
+            customPlays.push(Date.now());
+          },
+          stop: () => undefined,
+          onEnded: (cb) => {
+            endedCallbacks.push(cb);
+          },
+        }),
+      });
+      const origSend = run.loop['port'].onVoiceSend;
+      run.loop['port'].onVoiceSend = (token, minSeq) => {
+        origSend?.(token, minSeq);
+        latestToken = token;
+      };
+      await run.loop.start();
+      await frames(run, 200, 0);
+      await frames(run, 600, 0.1);
+      await frames(run, 900, 0);
+      expect(run.sends).toHaveLength(1);
+      const token = latestToken as number;
+
+      // Model streams a spoken sentence mid-turn before the turn ends.
+      await jest.advanceTimersByTimeAsync(200);
+      expect(
+        run.loop.speakStreamChunk('m1:0', 'Checking the build.', false, token),
+      ).toBe('spoken');
+      await jest.advanceTimersByTimeAsync(100);
+      expect(customPlays).toHaveLength(1);
+      const firstAudioAt = customPlays[0];
+      endedCallbacks.shift()?.();
+
+      // Turn finishes later and speaks only the unoffered remainder.
+      await jest.advanceTimersByTimeAsync(500);
+      const turnEndAt = Date.now();
+      run.loop.onTurnBoundary(
+        '<!-- spoken: Checking the build. All green. -->',
+        token,
+        true,
+        { blocks: ['All green.'], heardAny: true },
+      );
+      await jest.advanceTimersByTimeAsync(100);
+      expect(customPlays).toHaveLength(2);
+      expect(firstAudioAt).toBeLessThan(turnEndAt);
+      expect(run.loop.getLatencyMarks()).toHaveLength(1);
       await run.loop.exit();
     });
   });

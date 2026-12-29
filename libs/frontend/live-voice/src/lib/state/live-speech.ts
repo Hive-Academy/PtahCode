@@ -5,15 +5,51 @@ import {
   cleanSpokenChunk,
   spokenBlocks,
 } from '../engine/spoken-text';
-import {
-  applyRootTextEvent,
-  joinRootTextBlocks,
-  userMessageFollows,
-} from './live-opening';
 
 type MessageEvents = NonNullable<
   ReturnType<StreamingState['eventsByMessage']['get']>
 >;
+
+/** Applies one event to a per-blockIndex root text map. Returns true when root text changed. */
+export function applyRootTextEvent(
+  text: Map<number, string>,
+  event: MessageEvents[number],
+): boolean {
+  if (event.parentToolUseId || event.eventType !== 'text_delta') return false;
+  // A complete or replayed block replaces the streamed deltas of that block.
+  const replaces = event.source === 'complete' || event.source === 'history';
+  text.set(
+    event.blockIndex,
+    (replaces ? '' : (text.get(event.blockIndex) ?? '')) + event.delta,
+  );
+  return true;
+}
+
+/** Joins root text segments in ascending `blockIndex` order. */
+export function joinRootTextBlocks(text: ReadonlyMap<number, string>): string {
+  return [...text.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, content]) => content)
+    .join('\n\n');
+}
+
+/** True when a user message began after `messageId`: what follows is a new turn. */
+export function userMessageFollows(
+  state: StreamingState,
+  messageId: string,
+): boolean {
+  const ids = state.messageEventIds ?? [];
+  const at = ids.indexOf(messageId);
+  // Its message is gone from a state that tracks the current one: a new turn.
+  // A current message the state never listed is part of the running turn.
+  if (at < 0) return ids.includes(state.currentMessageId ?? '');
+  return ids.slice(at + 1).some((id) => {
+    const start = state.eventsByMessage
+      .get(id)
+      ?.find((event) => event.eventType === 'message_start');
+    return start?.eventType === 'message_start' && start.role === 'user';
+  });
+}
 type Span = readonly [number, number];
 
 const CONTAINER_PREFIX = /^(?:[ ]{0,3}>[ \t]?)*/;
@@ -49,10 +85,17 @@ export interface PendingSpeech {
   readonly diverged?: boolean;
 }
 
+/** One unoffered spoken block at turn end, keyed to its streamed block when tracked. */
+export interface SpeechRemainderEntry {
+  readonly blockKey?: string;
+  readonly text: string;
+}
+
 /** Unoffered spoken blocks left at the end of a turn. */
 export interface SpeechRemainder {
   readonly blocks: readonly string[];
   readonly heardAny: boolean;
+  readonly entries?: readonly SpeechRemainderEntry[];
 }
 
 interface BlockState {
@@ -98,6 +141,7 @@ interface TurnEntry {
   lastMessageId: string;
   settled: boolean;
   heardAny: boolean;
+  skipWholeTurn?: boolean;
 }
 
 function inSpans(spans: readonly Span[], at: number): boolean {
@@ -478,11 +522,15 @@ export class SpeechStreamLedger {
     options: { readonly wholeMessage?: boolean } = {},
   ): void {
     this.collect(tabId, state, streaming, true);
-    if (!streaming || !options.wholeMessage) return;
+    if (!streaming) {
+      this.markSettledBaseline(tabId, state);
+      return;
+    }
+    if (!options.wholeMessage) return;
+    const turn = this.turns.get(tabId);
+    if (turn) turn.skipWholeTurn = true;
     const messageId = state?.currentMessageId;
-    const msg = messageId
-      ? this.turns.get(tabId)?.messages.get(messageId)
-      : undefined;
+    const msg = messageId ? turn?.messages.get(messageId) : undefined;
     if (msg) msg.skipWholeMessage = true;
   }
 
@@ -496,16 +544,51 @@ export class SpeechStreamLedger {
     tabId: string,
     assistantText: string,
   ): SpeechRemainder {
+    const { blocks, heardAny } = this.computeRemainder(tabId, assistantText);
+    return { blocks, heardAny };
+  }
+
+  /**
+   * Same as {@link remainderAtTurnEnd}, plus per-block `blockKey` metadata so
+   * the loop can drop cut blocks whose closing delta landed at turn end.
+   */
+  public remainderWithKeysAtTurnEnd(
+    tabId: string,
+    assistantText: string,
+  ): SpeechRemainder {
+    return this.computeRemainder(tabId, assistantText);
+  }
+
+  private computeRemainder(
+    tabId: string,
+    assistantText: string,
+  ): {
+    readonly blocks: string[];
+    readonly heardAny: boolean;
+    readonly entries: SpeechRemainderEntry[];
+  } {
     const blocks = spokenBlocks(assistantText);
     const turn = this.turns.get(tabId);
     const heardAny = turn?.heardAny ?? false;
-    if (blocks.length === 0 || !turn) return { blocks, heardAny };
+    if (blocks.length === 0 || !turn) {
+      return {
+        blocks,
+        heardAny,
+        entries: blocks.map((text) => ({ text })),
+      };
+    }
 
     const finalAuthored = authoredSpokenDirectives(assistantText, {
       allowUnboundedTail: false,
     }).filter((m) => m.complete);
     // Fenced-fallback replies were never spoken live during streaming.
-    if (finalAuthored.length === 0) return { blocks, heardAny };
+    if (finalAuthored.length === 0) {
+      return {
+        blocks,
+        heardAny,
+        entries: blocks.map((text) => ({ text })),
+      };
+    }
 
     const cleanedAuthored = finalAuthored.map((match) =>
       cleanSpokenChunk(match.content),
@@ -515,15 +598,26 @@ export class SpeechStreamLedger {
       assistantText,
       cleanedAuthored,
     );
-    if (!tracked) return { blocks, heardAny };
+    if (!tracked) {
+      return {
+        blocks,
+        heardAny,
+        entries: blocks.map((text) => ({ text })),
+      };
+    }
 
     const remaining: string[] = [];
+    const entries: SpeechRemainderEntry[] = [];
+    const push = (ordinal: number, text: string): void => {
+      remaining.push(text);
+      entries.push({ blockKey: `${tracked.messageId}:${ordinal}`, text });
+    };
     for (let i = 0; i < cleanedAuthored.length; i++) {
       const full = cleanedAuthored[i];
       if (!full) continue;
       const state = tracked.blocks[i];
       if (!state) {
-        remaining.push(full);
+        push(i, full);
         continue;
       }
       if (state.diverged) {
@@ -531,12 +625,12 @@ export class SpeechStreamLedger {
           splitSentences(full),
           state.offeredSentences,
         );
-        if (tail.length > 0) remaining.push(tail.join(' '));
+        if (tail.length > 0) push(i, tail.join(' '));
         continue;
       }
       const prefix = state.consumedSourceClean || state.offeredClean;
       if (!prefix) {
-        remaining.push(full);
+        push(i, full);
         continue;
       }
       const matchedPrefix = matchesPrefix(full, prefix)
@@ -546,12 +640,31 @@ export class SpeechStreamLedger {
           : null;
       if (matchedPrefix) {
         const tail = full.slice(matchedPrefix.length).trim();
-        if (tail) remaining.push(tail);
+        if (tail) push(i, tail);
       } else {
-        remaining.push(full);
+        push(i, full);
       }
     }
-    return { blocks: remaining, heardAny };
+    return { blocks: remaining, heardAny, entries };
+  }
+
+  private markSettledBaseline(
+    tabId: string,
+    state: StreamingState | null | undefined,
+  ): void {
+    if (!state) return;
+    const currentMessageId = state.currentMessageId;
+    const ids = state.messageEventIds ?? [];
+    if (!currentMessageId && ids.length === 0) return;
+    let settled = this.settledIds.get(tabId);
+    if (!settled) {
+      settled = new Set();
+      this.settledIds.set(tabId, settled);
+    }
+    if (currentMessageId) settled.add(currentMessageId);
+    const limit = currentMessageId ? ids.indexOf(currentMessageId) : -1;
+    const end = limit >= 0 ? limit : ids.length - 1;
+    for (let i = 0; i <= end; i++) settled.add(ids[i]);
   }
 
   /** Forgets the turn state for `tabId`. */
@@ -625,7 +738,7 @@ export class SpeechStreamLedger {
       }
       turn.lastMessageId = messageId;
 
-      if (msg.skipWholeMessage) continue;
+      if (turn.skipWholeTurn || msg.skipWholeMessage) continue;
       const msgRevision = state.messageRevisions?.get(messageId);
       if (!this.syncMessageText(msg, events, msgRevision)) {
         if (silent) {
