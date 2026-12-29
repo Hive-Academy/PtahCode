@@ -59,8 +59,9 @@ it('drain waits for a fire-and-forget expiry save to settle', async () => {
   let writes = 0;
   const slow = async (path: string, content: string) => {
     await new Promise((resolve) => setTimeout(resolve, 20));
+    const result = await atomicWrite(path, content);
     writes++;
-    return atomicWrite(path, content);
+    return result;
   };
   store = open(slow);
   expect(await store.load()).toBe('missing');
