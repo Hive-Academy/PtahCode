@@ -505,6 +505,18 @@ export class CursorCliAdapter implements CliAdapter {
 
     /** Model the next send carries (`applyTurnSettings`, per send). */
     let sendModel: string | undefined;
+    /** True once the first send started; later turns are not a launch. */
+    let launched = false;
+    /** The launch refusal, reported as it is rather than as an SDK error. */
+    let launchRefusal: unknown;
+    const checkLaunch = (): void => {
+      try {
+        options.checkLaunch?.();
+      } catch (error: unknown) {
+        launchRefusal = error;
+        throw error;
+      }
+    };
     const runTurn = async (
       prompt: string,
       images: LaneTurnContent['images'] = [],
@@ -562,6 +574,8 @@ export class CursorCliAdapter implements CliAdapter {
             };
           }
 
+          // The key read and the SDK load awaited after runSdk returned.
+          if (!launched) checkLaunch();
           agent = options.resumeSessionId
             ? await sdk.Agent.resume(options.resumeSessionId, agentOptions)
             : await sdk.Agent.create(agentOptions);
@@ -573,6 +587,17 @@ export class CursorCliAdapter implements CliAdapter {
           return 1;
         }
 
+        if (!launched) {
+          // Agent creation awaited after the check above.
+          try {
+            checkLaunch();
+          } catch (error: unknown) {
+            agent.close();
+            agent = undefined;
+            throw error;
+          }
+          launched = true;
+        }
         const run = await agent.send(
           images.length > 0
             ? {
@@ -658,6 +683,13 @@ export class CursorCliAdapter implements CliAdapter {
         return abortController.signal.aborted ? 1 : 0;
       } catch (error: unknown) {
         if (abortController.signal.aborted) {
+          return 1;
+        }
+        if (launchRefusal !== undefined && error === launchRefusal) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          output.emit(`\n${message}\n`);
+          segment.emit({ type: 'error', content: message });
           return 1;
         }
         // 551: the SDK error text can echo the request and carry the key, so

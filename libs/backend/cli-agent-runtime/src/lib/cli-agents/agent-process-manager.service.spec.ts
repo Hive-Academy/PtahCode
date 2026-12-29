@@ -79,6 +79,12 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   Logger: class {},
   SubagentRegistryService: class {},
   SentryService: class {},
+  // No desktop grant in this suite; `agent-process-manager.desktop-grant.spec.ts`
+  // covers the launch check against the real guard.
+  desktopApprovalGuard: {
+    assert: () => undefined,
+    assertAtLaunch: () => undefined,
+  },
 }));
 
 // Keep platform-core's real path guards while replacing DI tokens used by this

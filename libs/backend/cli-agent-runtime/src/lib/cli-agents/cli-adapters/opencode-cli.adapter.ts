@@ -1003,6 +1003,8 @@ export class OpencodeCliAdapter implements CliAdapter {
     const resumableSessionId = (): string | undefined =>
       capturedSessionId ?? options.resumeSessionId;
 
+    // No await between this check and the spawnCli of the first turn.
+    options.checkLaunch?.();
     const done = startTurn(taskPrompt, options.resumeSessionId);
 
     return {

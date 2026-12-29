@@ -442,6 +442,24 @@ describe('DesktopApprovalGuard', () => {
     ).not.toThrow();
   });
 
+  it('refuses a launch during a grant without notifying the refusal listeners', () => {
+    const waiting: string[] = [];
+    const guard = activeGuard();
+    guard.onRefused((kind) => waiting.push(kind));
+    expect(() => guard.assertAtLaunch('ptah_agent_spawn')).toThrow(
+      expect.objectContaining({
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+        message: GRANT_TEXT,
+      }),
+    );
+    expect(waiting).toEqual([]);
+    expect(() => guard.assert('ptah_agent_spawn')).toThrow();
+    expect(waiting).toEqual(['approval']);
+    const idle = new DesktopApprovalGuard();
+    idle.bindGrantActivity(() => false);
+    expect(() => idle.assertAtLaunch('ptah_agent_spawn')).not.toThrow();
+  });
+
   it('allows each name when no grant is active', () => {
     const guard = new DesktopApprovalGuard();
     expect(() => guard.assert('settings:set')).not.toThrow();

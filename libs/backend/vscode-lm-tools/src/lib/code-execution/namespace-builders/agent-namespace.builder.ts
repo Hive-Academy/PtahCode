@@ -1181,22 +1181,21 @@ export function buildAgentNamespace(
           });
 
         const laneToolGate = agentProcessManager.laneToolGateFor(agentId);
+        // The registry calls this right before the SDK query starts. The
+        // entry check ran before the resume gate and the registry setup
+        // awaited, so the launch asks the desktop grant guard again.
+        const checkSpawnActive = admission
+          ? () => agentProcessManager.assertSpawnActive(admission)
+          : () => desktopApprovalGuard.assertAtLaunch('ptah_agent_spawn');
         markDispatch();
-        const result = await registry.spawnAgent(
-          request.ptahCliId,
-          pi ? prepared.task : ptahCliTask,
-          {
+        const result = await registry
+          .spawnAgent(request.ptahCliId, pi ? prepared.task : ptahCliTask, {
             workingDirectory,
             resumeSessionId: prepared.resumeSessionId,
             ...(prepared.checkResumeOwner
               ? { checkResumeOwner: prepared.checkResumeOwner }
               : {}),
-            ...(admission
-              ? {
-                  checkSpawnActive: () =>
-                    agentProcessManager.assertSpawnActive(admission),
-                }
-              : {}),
+            checkSpawnActive,
             parentSessionId: activeSessionId,
             modelTier: request.modelTier,
             model,
@@ -1208,8 +1207,15 @@ export function buildAgentNamespace(
             parentLevel,
             deliverables: request.deliverables,
             ...(request.phase ? { phase: request.phase } : {}),
-          },
-        );
+          })
+          .catch((error: unknown) => {
+            // Setup can issue a lane token for the reserved id. With an
+            // admission, failSpawn in the catch below revokes it; without
+            // one, the manager revokes it here.
+            if (!admission)
+              agentProcessManager.revokeReservedAgentToken(agentId);
+            throw error;
+          });
         if ('status' in result) {
           throw new Error(
             `Ptah CLI agent spawn failed: ${result.message}. ` +

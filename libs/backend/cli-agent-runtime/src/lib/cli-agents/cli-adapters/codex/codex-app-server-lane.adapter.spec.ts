@@ -419,6 +419,16 @@ async function terminal(
   await Promise.resolve();
 }
 
+/** A launch check that refuses once `grant.active` is set. */
+function grantCheck() {
+  const grant = { active: false };
+  const refusal = new Error('desktop grant active');
+  const checkLaunch = jest.fn(() => {
+    if (grant.active) throw refusal;
+  });
+  return { grant, refusal, checkLaunch };
+}
+
 describe('explicit Codex provider binding', () => {
   const secret = 'SENTINEL_KEY_9f8a7b';
   const selected = {
@@ -444,8 +454,11 @@ describe('explicit Codex provider binding', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  function setup(provider: 'openai-codex' | 'codex-api' = 'codex-api') {
-    const h = harness();
+  function setup(
+    provider: 'openai-codex' | 'codex-api' = 'codex-api',
+    configure?: Parameters<typeof harness>[0],
+  ) {
+    const h = harness(configure);
     const credential = {
       revision: 3,
       materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: secret })),
@@ -463,12 +476,10 @@ describe('explicit Codex provider binding', () => {
       lane: { ...input, identity: { ...input.identity, providerId: provider } },
       paths,
     });
-    jest
-      .mocked(h.binary.resolve)
-      .mockResolvedValue({
-        ...selected,
-        selection: { selected, bundledFallback },
-      });
+    jest.mocked(h.binary.resolve).mockResolvedValue({
+      ...selected,
+      selection: { selected, bundledFallback },
+    });
     h.profiles.usageRefForHome = jest.fn();
     const probe = jest.spyOn(h.runtime, 'probeAccount');
     return {
@@ -649,6 +660,116 @@ describe('explicit Codex provider binding', () => {
     },
   );
 
+  /** Turns the grant on during the account read of the dispatch. */
+  function grantOnDispatchRead(
+    context: FakeContext,
+    grant: { active: boolean },
+  ): void {
+    const mode =
+      context.identity.providerId === 'codex-api' ? 'api-key' : 'subscription';
+    context.readBillingMode
+      .mockImplementationOnce(async () => mode)
+      .mockImplementationOnce(async () => {
+        grant.active = true;
+        return mode;
+      });
+  }
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'starts no turn when the grant starts during the account read of the first %s dispatch',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider, (context) =>
+        grantOnDispatchRead(context, g.grant),
+      );
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      await expect(handle.done).rejects.toBe(g.refusal);
+      expect(h.context.inputs).toHaveLength(0);
+      expect(h.context.close).toHaveBeenCalled();
+      expect(segments).toContainEqual({
+        type: 'error',
+        content: 'desktop grant active',
+      });
+      expect(segments).not.toContainEqual({
+        type: 'error',
+        content: 'Codex lane turn failed to start.',
+      });
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'keeps the refusal when the grant starts before the %s fallback open of the first turn',
+    async (provider) => {
+      const g = grantCheck();
+      const { h, adapter } = setup(provider, (context, attempt) => {
+        if (attempt === 1)
+          jest.spyOn(context, 'startTurn').mockImplementationOnce(async () => {
+            g.grant.active = true;
+            throw new CodexUnsupportedMethodError(
+              'turn/start',
+              '0.170.0',
+              'installed',
+            );
+          });
+      });
+      h.runtime.openFallback = jest.fn(
+        async (profile) => new FakeContext(profile),
+      );
+      const handle = await adapter.runSdk(
+        options({ checkLaunch: g.checkLaunch }),
+      );
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+      await expect(handle.done).rejects.toBe(g.refusal);
+      expect(h.runtime.openFallback).not.toHaveBeenCalled();
+      expect(segments).toContainEqual({
+        type: 'error',
+        content: 'desktop grant active',
+      });
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'] as const)(
+    'closes the context when the grant starts before the first %s compaction of a resume',
+    async (provider) => {
+      const g = grantCheck();
+      let compact: jest.SpyInstance | undefined;
+      const { h, adapter } = setup(provider, (context, attempt) => {
+        if (attempt !== 2) return;
+        compact = jest.spyOn(context, 'compact');
+        grantOnDispatchRead(context, g.grant);
+      });
+      const first = await adapter.runSdk(options());
+      await terminal(h.context);
+      await first.done;
+      first.abort.abort();
+
+      const resumed = await adapter.runSdk(
+        options({
+          resumeSessionId: 'thread-1',
+          task: '/compact',
+          checkLaunch: g.checkLaunch,
+        }),
+      );
+      const segments: CliOutputSegment[] = [];
+      resumed.onSegment?.((segment) => segments.push(segment));
+      await expect(resumed.done).rejects.toBe(g.refusal);
+      expect(h.contexts).toHaveLength(2);
+      expect(compact).toBeDefined();
+      expect(compact).not.toHaveBeenCalled();
+      expect(h.context.inputs).toHaveLength(0);
+      expect(h.context.close).toHaveBeenCalledTimes(1);
+      expect(segments).toContainEqual({
+        type: 'error',
+        content: 'desktop grant active',
+      });
+    },
+  );
+
   it('closes the lane on revocation before a continuation reaches the child', async () => {
     const { h, adapter, source } = setup();
     const handle = await adapter.runSdk(options());
@@ -739,6 +860,49 @@ describe('explicit Codex provider binding', () => {
 });
 
 describe('CodexAppServerLaneAdapter', () => {
+  it('opens no runtime when the launch check throws after the setup awaits', async () => {
+    const h = harness();
+    const refusal = new Error('launch refused');
+    await expect(
+      h.adapter.runSdk(
+        options({
+          checkLaunch: () => {
+            throw refusal;
+          },
+        }),
+      ),
+    ).rejects.toBe(refusal);
+    expect(h.binary.resolve).toHaveBeenCalledTimes(1);
+    expect(h.runtime.open).not.toHaveBeenCalled();
+  });
+
+  it('starts no turn when the grant starts during the Ptah catalog wait', async () => {
+    const h = harness();
+    const g = grantCheck();
+    const probe = {
+      get: jest.fn(() => undefined),
+      waitFor: jest.fn(async () => undefined),
+      waitForCatalog: jest.fn(async () => {
+        g.grant.active = true;
+        return {
+          agentId: 'lane-1',
+          port: 51820,
+          method: 'tools/list' as const,
+          time: Date.now(),
+        };
+      }),
+    };
+    await expect(
+      h.adapter.runSdk(
+        options({ attachmentProbe: probe, checkLaunch: g.checkLaunch }),
+      ),
+    ).rejects.toBe(g.refusal);
+    expect(h.runtime.open).toHaveBeenCalledTimes(1);
+    expect(h.context.inputs).toHaveLength(0);
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+    expect(h.writers.has('thread-1')).toBe(false);
+  });
+
   it('opens the current executable when Codex moved after its detection', async () => {
     const h = harness();
     const handle = await h.adapter.runSdk(

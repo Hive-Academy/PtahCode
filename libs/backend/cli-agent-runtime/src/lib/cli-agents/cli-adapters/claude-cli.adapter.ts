@@ -66,12 +66,13 @@ export const CLAUDE_NATIVE_LANE_TURN_INPUT: LaneTurnInputCapabilities = {
   images: { ...CLAUDE_SDK_LANE_TURN_INPUT.images, onResume: true },
 };
 
-
 export function claudeLaneBashAllowlist(
   childAllowlist: readonly string[],
   limitedByChild = false,
 ): readonly string[] {
-  const entries = childAllowlist.filter((entry) => !/^git\s+(?:add|commit|push)/i.test(entry));
+  const entries = childAllowlist.filter(
+    (entry) => !/^git\s+(?:add|commit|push)/i.test(entry),
+  );
   // A lane of a limited child gets no command its child could not run itself.
   if (limitedByChild) return [...new Set(entries)];
   return [...new Set([...entries, 'npx jest', 'npx tsc', 'npx eslint'])];
@@ -144,14 +145,33 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       },
       roleChannel: this.roleChannel,
       permissionModes: {
-        plan: { state: 'supported', nativeMode: 'plan', networkModes: ['allow'] },
-        ask: { state: 'supported', nativeMode: 'default', networkModes: ['allow'] },
-        'auto-edit': { state: 'supported', nativeMode: 'acceptEdits', networkModes: ['allow'] },
-        yolo: { state: 'supported', nativeMode: 'bypassPermissions', networkModes: ['allow'] },
+        plan: {
+          state: 'supported',
+          nativeMode: 'plan',
+          networkModes: ['allow'],
+        },
+        ask: {
+          state: 'supported',
+          nativeMode: 'default',
+          networkModes: ['allow'],
+        },
+        'auto-edit': {
+          state: 'supported',
+          nativeMode: 'acceptEdits',
+          networkModes: ['allow'],
+        },
+        yolo: {
+          state: 'supported',
+          nativeMode: 'bypassPermissions',
+          networkModes: ['allow'],
+        },
       },
       networkModes: {
         allow: { state: 'supported' },
-        deny: { state: 'unsupported', reason: 'The Claude SDK has no verified general network sandbox.' },
+        deny: {
+          state: 'unsupported',
+          reason: 'The Claude SDK has no verified general network sandbox.',
+        },
       },
       limitReader: { state: 'available', source: 'anthropic' },
       mcp: { state: 'supported' },
@@ -192,12 +212,22 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       return (await this.deps.models.getNativeClaudeModels()).map((model) => {
         const entry = { id: model.value, name: model.displayName };
         if (model.supportsEffort === false) {
-          return { ...entry, efforts: { provenance: 'native', supported: [], default: null } };
-        }
-        if (model.supportsEffort === true && model.supportedEffortLevels?.length) {
           return {
             ...entry,
-            efforts: { provenance: 'native', supported: model.supportedEffortLevels, default: null },
+            efforts: { provenance: 'native', supported: [], default: null },
+          };
+        }
+        if (
+          model.supportsEffort === true &&
+          model.supportedEffortLevels?.length
+        ) {
+          return {
+            ...entry,
+            efforts: {
+              provenance: 'native',
+              supported: model.supportedEffortLevels,
+              default: null,
+            },
           };
         }
         return entry;
@@ -213,11 +243,18 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
   async runSdk(
     input: ClaudeCliCommandOptions & { readonly phase?: PhaseDispatchV1 },
   ): Promise<SdkHandle> {
-    const lanePolicy = translateLaneSpawnPolicy(this.name, this.capabilities(), input);
+    const lanePolicy = translateLaneSpawnPolicy(
+      this.name,
+      this.capabilities(),
+      input,
+    );
     // Built before any process exists: an image of unknown type rejects the
     // resume, it is never dropped. The named admission's first turn is text
     // only, so a named lane refuses images instead of losing them.
-    const firstTurn = claudeLaneTurnContent(input.task, input.turnImages?.length ? { images: input.turnImages } : undefined);
+    const firstTurn = claudeLaneTurnContent(
+      input.task,
+      input.turnImages?.length ? { images: input.turnImages } : undefined,
+    );
     if (input.turnImages?.length && input.accountAdmission)
       throw new Error(LANE_IMAGES_NAMED_RESUME_TEXT);
     const abortController = new AbortController();
@@ -238,6 +275,18 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       | 'launch'
       | 'enqueue'
       | 'runner' = 'executable';
+    // A launch refusal keeps its own error, also on a named lane. A named
+    // lane runs the check inside `bootstrap` and `launch`, right before each
+    // child starts and before the task prompt is released.
+    let launchRefusal: unknown;
+    const checkLaunch = (): void => {
+      try {
+        input.checkLaunch?.();
+      } catch (error: unknown) {
+        launchRefusal = error;
+        throw error;
+      }
+    };
     try {
       const executable = await this.deps.loader.getCliJsPath();
       if (!executable) throw new Error('Claude executable is unavailable');
@@ -252,6 +301,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
             new AbortController(),
             this.deps.processSpawner,
           ),
+          checkLaunch,
         );
       hostStep = 'assembly';
       const defaults = this.deps.defaults();
@@ -261,7 +311,8 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         if (defaults.effort && defaults.effort !== 'inherit')
           candidates.push(defaults.effort);
         if (defaults.effort === 'inherit') candidates.push(defaults.chatEffort);
-        if (isReviewerOrTester(input.role?.name, input.phaseKind)) candidates.push('medium');
+        if (isReviewerOrTester(input.role?.name, input.phaseKind))
+          candidates.push('medium');
         candidates.push(defaults.chatEffort);
       }
       const effort = candidates.some(Boolean)
@@ -296,8 +347,13 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       // A limited lane does not load the project CLAUDE.md as a setting
       // source, so the host adds it as plain text. Text gives no permission.
       const limitedInstructions = input.limitedByChild
-        ? await readLimitedChildInstructions(input.workingDirectory, (found, kept) =>
-            this.logger.warn('[ClaudeLane] Project instructions cut for a limited lane', { found, kept }),
+        ? await readLimitedChildInstructions(
+            input.workingDirectory,
+            (found, kept) =>
+              this.logger.warn(
+                '[ClaudeLane] Project instructions cut for a limited lane',
+                { found, kept },
+              ),
           )
         : undefined;
       const laneContract = renderLaneCompletionContract({
@@ -311,7 +367,13 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       const options = buildClaudeSdkLaneOptions({
         assembly: {
           ...assembly,
-          systemPromptContent: [assembly.systemPromptContent, laneContract, limitedInstructions].filter(Boolean).join('\n\n'),
+          systemPromptContent: [
+            assembly.systemPromptContent,
+            laneContract,
+            limitedInstructions,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
         },
         ...(input.phase ? { phase: input.phase } : {}),
         authEnv: {},
@@ -322,19 +384,27 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         effort,
         cwd: input.workingDirectory,
         agentName,
-        registerUnattended: unattended && ((writableRoot) => {
-          const { registry, bashAllowlist, permissionDenyWindowMs } = unattended();
-          releasePolicy = registry.register(routingId, {
-            bashAllowlist: claudeLaneBashAllowlist(bashAllowlist, input.limitedByChild === true),
-            writableRoot,
-            denyWindowMs: permissionDenyWindowMs,
-            ownerLabel: 'the Claude CLI lane spawner',
-            childLabel: agentName,
-            ...(input.limitedByChild ? { limitedByChild: true } : {}),
-          });
-          abortController.signal.addEventListener('abort', disposePolicy, { once: true });
-          return { routingId, denyWindowMs: permissionDenyWindowMs };
-        }),
+        registerUnattended:
+          unattended &&
+          ((writableRoot) => {
+            const { registry, bashAllowlist, permissionDenyWindowMs } =
+              unattended();
+            releasePolicy = registry.register(routingId, {
+              bashAllowlist: claudeLaneBashAllowlist(
+                bashAllowlist,
+                input.limitedByChild === true,
+              ),
+              writableRoot,
+              denyWindowMs: permissionDenyWindowMs,
+              ownerLabel: 'the Claude CLI lane spawner',
+              childLabel: agentName,
+              ...(input.limitedByChild ? { limitedByChild: true } : {}),
+            });
+            abortController.signal.addEventListener('abort', disposePolicy, {
+              once: true,
+            });
+            return { routingId, denyWindowMs: permissionDenyWindowMs };
+          }),
         agentId: input.agentId,
         routingId,
         ...(input.limitedByChild ? { limitedByChild: true } : {}),
@@ -386,6 +456,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
           },
           { message: input.task, sessionId: input.resumeSessionId },
           input.onAccountBinding,
+          checkLaunch,
         );
       }
       hostStep = 'runner';
@@ -409,6 +480,10 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       };
       const lanePlanLimits = this.deps.planLimits();
       try {
+        // An ambient lane starts its query here. A named lane already started
+        // its query and released its task prompt inside `launch` above, so
+        // for it this check is only a backstop.
+        checkLaunch();
         const handle = this.deps.runner.run({
           queryFn,
           named,
@@ -453,18 +528,19 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         runnerOwnsPolicy = true;
         return {
           ...handle,
-          ...(input.reasoningEffort !== undefined && effort === undefined && {
-            effortDelivery: { sent: null, disposition: 'lane-refused' },
-          }),
+          ...(input.reasoningEffort !== undefined &&
+            effort === undefined && {
+              effortDelivery: { sent: null, disposition: 'lane-refused' },
+            }),
           // The shared builder gated every tool path of this lane: the
           // PreToolUse hook (all permission modes) and `canUseTool`.
           ...(input.laneToolGate && { honorsLaneToolGate: true }),
           toolProfileApplied: Boolean(
             input.phase?.toolProfile.disallowedTools.length &&
-              assembly.mcpServers['ptah'] &&
-              input.phase.toolProfile.disallowedTools.every((name) =>
-                options.disallowedTools?.includes(name),
-              ),
+            assembly.mcpServers['ptah'] &&
+            input.phase.toolProfile.disallowedTools.every((name) =>
+              options.disallowedTools?.includes(name),
+            ),
           ),
         };
       } catch (error: unknown) {
@@ -477,6 +553,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         // the sub-stage the run stopped in, not the teardown.
         const diagnostic = named.launchDiagnostic;
         await named.dispose();
+        if (launchRefusal !== undefined && error === launchRefusal) throw error;
         const code = claudeLaneRefusalCode(error);
         const errorClass = claudeLaneForeignErrorClass(error);
         this.logRefusal('launch', code, {

@@ -182,8 +182,9 @@ const PASSING_ACTIONS: Readonly<Record<string, PassingAction>> = Object.freeze({
     field: 'answer',
     values: new Set(['not-now']),
   },
-  // Both values block the binding. The handler passes any other `status`
-  // to the binding store, which can also approve the binding.
+  // Both values block the binding. The handler refuses any `status` other
+  // than these two or an absent one, which it reads as `rejected`.
+  // During a grant the guard still refuses a call without `status`.
   'gateway:blockBinding': {
     field: 'status',
     values: new Set(['rejected', 'revoked']),
@@ -438,6 +439,20 @@ export class DesktopApprovalGuard {
     if (kind !== undefined) {
       // The request still waits, so the banner names it.
       this.noteWaiting(kind);
+      throw new RpcUserError(this.refusalText(), 'DESKTOP_GRANT_ACTIVE');
+    }
+  }
+
+  /**
+   * The launch-time form of {@link assert}: the same refusal, but it does not
+   * notify the refusal listeners, because no request waits at a launch. A
+   * spawn that passed its entry check uses it right before its process or
+   * SDK call starts.
+   *
+   * @throws RpcUserError with code `DESKTOP_GRANT_ACTIVE`
+   */
+  assertAtLaunch(method: string, params?: unknown): void {
+    if (this.refusedKind(method, params) !== undefined) {
       throw new RpcUserError(this.refusalText(), 'DESKTOP_GRANT_ACTIVE');
     }
   }

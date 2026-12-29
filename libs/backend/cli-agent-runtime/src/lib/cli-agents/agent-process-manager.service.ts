@@ -28,6 +28,7 @@ import {
   TOKENS,
   Logger,
   SubagentRegistryService,
+  desktopApprovalGuard,
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import {
@@ -284,6 +285,18 @@ function isPreTurnRefusal(error: unknown): boolean {
     current = current.cause;
   }
   return false;
+}
+
+/**
+ * Refuses a lane launch while a desktop grant is active or pending. It asks
+ * the same guard and class (`ptah_agent_spawn`) as the entry check of the
+ * spawn tools, so a spawn accepted before the grant does not start during it.
+ *
+ * @throws RpcUserError with code `DESKTOP_GRANT_ACTIVE`
+ */
+function assertNoDesktopGrantAtLaunch(): void {
+  // Nothing waits for an answer at a launch, so the banner is not told.
+  desktopApprovalGuard.assertAtLaunch('ptah_agent_spawn');
 }
 /** How much of a failed lane's output tail the limit classifier reads. */
 const LIMIT_CLASSIFIER_TAIL_CHARS = 16 * 1024;
@@ -1119,8 +1132,12 @@ export class AgentProcessManager {
     return false;
   }
 
-  /** Throws once `ticket` no longer awaits its launch, e.g. after stop(). */
-  assertSpawnActive(ticket: SpawnAdmission): void {
+  /**
+   * Throws once `ticket` no longer awaits its launch, e.g. after stop(), and
+   * revokes the lane token that setup can issue after that stop. Callers that
+   * handle a failed setup use it, so the setup error stays the one reported.
+   */
+  assertSpawnNotStopped(ticket: SpawnAdmission): void {
     const tracked = this.agents.get(ticket.agentId);
     if (
       tracked?.info.status === 'starting' &&
@@ -1130,6 +1147,16 @@ export class AgentProcessManager {
     // Setup can issue a lane token after stop() revoked the subject.
     this.mcpCredentials?.revokeSubject(ticket.agentId);
     throw new Error(`Spawn stopped before launch: ${ticket.agentId}`);
+  }
+
+  /**
+   * The launch check: {@link assertSpawnNotStopped}, then a refusal while a
+   * desktop grant is active or pending. Handle builders (the Ptah CLI path)
+   * call it right before the SDK query starts.
+   */
+  assertSpawnActive(ticket: SpawnAdmission): void {
+    this.assertSpawnNotStopped(ticket);
+    assertNoDesktopGrantAtLaunch();
   }
 
   async executeSpawn(
@@ -1158,6 +1185,9 @@ export class AgentProcessManager {
           if (tracked.info.status !== 'starting') {
             throw new Error('Lane stopped before spawn');
           }
+          // The entry check ran when the spawn was requested; the limit gate
+          // and the memory queue can hold it until a grant has started.
+          assertNoDesktopGrantAtLaunch();
           this.spawnLaunchTimes.set(tracked, new Date().toISOString());
           AgentSpawnEnvironment.outsidePiCall(() =>
             armSpawnAdmissionWatchdog(tracked, () => {
@@ -1449,6 +1479,11 @@ export class AgentProcessManager {
           checkResumeOwner: gated?.checkResumeOwner,
           runSdk: (options) => {
             checkPiLaunch();
+            // Detection, validation, preflight, the MCP port and the resume
+            // gate await after the check in executeSpawn. doSpawnSdk calls
+            // this inside its try, so a refusal removes the instruction
+            // files and revokes the lane token.
+            assertNoDesktopGrantAtLaunch();
             if (pi) {
               if (
                 !pi.card ||
@@ -1481,10 +1516,18 @@ export class AgentProcessManager {
               this.spawnEnvironment.resolveLanePolicy(adapter, request);
               AgentSpawnEnvironment.consumePiInstruction(pi);
               return AgentSpawnEnvironment.outsidePiCall(() =>
-                adapter.runSdk(options),
+                adapter.runSdk({
+                  ...options,
+                  checkLaunch: assertNoDesktopGrantAtLaunch,
+                }),
               );
             }
-            return adapter.runSdk(options);
+            // The adapter awaits again before its process or SDK call starts
+            // and calls `checkLaunch` right before that start.
+            return adapter.runSdk({
+              ...options,
+              checkLaunch: assertNoDesktopGrantAtLaunch,
+            });
           },
           request: {
             ...request,
@@ -2255,6 +2298,22 @@ export class AgentProcessManager {
       ) {
         sdkHandle.abort.abort();
         throw new Error('Adapter did not confirm the native connection.');
+      }
+      try {
+        // Backstop for an adapter that does not call `checkLaunch`: a grant
+        // that started while runSdk awaited stops the handle it returned.
+        assertNoDesktopGrantAtLaunch();
+      } catch (refusal: unknown) {
+        const refused = ticket ? this.agents.get(agentId) : undefined;
+        if (refused) {
+          refused.sdkHandle = sdkHandle;
+          refused.sdkAbortController = sdkHandle.abort;
+          await this.killProcess(refused);
+          refused.subprocessReleased = true;
+        } else {
+          sdkHandle.abort.abort();
+        }
+        throw refusal;
       }
       if (ticket && this.agents.get(agentId)?.info.status !== 'starting') {
         const cancelled = this.agents.get(agentId);
@@ -3584,6 +3643,17 @@ export class AgentProcessManager {
    */
   reserveAgentId(): AgentId {
     return AgentId.create();
+  }
+
+  /**
+   * Revokes a lane token that a handle builder issued for an id from
+   * {@link reserveAgentId} when the spawn failed before any record existed.
+   * A spawn with an admission uses {@link failSpawn} instead. An id that has
+   * a record is left alone, so a tracked lane keeps its token.
+   */
+  revokeReservedAgentToken(agentId: string): void {
+    if (this.agents.has(agentId)) return;
+    this.mcpCredentials?.revokeSubject(agentId);
   }
 
   /**

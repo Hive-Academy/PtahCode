@@ -1,0 +1,464 @@
+/**
+ * AgentProcessManager — the desktop grant check at lane launch.
+ *
+ * The spawn tools check the grant when a spawn is requested. A spawn can wait
+ * after that (limit gate, memory queue, handle setup), so the launch asks the
+ * same guard again: an accepted spawn does not start while a grant is active,
+ * and with no grant it starts as before. The grant state is a fake bound to
+ * the real guard; the launch (`doSpawn`) and the memory queue are fakes, so
+ * no process starts.
+ */
+import 'reflect-metadata';
+import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type {
+  SpawnAgentRequest,
+  SpawnAgentResult,
+} from '@ptah-extension/shared';
+import {
+  desktopApprovalGuard,
+  RpcUserError,
+} from '@ptah-extension/vscode-core';
+import { AgentProcessManager } from './agent-process-manager.service';
+import { AgentMessageRouter } from './agent-message-router.service';
+import { AgentSpawnEnvironment } from './agent-spawn-environment.service';
+import { AgentOutputBuffer } from './agent-output-buffer.service';
+import type { SpawnAdmission } from './agent-spawn-admission';
+
+const ROOT = '/workspace/root';
+const REFUSAL =
+  'An agent controls the desktop, so Ptah refused this. Ask again after Stop.';
+
+interface Harness {
+  readonly manager: AgentProcessManager;
+  readonly environment: AgentSpawnEnvironment;
+  /** Fake lane credentials; records each revoked subject. */
+  readonly credentials: { readonly revokeSubject: jest.Mock };
+  /** Fake launch: the private `doSpawn` that starts the lane. */
+  readonly launch: jest.SpyInstance | undefined;
+  /** Resolves the fake memory queue of the next `executeSpawn`. */
+  readonly releaseQueue: () => void;
+}
+
+interface HarnessOptions {
+  /** Workspace root; a real folder when the real `doSpawn` validates it. */
+  readonly root?: string;
+  /** Adapter the fake CLI detection returns. */
+  readonly adapter?: object;
+  /** False runs the real `doSpawn` against the fake adapter. */
+  readonly fakeLaunch?: boolean;
+}
+
+function makeHarness({
+  root = ROOT,
+  adapter,
+  fakeLaunch = true,
+}: HarnessOptions = {}): Harness {
+  const logger = {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  };
+  const workspaceProvider = {
+    getWorkspaceRoot: jest.fn().mockReturnValue(root),
+    getWorkspaceFolders: jest.fn().mockReturnValue([root]),
+    getConfiguration: jest.fn(
+      (_section: string, _key: string, dflt?: unknown) => dflt,
+    ),
+    setConfiguration: jest.fn(),
+    onDidChangeConfiguration: jest.fn(),
+    onDidChangeWorkspaceFolders: jest.fn(),
+  } as unknown as IWorkspaceProvider;
+
+  type Args = ConstructorParameters<typeof AgentProcessManager>;
+  type EnvironmentArgs = ConstructorParameters<typeof AgentSpawnEnvironment>;
+  const cliDetection = {
+    getAdapter: jest.fn(() => adapter),
+    getDetection: jest.fn(async () => ({
+      cli: 'codex',
+      installed: true,
+      path: '/usr/local/bin/codex',
+      version: '1.0.0',
+      messagingMode: 'queue',
+    })),
+    nativeEfforts: jest.fn(() => ({ provenance: 'unknown' })),
+    dropDetection: jest.fn(),
+  } as unknown as Args[1];
+  const credentials = { revokeSubject: jest.fn() };
+  const sentryService = { captureException: jest.fn() };
+  const environment = new AgentSpawnEnvironment(
+    logger as unknown as Args[0],
+    cliDetection,
+    workspaceProvider,
+    { effort: { get: jest.fn(() => '') } } as unknown as EnvironmentArgs[3],
+    sentryService as unknown as EnvironmentArgs[4],
+    null,
+    null,
+    null,
+  );
+  const manager = new AgentProcessManager(
+    logger as unknown as Args[0],
+    cliDetection,
+    {
+      getRunningBySession: jest.fn().mockReturnValue([]),
+    } as unknown as Args[2],
+    sentryService as unknown as Args[3],
+    new AgentMessageRouter(logger as unknown as Args[0], cliDetection),
+    environment,
+    new AgentOutputBuffer(logger as unknown as Args[0]),
+    {
+      signal: jest.fn(),
+      notifyActionNotice: jest.fn().mockResolvedValue('queued'),
+    } as unknown as Args[7],
+    { evaluate: jest.fn() } as unknown as Args[8],
+    { ownerForLane: jest.fn(() => undefined) } as unknown as Args[9],
+    {
+      recordWindowEvidence: jest.fn(),
+      recordOwnerEvidence: jest.fn(),
+      recordSuccess: jest.fn(),
+    } as unknown as Args[10],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    credentials as unknown as Args[16],
+  );
+
+  let releaseQueue: () => void = () => undefined;
+  const internals = manager as unknown as {
+    memoryGate: { wait: () => Promise<void> };
+    doSpawn: (
+      request: SpawnAgentRequest,
+      ticket: SpawnAdmission,
+    ) => Promise<SpawnAgentResult>;
+  };
+  jest.spyOn(internals.memoryGate, 'wait').mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseQueue = resolve;
+      }),
+  );
+  const launch = fakeLaunch
+    ? jest
+        .spyOn(internals, 'doSpawn')
+        .mockImplementation(async (request, ticket) => ({
+          agentId: ticket.agentId,
+          cli: request.cli ?? 'codex',
+          status: 'running',
+          startedAt: ticket.startedAt,
+        }))
+    : undefined;
+  return {
+    manager,
+    environment,
+    credentials,
+    launch,
+    releaseQueue: () => releaseQueue(),
+  };
+}
+
+/** The tracked record of `agentId`, read from the manager's private map. */
+function trackedOf(
+  manager: AgentProcessManager,
+  agentId: string,
+): { admissionTimer?: NodeJS.Timeout } | undefined {
+  return (
+    manager as unknown as {
+      agents: Map<string, { admissionTimer?: NodeJS.Timeout }>;
+    }
+  ).agents.get(agentId);
+}
+
+/** A Codex-shaped adapter whose `runSdk` is the given fake. */
+function fakeAdapter(runSdk: jest.Mock): object {
+  return {
+    name: 'codex',
+    displayName: 'Codex CLI',
+    roleChannel: 'developer-instructions',
+    capabilities: () => ({
+      messaging: {
+        steer: { state: 'unsupported' },
+        interrupt: { state: 'unsupported' },
+        continuation: { state: 'supported' },
+        resume: { state: 'supported' },
+      },
+      roleChannel: 'developer-instructions',
+      permissionModes: {
+        plan: {
+          state: 'supported',
+          nativeMode: 'plan',
+          networkModes: ['allow'],
+        },
+      },
+      networkModes: {
+        allow: { state: 'supported' },
+        deny: { state: 'unsupported' },
+      },
+      limitReader: { state: 'no-reliable-source' },
+      mcp: { state: 'supported' },
+    }),
+    parseOutput: (raw: string) => raw,
+    runSdk,
+  };
+}
+
+/** A fake SDK handle whose run settles when it is aborted. */
+function fakeHandle(): {
+  abort: AbortController;
+  done: Promise<number>;
+  onOutput: jest.Mock;
+} {
+  const abort = new AbortController();
+  const done = new Promise<number>((resolve) => {
+    abort.signal.addEventListener('abort', () => resolve(1), { once: true });
+  });
+  return { abort, done, onOutput: jest.fn() };
+}
+
+const request: SpawnAgentRequest = {
+  task: 'work',
+  cli: 'codex',
+  workingDirectory: ROOT,
+};
+
+describe('AgentProcessManager desktop grant check at launch', () => {
+  let grantActive = false;
+  let releaseGrant: () => void = () => undefined;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    grantActive = false;
+    releaseGrant = desktopApprovalGuard.bindGrantActivity(() => grantActive);
+  });
+
+  afterEach(() => {
+    releaseGrant();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it('starts an accepted spawn when no grant is active at launch', async () => {
+    const { manager, launch, releaseQueue } = makeHarness();
+    const ticket = manager.beginSpawn(request);
+    manager.markSpawnReplied(ticket);
+
+    const pending = manager.executeSpawn(ticket, request);
+    await Promise.resolve();
+    releaseQueue();
+
+    await expect(pending).resolves.toMatchObject({
+      agentId: ticket.agentId,
+      status: 'running',
+    });
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses the launch when a grant became active after the spawn was accepted', async () => {
+    const { manager, credentials, launch, releaseQueue } = makeHarness();
+    const ticket = manager.beginSpawn(request);
+    manager.markSpawnReplied(ticket);
+    const admissionTimer = trackedOf(manager, ticket.agentId)?.admissionTimer;
+    expect(admissionTimer).toBeDefined();
+    const clearTimer = jest.spyOn(global, 'clearTimeout');
+
+    const pending = manager.executeSpawn(ticket, request);
+    pending.catch(() => undefined);
+    await Promise.resolve();
+    grantActive = true;
+    releaseQueue();
+
+    await expect(pending).rejects.toBeInstanceOf(RpcUserError);
+    await expect(pending).rejects.toMatchObject({
+      message: REFUSAL,
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    expect(launch).not.toHaveBeenCalled();
+    expect(manager.findAgentInfo(ticket.agentId)).toMatchObject({
+      status: 'failed',
+    });
+    expect(credentials.revokeSubject).toHaveBeenCalledWith(ticket.agentId);
+    expect(clearTimer).toHaveBeenCalledWith(admissionTimer);
+  });
+
+  it('lets a handle launch pass with no grant active', () => {
+    const { manager } = makeHarness();
+    const ticket = manager.beginSpawn(request);
+
+    expect(() => manager.assertSpawnActive(ticket)).not.toThrow();
+  });
+
+  it('refuses a handle launch while a grant is active', () => {
+    const { manager } = makeHarness();
+    const ticket = manager.beginSpawn(request);
+    grantActive = true;
+
+    expect(() => manager.assertSpawnActive(ticket)).toThrow(REFUSAL);
+    expect(manager.findAgentInfo(ticket.agentId)).toMatchObject({
+      status: 'starting',
+    });
+  });
+
+  it('keeps the stopped-spawn refusal for a ticket that no longer waits', () => {
+    const { manager } = makeHarness();
+    const stale: SpawnAdmission = {
+      agentId: manager.reserveAgentId(),
+      startedAt: new Date(0).toISOString(),
+    };
+    grantActive = true;
+
+    expect(() => manager.assertSpawnActive(stale)).toThrow(
+      `Spawn stopped before launch: ${stale.agentId}`,
+    );
+  });
+
+  it('refuses the adapter launch when a grant starts while doSpawn awaits its setup', async () => {
+    const root = realpathSync(tmpdir());
+    const runSdk = jest.fn();
+    const adapter = fakeAdapter(runSdk);
+    const { manager, environment, credentials, releaseQueue } = makeHarness({
+      root,
+      adapter,
+      fakeLaunch: false,
+    });
+    let releasePreflight: () => void = () => undefined;
+    let preflightStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      preflightStarted = resolve;
+    });
+    jest.spyOn(environment, 'runHarnessPreflight').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releasePreflight = resolve;
+          preflightStarted();
+        }),
+    );
+    const launchRequest: SpawnAgentRequest = {
+      ...request,
+      workingDirectory: root,
+    };
+    const ticket = manager.beginSpawn(launchRequest);
+    manager.markSpawnReplied(ticket);
+
+    const pending = manager.executeSpawn(ticket, launchRequest);
+    pending.catch(() => undefined);
+    await Promise.resolve();
+    releaseQueue();
+    await started;
+    grantActive = true;
+    releasePreflight();
+
+    await expect(pending).rejects.toMatchObject({
+      message: REFUSAL,
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    expect(runSdk).not.toHaveBeenCalled();
+    expect(manager.findAgentInfo(ticket.agentId)).toMatchObject({
+      status: 'failed',
+    });
+    expect(credentials.revokeSubject).toHaveBeenCalledWith(ticket.agentId);
+  });
+  /**
+   * Runs a spawn through the real `doSpawn` into `runSdk`, which waits on
+   * `adapterSetup` like an adapter that awaits before its start. The grant
+   * becomes active while the adapter waits.
+   */
+  async function spawnWithGrantDuringAdapterSetup(
+    adapterRun: (options: { checkLaunch?: () => void }) => object,
+  ) {
+    const root = realpathSync(tmpdir());
+    let releaseSetup: () => void = () => undefined;
+    let setupStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      setupStarted = resolve;
+    });
+    const runSdk = jest.fn(async (options: { checkLaunch?: () => void }) => {
+      await new Promise<void>((resolve) => {
+        releaseSetup = resolve;
+        setupStarted();
+      });
+      return adapterRun(options);
+    });
+    const harness = makeHarness({
+      root,
+      adapter: fakeAdapter(runSdk),
+      fakeLaunch: false,
+    });
+    jest
+      .spyOn(harness.environment, 'runHarnessPreflight')
+      .mockResolvedValue(undefined);
+    const launchRequest: SpawnAgentRequest = {
+      ...request,
+      workingDirectory: root,
+    };
+    const ticket = harness.manager.beginSpawn(launchRequest);
+    harness.manager.markSpawnReplied(ticket);
+
+    const pending = harness.manager.executeSpawn(ticket, launchRequest);
+    pending.catch(() => undefined);
+    await Promise.resolve();
+    harness.releaseQueue();
+    await started;
+    grantActive = true;
+    releaseSetup();
+    return { ...harness, ticket, pending, runSdk };
+  }
+
+  it('refuses the adapter start when the adapter calls checkLaunch after its own await', async () => {
+    const start = jest.fn();
+    const { manager, credentials, ticket, pending, runSdk } =
+      await spawnWithGrantDuringAdapterSetup((options) => {
+        options.checkLaunch?.();
+        start();
+        return fakeHandle();
+      });
+
+    await expect(pending).rejects.toMatchObject({
+      message: REFUSAL,
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    expect(runSdk).toHaveBeenCalledTimes(1);
+    expect(runSdk.mock.calls[0][0].checkLaunch).toEqual(expect.any(Function));
+    expect(start).not.toHaveBeenCalled();
+    expect(manager.findAgentInfo(ticket.agentId)).toMatchObject({
+      status: 'failed',
+    });
+    expect(credentials.revokeSubject).toHaveBeenCalledWith(ticket.agentId);
+  });
+
+  it('aborts the returned handle when the adapter ignores checkLaunch and a grant started during runSdk', async () => {
+    const start = jest.fn();
+    const handle = fakeHandle();
+    const { manager, credentials, ticket, pending } =
+      await spawnWithGrantDuringAdapterSetup(() => {
+        start();
+        return handle;
+      });
+
+    await expect(pending).rejects.toMatchObject({
+      message: REFUSAL,
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(handle.abort.signal.aborted).toBe(true);
+    expect(manager.findAgentInfo(ticket.agentId)).toMatchObject({
+      status: 'failed',
+    });
+    expect(credentials.revokeSubject).toHaveBeenCalledWith(ticket.agentId);
+  });
+
+  it('leaves the token of an id that has a record when revoking a reserved id token', () => {
+    const { manager, credentials } = makeHarness();
+    const ticket = manager.beginSpawn(request);
+
+    manager.revokeReservedAgentToken(ticket.agentId);
+    expect(credentials.revokeSubject).not.toHaveBeenCalled();
+
+    const reserved = manager.reserveAgentId();
+    manager.revokeReservedAgentToken(reserved);
+    expect(credentials.revokeSubject).toHaveBeenCalledWith(reserved);
+    expect(credentials.revokeSubject).toHaveBeenCalledTimes(1);
+  });
+});

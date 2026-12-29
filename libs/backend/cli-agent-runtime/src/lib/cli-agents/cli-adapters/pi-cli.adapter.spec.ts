@@ -450,6 +450,36 @@ describe('PiCliAdapter (RPC mode)', () => {
     });
   });
 
+  describe('runSdk() — launch check', () => {
+    it('spawns no child when the launch check throws', async () => {
+      const refusal = new Error('launch refused');
+      await expect(
+        adapter.runSdk({
+          task: 'Do the thing',
+          workingDirectory: '/proj',
+          checkLaunch: () => {
+            throw refusal;
+          },
+        }),
+      ).rejects.toBe(refusal);
+      expect(mockSpawnCli).not.toHaveBeenCalled();
+    });
+
+    it('checks the launch once and spawns when it passes', async () => {
+      const checkLaunch = jest.fn();
+      const handle = await adapter.runSdk({
+        task: 'Do the thing',
+        workingDirectory: '/proj',
+        checkLaunch,
+      });
+      collect(handle);
+      expect(checkLaunch).toHaveBeenCalledTimes(1);
+      expect(mockSpawnCli).toHaveBeenCalledTimes(1);
+      currentChild?.stdout.write('{"type":"agent_settled"}\n');
+      await handle.done;
+    });
+  });
+
   describe('runSdk() — argument construction', () => {
     const baseOptions = { task: 'Do the thing', workingDirectory: '/proj' };
 
@@ -520,27 +550,36 @@ describe('PiCliAdapter (RPC mode)', () => {
       expect(argsArg).not.toContain('--no-approve');
     });
 
-    it.each([undefined, 'sess-uuid'])('offers no Ptah attachment and requires a final-message report (resume=%s)', async (resumeSessionId) => {
-      // Pi has no MCP transport. Transport support is tracked separately.
-      expect(adapter.supportsMcp).toBe(false);
-      const handle = await adapter.runSdk({
-        ...baseOptions, agentId: 'pi-lane', mcpPort: 51820, mcpToken: 'fixture-token', resumeSessionId,
-      });
-      collect(handle);
-      if (!currentChild) throw new Error('Pi did not spawn');
-      const prompt = String(writtenRequests(currentChild)[0]?.['message']);
-      expect(prompt).not.toContain('Two-way messaging:');
-      expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
-      expect(prompt).toContain('the absolute path of each file, and anything you could not do');
-      currentChild?.stdout.write(
-        JSON.stringify({ type: 'agent_settled' }) + '\n',
-      );
-      await handle.done;
+    it.each([undefined, 'sess-uuid'])(
+      'offers no Ptah attachment and requires a final-message report (resume=%s)',
+      async (resumeSessionId) => {
+        // Pi has no MCP transport. Transport support is tracked separately.
+        expect(adapter.supportsMcp).toBe(false);
+        const handle = await adapter.runSdk({
+          ...baseOptions,
+          agentId: 'pi-lane',
+          mcpPort: 51820,
+          mcpToken: 'fixture-token',
+          resumeSessionId,
+        });
+        collect(handle);
+        if (!currentChild) throw new Error('Pi did not spawn');
+        const prompt = String(writtenRequests(currentChild)[0]?.['message']);
+        expect(prompt).not.toContain('Two-way messaging:');
+        expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
+        expect(prompt).toContain(
+          'the absolute path of each file, and anything you could not do',
+        );
+        currentChild?.stdout.write(
+          JSON.stringify({ type: 'agent_settled' }) + '\n',
+        );
+        await handle.done;
 
-      const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
-      expect(argsArg.join(' ')).not.toContain('51820');
-      expect(argsArg.join(' ')).not.toContain('fixture-token');
-    });
+        const [, argsArg] = mockSpawnCli.mock.calls[0] as [string, string[]];
+        expect(argsArg.join(' ')).not.toContain('51820');
+        expect(argsArg.join(' ')).not.toContain('fixture-token');
+      },
+    );
 
     it('passes binaryPath through to spawnCli when provided', async () => {
       const handle = await adapter.runSdk({
