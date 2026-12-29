@@ -9,6 +9,7 @@
  * failed read is logged and never fails the turn or the resume.
  */
 import type { Logger } from '@ptah-extension/vscode-core';
+import type { SessionStatsEntry } from '@ptah-extension/shared';
 import type { ProviderUsage } from '@ptah-extension/provider-session-contracts';
 import {
   parseSessionUsageContribution,
@@ -16,9 +17,11 @@ import {
   type SessionUsageSink,
 } from '../session-stats/session-usage-sink';
 import type { IPricingProvider } from '../pricing.port';
-import type {
-  ProviderSessionTurnUsage,
-  ProviderSessionUsageSeed,
+import {
+  ProviderSessionUsageLedger,
+  providerSessionBillingMode,
+  type ProviderSessionTurnUsage,
+  type ProviderSessionUsageSeed,
 } from './provider-session-usage-ledger';
 
 /** The ingestion boundary these rows are written under. */
@@ -55,14 +58,17 @@ export interface ProviderSessionUsageTurn {
 export function providerSessionUsageContribution(
   turn: ProviderSessionUsageTurn,
 ): Record<string, unknown> {
-  const { turnPrice, billingMode } = turn.recorded;
+  const { turnPrice, billingMode, observedSubtotal } = turn.recorded;
+  const knownCost = observedSubtotal === undefined ? turnPrice.totalCost : null;
+  const costBasis =
+    observedSubtotal === undefined ? turnPrice.costBasis : 'unknown';
   const knownCostMicroUsd =
-    turnPrice.totalCost === null ? null : usdToMicroUsd(turnPrice.totalCost);
+    knownCost === null ? null : usdToMicroUsd(knownCost);
   const costAuthority =
     knownCostMicroUsd === null
       ? 'unpriced'
       : turnPrice.costBasis === 'reported' ||
-          (billingMode === 'subscription' && turn.usage.costUsd === turnPrice.totalCost)
+          (billingMode === 'subscription' && turn.usage.costUsd === knownCost)
         ? 'provider-reported'
         : 'model-priced';
   const pricingVersion = turnPrice.priceProvenance?.catalogVersion;
@@ -79,8 +85,11 @@ export function providerSessionUsageContribution(
     subagentId: null,
     providerId: turn.providerId,
     billingMode,
-    ...(billingMode === 'api-key' && turn.providerId === 'gemini-api' &&
-      turn.ownerKey?.startsWith('gemini-api#credential:') ? { ownerKey: turn.ownerKey } : {}),
+    ...(billingMode === 'api-key' &&
+    turn.providerId === 'gemini-api' &&
+    turn.ownerKey?.startsWith('gemini-api#credential:')
+      ? { ownerKey: turn.ownerKey }
+      : {}),
     occurredAtMs: turn.endedAtMs,
     revision: turn.recorded.revision,
     models: [
@@ -92,12 +101,12 @@ export function providerSessionUsageContribution(
         cacheCreationTokens: turn.usage.cacheWriteTokens ?? 0,
         knownCostMicroUsd,
         costAuthority,
-        costBasis: turnPrice.costBasis,
+        costBasis,
       },
     ],
     totalCostMicroUsd: knownCostMicroUsd,
     totalCostAuthority: costAuthority,
-    totalCostBasis: turnPrice.costBasis,
+    totalCostBasis: costBasis,
     pricingVersion: pricingVersion ? pricingVersion : null,
     // Fallback only: the sessions row's workspace key wins in every read. The
     // raw path: the ledger derives its own key and keeps POSIX case.
@@ -113,6 +122,31 @@ export interface ProviderSessionUsagePersistence {
   record(turn: ProviderSessionUsageTurn): void;
   /** Persisted totals of a resumed session; `null` when none or unreadable. */
   restore(sessionId: string): Promise<ProviderSessionUsageSeed | null>;
+}
+
+/** History is read-only. Opening a transcript must not reopen a finalized ledger. */
+export async function readProviderSessionStats(
+  sessionId: string,
+  sink: SessionUsageSink | null | undefined,
+  logger: Pick<Logger, 'warn' | 'error'>,
+  profile: string,
+  providerId?: string,
+  billingBasis?: 'api-key',
+): Promise<SessionStatsEntry | null> {
+  if (!sink) return null;
+  const seed = await readPersistedUsage(
+    sessionId,
+    sink,
+    logger,
+    RESTORE_TIMEOUT_MS,
+  );
+  if (!seed?.events) return null;
+  return new ProviderSessionUsageLedger(
+    sessionId,
+    providerSessionBillingMode(profile, billingBasis, providerId),
+    true,
+    { profile, seed },
+  ).snapshot();
 }
 
 export function createProviderSessionUsagePersistence(
@@ -136,7 +170,10 @@ export function createProviderSessionUsagePersistence(
         }
         // Sink failures can quote rejected input. Never log the payload.
         void Promise.resolve(sink.recordUsage(contribution)).catch(() => {
-          logger.error('[ProviderSessionChatAdapter] Usage capture failed', new Error('Usage sink rejected write'));
+          logger.error(
+            '[ProviderSessionChatAdapter] Usage capture failed',
+            new Error('Usage sink rejected write'),
+          );
         });
       } catch {
         // degradation-audit: reported - persistence never breaks the turn
@@ -159,50 +196,69 @@ export function createProviderSessionUsagePersistence(
             );
           },
         );
-        if (!sink.readSessionUsage) return null;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<'timeout'>((resolve) => {
-          timer = setTimeout(() => resolve('timeout'), restoreTimeoutMs);
-          timer.unref?.();
-        });
-        const reading = Promise.resolve(
-          sink.readSessionUsage(sessionId, PROVIDER_SESSION_USAGE_PRODUCER),
-        );
-        let timedOut = false;
-        // A read that fails after the timeout won is reported here; one that
-        // fails before it reaches the outer catch.
-        reading.catch((error: unknown) => {
-          if (!timedOut) return;
-          logger.warn('[ProviderSessionChatAdapter] Persisted usage read failed after its timeout', {
-            sessionId,
-            error: error instanceof Error ? error.message : 'unknown',
-          });
-        });
-        try {
-          const read = await Promise.race([reading, timeout]);
-          if (read === 'timeout') {
-            timedOut = true;
-            logger.warn(
-              '[ProviderSessionChatAdapter] Persisted usage read timed out; totals restart from this turn',
-              { sessionId },
-            );
-            return null;
-          }
-          return read;
-        } finally {
-          clearTimeout(timer);
-        }
-      } catch (error: unknown) {
-        // degradation-audit: reported - an unreadable ledger resumes the
-        // session with partial coverage, exactly as before persistence.
+      } catch (error) {
         logger.error(
-          '[ProviderSessionChatAdapter] Persisted usage read failed; totals restart from this turn',
+          '[ProviderSessionChatAdapter] Usage ledger reopen failed',
           error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+      return readPersistedUsage(sessionId, sink, logger, restoreTimeoutMs);
+    },
+  };
+}
+
+async function readPersistedUsage(
+  sessionId: string,
+  sink: SessionUsageSink,
+  logger: Pick<Logger, 'warn' | 'error'>,
+  restoreTimeoutMs: number,
+): Promise<ProviderSessionUsageSeed | null> {
+  try {
+    if (!sink.readSessionUsage) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), restoreTimeoutMs);
+      timer.unref?.();
+    });
+    const reading = Promise.resolve(
+      sink.readSessionUsage(sessionId, PROVIDER_SESSION_USAGE_PRODUCER),
+    );
+    let timedOut = false;
+    // A read that fails after the timeout won is reported here; one that
+    // fails before it reaches the outer catch.
+    reading.catch((error: unknown) => {
+      if (!timedOut) return;
+      logger.warn(
+        '[ProviderSessionChatAdapter] Persisted usage read failed after its timeout',
+        {
+          sessionId,
+          error: error instanceof Error ? error.message : 'unknown',
+        },
+      );
+    });
+    try {
+      const read = await Promise.race([reading, timeout]);
+      if (read === 'timeout') {
+        timedOut = true;
+        logger.warn(
+          '[ProviderSessionChatAdapter] Persisted usage read timed out; totals restart from this turn',
+          { sessionId },
         );
         return null;
       }
-    },
-  };
+      return read;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error: unknown) {
+    // degradation-audit: reported - an unreadable ledger resumes the
+    // session with partial coverage, exactly as before persistence.
+    logger.error(
+      '[ProviderSessionChatAdapter] Persisted usage read failed; totals restart from this turn',
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    return null;
+  }
 }
 
 /**

@@ -1,8 +1,33 @@
-import type { ControlFrame, EventFrame } from '@ptah-extension/worker-protocol';
+import type { FlatStreamEventUnion } from '@ptah-extension/shared';
+import type {
+  ControlFrame,
+  EventFrame,
+  BaselineRecord,
+} from '@ptah-extension/worker-protocol';
+
+export type FitLegacy = (
+  events: readonly FlatStreamEventUnion[],
+  encodedBytes: (items: readonly FlatStreamEventUnion[]) => number,
+) => readonly FlatStreamEventUnion[];
+
+function fitBaseline(frame: EventFrame, fit: FitLegacy): EventFrame {
+  const payload = structuredClone(frame.payload as BaselineRecord);
+  const withEvents = (events: readonly FlatStreamEventUnion[]) => ({
+    ...frame,
+    payload: { ...payload, events },
+  });
+  return withEvents(
+    fit(payload.events, (items) =>
+      Buffer.byteLength(JSON.stringify(withEvents(items))),
+    ),
+  );
+}
 
 export type SessionSubscriber = (frame: EventFrame | ControlFrame) => void;
 
 interface SubscriberState {
+  canonical: boolean;
+  fit?: FitLegacy;
   send: SessionSubscriber;
   replayTo: number;
   replaying: boolean;
@@ -13,12 +38,23 @@ interface SubscriberState {
 export class SessionFanOut {
   private readonly subscribers = new Set<SubscriberState>();
 
-  subscribe(
+  subscribe(send: SessionSubscriber, replayTo: number, fit?: FitLegacy) {
+    return this.register(send, replayTo, false, fit);
+  }
+  subscribeCanonical(send: SessionSubscriber, replayTo: number) {
+    return this.register(send, replayTo, true);
+  }
+
+  private register(
     send: SessionSubscriber,
     replayTo: number,
+    canonical: boolean,
+    fit?: FitLegacy,
   ): { finishReplay: () => void; unsubscribe: () => void } {
     const state: SubscriberState = {
       send,
+      canonical,
+      fit,
       replayTo,
       replaying: true,
       buffered: [],
@@ -37,9 +73,23 @@ export class SessionFanOut {
     };
   }
 
-  publish(frame: EventFrame): void {
+  publishCanonical(read: () => EventFrame): void {
     for (const state of this.subscribers) {
-      if (frame.seq <= state.replayTo) continue;
+      if (state.canonical) {
+        this.dispatch(read(), true);
+        return;
+      }
+    }
+  }
+
+  publish(frame: EventFrame): void {
+    this.dispatch(frame, false);
+  }
+
+  private dispatch(frame: EventFrame, canonical: boolean): void {
+    for (const state of this.subscribers) {
+      if (canonical !== state.canonical || frame.seq <= state.replayTo)
+        continue;
       if (state.replaying) state.buffered.push(frame);
       else this.send(state, frame);
     }
@@ -57,7 +107,11 @@ export class SessionFanOut {
 
   private send(state: SubscriberState, frame: EventFrame | ControlFrame): void {
     try {
-      state.send(frame);
+      state.send(
+        state.fit && frame.kind === 'evt' && frame.type === 'worker:baseline'
+          ? fitBaseline(frame, state.fit)
+          : frame,
+      );
     } catch {
       this.subscribers.delete(state);
     }

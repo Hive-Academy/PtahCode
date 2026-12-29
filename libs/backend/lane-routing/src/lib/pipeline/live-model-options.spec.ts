@@ -99,6 +99,24 @@ it('keeps deterministic roster fields for ranking, unsent, timeout, invalid and 
   expect(baseline).not.toHaveProperty('selectedScore');
 });
 
+it('keeps the alternate model policy through decision options and assembly without choice evidence', () => {
+  const f = fixture();
+  const gathered = { ...f.gathered, models: new Map([['codex', { models: [
+    { id: 'gpt-6-astra', provenance: 'reported' as const },
+  ] }]]) };
+  const args: GateArgs = { ...f.args, phases: [{ ...f.args.phases[0], shape: 'logic' }] };
+  const [plan] = planRoutePhases(args.phases, args, gathered, gathered.rotation, false, [], () => undefined).plans;
+  expect(laneQuestion(plan).options).toMatchObject([
+    { model: 'lane-default' }, { model: 'gpt-6-astra', effort: 'medium' },
+  ]);
+  const request = outcome(plan, 'o2');
+  const resolution = resolvePhase(plan, {
+    mode: 'model', blockedCause: null, limited: new Set(), outcome: request,
+  });
+  expect(assembled({ args, gathered, plan }, resolution, request).roster[0])
+    .toMatchObject({ model: 'gpt-6-astra', effort: 'medium' });
+});
+
 it('assembles a selected alternate with its exact id, provenance, score and reason', () => {
   const f = fixture();
   const request = outcome(f.plan, 'o2');

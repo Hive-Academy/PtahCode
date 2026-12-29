@@ -67,9 +67,15 @@ function knownReset(value: string | undefined, observedAt: number): number | und
     ? resetsAt : undefined;
 }
 
+/**
+ * Percent used to one decimal. Only an empty pool reads 100 and only an
+ * untouched one reads 0: 0 % with no reset means "window not started".
+ */
 function usedPercent(remainingFraction: number): number {
-  return remainingFraction === 0 ? 100
-    : Math.min(Math.round((1 - remainingFraction) * 1000) / 10, 99.9);
+  if (remainingFraction === 0) return 100;
+  if (remainingFraction === 1) return 0;
+  const rounded = Math.round((1 - remainingFraction) * 1000) / 10;
+  return Math.min(Math.max(rounded, 0.1), 99.9);
 }
 
 function toWindow(

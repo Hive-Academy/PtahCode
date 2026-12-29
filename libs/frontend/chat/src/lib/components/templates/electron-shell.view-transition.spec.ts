@@ -126,6 +126,30 @@ describe('ElectronShellComponent view-transition surface', () => {
 
   afterEach(() => fixture.destroy());
 
+  it('shows one surface when a Space takes over an open workspace', () => {
+    layoutStub.hasWorkspaceFolders.set(true);
+    fixture.detectChanges();
+    const workspaceSurface = expectOnlySurface(
+      '[data-test="configuration-surface-host"]',
+    );
+    const body = workspaceSurface.closest<HTMLElement>('.electron-shell-body');
+    expect(body?.hidden).toBe(false);
+    expect(body?.classList.contains('flex')).toBe(true);
+
+    appStateStub.currentView.set('space');
+    fixture.detectChanges();
+    expectOnlySurface('[data-shell-surface]:not([hidden])');
+    expect(body?.hidden).toBe(true);
+    expect(workspaceSurface.hasAttribute('data-shell-surface')).toBe(false);
+
+    appStateStub.currentView.set('chat');
+    fixture.detectChanges();
+    expect(expectOnlySurface('[data-test="configuration-surface-host"]')).toBe(
+      workspaceSurface,
+    );
+    expect(body?.hidden).toBe(false);
+  });
+
   it('keeps one flex-1 surface box while the deferred welcome loads', async () => {
     // Playthrough resolves the JIT block at once; Manual holds the placeholder.
     fixture.destroy();

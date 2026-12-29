@@ -4,9 +4,9 @@
     {
       "path": "aside.rail.rounded-xl.border.border-base-300 > div.rail-scroll.live > div.rail-panel.live-panel.reduced > ptah-command-live-panel.flex.h-full.min-h-0.flex-col > div.live-embed.relative.min-h-0.flex-1 > ptah-session-embed.block.h-full.min-h-0 > ptah-chat-view > div.cs-shell.flex.h-full.w-full > div.flex-1.flex.flex-col.min-w-0 > ptah-chat-session-layout.flex.flex-1.flex-col.min-h-0 > div.flex-1.flex.flex-col.min-h-0 > ptah-chat-transcript.ptah-motion-panel.flex-1.flex.flex-col > div.flex-1.chat-scroll-container",
       "overflowY": "auto",
-      "scrollHeight": 5203,
+      "scrollHeight": 5183,
       "clientHeight": 651,
-      "scrollbarWidth": 20
+      "scrollbarWidth": 19
     }
   ],
   "escapers": [],
@@ -15,7 +15,7 @@
     "scrollHeight": 683
   },
   "railChain": [
-    "div.flex-1.chat-scroll-container oy=auto client=651 scroll=5203",
+    "div.flex-1.chat-scroll-container oy=auto client=651 scroll=5183",
     "ptah-chat-transcript.ptah-motion-panel.flex-1.flex oy=visible client=651 scroll=651",
     "div.flex-1.flex.flex-col oy=visible client=651 scroll=651",
     "ptah-chat-session-layout.flex.flex-1.flex-col oy=visible client=659 scroll=659",
@@ -32,8 +32,8 @@
     {
       "path": "ptah-chat-view > div.cs-shell.flex.h-full.w-full > div.flex-1.flex.flex-col.min-w-0 > ptah-chat-session-layout.flex.flex-1.flex-col.min-h-0 > div.flex-1.flex.flex-col.min-h-0 > ptah-chat-transcript.ptah-motion-panel.flex-1.flex.flex-col > div.flex-1.chat-scroll-container",
       "overflowY": "auto",
-      "scrollHeight": 3695,
-      "clientHeight": 699,
+      "scrollHeight": 3694,
+      "clientHeight": 700,
       "scrollbarWidth": 20
     }
   ]

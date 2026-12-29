@@ -1549,6 +1549,23 @@ describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
     expect(JSON.stringify([first, h.logger.debug.mock.calls])).not.toContain('sentinel-probe');
   });
 
+  it('discovers API-only lane spend without reading the subscription home', async () => {
+    const laneSpend = ledger();
+    const auth = codexAuth('subscription');
+    const h = createHarness(CLAUDE_CLI, undefined, undefined, { laneSpend, codexAuth: auth });
+    h.detection.detectAll.mockResolvedValue(detected('codex-api'));
+    const entries = await h.service.discoverTargets({});
+    expect(entries.filter(e => providerOf(e) === 'codex-api')).toEqual([
+      expect.objectContaining({
+        kind: 'known', origin: 'lane',
+        snapshot: expect.objectContaining({ owner: CODEX_API, windows: [], apiKeyUsage: spend() }),
+      }),
+    ]);
+    expect(laneSpend.readSpend.mock.calls).toEqual([[CODEX_SPEND]]);
+    expect(auth.getBillingMode).not.toHaveBeenCalled();
+    expect(h.owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
+  });
+
   it('keeps the selected ChatGPT card separate from active API billing', async () => {
     const laneSpend = ledger();
     const h = createHarness(THIRD_PARTY('openai-codex'), undefined, undefined, {

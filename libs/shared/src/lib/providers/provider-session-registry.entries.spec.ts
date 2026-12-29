@@ -7,7 +7,7 @@ import {
 const entries: readonly AnthropicProvider[] = ANTHROPIC_PROVIDERS;
 
 describe('built-in provider-session entries', () => {
-  it('admits Antigravity, Gemini API, Copilot, and Kimi', () => {
+  it('admits Antigravity, Gemini API, Copilot, Kimi, and Pi', () => {
     expect(
       entries
         .filter((provider) => provider.providerSession !== undefined)
@@ -17,6 +17,7 @@ describe('built-in provider-session entries', () => {
       ['gemini-api', 'antigravity'],
       ['copilot-cli', 'copilot'],
       ['kimi-cli', 'kimi'],
+      ['ptah-pi', 'pi'],
     ]);
   });
 

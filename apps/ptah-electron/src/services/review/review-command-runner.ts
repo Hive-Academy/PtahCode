@@ -8,6 +8,7 @@ import { RepoIdentitySchema, type RepoIdentity } from '@ptah-extension/review-co
 import {
   killProcessTree,
   queryWindowsProcesses,
+  withGitHostOptions,
   WindowsOrphanDescendants,
   type ProcessQuery,
 } from '@ptah-extension/platform-core';
@@ -73,9 +74,9 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
   static async inspectCheckout(cwd: string): Promise<{ topLevel: string; origin: string }> {
     const directory = await realpath(cwd);
     const [{ stdout: topLevel }, { stdout: origin }] = await Promise.all([
-      execFileAsync('git', ['rev-parse', '--show-toplevel'],
+      execFileAsync('git', withGitHostOptions(['rev-parse', '--show-toplevel']),
         { cwd: directory, timeout: 15_000, maxBuffer: 16_384, windowsHide: true, shell: false }),
-      execFileAsync('git', ['remote', 'get-url', 'origin'],
+      execFileAsync('git', withGitHostOptions(['remote', 'get-url', 'origin']),
         { cwd: directory, timeout: 15_000, maxBuffer: 16_384, windowsHide: true, shell: false }),
     ]);
     return { topLevel, origin };
@@ -127,7 +128,7 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
         input.args[0] === 'ls-files' && input.args[1] === '-s' && input.args[2] === '-z'
         ? MAX_INDEX_OUTPUT_BYTES : MAX_OUTPUT_BYTES;
       const rootStartedAtMs = this.now();
-      const child = spawn(input.command, input.args, { cwd: directory, shell: false, windowsHide: true,
+      const child = spawn(input.command, input.command === 'git' ? withGitHostOptions(input.args) : input.args, { cwd: directory, shell: false, windowsHide: true,
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'] });
       const reportKillError = (error: unknown): void => {
@@ -140,6 +141,7 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
       const stdoutDecoder = new StringDecoder('utf8');
       const stderrDecoder = new StringDecoder('utf8');
       let timedOut = false;
+      let outputLimitExceeded = false;
       let finished = false;
       let exited = false;
       let stopRequested = false;
@@ -168,11 +170,13 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
           }
         });
       };
-      const abort = (): void => { timedOut = true; stop(); };
+      // The first stop reason wins: once the output cap has fired, a timer or abort that is
+      // still waiting on `close` must not relabel a deterministic output-limit stop as a timeout.
+      const abort = (): void => { if (!outputLimitExceeded) timedOut = true; stop(); };
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
       const timer = setTimeout(() => {
-        timedOut = true;
+        if (!outputLimitExceeded) timedOut = true;
         stop();
       }, input.timeoutMs);
       child.once('exit', () => {
@@ -184,7 +188,10 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
         if (target === 'stdout') stdout = (stdout + value).slice(0, maxOutputBytes);
         else stderr = (stderr + value).slice(0, maxOutputBytes);
         if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) >= maxOutputBytes || Buffer.byteLength(value) > maxOutputBytes) {
-          timedOut = true;
+          // Hitting the byte cap is not a timeout: the process is still stopped, but the
+          // caller must see a distinct, deterministic reason so it is never retried as transient.
+          // A timer or abort that already fired keeps its reason: see the guards above.
+          if (!timedOut) outputLimitExceeded = true;
           stop();
         }
       };
@@ -195,7 +202,7 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
         finished = true;
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
-        settle({ exitCode: null, stdout, stderr, timedOut, unavailable: error.message });
+        settle({ exitCode: null, stdout, stderr, timedOut, outputLimitExceeded, unavailable: error.message });
       });
       child.once('close', (exitCode) => {
         if (finished) return;
@@ -204,7 +211,7 @@ export class ReviewCommandRunner implements IReviewCommandRunner {
         stderr += stderrDecoder.end();
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
-        settle({ exitCode, stdout, stderr, timedOut });
+        settle({ exitCode, stdout, stderr, timedOut, outputLimitExceeded });
       });
     });
   }

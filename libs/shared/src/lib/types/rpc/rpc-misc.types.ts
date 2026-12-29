@@ -96,6 +96,16 @@ export interface AutocompleteCommandsParams extends PickerWorkspaceScopedParams 
   maxResults?: number;
   /** Main chat provider whose native command catalog is requested. */
   providerId?: string;
+  /** Active chat session id whose live command catalog is requested. */
+  sessionId?: string;
+}
+
+/**
+ * Pathless push payload for `MESSAGE_TYPES.AUTOCOMPLETE_COMMANDS_INVALIDATED`.
+ */
+export interface AutocompleteCommandsInvalidatedPayload {
+  readonly sessionId: string;
+  readonly providerId?: string;
 }
 
 /** Agent info returned by autocomplete:agents */

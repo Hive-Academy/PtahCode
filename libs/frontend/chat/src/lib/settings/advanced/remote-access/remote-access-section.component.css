@@ -1,0 +1,135 @@
+/*
+ * U1 remote access section (design-spec.md section 3). ViewEncapsulation.None: every rule is
+ * scoped by the `ptah-remote-access-setting` host, so nothing outside the section is styled.
+ */
+
+/* DS-9: scoped danger pair (dark). Global tokens stay unchanged. */
+ptah-remote-access-setting {
+  display: block;
+  --ptah-btn-danger-bg: oklch(50.54% 0.1905 27.52); /* #b91c1c */
+  --ptah-btn-danger-bg-hover: oklch(46.82% 0.1713 27); /* #a51d1d */
+  --ptah-btn-danger-bg-active: oklch(44.37% 0.1613 26.9); /* #991b1b */
+  --ptah-btn-danger-fg: oklch(97.61% 0.0041 91.45); /* #f8f7f4 */
+}
+
+/* DS-9: scoped danger pair (light). */
+[data-theme-mode='light'] ptah-remote-access-setting {
+  --ptah-btn-danger-bg: oklch(50.21% 0.18 24.61); /* #b4232a */
+  --ptah-btn-danger-bg-hover: oklch(45.95% 0.1747 20.73); /* #a3122a */
+  --ptah-btn-danger-bg-active: oklch(41.81% 0.158 21.68); /* #8f1022 */
+  --ptah-btn-danger-fg: oklch(97.79% 0.0042 56.38); /* #faf7f5 */
+}
+
+/*
+ * DS-9 edge: a 1 px `--ptah-state-err` border gives the 3:1 edge on base-200. The shared button
+ * CSS sets the border to the fill on hover and active (an id-weight selector), so the edge here
+ * must win over every button state.
+ */
+ptah-remote-access-setting .btn[data-ptah-button].btn-error {
+  border-color: var(--ptah-state-err) !important;
+}
+
+/* Status glyphs: the word carries the state; the glyph uses the state ink (DS-11). */
+ptah-remote-access-setting .ra-glyph {
+  display: inline-block;
+  min-width: 0.75rem;
+  font-weight: 700;
+  text-align: center;
+  color: currentColor;
+}
+ptah-remote-access-setting .ra-glyph[data-ink='ok'] {
+  color: var(--ptah-state-ok);
+}
+ptah-remote-access-setting .ra-glyph[data-ink='warn'] {
+  color: var(--ptah-state-warn);
+}
+ptah-remote-access-setting .ra-glyph[data-ink='err'] {
+  color: var(--ptah-state-err);
+}
+ptah-remote-access-setting .ra-glyph[data-ink='info'] {
+  color: var(--ptah-state-info);
+}
+ptah-remote-access-setting .ra-glyph-info {
+  position: relative;
+  box-sizing: border-box;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 1.5px solid currentColor;
+  border-radius: 9999px;
+  vertical-align: -0.125rem;
+}
+ptah-remote-access-setting .ra-glyph-info::before,
+ptah-remote-access-setting .ra-glyph-info::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: currentColor;
+}
+ptah-remote-access-setting .ra-glyph-info::before { top: 1.5px; height: 1.5px; } /* dot */
+ptah-remote-access-setting .ra-glyph-info::after { top: 4px; height: 3.5px; }   /* stem */
+
+/* URL and command cards scroll horizontally with Copy beside them (design 3.8). */
+ptah-remote-access-setting .ra-copy-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--ptah-gap-controls);
+}
+ptah-remote-access-setting .ra-scroll {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  white-space: nowrap;
+  border-radius: var(--ptah-radius-control);
+  border: 1px solid var(--surface-border);
+  background: var(--surface-2);
+  padding: 0.25rem 0.5rem;
+  font-family: var(--ptah-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+}
+
+/*
+ * The standalone store/uploads path (`<p>` in S15A/S15C/S15S/S15U, not a
+ * `.ra-copy-row` flex item) sits in `ptah-alert`'s CSS Grid content column.
+ * `.ra-scroll`'s own `min-width:0` has no effect there: an `auto`-sized grid
+ * track's growth limit still comes from the item's max-content width, and a
+ * `white-space:nowrap` path has no soft-wrap points to shrink it, so the
+ * track (and the alert) grows to the full path width instead of the path
+ * scrolling inside its own box (round 8 follow-up, R-P2-S15). Wrapping
+ * instead of scrolling sidesteps the grid sizing issue entirely: a
+ * breakable string's max-content width is one character, so the track never
+ * has to grow past the alert. Unlike `.ra-scroll`'s copy-row use (a command
+ * or URL, where mid-word breaks would hurt copy/paste), there is no copy
+ * affordance here, so breaking a path at any character is an acceptable
+ * trade for staying inside the alert.
+ */
+ptah-remote-access-setting .ra-path {
+  display: block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  white-space: normal;
+  border-radius: var(--ptah-radius-control);
+  border: 1px solid var(--surface-border);
+  background: var(--surface-2);
+  padding: 0.25rem 0.5rem;
+  font-family: var(--ptah-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+}
+
+ptah-remote-access-setting .ra-steps:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+/* Reduced motion: the Starting spinner becomes text only (design 3.7). */
+@media (prefers-reduced-motion: reduce) {
+  ptah-remote-access-setting .ra-spinner {
+    display: none;
+  }
+}

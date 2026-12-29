@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
-import { LoggingService, VSCodeService, rpcCall } from '@ptah-extension/core';
+import { UnavailableGitRootsStore, VSCodeService, rpcCall } from '@ptah-extension/core';
 import { GIT_ROOT_MISSING_MESSAGE, GIT_ROOT_UNAVAILABLE_MESSAGE, GIT_ROOT_PROBE_FAILED_MESSAGE, MESSAGE_TYPES, type GitInfoResult } from '@ptah-extension/shared';
 import {
   SessionGitStatsStore,
@@ -34,7 +34,6 @@ function deferred<T>() {
 }
 
 describe(SessionGitStatsStore.name, () => {
-  const loggerWarn = jest.fn();
   it('joins a pending root read across a release and re-track', async () => {
     const pending = deferred<ReturnType<typeof success>>();
     call.mockReturnValueOnce(pending.promise).mockResolvedValue(success(info()));
@@ -61,6 +60,11 @@ describe(SessionGitStatsStore.name, () => {
       turn('session');
       await tick();
       expect(store.stateFor('/a')).toEqual({ ...good, unavailable: true });
+      jest.advanceTimersByTime(30_000);
+      call.mockResolvedValueOnce(success(info()));
+      turn('session');
+      await tick();
+      expect(call).toHaveBeenCalledTimes(3);
     } finally {
       warn.mockRestore();
     }
@@ -75,55 +79,39 @@ describe(SessionGitStatsStore.name, () => {
       turn('session');
       await tick();
       expect(call).toHaveBeenCalledTimes(1);
-      jest.advanceTimersByTime(120_000);
-      turn('session');
-      await tick();
-      expect(call).toHaveBeenCalledTimes(1);
-      expect(loggerWarn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
       release();
       store.track('/gone', 'one');
       await tick();
       expect(call).toHaveBeenCalledTimes(1);
-      tabs.set('two', { tab: { claudeSessionId: 'new-session' } });
-      store.track('/gone', 'two');
-      await tick();
-      expect(call).toHaveBeenCalledTimes(2);
-      expect(loggerWarn).toHaveBeenCalledTimes(1);
+      call.mockResolvedValue(success(info()));
       push('/gone', info());
       expect(store.stateFor('/gone').kind).toBe('known');
       turn('session');
       await tick();
-      expect(call).toHaveBeenCalledTimes(3);
+      expect(call).toHaveBeenCalledTimes(2);
       store.track('/new-root', 'one');
       await tick();
-      expect(call).toHaveBeenCalledTimes(4);
+      expect(call).toHaveBeenCalledTimes(3);
     } finally {
       warn.mockRestore();
     }
   });
-  it('re-probes a reappeared root after backoff in the same session', async () => {
+  it('resumes the same tracked session when the shared probe clears the root', async () => {
     tabs.set('one', { tab: { claudeSessionId: 'session' } });
-    call.mockResolvedValueOnce({ success: false, error: GIT_ROOT_MISSING_MESSAGE })
+    call.mockResolvedValueOnce({ success: false, error: GIT_ROOT_UNAVAILABLE_MESSAGE })
       .mockResolvedValueOnce(success(info()));
-    const release = store.track('/gone', 'one');
-    await tick();
-    release();
-    jest.advanceTimersByTime(180_000);
-    store.track('/gone', 'one');
-    await tick();
-    expect(call).toHaveBeenCalledTimes(2);
-    expect(store.stateFor('/gone').kind).toBe('known');
-  });
-  it('retries an unregistered root after a session turn', async () => {
-    tabs.set('one', { tab: { claudeSessionId: 'session' } });
-    call.mockResolvedValue({ success: false, error: GIT_ROOT_UNAVAILABLE_MESSAGE });
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      store.track('/present', 'one');
+      store.track('/gone', 'one');
       await tick();
       turn('session');
       await tick();
+      expect(call).toHaveBeenCalledTimes(1);
+      TestBed.inject(UnavailableGitRootsStore).clear('/GONE/');
+      await tick();
       expect(call).toHaveBeenCalledTimes(2);
+      expect(store.stateFor('/gone').kind).toBe('known');
     } finally {
       warn.mockRestore();
     }
@@ -136,10 +124,8 @@ describe(SessionGitStatsStore.name, () => {
     call.mockReset();
     tabs.clear();
     activeSessionId.set(null);
-    loggerWarn.mockReset();
     TestBed.configureTestingModule({
       providers: [
-        { provide: LoggingService, useValue: { warn: loggerWarn } },
         {
           provide: VSCodeService,
           useValue: { config: () => ({ workspaceRoot: '/fallback' }) },
@@ -173,6 +159,94 @@ describe(SessionGitStatsStore.name, () => {
       type: MESSAGE_TYPES.GIT_STATUS_UPDATE,
       payload: { ...data, workspaceRoot: root },
     });
+
+  it('preserves the pause when switching active tabs sharing a worktree', async () => {
+    tabs.set('one', { tab: { claudeSessionId: 's1' } });
+    tabs.set('two', { tab: { claudeSessionId: 's2' } });
+    activeSessionId.set('s1');
+    TestBed.tick();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      call.mockResolvedValueOnce({ success: false, errorCode: 'GIT_ROOT_UNAVAILABLE' });
+      store.track('/same', 'one');
+      store.track('/same', 'two');
+      await tick();
+      expect(TestBed.inject(UnavailableGitRootsStore).isPaused('/same')).toBe(true);
+      activeSessionId.set('s2');
+      TestBed.tick();
+      await tick();
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(TestBed.inject(UnavailableGitRootsStore).isPaused('/same')).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('preserves the pause when leaving and returning to a tab', async () => {
+    tabs.set('one', { tab: { claudeSessionId: 's1' } });
+    activeSessionId.set('s1');
+    TestBed.tick();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      call.mockResolvedValueOnce({ success: false, error: GIT_ROOT_MISSING_MESSAGE });
+      store.track('/gone', 'one');
+      await tick();
+      const roots = TestBed.inject(UnavailableGitRootsStore);
+      expect(roots.isPaused('/gone')).toBe(true);
+      activeSessionId.set('s2');
+      TestBed.tick();
+      expect(roots.isPaused('/gone')).toBe(true);
+      activeSessionId.set('s1');
+      TestBed.tick();
+      await tick();
+      expect(roots.isPaused('/gone')).toBe(true);
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('ignores a non-repository push until a valid status resumes the root', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const roots = TestBed.inject(UnavailableGitRootsStore);
+      call.mockResolvedValueOnce({ success: false, error: GIT_ROOT_MISSING_MESSAGE });
+      store.track('/gone', 'one');
+      await tick();
+      push('/gone', info([], { isGitRepo: false }));
+      await tick();
+      expect(roots.isPaused('/gone')).toBe(true);
+      expect(call).toHaveBeenCalledTimes(1);
+      push('/gone', info());
+      expect(roots.isPaused('/gone')).toBe(false);
+      expect(store.stateFor('/gone').kind).toBe('known');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('invalidates cached info when another reader pauses the root first', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const missing = { success: false as const, error: GIT_ROOT_MISSING_MESSAGE };
+      const pending = deferred<typeof missing>();
+      call.mockResolvedValueOnce(success(info())).mockReturnValueOnce(pending.promise);
+      store.track('/a', 'one');
+      await tick();
+      expect(store.freshInfoFor('/a')).not.toBeNull();
+      store.refresh('/a');
+      await tick();
+      expect(call).toHaveBeenCalledTimes(2);
+      TestBed.inject(UnavailableGitRootsStore).pauseIfUnavailable('/a', missing);
+      pending.resolve(missing);
+      await tick();
+      expect(store.freshInfoFor('/a')).toBeNull();
+      expect(store.stateFor('/a')).toMatchObject({ kind: 'known', unavailable: true });
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   it('waits for a hidden tab to become visible, then shares one root read', async () => {
     const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
@@ -225,14 +299,14 @@ describe(SessionGitStatsStore.name, () => {
     expect(sessionWorkingRoot(tab, '/partition', '/fallback')).toBe('/child');
     expect(
       sessionWorkingRoot(
-        { agentOrigin: null } as Parameters<typeof sessionWorkingRoot>[0],
+        {} as Parameters<typeof sessionWorkingRoot>[0],
         '/partition',
         '/fallback',
       ),
     ).toBe('/partition');
     expect(
       sessionWorkingRoot(
-        { agentOrigin: null } as Parameters<typeof sessionWorkingRoot>[0],
+        {} as Parameters<typeof sessionWorkingRoot>[0],
         null,
         '/fallback',
       ),

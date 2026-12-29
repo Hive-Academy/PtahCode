@@ -126,4 +126,31 @@ describe('ConfirmationDialogService', () => {
       expect(checkboxes?.[2].defaultChecked).toBeUndefined();
     });
   });
+  it('aborts only the dialog opened with that signal', async () => {
+    const first = new AbortController();
+    const earlier = svc.confirm({
+      title: 'First',
+      message: 'A',
+      signal: first.signal,
+    });
+    const later = svc.confirm({ title: 'Second', message: 'B' });
+    await expect(earlier).resolves.toBe(false);
+    first.abort();
+    expect(svc.isOpen()).toBe(true);
+    expect(svc.options()?.title).toBe('Second');
+    svc.handleConfirm();
+    await expect(later).resolves.toBe(true);
+  });
+
+  it('closes its own open dialog when aborted', async () => {
+    const controller = new AbortController();
+    const answer = svc.confirm({
+      title: 'Speech',
+      message: 'Send?',
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(answer).resolves.toBe(false);
+    expect(svc.isOpen()).toBe(false);
+  });
 });

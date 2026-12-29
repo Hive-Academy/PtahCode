@@ -631,6 +631,7 @@ describe('TeamBuilderStartPage', () => {
     await page.launchChat();
 
     expect(sendOrQueueMessage).toHaveBeenCalledWith('A research team', {
+      authoredText: 'A research team',
       files: ['/ws/team.md'],
       images: undefined,
       tabId: 'tab-team',

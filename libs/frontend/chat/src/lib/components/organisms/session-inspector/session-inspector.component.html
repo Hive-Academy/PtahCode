@@ -23,7 +23,9 @@
         >
       }
     </button>
-    @if (sessionTitle()) { <span class="sr-only">{{ sessionTitle() }}</span> }
+    @if (sessionTitle()) {
+      <span class="sr-only">{{ sessionTitle() }}</span>
+    }
     <ng-content select="[inspectorRailAgents]" />
     @if (stats()) {
       @for (metric of railMetrics(); track metric.id) {
@@ -56,27 +58,35 @@
       <ptah-skeleton class="mx-2 my-1 block" [lines]="2" size="lg" />
     }
     @if (railLimitDescription(); as description) {
-      <button type="button" data-rail-control="limits"
+      <button
+        type="button"
+        data-rail-control="limits"
         class="m-1 min-h-10 rounded-md text-xs text-state-need hover:bg-base-content/5 focus-visible:outline"
-        [attr.aria-label]="description" [title]="description"
-        (click)="expandRequested.emit('limits')">
+        [attr.aria-label]="description"
+        [title]="description"
+        (click)="expandRequested.emit('limits')"
+      >
         Limits
       </button>
     }
     @if (showAttention()) {
-      <button type="button" data-rail-control="attention"
+      <button
+        type="button"
+        data-rail-control="attention"
         class="m-1 min-h-10 rounded-md text-xs text-state-need hover:bg-base-content/5 focus-visible:outline"
-        [attr.aria-label]="runLabel()" [title]="runLabel()"
-        (click)="expandRequested.emit('attention')">
+        [attr.aria-label]="runLabel()"
+        [title]="runLabel()"
+        (click)="expandRequested.emit('attention')"
+      >
         {{ model().needsYouCount }}!
       </button>
     }
   </aside>
 } @else if (presentation() === 'sheet') {
   <div
-    role="dialog"
-    aria-modal="true"
-    aria-label="This session"
+    [attr.role]="ownsModal() ? 'dialog' : null"
+    [attr.aria-modal]="ownsModal() ? 'true' : null"
+    [attr.aria-label]="ownsModal() ? 'This session' : null"
     class="flex h-full min-h-0 flex-col bg-base-100"
   >
     <ng-container [ngTemplateOutlet]="body" />
@@ -115,17 +125,40 @@
       @if (status || workflowName || branchName) {
         <div class="mt-1 flex flex-wrap items-center gap-1">
           @if (status) {
-            <ptah-status size="xs" [status]="status.status" [label]="status.label" [title]="status.label" />
+            <ptah-status
+              size="xs"
+              [status]="status.status"
+              [label]="status.label"
+              [title]="status.label"
+            />
           }
           @if (workflowName) {
-            <span ptahBadge size="xs" class="min-w-0" [title]="'Workflow: ' + workflowName">
-              <lucide-angular class="size-3 shrink-0" [img]="workflowIcon" aria-hidden="true" />
+            <span
+              ptahBadge
+              size="xs"
+              class="min-w-0"
+              [title]="'Workflow: ' + workflowName"
+            >
+              <lucide-angular
+                class="size-3 shrink-0"
+                [img]="workflowIcon"
+                aria-hidden="true"
+              />
               <span class="ptah-badge-text">{{ workflowName }}</span>
             </span>
           }
           @if (branchName) {
-            <span ptahBadge size="xs" class="min-w-0 max-w-[9rem]" [title]="'Branch: ' + branchName">
-              <lucide-angular class="size-3 shrink-0" [img]="branchIcon" aria-hidden="true" />
+            <span
+              ptahBadge
+              size="xs"
+              class="min-w-0 max-w-[9rem]"
+              [title]="'Branch: ' + branchName"
+            >
+              <lucide-angular
+                class="size-3 shrink-0"
+                [img]="branchIcon"
+                aria-hidden="true"
+              />
               <span class="ptah-badge-text font-mono">{{ branchName }}</span>
             </span>
           }
@@ -139,7 +172,9 @@
         #closeButton
         type="button"
         data-inspector-close
-        ptahIconButton size="xs" [label]="closeLabel"
+        ptahIconButton
+        size="xs"
+        [label]="closeLabel"
         (click)="closeRequested.emit()"
       >
         <lucide-angular
@@ -153,8 +188,10 @@
 
   @let m = model();
   @let s = stats();
-  <div class="min-h-0 flex-1 overflow-y-auto">
-    @if (m.orchestrator.requests.length > 0 && !orchestratorRowShowsRequests()) {
+  <div class="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+    @if (
+      m.orchestrator.requests.length > 0 && !orchestratorRowShowsRequests()
+    ) {
       <ptah-inspector-request-lines
         class="block px-3 py-2"
         [requests]="m.orchestrator.requests"
@@ -238,6 +275,7 @@
       class="st-r block"
       [style.--i]="afterAgentsIndex() + 2"
       [tabId]="tabId()"
+      (reviewRequested)="reviewRequested.emit()"
     />
     @if (linkedSessions().length > 0) {
       <ptah-inspector-linked-sessions

@@ -83,7 +83,198 @@ function matrix(values: Readonly<Record<string, ValueMatrixCell>> = {}): ScoreMa
   };
 }
 
+describe('Antigravity effort encoded in the model ID', () => {
+  const id = 'gemini-4-hydrogen-high';
+  const input: ScoreInput = {
+    candidate: { ...CODEX, id: 'antigravity', cli: 'antigravity', family: 'antigravity' },
+    models: [{ ...model(id), efforts: { provenance: 'ptah-fallback', supported: [], default: null } }],
+  };
+  const priors: ScoreMatrix = {
+    ...matrix(),
+    resolvePair: (family, modelId, taskKind, effort) =>
+      family === 'antigravity' && modelId === id && taskKind === 'implement' && effort === 'high'
+        ? { ...matrixCell(id, value('seed', 80)), pairProfile: true }
+        : matrixCell(FAMILY_PROFILE_MODEL),
+  };
+
+  it.each([true, false])('uses the high seed without routing a separate effort (choice enabled: %s)', (enabled) => {
+    const result = score({ ...input, choice: choice([], enabled ? { effortFloor: 'high' } : {
+      evidence: undefined,
+    }) }, 'implement', priors);
+    expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80, priorSource: 'seed' } });
+    expect(result.routedEffort).toBeUndefined();
+  });
+
+  it('checks the floor against the encoded effort, including during prior-only promotion', () => {
+    const result = score({ ...input, choice: choice([], { effortFloor: 'xhigh' }) }, 'implement', priors);
+    expect(result.model).toBe(LANE_DEFAULT_MODEL);
+    expect(result.belowFloorModel).toBeUndefined();
+  });
+
+  it.each([
+    ['high', [], LANE_DEFAULT_MODEL, 'high'],
+    ['low', [], 'gemini-4-hydrogen-low', 'low'],
+    ['high', runs(30, { family: 'antigravity', laneId: 'antigravity', model: 'gemini-4-hydrogen-low', effort: 'low' }), 'gemini-4-hydrogen-low', 'low'],
+  ] as const)('applies a %s floor to the configured encoded pair', (effortFloor, evidenceRuns, expectedModel, effort) => {
+    const low = 'gemini-4-hydrogen-low';
+    const result = score({
+      ...input,
+      configuredModel: { id: low, provenance: 'configured' },
+      models: [{ ...model(low), efforts: { provenance: 'ptah-fallback', supported: [], default: null } }],
+      choice: choice([...evidenceRuns], { policyEffort: effortFloor, effortFloor }),
+    }, 'implement', matrix({ [low]: value('seed', 90) }));
+    expect(result).toMatchObject({ model: expectedModel, effort });
+    expect(result.belowFloorModel).toBe(expectedModel === LANE_DEFAULT_MODEL ? low : undefined);
+  });
+
+  it('omits the default exclusion when a concrete model beats the rejected configured pair', () => {
+    const low = 'gemini-4-hydrogen-low';
+    const result = score({
+      ...input,
+      configuredModel: { id: low, provenance: 'configured' },
+      models: [low, id].map((modelId) => ({
+        ...model(modelId), efforts: { provenance: 'ptah-fallback', supported: [], default: null },
+      })),
+      choice: choice([], { policyEffort: 'high', effortFloor: 'high' }),
+    }, 'implement', matrix({ [low]: value('seed', 90), [id]: value('seed', 80) }));
+    expect(result).toMatchObject({ model: id, effort: 'high' });
+    expect(result).not.toHaveProperty('belowFloorModel');
+  });
+
+  it('promotes the best eligible prior when the legacy winner falls below the floor', () => {
+    const low = 'gemini-4-hydrogen-low';
+    const result = score({
+      ...input,
+      models: [low, 'gemini-4-other-high', id].map((modelId) => ({
+        ...model(modelId), efforts: { provenance: 'ptah-fallback', supported: [], default: null },
+      })),
+      configuredModel: { id: 'configured', provenance: 'configured' },
+      choice: choice([], { policyEffort: 'high', effortFloor: 'high' }),
+    }, 'implement', matrix({
+      configured: value('seed', 50),
+      [low]: value('seed', 90),
+      'gemini-4-other-high': value('seed', 70),
+      [id]: value('seed', 80),
+    }));
+    expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80 } });
+  });
+
+  describe.each([true, false])('fixed effort with choice evidence enabled: %s', (enabled) => {
+    const fixed = choice([], { policyEffort: 'low', effortFixed: true, ...(!enabled && { evidence: undefined }) });
+
+    it('skips promoting the strong high seed when effort is fixed to low', () => {
+      const result = score({ ...input, choice: fixed }, 'implement', priors);
+      expect(result.model).toBe(LANE_DEFAULT_MODEL);
+    });
+
+    it('promotes the strong high seed when it matches the fixed effort', () => {
+      const result = score({ ...input, choice: { ...fixed, policyEffort: 'high' } }, 'implement', priors);
+      expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80 } });
+      expect(result.routedEffort).toBeUndefined();
+    });
+
+    it('excludes a fixed model whose encoded effort conflicts with the rule', () => {
+      const result = score({ ...input, fixedModel: input.models?.[0], choice: fixed }, 'implement', priors);
+      expect(result.model).toBe(LANE_DEFAULT_MODEL);
+    });
+
+    it.each([true, false])('accepts a compatible fixed model (effort pinned: %s)', (effortFixed) => {
+      const result = score({
+        ...input, fixedModel: input.models?.[0],
+        choice: { ...fixed, effortFixed, policyEffort: effortFixed ? 'high' : 'low' },
+      }, 'implement', priors);
+      expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80 } });
+      expect(result.routedEffort).toBeUndefined();
+    });
+  });
+});
+
 describe('model and effort choices', () => {
+  describe.each([false, true])('native effort routing with performance routing %s', (enabled) => {
+    const policy = choice([], { policyEffort: 'high', ...(!enabled && { evidence: undefined }) });
+
+    it('routes a lowered effort without a seed only when natively supported', () => {
+      const pick = (supported: string[]) => score({
+        candidate: CODEX, fixedModel: model('claude-opus-5', supported), choice: policy,
+      }, 'review', matrix());
+      expect(pick(['medium', 'high'])).toMatchObject({ effort: 'medium', routedEffort: 'medium' });
+      expect(pick(['high']).routedEffort).toBeUndefined();
+    });
+
+    it.each(['local', 'user'] as const)('keeps an unchanged effort when %s shadows a seed', (source) => {
+      const id = 'gpt-6-sol';
+      const override = value(source, 90);
+      const result = score({
+        candidate: CODEX, fixedModel: model(id, ['high']),
+        choice: enabled && source === 'local'
+          ? choice(runs(4, { model: id, effort: 'medium' }), { policyEffort: 'high' })
+          : policy,
+      }, 'implement', {
+        resolve: () => ({
+          ...matrixCell(id, override), layers: { seed: value('seed', 80), [source]: override },
+        }),
+      });
+      expect(result.cell).toMatchObject({ source });
+      expect(result).toMatchObject({ effort: 'high', routedEffort: 'high' });
+    });
+  });
+
+  it.each([
+    [92, 'high'],
+    [80, 'medium'],
+  ] as const)('keeps legacy efforts consistent for a high pair scored %i', (pairScore, expected) => {
+    const id = 'gpt-6-astra';
+    const base = matrixCell(id, value('user', 80));
+    const result = score({
+      candidate: CODEX, fixedModel: model(id, ['medium', 'high']),
+      choice: choice([], { policyEffort: 'high', evidence: undefined }),
+    }, 'implement', {
+      resolve: () => base,
+      resolvePair: (_family, modelId, _kind, effort) => effort === 'high'
+        ? { ...matrixCell(modelId, value('user', pairScore)), pairProfile: true }
+        : base,
+    });
+    expect(result).toMatchObject({ effort: expected, routedEffort: expected });
+  });
+
+  it.each(['gpt-6-astra', 'gpt-6-sol'])('breaks model-wide seed ties at policy for %s', (id) => {
+    const result = score({
+      candidate: CODEX, models: [model(id, ['low', 'medium', 'high', 'max'])],
+      choice: choice([], { policyEffort: 'high' }),
+    }, 'implement', matrix({ [id]: value('seed', 80) }));
+    const expected = id === 'gpt-6-astra' ? 'medium' : 'high';
+    expect(result).toMatchObject({ model: id, effort: expected, routedEffort: expected });
+  });
+
+  it('uses the promoted model policy when the configured fallback has no evidence', () => {
+    const result = score({
+      candidate: CODEX, configuredModel: { id: 'other', provenance: 'configured' },
+      models: [model('opus')], choice: choice([], { policyEffort: 'xhigh' }),
+    }, 'implement', matrix({ opus: value('seed', 90) }));
+    expect(result).toMatchObject({ model: 'opus', effort: 'high' });
+  });
+
+  it('explores from the adjusted baseline and skips low below the adjusted floor', () => {
+    const result = score({
+      candidate: CODEX, configuredModel: { id: 'opus', provenance: 'configured' },
+      models: [model('opus', ['low', 'medium', 'high', 'xhigh'])],
+      choice: choice(runs(4, { model: 'opus', routingSource: 'ranking' }), {
+        exploreTurn: true, policyEffort: 'high', effortFloor: 'high',
+      }),
+    }, 'implement', matrix());
+    expect(result).toMatchObject({ effort: 'high', parts: { explore: true } });
+  });
+
+  it('explores an unsampled model at its own floor', () => {
+    const result = score({
+      candidate: CODEX, models: [model('fable')],
+      choice: choice(runs(4, { effort: 'high', routingSource: 'ranking' }), {
+        exploreTurn: true, policyEffort: 'high', effortFloor: 'high',
+      }),
+    }, 'implement', matrix());
+    expect(result).toMatchObject({ model: 'fable', effort: 'medium', parts: { explore: true } });
+  });
+
   it('promotes an own seed profile over the sentinel in both ranking modes', () => {
     const priors = matrix({ [FAMILY_PROFILE_MODEL]: value('user', 66), candidate: value('seed', 90) });
     const input: ScoreInput = { candidate: CODEX, models: [model('candidate', ['high'])] };
@@ -92,12 +283,12 @@ describe('model and effort choices', () => {
     expect(score({ ...input, choice: choice([]) }, 'implement', priors).model).toBe('candidate');
   });
 
-  it.each([[7, 'configured', 'medium'], [8, 'candidate', 'high']] as const)(
-    'requires more than the closeness band with %i successes against a configured fallback',
-    (count, expectedModel, expectedEffort) => {
+  it.each([[63, 'configured', 'medium'], [64, 'candidate', 'high']] as const)(
+    'requires more than the closeness band with seed %i against a configured fallback',
+    (seed, expectedModel, expectedEffort) => {
       const priors = matrix({
         [FAMILY_PROFILE_MODEL]: value('user', 66),
-        candidate: value('seed', 90),
+        candidate: value('seed', seed),
       });
       const input: ScoreInput = {
         candidate: CODEX,
@@ -108,13 +299,13 @@ describe('model and effort choices', () => {
       const result = score({
         ...input,
         choice: choice([
-          ...runs(count, { model: 'candidate', effort: 'high' }),
+          ...runs(10, { model: 'candidate', effort: 'high' }),
           ...runs(10, { model: 'candidate', verdict: 'failed' }),
         ]),
       }, 'implement', priors);
       expect(result).toMatchObject({ model: expectedModel, effort: expectedEffort });
       if (expectedModel === 'candidate') {
-        expect(result.parts).toMatchObject({ evidence: 'pair', learned: 0, sampleCount: count });
+        expect(result.parts).toMatchObject({ evidence: 'pair', learned: 8, sampleCount: 10 });
       }
     },
   );
@@ -320,10 +511,10 @@ describe('model and effort choices', () => {
       choice: choice(rows, { evidence: deriveChoiceEvidence(rows, NOW, glm5Seed) }),
     };
     expect(score(sampled, 'implement', priors)).toMatchObject({
-      score: 16, total: 16, parts: { prior: 16, priorSource: 'local', learned: 0, sampleCount: 40 },
+      score: 16, total: 72, parts: { prior: 80, priorSource: 'seed', learned: -8, sampleCount: 40 },
     });
     expect(score({ ...sampled, models: [model('unseeded')] }, 'implement', priors)).toMatchObject({
-      model: 'unseeded', total: 90, parts: { priorSource: 'local' },
+      model: 'glm-5', total: 72, parts: { priorSource: 'seed' },
     });
     const local = { ...value('local', 16), sampleCount: 40 };
     expect(score(input, 'implement', {
@@ -406,7 +597,7 @@ describe('bounded exploration', () => {
         choice: choice(rows, { exploreTurn: true }),
       }, 'implement', matrix());
       expect(result).toMatchObject({
-        model: 'selected', effort: expectedEffort, total: 64,
+        model: 'selected', effort: expectedEffort, total: 58,
         parts: { explore: true, sampleCount: 0 },
       });
     },
@@ -486,11 +677,12 @@ describe('policy effort floor (R14)', () => {
   });
 });
 
+function partsSum(parts: ScoreParts): number {
+  return parts.prior + parts.learned + (parts.exploration ?? 0) + parts.preference + parts.limit +
+    (parts.override ?? 0);
+}
+
 describe('score and parts agree (R15)', () => {
-  function partsSum(parts: ScoreParts): number {
-    return parts.prior + parts.learned + (parts.exploration ?? 0) + parts.preference + parts.limit +
-      (parts.override ?? 0);
-  }
 
   it('moves the exploit-to-explored difference into exploration only', () => {
     const rows = [
@@ -509,7 +701,7 @@ describe('score and parts agree (R15)', () => {
     expect(explored.parts.explore).toBe(true);
     expect(explored.total).toBe(exploit.total);
     expect(partsSum(explored.parts)).toBe(explored.total);
-    expect(explored.parts.learned).toBe(0);
+    expect(explored.parts.learned).toBe(3);
     expect(explored.parts.cellScore).toBe(explored.score);
     expect(partsSum(exploit.parts)).toBe(exploit.total);
     expect(exploit.parts.cellScore).toBe(exploit.score);
@@ -541,5 +733,69 @@ describe('route choice result schema', () => {
       usage: { requests: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 },
     };
     expect(GateResultSchema.parse(result)).toEqual(result);
+  });
+});
+
+describe('bounded learning and seed precedence', () => {
+  const configuredModel = { id: 'base', provenance: 'configured' } as const;
+
+  it('uses review evidence for the larger cap, and the tightest fallback cap', () => {
+    const learned = (fields: Partial<LaneOutcomeSummary>) => score({
+      candidate: CODEX, configuredModel, choice: choice(runs(80, { model: 'base', ...fields })),
+    }, 'implement', matrix()).parts.learned;
+    expect(learned({})).toBe(8);
+    expect(learned({ verdict: 'failed' })).toBe(-8);
+    expect(learned({ finalReview: 'rejected' })).toBe(-15);
+    expect(learned({ finalReview: 'approved' })).toBe(15);
+    expect(learned({ effort: 'high', finalReview: 'rejected' })).toBe(-4);
+    expect(learned({ model: LANE_DEFAULT_MODEL })).toBe(4);
+  });
+
+  it('ranks on the adjusted pair prior once without model refinement', () => {
+    const strength = { tags: ['testing'], confidence: 0.5, contributions: [{ row: 'private' }] } as const;
+    const ranked = score({
+      candidate: CODEX, configuredModel, models: [model('alternate')],
+      choice: { ...choice([]), lowRisk: false },
+    }, 'implement', {
+      ...matrix(),
+      resolvePair: (_family, id) => id === 'alternate'
+        ? { ...matrixCell(id, value('seed', 70)), strength }
+        : matrixCell(id, value('seed', 60)),
+    });
+    expect(ranked).toMatchObject({ model: 'alternate', total: 70, parts: { prior: 70 } });
+    expect(ranked.strength).toEqual({ tags: ['testing'], confidence: 0.5 });
+  });
+
+  it('never shadows a concrete seed with the neutral family bucket', () => {
+    const result = score({ candidate: CODEX, configuredModel, choice: choice(runs(50, { verdict: 'failed' })) },
+      'implement', matrix({ base: value('seed', 80) }));
+    expect(result.parts).toMatchObject({ prior: 80, learned: 0, evidence: 'prior' });
+  });
+
+  it.each([true, false])('requires six points for an own seed with pairProfile=%s', pairProfile => {
+    const input = {
+      candidate: CODEX, configuredModel, models: [model('alternate')],
+      choice: { ...choice(runs(40, { model: 'base' })), lowRisk: false },
+    };
+    const ranked = (prior: number) => score(input, 'implement', {
+      ...matrix(),
+      resolvePair: (_family, id) => id === 'alternate'
+        ? { ...matrixCell(id, value('seed', prior)), pairProfile }
+        : matrixCell(id),
+    });
+    expect(ranked(63).model).toBe('base');
+    expect(ranked(64)).toMatchObject({ model: 'alternate', total: 64 });
+  });
+
+  it.each([
+    ['no-usage-source', 0], ['stale', -5], [null, -5],
+  ] as const)('keeps unknown visible for status %s', (status, limit) => {
+    const candidate: LaneCandidate = {
+      ...CODEX, limitState: 'unknown', limitEvidence: { state: 'unknown', lookup: 'ok', status, readAt: null },
+    };
+    const result = score({ candidate, choice: choice([]) }, 'implement', matrix());
+    expect(result.parts.limit).toBe(limit);
+    expect(result.candidate).toMatchObject({ limitState: 'unknown' });
+    expect(partsSum(result.parts)).toBe(result.total);
   });
 });

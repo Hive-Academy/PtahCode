@@ -13,6 +13,7 @@
 
 import { ZodError } from 'zod';
 
+import { CARRY_OVER_VISIBLE_TURNS_LIMITS } from '@ptah-extension/shared';
 import {
   SYSTEM_PROMPT_MAX_LENGTH,
   ChatStartParamsSchema,
@@ -23,6 +24,7 @@ import {
   ChatTabClosedParamsSchema,
   ChatPendingQuestionsParamsSchema,
   ChatHistoryPageParamsSchema,
+  ChatCarryOverCheckParamsSchema,
   ChatCarryOverParamsSchema,
 } from './chat-rpc.schema';
 
@@ -31,6 +33,8 @@ import {
 const VALID_TAB_UUID = '11111111-2222-4333-8444-555555555555';
 const VALID_SESSION_UUID = '66666666-7777-4888-8999-aaaaaaaaaaaa';
 const LEGACY_TAB_ID = 'tab_1778939573732_w43e75q'; // the original Sentry crash payload
+
+const { maxTurns, maxCharsPerTurn, maxTotalChars } = CARRY_OVER_VISIBLE_TURNS_LIMITS;
 
 describe('chat-rpc.schema', () => {
   it.each([
@@ -51,6 +55,31 @@ describe('chat-rpc.schema', () => {
       }).success,
     ).toBe(false);
   });
+  it.each([
+    ['no flag', {}, true],
+    ['the flag', { sourceOnly: true }, true],
+    ['a false flag', { sourceOnly: false }, false],
+    ['a text flag', { sourceOnly: 'true' }, false],
+  ])('chat:carry-over-check sourceOnly: %s', (_label, extra, accepted) => {
+    const params = { sessionId: VALID_SESSION_UUID, workspacePath: '/work/project', ...extra };
+    expect(ChatCarryOverCheckParamsSchema.safeParse(params).success).toBe(accepted);
+  });
+
+  // The composer mints `msg_<ts>_<rand>` and sends it on the first turn of
+  // every new chat. A UUID-only rule refused that turn for all providers.
+  it.each([
+    ['msg_1798300000000_a1b2c3d', true],
+    [VALID_TAB_UUID, true],
+    ['', false],
+    ['../x y', false],
+    ['x'.repeat(65), false],
+  ])('chat:start clientMessageId %s is valid: %s', (clientMessageId, valid) => {
+    expect(
+      ChatStartParamsSchema.safeParse({ tabId: VALID_TAB_UUID, clientMessageId })
+        .success,
+    ).toBe(valid);
+  });
+
   describe('ChatCarryOverParamsSchema requestId (TASK_2026_865 R1)', () => {
     const base = {
       sessionId: VALID_SESSION_UUID,
@@ -80,6 +109,24 @@ describe('chat-rpc.schema', () => {
       expect(
         ChatCarryOverParamsSchema.safeParse({ ...base, requestId }).success,
       ).toBe(false);
+    });
+
+    const turn = (length: number) => ({ role: 'user', text: 'x'.repeat(length) });
+    const FULL = Array.from({ length: maxTotalChars / maxCharsPerTurn }, () =>
+      turn(maxCharsPerTurn),
+    );
+    it.each([
+      ['the largest total', FULL, true],
+      ['the most turns', Array.from({ length: maxTurns }, () => turn(1)), true],
+      ['too many turns', Array.from({ length: maxTurns + 1 }, () => turn(1)), false],
+      ['a too long turn', [turn(maxCharsPerTurn + 1)], false],
+      ['a too long total', [...FULL, turn(1)], false],
+      ['an unknown role', [{ role: 'system', text: 'x' }], false],
+      ['an extra field', [{ ...turn(1), toolInput: 'x' }], false],
+    ])('visibleTurns with %s', (_label, visibleTurns, accepted) => {
+      expect(
+        ChatCarryOverParamsSchema.safeParse({ ...base, visibleTurns }).success,
+      ).toBe(accepted);
     });
   });
 
@@ -139,6 +186,19 @@ describe('chat-rpc.schema', () => {
       const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
       expect(schema.parse({ ...base, sessionRole: 'command-center' }).sessionRole).toBe('command-center');
       expect(schema.safeParse({ ...base, sessionRole: 'admin' }).success).toBe(false);
+    },
+  );
+
+  it.each([ChatStartParamsSchema, ChatContinueParamsSchema, ChatResumeParamsSchema])(
+    'accepts only page and cards as questionCards',
+    (schema) => {
+      const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
+      expect(schema.parse({ ...base, questionCards: 'page' }).questionCards).toBe('page');
+      expect(schema.parse(base)).not.toHaveProperty('questionCards');
+      expect(schema.parse({ ...base, questionCards: 'cards' }).questionCards).toBe('cards');
+      for (const questionCards of ['sidebar', '', 'PAGE', null, true]) {
+        expect(schema.safeParse({ ...base, questionCards }).success).toBe(false);
+      }
     },
   );
 
@@ -362,6 +422,17 @@ describe('chat-rpc.schema', () => {
   });
 
   describe('ChatAbortParamsSchema', () => {
+    it.each([{ tabId: 'bad' }, { stillDisplayed: 'false' }])(
+      'rejects malformed viewer metadata %o',
+      (fields) => {
+        expect(() =>
+          ChatAbortParamsSchema.parse({
+            sessionId: VALID_SESSION_UUID,
+            ...fields,
+          }),
+        ).toThrow(ZodError);
+      },
+    );
     it('accepts a known source and rejects an unknown source', () => {
       const valid = {
         sessionId: '00000000-0000-4000-8000-000000000001',
@@ -488,13 +559,18 @@ describe.each([
     ChatStartParamsSchema,
     { tabId: VALID_TAB_UUID },
     [
+      'origin',
+      'authoredText',
       'tabId',
       'options',
       'surfaceMode',
+      'spaceTurn',
       'mcpToolProfile',
       'sessionRole',
+      'questionCards',
       'ptahUiFence',
       'accountSelection',
+      'clientMessageId',
     ],
   ],
   [
@@ -502,13 +578,17 @@ describe.each([
     ChatContinueParamsSchema,
     { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID },
     [
+      'origin',
+      'authoredText',
       'clientMessageId',
       'systemPrompt',
       'tabId',
       'sessionId',
       'surfaceMode',
+      'spaceTurn',
       'mcpToolProfile',
       'sessionRole',
+      'questionCards',
       'ptahUiFence',
       'accountSelection',
       // Backend-owned follow-up queue (TASK_2026_884).
@@ -533,6 +613,13 @@ describe.each([
       expect(() => schema.parse({ ...required, ptahUiFence })).toThrow(
         ZodError,
       );
+    });
+
+    it('validates generated and mixed prompt provenance', () => {
+      expect(schema.parse({ ...required, origin: 'generated' }).origin).toBe('generated');
+      expect(schema.parse({ ...required, authoredText: '' }).authoredText).toBe('');
+      expect(schema.safeParse({ ...required, origin: 'typed' }).success).toBe(false);
+      expect(schema.safeParse({ ...required, authoredText: 42 }).success).toBe(false);
     });
 
     it('declares the expected session keys', () => {

@@ -46,8 +46,11 @@ const COPY_INERT = 0.95;
             <canvas class="lightning-canvas" data-lightning aria-hidden="true"></canvas>
           </div>
           <div class="title-content" data-title-content>
-            <p class="title-index">PTAHCODE / YOUR AI DEV TEAM</p>
-            <h1 id="hero-title"><span data-title-beat>Free and open source.</span></h1>
+            <!-- The eyebrow is part of the <h1> so the page's main heading names the product. The bound space between
+                 the two spans survives Angular's whitespace stripping, so the heading reads as two phrases. -->
+            <h1 id="hero-title">
+              <span class="title-index">PTAHCODE / YOUR AI DEV TEAM</span>{{ ' ' }}<span data-title-beat>Free and open source.</span>
+            </h1>
             <p class="title-lead">
               PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine.
               Bring any model — open-weight or frontier — and keep your code and keys with you.

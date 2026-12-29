@@ -110,6 +110,16 @@ function decodePrefix(buffer: Buffer, bytesRead: number): string {
   return text.startsWith(UTF8_BOM) ? text.slice(UTF8_BOM.length) : text;
 }
 
+/** Closed or cut off; the session index can hold it with or without line breaks. */
+const HOST_REMINDER =
+  /\s*<system-reminder>[\s\S]*?(?:<\/system-reminder>|$)/g;
+
+/** A session name from the first prompt, without what the host added for the model. */
+function promptTitle(prompt: string): string {
+  const text = prompt.replace(HOST_REMINDER, '').trim();
+  return text.substring(0, 50).trim() + (text.length > 50 ? '...' : '');
+}
+
 /**
  * Split a byte-bounded file prefix into the JSONL records that are certainly
  * complete, dropping a trailing record that the byte bound cut in half.
@@ -634,10 +644,7 @@ export class SessionImporterService {
           const rawName =
             entry.customTitle ||
             entry.summary ||
-            (entry.firstPrompt
-              ? entry.firstPrompt.substring(0, 50).trim() +
-                (entry.firstPrompt.length > 50 ? '...' : '')
-              : null);
+            (entry.firstPrompt ? promptTitle(entry.firstPrompt) : null);
           const name =
             rawName && rawName.trim()
               ? rawName.trim()
@@ -896,10 +903,7 @@ export class SessionImporterService {
         }
         if (msg.type === 'user' && !sessionName) {
           const text = this.extractUserMessageText(msg);
-          if (text) {
-            sessionName = text.substring(0, 50).trim();
-            if (text.length > 50) sessionName += '...';
-          }
+          if (text) sessionName = promptTitle(text);
         }
         if (sessionId && sessionName) break;
       }

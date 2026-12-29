@@ -346,6 +346,7 @@ describe.each([
     const firstCall = callSpawn(ptahAPI, {
       task: 'Implement fix',
       cli: 'codex',
+      pinReason: 'test named-lane limit lookup',
     });
     await jest.advanceTimersByTimeAsync(SPAWN_GATE_WAIT_MS);
     const firstReply = await firstCall;
@@ -369,6 +370,7 @@ describe.each([
     const secondReply = await callSpawn(ptahAPI, {
       task: 'Implement a second fix',
       cli: 'codex',
+      pinReason: 'test named-lane limit lookup',
     });
     expect(secondReply.isError).toBe(true);
     expect(secondReply.text).toContain('agent_spawn refused:');

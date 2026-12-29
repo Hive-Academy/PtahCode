@@ -1,19 +1,9 @@
 /**
  * The type-check worker's program text, carried as a string.
  *
- * **Why a string and not a `.ts` file.** This worker is started with
- * `new Worker(source, { eval: true })`, so there is nothing to resolve on disk
- * and nothing to bundle. The alternative — a real entry file — would need a new
- * esbuild target in EVERY host that binds `ptah_get_diagnostics`
- * (`apps/ptah-electron`, `apps/ptah-cli`) plus a host-implemented factory port
- * to hand the lib the emitted path, which is exactly the shape
- * `IEmbedderWorkerProcessFactory` has in `memory-curator`. That price is worth
- * paying for the embedder, which loads a native ONNX runtime and must survive
- * `abort()`; it is not worth paying for a pure-JS compiler pass whose only
- * requirement is "not on the host thread". An eval worker needs no build
- * target, no packaging asset, no factory port and no host wiring, and it
- * behaves identically under Jest (CJS), the Electron ESM bundle and the CLI
- * ESM bundle.
+ * Node hosts eval the program in a worker thread without a separate build
+ * target. Electron's utility process entry binds the same body to its port
+ * so both hosts use identical compiler, containment and reporting logic.
  *
  * **The trade this makes.** The body below is not type-checked or linted. It is
  * covered instead by `type-script-diagnostics-provider.spec.ts`, which drives
@@ -110,11 +100,9 @@ function isWithinRoot(normRoot, normFile, platform) {
 }
 `;
 
-export const TS_DIAGNOSTICS_WORKER_SOURCE =
+export const TS_DIAGNOSTICS_BODY =
   String.raw`
 'use strict';
-
-const { parentPort, workerData } = require('node:worker_threads');
 const nodePath = require('node:path');
 const nodeFs = require('node:fs');
 
@@ -291,3 +279,9 @@ parentPort.on('message', function (message) {
   }
 });
 `;
+
+export const TS_DIAGNOSTICS_WORKER_SOURCE =
+  String.raw`
+'use strict';
+const { parentPort, workerData } = require('node:worker_threads');
+` + TS_DIAGNOSTICS_BODY;

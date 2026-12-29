@@ -18,6 +18,12 @@ import type {
   NextTurnReminder,
   NextTurnReminderQueue,
 } from './next-turn-reminder.queue';
+import { buildKnowledgePromptBlock } from './knowledge-injection-gate';
+import type { KnowledgePromptInjector } from './knowledge-prompt-injector';
+import {
+  KNOWLEDGE_CONTRACT_TOKENS,
+  type IKnowledgeDecisionResolver,
+} from '@ptah-extension/knowledge-contracts';
 
 /**
  * Upper bound for the pending-handoff pointer of one prompt. It backs the
@@ -65,6 +71,22 @@ export class UserPromptSubmitHookHandler {
       NextTurnReminderQueue,
       'takeEntry' | 'allows'
     >,
+    /**
+     * The chat seam of knowledge injection (TASK_2026_2577): the user answering
+     * a wizard decision page in their own words. BOTH are needed or the seam is
+     * off, for the reason given on the `PreToolUse` gate. The SAME injector
+     * instance serves all three seams, which is what makes U13a's
+     * per-session per-decision-area de-duplication hold across them.
+     */
+    @inject(SDK_TOKENS.SDK_KNOWLEDGE_PROMPT_INJECTOR, { isOptional: true })
+    private readonly knowledgePromptInjector?: Pick<
+      KnowledgePromptInjector,
+      'buildBlock'
+    >,
+    @inject(KNOWLEDGE_CONTRACT_TOKENS.KNOWLEDGE_DECISION_RESOLVER, {
+      isOptional: true,
+    })
+    private readonly knowledgeDecisions?: IKnowledgeDecisionResolver,
   ) {}
 
   createHooks(
@@ -120,7 +142,17 @@ export class UserPromptSubmitHookHandler {
               const surface = ptahUiHint
                 ? surfaceHookGuidance(input.prompt)
                 : null;
-              const additionalContext = [pointer, reminder, surface]
+              // A FOURTH element of the same join, deliberately: the knowledge
+              // block injects through this return value, never through
+              // `callbackRegistry.notifyAll`, whose callbacks return nothing.
+              // It also sits outside the `ptahUiHint` gate, which covers only
+              // `surface`.
+              const knowledge = await this.knowledgeBlock(
+                input.prompt,
+                resolvedSessionId,
+                resolveHookCwd(input.cwd, cwd),
+              );
+              const additionalContext = [pointer, reminder, surface, knowledge]
                 .filter(Boolean)
                 .join('\n\n');
               return additionalContext
@@ -137,6 +169,38 @@ export class UserPromptSubmitHookHandler {
         },
       ],
     };
+  }
+
+  /**
+   * The knowledge block for this prompt, or `''` when the seam is off, the
+   * prompt is not at a decision step, or nothing relevant was found.
+   *
+   * Never throws: a prompt must reach the model whatever retrieval did.
+   */
+  private async knowledgeBlock(
+    prompt: string,
+    sessionId: string | null,
+    workspaceRoot: string | null,
+  ): Promise<string> {
+    if (!this.knowledgePromptInjector || !this.knowledgeDecisions) return '';
+    return buildKnowledgePromptBlock(
+      this.knowledgePromptInjector,
+      this.knowledgeDecisions,
+      {
+        prompt,
+        sessionId,
+        workspaceRoot,
+        onError: (error: unknown) =>
+          // No degradation-audit marker here on purpose: this is the REPORTING
+          // half, not the catch. `buildKnowledgePromptBlock` owns the catch and
+          // carries the marker; a second one here attaches to nothing and the
+          // audit calls it orphaned, correctly.
+          this.logger.warn(
+            '[UserPromptSubmitHookHandler] Knowledge injection failed, skipping',
+            { errorType: callbackErrorType(error) },
+          ),
+      },
+    );
   }
 
   /** Notify the registered prompt callbacks; never throws. */

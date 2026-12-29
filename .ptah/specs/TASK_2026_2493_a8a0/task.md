@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2493_a8a0
-status: in_review
+status: done
 type: BUGFIX
 title: Fix Command Center orchestrator pane double scrollbar
 depends_on: []

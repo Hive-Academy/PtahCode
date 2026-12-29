@@ -9,7 +9,7 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { LucideAngularModule, Shield, Zap, ZapOff } from 'lucide-angular';
-import { AutopilotStateService } from '@ptah-extension/core';
+import { AutopilotStateService, VSCodeService } from '@ptah-extension/core';
 import { type PermissionLevel, type SessionId } from '@ptah-extension/shared';
 import { NativeDropdownComponent, PtahBadgeDirective } from '@ptah-extension/ui';
 
@@ -57,7 +57,15 @@ let nextApprovalPopoverId = 0;
       </button>
 
       <!-- Dropdown Content -->
-      <div content data-glass-surface="overlay" data-composer-overlay class="w-72 flex flex-col" role="dialog" aria-label="Approval mode settings" [id]="popoverId">
+      <div
+        content
+        data-glass-surface="overlay"
+        data-composer-overlay
+        class="w-72 flex flex-col compact:max-w-[calc(100vw-1rem)] compact:max-h-[75dvh] compact:overflow-y-auto"
+        role="dialog"
+        aria-label="Approval mode settings"
+        [id]="popoverId"
+      >
         <!-- Header -->
         <div class="px-3 py-2 border-b border-base-300 flex items-center gap-2">
           <lucide-angular
@@ -85,13 +93,14 @@ let nextApprovalPopoverId = 0;
               @for (level of permissionLevels; track level.id) {
                 <button
                   [class]="
-                    'flex items-center gap-3 px-3 py-2 rounded-lg text-left transition-all ' +
+                    'flex items-center compact:min-h-11 gap-3 px-3 py-2 rounded-lg text-left transition-all ' +
                     (selectedLevel() === level.id
                       ? level.id === 'yolo'
                         ? 'bg-warning/10 border border-warning/40'
                         : 'bg-primary/10 border border-primary/40'
                       : 'bg-base-300/50 border border-transparent hover:bg-base-300')
                   "
+                  [disabled]="level.id === 'yolo' && isRemoteClient()"
                   (click)="selectLevel(level.id)"
                   type="button"
                 >
@@ -118,6 +127,11 @@ let nextApprovalPopoverId = 0;
               }
             </div>
 
+            @if (isRemoteClient()) {
+              <p class="text-[11px] text-base-content-muted mb-2 px-1">
+                Not available from a remote browser
+              </p>
+            }
             @if (selectedLevel() === 'yolo') {
               <p class="autopilot-warning text-[11px] text-warning mb-2 px-1">
                 Skips all permission prompts — best for trusted tasks.
@@ -137,7 +151,7 @@ let nextApprovalPopoverId = 0;
             }
 
             <button
-              class="btn btn-primary btn-xs w-full gap-1.5"
+              class="btn btn-primary btn-xs w-full gap-1.5 compact:!min-h-11"
               type="button"
               [disabled]="autopilotState.isPending()"
               (click)="enableAutopilot()"
@@ -169,7 +183,7 @@ let nextApprovalPopoverId = 0;
             }
 
             <button
-              class="btn btn-ghost btn-xs w-full gap-1.5"
+              class="btn btn-ghost btn-xs w-full gap-1.5 compact:!min-h-11"
               type="button"
               [disabled]="autopilotState.isPending()"
               (click)="disableAutopilot()"
@@ -199,6 +213,8 @@ let nextApprovalPopoverId = 0;
 export class AutopilotPopoverComponent {
   protected readonly popoverId = `ptah-approval-popover-${++nextApprovalPopoverId}`;
   readonly autopilotState = inject(AutopilotStateService);
+  readonly vscode = inject(VSCodeService);
+  protected readonly isRemoteClient = computed(() => this.vscode.isRemoteClient);
 
   /**
    * SDK session id of the tab this composer belongs to, or null while the tab
@@ -242,7 +258,7 @@ export class AutopilotPopoverComponent {
 
   readonly triggerClasses = computed(
     () =>
-      'approval-chip inline-flex items-center gap-1.5 h-7 px-2 rounded-md text-xs font-medium min-w-0 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] disabled:opacity-50 disabled:pointer-events-none ' +
+      'approval-chip compact:min-h-11 compact:min-w-11 inline-flex items-center gap-1.5 h-7 px-2 rounded-md text-xs font-medium min-w-0 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] disabled:opacity-50 disabled:pointer-events-none ' +
       this.tabInk(),
   );
 
