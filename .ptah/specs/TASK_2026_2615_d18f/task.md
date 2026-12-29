@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2615_d18f
-status: in_review
+status: done
 type: BUGFIX
 title: Fix slow scroll of the review canvas (issue 1787)
 depends_on: []

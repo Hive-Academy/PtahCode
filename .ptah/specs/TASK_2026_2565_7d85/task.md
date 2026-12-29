@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2565_7d85
-status: in_review
+status: done
 type: FEATURE
 title: Live voice for normal chat sessions
 depends_on:

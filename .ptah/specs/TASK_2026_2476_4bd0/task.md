@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2476_4bd0
-status: in_progress
+status: done
 type: BUGFIX
 title: Fix instance model picker to use instance key slot
 depends_on: []

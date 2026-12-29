@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2449_e79d
-status: in_review
+status: done
 type: FEATURE
 title: Redesign the session rail into a two-level parent/child tree
 depends_on: []

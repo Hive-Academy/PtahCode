@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2504_5c0f
-status: in_review
+status: done
 type: BUGFIX
 title: >-
   Fix embedding-model follow-ups: folder-path-reuse consent, re-embed UI text,

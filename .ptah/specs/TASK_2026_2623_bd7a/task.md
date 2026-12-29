@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2623_bd7a
-status: in_review
+status: done
 type: BUGFIX
 title: Redact compound credential names such as secretKey and dbPass
 depends_on: []

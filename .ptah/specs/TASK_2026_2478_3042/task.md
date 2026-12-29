@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2478_3042
-status: backlog
+status: cancelled
 type: FEATURE
 title: "Give Codex (API) its own account home, independent of the ChatGPT home"
 depends_on: []
@@ -17,3 +17,5 @@ relates_to:
 Bind the Codex API key to a named codex-api account route instead of the ambient Codex home, so the Codex subscription and the Codex API key work at the same time
 
 Full context, plan and discussion live in [./context.md](./context.md).
+
+Status note (2026-12-29): cancelled because the goal is met by a different design: a codex-api lane with the key in the secure store (PR #1932). Multi-account Codex homes stay in issue #1733.

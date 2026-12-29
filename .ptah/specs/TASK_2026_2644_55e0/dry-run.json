@@ -1,0 +1,2263 @@
+{
+ "creates": [
+  {
+   "marker": "TASK_2026_1010_ab69",
+   "kind": "task",
+   "title": "Timers adoption batches (family T, step 5)",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nComplete the remaining session-list time formatting migration.\n\n## What is left\nUse shared relative-time formatting for recent sessions while preserving calendar labels, invalid dates and future timestamps.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #1146; PR #1149; PR #1150; PR #1155; PR #1161.\n\n---\nPtah task: TASK_2026_1010_ab69\n"
+  },
+  {
+   "marker": "TASK_2026_155",
+   "kind": "task",
+   "title": "Add a /goal workflow: a session completion condition with a Stop-hook evaluator loop",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nReview the proposed architecture and implement /goal with persistent session state, a Stop evaluator and visible status and clear controls.\n\n## What is left\nWhole feature: session completion condition, Stop-hook evaluator loop, SQLite persistence, goal RPC namespace, active-goal indicator.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: git grep for a /goal command, goal RPC namespace or goal evaluator in libs and apps: no implementation; context.md states the 2026-07-14 architecture was never approved.\n\n---\nPtah task: TASK_2026_155\n"
+  },
+  {
+   "marker": "TASK_2026_2299_p11",
+   "kind": "task",
+   "title": "OpenCode as a main-chat provider and lane over ACP (program P11a-c)",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nOpenCode is not yet a main-chat provider on the shared provider-session path. The task needs its transport corrected to the HTTP server approach and a live CLI to verify against.\n\n## What is left\nTitle says ACP, but the program decision D5 uses the native 'opencode serve' HTTP+SSE transport with a new opencode-runtime lib, not ACP. Copilot and Kimi are now admitted profiles, so follow that composition pattern. Still blocked on recording the OpenCode server API against an installed CLI.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-electron/src/di/provider-session-composition.ts:131; libs/shared/src/lib/types/provider-session-profile.types.ts:16.\n\n---\nPtah task: TASK_2026_2299_p11\n"
+  },
+  {
+   "marker": "TASK_2026_2300_p12",
+   "kind": "task",
+   "title": "Provider-session consolidation across agy, Grok and OpenCode (program P12)",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nConsolidation of provider-session providers is waiting for the Grok and OpenCode chat tasks. Scope should now include Copilot and Kimi.\n\n## What is left\nScope now covers five admitted or planned profiles (antigravity, copilot, kimi, plus grok and opencode), not three. Still blocked on the Grok (P10) and OpenCode (P11) tasks. Any removal of an old path needs user approval.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-electron/src/di/provider-session-composition.ts:131.\n\n---\nPtah task: TASK_2026_2300_p12\n"
+  },
+  {
+   "marker": "TASK_2026_2305_p10",
+   "kind": "task",
+   "title": "Grok as a main-chat provider over ACP (program P10)",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nExtend Grok ACP support to main chat with model and permission controls, authentication status, Ptah tools and persistent per-turn costs.\n\n## What is left\nGrok is a valid profile id in libs/shared but is not in ELECTRON_PROVIDER_SESSION_PROFILES or PROFILE_TABLE, so Grok main chat over the provider-session path is not wired. Grok is only a CLI lane (grok-cli.adapter.ts). Task notes live test needs the Grok CLI and xAI auth.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-electron/src/di/provider-session-composition.ts:131; commit e314aecb1c.\n\n---\nPtah task: TASK_2026_2305_p10\n"
+  },
+  {
+   "marker": "TASK_2026_2307_glmcode",
+   "kind": "task",
+   "title": "Rebuild Z.AI as a GLM coding-plan integration (like Kimi Code)",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nAdd GLM coding-plan authentication, live plan models and subscription accounting. Update the integration plan to reflect the current provider architecture.\n\n## What is left\nVerify supported GLM plan endpoints and authentication first. Specify credential storage and the transport required by GLM, including any local proxy, independently of the retired Kimi proxy. Replace the Z.AI entry with live coding-plan models and flat pricing.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/shared/src/lib/providers/provider-registry.ts:237-257.\n\n---\nPtah task: TASK_2026_2307_glmcode\n"
+  },
+  {
+   "marker": "TASK_2026_2308_provswitch",
+   "kind": "task",
+   "title": "Continuing a chat after a main-agent switch sends the new provider's model",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nProtect continuing sessions from incompatible model fallback after switching providers.\n\n## What is left\nCover missing session models and mismatched overrides. Validate against the session provider or omit the change while preserving explicit provider transfers.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: libs/frontend/chat-state/src/lib/tab-session-settings.ts:42; libs/frontend/chat/src/lib/services/message-sender.service.ts:672; libs/backend/rpc-handlers/src/lib/chat/session/live-turn-settings.ts:75; commit c4776beca9.\n\n---\nPtah task: TASK_2026_2308_provswitch\n"
+  },
+  {
+   "marker": "TASK_2026_2332_5b4f",
+   "kind": "task",
+   "title": "Raise Ptah MCP tool adoption in chat agents and CLI lanes",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRefresh committed agent guidance and use existing reporting to measure tool adoption in matched live lane runs.\n\n## What is left\nRegenerate role tooling blocks from the current renderer and check parity. Reuse the share report and lane summaries, identify any missing metrics and record paired before/after probes with build IDs, fallback counts and error rates.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #1522; commit 22dc7b34e2; libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/nav/grep.ts:504; libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/__snapshots__/effective-tool-list.spec.ts.snap:29; .ptah/specs/TASK_2026_2332_5b4f/measure/after-run.md (state: not run).\n\n---\nPtah task: TASK_2026_2332_5b4f\n"
+  },
+  {
+   "marker": "TASK_2026_2386_774c",
+   "kind": "task",
+   "title": "Feed harvested tasks into memory and lane-routing scores",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nConnect harvested findings to memory and review verdicts to lane scoring. Verify that local history reaches routing within the deadline.\n\n## What is left\nUse an available migration version for bounded per-feed retries. Persist ownership with memory writes and apply versioned review evidence idempotently. Reproduce Gate 0.1 timeouts against current route preparation before changing the deadline.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: PR #1626; libs/backend/lane-routing/src/lib/matrix/capability-matrix.store.ts:73.\n\n---\nPtah task: TASK_2026_2386_774c\n"
+  },
+  {
+   "marker": "TASK_2026_2387_2ffa",
+   "kind": "task",
+   "title": "Close out no-session tasks, backfill and show harvest results",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nComplete sessionless task association and backfill, then extend harvest reporting and executor scorecards.\n\n## What is left\nResolve unique PRs and count ambiguous or missing links without closing those tasks. Add resumable backfill, separate declared CLI skills from observed use and extend existing summaries for partial and rejected runs and executor breakdowns.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #1626; libs/frontend/skill-synthesis-ui/src/lib/services/skill-synthesis-state.service.ts:23; libs/backend/task-end-hook/src/lib/close-out/task-close-out.service.ts:95.\n\n---\nPtah task: TASK_2026_2387_2ffa\n"
+  },
+  {
+   "marker": "TASK_2026_2437_f18f",
+   "kind": "task",
+   "title": "Defer only the stale chain, not the whole batch, in retirement apply",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nLeave independent retirements intact and distinguish dependency deferrals from edited rows.\n\n## What is left\nThe stale-predecessor deferral still moves every applied row to skipped with reason 'changed-since-preview' (result.applied.splice(0)), not only the stale chain.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/task-specs/src/lib/hygiene/task-hygiene-batch.service.ts:652-664.\n\n---\nPtah task: TASK_2026_2437_f18f\n"
+  },
+  {
+   "marker": "TASK_2026_2440_1cb2",
+   "kind": "task",
+   "title": "Narrow hygiene retirement deferral to the affected chain",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nKeep independent retirements eligible and report dependent skips separately in the UI and specs.\n\n## What is left\nAll five acceptance criteria: narrow deferral to the affected chain, dedicated skip reason, UI text, specs.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/task-specs/src/lib/hygiene/task-hygiene-batch.service.ts:659-664 still splices every applied row to skipped; git grep deferred-predecessor: 0 hits.\n\n---\nPtah task: TASK_2026_2440_1cb2\n"
+  },
+  {
+   "marker": "TASK_2026_2456_c97d",
+   "kind": "task",
+   "title": "Show Command Center header as running while owned work runs",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nAlign the session chip and canvas status with owned work in the rail while preserving stopped and error states.\n\n## What is left\nshownSessionStatus returns running only for the root tab statuses streaming, awaiting-background or sleeping; it does not look at owned children or lanes running, and the canvas header still prints that status next to the running-node count.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/command-center/src/lib/components/command-center-turn-status.ts:15-28; libs/frontend/command-center/src/lib/components/command-center-page.component.html:149.\n\n---\nPtah task: TASK_2026_2456_c97d\n"
+  },
+  {
+   "marker": "TASK_2026_2458_c54c",
+   "kind": "task",
+   "title": "Remote browser access to Ptah over Tailscale (program)",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nFinish remote access management around the existing pairing model.\n\n## What is left\nReview remaining device visibility, revocation, lifetime and port settings under the single-client policy. Reconcile the proposed standalone tab with the existing Advanced section.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #1792; PR #1830; PR #1916; PR #1918 (integration merged to main); libs/backend/remote-access/src/lib/ws/remote-client-hub.ts.\n\n---\nPtah task: TASK_2026_2458_c54c\n"
+  },
+  {
+   "marker": "TASK_2026_246",
+   "kind": "task",
+   "title": "Humanize agent-generation: split its god files behind an unchanged facade",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRefactor the remaining agent-generation services behind their existing interfaces.\n\n## What is left\nRemove mirror work from this library plan. Prioritize shared stream conversion, smaller generation and wizard services, and filesystem abstraction for remaining direct reads.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: commit 9ecfe8ddb; libs/backend/agent-generation/src/lib/services/content-generation.service.ts:1032; libs/backend/agent-generation/src/lib/services/wizard/multi-phase-analysis.service.ts:1618; commit 2a70b716d8.\n\n---\nPtah task: TASK_2026_246\n"
+  },
+  {
+   "marker": "TASK_2026_2475_6884",
+   "kind": "task",
+   "title": "Run heavy credential test on Ptah Dev Electron instance",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nComplete the provider connection checks on a current Electron development build, including independent Codex API and subscription use.\n\n## What is left\nRefresh the matrix on current main with user-entered credentials for named Claude, a second Codex account and Antigravity CLI. Verify Codex API use preserves subscription access. With user approval, record removal, refusal, re-entry, restart and redaction results.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. Open pull request: #1861. \nEvidence: .ptah/specs/TASK_2026_2475_6884/credential-test-report.md:1-12; PR #1825; PR #1827.\n\n---\nPtah task: TASK_2026_2475_6884\n"
+  },
+  {
+   "marker": "TASK_2026_2490_307f",
+   "kind": "task",
+   "title": "Fix automatic handoff edge cases left open on PR #1831",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nReconcile advisories with the queried tab, recover terminal withdrawal states, wait for budget data and clean up late acknowledgements after stop.\n\n## What is left\nAll four findings still apply at HEAD: queued-list owner only taken from an explicit tabId on the snapshot; queued phase ignores undefined receipts so a lost withdrawal ack is not recovered; a missing budget snapshot makes the advisory ineligible and withdraws it; no late-ack removal for a stopped entry seen.\n\n## Status\nChecked against the main branch on 2026-12-28: open. Open pull request: #1890. \nEvidence: libs/frontend/chat/src/lib/services/chat-store/follow-up-queue.service.ts:696; libs/frontend/chat/src/lib/services/chat-store/follow-up-queue.service.ts:728; libs/frontend/chat/src/lib/services/chat-store/follow-up-queue.service.ts:821.\n\n---\nPtah task: TASK_2026_2490_307f\n"
+  },
+  {
+   "marker": "TASK_2026_2539_59dd",
+   "kind": "task",
+   "title": "Fix the plan-limit dials disclosure accessibility defects",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nComplete keyboard dismissal and accessible controls for plan-limit details.\n\n## What is left\nClose open details on Escape and restore focus. Associate each interactive gauge with its panel or use a single disclosure, and cover keyboard behavior and persistent targets.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/inspector-limits-dials.component.ts:112,140 (aria-controls now targets an always-present [hidden] panel); commit 604aa7cf12; no Escape handler in inspector-limits-dials.component.ts or its spec.\n\n---\nPtah task: TASK_2026_2539_59dd\n"
+  },
+  {
+   "marker": "TASK_2026_2544_9f40",
+   "kind": "task",
+   "title": "Build a gated training-data pipeline from local agent history",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nComplete validation and independent sample review for approved routing records. Keep restricted history outside the training set.\n\n## What is left\nUse the existing routing exporter and approved run and pull records. Verify scrub, leakage and split checks, define tool-contract checks for any approved tool data, and document a random sample audit by reviewers from multiple vendors. Defer restricted history until approved.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #1951; scripts/export-learning-set.ts:135; scripts/learning-set/build-rows.ts:435; .ptah/specs/TASK_2026_2544_9f40/learning-set-contract.md:92; .ptah/specs/TASK_2026_2544_9f40/learning-set-contract.md:144.\n\n---\nPtah task: TASK_2026_2544_9f40\n"
+  },
+  {
+   "marker": "TASK_2026_2545_2224",
+   "kind": "task",
+   "title": "Cap child session reports in code and finish stale-signal follow-ups",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nFinish child report limits, bounded stop handling and stale delivery follow-ups.\n\n## What is left\nBuild on #1956. Bound and deduplicate busy stops, distinguish stopping in send and status, enforce an optional report cap and handle unresolved lane stops. Recheck remaining delivery, adapter, noise and restart gaps without repeating completed handoff fixes.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/cli-agent-runtime/src/lib/session-children/session-spawner.service.ts:2360 (send still answers session-ended when runtime.stopping); no maxReports anywhere under libs/ or apps/; unresolvedLaneStops still at session-spawner.service.ts:524,4873-4892; PR #1942 CLOSED; PR issue 1956 merged the signal fix and added this task folder.\n\n---\nPtah task: TASK_2026_2545_2224\n"
+  },
+  {
+   "marker": "TASK_2026_2552_43f9",
+   "kind": "task",
+   "title": "Show usage and cost for API-key providers in Analytics and the stats sidebar",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nExtend API-key attribution and consistent period totals across Analytics and chat statistics. Preserve subscription behavior and distinguish unknown prices from zero spend.\n\n## What is left\nPer-provider spend and token attribution and display for all API-key providers in Analytics and the stats sidebar (acceptance criteria 1-9).\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.ts:82-87 (ownerKey only for gemini-api); libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.ts:1162 (needsSpend unchanged); PR #1947 only added the task folder.\n\nRelated: #1977\n\n---\nPtah task: TASK_2026_2552_43f9\n"
+  },
+  {
+   "marker": "TASK_2026_2568_0f6e",
+   "kind": "task",
+   "title": "Wire spawn-time skill list into lane-completion F3 (skills_delivered)",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nCarry spawn-time skill delivery through process state into lane outcomes, keeping it distinct from later skill usage.\n\n## What is left\nColumns and schema exist but the spawn-time skill list is not threaded into AgentProcessInfo or lane-completion-outcome.ts; skills_delivered and skill_delivery are still recorded as null.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/shared/src/lib/types/lane-outcome.types.ts:237; libs/backend/lane-outcomes/src/lib/lane-outcome.schema.ts:205; PR #1958.\n\n---\nPtah task: TASK_2026_2568_0f6e\n"
+  },
+  {
+   "marker": "TASK_2026_2571_19f7",
+   "kind": "task",
+   "title": "Follow up on PR A review-deferred precision and race-condition gaps",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nUpdate the deferred precision and concurrency work to cover the current recorder and change tracker.\n\n## What is left\nReuse per-turn runtime timing for rework and verify cold-resume phase attribution. Separate cleanup from enrichment and cover drain admission, late facts and forced stops. Test clock boundaries, timestamp selection and remaining index and path cases after PR #1990.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: no turnStartedAt in libs/backend/lane-outcomes/src (git grep); libs/backend/lane-outcomes/src/lib/worktree-change-tracker.ts has no injectable clock; libs/backend/task-end-hook/src/lib/close-out/task-close-out.service.ts:226-229 still uses drainLaneCaptures without an admission-aware drain; PR #1964 only added the task folder.\n\n---\nPtah task: TASK_2026_2571_19f7\n"
+  },
+  {
+   "marker": "TASK_2026_2604_e0c2",
+   "kind": "task",
+   "title": "Add delegate-first mode for child sessions and chats",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nComplete delegate-first rollout with chat controls and delegation metrics.\n\n## What is left\nExtend the existing gate with child default-on migration, chat opt-in, a per-chat Hands-on override and direct versus delegated work metrics.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #2008; libs/backend/agent-sdk/src/lib/delegate-first/delegate-first.service.ts:548; .ptah/specs/TASK_2026_2604_e0c2/decisions.md:16.\n\n---\nPtah task: TASK_2026_2604_e0c2\n"
+  },
+  {
+   "marker": "TASK_2026_269",
+   "kind": "task",
+   "title": "Regenerate registry.md from the task-index watcher, not only from an RPC",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRegenerate the registry after coalesced carrier changes and prevent self-triggered writes.\n\n## What is left\nThe task-index watcher still only ignores registry.md writes; the only writer is the tasks:generateRegistry RPC. Nothing regenerates the registry from the watcher.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/task-specs/src/lib/task-index.service.ts:190; libs/backend/rpc-handlers/src/lib/handlers/tasks-rpc.handlers.ts:1657; .ptah/specs/registry.md (last content change 2026-08-16).\n\n---\nPtah task: TASK_2026_269\n"
+  },
+  {
+   "marker": "TASK_2026_274",
+   "kind": "task",
+   "title": "Merge the two subprocess probes into one spawnAndCapture utility in platform-core",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nTwo subprocess probes still duplicate capture-with-timeout logic. A shared utility is still possible, but the scope must account for the richer CLI spawn helper.\n\n## What is left\nBoth probes still exist and no spawnAndCapture exists. spawnCli has since gained a worker-thread spawner, Windows job policy and orphan cleanup, so share only the version-probe capture with timeout, or decide that the two probes should stay separate.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/workspace-intelligence/src/project-analysis/toolchain-probe.ts:115; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts:592.\n\n---\nPtah task: TASK_2026_274\n"
+  },
+  {
+   "marker": "TASK_2026_275",
+   "kind": "task",
+   "title": "Extract an injectable store from external-marketplaces.component.ts",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nExtract marketplace orchestration into a testable store and preserve the two-step consent flow.\n\n## What is left\nExtract the state and RPC calls, keep rendering and event forwarding in the component and preserve the two-call consent flow.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/marketplace/src/lib/external-marketplaces.component.ts:596; libs/frontend/marketplace/src/lib/external-marketplaces.component.ts:667.\n\n---\nPtah task: TASK_2026_275\n"
+  },
+  {
+   "marker": "TASK_2026_281",
+   "kind": "task",
+   "title": "Close the remaining harness preflight gaps and split harness-rpc.handlers.ts",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRootless cron jobs still run from the process working directory without a harness preflight, and resumed sessions need a verified preflight or a documented exception. The marketplace add/remove propagation choice needs a spec, and the harness RPC handler (about 1,650 lines) still has to be split below the 700-line ceiling.\n\n## What is left\nSame four items with refreshed numbers: harness-rpc.handlers.ts is now about 1,650 lines (ceiling 700); job-runner still uses job.workspaceRoot ?? process.cwd() with no harness preflight; the resume path needs a spec or an unsupported note, since the preflight runs from the query executor; marketplace add/remove propagation still needs a pinning spec.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts:1816; libs/backend/cron-scheduler/src/lib/job-runner.ts:661; libs/backend/rpc-handlers/src/lib/handlers/harness-rpc.handlers.ts:1651; libs/backend/rpc-handlers/src/lib/handlers/plugin-rpc.handlers.spec.ts:593.\n\n---\nPtah task: TASK_2026_281\n"
+  },
+  {
+   "marker": "TASK_2026_292",
+   "kind": "task",
+   "title": "Show whether a tracked CLI agent can accept another turn in ptah_agent_status",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nExpose next-turn availability in agent status using current message delivery capabilities.\n\n## What is left\nDerive guidance from live state and adapter capabilities. Distinguish immediate delivery, queueing, waiting and finished sessions, and suggest resume only when supported and recoverable.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-response-formatter.ts:1944; libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/mcp-response-formatter.ts:1977.\n\n---\nPtah task: TASK_2026_292\n"
+  },
+  {
+   "marker": "TASK_2026_300",
+   "kind": "task",
+   "title": "Enrich the markdown renderer: bare file references and fenced-diff upgrades",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nLink bare path and line references in prose and style diff fences in the full preset only.\n\n## What is left\nBare path:line references in prose and fenced diff styling are not present in libs/frontend/markdown. Markdown links to files are already clickable (file-link-target.ts).\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/markdown/src/lib/marked-extensions.ts; libs/frontend/markdown/src/lib/markdown-file-links.ts.\n\n---\nPtah task: TASK_2026_300\n"
+  },
+  {
+   "marker": "TASK_2026_302",
+   "kind": "task",
+   "title": "Make DI phase registration importable under Jest",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nIsolate import-time dependencies as needed so both diagnostics specs can invoke production registration and verify the override behavior.\n\n## What is left\nIsolate heavy import dependencies and replace source-text assertions with calls to production registration functions in both hosts.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-electron/src/di/phase-2-diagnostics-override.spec.ts:206; libs/backend/cli-engine/src/lib/container-diagnostics-override.spec.ts:223.\n\n---\nPtah task: TASK_2026_302\n"
+  },
+  {
+   "marker": "TASK_2026_338",
+   "kind": "task",
+   "title": "Stop CodeExecutionMCP on Electron shutdown and serialize its start and stop",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nThe Electron quit chain does not stop the code-execution MCP HTTP server, and its start and stop are not serialized. The goal still stands, but the config-file cleanup part of the old text no longer applies.\n\n## What is left\nAwait CodeExecutionMCP.disposeAsync() in the Electron quit chain under a bounded budget (main.ts disposeMcpGateway only disposes the gateway, not the HTTP server). Drop the .mcp.json cleanup claim: the server no longer writes a config file. Serialize start() and stop() so overlapping calls cannot corrupt server and port.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-electron/src/activation/shutdown.ts:886; libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-http/http-mcp-server.service.ts:426; libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-http/http-mcp-server.service.ts:439; libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-http/http-mcp-server.service.ts:547.\n\n---\nPtah task: TASK_2026_338\n"
+  },
+  {
+   "marker": "TASK_2026_339",
+   "kind": "task",
+   "title": "Register MCP for subagents on the two resume paths that only assume it",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nHave both activation paths register MCP or explicitly report unavailable. Remove the optimistic default and cover registration failures.\n\n## What is left\nDecide register-or-report for chat:resume activate and ensureSessionActiveForRewind, then drop the optimistic default.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts:4904 (mcpRegisteredForSubagents = true default); libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts:4217 (rewind path passes true, never registers); libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts:3802 (chat:resume activate path, no registration).\n\n---\nPtah task: TASK_2026_339\n"
+  },
+  {
+   "marker": "TASK_2026_355",
+   "kind": "task",
+   "title": "Repair the remaining CP1252-mojibake em dashes in 8 .ts files and add a guard",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRepair corrupted punctuation across tracked TypeScript sources and guard against regressions.\n\n## What is left\nRescan tracked TypeScript files, repair accidental sequences and preserve intentional sanitizer cases using explicit escapes. Add a repository guard for the offending byte sequence.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: libs/backend/rpc-handlers/src/lib/handlers/tasks-rpc.schema.ts:44; libs/backend/auth-providers/src/lib/translation/translation-proxy-base.spec.ts:2; libs/backend/rpc-handlers/src/lib/utils/mask-key-hint.spec.ts:19.\n\n---\nPtah task: TASK_2026_355\n"
+  },
+  {
+   "marker": "TASK_2026_358",
+   "kind": "task",
+   "title": "Build a Ptah-owned resumable fleet runner with SQLite run state and a content-hash stage cache",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nPersist fleet runs and stage results in SQLite, reuse completed stages by content hash and expose dispatch, resume and stage controls on the Tasks board.\n\n## What is left\nAll of it: SQLite run and stage tables, content-hash stage keys, crash-safe resume, lane dispatch, Tasks-board surface.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: No run or stage tables, migration or runner service found by git grep in libs/ and apps/ (stageKey, fleet_runs, workflow_run); PR #917 only names the task and is the tasks UI revamp.\n\n---\nPtah task: TASK_2026_358\n"
+  },
+  {
+   "marker": "TASK_2026_369",
+   "kind": "task",
+   "title": "Render the SDK fallback content block as a per-message model-switch chip",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nCarry the original and replacement model names through the stream and show a model-switch chip on the affected message.\n\n## What is left\nModel the fallback content block, emit a model_fallback stream event and render a per-message model-switch chip.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: git grep for FallbackBlock, isFallbackBlock and model_fallback finds nothing at HEAD.\n\n---\nPtah task: TASK_2026_369\n"
+  },
+  {
+   "marker": "TASK_2026_386",
+   "kind": "task",
+   "title": "Finish the git review surface: create-PR and merge actions for a task worktree",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nThe git review surface is mostly shipped, but a task branch still has no create-PR or merge action; the PR panel only shows status. That remaining work is what is open.\n\n## What is left\nOnly add create-PR and merge actions on top of the existing git:prStatus panel (no git RPC creates a PR or merges today). The rest of the surface (dock, review canvas, spot editor, conflict banner, task worktree view) is on main, so drop the broad re-verification and keep only gaps that a short acceptance walk finds.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #477; PR #630; libs/frontend/git-ui/src/lib/task/task-pr-panel.component.ts:197; libs/frontend/git-ui/src/lib/spot-editor/spot-editor.component.ts:375.\n\n---\nPtah task: TASK_2026_386\n"
+  },
+  {
+   "marker": "TASK_2026_388",
+   "kind": "task",
+   "title": "Add private chat sessions on their own provider through an isolated session runtime",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nComplete isolated provider sessions using the existing runtime routing and persisted provider identity.\n\n## What is left\nMap current runtime and restore behavior against the isolation requirements. Complete missing profile leases, explicit selection, tab identity and reset isolation, and verify restart behavior.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: git grep for SessionExecutionConfig, executionConfig and PrivateRuntime finds no code at HEAD; PR #465 only filed the plan documents.\n\n---\nPtah task: TASK_2026_388\n"
+  },
+  {
+   "marker": "TASK_2026_407",
+   "kind": "task",
+   "title": "Investigate duplicated assistant responses in chat UI",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nCheck for partial repetition of a workflow announcement in live and resumed Electron chat. Correlate message IDs and rendered output before recommending any fix.\n\n## What is left\nInvestigation never ran. The streaming path was rebuilt since the report and no reproduction exists; per the task, cancel as obsolete if it does not reproduce on current main.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/chat-streaming/src/lib/streaming-handler.service.ts:95 (EventDeduplicationService exists); 63 commits to libs/frontend/chat-streaming since 2026-11-07.\n\n---\nPtah task: TASK_2026_407\n"
+  },
+  {
+   "marker": "TASK_2026_415",
+   "kind": "task",
+   "title": "Single-flight the boot readiness pull and make the harness target reads async",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nFinish asynchronous file handling in the harness targets.\n\n## What is left\nKeep the existing readiness guard. Convert remaining blocking filesystem work in both targets to asynchronous operations and verify startup behavior.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: libs/frontend/core/src/lib/services/boot-status.service.ts:270-275 (pullInFlight single-flight guard); commit 658d953e74; libs/backend/harness-sync/src/lib/targets/workspace-target.ts:502,997 (readFileSync still used); libs/backend/harness-sync/src/lib/targets/claude-target.ts:708 (readFileSync still used).\n\n---\nPtah task: TASK_2026_415\n"
+  },
+  {
+   "marker": "TASK_2026_422_dee6",
+   "kind": "task",
+   "title": "Native uuid stamping picks the oldest unstamped user bubble",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nExclude failed prompts from UUID reconciliation while preserving queue order. Cover a failed send followed by a successful send without a client ID in the echo.\n\n## What is left\nThe no-clientMessageId fallback still stamps the oldest unstamped bubble; no spec covers the failed-send sequence.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/chat-state/src/lib/tab-manager.service.ts:2600-2620 (fallback still findIndex first unstamped user bubble); libs/frontend/chat-streaming/src/lib/streaming-handler.service.ts:188-193 (fallback for echoes without clientMessageId); commit d6882c99ae (id-based acknowledgeUserPrompt covers echoes with a client id).\n\n---\nPtah task: TASK_2026_422_dee6\n"
+  },
+  {
+   "marker": "TASK_2026_424_b6bf",
+   "kind": "task",
+   "title": "Cursor adapter waits for the SDK stream to end before completing",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nMeasure the delay from terminal status to completion in Electron. If the stream stalls, handle terminal events and cover a stream that stays open.\n\n## What is left\nMeasure whether stream() ends after a terminal status; if not, return on that message and add a never-ending-stream spec.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cursor-cli.adapter.ts:517 (for await over run.stream(), returns only when it ends); same file:799 (status message only emits output, never returns).\n\n---\nPtah task: TASK_2026_424_b6bf\n"
+  },
+  {
+   "marker": "TASK_2026_425_b4f3",
+   "kind": "task",
+   "title": "No regression guard for rewind while a prompt boundary is live",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nTrace rewind and fork eligibility during streaming and cover blocked actions or removed and replaced anchors. Change placement logic only for a demonstrated defect.\n\n## What is left\nTrace the rewind and fork gate while a prompt boundary is live and add the regression specs.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/chat-streaming/src/lib/message-finalization.service.spec.ts has boundary specs (lines 712-1024) but none for a boundary whose user message was removed by rewind or fork.\n\n---\nPtah task: TASK_2026_425_b4f3\n"
+  },
+  {
+   "marker": "TASK_2026_428_8f87",
+   "kind": "task",
+   "title": "Give the remaining daisyUI modal dialogs one shared focus trap",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nSeveral dialogs still need keyboard focus containment and restoration.\n\n## What is left\nRecheck class-driven dialogs including update and bulk rebase, adopt a shared modal or focus trap where missing, and cover Tab wrapping and focus return.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/chat/src/lib/update-dialog/update-dialog.component.ts:49; libs/frontend/marketplace/src/lib/harness/harness-repair-dialog.component.ts:129; libs/frontend/memory-curator-ui/src/lib/components/corpus-build-dialog.component.ts:58; libs/frontend/skill-synthesis-ui/src/lib/components/clones/bulk-rebase-confirm.component.ts:45; libs/frontend/skill-synthesis-ui/src/lib/components/clones/skill-clones-view.component.ts:499.\n\n---\nPtah task: TASK_2026_428_8f87\n"
+  },
+  {
+   "marker": "TASK_2026_429_ba4e",
+   "kind": "task",
+   "title": "Make spawned-agent lifecycle reporting honest about not-found and stuck agents",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nCompleted agents are now retained and inactive lanes get an ask and pause notice. Still open: the Agent not found message guesses at causes and advises re-spawning, and adapters that cannot detect completion are not flagged in status output.\n\n## What is left\nRetention and restore are done, and inactivity now raises a lane-inactive ask and pause notice. Remaining: reword the Agent-not-found message so it states only that this host holds no record, drops the guessed causes and the spawn-a-new-agent advice, and state in agent status when an adapter cannot detect completion.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #555; libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts:3124; libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts:6019.\n\n---\nPtah task: TASK_2026_429_ba4e\n"
+  },
+  {
+   "marker": "TASK_2026_436_7729",
+   "kind": "task",
+   "title": "Share Ptah's core system prompt with every CLI lane and add a harness instructions facet",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nDeliver common instructions through each supported CLI and preserve user content when managing instruction sections.\n\n## What is left\nDeliver a CLI-neutral core prompt alongside existing instructions, expose the delivery channel, add reversible managed instruction blocks and verify preservation, mappings and live CLI behavior. Finish the prompt documentation cleanup.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #803; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts:783; libs/backend/harness-sync/src/lib/manifest/harness-manifest.builder.ts:154.\n\n---\nPtah task: TASK_2026_436_7729\n"
+  },
+  {
+   "marker": "TASK_2026_450_8383",
+   "kind": "task",
+   "title": "Stabilize the workspace-watch host AC-7 stress scenario on CI",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nReview recent AC-7 runs under concurrent CI load. Close if stable, or investigate recovery timing and delivery if the timeout recurs.\n\n## What is left\nNot started.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/platform-electron/src/workspace-watch/workspace-watch-host.stress.spec.ts; commits c0670a9e80 and aacf995917 (re-probe, derived timeout, 15 s load margin).\n\n---\nPtah task: TASK_2026_450_8383\n"
+  },
+  {
+   "marker": "TASK_2026_456_b421",
+   "kind": "task",
+   "title": "Stabilize three load-sensitive specs that fail only under parallel runs",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nThree specs time out only under parallel load. The skills.sh spec only had its timeout raised; the causes are not fixed and the flakes were not re-measured.\n\n## What is left\nCause of the three load-sensitive specs not shown fixed (skills.sh spec only raised timeout to 30 s); not re-measured beside a heavy project.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/rpc-handlers/src/lib/skills-sh/skills-sh-source-root.service.spec.ts:170; libs/backend/platform-core/src/file-settings-manager.bench.spec.ts:72; libs/backend/memory-curator/src/lib/triggers/boot-scan-runner.spec.ts:284.\n\n---\nPtah task: TASK_2026_456_b421\n"
+  },
+  {
+   "marker": "TASK_2026_460_0398",
+   "kind": "task",
+   "title": "Stop createChild from resetting createdAt, cost and tokens on an existing record",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nKeep existing creation time, cost and token totals when marking a child session. Cover both creation orders.\n\n## What is left\nMake createChild keep createdAt, cost and tokens of an existing record, with a spec.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/agent-sdk/src/lib/session-metadata-store.ts:3906-3930 (createChild writes fresh createdAt, totalCost 0, tokens 0); libs/backend/agent-sdk/src/lib/session-metadata-store.ts:2629-2760 (_saveInternal merge does not keep createdAt, totalCost, totalTokens).\n\n---\nPtah task: TASK_2026_460_0398\n"
+  },
+  {
+   "marker": "TASK_2026_468_a0e4",
+   "kind": "task",
+   "title": "Finish per-tile perf sampling and re-measure AC 2 on the current perf harness",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nCapture per-tile replay diagnostics and repeat cold, production and warm measurements on an idle machine.\n\n## What is left\nReplace the single first-marker sample with one per tile, review the change and record three cold dev, one production and one warm idle-machine run against AC 2 and AC 11.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #524; apps/ptah-electron-e2e/src/support/perf-page-capture.ts:377; apps/ptah-electron-e2e/src/specs/chat/tile-open-longtask-budget.perf.spec.ts:625.\n\n---\nPtah task: TASK_2026_468_a0e4\n"
+  },
+  {
+   "marker": "TASK_2026_476_a1c9",
+   "kind": "task",
+   "title": "Stop the session-stats path from billing cached tokens at zero",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nMeasure missing cache rates and document whether unpriced cache usage means unknown or free. Test that decision in session statistics.\n\n## What is left\nApply the cache-rate guard in the session-stats path so unpriced cache tokens show cost unavailable.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/shared/src/lib/utils/pricing.utils.ts:404-408 (cache rates default to 0 in calculateMessageCost); libs/backend/agent-sdk/src/lib/helpers/live-session-stats-publisher.ts:553-572 (no pricesCacheTokens guard); libs/backend/agent-sdk/src/lib/session-stats/session-stats-owner.service.ts:272 (no cache-rate guard); pricesCacheTokens is used only in usage-analytics and frontend (commit e8114e0248).\n\n---\nPtah task: TASK_2026_476_a1c9\n"
+  },
+  {
+   "marker": "TASK_2026_501_3e9b",
+   "kind": "task",
+   "title": "Prove the docs and landing deployments after the dependency migration",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nConfirm both sites serve builds containing the dependency migration and record deployment evidence.\n\n## What is left\nCheck the deployed revisions and build logs for both sites. Use the sync workflow for any stale target and verify the served pages.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #1660; commit df046e2497; commit 5dddec2ee5; PR #473; commit cac6912663.\n\n---\nPtah task: TASK_2026_501_3e9b\n"
+  },
+  {
+   "marker": "TASK_2026_503_8f60",
+   "kind": "task",
+   "title": "Smoke test the Electron installer on macOS and Linux",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRecord installer, launch, database, watcher and indexing results for both platforms.\n\n## What is left\nInstall and start the packaged macOS and Linux Electron artifacts once on clean machines, open a workspace, and confirm the SQLite database, file watcher and code indexing work.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: .github/workflows/publish-electron.yml:493 and :569 only run verify-packed-native.js, which loads native modules but does not install or start the app; no macOS or Linux manual smoke record in the task folder or repo docs.\n\n---\nPtah task: TASK_2026_503_8f60\n"
+  },
+  {
+   "marker": "TASK_2026_504_b25e",
+   "kind": "task",
+   "title": "Replace uuid with crypto.randomUUID, then take uuid 14",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRemove the direct uuid dependency while preserving validation and Electron compatibility.\n\n## What is left\nCheck native generation in development and packaged Electron. Migrate current imports including session handoff, replace SDK validation with equivalent behavior and remove the dependency.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: package.json:152 still has \"uuid\": \"^11.1.0\"; git grep \"from 'uuid'\" finds 7 non-spec imports, e.g. libs/shared/src/lib/types/branded.types.ts:7, libs/backend/agent-sdk/src/lib/sdk-permission-handler.ts:1, libs/frontend/chat-state/src/lib/identity/ids.ts:22 (plus libs/frontend/chat/src/lib/services/session-handoff-prompts.ts:1, a newer import).\n\n---\nPtah task: TASK_2026_504_b25e\n"
+  },
+  {
+   "marker": "TASK_2026_506_4a8f",
+   "kind": "task",
+   "title": "Tailwind 4 and daisyUI 5",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nMigrate both frontends and port the custom themes and affected utility classes.\n\n## What is left\nWhole migration of the renderer and landing page to Tailwind 4 and daisyUI 5, including the five custom themes and about 450 class occurrences the codemod does not cover.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: package.json:199 daisyui ^4.12.24 and :220 tailwindcss ^3.4.18; apps/ptah-extension-webview/tailwind.config.js still holds the hand-authored daisyUI themes (anubis at :227-231).\n\n---\nPtah task: TASK_2026_506_4a8f\n"
+  },
+  {
+   "marker": "TASK_2026_508_e5b1",
+   "kind": "task",
+   "title": "cross-env 7 -> 10",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nUpgrade cross-env and verify Windows environment handling for all three consumers.\n\n## What is left\nReview Node compatibility and argument parsing, then update the dependency and lockfile. Check landing, lane-health and usage:tool-call-share for correct Windows variable propagation.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: package.json:198 still has \"cross-env\": \"^7.0.3\"; used by package.json scripts at lines 9, 34 and 58.\n\n---\nPtah task: TASK_2026_508_e5b1\n"
+  },
+  {
+   "marker": "TASK_2026_513_a7c2",
+   "kind": "task",
+   "title": "Reconcile session stats with message footers and pin the four fields",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nLane usage is now shown apart from session totals, and tokens and cost are pinned by specs. Still open: pin model and time for a session with a lane, and reconcile or label differences between the session stats and the per-message footers.\n\n## What is left\nLane labelling is done and tokens and cost are pinned with a lane present. Remaining: pin model and time for the lane case, and add a check or UI label for header vs footer differences (time sums message durations, footer shows one).\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #587; PR #1473; libs/frontend/chat-ui/src/lib/molecules/session/session-stats-summary.component.spec.ts:344; libs/frontend/chat-ui/src/lib/molecules/session/session-stats-summary.component.spec.ts:906; .ptah/specs/TASK_2026_513_a7c2/investigation.md:42.\n\n---\nPtah task: TASK_2026_513_a7c2\n"
+  },
+  {
+   "marker": "TASK_2026_522_c6b1",
+   "kind": "task",
+   "title": "The MCP OAuth Electron e2e spec reads the real user profile and fails on a developer machine",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nIsolate the Electron test home and check both OAuth and Gemini fixtures against a populated developer profile.\n\n## What is left\nGive e2e launches an isolated home directory (or per-spec isolation), audit other specs for the same dependency, and handle the same root cause for the Gemini home folder (TASK_2026_558_f761).\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-electron-e2e/src/support/electron-launcher.ts:115-118 sets only PTAH_DB_PATH, no HOME or USERPROFILE override; apps/ptah-electron-e2e/src/specs/rpc-new-features.spec.ts:162-176 still asserts zero OAuth-connected servers.\n\n---\nPtah task: TASK_2026_522_c6b1\n"
+  },
+  {
+   "marker": "TASK_2026_528_5d1e",
+   "kind": "task",
+   "title": "Four backend libraries inherit strict false, so a Zod-inferred type from the libs/shared barrel cannot compile in them",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nEnable strict mode in the four libraries, address diagnostics and record before and after counts without changing the base configuration.\n\n## What is left\nEnable strict mode in all four libraries, resolve diagnostics, and record before and after counts per library.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: tsconfig.base.json:349; libs/backend/auth-providers-tokens/tsconfig.json:2; libs/backend/memory-contracts/tsconfig.json:2; libs/backend/settings-core/tsconfig.json:2; libs/backend/voice-contracts/tsconfig.json:2.\n\n---\nPtah task: TASK_2026_528_5d1e\n"
+  },
+  {
+   "marker": "TASK_2026_529_b482",
+   "kind": "task",
+   "title": "Filled badge-success and badge-info fail WCAG AA in the anubis theme, and anubis-light was never audited",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nCorrect filled badge contrast and add regression checks for both Anubis themes.\n\n## What is left\nChange the anubis tokens so filled badge-success and badge-info meet WCAG AA, audit anubis-light, and pin both themes' filled pairs in a contrast spec.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-extension-webview/tailwind.config.js:227-231 anubis info #3b82f6 and success #16a34a still paired with #e8e6e1 content; apps/ptah-extension-webview/src/app/status-badge-contrast.spec.ts pins only .ok-solid-text on success and info fills, not filled badge pairs or anubis-light.\n\n---\nPtah task: TASK_2026_529_b482\n"
+  },
+  {
+   "marker": "TASK_2026_539_67f5",
+   "kind": "task",
+   "title": "Route host dashboard surface updates into coding sessions and release them on close",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nHost dashboard surfaces are still routed only into the Apps page, and there is no surface:release RPC to free host surface state when a coding session closes. The plan needs a refresh against the display panel and detachable display window that have since landed.\n\n## What is left\nRe-plan against the display panel and detachable display window that merged in PR #858: decide how host dashboard SURFACE_UPDATED routing ids are claimed by a coding-chat tab and released on tab close. Then add the surface:release RPC (shared params, registry, strict schema, handler, SurfaceStateService operation, tests on each host).\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #649 (ptah-ui blocks in the Electron coding chat; display panel renders surfaces via libs/frontend/chat-ui/src/lib/organisms/display-panel/display-panel.component.ts); libs/backend/rpc-handlers/src/lib/handlers/surface-rpc.handlers.ts:106-111 lists read, change, select, action, operation only; git grep surface:release finds nothing; only libs/frontend/mcp-apps-page/src/lib/services/apps-conversation-claims.ts claims ids on SurfaceUpdateInbox.\n\n---\nPtah task: TASK_2026_539_67f5\n"
+  },
+  {
+   "marker": "TASK_2026_550_9a28",
+   "kind": "task",
+   "title": "Speed up and stabilize the Electron e2e suite",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nThe Electron e2e suite still boots one app per test with a single worker. The task is to share one app per worker with a per-test reset and an explicit opt-out list, and to measure time before and after. The start-up hang part should be re-measured first.\n\n## What is left\nProblem 1 (worker-scoped electronApp with per-test reset, an explicit opt-out list, flake and mock audits, before and after timing) stays as written. For Problem 2 (start-up hang), first re-measure: PR #597 removed the CLI probe stall from boot, so only reopen it if the hang still reproduces.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-electron-e2e/playwright.config.ts:22-23 workers 1, fullyParallel false; apps/ptah-electron-e2e/src/support/fixtures.ts has no worker scope on electronApp (git grep scope finds none).\n\n---\nPtah task: TASK_2026_550_9a28\n"
+  },
+  {
+   "marker": "TASK_2026_557_9dbc",
+   "kind": "task",
+   "title": "Stop orphaned rival-CLI probes from holding the Electron app open on quit",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nCancel queued and active CLI probes on Electron shutdown. Verify prompt exit with slow CLIs and check for surviving child processes.\n\n## What is left\nReproduce with slow CLIs, stop active and queued probes at quit, add a cancellation spec and verify prompt close with no surviving processes.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-electron/src/activation/wire-runtime.ts:646; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-detection.service.ts:285; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.utils.ts:654.\n\n---\nPtah task: TASK_2026_557_9dbc\n"
+  },
+  {
+   "marker": "TASK_2026_561_9e57",
+   "kind": "task",
+   "title": "Close the remaining TASK_2026_559 Track B tool and workspace follow-ups",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nSeveral follow-ups from the tool-output reducer and workspace tooling work remain open, such as unguarded URL decoding in the MCP HTTP handler, a very large protocol dispatcher, and the missing symbol-name index column. The umbrella task should be split by area and each item re-checked.\n\n## What is left\nDrop Track A and B2 (delivered). Split the remaining Track B list by area into separate tasks: reducer known issues, MCP transport and dispatcher (guarded decode, locator budgets, dispatcher split), symbol index column and migration, workspace_analyze monorepo fixes, release and smoke checks. Re-check each item against HEAD before filing.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-http/http-server.handler.ts:374,399,434,454,463 call decodeURIComponent without try/catch; libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/protocol-dispatcher.ts is 5472 lines; git grep symbol_name_lower in libs finds nothing; workspace-intelligence index.ts does not export ProjectDiscovery and has no at-nestjs/core rule.\n\n---\nPtah task: TASK_2026_561_9e57\n"
+  },
+  {
+   "marker": "TASK_2026_562_4b1d",
+   "kind": "task",
+   "title": "Trim injected prompt text and add the lane brief and resume gate (tokaudit)",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nReassess repeated prompt content after the recent reductions and complete the bounded batch brief workflow.\n\n## What is left\nMeasure residual listing, project guidance and lane preamble duplication. Confirm the indexed batch format before updating templates and inlining 8\u201312k character briefs at spawn. Preserve the current resume gate.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: commit 384266a777 (2026-10-04) feat(cli-agent-runtime): gate lane resumes on context size and idle time; libs/backend/cli-agent-runtime/src/lib/cli-agents/lane-resume-gate.ts, used at libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts:757,1399; no batches/batch-N.md format or inlined lane brief found by git grep in libs/backend/vscode-lm-tools or cli-agent-runtime.\n\n---\nPtah task: TASK_2026_562_4b1d\n"
+  },
+  {
+   "marker": "TASK_2026_585_3704",
+   "kind": "task",
+   "title": "Live-session QA evidence for the Electron Apps page",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRecord screenshots and results for surface permissions, tool results and a follow-up about a selected row in an authenticated Apps session.\n\n## What is left\nThe task folder lacks test-report.md with screenshots and results for permissions, transcript rendering and selected-row state retrieval in a live authenticated Electron session.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: .ptah/specs/TASK_2026_585_3704/context.md:30; libs/frontend/mcp-apps-page/src/lib/apps-system-prompt.ts:24; PR #617.\n\n---\nPtah task: TASK_2026_585_3704\n"
+  },
+  {
+   "marker": "TASK_2026_598_e8df",
+   "kind": "task",
+   "title": "Confirm before an active-provider key change or login ends running chat sessions",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nKeep unrelated chats running across credential and login changes and explain any unavoidable session retirement.\n\n## What is left\nTrace current login, key and scope writes. Target affected sessions at idle or confirm the affected count before a broad reset. Cover each path and document Electron behavior.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #720; libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts:553; libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts:1118; libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts:1321; libs/backend/rpc-handlers/src/lib/handlers/auth/interactive-login-methods.ts:243.\n\n---\nPtah task: TASK_2026_598_e8df\n"
+  },
+  {
+   "marker": "TASK_2026_602_0427",
+   "kind": "task",
+   "title": "Handle an unreadable key in the provider setup wizard and drop stale check verdicts",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nShow an unknown credential state in setup and prevent outdated checks from reaching callers.\n\n## What is left\nPreserve native revision and rejection handling. Guard the shared completion path and carry unreadable state into the wizard, with regression coverage for both.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts:1104; libs/backend/rpc-handlers/src/lib/handlers/connection-check.ts:192; libs/backend/rpc-handlers/src/lib/handlers/connection-check.ts:199.\n\n---\nPtah task: TASK_2026_602_0427\n"
+  },
+  {
+   "marker": "TASK_2026_603_b573",
+   "kind": "task",
+   "title": "Stop a failed settings write from landing later with the next save",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nFinish stale settings file cleanup and confirm failed writes stay isolated.\n\n## What is left\nIgnore ENOENT during stale file removal while preserving other warnings. Cover both cases and confirm regression coverage for two failures followed by an unrelated save.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: libs/backend/platform-core/src/file-settings-manager.ts:260; libs/backend/platform-core/src/file-settings-manager.ts:275; libs/backend/platform-core/src/file-settings-manager.ts:898.\n\n---\nPtah task: TASK_2026_603_b573\n"
+  },
+  {
+   "marker": "TASK_2026_604_e720",
+   "kind": "task",
+   "title": "Bring the oversized settings files under 700 lines and drop spec codes from comments",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nSeveral large Settings files are still over the 700-line soft cap, and Settings comments still cite internal spec codes. The file list and counts need refreshing against the lint rule before splitting without behaviour change.\n\n## What is left\nRefresh the file list: raw line counts at HEAD are styles.css 4477, reachability table 1818, providers-settings-state.service 1444, file-settings-manager 1118, provider-model-picker 967, cli-orchestration-matrix 988 and elevenlabs-panel 704. The lint rule counts only code lines (blank lines and comments skipped), so re-measure against that and split the real offenders behind unchanged exports. Replace spec codes such as A10, D15, P8 and M8 in Settings comments. No behaviour or pixel change.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-extension-webview/src/styles.css:701; libs/frontend/webview-e2e-harness/src/lib/scenarios/settings/settings-reachability.table.ts:701; libs/frontend/chat/src/lib/settings/ptah-ai/cli-orchestration-matrix.component.ts:701; libs/frontend/core/src/lib/services/providers-settings-state.service.ts:701; libs/backend/platform-core/src/file-settings-manager.ts:701.\n\n---\nPtah task: TASK_2026_604_e720\n"
+  },
+  {
+   "marker": "TASK_2026_605_3772",
+   "kind": "task",
+   "title": "Type-check the chat, core and ui spec files in CI",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nAdd spec type checking for chat, core and UI to the existing verification flow.\n\n## What is left\nDefine spec targets for all three libraries, resolve spec errors and connect local verification. Confirm the existing affected CI step catches a deliberate spec error, measure overhead and list other uncovered frontend libraries.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: git grep typecheck-spec -- libs/frontend: no match; libs/frontend/chat/project.json:20 (typecheck runs ngc on tsconfig.lib.json only); nx.json:65 (generic target, not wired to frontend libs).\n\n---\nPtah task: TASK_2026_605_3772\n"
+  },
+  {
+   "marker": "TASK_2026_607_7158",
+   "kind": "task",
+   "title": "Fix the active workspace name contrast in the Electron sidebar",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nUse the standard foreground for active workspace names and check contrast in both Electron themes.\n\n## What is left\nActive workspace name still inherits text-primary from the row; move name to base-content and keep accent on icon/bar; measure axe in both themes with Electron captures. Rail label part already uses base-content.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: libs/frontend/chat/src/lib/components/organisms/workspace-sidebar.component.ts:112; libs/frontend/chat-ui/src/lib/atoms/sidebar-tab.component.ts:88; apps/ptah-extension-webview/src/styles.css:2857.\n\n---\nPtah task: TASK_2026_607_7158\n"
+  },
+  {
+   "marker": "TASK_2026_608_a141",
+   "kind": "task",
+   "title": "Align Settings with the app-wide focus, disabled and table-header styles",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nConsolidate focus and disabled styles and verify the shared table heading rule across themes.\n\n## What is left\nSettings-only disabled-control and focus-ring rules remain beside app-wide rules; no recorded one-rule decision, contrast re-measure or Electron captures. Table header colour is already an app-wide rule.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: apps/ptah-extension-webview/src/styles.css:533; apps/ptah-extension-webview/src/styles.css:537; apps/ptah-extension-webview/src/styles.css:567.\n\n---\nPtah task: TASK_2026_608_a141\n"
+  },
+  {
+   "marker": "TASK_2026_613_8f34",
+   "kind": "task",
+   "title": "Ship the token-saving orchestration rules to all users with settings controls",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nAlign shipped orchestration guidance and Settings with runtime budgets.\n\n## What is left\nUse active lane configuration and shipped skills for role defaults and turn limits. Reuse the handoff threshold, align batch controls and clean-batch guidance, and resolve the backup trigger.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: plugins/ptah-core/skills/orchestration/references/fleet.md:40; libs/shared/src/lib/types/advanced-settings.types.ts:185; libs/frontend/chat/src/lib/settings/advanced/advanced-settings-group.component.spec.ts:529; PR #1333.\n\n---\nPtah task: TASK_2026_613_8f34\n"
+  },
+  {
+   "marker": "TASK_2026_618_c8f4",
+   "kind": "task",
+   "title": "Make the linked-worktree re-listing test in git-watcher.real-git.spec.ts robust to slow CI",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nWait on the worktree re-list signal, improve timeout diagnostics and confirm stability under the original coverage and worker settings.\n\n## What is left\nThe test still polls against a three-second deadline. Add audit diagnostics, use a reliable trigger or signal, review similar waits and record 20 consecutive coverage runs with two workers plus CI.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: apps/ptah-electron/src/services/git-watcher.real-git.spec.ts:45; apps/ptah-electron/src/services/git-watcher.real-git.spec.ts:339; commit a38950b307.\n\n---\nPtah task: TASK_2026_618_c8f4\n"
+  },
+  {
+   "marker": "TASK_2026_630_2250",
+   "kind": "task",
+   "title": "Display panel follow-ups from TASK_2026_623",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nComplete outstanding display panel work, including long path wrapping, dock separation and acceptance coverage.\n\n## What is left\nLandmarks and avatar titles are addressed. Wrap long paths, extract dock wiring, provide CLI context, chip totals and Edit/Write metadata, and complete the auto-open, raw-copy, narrow-width and imitation-markup checks.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #704; PR #943; libs/frontend/declarative-dashboard/src/lib/components/dashboard-avatar.component.spec.ts:16; libs/frontend/chat-ui/src/lib/atoms/file-path-link.component.ts:41; libs/frontend/chat/src/lib/components/templates/chat-view.component.ts:131.\n\n---\nPtah task: TASK_2026_630_2250\n"
+  },
+  {
+   "marker": "TASK_2026_634_daec",
+   "kind": "task",
+   "title": "Finish the TASK_2026_614 token-burn stages: S3 rest, S1b and S2, QA session, F + G follow-ups",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nFinish remaining token savings and verify usage on active lane implementations.\n\n## What is left\nRemove completed live idle handling from Stage A, reconcile configuration migration with existing budgets and ensure single prompt delivery. Assess capture on the active Codex adapter, recheck budget follow-ups and retain approval-gated QA.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: libs/backend/agent-sdk/src/lib/helpers/compaction/idle/idle-compaction.service.ts:133; libs/backend/agent-sdk/src/lib/helpers/compaction/idle/idle-compaction.service.spec.ts:568; libs/shared/src/lib/types/advanced-settings.types.ts:185; libs/backend/auth-providers/src/lib/translation/responses-request-translator.ts:138; libs/backend/auth-providers/src/lib/translation/responses-request-translator.ts:153.\n\n---\nPtah task: TASK_2026_634_daec\n"
+  },
+  {
+   "marker": "TASK_2026_645_6aaa",
+   "kind": "task",
+   "title": "Record M-final renderer and main-process memory on the canvas Rail board",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRecord Rail traces, heap and GC results, main-process memory and handle counts. Confirm baseline availability before comparing results.\n\n## What is left\nRecord Rail renderer traces, heap and GC checks and main-process memory and handles during concurrent streaming. The required measurements.md with trace names and results is absent.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: PR #717; PR #730; libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-board.component.ts:376; .ptah/specs/TASK_2026_645_6aaa/task.md:43.\n\n---\nPtah task: TASK_2026_645_6aaa\n"
+  },
+  {
+   "marker": "TASK_2026_651_2fb8",
+   "kind": "task",
+   "title": "Run each workspace analysis phase as a visible chat session",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nExpose each analysis phase in a persistent chat tab while preserving background execution and resume behavior.\n\n## What is left\nKeep SetupRunStore responsible for analysis runs. Bind each phase to a workflow-tagged chat tab using the stored session ID and preserve background execution, cancellation and resume.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: PR #732; libs/backend/agent-generation/src/lib/services/wizard/analysis-run-checkpoint.ts:286; libs/frontend/setup-wizard/src/lib/services/setup-wizard-state.service.ts:547; libs/frontend/chat-routing/src/lib/stream-router.service.ts:621.\n\n---\nPtah task: TASK_2026_651_2fb8\n"
+  },
+  {
+   "marker": "TASK_2026_661_6b5f",
+   "kind": "task",
+   "title": "Skill value metric (Gate 0): compute Use and Lift for authored skills",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nEstablish reliable skill attribution before measuring authored-skill use and lift.\n\n## What is left\nIdentify a reliable source for both exposed and unexposed runs by kind. Exclude unknown attribution and document any coverage blocker. Once 30 days are available, compute Use and Lift and record the go/no-go decision.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/lane-outcomes/src/lib/lane-outcome-reader.service.ts:200; .ptah/specs/TASK_2026_661_6b5f/task.md:22.\n\n---\nPtah task: TASK_2026_661_6b5f\n"
+  },
+  {
+   "marker": "TASK_2026_663_50d4",
+   "kind": "task",
+   "title": "Lane data quality: deliverable vs role-file conflicts and OpenCode quota errors",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nLane outcome data quality: a spawn that declares deliverables should win over a role's default file name (or reject the conflict), and OpenCode quota errors should be recorded as usage-limit failures, not 'Unknown error'. Parts of the original scope are done; the role-conflict handling and the quota path check remain.\n\n## What is left\nRole-vs-deliverable conflict handling still does not exist (no role-conflict code in libs); re-scope it to the roles that remain after the implementation and verification roles were retired. Keep the OpenCode check: confirm that an error event without a message does not end up as 'Unknown error' and that quota text reaches lane-limit-classifier.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts:1341; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/opencode-cli.adapter.ts:886; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/opencode-cli.adapter.ts:242; libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-limit-classifier.ts:198; libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-limit-classifier.spec.ts:386.\n\n---\nPtah task: TASK_2026_663_50d4\n"
+  },
+  {
+   "marker": "TASK_2026_667_af48",
+   "kind": "task",
+   "title": "Return an acknowledgement when a child session fails to start",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nEnsure failed child and handoff starts cannot leave an announced tab busy when the error event is missed.\n\n## What is left\nItem 2 (held /session-handoff on tab close) delivered by PR #724. Item 1: reportStartFailure still broadcasts CHAT_ERROR without an ack; caller already gets started:false and the renderer settles the tab. Decide whether an ack is still wanted, else close.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #724; libs/backend/rpc-handlers/src/lib/chat/session/child-chat-session-host.adapter.ts:411; libs/frontend/chat/src/lib/services/chat-store/chat-lifecycle.service.ts:277.\n\n---\nPtah task: TASK_2026_667_af48\n"
+  },
+  {
+   "marker": "TASK_2026_669_fc71",
+   "kind": "task",
+   "title": "Prune per-session autopilot write counters",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRelease counters when sessions end and cover the race between release and an outstanding refresh.\n\n## What is left\nRelease sessionWrites entries after session release without invalidating pending refresh guards and cover the race in a spec.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/frontend/core/src/lib/services/autopilot-state.service.ts:101; libs/frontend/core/src/lib/services/autopilot-state.service.ts:190; libs/frontend/core/src/lib/services/autopilot-state.service.ts:285.\n\n---\nPtah task: TASK_2026_669_fc71\n"
+  },
+  {
+   "marker": "TASK_2026_671_d4dc",
+   "kind": "task",
+   "title": "Remove dead settings keys",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nVerify usage of the five candidate settings and remove approved unused keys while preserving compatibility with older files and imports.\n\n## What is left\nAll five keys remain declared. Confirm consumers and approval, remove unused keys and related plumbing, and ensure existing settings files and imports still load.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/platform-core/src/file-settings-keys.ts:115; libs/backend/platform-core/src/file-settings-keys.ts:228; libs/backend/platform-core/src/file-settings-keys.ts:231; libs/backend/platform-core/src/file-settings-keys.ts:232; libs/backend/platform-core/src/file-settings-keys.ts:285.\n\n---\nPtah task: TASK_2026_671_d4dc\n"
+  },
+  {
+   "marker": "TASK_2026_673_467a",
+   "kind": "task",
+   "title": "Serialize handoff pointer collection per session",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nSerialize handoff collection per session or reserve separate windows before reads. Cover concurrent calls with a gated read.\n\n## What is left\nSerialize collection per cursor or reserve disjoint windows before waiting for reads. Add a gated concurrent-read regression spec.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:287; libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:304; libs/backend/agent-sdk/src/lib/helpers/compaction/subagent-handoff-index.ts:315.\n\n---\nPtah task: TASK_2026_673_467a\n"
+  },
+  {
+   "marker": "TASK_2026_704_8918",
+   "kind": "task",
+   "title": "Find and fix the NG0956 track-by-identity warning in the chat view",
+   "labels": [
+    "bug",
+    "ptah-task"
+   ],
+   "body": "## Summary\nInvestigate the NG0956 warnings recorded in the inspector task-section suite and check whether they also occur in current Electron chat.\n\n## What is left\nStart with the inspector task-section spec and capture the warning stack. Compare with the current Electron inspector, fix any confirmed unstable tracking key and add regression coverage. Document clean attempts if the warning is gone.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: .ptah/specs/TASK_2026_704_8918/context.md:26; libs/frontend/chat-ui/src/lib/molecules/session/inspector-stats/inspector-session-stats.component.ts:69; libs/frontend/command-center/src/lib/components/command-live-panel.component.spec.ts:231.\n\n---\nPtah task: TASK_2026_704_8918\n"
+  },
+  {
+   "marker": "TASK_2026_720_6f98",
+   "kind": "task",
+   "title": "Close the lane and skill scoring loop with user signals",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nUse per-run feedback and numeric reviews in lane and skill scores while retaining revision outcomes.\n\n## What is left\nConnect reports, escalations, corrections, overrides and answer choices to scoring. Verify CLI skill credit separately from agent credit, preserve review scores and recheck legacy data before approved removals.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #1957; PR #1967; libs/backend/skill-synthesis/src/lib/skill-task-grade.store.ts:461; libs/backend/skill-synthesis/src/lib/spec-extractor.ts:183; libs/backend/skill-synthesis/src/lib/spec-extractor.ts:527.\n\n---\nPtah task: TASK_2026_720_6f98\n"
+  },
+  {
+   "marker": "TASK_2026_873_f748",
+   "kind": "task",
+   "title": "Build ptah-review automated PR review pipeline",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nExtend the existing review pipeline with auditable, revocable rules derived from explicitly validated disagreements.\n\n## What is left\nComplete AC-12.1 through AC-12.5. Distinguish disputes from resolutions, present the finding and reply, validate scoped rules, record suppression reasons and support revocation. Require trusted maintainer approval for critical security findings.\n\n## Status\nChecked against the main branch on 2026-12-28: partly done. \nEvidence: PR #924; PR #935; PR #946; libs/backend/review-core/src/lib/stages/discovery-stage.runner.ts:40; libs/backend/review-core/src/lib/publication/review-publication.service.ts:78.\n\n---\nPtah task: TASK_2026_873_f748\n"
+  },
+  {
+   "marker": "TASK_2026_887_65e5",
+   "kind": "task",
+   "title": "Finish Codex App Server leftovers (named roles, file rewind, live parity check)",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nVerify named roles through the existing Codex export and add safe file rewind before checking Electron parity.\n\n## What is left\nCheck whether App Server loads exported project roles and document any gap before adding mappings. Implement private turn snapshots and rewind without touching the user index, with an explicit non-Git result. Verify subagents, history, resume, revert, rewind and approvals in both themes after approval for paid turns.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: libs/backend/codex-runtime/src/lib/codex-protocol-schemas.ts:596; libs/backend/harness-sync/src/lib/targets/transformers/codex-agent-transformer.ts:85; libs/backend/agent-sdk/src/lib/helpers/session-fork.service.ts:271; .ptah/specs/TASK_2026_887_65e5/task.md:21.\n\n---\nPtah task: TASK_2026_887_65e5\n"
+  },
+  {
+   "marker": "TASK_2026_888_36b0",
+   "kind": "task",
+   "title": "Add steer and interrupt to the opencode lane via opencode serve",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nRestore the design review for active OpenCode steering and interruption while preserving queued continuation.\n\n## What is left\nRecover or refresh the opencode serve plan and obtain decisions on server lifetime, authentication, event streaming, completion, MCP configuration and supported versions. Then implement and verify both active-turn controls.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \nEvidence: PR #658; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/opencode-cli.adapter.ts:427; libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/opencode-cli.adapter.ts:431.\n\n---\nPtah task: TASK_2026_888_36b0\n"
+  },
+  {
+   "marker": "TASK_2026_2556_718a",
+   "kind": "task",
+   "title": "Ask cloud decision models about eight phases per call",
+   "labels": [
+    "enhancement",
+    "ptah-task"
+   ],
+   "body": "## Summary\nReview latency by question count before raising the cloud cap. Keep local and cost limits intact.\n\n## What is left\nNot started.\n\n## Status\nChecked against the main branch on 2026-12-28: open. \n\n---\nPtah task: TASK_2026_2556_718a\n"
+  },
+  {
+   "marker": "TASK_2026_2484_b68b",
+   "kind": "epic",
+   "title": "Epic: Cut agent token burn: handoff timing, model-aware effort, cost-aware lane routing",
+   "labels": [
+    "enhancement",
+    "ptah-task",
+    "epic"
+   ],
+   "body": "## Summary\nProgram: three phases (A handoff economics, B model-aware effort, C cost/headroom-aware routing and cold-lane exploration), one PR each.\n\n## Children\n- [x] Phase A: hand off at the handoff stage, deliver to busy sessions (done)\n- [x] Count session budget during a turn and send the handoff notice in-turn (done)\n- [x] Make lane effort depend on the model tier (done)\n- [x] Add cost and headroom to lane ranking (done)\n- [ ] Lane ranking follow-ups: cost, exploration, limit read, Ollama (partly done)\n\n---\nPtah task: TASK_2026_2484_b68b\n"
+  },
+  {
+   "marker": "TASK_2026_635_5ea5",
+   "kind": "epic",
+   "title": "Epic: Memory reliability: no lost observations, no crashes, no main-thread hangs",
+   "labels": [
+    "enhancement",
+    "ptah-task",
+    "epic"
+   ],
+   "body": "## Summary\nEpic. Curator failures that lose observations, the sqlite-vec close crash, synchronous SQLite on the Electron main thread, the cli-engine memory registration crash, and FTS drift. Children carry the work.\n\n## Children\n- [ ] Refund the curation rate-limit token when a pass stalls on an exhausted provider (open)\n- [x] Stop the curator from reading an unparseable final message as an empty extraction (done)\n- [ ] Repair the contentless memory_concepts_fts drift on real databases (open)\n- [ ] Measure the memory retention batch timings on the Electron better-sqlite3 binding (open)\n- [ ] Let the cli-engine worker host degrade instead of crash when memory registration fails early (open)\n- [x] Move synchronous SQLite reads off the Electron main thread (done)\n- [ ] Reduce extract-prompt over-suppression of durable content (open)\n- [ ] Fall back to another curator provider when the configured one is rate-limited (open)\n- [ ] Fix the 0xC0000409 fail-fast in SQLite close after sqlite-vec writes (WAL checkpoint) (open)\n\n---\nPtah task: TASK_2026_635_5ea5\n"
+  },
+  {
+   "marker": "TASK_2026_636_0add",
+   "kind": "epic",
+   "title": "Epic: Memory quality, measured: better recall and a cleaner corpus",
+   "labels": [
+    "enhancement",
+    "ptah-task",
+    "epic"
+   ],
+   "body": "## Summary\nEpic. Rerank that actually reorders, the scored memory and skills bench, merge policy and reversible corpus consolidation, sediment classification, and bench-guided tool fixes. Children carry the work.\n\n## Children\n- [x] Fix inert cross-encoder rerank in the embedder worker (done)\n- [ ] Decide tier-2 merge candidates when tier 1 is empty (D4 option A vs B) (open)\n- [ ] Classify and quarantine remaining event, task and worktree sediment (open)\n- [ ] Consolidate near-duplicate memories with a scheduled, reversible merge job (open)\n- [ ] Fix the ptah code-intelligence and memory MCP tools that miss their mcp-bench claims (partly done)\n- [ ] Memory bench: record extraction cassettes, add a provenance gate, first scored memory run (open)\n\n---\nPtah task: TASK_2026_636_0add\n"
+  },
+  {
+   "marker": "TASK_2026_637_e30b",
+   "kind": "epic",
+   "title": "Thoth UI epic: Overview tab, quarantine list and restore, retention fault notice, locale",
+   "labels": [
+    "enhancement",
+    "ptah-task",
+    "epic"
+   ],
+   "body": "## Summary\nEpic for the Electron Thoth memory UI (tabs memory, skills, cron, gateway). Children: 587 Overview, 572 quarantine list and restore, 517 retention fault notice, 641 locale, 457, 266.\n\n## Children\n- [ ] Add a memory graph and a 2-D vector-space explorer to the Memory tab (partly done)\n- [ ] Report each memory lifecycle preview count on its own (open)\n- [ ] Surface a retention fault without waiting for the user to open a tab (open)\n- [ ] Add a memory UI view to list and restore quarantined memories (open)\n- [ ] Thoth Overview tab: memory health, needs-attention and recent outcomes from lane-outcomes (open)\n- [ ] Pin the locale in the memory UI date formatters (open)\n\n---\nPtah task: TASK_2026_637_e30b\n"
+  },
+  {
+   "marker": "TASK_2026_638_7a8e",
+   "kind": "epic",
+   "title": "Epic: Memory code health: hygiene, boundary decision and file-size limits",
+   "labels": [
+    "enhancement",
+    "ptah-task",
+    "epic"
+   ],
+   "body": "## Summary\nEpic. Dead code and hidden spec type errors in memory-curator, quarantine test gaps, the memory-curator to agent-sdk import decision, and the split of three oversized files.\n\n## Children\n- [ ] Decide the memory-curator to agent-sdk dependency direction and fix the cycle comment (open)\n- [ ] Close quarantine test gaps on node:sqlite and pin restore (open)\n- [ ] memory-curator hygiene: delete dead resolve-prompt.ts, fix hidden spec type errors, gate specs (open)\n- [ ] Split memory.store.ts, memory-curator.service.ts and memory-trigger.service.ts under the facade rule (open)\n\n---\nPtah task: TASK_2026_638_7a8e\n"
+  },
+  {
+   "marker": "TASK_2026_640_11a5",
+   "kind": "epic",
+   "title": "Epic: Skills distribution to CLIs (harness-sync) and capability controls",
+   "labels": [
+    "enhancement",
+    "ptah-task",
+    "epic"
+   ],
+   "body": "## Summary\nEpic. Provenance markers on harness copies, capability enforcement on system CLI lanes, harness disclosure e2e, the pi target, and the Python and Smithery scope decisions.\n\n## Children\n- [ ] Ship a ptah-python plugin with the two skills the Python stack profile names (open)\n- [ ] Add a provenance marker to harness skill and command copies (open)\n- [ ] Add a pi harness target and decide skills and commands for opencode (partly done)\n- [ ] Decide whether to add Smithery skills as a second Marketplace skills provider (cancelled)\n- [ ] Add Electron e2e coverage for the Marketplace harness health badge (open)\n\n---\nPtah task: TASK_2026_640_11a5\n"
+  }
+ ],
+ "links": [
+  {
+   "issue": 1503,
+   "markers": [
+    "TASK_2026_MARKETPLACE_CLI_IMPORT"
+   ],
+   "title": "Marketplace: import MCP servers from Claude, Codex, agy and other CLIs"
+  },
+  {
+   "issue": 1531,
+   "markers": [
+    "TASK_1530_1531"
+   ],
+   "title": "Scheduled jobs should run as persisted interactive sessions with a per-job budget and provider (not oneShot, maxTurns 25)"
+  },
+  {
+   "issue": 1686,
+   "markers": [
+    "TASK_1530_1531"
+   ],
+   "title": "Lanes spawned from scheduled runs have no parent session: completion signals dropped, lanes outlive the run"
+  },
+  {
+   "issue": 1733,
+   "markers": [
+    "TASK_2026_715_6cba"
+   ],
+   "title": "feat: multiple Codex accounts via one CODEX_HOME each"
+  },
+  {
+   "issue": 1908,
+   "markers": [
+    "TASK_2026_2505_6fb7",
+    "TASK_2026_2507_79f0",
+    "TASK_2026_2508_0b10",
+    "TASK_2026_2509_52b9"
+   ],
+   "title": "Native desktop controls for Ptah agents \u2014 Ubuntu first"
+  },
+  {
+   "issue": 2006,
+   "markers": [
+    "TASK_2026_2589_2d61"
+   ],
+   "title": "Remote sessions in chat: finish activation (follow-up to #2003)"
+  },
+  {
+   "issue": 2012,
+   "markers": [
+    "TASK_2026_2570_9969"
+   ],
+   "title": "Memory curator: failed extraction retries are lost on restart or give up with data loss"
+  },
+  {
+   "issue": 2016,
+   "markers": [
+    "TASK_2026_495_2d9f",
+    "TASK_2026_581_2af1"
+   ],
+   "title": "Spaces: run a connected server's full dashboard inside Ptah as an MCP App"
+  },
+  {
+   "issue": 2033,
+   "markers": [
+    "TASK_2026_2486_35d5"
+   ],
+   "title": "Agents in Antigravity CLI ignore ptah_lane MCP tools due to lazy-loading tax and prompt tool-name mismatch"
+  }
+ ],
+ "closes": [
+  {
+   "issue": 1645,
+   "comment": "Completed in #1677. The release workflow now checks the draft submission ID, retries a pending or mismatched status within a deadline, and rejects canceled or unrecognized statuses.",
+   "evidence": [
+    "PR #1677 (merged)",
+    ".github/workflows/publish-electron.yml:1139-1388"
+   ]
+  },
+  {
+   "issue": 1774,
+   "comment": "Completed in #1852. The guard-mode spec now waits for a sample that saw the held handle and no longer depends on timing.",
+   "evidence": [
+    "PR #1852 (merged)",
+    "tools/mcp-bench/src/transport/host-launcher.spec.ts:143"
+   ]
+  }
+ ],
+ "newLabels": [
+  "ptah-task",
+  "epic"
+ ],
+ "wrongCarriers": [
+  {
+   "folder": "TASK_2026_1160_button_finish",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Adopt ptahButton and ptahIconButton"
+  },
+  {
+   "folder": "TASK_2026_2332_5b4f",
+   "carrier": "done",
+   "proposed": "in_progress",
+   "trueStatus": "partly-done",
+   "title": "Raise Ptah MCP tool adoption in chat agents and CLI lanes"
+  },
+  {
+   "folder": "TASK_2026_2437_229f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "One provider id per connection (flatten anthropic)"
+  },
+  {
+   "folder": "TASK_2026_2438_653b",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Log the Claude route and settle the 1M beta (#1731)"
+  },
+  {
+   "folder": "TASK_2026_2439_397a",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Electron visual check of task worktree badges and Start reason"
+  },
+  {
+   "folder": "TASK_2026_2439_c68f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Show the active Codex sign-in mode on its card (#1730)"
+  },
+  {
+   "folder": "TASK_2026_2443_4054",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Separate Gemini API and Codex API connection cards"
+  },
+  {
+   "folder": "TASK_2026_2444_0645",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Multiple Codex accounts via one CODEX_HOME each"
+  },
+  {
+   "folder": "TASK_2026_2445_a719",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop Claude CLI lane permission prompts under yolo"
+  },
+  {
+   "folder": "TASK_2026_2446_de7e",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Start close-out for merged tasks created by child sessions"
+  },
+  {
+   "folder": "TASK_2026_2447_d531",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Electron visual review of #1750, #1730, #1731"
+  },
+  {
+   "folder": "TASK_2026_2448_a59a",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop sessions claiming a worktree from read-only Bash commands"
+  },
+  {
+   "folder": "TASK_2026_2449_e79d",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Redesign the session rail into a two-level parent/child tree"
+  },
+  {
+   "folder": "TASK_2026_2450_40d7",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Add closeTabs option to ptah_session_clear_finished"
+  },
+  {
+   "folder": "TASK_2026_2451_91e5",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Restyle plan-limit items and TASK section as transparent block-shadow cards"
+  },
+  {
+   "folder": "TASK_2026_2452_d902",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Enforce orchestrator-only role for Command Center main agent (P3)"
+  },
+  {
+   "folder": "TASK_2026_2453_5d2b",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Command Center voice spoken layer"
+  },
+  {
+   "folder": "TASK_2026_2454_c4c3",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Command Center canvas: fix unknown status and blocking node card"
+  },
+  {
+   "folder": "TASK_2026_2455_1a76",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Flag Command Center sessions and filter the Command Center list"
+  },
+  {
+   "folder": "TASK_2026_2455_7c1d",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Keep Command Center voice alive across navigation"
+  },
+  {
+   "folder": "TASK_2026_2456_0f92",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Command Center canvas: atmospheric sub-agent nodes, layout and labels"
+  },
+  {
+   "folder": "TASK_2026_2457_2654",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Show a header notice when Hands-on is refused during background work"
+  },
+  {
+   "folder": "TASK_2026_2459_fd52",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix Gemini/Codex API cards visual-review findings (PR #1791 follow-up)"
+  },
+  {
+   "folder": "TASK_2026_2460_0bf2",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Redesign provider plan-limit cards for visual elegance"
+  },
+  {
+   "folder": "TASK_2026_2461_5bca",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix Command Center session list filter; add close and attachments"
+  },
+  {
+   "folder": "TASK_2026_2462_5686",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Restore Ollama, Grok and second-account plan limits"
+  },
+  {
+   "folder": "TASK_2026_2463_2138",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix dark-theme alert contrast and Preview badge glyph"
+  },
+  {
+   "folder": "TASK_2026_2464_8bf0",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Redesign Settings Providers list with grouped vendor cards"
+  },
+  {
+   "folder": "TASK_2026_2465_16d7",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix false positive in home-path privacy guard (case-insensitive /Users/ match)"
+  },
+  {
+   "folder": "TASK_2026_2466_f5f4",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Remote access P2: host-only capability registry"
+  },
+  {
+   "folder": "TASK_2026_2467_97e9",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Remote-access program P2 Phase C: upload endpoint, attachment fallback, retention"
+  },
+  {
+   "folder": "TASK_2026_2468_8d81",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix POST /api/pair 400 after a successful code match"
+  },
+  {
+   "folder": "TASK_2026_2469_028c",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Close out a merged task from caller PR evidence"
+  },
+  {
+   "folder": "TASK_2026_2470_1774",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "De-flake the mcp-bench host-launcher guard-mode spec"
+  },
+  {
+   "folder": "TASK_2026_2470_ae80",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Harden Command Center role and redact picker log paths"
+  },
+  {
+   "folder": "TASK_2026_2471_bf3a",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Voice fence spoken block and dock End Voice control"
+  },
+  {
+   "folder": "TASK_2026_2472_1849",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix plan-limit reset rounding and dark meter-track contrast"
+  },
+  {
+   "folder": "TASK_2026_2473_b7c0",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Classify deterministic PR lookup errors and retry worktrees"
+  },
+  {
+   "folder": "TASK_2026_2476_4bd0",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix instance model picker to use instance key slot"
+  },
+  {
+   "folder": "TASK_2026_2477_33e5",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Tool-use summary is misleading when a model's tool-use support is unknown"
+  },
+  {
+   "folder": "TASK_2026_2478_3042",
+   "carrier": "backlog",
+   "proposed": "cancelled",
+   "trueStatus": "obsolete",
+   "title": "Give Codex (API) its own account home, independent of the ChatGPT home"
+  },
+  {
+   "folder": "TASK_2026_2479_bef6",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Give Codex (API) its own account home, independent of the ChatGPT home"
+  },
+  {
+   "folder": "TASK_2026_2480_cfbd",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Give a provider mismatch its own error code and banner"
+  },
+  {
+   "folder": "TASK_2026_2482_d8c6",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Plan-limit card redesign: ring gauge (Analytics) + worst-window detail (rail)"
+  },
+  {
+   "folder": "TASK_2026_2483_2391",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Remote access P4: single-client safety minimal scope"
+  },
+  {
+   "folder": "TASK_2026_2485_8cda",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Phase A: hand off at the handoff stage, deliver to busy sessions"
+  },
+  {
+   "folder": "TASK_2026_2487_01f9",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Cut Electron memory, fix WAL growth, update models, add bring-your-own embeddings"
+  },
+  {
+   "folder": "TASK_2026_2488_404a",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop console errors from deleted worktrees and stale sessions"
+  },
+  {
+   "folder": "TASK_2026_2489_25d5",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Count session budget during a turn and send the handoff notice in-turn"
+  },
+  {
+   "folder": "TASK_2026_2490_307f",
+   "carrier": "backlog",
+   "proposed": "in_progress",
+   "trueStatus": "open",
+   "title": "Fix automatic handoff edge cases left open on PR #1831"
+  },
+  {
+   "folder": "TASK_2026_2491_756b",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop robotic status narration in Command Center voice"
+  },
+  {
+   "folder": "TASK_2026_2492_b6ba",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Design compact chat stats sidebar prototypes"
+  },
+  {
+   "folder": "TASK_2026_2493_a8a0",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix Command Center orchestrator pane double scrollbar"
+  },
+  {
+   "folder": "TASK_2026_2494_c03c",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Harden OpenAI proxy tool-call streaming and Ptah CLI lane liveness"
+  },
+  {
+   "folder": "TASK_2026_2495_dd2f",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Build Stage A tool-call pilot dataset for intern LoRA training"
+  },
+  {
+   "folder": "TASK_2026_2496_6e9f",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Design local model roles: voice refiner and intern learning loop"
+  },
+  {
+   "folder": "TASK_2026_2499_234f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Make lane effort depend on the model tier"
+  },
+  {
+   "folder": "TASK_2026_2500_a379",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Add cost and headroom to lane ranking"
+  },
+  {
+   "folder": "TASK_2026_2502_7278",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop inotify watch exhaustion from per-root spec watchers"
+  },
+  {
+   "folder": "TASK_2026_2503_4792",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Phase D: delegate edits and add per-turn call ceiling"
+  },
+  {
+   "folder": "TASK_2026_2504_5c0f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix embedding-model follow-ups: folder-path-reuse consent, re-embed UI text, retirement preflight"
+  },
+  {
+   "folder": "TASK_2026_2511_662c",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Refresh mcp-bench gate baseline and fix MCP config log message"
+  },
+  {
+   "folder": "TASK_2026_2512_e30c",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Task carrier hardening"
+  },
+  {
+   "folder": "TASK_2026_2513_69a0",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "PR gate, guidance and pre-commit for task.md"
+  },
+  {
+   "folder": "TASK_2026_2514_1997",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "BUGFIX: ptah_search_files hides .ptah/specs even when asked"
+  },
+  {
+   "folder": "TASK_2026_2515_68a4",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "BUGFIX: Symbols bench probe gets compact text and unsettled index"
+  },
+  {
+   "folder": "TASK_2026_2516_6255",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Audit the context at session start (53k) and propose reductions"
+  },
+  {
+   "folder": "TASK_2026_2517_aee2",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Make lane routing a model-aware second brain across all CLIs"
+  },
+  {
+   "folder": "TASK_2026_2518_516f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Remote access reliability fix"
+  },
+  {
+   "folder": "TASK_2026_2519_67d3",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Record first-call context size locally and apply safe cuts"
+  },
+  {
+   "folder": "TASK_2026_2520_0266",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix the stale settings-field-info design-preview scenario"
+  },
+  {
+   "folder": "TASK_2026_2521_467a",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Router PR2: scoring and exploration (challenger slot, learning cap)"
+  },
+  {
+   "folder": "TASK_2026_2522_1e32",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Router PR4: adoption (enforce agent pins, prompt, real-phase roster)"
+  },
+  {
+   "folder": "TASK_2026_2523_d983",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Backfill invalid task carriers"
+  },
+  {
+   "folder": "TASK_2026_2524_f5ce",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix deferred-findings backlog (close-out, picker summary, plan-limit cards)"
+  },
+  {
+   "folder": "TASK_2026_2525_6e8d",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Make TaskWriterService the only publisher of task folders"
+  },
+  {
+   "folder": "TASK_2026_2526_e366",
+   "carrier": "in_review",
+   "proposed": "cancelled",
+   "trueStatus": "obsolete",
+   "title": "Auto-clear terminal child sessions after result delivery (opt-in)"
+  },
+  {
+   "folder": "TASK_2026_2527_e8fa",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Gemini Decision as first-class decision-model endpoint"
+  },
+  {
+   "folder": "TASK_2026_2528_9e14",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Use Gemini Decision confidence, noul and task type in routing"
+  },
+  {
+   "folder": "TASK_2026_2529_f5c5",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Close child sessions at task close-out (P6)"
+  },
+  {
+   "folder": "TASK_2026_2530_1ca5",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Distribute review lenses across lanes with room when some lanes fail or are at limit"
+  },
+  {
+   "folder": "TASK_2026_2531_ca19",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Start a PR review when a collaborator mentions @PtahCode in a PR comment"
+  },
+  {
+   "folder": "TASK_2026_2532_d5b3",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Return a Task Doctor repair proposal when close-out refuses a carrier"
+  },
+  {
+   "folder": "TASK_2026_2533_90cd",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Router PR3: base-knowledge layer, user sources, settings UI"
+  },
+  {
+   "folder": "TASK_2026_2534_06e7",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop lane-default spawns of below-floor configured models"
+  },
+  {
+   "folder": "TASK_2026_2537_175d",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Add a segmented plan-limit bar option to the chat stats sidebar"
+  },
+  {
+   "folder": "TASK_2026_2542_267b",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop stale and duplicate child session completion signals"
+  },
+  {
+   "folder": "TASK_2026_2543_3096",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Browser Track A: persistent real-Chrome profile with controls"
+  },
+  {
+   "folder": "TASK_2026_2546_0a2b",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Make lane routing unskippable at the spawn gate"
+  },
+  {
+   "folder": "TASK_2026_2547_9da2",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Redesign the Analytics plan limits section"
+  },
+  {
+   "folder": "TASK_2026_2549_3549",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Add Pi as a built-in harness with native Ptah tools"
+  },
+  {
+   "folder": "TASK_2026_2550_f664",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Read System One confidence on its own scale"
+  },
+  {
+   "folder": "TASK_2026_2553_03d0",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix voice reply pile-up with reply coalescing"
+  },
+  {
+   "folder": "TASK_2026_2554_fc6c",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Audit the Ptah skills learning loop end to end"
+  },
+  {
+   "folder": "TASK_2026_2555_3208",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Record the true decision fallback cause and call latency"
+  },
+  {
+   "folder": "TASK_2026_2557_72d3",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix PtahCode Review never reaching a final state on some PRs"
+  },
+  {
+   "folder": "TASK_2026_2558_56bc",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Run the built-in Pi chat on Windows and macOS"
+  },
+  {
+   "folder": "TASK_2026_2559_0595",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Record real lane-run results for the decision model (PR A: candidates, CI, review, rework)"
+  },
+  {
+   "folder": "TASK_2026_2560_2e6c",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix review verdict capture: contract mismatch causes 605 refused reviews"
+  },
+  {
+   "folder": "TASK_2026_2561_30db",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix memory extraction coverage (R2: B, E, D, A, diagnostics)"
+  },
+  {
+   "folder": "TASK_2026_2562_507f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Show the full reset and sources of each account row"
+  },
+  {
+   "folder": "TASK_2026_2563_a2c6",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Adapt background CPU and memory use to the user machine"
+  },
+  {
+   "folder": "TASK_2026_2564_a2da",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Bind a one-time browser approval to the exact page"
+  },
+  {
+   "folder": "TASK_2026_2565_7d85",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Live voice for normal chat sessions"
+  },
+  {
+   "folder": "TASK_2026_2566_3b93",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop saving output checkpoints for lanes without a parent session"
+  },
+  {
+   "folder": "TASK_2026_2569_75d6",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop a failed review scan or fingerprint from losing or hiding grades"
+  },
+  {
+   "folder": "TASK_2026_2574_a69d",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Give the provider-hang guard one grace window before it stops a turn"
+  },
+  {
+   "folder": "TASK_2026_2575_b9c6",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Separate output-limit from timeout in review command runner"
+  },
+  {
+   "folder": "TASK_2026_2576_66a5",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Make New Project flow act as a SaaS architect"
+  },
+  {
+   "folder": "TASK_2026_2577_b7a3",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Design knowledge ingestion for prepared agent memory"
+  },
+  {
+   "folder": "TASK_2026_2578_bb3c",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix hands-free voice sending before the user finishes thinking"
+  },
+  {
+   "folder": "TASK_2026_2579_5540",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix memory injector score floor above real RRF ceiling"
+  },
+  {
+   "folder": "TASK_2026_2580_ac9d",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Shrink plan limit text and fix overlays at top-left"
+  },
+  {
+   "folder": "TASK_2026_2581_3947",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Design the visual New Project flow prototype"
+  },
+  {
+   "folder": "TASK_2026_2582_3190",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Record per-session outcomes in close-out memory step"
+  },
+  {
+   "folder": "TASK_2026_2583_b132",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix Antigravity lane transcript order, duplicates and MCP labels"
+  },
+  {
+   "folder": "TASK_2026_2584_b848",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop curator queue saturation and wait timeouts"
+  },
+  {
+   "folder": "TASK_2026_2585_216e",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix knowledge boot guard and follow-ups"
+  },
+  {
+   "folder": "TASK_2026_2586_1029",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Prepare release v2.1.5 readiness (PR 1969)"
+  },
+  {
+   "folder": "TASK_2026_2587_bc0d",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Use explicit options for host Git calls"
+  },
+  {
+   "folder": "TASK_2026_2588_c6e9",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Recognize the sudo-rs password message in tunnel key setup"
+  },
+  {
+   "folder": "TASK_2026_2590_8bf5",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Tighten the execution context of execute_code"
+  },
+  {
+   "folder": "TASK_2026_2591_b3e4",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Child session follows parent permission level"
+  },
+  {
+   "folder": "TASK_2026_2592_f8f6",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix flaky lane-completion-outcome git evidence (paths: null)"
+  },
+  {
+   "folder": "TASK_2026_2593_c4d5",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Reduce memory use of local Jest runs"
+  },
+  {
+   "folder": "TASK_2026_2594_6a40",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Confirm room for fresh Antigravity limit readings"
+  },
+  {
+   "folder": "TASK_2026_2595_ab03",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Let slow limit reads finish and give routing 5 seconds"
+  },
+  {
+   "folder": "TASK_2026_2596_5000",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Revamp onboarding with project step, GitHub and one-click install"
+  },
+  {
+   "folder": "TASK_2026_2597_4f2c",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Reduce idle GPU use in Command Center"
+  },
+  {
+   "folder": "TASK_2026_2598_29ec",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix five held review findings from PRs 1976 and 1979"
+  },
+  {
+   "folder": "TASK_2026_2599_5b30",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Keep values intact across the execute_code process boundary"
+  },
+  {
+   "folder": "TASK_2026_2600_81af",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Harden execute_code process startup"
+  },
+  {
+   "folder": "TASK_2026_2601_a5bd",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Bundle a dedicated runtime for script execution"
+  },
+  {
+   "folder": "TASK_2026_2602_49a8",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Harden Command Center scene timing and add missing tests"
+  },
+  {
+   "folder": "TASK_2026_2603_340f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Show the Tailscale permission step after a failed serve add"
+  },
+  {
+   "folder": "TASK_2026_2605_b921",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Make canvas running-session cap a user setting"
+  },
+  {
+   "folder": "TASK_2026_2606_022c",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix null front matter values stored as the string \"null\""
+  },
+  {
+   "folder": "TASK_2026_2607_eb1e",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Wire the bundled script runtime for the Linux worker and CLI hosts"
+  },
+  {
+   "folder": "TASK_2026_2608_f264",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Stop the startup-hardening spec from timing out on slow CI runners"
+  },
+  {
+   "folder": "TASK_2026_2609_d128",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Keep GitHub setup operations visible after window close"
+  },
+  {
+   "folder": "TASK_2026_2610_8bd4",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Write the v2.1.5 final docs and dry-run plan"
+  },
+  {
+   "folder": "TASK_2026_2611_6f4f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Make the workspace context spec wait by elapsed time"
+  },
+  {
+   "folder": "TASK_2026_2612_adb9",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix v2.1.5 findings: secret redaction, knowledge commit, decision dialog"
+  },
+  {
+   "folder": "TASK_2026_2613_281d",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix four v2.1.5 follow-up defects"
+  },
+  {
+   "folder": "TASK_2026_2614_6faa",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Apply host rules to subresource requests"
+  },
+  {
+   "folder": "TASK_2026_2615_d18f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix slow scroll of the review canvas (issue 1787)"
+  },
+  {
+   "folder": "TASK_2026_2616_4283",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Spaces: run a connected server's dashboard as an MCP App (milestone 1)"
+  },
+  {
+   "folder": "TASK_2026_2622_4f8a",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix Antigravity main chat: sessions, usage, stalls, long turns, commands"
+  },
+  {
+   "folder": "TASK_2026_2623_bd7a",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Logging fix"
+  },
+  {
+   "folder": "TASK_2026_2624_67c8",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Reduce the Linux package size and correct its metadata and update link"
+  },
+  {
+   "folder": "TASK_2026_2625_b8e3",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Install missing tools and build the app in the nightly workflows"
+  },
+  {
+   "folder": "TASK_2026_2626_dc2b",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Switch provider inside a chat and carry its context for every main-chat provider"
+  },
+  {
+   "folder": "TASK_2026_2632_c069",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Speed up CI: fix Nx cache persistence, seed cache from main, purge skip/fixme tests"
+  },
+  {
+   "folder": "TASK_2026_2633_5877",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Start a Codex lane after Codex updates itself"
+  },
+  {
+   "folder": "TASK_2026_2634_da4f",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Close carry-over review gaps in the tab guard and the prompt cut"
+  },
+  {
+   "folder": "TASK_2026_2635_cc5b",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Ask before Pi changes npm, Git hook and agent settings files"
+  },
+  {
+   "folder": "TASK_2026_2636_ccb4",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Accept only YAML frontmatter in workspace files"
+  },
+  {
+   "folder": "TASK_2026_2637_65b1",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Make CI tests independent of runner speed"
+  },
+  {
+   "folder": "TASK_2026_2638_334c",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix Antigravity pool workspace-root compare before v2.1.5"
+  },
+  {
+   "folder": "TASK_2026_2640_25f2",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Give persistence-sqlite tests a 30 s time limit"
+  },
+  {
+   "folder": "TASK_2026_2641_44d7",
+   "carrier": "in_review",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix the entitlements path of the signed macOS build"
+  },
+  {
+   "folder": "TASK_2026_479_4e71",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Orphaned stdio MCP server process trees leak on every failed connect"
+  },
+  {
+   "folder": "TASK_2026_481_7b0f",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Move synchronous SQLite reads off the Electron main thread"
+  },
+  {
+   "folder": "TASK_2026_565_e8e4",
+   "carrier": "backlog",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Fix inert cross-encoder rerank in the embedder worker"
+  },
+  {
+   "folder": "TASK_2026_635_5ea5",
+   "carrier": "backlog",
+   "proposed": "in_progress",
+   "trueStatus": "open-epic",
+   "title": "Memory reliability: no lost observations, no crashes, no main-thread hangs"
+  },
+  {
+   "folder": "TASK_2026_636_0add",
+   "carrier": "backlog",
+   "proposed": "in_progress",
+   "trueStatus": "open-epic",
+   "title": "Memory quality, measured: better recall and a cleaner corpus"
+  },
+  {
+   "folder": "TASK_2026_637_e30b",
+   "carrier": "backlog",
+   "proposed": "in_progress",
+   "trueStatus": "open-epic",
+   "title": "Thoth UI epic: Overview tab, quarantine list and restore, retention fault notice, locale"
+  },
+  {
+   "folder": "TASK_2026_638_7a8e",
+   "carrier": "backlog",
+   "proposed": "in_progress",
+   "trueStatus": "open-epic",
+   "title": "Memory code health: hygiene, boundary decision and file-size limits"
+  },
+  {
+   "folder": "TASK_2026_640_11a5",
+   "carrier": "backlog",
+   "proposed": "in_progress",
+   "trueStatus": "open-epic",
+   "title": "Skills distribution to CLIs (harness-sync) and capability controls"
+  },
+  {
+   "folder": "TASK_2026_858_f7b9",
+   "carrier": "in_progress",
+   "proposed": "done",
+   "trueStatus": "done",
+   "title": "Remote workers and a mobile-first Ptah PWA"
+  }
+ ]
+}
