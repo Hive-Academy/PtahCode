@@ -45,7 +45,11 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import { registerBotsComposition } from './register-bots-composition';
 import { CliDIContainer } from './container';
 import { PromptCacheService } from '@ptah-extension/agent-generation';
-import { ProcessStartTimeProbe, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  ProcessStartTimeProbe,
+  SDK_TOKENS,
+  SessionTurnStateRegistry,
+} from '@ptah-extension/agent-sdk';
 import type { CliWorkspaceProvider } from '@ptah-extension/platform-cli';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Test-only access to an unexported constructor; production exports are outside this batch.
 import { SkillsShSourceRootService } from '../../../rpc-handlers/src/lib/skills-sh/skills-sh-source-root.service';
@@ -148,6 +152,11 @@ function host(repository = true) {
     startBotSession: jest.fn(),
     continueBotSession: jest.fn(),
   });
+  // The bot session host requires it: runs settle only on recorded turn ends.
+  container.registerInstance(
+    SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+    new SessionTurnStateRegistry(),
+  );
   if (repository) {
     container.registerInstance(PERSISTENCE_TOKENS.SQLITE_DB_PATH, ':memory:');
     registerPersistenceSqliteServices(container, logger);
