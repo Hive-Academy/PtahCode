@@ -10,6 +10,7 @@ import {
   commandTimeoutSeconds,
   formatList,
   selectGuards,
+  specEnv,
 } from './preflight.mjs';
 
 const root = new URL('../', import.meta.url);
@@ -108,4 +109,19 @@ test('--only and --skip-specs select guards', () => {
   assert.throws(() => names(['--only', 'x']), /unknown guard in --only: x/);
   assert.throws(() => names(['--only', ',']), /unknown guard/);
   assert.throws(() => names(['--only', 'c', '--skip-specs']), /no guard/);
+});
+
+test('spec guards get a fresh home folder and keep the Jest cache', () => {
+  const env = { HOME: '/real', USERPROFILE: 'C:\\real', PATH: '/bin' };
+  assert.deepEqual(specEnv(env, '/tmp/h', '/real/.cache/ptah-jest'), {
+    HOME: '/tmp/h',
+    USERPROFILE: '/tmp/h',
+    PATH: '/bin',
+    PTAH_JEST_CACHE_DIR: '/real/.cache/ptah-jest',
+  });
+  assert.equal(
+    specEnv({ PTAH_JEST_CACHE_DIR: '/set' }, '/tmp/h', '/other')
+      .PTAH_JEST_CACHE_DIR,
+    '/set',
+  );
 });

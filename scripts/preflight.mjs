@@ -20,11 +20,15 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
+  rmSync,
   statSync,
   writeSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -33,6 +37,7 @@ import { observeExit, stopWithFallback } from './lib/kill-tree.mjs';
 import { isLinkedWorktree, nxChildEnv } from './verify-nx-env.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const { cacheRoot } = createRequire(import.meta.url)('./jest-cache.cjs');
 const LOG_DIR = path.join(ROOT, '.ptah', 'tmp', 'preflight');
 const TAIL_LINES = 40;
 const KILL_GRACE_MS = 10_000;
@@ -313,6 +318,20 @@ function childEnv() {
   return env;
 }
 
+/**
+ * The environment of the spec guards: a fresh home folder, so code under test
+ * that resolves the home folder (for example ~/.ptah) never writes into the
+ * developer's real one. The Jest cache keeps its real location.
+ */
+export function specEnv(env, home, jestCacheDir) {
+  return {
+    ...env,
+    HOME: home,
+    USERPROFILE: home,
+    PTAH_JEST_CACHE_DIR: env.PTAH_JEST_CACHE_DIR ?? jestCacheDir,
+  };
+}
+
 /** Seconds one command may run before preflight stops it and fails the guard. */
 export function commandTimeoutSeconds(
   raw = process.env.PTAH_PREFLIGHT_TIMEOUT_SEC,
@@ -417,19 +436,29 @@ async function runAll(guards) {
   const timeoutSeconds = commandTimeoutSeconds();
   mkdirSync(LOG_DIR, { recursive: true });
   const env = childEnv();
+  const home = mkdtempSync(path.join(os.tmpdir(), 'ptah-preflight-home-'));
+  const removeHome = () => rmSync(home, { recursive: true, force: true });
+  const specsEnv = specEnv(env, home, cacheRoot(process.env));
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
     process.once(signal, () => {
       stopAll(signal);
+      removeHome();
       process.exit(1);
     });
   const queue = [...guards];
   const results = [];
   const worker = async () => {
     for (let guard = queue.shift(); guard; guard = queue.shift())
-      results.push(await runGuard(guard, env, timeoutSeconds));
+      results.push(
+        await runGuard(guard, guard.specs ? specsEnv : env, timeoutSeconds),
+      );
   };
   const start = Date.now();
-  await Promise.all(Array.from({ length: parallel }, worker));
+  try {
+    await Promise.all(Array.from({ length: parallel }, worker));
+  } finally {
+    removeHome();
+  }
   const failed = results.filter((result) => !result.ok);
   for (const { guard, log } of failed) {
     const lines = readFileSync(log, 'utf8').trimEnd().split('\n');
