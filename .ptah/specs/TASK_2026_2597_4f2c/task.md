@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2597_4f2c
-status: in_review
+status: done
 type: BUGFIX
 title: Reduce idle GPU use in Command Center
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2622_4f8a
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix Antigravity main chat: sessions, usage, stalls, long turns, commands'
 depends_on: []

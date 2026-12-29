@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2519_67d3
-status: in_review
+status: done
 type: FEATURE
 title: Record first-call context size locally and apply safe cuts
 depends_on: []

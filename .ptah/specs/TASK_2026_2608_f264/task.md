@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2608_f264
-status: in_review
+status: done
 type: BUGFIX
 title: Stop the startup-hardening spec from timing out on slow CI runners
 depends_on: []

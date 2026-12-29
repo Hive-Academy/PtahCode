@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2492_b6ba
-status: in_review
+status: done
 type: FEATURE
 title: Design compact chat stats sidebar prototypes
 depends_on: []

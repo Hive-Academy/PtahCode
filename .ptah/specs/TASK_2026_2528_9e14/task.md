@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2528_9e14
-status: in_review
+status: done
 type: FEATURE
 title: 'Use Gemini Decision confidence, noul and task type in routing'
 depends_on:
