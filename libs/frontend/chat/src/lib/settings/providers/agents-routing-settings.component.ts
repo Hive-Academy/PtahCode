@@ -16,6 +16,7 @@ import {
   PtahSkeletonComponent,
 } from '@ptah-extension/ui';
 import {
+  VSCodeService,
   AppStateManager,
   ProvidersSettingsStateService,
 } from '@ptah-extension/core';
@@ -147,7 +148,8 @@ export type AgentsRoutingFocusTarget =
               class="text-xs text-base-content-muted"
               data-testid="background-roles-list"
             >
-              Setup, Memory curator, enhancement, Intern, Voice refiner, decision
+              Setup, Memory curator, enhancement, Intern, Voice refiner,
+              decision
             </span>
           </header>
           <section
@@ -181,6 +183,11 @@ export class AgentsRoutingSettingsComponent {
   /** The current `focusTarget` has been applied; the host clears it (Settings' `agentsRoutingTarget`). */
   readonly focusTargetConsumed = output<void>();
   protected readonly state = inject(ProvidersSettingsStateService);
+  private readonly vscode = inject(VSCodeService);
+  // settings:get is refused per key; CLI model settings are not on its remote allow list.
+  protected readonly canReadCliModels = computed(
+    () => !this.vscode.isRemoteClient,
+  );
   private readonly appState = inject(AppStateManager);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly roleCount = BACKGROUND_ROLE_IDS.length;
@@ -193,26 +200,30 @@ export class AgentsRoutingSettingsComponent {
       return PROVIDER_CONSUMER_IDS.find((id) => id === target) ?? null;
     },
   );
-  protected readonly readStates = computed(() => [
-    {
-      id: 'cli',
-      label: 'CLI agents',
-      state: this.state.cliAgents(),
-      retry: () => this.state.refreshCliAgents(),
-    },
-    {
-      id: 'cli-models',
-      label: 'CLI instance models',
-      state: this.state.cliModels(),
-      retry: () => this.state.refreshCliModels(),
-    },
-    {
-      id: 'orchestration',
-      label: 'delegated CLI models',
-      state: this.state.orchestration(),
-      retry: () => this.state.refreshOrchestration(),
-    },
-  ]);
+  protected readonly readStates = computed(() =>
+    [
+      {
+        id: 'cli',
+        label: 'CLI agents',
+        state: this.state.cliAgents(),
+        retry: () => this.state.refreshCliAgents(),
+      },
+      {
+        id: 'cli-models',
+        label: 'CLI instance models',
+        state: this.state.cliModels(),
+        retry: () => this.state.refreshCliModels(),
+      },
+      {
+        id: 'orchestration',
+        label: 'delegated CLI models',
+        state: this.state.orchestration(),
+        retry: () => this.state.refreshOrchestration(),
+      },
+    ].filter(
+      (section) => section.id !== 'cli-models' || this.canReadCliModels(),
+    ),
+  );
   /**
    * The deferred matrix's host, by template ref: a class query would make the matrix an eager dependency. It resolves
    * once the deferred block renders, which re-runs the focus effect for a `cli-agents` deep link that arrived first.

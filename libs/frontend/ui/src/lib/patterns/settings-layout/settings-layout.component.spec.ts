@@ -23,7 +23,10 @@ type TabId = 'general' | 'accounts' | 'billing' | 'labs';
       [titleLevel]="titleLevel()"
       [navMode]="navMode()"
       [navTestId]="navTestId()"
+      [compact]="compact()"
+      [compactDetail]="compactDetail()"
       (selectedChange)="onSelected($event)"
+      (compactBack)="compactDetail.set(false)"
     >
       <span nav-header data-testid="nav-header">Ptah</span>
       <span nav-footer data-testid="nav-footer">v1.0</span>
@@ -37,7 +40,12 @@ class HostComponent {
   readonly tabs = signal<readonly PtahSettingsTab<TabId>[]>([
     { id: 'general', label: 'General', icon: Settings },
     { id: 'accounts', label: 'Accounts', badge: 2 },
-    { id: 'billing', label: 'Billing', disabled: true, disabledReason: 'Only an admin can open billing.' },
+    {
+      id: 'billing',
+      label: 'Billing',
+      disabled: true,
+      disabledReason: 'Only an admin can open billing.',
+    },
     { id: 'labs', label: 'Labs', badge: 'New' },
   ]);
   readonly selected = signal<TabId>('general');
@@ -47,6 +55,8 @@ class HostComponent {
   readonly titleLevel = signal<PtahSettingsTitleLevel>(2);
   readonly navMode = signal<'tabs' | 'navigation'>('tabs');
   readonly navTestId = signal('settings-layout-nav');
+  readonly compact = signal(false);
+  readonly compactDetail = signal(false);
   readonly emitted: TabId[] = [];
   onSelected(id: TabId): void {
     this.emitted.push(id);
@@ -76,11 +86,15 @@ function installResizeObserverMock(): {
       /* Not used. */
     }
   }
-  globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+  globalThis.ResizeObserver =
+    MockResizeObserver as unknown as typeof ResizeObserver;
   return {
     setWidth: (width) =>
       callbacks.forEach((cb) =>
-        cb([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver),
+        cb(
+          [{ contentRect: { width } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        ),
       ),
     restore: () => {
       globalThis.ResizeObserver = original;
@@ -94,13 +108,19 @@ describe('PtahSettingsLayoutComponent', () => {
   let el: HTMLElement;
   let resize: ReturnType<typeof installResizeObserverMock>;
 
-  const q = <T extends Element = HTMLElement>(sel: string): T | null => el.querySelector<T>(sel);
+  const q = <T extends Element = HTMLElement>(sel: string): T | null =>
+    el.querySelector<T>(sel);
   const tablist = (): HTMLElement => q('[role="tablist"]') as HTMLElement;
   const tabs = (): HTMLButtonElement[] =>
     Array.from(el.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-  const panel = (): HTMLElement => q('[data-testid="settings-layout-panel"]') as HTMLElement;
+  const panel = (): HTMLElement =>
+    q('[data-testid="settings-layout-panel"]') as HTMLElement;
   const key = (target: HTMLElement, k: string): KeyboardEvent => {
-    const event = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+    const event = new KeyboardEvent('keydown', {
+      key: k,
+      bubbles: true,
+      cancelable: true,
+    });
     target.dispatchEvent(event);
     fixture.detectChanges();
     return event;
@@ -119,10 +139,56 @@ describe('PtahSettingsLayoutComponent', () => {
     resize.restore();
   });
 
+  it('opens the selected navigation row as a compact detail and returns focus on Back', () => {
+    host.navMode.set('navigation');
+    host.compact.set(true);
+    fixture.detectChanges();
+    const row = q<HTMLButtonElement>(
+      '[data-testid="settings-layout-tablist"] button',
+    );
+    row?.click();
+    expect(host.emitted).toEqual(['general']);
+    host.compactDetail.set(true);
+    fixture.detectChanges();
+    const back = q<HTMLButtonElement>(
+      '[data-testid="settings-layout-compact-back"]',
+    );
+    expect(back?.textContent?.trim()).toBe('Back to settings');
+    expect(document.activeElement).toBe(back);
+    back?.click();
+    fixture.detectChanges();
+    expect(host.compactDetail()).toBe(false);
+    expect(document.activeElement).toBe(row);
+  });
+
+  it('leaves tabs mode without a compact navigation level', () => {
+    host.compact.set(true);
+    host.compactDetail.set(true);
+    fixture.detectChanges();
+    expect(q('[data-testid="settings-layout-compact-back"]')).toBeNull();
+    expect(q('ptah-settings-layout')?.hasAttribute('data-compact-detail')).toBe(
+      false,
+    );
+  });
+
+  it('does not add a Back control to wide navigation mode', () => {
+    host.navMode.set('navigation');
+    host.compactDetail.set(true);
+    fixture.detectChanges();
+    expect(q('[data-testid="settings-layout-compact-back"]')).toBeNull();
+    expect(q('ptah-settings-layout')?.hasAttribute('data-compact-detail')).toBe(
+      false,
+    );
+  });
+
   it('marks the host with data-ptah-pattern and a size container', () => {
     const patternHost = q('ptah-settings-layout') as HTMLElement;
-    expect(patternHost.getAttribute('data-ptah-pattern')).toBe('settings-layout');
-    expect(patternHost.classList.contains('[container-type:inline-size]')).toBe(true);
+    expect(patternHost.getAttribute('data-ptah-pattern')).toBe(
+      'settings-layout',
+    );
+    expect(patternHost.classList.contains('[container-type:inline-size]')).toBe(
+      true,
+    );
   });
 
   it.each([
@@ -131,7 +197,9 @@ describe('PtahSettingsLayoutComponent', () => {
   ] as const)('renders titleLevel %p as %s', (level, tag) => {
     host.titleLevel.set(level);
     fixture.detectChanges();
-    const heading = q('[data-testid="settings-layout-header"] h1, [data-testid="settings-layout-header"] h2');
+    const heading = q(
+      '[data-testid="settings-layout-header"] h1, [data-testid="settings-layout-header"] h2',
+    );
     expect(heading?.tagName).toBe(tag);
     expect(heading?.textContent?.trim()).toBe('Settings');
   });
@@ -139,9 +207,9 @@ describe('PtahSettingsLayoutComponent', () => {
   it('wires the tabs to the panel', () => {
     const list = tablist();
     expect(list.getAttribute('aria-label')).toBeNull();
-    expect(
-      list.closest('nav')?.getAttribute('aria-label'),
-    ).toBe('Settings sections');
+    expect(list.closest('nav')?.getAttribute('aria-label')).toBe(
+      'Settings sections',
+    );
     expect(tabs()).toHaveLength(4);
     for (const tab of tabs()) {
       expect(tab.tagName).toBe('BUTTON');
@@ -157,15 +225,16 @@ describe('PtahSettingsLayoutComponent', () => {
   });
 
   it('keeps the visible label as the tab name and shows badges', () => {
-    expect(tabs().map((tab) => tab.querySelector('span')?.textContent?.trim())).toEqual([
-      'General',
-      'Accounts',
-      'Billing',
-      'Labs',
-    ]);
+    expect(
+      tabs().map((tab) => tab.querySelector('span')?.textContent?.trim()),
+    ).toEqual(['General', 'Accounts', 'Billing', 'Labs']);
     expect(tabs()[1].textContent?.trim().startsWith('Accounts')).toBe(true);
-    expect(el.querySelectorAll('[data-testid="settings-layout-badge"]')).toHaveLength(2);
-    expect(tabs()[0].querySelector('lucide-angular')?.getAttribute('aria-hidden')).toBe('true');
+    expect(
+      el.querySelectorAll('[data-testid="settings-layout-badge"]'),
+    ).toHaveLength(2);
+    expect(
+      tabs()[0].querySelector('lucide-angular')?.getAttribute('aria-hidden'),
+    ).toBe('true');
   });
 
   it('uses a roving tabindex on the selected tab', () => {
@@ -224,7 +293,9 @@ describe('PtahSettingsLayoutComponent', () => {
   it('marks a disabled tab and emits nothing for it', () => {
     const billing = tabs()[2];
     expect(billing.getAttribute('aria-disabled')).toBe('true');
-    expect(billing.getAttribute('title')).toBe('Only an admin can open billing.');
+    expect(billing.getAttribute('title')).toBe(
+      'Only an admin can open billing.',
+    );
     const reason = q(`#${billing.getAttribute('aria-describedby')}`);
     expect(reason?.classList.contains('sr-only')).toBe(true);
     expect(reason?.textContent?.trim()).toBe('Only an admin can open billing.');
@@ -266,9 +337,13 @@ describe('PtahSettingsLayoutComponent', () => {
       resize.setWidth(500);
       host.selected.set('labs');
       fixture.detectChanges();
-      expect(scroll).toHaveBeenCalledWith({ inline: 'nearest', block: 'nearest' });
+      expect(scroll).toHaveBeenCalledWith({
+        inline: 'nearest',
+        block: 'nearest',
+      });
     } finally {
-      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown })
+        .scrollIntoView;
     }
   });
 
@@ -280,7 +355,9 @@ describe('PtahSettingsLayoutComponent', () => {
     expect(panel().hasAttribute('role')).toBe(false);
     expect(panel().hasAttribute('tabindex')).toBe(false);
     const frame = q('[data-testid="settings-layout"]') as HTMLElement;
-    expect(frame.className).not.toContain('grid-cols-[var(--ptah-settings-nav-w)');
+    expect(frame.className).not.toContain(
+      'grid-cols-[var(--ptah-settings-nav-w)',
+    );
     expect(q('[data-testid="panel-content"]')).not.toBeNull();
   });
 
@@ -288,7 +365,9 @@ describe('PtahSettingsLayoutComponent', () => {
     const main = q('[data-testid="settings-layout-main"]') as HTMLElement;
     expect(main.classList.contains('mx-auto')).toBe(true);
     expect(main.classList.contains('w-full')).toBe(true);
-    expect(main.classList.contains('max-w-[var(--ptah-settings-content-max-w)]')).toBe(true);
+    expect(
+      main.classList.contains('max-w-[var(--ptah-settings-content-max-w)]'),
+    ).toBe(true);
     expect(panel().classList.contains('w-full')).toBe(true);
     expect(panel().className).not.toMatch(/\bmax-w-/);
   });
@@ -297,8 +376,12 @@ describe('PtahSettingsLayoutComponent', () => {
     expect(q('nav [data-testid="nav-header"]')).not.toBeNull();
     expect(q('nav [data-testid="nav-footer"]')).not.toBeNull();
     expect(q('header [data-testid="header-action"]')).not.toBeNull();
-    expect(q('[data-testid="settings-layout-panel"] [data-testid="panel-content"]')).not.toBeNull();
-    expect(q('[data-testid="settings-layout-description"]')?.textContent?.trim()).toBe('Manage the app.');
+    expect(
+      q('[data-testid="settings-layout-panel"] [data-testid="panel-content"]'),
+    ).not.toBeNull();
+    expect(
+      q('[data-testid="settings-layout-description"]')?.textContent?.trim(),
+    ).toBe('Manage the app.');
     host.description.set(null);
     fixture.detectChanges();
     expect(q('[data-testid="settings-layout-description"]')).toBeNull();
@@ -307,15 +390,17 @@ describe('PtahSettingsLayoutComponent', () => {
   it('gives each instance unique ids', () => {
     const other = TestBed.createComponent(HostComponent);
     other.detectChanges();
-    const otherTab = (other.nativeElement as HTMLElement).querySelector('[role="tab"]');
+    const otherTab = (other.nativeElement as HTMLElement).querySelector(
+      '[role="tab"]',
+    );
     expect(otherTab?.id).toBeTruthy();
     expect(otherTab?.id).not.toBe(tabs()[0].id);
   });
 
   it('uses only token values for spacing', () => {
-    const classes = Array.from(el.querySelectorAll('ptah-settings-layout, ptah-settings-layout *')).flatMap(
-      (node) => Array.from(node.classList),
-    );
+    const classes = Array.from(
+      el.querySelectorAll('ptah-settings-layout, ptah-settings-layout *'),
+    ).flatMap((node) => Array.from(node.classList));
     expect(classes.length).toBeGreaterThan(0);
     expect(classes.filter((cls) => RAW_SPACING.test(cls))).toEqual([]);
   });
@@ -347,13 +432,19 @@ describe('PtahSettingsLayoutComponent', () => {
     expect(list.getAttribute('role')).toBe('list');
     const items = Array.from(list.children);
     expect(items).toHaveLength(buttons.length);
-    expect(items.every((item) => item.getAttribute('role') === 'listitem')).toBe(true);
+    expect(
+      items.every((item) => item.getAttribute('role') === 'listitem'),
+    ).toBe(true);
     expect(buttons[0].hasAttribute('role')).toBe(false);
     expect(buttons[0].getAttribute('aria-current')).toBe('page');
     expect(buttons[0].getAttribute('data-active')).toBe('true');
     expect(buttons[0].classList.contains('tab-active')).toBe(true);
     expect(buttons[1].hasAttribute('aria-current')).toBe(false);
-    expect(q('[data-testid="settings-layout-header-band"] [data-testid="instrument-band"]')).not.toBeNull();
+    expect(
+      q(
+        '[data-testid="settings-layout-header-band"] [data-testid="instrument-band"]',
+      ),
+    ).not.toBeNull();
     expect(panel().hasAttribute('role')).toBe(false);
     buttons[1].click();
     expect(host.emitted).toEqual(['accounts']);
@@ -365,35 +456,54 @@ describe('PtahSettingsLayoutComponent', () => {
     ];
     const frame = q('[data-testid="settings-layout"]') as HTMLElement;
     const main = q('[data-testid="settings-layout-main"]') as HTMLElement;
-    for (const cls of frameClasses) expect(frame.classList.contains(cls)).toBe(false);
+    for (const cls of frameClasses)
+      expect(frame.classList.contains(cls)).toBe(false);
     expect(frame.classList.contains('p-[var(--ptah-page-gutter)]')).toBe(true);
     expect(main.classList.contains('p-[var(--ptah-page-gutter)]')).toBe(false);
     host.navMode.set('navigation');
     fixture.detectChanges();
-    for (const cls of frameClasses) expect(frame.classList.contains(cls)).toBe(true);
+    for (const cls of frameClasses)
+      expect(frame.classList.contains(cls)).toBe(true);
     // F37: the main column is the only padding owner at every width; the frame has no padding and no gap.
     expect(frame.classList.contains('p-[var(--ptah-page-gutter)]')).toBe(false);
     expect(frame.classList.contains('gap-[var(--ptah-gap-group)]')).toBe(false);
     expect(main.classList.contains('p-[var(--ptah-page-gutter)]')).toBe(true);
     expect(main.className).not.toContain('[@container(min-width:640px)]:p-');
     const strip = q('nav') as HTMLElement;
-    expect(strip.classList.contains('[@container(max-width:639px)]:px-[var(--ptah-page-gutter)]')).toBe(true);
-    expect(strip.classList.contains('[@container(max-width:639px)]:pt-[var(--ptah-page-gutter)]')).toBe(true);
+    expect(
+      strip.classList.contains(
+        '[@container(max-width:639px)]:px-[var(--ptah-page-gutter)]',
+      ),
+    ).toBe(true);
+    expect(
+      strip.classList.contains(
+        '[@container(max-width:639px)]:pt-[var(--ptah-page-gutter)]',
+      ),
+    ).toBe(true);
     const list = q('[data-testid="settings-layout-tablist"]') as HTMLElement;
     expect(list.classList.contains('min-h-0')).toBe(true);
-    expect(list.classList.contains('[@container(min-width:640px)]:overflow-y-auto')).toBe(true);
-    const footer = (q('[data-testid="nav-footer"]') as HTMLElement).parentElement as HTMLElement;
+    expect(
+      list.classList.contains('[@container(min-width:640px)]:overflow-y-auto'),
+    ).toBe(true);
+    const footer = (q('[data-testid="nav-footer"]') as HTMLElement)
+      .parentElement as HTMLElement;
     expect(footer.classList.contains('mt-auto')).toBe(true);
     expect(footer.classList.contains('shrink-0')).toBe(true);
     const nav = q('nav') as HTMLElement;
-    expect(nav.classList.contains('[@container(min-width:640px)]:h-[var(--ptah-settings-nav-height)]')).toBe(true);
+    expect(
+      nav.classList.contains(
+        '[@container(min-width:640px)]:h-[var(--ptah-settings-nav-height)]',
+      ),
+    ).toBe(true);
   });
 
   it('does not cancel Tab, Enter, Space or arrow keys on navigation buttons', () => {
     host.navMode.set('navigation');
     fixture.detectChanges();
     const buttons = Array.from(
-      (q('[data-testid="settings-layout-tablist"]') as HTMLElement).querySelectorAll('button'),
+      (
+        q('[data-testid="settings-layout-tablist"]') as HTMLElement
+      ).querySelectorAll('button'),
     );
     for (const k of ['Tab', 'Enter', ' ', 'ArrowDown', 'Home']) {
       expect(key(buttons[1], k).defaultPrevented).toBe(false);
@@ -409,15 +519,22 @@ describe('PtahSettingsLayoutComponent', () => {
     ]);
     host.selected.set('accounts');
     fixture.detectChanges();
-    const buttons = Array.from(el.querySelectorAll<HTMLButtonElement>('nav button'));
+    const buttons = Array.from(
+      el.querySelectorAll<HTMLButtonElement>('nav button'),
+    );
     expect(buttons[0].getAttribute('data-in-section')).toBe('true');
     expect(buttons[0].getAttribute('aria-current')).toBeNull();
     expect(buttons[1].getAttribute('aria-current')).toBe('page');
     expect(buttons[0].className).not.toContain('inset_2px');
     expect(buttons[1].parentElement?.className).toContain('before:left-0');
-    expect(buttons[1].parentElement?.className).toContain('[&>button]:pl-[var(--ptah-settings-nav-child-indent)]');
+    expect(buttons[1].parentElement?.className).toContain(
+      '[&>button]:pl-[var(--ptah-settings-nav-child-indent)]',
+    );
     for (const button of buttons) {
-      expect(button.querySelector('[data-testid="settings-layout-state-slot"]')?.classList).toContain('w-4');
+      expect(
+        button.querySelector('[data-testid="settings-layout-state-slot"]')
+          ?.classList,
+      ).toContain('w-4');
     }
     host.navMode.set('tabs');
     fixture.detectChanges();
@@ -428,7 +545,9 @@ describe('PtahSettingsLayoutComponent', () => {
     expect(q('[data-testid="settings-layout-icon"]')).toBeNull();
     host.icon.set(Settings);
     fixture.detectChanges();
-    const icon = q('header [data-testid="settings-layout-icon"]') as HTMLElement;
+    const icon = q(
+      'header [data-testid="settings-layout-icon"]',
+    ) as HTMLElement;
     expect(icon).not.toBeNull();
     expect(icon.getAttribute('aria-hidden')).toBe('true');
     expect(icon.classList.contains('size-[var(--ptah-icon-lg)]')).toBe(true);
@@ -437,7 +556,13 @@ describe('PtahSettingsLayoutComponent', () => {
 
   it('shows a state dot and count; the mark label is the button description, not part of its name', () => {
     host.navMode.set('navigation');
-    host.tabs.set([{ id: 'general', label: 'General', stateMark: { tone: 'warn', count: 2, label: '2 need attention' } }]);
+    host.tabs.set([
+      {
+        id: 'general',
+        label: 'General',
+        stateMark: { tone: 'warn', count: 2, label: '2 need attention' },
+      },
+    ]);
     fixture.detectChanges();
     const mark = q('[data-testid="settings-layout-state-mark"]') as HTMLElement;
     expect(mark.textContent?.trim()).toBe('2');
@@ -450,7 +575,13 @@ describe('PtahSettingsLayoutComponent', () => {
     const name = Array.from(button.childNodes)
       // Name from content: text and elements only (no template comments), without the aria-hidden parts.
       .filter((node) => node.nodeType !== Node.COMMENT_NODE)
-      .filter((node) => !(node instanceof Element && node.getAttribute('aria-hidden') === 'true'))
+      .filter(
+        (node) =>
+          !(
+            node instanceof Element &&
+            node.getAttribute('aria-hidden') === 'true'
+          ),
+      )
       .map((node) => node.textContent ?? '')
       .join('')
       .trim();
@@ -465,23 +596,48 @@ describe('PtahSettingsLayoutComponent', () => {
   it('describes a disabled tab with a state mark by its reason, then the mark label', () => {
     host.navMode.set('navigation');
     host.tabs.set([
-      { id: 'general', label: 'General', disabled: true, disabledReason: 'Not ready.', stateMark: { tone: 'warn', label: 'Needs attention' } },
+      {
+        id: 'general',
+        label: 'General',
+        disabled: true,
+        disabledReason: 'Not ready.',
+        stateMark: { tone: 'warn', label: 'Needs attention' },
+      },
     ]);
     fixture.detectChanges();
-    const button = (q('[data-testid="settings-layout-state-mark"]') as HTMLElement).closest('button') as HTMLButtonElement;
+    const button = (
+      q('[data-testid="settings-layout-state-mark"]') as HTMLElement
+    ).closest('button') as HTMLButtonElement;
     const ids = (button.getAttribute('aria-describedby') ?? '').split(' ');
-    expect(ids.map((id) => q(`[id="${id}"]`)?.textContent)).toEqual(['Not ready.', 'Needs attention']);
+    expect(ids.map((id) => q(`[id="${id}"]`)?.textContent)).toEqual([
+      'Not ready.',
+      'Needs attention',
+    ]);
   });
 
   it('adds no description for a tab without a state mark, and none in tabs mode', () => {
     host.navMode.set('navigation');
     host.tabs.set([{ id: 'general', label: 'General' }]);
     fixture.detectChanges();
-    expect(q('[data-testid="settings-layout-tablist"] button')?.hasAttribute('aria-describedby')).toBe(false);
+    expect(
+      q('[data-testid="settings-layout-tablist"] button')?.hasAttribute(
+        'aria-describedby',
+      ),
+    ).toBe(false);
     host.navMode.set('tabs');
-    host.tabs.set([{ id: 'general', label: 'General', stateMark: { tone: 'warn', label: 'Needs attention' } }]);
+    host.tabs.set([
+      {
+        id: 'general',
+        label: 'General',
+        stateMark: { tone: 'warn', label: 'Needs attention' },
+      },
+    ]);
     fixture.detectChanges();
-    expect(q('[data-testid="settings-layout-tablist"] button')?.hasAttribute('aria-describedby')).toBe(false);
+    expect(
+      q('[data-testid="settings-layout-tablist"] button')?.hasAttribute(
+        'aria-describedby',
+      ),
+    ).toBe(false);
     expect(q('[data-testid="settings-layout-state-mark-text"]')).toBeNull();
   });
 });
