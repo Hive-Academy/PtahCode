@@ -31,11 +31,29 @@ chmod 700 -- "$scratch"
 bwrap_args=(
   --dev-bind / /
   --die-with-parent
+  # Rebind private scratch at a short path: Chromium singleton sockets must fit AF_UNIX.
+  --bind "$scratch" /tmp
 )
+
+# Restore only the host X11 resources needed through the private /tmp mount.
+if [[ -d /tmp/.X11-unix ]]; then
+  bwrap_args+=(--bind /tmp/.X11-unix /tmp/.X11-unix)
+fi
+if [[ "${XAUTHORITY:-}" == /tmp/* ]]; then
+  bwrap_args+=(--bind "$XAUTHORITY" "$XAUTHORITY")
+fi
+
+# Mask each target once, by its resolved path: /var/run and /bin are often
+# links to /run and /usr/bin, and bwrap fails on a second mount there.
+declare -A masked=()
 
 for directory in /run/tailscale /var/run/tailscale; do
   if [[ -d "$directory" ]]; then
-    bwrap_args+=(--tmpfs "$directory")
+    resolved=$(realpath -e -- "$directory")
+    if [[ -z "${masked[$resolved]:-}" ]]; then
+      masked[$resolved]=1
+      bwrap_args+=(--tmpfs "$resolved")
+    fi
   fi
 done
 
@@ -48,7 +66,11 @@ while [[ -n "$search_path" ]]; do
     directory="$PWD/${directory:-.}"
   fi
   if [[ -e "$directory/tailscale" ]]; then
-    bwrap_args+=(--ro-bind /dev/null "$directory/tailscale")
+    resolved=$(realpath -e -- "$directory/tailscale")
+    if [[ -z "${masked[$resolved]:-}" ]]; then
+      masked[$resolved]=1
+      bwrap_args+=(--ro-bind /dev/null "$resolved")
+    fi
   fi
 done
 
@@ -62,5 +84,5 @@ fi
 
 exec node scripts/verify.mjs --exec --task remote-continuity -- \
   bwrap "${bwrap_args[@]}" \
-  env TMPDIR="$scratch" PTAH_MOBILE_GUARD_SANDBOX=1 \
+  env TMPDIR=/tmp PTAH_MOBILE_GUARD_SANDBOX=1 \
   npx playwright test --config=apps/ptah-electron-e2e/remote-continuity.config.ts "$@"
