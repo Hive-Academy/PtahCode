@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2658_c3f0
-status: in_progress
+status: in_review
 type: REFACTORING
 title: Remove the error reporting service
 depends_on: []
 created: '2026-12-29T13:40:05.660Z'
-updated: '2026-12-29T13:40:12.074Z'
+updated: '2026-12-29T14:32:44.474Z'
 description: Remove the error reporting SDK and its setup; errors stay in the local log.
 estimate: M
 ---
