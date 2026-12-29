@@ -127,7 +127,7 @@ let nextStartReasonId = 0;
                 @if (siblingStartDisabledReason(); as reason) {
                   <p
                     [id]="siblingStartReasonId"
-                    class="break-words text-xs leading-snug text-base-content-muted"
+                    class="w-full min-w-0 text-xs leading-snug text-base-content-muted [overflow-wrap:anywhere]"
                     data-testid="task-detail-start-disabled-reason"
                   >
                     {{ reason }}

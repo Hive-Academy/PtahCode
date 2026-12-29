@@ -476,6 +476,9 @@ describe('TaskDetailHeaderComponent', () => {
     expect(startBtn?.getAttribute('title')).toBe(
       'Open worktree "feature/x" to start the task.',
     );
+    // A long unbreakable branch name wraps inside the column, not past it.
+    expect(reason?.className).toContain('[overflow-wrap:anywhere]');
+    expect(reason?.className).toContain('min-w-0');
     expect(reason?.textContent?.trim()).toBe(
       'Open worktree "feature/x" to start the task.',
     );
