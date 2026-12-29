@@ -92,6 +92,8 @@
   const BACKOFF_MAX_MS = 30000;
   const MAX_FAILED_UPGRADES_WITH_SESSION = 5;
   const OUTAGE_LIMIT_MS = 10 * 60 * 1000;
+  /** Least time between the starts of two wake windows after the outage limit. */
+  const WAKE_WINDOW_MIN_GAP_MS = 15000;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
   const CONNECTION_LOST = 'Remote connection lost';
@@ -425,7 +427,10 @@
   let outageStartedAt = null;
   let stoppedByOutage = false;
   let wakeWindowDeadline = null;
-  let wakeAttemptUsed = false;
+  /** Start time of the last wake window. Each real wake may open a new one, 15 s apart at least. */
+  let lastWindowStartAt = -Infinity;
+  /** The page was hidden, blurred or frozen since the last wake: a focus event then is a real wake. */
+  let awayFlag = false;
   /** The desktop app announced a quit and has not authenticated this page since. */
   let hostQuit = false;
   let retryTimer = null;
@@ -965,9 +970,8 @@
     }
     failPendingCalls();
     stop('cannot-reach');
-    if (!wakeAttemptUsed) {
-      stoppedByOutage = true;
-    }
+    // A later wake may open a new bounded window (see reconnectNow).
+    stoppedByOutage = true;
   }
 
   /** Ten minutes without a reconnect: abandon the attempt in flight and show O4. */
@@ -982,7 +986,7 @@
     outageStartedAt = null;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
-    wakeAttemptUsed = false;
+    lastWindowStartAt = -Infinity;
     clearOutageTimer();
   }
 
@@ -1158,7 +1162,7 @@
   }
 
   function startWakeWindow() {
-    wakeAttemptUsed = true;
+    lastWindowStartAt = Date.now();
     stopped = false;
     stoppedByOutage = false;
     wakeWindowDeadline = Date.now() + SESSION_TIMEOUT_MS;
@@ -1168,18 +1172,18 @@
   }
 
   /** Reconnect promptly when the tab returns to foreground or the network comes back. */
-  function reconnectNow() {
+  function reconnectNow(realWake) {
     if (!started || hasActiveSocket()) return;
+    const now = Date.now();
     const deadlinePassed =
-      outageStartedAt !== null &&
-      Date.now() - outageStartedAt >= OUTAGE_LIMIT_MS;
+      outageStartedAt !== null && now - outageStartedAt >= OUTAGE_LIMIT_MS;
+    // A new wake window needs a real wake, a visible page and 15 s since the last start.
+    const mayStartWindow =
+      realWake !== false &&
+      document.visibilityState !== 'hidden' &&
+      now - lastWindowStartAt >= WAKE_WINDOW_MIN_GAP_MS;
     if (stopped) {
-      if (
-        !stoppedByOutage ||
-        wakeAttemptUsed ||
-        !deadlinePassed ||
-        document.visibilityState === 'hidden'
-      ) {
+      if (!stoppedByOutage || !deadlinePassed || !mayStartWindow) {
         return;
       }
       startWakeWindow();
@@ -1189,7 +1193,7 @@
         return;
       }
     } else if (deadlinePassed) {
-      if (document.visibilityState === 'hidden' || wakeAttemptUsed) {
+      if (!mayStartWindow) {
         expireOutage();
         return;
       }
@@ -1353,19 +1357,27 @@
     }
   }
 
-  function onWake() {
+  function markAway() {
+    awayFlag = true;
+  }
+
+  function onWake(event) {
+    if (document.visibilityState === 'hidden') markAway();
     if (!started || document.visibilityState === 'hidden') return;
+    // A focus event counts as a wake only after the page was away; other events always count.
+    const realWake = !event || event.type !== 'focus' || awayFlag;
+    awayFlag = false;
     const now = Date.now();
     const recoveryIdle =
       socket === null && retryTimer === null && cancelSessionCheckFn === null;
     if (!recoveryIdle && now - lastWakeAt < REMOTE_PING.wakeBurstMs) return;
     lastWakeAt = now;
     if (stopped || !socket) {
-      reconnectNow();
+      reconnectNow(realWake);
       return;
     }
     if (socket.readyState === 3) {
-      reconnectNow();
+      reconnectNow(realWake);
       return;
     }
     if (!authed || socket.readyState !== 1 || !supportsPing) {
@@ -1376,6 +1388,7 @@
 
   function onFreeze() {
     if (!started) return;
+    markAway();
     clearProbeState();
     lastRttMs = null;
     lastPongAt = -Infinity;
@@ -1584,6 +1597,7 @@
     window.addEventListener('pageshow', onWake);
     window.addEventListener('online', onWake);
     window.addEventListener('focus', onWake);
+    window.addEventListener('blur', markAway);
     showOverlay('connecting');
     connect();
   }
