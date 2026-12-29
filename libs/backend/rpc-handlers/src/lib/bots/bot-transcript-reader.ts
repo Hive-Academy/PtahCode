@@ -423,6 +423,7 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
     }
 
     const alignmentRuns: StoredBotRun[] = [];
+    let alignmentTruncated = false;
     const loadedTargetLinkAlready =
       params.runId === undefined &&
       params.linkId !== undefined &&
@@ -442,6 +443,7 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
           links = linkPage.links;
         }
         alignmentRuns.push(...linkPage.runsDesc);
+        alignmentTruncated = alignmentTruncated || linkPage.truncated;
       }
     }
 
@@ -499,7 +501,9 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
     return {
       entries: paged.entries,
       nextCursor: paged.nextCursor,
-      ...(incomplete || paged.truncated ? { incomplete: true } : {}),
+      ...(incomplete || alignmentTruncated || paged.truncated
+        ? { incomplete: true }
+        : {}),
     };
   }
 
@@ -547,14 +551,18 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
   ): {
     runsDesc: StoredBotRun[];
     links: StoredBotSessionLink[];
+    truncated: boolean;
   } {
     const runsDesc: StoredBotRun[] = [];
     let links: StoredBotSessionLink[] = [];
     let cursor: string | undefined;
     const seenCursors = new Set<string>();
+    // Stays true only when the scan ends at the page cap with more runs still available.
+    let truncated = true;
 
-    // Documented limit: bounded to MAX_LINK_SCAN_PAGES * BOT_RUNS_MAX_LIMIT (100,000 runs per link);
-    // runs older than the newest 100,000 on a single link are omitted from alignment.
+    // Bounded to MAX_LINK_SCAN_PAGES * BOT_RUNS_MAX_LIMIT (100,000 runs per link);
+    // runs older than the newest 100,000 on a single link are omitted from alignment,
+    // and the caller marks the transcript incomplete when that happens.
     for (let pageIndex = 0; pageIndex < MAX_LINK_SCAN_PAGES; pageIndex++) {
       const page = runRepository.listRuns({
         conversationId,
@@ -571,13 +579,14 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
         page.runs.length === 0 ||
         seenCursors.has(page.nextCursor)
       ) {
+        truncated = false;
         break;
       }
       seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
 
-    return { runsDesc, links };
+    return { runsDesc, links, truncated };
   }
 
   private async readTurnsBySession(
@@ -589,8 +598,17 @@ export class BotTranscriptReader implements BotTranscriptReaderPort {
   }> {
     const turnsBySession = new Map<string, SessionTurn[]>();
     let incomplete = false;
-    if (!this.deps.historyRead || sessionIds.size === 0) {
+    if (sessionIds.size === 0) {
       return { turnsBySession, incomplete };
+    }
+    if (!this.deps.historyRead) {
+      // Without a history service the linked sessions cannot be read; mark the page
+      // incomplete so the caller never shows an empty transcript as complete.
+      this.deps.logger.warn(
+        '[BotTranscriptReader] History service unavailable; linked session transcripts omitted',
+        { botId, sessionCount: sessionIds.size },
+      );
+      return { turnsBySession, incomplete: true };
     }
 
     for (const sessionId of sessionIds) {

@@ -102,6 +102,7 @@ function setup(
     eventsBySession?: Record<string, FlatStreamEventUnion[]>;
     botExists?: boolean;
     snapshot?: BotConversationSnapshot | null;
+    withHistoryRead?: boolean;
   } = {},
 ) {
   const runs = options.runs ?? [];
@@ -170,7 +171,7 @@ function setup(
     workspaceAuthorization,
     botRepository,
     runRepository,
-    historyRead: { readForResume },
+    historyRead: options.withHistoryRead === false ? null : { readForResume },
     logger,
   });
 
@@ -637,6 +638,72 @@ describe('BotTranscriptReader', () => {
       linkId: '99999999-9999-4999-8999-999999999999',
     });
     expect(foreign).toEqual({ entries: [], nextCursor: null });
+  });
+
+  it('marks the transcript incomplete when the history service is missing for linked sessions', async () => {
+    const { reader, logger } = setup({
+      runs: [makeRun()],
+      withHistoryRead: false,
+    });
+
+    const result = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+
+    expect(result.entries).toEqual([]);
+    expect(result.incomplete).toBe(true);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('History service unavailable'),
+      expect.objectContaining({ botId: BOT_ID, sessionCount: 1 }),
+    );
+  });
+
+  it('keeps a transcript complete without a history service when no run has a linked session', async () => {
+    const { reader, logger } = setup({
+      runs: [makeRun({ startedAt: null, state: 'queued' })],
+      withHistoryRead: false,
+    });
+
+    const result = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+
+    expect(result.incomplete).toBeUndefined();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('marks the transcript incomplete when the link scan reaches its page cap', async () => {
+    const { reader, runRepository } = setup({ runs: [makeRun()] });
+    let linkPages = 0;
+    runRepository.listRuns.mockImplementation(({ linkId }) => {
+      if (linkId === undefined) {
+        return { runs: [makeRun()], links: [makeLink()], nextCursor: null };
+      }
+      // Every page reports one more page: the scan can only stop at its cap.
+      linkPages += 1;
+      return {
+        runs: [
+          makeRun({
+            id: RUN_2,
+            sequence: 0,
+            startedAt: null,
+            sessionId: null,
+          }),
+        ],
+        links: [makeLink()],
+        nextCursor: String(linkPages),
+      };
+    });
+
+    const result = await reader.readTranscript({
+      botId: BOT_ID,
+      workspaceRoot: WORKSPACE,
+    });
+
+    expect(linkPages).toBe(1000);
+    expect(result.incomplete).toBe(true);
   });
 
   it('throws BOT_NOT_FOUND when bot is absent and never reads arbitrary sessions', async () => {
