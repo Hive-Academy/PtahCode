@@ -1,7 +1,6 @@
 # TASK_2026_2647_a572 — Remote client continuity and PWA
 
-Child session of the remote access program coordinator. Worktree
-`.claude-worktrees/feat-remote-client-continuity-925c52cf50fe`, branch `feat/remote-client-continuity`.
+Branch `feat/remote-client-continuity`.
 Related: TASK_2026_2458_c54c (remote browser access program), TASK_2026_858_f7b9 (earlier PWA
 plan), TASK_2026_2617_3e1b (mobile epic).
 
@@ -96,11 +95,9 @@ Needs `npx nx build-dev ptah-electron && npx nx copy-renderer-dev ptah-electron`
   bridge pushes a connection state to the renderer so the send button and card actions disable.
   This touches chat-ui files that the mobile session may own: ask the parent first.
 
-## Routing (route 6258a618)
+## Reviews
 
-pwa-research and state-audit: Claude subagents. design: codex lane. mockup: ui-ux-designer
-subagent. design-review, security-review, code-review: grok (other family). Implementation:
-antigravity lane, codex fallback.
+Design, security and code reviews come from a model family other than the author's.
 
 ## Display slice (parent requirement 2026-12-29): HTML reports and Markdown in a remote browser
 
