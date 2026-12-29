@@ -274,8 +274,9 @@ it('classifies every catalog method once and preserves the expected totals', () 
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
     // Plus seven host-only bot conversation methods (Bots phase 2b) and the
-    // three host-only skill draft methods.
-    HOST_ONLY: 221,
+    // three host-only skill draft methods and the two host-only MCP import
+    // methods.
+    HOST_ONLY: 223,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });
