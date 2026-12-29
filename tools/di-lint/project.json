@@ -11,7 +11,9 @@
       "inputs": [
         "{projectRoot}/check-injects.ts",
         "{workspaceRoot}/libs/**/src/**/*.ts",
-        "{workspaceRoot}/apps/**/src/**/*.ts"
+        "{workspaceRoot}/apps/**/src/**/*.ts",
+        "{workspaceRoot}/package.json",
+        "{workspaceRoot}/package-lock.json"
       ],
       "options": {
         "command": "npx ts-node --transpile-only tools/di-lint/check-injects.ts",

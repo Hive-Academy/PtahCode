@@ -9,6 +9,9 @@ on:
       - 'libs/frontend/**'
       - 'libs/frontend/webview-e2e-harness/**'
       - '.github/workflows/webview-e2e.yml'
+      - '.github/actions/setup-ci/**'
+      - '.github/actions/ci-node-modules/**'
+      - '.github/actions/playwright-chromium/**'
   schedule:
     - cron: '0 6 * * *'
 
@@ -45,39 +48,24 @@ jobs:
           filter: tree:0
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      # The shared setup, so this job installs node_modules the same way as the
+      # CI jobs (`npm ci --ignore-scripts`) and restores the entry that
+      # dependency-caches.yml saves on main. Its own `npm ci` with lifecycle
+      # scripts wrote a larger tree (939 MB, not 643 MB) under that same key,
+      # and after a lock file change it took 3.6 min and pushed a run over the
+      # 20 min limit.
+      - uses: ./.github/actions/setup-ci
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          NODE_VERSION: ${{ env.NODE_VERSION }}
+          NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-webview-e2e-${{ github.sha }}
+          NX_CACHE_RESTORE_KEY: |
+            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-webview-e2e-
+          # Pull requests restore the entry of the daily scheduled run on main
+          # and save none, so they do not fill the 10 GB cache limit.
+          NX_CACHE_SAVE: ${{ github.event_name != 'pull_request' }}
 
-      - name: Cache node_modules
-        id: cache-modules
-        uses: actions/cache@v4
-        with:
-          path: node_modules
-          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-modules.outputs.cache-hit != 'true'
-        # Fall back to `npm install` if lockfile drift (npm/cli#4828).
-        run: |
-          npm ci || npm install --no-audit --no-fund
-          npm install @rollup/rollup-linux-x64-gnu --no-save --force
-
-      - name: Cache Playwright browsers
-        id: cache-playwright
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Playwright browsers (chromium)
-        if: steps.cache-playwright.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
-
-      - name: Set NX SHAs
-        uses: nrwl/nx-set-shas@v4
-        with:
-          main-branch-name: main
+      - name: Restore or install Playwright Chromium
+        uses: ./.github/actions/playwright-chromium
 
       # Scenarios that set `test.use({ useAppBuild: true })` — currently the
       # Thoth ones — assert against the REAL Angular bundle, which the harness

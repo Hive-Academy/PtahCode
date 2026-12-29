@@ -38,6 +38,8 @@
         "{workspaceRoot}/eslint.angular.config.mjs",
         "{workspaceRoot}/eslint.spec-change-detection.mjs",
         "{workspaceRoot}/tools/eslint-rules/**/*",
+        "{workspaceRoot}/package.json",
+        "{workspaceRoot}/package-lock.json",
         {
           "externalDependencies": ["eslint"]
         }

@@ -76,56 +76,14 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Cache node_modules
-        id: cache-modules
-        uses: actions/cache@v4
-        with:
-          path: node_modules
-          # v2: bust cache after corrupted entries (broken monaco-editor
-          # symlinks, missing platform binaries) caused copy-renderer to fail.
-          key: node-modules-v2-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-modules.outputs.cache-hit != 'true'
-        # Lockfile only, no `npm install` fallback (githubactions:S8543).
-        run: npm ci --ignore-scripts --no-audit --no-fund
-
-      # Cached node_modules may be missing Linux platform binaries
-      # (npm/cli#4828: package-lock.json generated on Windows omits them).
-      # Without unrs-resolver, Angular's build emits incomplete output
-      # (missing index.html in browser/), breaking copy-renderer. Install
-      # only when the probe finds them missing, as setup-ci does.
-      - name: Install Linux platform binaries
-        run: |
-          if node -e "require('@rollup/rollup-linux-x64-gnu'); require('@unrs/resolver-binding-linux-x64-gnu')" >/dev/null 2>&1; then
-            echo "Linux platform binaries already present; skipping install."
-            exit 0
-          fi
-          npm install @rollup/rollup-linux-x64-gnu@4.63.4 @unrs/resolver-binding-linux-x64-gnu@1.12.2 --no-save --force --ignore-scripts
-
-      # The install above skips lifecycle scripts, which also skips the root
-      # postinstall. Run it explicitly on a fresh install: it builds
-      # better-sqlite3 for the Electron ABI (not the Node ABI) and fetches the
-      # Electron binary. A cache hit already holds that Electron build.
-      - name: Rebuild native modules for Electron
-        if: steps.cache-modules.outputs.cache-hit != 'true'
-        run: |
-          node apps/ptah-electron/scripts/rebuild-native.js
-          node apps/ptah-electron/scripts/patch-transformers-onnx-dep.js
-
-      - name: Cache Playwright browsers
-        id: cache-playwright
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Restore or install node_modules
+        uses: ./.github/actions/electron-e2e-modules
 
       # `_electron.launch()` does not need a Playwright browser, but
       # `--with-deps` installs the system libs Electron needs (libnss3,
       # libgbm, libasound2, ...). Cheaper than a separate apt step.
-      - name: Install Playwright system deps
-        if: steps.cache-playwright.outputs.cache-hit != 'true'
-        run: node_modules/.bin/playwright install --with-deps chromium
+      - name: Restore or install Playwright Chromium
+        uses: ./.github/actions/playwright-chromium
 
       - name: Install xvfb (headless Electron needs an X server)
         run: sudo apt-get update && sudo apt-get install -y xvfb dbus

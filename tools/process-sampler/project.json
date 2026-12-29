@@ -11,6 +11,8 @@
       "inputs": [
         "default",
         "{workspaceRoot}/eslint.config.mjs",
+        "{workspaceRoot}/package.json",
+        "{workspaceRoot}/package-lock.json",
         {
           "externalDependencies": ["eslint", "@nx/eslint-plugin"]
         }

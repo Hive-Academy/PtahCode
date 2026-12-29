@@ -1,0 +1,62 @@
+name: Dependency caches
+
+# The only writer of the dependency caches that pull requests restore. An entry
+# saved on main is visible to every pull request, so no pull request saves its
+# own copy. GitHub removes an entry that nothing used for 7 days, or earlier
+# when the cache is full: the daily run saves it again.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'package-lock.json'
+      - '.github/actions/ci-node-modules/**'
+      - '.github/actions/electron-e2e-modules/**'
+      - '.github/actions/playwright-chromium/**'
+      - '.github/workflows/dependency-caches.yml'
+      - 'apps/ptah-electron/scripts/rebuild-native.js'
+      - 'apps/ptah-electron/scripts/lib/native-addon.js'
+      - 'apps/ptah-electron/scripts/patch-transformers-onnx-dep.js'
+  # A daily run refills an entry that GitHub evicted. A hit saves nothing.
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: dependency-caches-${{ github.ref }}
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: 24
+
+jobs:
+  ci-node-modules:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: ./.github/actions/ci-node-modules
+        with:
+          save: 'true'
+
+  electron-e2e:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: ./.github/actions/electron-e2e-modules
+        with:
+          save: 'true'
+      - uses: ./.github/actions/playwright-chromium
+        with:
+          save: 'true'

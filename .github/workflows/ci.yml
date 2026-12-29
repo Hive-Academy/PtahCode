@@ -82,7 +82,11 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-checks-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-checks-
-            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-
+          # Saved on main only: an entry per pull-request push fills the 10 GB
+          # limit. No wider restore key: GitHub searches the pull request's own
+          # ref first, so it would take a test or typecheck entry of this pull
+          # request before the checks entry of main.
+          NX_CACHE_SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       # Privacy guard: the repository is public, so no tracked text file may
       # hold a home path with a real user name. Its own test runs first.
@@ -163,6 +167,18 @@ jobs:
           node --test scripts/perf/clean-stale-nx.test.mjs
           node --test scripts/seo/check-site.test.mjs
 
+      # The test and lint tasks replay cached results. A spec that reads files
+      # outside its project would replay an old pass, so every such guard runs
+      # here on each run, without the cache. The first check fails when a spec
+      # reads outside its project and no rule covers it.
+      - name: Test files that read outside their project (check + self-test)
+        run: |
+          node --test tools/ci/check-outside-reads.test.mjs tools/ci/nx-cache-config.test.mjs
+          node tools/ci/check-outside-reads.mjs
+
+      - name: Whole-tree guard specs (uncached)
+        run: node tools/ci/run-whole-tree-specs.mjs
+
       # ptah-docs builds in the `docs-build` job: inside this multi-task run
       # it took 14-21 min, against 13 s on its own.
       - run: node_modules/.bin/nx affected -t build --exclude=ptah-docs --parallel=3
@@ -179,7 +195,7 @@ jobs:
 
       # Lint affected projects to catch boundary violations and style issues.
       - name: Lint affected projects
-        run: node_modules/.bin/nx affected -t lint --skip-nx-cache --parallel=2
+        run: node_modules/.bin/nx affected -t lint --parallel=2
 
       # Electron runtime-dependency gate: every external import in the main
       # bundle must be declared in apps/ptah-electron/package.json, or the
@@ -225,6 +241,9 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-docs-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-docs-
+          # Saved on main only, like the typecheck job: pull-request entries
+          # fill the 10 GB limit.
+          NX_CACHE_SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Build docs when affected
         shell: bash
@@ -266,7 +285,10 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-typecheck-
-            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-
+          # Saved on main only, like the checks job, and for the same reasons:
+          # pull-request entries fill the 10 GB limit, and a wider restore key
+          # would take a test entry of this pull request before main's entry.
+          NX_CACHE_SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Typecheck affected projects and specs
         run: node_modules/.bin/nx affected -t typecheck typecheck-spec --parallel=3
@@ -298,7 +320,6 @@ jobs:
           NX_CACHE_KEY: nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-test-${{ matrix.shard }}-${{ github.sha }}
           NX_CACHE_RESTORE_KEY: |
             nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-test-${{ matrix.shard }}-
-            nx-${{ runner.os }}-node${{ env.NODE_VERSION }}-
 
       - name: Assign affected test projects to this shard
         id: bucket
@@ -372,7 +393,7 @@ jobs:
             echo "No affected test projects assigned to shard ${{ matrix.shard }}/4."
             exit 0
           fi
-          node_modules/.bin/nx run-many -t test -p "${{ steps.bucket.outputs.projects }}" --coverage --skip-nx-cache --parallel=2 --maxWorkers=2
+          node_modules/.bin/nx run-many -t test -p "${{ steps.bucket.outputs.projects }}" --coverage --parallel=2 --maxWorkers=2
 
   main:
     name: main

@@ -6,6 +6,14 @@
   "tags": ["scope:extension", "type:feature"],
   "targets": {
     "typecheck-spec": {},
+    "test": {
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/libs/backend/desktop-control-contracts/src/**/*"
+      ]
+    },
     "build": {
       "executor": "@nx/esbuild:esbuild",
       "outputs": ["{options.outputPath}"],
