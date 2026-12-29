@@ -121,7 +121,18 @@ function makeHarness(opts: { busy?: boolean } = {}) {
       return () => undefined;
     },
     listQueuedFollowUps: () => held,
-    withdrawQueuedFollowUp: jest.fn(),
+    // Removes a held item before claim, as the provider queue does.
+    withdrawQueuedFollowUp: jest.fn(
+      async (sessionId: SessionId, clientMessageId: string) => {
+        const index = held.findIndex(
+          (item) => item.clientMessageId === clientMessageId,
+        );
+        if (index < 0) return false;
+        held.splice(index, 1);
+        onFollowUp?.({ sessionId, clientMessageId, state: 'withdrawn' });
+        return true;
+      },
+    ),
   };
   const lifecycle = {
     find: (id: string) => (id === SESSION || id === TAB ? record : undefined),
@@ -146,6 +157,18 @@ function makeHarness(opts: { busy?: boolean } = {}) {
         };
       },
     },
+  );
+  const followUpQueue = new ChatFollowUpQueueService(
+    logger as never,
+    {
+      sendMessage: jest.fn(),
+      broadcastMessage: jest.fn().mockResolvedValue(undefined),
+    } as never,
+    adapter as never,
+    lifecycle as never,
+    undefined,
+    undefined,
+    submissions,
   );
   const service = new ChatSessionService(
     logger as never,
@@ -231,18 +254,7 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     undefined,
     createFakeDriverLockCoordinator(),
     undefined,
-    new ChatFollowUpQueueService(
-      logger as never,
-      {
-        sendMessage: jest.fn(),
-        broadcastMessage: jest.fn().mockResolvedValue(undefined),
-      } as never,
-      adapter as never,
-      lifecycle as never,
-      undefined,
-      undefined,
-      submissions,
-    ),
+    followUpQueue,
     undefined,
     undefined,
     lifecycle as never,
@@ -268,6 +280,7 @@ function makeHarness(opts: { busy?: boolean } = {}) {
   return {
     service,
     adapter,
+    followUpQueue,
     delegateFirst,
     begin,
     resetUserMessage,
@@ -805,6 +818,180 @@ describe('ChatSessionService and delegate-first', () => {
     expect(
       h.delegateFirst.sessionState({ sessionId: SESSION })?.mode,
     ).toBeUndefined();
+  });
+
+  describe('a follow-up held behind the running turn', () => {
+    type Mode = 'delegate-first' | 'hands-on';
+    const modeOf = (h: Harness) =>
+      h.delegateFirst.sessionState({ sessionId: SESSION })?.mode;
+
+    /** A busy ordinary chat in `running` mode, with a follow-up in `queued` mode held. */
+    async function heldFollowUp(running: Mode, queued: Mode) {
+      const h = makeHarness({ busy: true });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+        delegateFirst: running,
+      });
+      h.resolve(TAB, SESSION);
+      expect(modeOf(h)).toBe(running);
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next turn',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+        delegateFirst: queued,
+      });
+      expect(result).toMatchObject({ success: true, queueState: 'queued' });
+      return h;
+    }
+
+    it.each([
+      ['delegate-first', 'hands-on'],
+      ['hands-on', 'delegate-first'],
+    ] as const)(
+      'keeps the running %s gate and applies %s when a turn claims the message',
+      async (running, queued) => {
+        const h = await heldFollowUp(running, queued);
+        expect(modeOf(h)).toBe(running);
+        expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(
+          running === 'delegate-first',
+        );
+
+        h.emitFollowUp({
+          sessionId: SESSION,
+          clientMessageId: MESSAGE,
+          state: 'delivered',
+        });
+        expect(modeOf(h)).toBe(queued);
+        expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(
+          queued === 'delegate-first',
+        );
+      },
+    );
+
+    it('addresses the session only when the tab moved to another conversation before the claim', async () => {
+      const h = await heldFollowUp('delegate-first', 'hands-on');
+      const setMode = jest.spyOn(h.delegateFirst, 'setMode');
+      h.followUpQueue.noteTabSession('other-session', TAB);
+
+      h.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(setMode).toHaveBeenCalledTimes(1);
+      expect(setMode).toHaveBeenCalledWith(
+        { sessionId: SESSION },
+        'hands-on',
+        'chat',
+      );
+      expect(modeOf(h)).toBe('hands-on');
+    });
+
+    it.each([
+      [
+        'withdrawn',
+        (h: Harness) => h.followUpQueue.withdraw(SESSION, TAB, MESSAGE),
+      ],
+      [
+        'withdrawn by Stop',
+        (h: Harness) => h.followUpQueue.withdrawAllForStop(SESSION),
+      ],
+      [
+        'steered into the running turn',
+        (h: Harness) =>
+          h.emitFollowUp({
+            sessionId: SESSION,
+            clientMessageId: MESSAGE,
+            state: 'steered',
+          }),
+      ],
+      [
+        'failed',
+        (h: Harness) =>
+          h.emitFollowUp({
+            sessionId: SESSION,
+            clientMessageId: MESSAGE,
+            state: 'failed',
+            reason: 'Session ended',
+          }),
+      ],
+      [
+        'retired with its session',
+        (h: Harness) => h.followUpQueue.retireSession(SESSION),
+      ],
+    ])('never applies the mode of a message %s', async (_label, leave) => {
+      const h = await heldFollowUp('delegate-first', 'hands-on');
+      await leave(h);
+      expect(modeOf(h)).toBe('delegate-first');
+
+      // A late claim event for the same id finds no binding left.
+      h.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(modeOf(h)).toBe('delegate-first');
+    });
+
+    it('applies the mode at once when the message starts its own turn (admitted)', async () => {
+      const h = makeHarness({ busy: true });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+      h.adapter.sendMessageToSession.mockImplementationOnce(async () => {
+        h.emitFollowUp({
+          sessionId: SESSION,
+          clientMessageId: MESSAGE,
+          state: 'delivered',
+        });
+      });
+
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next turn',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+        delegateFirst: 'hands-on',
+      });
+      expect(result).toMatchObject({ success: true, queueState: 'admitted' });
+      expect(modeOf(h)).toBe('hands-on');
+    });
+
+    it('keeps no mode change for a Command Center follow-up at claim', async () => {
+      const h = makeHarness({ busy: true });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next turn',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+        sessionRole: 'command-center',
+        delegateFirst: 'hands-on',
+      });
+      expect(result).toMatchObject({ success: true, queueState: 'queued' });
+      h.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(modeOf(h)).toBe('delegate-first');
+    });
   });
 
   it('returns effective delegateFirst and child flags in chat:resume and protects child gates', async () => {

@@ -641,6 +641,8 @@ const reviewed: Record<string, Review> = {
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.rejectAdmission' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.bind › set:dynamic':
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.bind' },
+  'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.runWhenClaimed › set:dynamic':
+    { count: 2, nonRpcCaller: 'ChatFollowUpQueueService.runWhenClaimed' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.onStateChange › set:dynamic':
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.onStateChange' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.adoptTab › set:dynamic':

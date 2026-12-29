@@ -487,6 +487,7 @@ type ChatFollowUpQueue = Pick<
   | 'bind'
   | 'unbind'
   | 'settleAccepted'
+  | 'runWhenClaimed'
   | 'acceptResumed'
   | 'commitAdmission'
   | 'isAbandoned'
@@ -1516,6 +1517,47 @@ export class ChatSessionService {
         { tabId: input.tabId },
       );
     }
+  }
+
+  /**
+   * Set the delegate-first mode a `chat:continue` asked for, once its message
+   * starts its own turn. A child session keeps its own gate.
+   */
+  private applyChatDelegateFirstMode(
+    tabId: string | undefined,
+    sessionId: SessionId,
+    mode: NonNullable<ChatContinueParams['delegateFirst']>,
+  ): void {
+    const ref = tabId ? { tabId, sessionId } : { sessionId };
+    const isChild =
+      this.delegateFirst?.sessionState(ref)?.kind === 'child' ||
+      !!this.sessionChildren?.get(sessionId);
+    if (isChild) return;
+    this.delegateFirst?.setMode(ref, mode, 'chat');
+  }
+
+  /**
+   * The mode change of a follow-up held behind the running turn, kept by the
+   * follow-up queue until a turn claims it. Built here, not inline in
+   * `continueSessionUnderIntent`, so the held action keeps only these values
+   * alive, not the call's prompt and attachments. At claim the tab may have
+   * moved to another conversation: then only the session id addresses the
+   * record, so the stale tab alias cannot detach a newer conversation.
+   */
+  private delegateFirstModeAtClaim(
+    tabId: string,
+    sessionId: SessionId,
+    mode: NonNullable<ChatContinueParams['delegateFirst']>,
+  ): () => void {
+    return () => {
+      const stillBound =
+        this.followUpQueue?.isTabBoundToSession(sessionId, tabId) ?? true;
+      this.applyChatDelegateFirstMode(
+        stillBound ? tabId : undefined,
+        sessionId,
+        mode,
+      );
+    };
   }
 
   /**
@@ -3754,16 +3796,15 @@ export class ChatSessionService {
         }
         return ptahCliResult;
       }
+      const requestedDelegateFirst = params.sessionRole
+        ? undefined
+        : params.delegateFirst;
       const applyAdmittedDelegateFirstMode = () => {
-        if (params.delegateFirst === undefined || params.sessionRole) return;
-        const isChild =
-          this.delegateFirst?.sessionState({ tabId, sessionId })?.kind ===
-            'child' || !!this.sessionChildren?.get(sessionId);
-        if (isChild) return;
-        this.delegateFirst?.setMode(
-          { tabId, sessionId },
-          params.delegateFirst,
-          'chat',
+        if (requestedDelegateFirst === undefined) return;
+        this.applyChatDelegateFirstMode(
+          tabId,
+          sessionId,
+          requestedDelegateFirst,
         );
       };
       // Backend-owned follow-up (TASK_2026_884): sent while a turn may run, so
@@ -4152,7 +4193,23 @@ export class ChatSessionService {
       if (!isSlashCommand) {
         this.admitHostRoutingTurn({ tabId, sessionId, prompt });
       }
-      applyAdmittedDelegateFirstMode();
+      if (followUp && queueState === 'queued') {
+        // Held behind the running turn: its mode must not change that turn's
+        // gate, so it applies when a turn claims this message.
+        if (requestedDelegateFirst !== undefined && this.delegateFirst) {
+          followUp.queue.runWhenClaimed(
+            sessionId,
+            followUp.clientMessageId,
+            this.delegateFirstModeAtClaim(
+              tabId,
+              sessionId,
+              requestedDelegateFirst,
+            ),
+          );
+        }
+      } else {
+        applyAdmittedDelegateFirstMode();
+      }
       // Only now has the model actually been told about them.
       await injection.commit();
 
