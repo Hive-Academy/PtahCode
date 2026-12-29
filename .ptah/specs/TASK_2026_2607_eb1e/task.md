@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2607_eb1e
-status: in_review
+status: done
 type: BUGFIX
 title: Wire the bundled script runtime for the Linux worker and CLI hosts
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2614_6faa
-status: in_review
+status: done
 type: BUGFIX
 title: Apply host rules to subresource requests
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2578_bb3c
-status: in_review
+status: done
 type: BUGFIX
 title: Fix hands-free voice sending before the user finishes thinking
 depends_on: []

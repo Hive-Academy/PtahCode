@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2588_c6e9
-status: in_review
+status: done
 type: BUGFIX
 title: Recognize the sudo-rs password message in tunnel key setup
 depends_on: []

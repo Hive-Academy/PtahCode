@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2521_467a
-status: in_progress
+status: done
 type: FEATURE
 title: "Router PR2: scoring and exploration (challenger slot, learning cap)"
 depends_on: []

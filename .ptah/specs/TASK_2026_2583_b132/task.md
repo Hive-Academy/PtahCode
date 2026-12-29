@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2583_b132
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix Antigravity lane transcript order, duplicates and MCP labels'
 depends_on: []
