@@ -1233,4 +1233,35 @@ describe('skill drafts replay sanitization', () => {
     expect(listed.drafts[0].content).toBe(PLACEHOLDER_FILE_CONTENT);
     expect(listed.drafts[0].workspaceName).toBe('acme-app');
   });
+
+  it('replaces the workspace name in rpcCases responses of harness:skill-drafts-list too', () => {
+    const { scenario } = sanitizeScenario(
+      {
+        rpc: {},
+        rpcCases: {
+          'harness:skill-drafts-list': [
+            {
+              match: {},
+              data: {
+                drafts: [
+                  { draftId: 'draft-1', workspaceName: 'client-project' },
+                  { draftId: 'draft-2', workspaceName: null },
+                ],
+              },
+            },
+            { match: {}, data: null },
+          ],
+        },
+        timeline: [],
+      },
+      { id: 'skill-drafts-list-cases' },
+    );
+
+    const cases = scenario.rpcCases?.['harness:skill-drafts-list'];
+    expect(cases).toHaveLength(2);
+    expect(cases?.[0].data).toMatchObject({
+      drafts: [{ workspaceName: 'acme-app' }, { workspaceName: null }],
+    });
+    expect(JSON.stringify(scenario)).not.toContain('client-project');
+  });
 });

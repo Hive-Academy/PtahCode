@@ -3538,6 +3538,29 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
       });
     });
 
+    it('harness:skill-drafts-list logs a warning for an unreadable draft file', async () => {
+      await withTempPtahHome(
+        'ptah-rpc-malformed-',
+        async ({ wsDir, draftsDir }) => {
+          mkdirSync(draftsDir, { recursive: true });
+          writeFileSync(join(draftsDir, 'broken.json'), '{ not json', 'utf8');
+
+          const suite = buildSuite([wsDir]);
+          suite.handlers.register();
+
+          const res = await getHandler(
+            suite.rpc,
+            'harness:skill-drafts-list',
+          )({});
+          expect(res).toEqual({ drafts: [] });
+          expect(suite.logger.warn).toHaveBeenCalledWith(
+            '[SkillDraftStore] Skipping malformed JSON draft file broken.json',
+            expect.objectContaining({ error: expect.any(String) }),
+          );
+        },
+      );
+    });
+
     it('harness:skill-draft-discard deletes the draft and broadcasts harness:skill-drafts-changed', async () => {
       await withTempPtahHome('ptah-rpc-discard-', async ({ wsDir, store }) => {
         const draft = await store.save({
