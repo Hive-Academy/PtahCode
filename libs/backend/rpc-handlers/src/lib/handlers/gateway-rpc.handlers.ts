@@ -427,7 +427,7 @@ export class GatewayRpcHandlers {
       if (!params?.bindingId) {
         throw new Error('gateway:blockBinding requires bindingId');
       }
-      const status: ApprovalStatus = params.status ?? 'rejected';
+      const status = parseBlockStatus(params.status);
       const binding = this.gateway.setBindingStatus(
         BindingId.create(params.bindingId),
         status,
@@ -564,6 +564,21 @@ function requirePlatform(platform: unknown): GatewayPlatform {
     throw new Error(`gateway: unknown platform '${String(platform)}'`);
   }
   return platform;
+}
+
+/**
+ * `gateway:blockBinding` only moves a binding into a terminal state. An absent
+ * status means `'rejected'`; any value other than `'rejected'` or `'revoked'`
+ * is refused before the gateway service is called.
+ */
+function parseBlockStatus(
+  status: unknown,
+): NonNullable<GatewayBlockBindingParams['status']> {
+  if (status === undefined) return 'rejected';
+  if (status === 'rejected' || status === 'revoked') return status;
+  throw new Error(
+    "gateway:blockBinding status must be 'rejected' or 'revoked'",
+  );
 }
 
 function toBindingDto(b: GatewayBinding): GatewayBindingDto {
