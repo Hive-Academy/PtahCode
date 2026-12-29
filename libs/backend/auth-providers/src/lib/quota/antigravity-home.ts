@@ -43,6 +43,7 @@ function isSymbolicLink(path: string): boolean {
   try {
     return lstatSync(path).isSymbolicLink();
   } catch {
+    // degradation-audit: optional-capability - an uninspectable path counts as no link; every caller has already refused non-missing errors.
     return false;
   }
 }
@@ -63,6 +64,7 @@ function resolveThroughLinks(
   try {
     current = realpathSync.native(root);
   } catch {
+    // degradation-audit: optional-capability - an unresolvable root leaves the path unresolved, so the caller refuses the candidate home.
     return undefined;
   }
   const splitPattern = platform === 'win32' ? /[\\/]+/ : /\/+/;
@@ -77,6 +79,7 @@ function resolveThroughLinks(
           current = realpathSync.native(current);
           missing = false;
         } catch (error: unknown) {
+          // degradation-audit: optional-capability - a path that cannot be resolved leaves the candidate unresolved, so the caller refuses it.
           if (!isMissingFsError(error)) return undefined;
           if (isSymbolicLink(current)) return undefined;
         }
@@ -91,6 +94,7 @@ function resolveThroughLinks(
     try {
       current = realpathSync.native(next);
     } catch (error: unknown) {
+      // degradation-audit: optional-capability - a path that cannot be resolved leaves the candidate unresolved, so the caller refuses it.
       if (!isMissingFsError(error)) return undefined;
       if (isSymbolicLink(next)) return undefined;
       missing = true;
@@ -174,6 +178,7 @@ export function isTrustedAntigravityOverride(
       if ((stat.mode & 0o022) !== 0 || stat.uid !== process.getuid?.())
         return false;
     } catch (error: unknown) {
+      // degradation-audit: optional-capability - an unreadable parent leaves the home unproven, so no account evidence is read.
       if (!isMissingFsError(error)) return false;
     }
     if (current === resolvedHome) return true;
@@ -336,6 +341,7 @@ function validatedAccountEvidence(
     }
     return present;
   } catch {
+    // degradation-audit: optional-capability - an unreadable or malformed marker is no account evidence; the lane then has no known owner.
     return false;
   }
 }
