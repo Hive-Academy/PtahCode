@@ -165,7 +165,7 @@ The hint, the hook, the skill, the switch text and the mock-up all use this tabl
 | 6 | the same status that changes during long work | panel (`display <id>`) |
 | 7 | a status of at most 12 items, a verdict, a comparison of 2-3 options, a plan of at most 6 phases, a decision, test or CI results, a recap, changed files, usage | one block |
 
-Ownership: the hint keeps the mechanics and rows 4-5 (it is always on in Electron); the per-turn hook fires only for row 4 words; the switch text carries the whole table when it is ON; the skill copies the table for reference. So "Should I merge?" is row 6 (a verdict), and "Give me a status report" is row 4.
+Ownership: the hint keeps the mechanics and rows 4-5 (it is always on in Electron); the per-turn hook fires only for row 4 words; the switch text carries the whole table when it is ON; the skill copies the table for reference. So "Should I merge?" is row 7 (a verdict), and "Give me a status report" is row 4.
 
 Delivery: the Claude binary knows only its own built-in names. Any Ptah text must carry its own body: Claude sessions take the append path, Codex chat and provider sessions take it as instructions. Section 6 decides the form.
 
