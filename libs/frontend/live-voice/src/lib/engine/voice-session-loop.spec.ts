@@ -1356,10 +1356,74 @@ describe('VoiceSessionLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledWith('Fallback check', 'voice');
     });
 
-    it('treats declined snapshot consent as no snapshot and lets the clip path ask at VAD end', async () => {
+    it('remembers declined snapshot consent so VAD end applies declined handling with one prompt and takes no further snapshots for that utterance', async () => {
       const beforeSendClip = jest.fn(
         async (): Promise<ClipConsent> => 'declined',
       );
+      const h = createHarness(
+        'hands-free',
+        { continueWindowMs: undefined },
+        { beforeSendClip },
+      );
+      h.store.setProvider({
+        transcription: true,
+        synthesis: true,
+        stt: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'model',
+          ready: true,
+          status: 'Ready',
+        },
+        tts: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'voice',
+          ready: true,
+          status: 'Ready',
+        },
+      });
+      await h.loop.start();
+      h.frame('start');
+      const snapSpy = jest
+        .spyOn(PcmCapture.prototype, 'snapshot')
+        .mockReturnValue(clip('snap1'));
+      const pauseAt = 1000;
+      h.loop['vad']['pausedSince'] = pauseAt;
+      h.loop['pauseStartedAt'] = pauseAt;
+      h.loop['lastPauseStartedAt'] = pauseAt;
+      h.loop['startSnapshot'](pauseAt);
+      await flush();
+
+      // Snapshot consent declined: no RPC sent, utterance kept open, no toast, mic still listening.
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(h.rpc.call).not.toHaveBeenCalled();
+      expect(PcmCapture.prototype.discardUtterance).not.toHaveBeenCalled();
+      expect(h.loop['utteranceOpen']).toBe(true);
+      expect(h.store.micState()).toBe('hands-free-listening');
+      expect(h.store.toast()).toBeNull();
+
+      // Even if a second pause tries to take another snapshot in the same utterance, it is skipped.
+      snapSpy.mockClear();
+      h.loop['startSnapshot'](1500);
+      await flush();
+      expect(snapSpy).not.toHaveBeenCalled();
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+
+      // VAD end adopts the declined snapshot without asking again and retains the failed clip with Retry.
+      endUtteranceClip = clip('full1');
+      h.frame('end');
+      await flush();
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+      expect(h.rpc.call).not.toHaveBeenCalled();
+      expect(h.store.micState()).toBe('hands-free-paused');
+      expect(h.store.draft().failedClip).toBe(true);
+      expect(h.store.toast()?.tone).toBe('error');
+    });
+
+    it('applies declined handling with one prompt when VAD end arrives while snapshot consent is still open', async () => {
+      const consentAnswer = deferred<ClipConsent>();
+      const beforeSendClip = jest.fn(() => consentAnswer.promise);
       const h = createHarness(
         'hands-free',
         { continueWindowMs: undefined },
@@ -1394,24 +1458,169 @@ describe('VoiceSessionLoop', () => {
       h.loop['lastPauseStartedAt'] = pauseAt;
       h.loop['startSnapshot'](pauseAt);
       await flush();
-
-      // Snapshot consent declined: no RPC sent, utterance kept open, no toast, mic still listening.
       expect(beforeSendClip).toHaveBeenCalledTimes(1);
-      expect(h.rpc.call).not.toHaveBeenCalled();
-      expect(PcmCapture.prototype.discardUtterance).not.toHaveBeenCalled();
-      expect(h.loop['utteranceOpen']).toBe(true);
-      expect(h.store.micState()).toBe('hands-free-listening');
-      expect(h.store.toast()).toBeNull();
 
-      // VAD end runs the normal clip path and retains the failed clip with Retry.
       endUtteranceClip = clip('full1');
       h.frame('end');
       await flush();
-      expect(beforeSendClip).toHaveBeenCalledTimes(2);
+      consentAnswer.resolve('declined');
+      await flush();
+
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
       expect(h.rpc.call).not.toHaveBeenCalled();
       expect(h.store.micState()).toBe('hands-free-paused');
       expect(h.store.draft().failedClip).toBe(true);
       expect(h.store.toast()?.tone).toBe('error');
+    });
+
+    it('takes no further snapshots after resume+pause in the same utterance once snapshot consent was declined', async () => {
+      const beforeSendClip = jest.fn(
+        async (): Promise<ClipConsent> => 'declined',
+      );
+      const h = createHarness(
+        'hands-free',
+        { continueWindowMs: undefined },
+        { beforeSendClip },
+      );
+      h.store.setProvider({
+        transcription: true,
+        synthesis: true,
+        stt: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'model',
+          ready: true,
+          status: 'Ready',
+        },
+        tts: {
+          providerId: 'local',
+          providerLabel: 'Local',
+          modelLabel: 'voice',
+          ready: true,
+          status: 'Ready',
+        },
+      });
+      await h.loop.start();
+      h.frame('start');
+      const snapSpy = jest
+        .spyOn(PcmCapture.prototype, 'snapshot')
+        .mockReturnValue(clip('snap1'));
+      h.loop['vad']['pausedSince'] = 1000;
+      h.loop['pauseStartedAt'] = 1000;
+      h.loop['lastPauseStartedAt'] = 1000;
+      h.loop['startSnapshot'](1000);
+      await flush();
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+
+      // Resuming speech invalidates the old snapshot, then pausing again schedules no new snapshot.
+      h.loop['vad']['pausedSince'] = null;
+      h.loop['invalidatePauseAndSnapshot']();
+      snapSpy.mockClear();
+      h.loop['vad']['pausedSince'] = 2000;
+      h.loop['pauseStartedAt'] = 2000;
+      h.loop['lastPauseStartedAt'] = 2000;
+      h.loop['startSnapshot'](2000);
+      await flush();
+      expect(snapSpy).not.toHaveBeenCalled();
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
+    });
+
+    it('rearms auto-finish and sends once when the last pending clip is dropped (cancelled) after siblings settled', async () => {
+      const consentB = deferred<ClipConsent>();
+      let calls = 0;
+      const beforeSendClip = jest.fn(async (): Promise<ClipConsent> => {
+        calls++;
+        if (calls === 1) return { providerId: 'local', valid: () => true };
+        return consentB.promise;
+      });
+      const h = createHarness(
+        'hands-free',
+        { continueWindowMs: undefined },
+        { beforeSendClip },
+      );
+      await h.loop.start();
+      say(h, 'a');
+      say(h, 'b');
+      await h.transcribe('a', 'First sentence.');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+
+      consentB.resolve('cancelled');
+      await flush();
+      h.advance(1000);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith('First sentence.', 'voice');
+    });
+
+    it('rearms auto-finish and sends once when the last pending clip was removed by the user and then fails', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      await h.loop.start();
+      say(h, 'a');
+      say(h, 'b');
+      await h.transcribe('a', 'First sentence.');
+      const slotB = h.store
+        .draft()
+        .segments.find((s) => s.kind === 'clip' && s.state === 'pending');
+      if (slotB?.kind !== 'clip') throw new Error('missing pending slot b');
+
+      h.loop.removeClip(slotB.id);
+      await h.transcribe('b', null);
+      expect(h.store.toast()).toBeNull();
+      expect(h.store.voiceError()).toBeNull();
+
+      h.advance(1000);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith('First sentence.', 'voice');
+    });
+
+    it('does not auto-send when a removed pending clip fails while another failed clip remains', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      await h.loop.start();
+      say(h, 'a');
+      say(h, 'b');
+      say(h, 'c');
+      await h.transcribe('a', null);
+      await h.transcribe('b', 'Kept part.');
+      const pendingC = h.store
+        .draft()
+        .segments.find((s) => s.kind === 'clip' && s.state === 'pending');
+      if (pendingC?.kind !== 'clip') throw new Error('missing pending slot c');
+
+      h.loop.removeClip(pendingC.id);
+      await h.transcribe('c', null);
+      h.advance(5000);
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('does not auto-send retried text when a newer noise clip settles empty during Retry', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: undefined });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', null);
+      const slot = h.store.draft().segments.find((s) => s.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing failed clip');
+
+      h.advance(10_000);
+      await jest.advanceTimersByTimeAsync(10_000);
+      const retried = h.loop.retryClip(slot.id);
+
+      // Noise clip arrives and settles empty while the retry is in flight.
+      const secondPause = 10_500;
+      h.loop['pauseStartedAt'] = secondPause;
+      h.loop['lastPauseStartedAt'] = secondPause;
+      say(h, 'b');
+      await h.transcribe('b', '[inaudible]');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+
+      // Now the retried clip settles: it must remain in the draft without auto-sending.
+      await h.transcribe('a', 'Run the tests.');
+      await retried;
+      h.advance(5000);
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.draft().text).toBe('Run the tests.');
     });
 
     it('schedules the send when a newer clip settled while a retried clip was in flight', async () => {

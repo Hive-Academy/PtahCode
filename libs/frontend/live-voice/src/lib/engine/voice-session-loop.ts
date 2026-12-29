@@ -131,7 +131,7 @@ type SnapshotOutcome =
   | { readonly ok: true; readonly processed: ProcessedTranscript }
   | {
       readonly ok: false;
-      readonly consent?: 'cancelled';
+      readonly consent?: 'cancelled' | 'declined';
       readonly remediation?: string;
     };
 
@@ -147,7 +147,7 @@ interface PendingSnapshot {
     readonly clip: PcmClip;
     readonly exits: number;
   };
-  status: 'pending' | 'done' | 'failed';
+  status: 'pending' | 'done' | 'failed' | 'declined';
   result?: ProcessedTranscript;
   promise: Promise<SnapshotOutcome>;
 }
@@ -337,6 +337,7 @@ export class VoiceSessionLoop {
   private lastPauseStartedAt: number | null = null;
   private nextSnapshotSeq = 0;
   private activeSnapshot: PendingSnapshot | null = null;
+  private utteranceSnapshotDeclined = false;
   private readonly adoptedSnapshots = new WeakMap<PcmClip, PendingSnapshot>();
   private readonly slotRawText = new Map<string, string>();
 
@@ -1317,6 +1318,7 @@ export class VoiceSessionLoop {
     this.port.holdSends();
     this.vad.reset();
     this.utteranceOpen = false;
+    this.utteranceSnapshotDeclined = false;
     this.speechDetected = false;
     const mode = this.port.state.micMode();
     this.port.state.setMicState(
@@ -1399,6 +1401,7 @@ export class VoiceSessionLoop {
     this.capture = null;
     this.port.state.setCaptureOpen(false);
     this.utteranceOpen = false;
+    this.utteranceSnapshotDeclined = false;
     this.clipPending = false;
     this.speechDetected = false;
     this.invalidatePauseAndSnapshot();
@@ -1464,6 +1467,7 @@ export class VoiceSessionLoop {
         playing || this.playback.hasPending ? this.lastSpokenGroup : undefined;
       capture.beginUtterance();
       this.utteranceOpen = true;
+      this.utteranceSnapshotDeclined = false;
       this.speechDetected = true;
       if (tap) this.port.state.setMicState('narrating');
       this.updateCaptureHold();
@@ -1473,6 +1477,7 @@ export class VoiceSessionLoop {
       this.lastPauseStartedAt = this.pauseStartedAt ?? this.lastPauseStartedAt;
       this.pauseStartedAt = null;
       this.utteranceOpen = false;
+      this.utteranceSnapshotDeclined = false;
       this.captureEndedAt = this.now();
       this.utteranceClipEnd = this.captureEndedAt;
       this.clipPending = true;
@@ -1482,6 +1487,7 @@ export class VoiceSessionLoop {
     } else if (transition === 'discard') {
       if (!this.utteranceOpen) return;
       this.utteranceOpen = false;
+      this.utteranceSnapshotDeclined = false;
       this.invalidatePauseAndSnapshot();
       capture.discardUtterance();
       this.updateCaptureHold();
@@ -1502,6 +1508,7 @@ export class VoiceSessionLoop {
           pauseTransition.atMs - speechStart >= this.vad.minUtteranceMs;
         if (
           longEnough &&
+          !this.utteranceSnapshotDeclined &&
           !this.hasExplicitContinueWindow() &&
           snapshotAllowed(this.port.state.provider())
         )
@@ -1589,6 +1596,7 @@ export class VoiceSessionLoop {
       !this.active ||
       this.port.state.micMode() !== 'hands-free' ||
       !this.utteranceOpen ||
+      this.utteranceSnapshotDeclined ||
       this.pauseStartedAt !== pauseAt ||
       !this.capture ||
       !snapshotAllowed(this.port.state.provider())
@@ -1655,7 +1663,8 @@ export class VoiceSessionLoop {
         transcriptionRequest(clip),
         async () => {
           const answer = await this.port.beforeSendClip(scope);
-          return typeof answer !== 'string' && answer.providerId === 'local'
+          if (typeof answer === 'string') return answer;
+          return answer.providerId === 'local'
             ? {
                 providerId: answer.providerId,
                 valid: () => answer.valid() && scope.valid(),
@@ -1666,6 +1675,25 @@ export class VoiceSessionLoop {
       );
       if (outcome.kind === 'not-sent') {
         this.clipOverGroup.delete(clip);
+        if (outcome.reason === 'declined') {
+          if (
+            this.utteranceOpen &&
+            this.exits === snap.exits &&
+            this.captureEpoch === snap.captureEpoch
+          ) {
+            this.utteranceSnapshotDeclined = true;
+          }
+          const stillValidOnDecline = snap.adopted
+            ? !snap.cancelled &&
+              this.draft.snapshot().generation === snap.generation &&
+              this.retainedClips.get(slotKey(snap.adopted.slot)) ===
+                snap.adopted.clip
+            : scope.valid();
+          if (stillValidOnDecline) {
+            snap.status = 'declined';
+            return { ok: false, consent: 'declined' };
+          }
+        }
         snap.status = 'failed';
         if (this.activeSnapshot === snap) this.activeSnapshot = null;
         return { ok: false, consent: 'cancelled' };
@@ -1763,6 +1791,16 @@ export class VoiceSessionLoop {
           this.lastPauseStartedAt ?? this.captureEndedAt ?? this.now();
         this.scheduleClassWait(anchor);
       }
+    }
+  }
+
+  private rearmAfterEarlyClipExit(exits: number): void {
+    if (
+      this.exits === exits &&
+      !this.draft.snapshot().failedClip &&
+      !this.port.state.sendError()
+    ) {
+      this.rearmAutoFinish();
     }
   }
 
@@ -1873,6 +1911,7 @@ export class VoiceSessionLoop {
         this.publishDraft();
       }
       this.utteranceOpen = false;
+      this.utteranceSnapshotDeclined = false;
       this.utteranceOverGroup = undefined;
       this.captureEndedAt = this.now();
       this.capture?.discardUtterance();
@@ -1973,6 +2012,16 @@ export class VoiceSessionLoop {
       if (slot.generation !== this.draft.snapshot().generation) return;
       if (snapOutcome.ok) {
         adoptedProcessed = snapOutcome.processed;
+      } else if (snapOutcome.consent === 'declined') {
+        consent = 'declined';
+        if (
+          this.active &&
+          this.exits === exits &&
+          this.retainedClips.get(slotKey(slot)) === clip &&
+          this.port.isStillOwner()
+        ) {
+          this.closeRefusedMic();
+        }
       } else if (snapOutcome.consent === 'cancelled') {
         adoptedCancelled = true;
       } else if (!this.active) {
@@ -2009,6 +2058,7 @@ export class VoiceSessionLoop {
         if (outcome.kind === 'not-sent') {
           if (!scope.valid()) {
             this.dropUnsentClip(slot, clip);
+            this.rearmAfterEarlyClipExit(exits);
             return;
           }
           if (outcome.reason === 'declined') {
@@ -2017,6 +2067,7 @@ export class VoiceSessionLoop {
           } else if (outcome.reason === 'unknown') consent = 'unknown';
           else {
             this.dropUnsentClip(slot, clip);
+            this.rearmAfterEarlyClipExit(exits);
             return;
           }
         } else {
@@ -2036,21 +2087,23 @@ export class VoiceSessionLoop {
     // A result for a cancelled or retired draft is dropped.
     if (slot.generation !== this.draft.snapshot().generation) return;
     if (adoptedProcessed === null && transcript === null) {
-      this.draft.settleClip(slot, { state: 'failed' });
-      this.publishDraft();
-      const message =
-        remediation ??
-        (consent === 'declined'
-          ? 'This part was not sent for transcription. The microphone is off. Retry the part or remove it.'
-          : consent === 'unknown'
-            ? 'Could not read the voice settings. Retry the part or remove it.'
-            : 'Transcription failed. Retry the clip or use text.');
-      this.port.state.setVoiceError({
-        kind: remediation ? 'assets' : 'stt',
-        message,
-      });
-      this.port.state.setToast({ message, tone: 'error' });
+      if (this.draft.settleClip(slot, { state: 'failed' })) {
+        this.publishDraft();
+        const message =
+          remediation ??
+          (consent === 'declined'
+            ? 'This part was not sent for transcription. The microphone is off. Retry the part or remove it.'
+            : consent === 'unknown'
+              ? 'Could not read the voice settings. Retry the part or remove it.'
+              : 'Transcription failed. Retry the clip or use text.');
+        this.port.state.setVoiceError({
+          kind: remediation ? 'assets' : 'stt',
+          message,
+        });
+        this.port.state.setToast({ message, tone: 'error' });
+      }
       this.updateCaptureHold();
+      this.rearmAfterEarlyClipExit(exits);
       return;
     }
     const over = this.clipOverGroup.get(clip);
@@ -2064,11 +2117,11 @@ export class VoiceSessionLoop {
       this.slotRawText.set(slotKey(slot), rawTranscript);
       this.draft.settleClip(slot, { state: 'text', text });
       if (this.exits === exits) this.showCaption('user', text);
+      if (!fromRetry) this.nonRetrySettledSeq++;
     } else {
       this.slotRawText.delete(slotKey(slot));
       this.draft.removeClip(slot);
     }
-    if (!fromRetry) this.nonRetrySettledSeq++;
     this.publishDraft();
     this.updateCaptureHold();
     if (done && this.exits === exits) {
@@ -2197,6 +2250,7 @@ export class VoiceSessionLoop {
     const ending = this.utteranceOpen;
     if (!capture || (!ending && !this.clipPending)) return;
     this.utteranceOpen = false;
+    this.utteranceSnapshotDeclined = false;
     if (ending) {
       this.captureEndedAt = this.now();
       this.utteranceClipEnd = this.captureEndedAt;
@@ -2406,6 +2460,7 @@ export class VoiceSessionLoop {
     if (this.utteranceOpen && this.capture) {
       this.capture.discardUtterance();
       this.utteranceOpen = false;
+      this.utteranceSnapshotDeclined = false;
       this.vad.reset();
     }
     this.pttPressedAt = null;

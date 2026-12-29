@@ -826,9 +826,10 @@ describe('G28 hands-free turn-end timing (real EnergyVad + VoiceSessionLoop)', (
       expect(run.store.toast()).toBeNull();
       expect(run.store.draft().failedClip).toBe(false);
 
-      // At VAD end (+1000 ms), the normal clip path asks again and leaves a failed clip with Retry.
+      // At VAD end (+1000 ms), the clip adopts the declined snapshot without prompting again
+      // and leaves a failed clip with Retry.
       await frames(run, 600, 0);
-      expect(beforeSendClip).toHaveBeenCalledTimes(2);
+      expect(beforeSendClip).toHaveBeenCalledTimes(1);
       expect(run.sttCalls).toHaveLength(0);
       expect(run.loop['utteranceOpen']).toBe(false);
       expect(run.store.micState()).toBe('hands-free-paused');
