@@ -22,7 +22,10 @@ import {
   ViewContainerRef,
 } from '@angular/core';
 import { positionOverlayBeforeFirstPaint } from '../../overlays/shared/overlay-first-paint';
-import { claimOverlayDismissal, detachConnectedChildren } from '../../overlays/shared/overlay-positions';
+import {
+  claimOverlayDismissal,
+  detachConnectedChildren,
+} from '../../overlays/shared/overlay-positions';
 
 /** Modal width preset, mapped to a `modal-box` max-width class. */
 export type NativeModalSize = 'sm' | 'md' | 'lg' | 'xl';
@@ -71,7 +74,6 @@ const LAYOUT_CLASSES: Record<
   },
 };
 
-
 /** Wire dismissal requests while the caller continues to own visibility. */
 export function openPtahDialog(
   dialog: Dialog,
@@ -92,7 +94,10 @@ export function openPtahDialog(
   // are advanced: this factory takes a caller-supplied `DialogConfig`, and a
   // custom strategy that expects its first render to have completed could throw
   // here, after the dialog is registered but before the caller holds its ref.
-  if (ref.overlayRef.getConfig().positionStrategy instanceof GlobalPositionStrategy) {
+  if (
+    ref.overlayRef.getConfig().positionStrategy instanceof
+    GlobalPositionStrategy
+  ) {
     positionOverlayBeforeFirstPaint(ref.overlayRef);
   }
   ref.keydownEvents.subscribe((event) => {
@@ -106,12 +111,19 @@ export function openPtahDialog(
   return ref;
 }
 
-export function updatePtahDialogName(ref: DialogRef, label?: string, labelledBy?: string): void {
-  const container = ref.overlayRef.overlayElement.querySelector('cdk-dialog-container');
+export function updatePtahDialogName(
+  ref: DialogRef,
+  label?: string,
+  labelledBy?: string,
+): void {
+  const container = ref.overlayRef.overlayElement.querySelector(
+    'cdk-dialog-container',
+  );
   if (!container) return;
   if (label) container.setAttribute('aria-label', label);
   else container.removeAttribute('aria-label');
-  if (!label && labelledBy) container.setAttribute('aria-labelledby', labelledBy);
+  if (!label && labelledBy)
+    container.setAttribute('aria-labelledby', labelledBy);
   else container.removeAttribute('aria-labelledby');
 }
 
@@ -123,16 +135,29 @@ export function updatePtahDialogName(ref: DialogRef, label?: string, labelledBy?
   imports: [CdkScrollable],
   template: `
     <ng-template #dialog>
-      <div #panel cdkScrollable
+      <div
+        #panel
+        cdkScrollable
         class="modal-box ptah-cdk-modal-box"
         data-testid="native-modal-dialog"
         tabindex="-1"
         [class]="boxClass()"
+        [class.ptah-modal-compact-full]="size() !== 'sm'"
         [style.--ptah-modal-size]="shellWidth()"
       >
-        <div data-ptah-modal-part="header" [class]="layoutClasses().header"><ng-content select="[modal-header]" /></div>
-        <div cdkScrollable data-ptah-modal-part="body" [class]="layoutClasses().body"><ng-content /></div>
-        <div data-ptah-modal-part="footer" [class]="layoutClasses().footer"><ng-content select="[modal-footer]" /></div>
+        <div data-ptah-modal-part="header" [class]="layoutClasses().header">
+          <ng-content select="[modal-header]" />
+        </div>
+        <div
+          cdkScrollable
+          data-ptah-modal-part="body"
+          [class]="layoutClasses().body"
+        >
+          <ng-content />
+        </div>
+        <div data-ptah-modal-part="footer" [class]="layoutClasses().footer">
+          <ng-content select="[modal-footer]" />
+        </div>
       </div>
     </ng-template>
   `,
@@ -152,12 +177,53 @@ export function updatePtahDialogName(ref: DialogRef, label?: string, labelledBy?
       display: contents;
     }
 
+    /* The sm preset is a confirm card; md, lg and xl become phone screens. */
+    @media (max-width: 639.98px),
+      (max-height: 499.98px) and (max-width: 1023.98px) {
+      .ptah-cdk-modal-box.ptah-modal-compact-full {
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        width: 100vw;
+        max-width: none;
+        height: 100dvh;
+        max-height: 100dvh;
+        margin: 0;
+        overflow: hidden;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right)
+          env(safe-area-inset-bottom) env(safe-area-inset-left);
+        border-radius: 0;
+      }
+
+      .ptah-modal-compact-full [data-ptah-modal-part='header'],
+      .ptah-modal-compact-full [data-ptah-modal-part='footer'] {
+        display: block;
+        flex-shrink: 0;
+      }
+
+      .ptah-modal-compact-full [data-ptah-modal-part='body'] {
+        display: block;
+        min-height: 0;
+        flex: 1;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
+    }
+
     .ptah-modal-scroll-shadow {
       background:
-        linear-gradient(oklch(var(--b1)) 30%, transparent) top / 100% 2.5rem no-repeat local,
-        linear-gradient(transparent, oklch(var(--b1)) 70%) bottom / 100% 2.5rem no-repeat local,
-        radial-gradient(farthest-side at 50% 0, rgb(0 0 0 / 0.14), transparent) top / 100% 0.75rem no-repeat scroll,
-        radial-gradient(farthest-side at 50% 100%, rgb(0 0 0 / 0.14), transparent) bottom / 100% 0.75rem no-repeat scroll;
+        linear-gradient(oklch(var(--b1)) 30%, transparent) top / 100% 2.5rem
+          no-repeat local,
+        linear-gradient(transparent, oklch(var(--b1)) 70%) bottom / 100% 2.5rem
+          no-repeat local,
+        radial-gradient(farthest-side at 50% 0, rgb(0 0 0 / 0.14), transparent)
+          top / 100% 0.75rem no-repeat scroll,
+        radial-gradient(
+            farthest-side at 50% 100%,
+            rgb(0 0 0 / 0.14),
+            transparent
+          )
+          bottom / 100% 0.75rem no-repeat scroll;
     }
   `,
 })
@@ -174,7 +240,8 @@ export class NativeModalComponent implements OnDestroy {
 
   private readonly dialog = inject(Dialog);
   private readonly viewContainerRef = inject(ViewContainerRef);
-  private readonly template = viewChild.required<TemplateRef<unknown>>('dialog');
+  private readonly template =
+    viewChild.required<TemplateRef<unknown>>('dialog');
   private readonly focusTrapFactory = inject(ConfigurableFocusTrapFactory);
   private ref?: DialogRef;
   private focusTrap?: ConfigurableFocusTrap;
@@ -190,7 +257,10 @@ export class NativeModalComponent implements OnDestroy {
       this.focusTrap = trap;
       // Anchors sit inside the dialog container, ahead of the real controls.
       // Leave them out of the tab order; the keydown handler wraps Tab.
-      for (const anchor of [panel.previousElementSibling, panel.nextElementSibling]) {
+      for (const anchor of [
+        panel.previousElementSibling,
+        panel.nextElementSibling,
+      ]) {
         if (anchor?.classList.contains('cdk-focus-trap-anchor')) {
           anchor.setAttribute('tabindex', '-1');
         }
@@ -209,16 +279,26 @@ export class NativeModalComponent implements OnDestroy {
       const template = this.template();
       if (this.isOpen()) {
         untracked(() => {
-          this.ref = openPtahDialog(this.dialog, template, {
-            viewContainerRef: this.viewContainerRef,
-            ariaLabel: this.ariaLabel(),
-            ariaLabelledBy: this.ariaLabelledby(),
-            backdropClass: ['cdk-overlay-dark-backdrop', 'ptah-modal-backdrop'],
-            // The panel trap below owns the first Tab stop. The dialog's own
-            // autofocus would land on that trap's start anchor and jump to the
-            // last control.
-            autoFocus: false,
-          }, () => this.closed.emit(), () => true, () => true);
+          this.ref = openPtahDialog(
+            this.dialog,
+            template,
+            {
+              viewContainerRef: this.viewContainerRef,
+              ariaLabel: this.ariaLabel(),
+              ariaLabelledBy: this.ariaLabelledby(),
+              backdropClass: [
+                'cdk-overlay-dark-backdrop',
+                'ptah-modal-backdrop',
+              ],
+              // The panel trap below owns the first Tab stop. The dialog's own
+              // autofocus would land on that trap's start anchor and jump to the
+              // last control.
+              autoFocus: false,
+            },
+            () => this.closed.emit(),
+            () => true,
+            () => true,
+          );
         });
       } else {
         this.close();
@@ -260,8 +340,12 @@ export class NativeModalComponent implements OnDestroy {
   /** First real control in the panel. The trap anchors are siblings, not descendants. */
   private focusInitialControl(panel: HTMLElement): void {
     for (const node of panel.querySelectorAll<HTMLElement>(FOCUSABLE)) {
-      if (node.matches(':disabled, input[type="hidden"]') || node.tabIndex < 0 ||
-          node.closest('[hidden], [inert]')) continue;
+      if (
+        node.matches(':disabled, input[type="hidden"]') ||
+        node.tabIndex < 0 ||
+        node.closest('[hidden], [inert]')
+      )
+        continue;
       node.focus();
       if (node.contains(panel.ownerDocument.activeElement)) return;
     }
@@ -276,8 +360,13 @@ export class NativeModalComponent implements OnDestroy {
     if (event.key !== 'Tab' || event.defaultPrevented) return;
     const panel = this.panel()?.nativeElement;
     if (!panel) return;
-    const focusables = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-      (node) => !node.hasAttribute('disabled') && node.tabIndex >= 0 && node.getClientRects().length > 0,
+    const focusables = Array.from(
+      panel.querySelectorAll<HTMLElement>(FOCUSABLE),
+    ).filter(
+      (node) =>
+        !node.hasAttribute('disabled') &&
+        node.tabIndex >= 0 &&
+        node.getClientRects().length > 0,
     );
     if (!focusables.length) return;
     const first = focusables[0];

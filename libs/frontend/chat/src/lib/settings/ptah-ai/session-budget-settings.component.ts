@@ -26,6 +26,7 @@ import {
   type SessionBudgetUnit,
   type SessionBudgetTokenMeasure,
 } from '@ptah-extension/shared';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { SessionBudgetMeasureAdviceComponent } from './session-budget-measure-advice.component';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
@@ -200,6 +201,7 @@ function storedNumberIsValid(
   selector: 'ptah-session-budget-settings',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     SessionBudgetMeasureAdviceComponent,
     SettingsBusyDisabledDirective,
     PtahFieldGridDirective,
@@ -214,7 +216,8 @@ function storedNumberIsValid(
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section>
-      <ptah-form-section wide
+      <ptah-form-section
+        wide
         heading="Session budget"
         description="Set per-chat limits and when Ptah should intervene."
         data-glass-surface="content"
@@ -246,6 +249,12 @@ function storedNumberIsValid(
               </button>
             </div>
           }
+          @case ('desktop-only') {
+            <ptah-desktop-only-notice
+              text="See and change this in the desktop app."
+              data-testid="session-budget-desktop-only"
+            />
+          }
           @default {
             @for (key of booleanKeys; track key) {
               <ptah-setting-row
@@ -253,58 +262,81 @@ function storedNumberIsValid(
                 [hint]="booleanHelp[key]"
                 [controlId]="'session-budget-' + key"
               >
-                  <input
-                    type="checkbox"
-                    ptahToggle
-                    size="sm"
-                    [id]="'session-budget-' + key"
-                    [checked]="booleanValue(key)"
-                    [ptahBusyDisabled]="busy()"
-                    (change)="toggle(key, $event)"
-                    [attr.aria-describedby]="'session-budget-' + key + '-hint'"
-                    [attr.data-testid]="'session-budget-' + key"
-                  />
+                <input
+                  type="checkbox"
+                  ptahToggle
+                  size="sm"
+                  [id]="'session-budget-' + key"
+                  [checked]="booleanValue(key)"
+                  [ptahBusyDisabled]="busy()"
+                  (change)="toggle(key, $event)"
+                  [attr.aria-describedby]="'session-budget-' + key + '-hint'"
+                  [attr.data-testid]="'session-budget-' + key"
+                />
               </ptah-setting-row>
             }
 
             <div class="session-budget-fields">
               <div ptahFieldGrid minColumn="md" class="session-budget-grid">
                 <ptah-field label="Budget unit" hint="Tokens or priced cost.">
-                  <ptah-select #unitSelect
+                  <ptah-select
+                    #unitSelect
                     triggerId="session-budget-unit"
                     label="Budget unit"
-                    [options]="unitOptions" [value]="unitValue()" [disabled]="busy()"
+                    [options]="unitOptions"
+                    [value]="unitValue()"
+                    [disabled]="busy()"
                     aria-describedby="session-budget-unit-help"
-                    (valueChange)="unitSelect.value.set(unitValue()); selectUnit($event)"
+                    (valueChange)="
+                      unitSelect.value.set(unitValue()); selectUnit($event)
+                    "
                     data-testid="session-budget-unit"
                   />
-                  <p ptahFieldAfterError
+                  <p
+                    ptahFieldAfterError
                     id="session-budget-unit-help"
                     class="sr-only"
                   >
                     Tokens use chat usage; Cost uses priced models.
                   </p>
                   @if (errors()['unit']; as message) {
-                    <p ptahFieldAfterError class="px-[var(--ptah-field-pad-x)] text-xs text-error" data-testid="session-budget-unit-error">{{ message }}</p>
+                    <p
+                      ptahFieldAfterError
+                      class="px-[var(--ptah-field-pad-x)] text-xs text-error"
+                      data-testid="session-budget-unit-error"
+                    >
+                      {{ message }}
+                    </p>
                   }
                 </ptah-field>
 
-                <ptah-field label="Token measure" hint="Weighted discounts cache reads.">
-                  <ptah-select #measureSelect
+                <ptah-field
+                  label="Token measure"
+                  hint="Weighted discounts cache reads."
+                >
+                  <ptah-select
+                    #measureSelect
                     triggerId="session-budget-token-measure"
                     label="Token measure"
-                    [options]="tokenMeasureOptions" [value]="tokenMeasureValue()" [disabled]="busy()"
+                    [options]="tokenMeasureOptions"
+                    [value]="tokenMeasureValue()"
+                    [disabled]="busy()"
                     aria-describedby="session-budget-token-measure-help session-budget-token-measure-resolved"
-                    (valueChange)="measureSelect.value.set(tokenMeasureValue()); selectTokenMeasure($event)"
+                    (valueChange)="
+                      measureSelect.value.set(tokenMeasureValue());
+                      selectTokenMeasure($event)
+                    "
                     data-testid="session-budget-token-measure"
                   />
-                  <p ptahFieldAfterError
+                  <p
+                    ptahFieldAfterError
                     id="session-budget-token-measure-help"
                     class="sr-only"
                   >
                     Weighted discounts cache reads; raw counts all tokens.
                   </p>
-                  <p ptahFieldAfterError
+                  <p
+                    ptahFieldAfterError
                     id="session-budget-token-measure-resolved"
                     class="sr-only"
                     data-testid="session-budget-token-measure-resolved"
@@ -313,14 +345,25 @@ function storedNumberIsValid(
                     {{ tokenMeasureLabels[tokenMeasureValue()] }}.
                   </p>
                   @if (errors()['tokenMeasure']; as message) {
-                    <p ptahFieldAfterError role="alert" class="px-[var(--ptah-field-pad-x)] text-xs text-error">{{ message }}</p>
+                    <p
+                      ptahFieldAfterError
+                      role="alert"
+                      class="px-[var(--ptah-field-pad-x)] text-xs text-error"
+                    >
+                      {{ message }}
+                    </p>
                   }
                 </ptah-field>
 
-                @if (tokenMeasureValue() === 'raw' && !recommendationDismissed()) {
-                  <ptah-session-budget-measure-advice class="col-span-full"
-                    [busy]="busy()" (switchMeasure)="selectWeighted()"
-                    (dismissAdvice)="dismissRecommendation()" />
+                @if (
+                  tokenMeasureValue() === 'raw' && !recommendationDismissed()
+                ) {
+                  <ptah-session-budget-measure-advice
+                    class="col-span-full"
+                    [busy]="busy()"
+                    (switchMeasure)="selectWeighted()"
+                    (dismissAdvice)="dismissRecommendation()"
+                  />
                 }
                 @for (field of numberFields; track field.key) {
                   <ptah-field
@@ -355,9 +398,12 @@ function storedNumberIsValid(
                       [attr.data-testid]="'session-budget-' + field.key"
                     />
                     @if (unitSuffix(field.key); as unit) {
-                      <span ptahFieldTrailing
+                      <span
+                        ptahFieldTrailing
                         class="shrink-0 whitespace-nowrap pr-[var(--ptah-gap-heading)] text-xs text-base-content-muted"
-                        aria-hidden="true">{{ unit }}</span>
+                        aria-hidden="true"
+                        >{{ unit }}</span
+                      >
                     }
                     @if (errors()[field.key]) {
                       <span
@@ -398,7 +444,9 @@ function storedNumberIsValid(
     /* Every field has one real hint line; the row gap also gives the next notch label
        its half-line above the box. */
     .session-budget-grid {
-      row-gap: calc(var(--ptah-gap-field) + var(--ptah-field-label-float-leading) / 2);
+      row-gap: calc(
+        var(--ptah-gap-field) + var(--ptah-field-label-float-leading) / 2
+      );
     }
     /* Two columns (14rem tracks, 1rem gap): a field whose label or hint needs more than one track spans both. */
     @container (min-width: 29rem) and (max-width: 43.99rem) {
@@ -412,8 +460,15 @@ function storedNumberIsValid(
   `,
 })
 export class SessionBudgetSettingsComponent implements OnInit {
-  protected readonly unitOptions = Object.entries(UNIT_LABELS).map(([value, label]) => ({ value: value as SessionBudgetUnit, label }));
-  protected readonly tokenMeasureOptions = Object.entries(TOKEN_MEASURE_LABELS).map(([value, label]) => ({ value: value as SessionBudgetTokenMeasure, label }));
+  protected readonly unitOptions = Object.entries(UNIT_LABELS).map(
+    ([value, label]) => ({ value: value as SessionBudgetUnit, label }),
+  );
+  protected readonly tokenMeasureOptions = Object.entries(
+    TOKEN_MEASURE_LABELS,
+  ).map(([value, label]) => ({
+    value: value as SessionBudgetTokenMeasure,
+    label,
+  }));
   private readonly vscode = inject(VSCodeService);
   private readonly logger = inject(LoggingService);
   private readonly tabManager = inject(TabManagerService);
@@ -433,7 +488,13 @@ export class SessionBudgetSettingsComponent implements OnInit {
   protected readonly tokenMeasureLabels = TOKEN_MEASURE_LABELS;
   private readonly recommendationDismissed = signal(false);
 
-  protected readonly load = signal<'loading' | 'error' | 'ready'>('loading');
+  protected readonly load = signal<
+    'loading' | 'error' | 'ready' | 'desktop-only'
+  >('loading');
+  /** A paired phone can neither read nor write these settings. */
+  private readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('settings:set'),
+  );
   /** Read-back values by field, as stored (possibly out of bounds when the file was edited by hand). */
   private readonly saved = signal<Partial<Record<BudgetKey, unknown>>>({});
   /** What the user typed into a number field and has not saved yet. */
@@ -469,6 +530,10 @@ export class SessionBudgetSettingsComponent implements OnInit {
 
   /** Reads every `sessionBudget.*` key; any failed read shows the load error with Retry. */
   async reload(): Promise<void> {
+    if (!this.canChange()) {
+      this.load.set('desktop-only');
+      return;
+    }
     this.load.set('loading');
     this.recommendationDismissed.set(false);
     try {
@@ -606,7 +671,9 @@ export class SessionBudgetSettingsComponent implements OnInit {
     await this.write('unit', next);
   }
 
-  async selectTokenMeasure(value: SessionBudgetTokenMeasure | null): Promise<void> {
+  async selectTokenMeasure(
+    value: SessionBudgetTokenMeasure | null,
+  ): Promise<void> {
     const next = this.tokenMeasures.find((measure) => measure === value);
     if (this.busy() || next === undefined || next === this.tokenMeasureValue())
       return;
