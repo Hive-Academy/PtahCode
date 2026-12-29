@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2654_1358
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Limit the content of error reports
 depends_on: []
 created: '2026-12-29T01:03:37.601Z'
-updated: '2026-12-29T01:05:07.445Z'
+updated: '2026-12-29T12:41:42.139Z'
 description: >-
   Send only minimal technical data in error reports and traces of the desktop
   app.
