@@ -147,6 +147,12 @@ export class OutputStyleStore {
   private visualReportsWrites = 0;
   private visualReportsWritesInFlight = 0;
 
+  /**
+   * A refresh skipped its switch value because of a write. That value may be newer than the
+   * write's reply (another client changed it), so one more read follows once no write is pending.
+   */
+  private visualReportsNeedsReread = false;
+
   /** The "Visual Reports" style carries the same rules, so the switch adds nothing while it is selected. */
   readonly visualReportsBlocked = computed(
     () => this.activeName() === VISUAL_REPORTS_STYLE_NAME,
@@ -217,7 +223,10 @@ export class OutputStyleStore {
         this.active.set(list.data.active);
         const writeOwnsValue =
           writeInFlightAtStart || writesAtStart !== this.visualReportsWrites;
-        if (!writeOwnsValue) {
+        if (writeOwnsValue) {
+          this.visualReportsNeedsReread = true;
+        } else {
+          this.visualReportsNeedsReread = false;
           // A host without the switch sends no field: read that as off (fail closed).
           this.visualReportsEnabled.set(
             list.data.visualReports?.enabled === true,
@@ -234,6 +243,19 @@ export class OutputStyleStore {
     } finally {
       if (seq === this.refreshSeq) this.loading.set(false);
     }
+    this.rereadAfterWrite();
+  }
+
+  /** The one read that follows a refresh which skipped the switch value; waits for pending writes. */
+  private rereadAfterWrite(): void {
+    if (
+      !this.visualReportsNeedsReread ||
+      this.visualReportsWritesInFlight > 0
+    ) {
+      return;
+    }
+    this.visualReportsNeedsReread = false;
+    void this.refresh();
   }
 
   /**
@@ -305,6 +327,7 @@ export class OutputStyleStore {
       if (result.isSuccess()) {
         if (result.data.success) {
           this.visualReportsEnabled.set(result.data.enabled);
+          hostValue = result.data.enabled;
           return true;
         }
         // A refusal reports the value that is stored now.
@@ -318,6 +341,9 @@ export class OutputStyleStore {
     } finally {
       this.visualReportsWritesInFlight -= 1;
       this.saving.set(false);
+      // The host answered: a refresh that skipped its value because of this write is redone.
+      // Without an answer, the re-read below does it.
+      if (hostValue !== undefined) this.rereadAfterWrite();
     }
 
     this.visualReportsEnabled.set(hostValue ?? previous);

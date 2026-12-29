@@ -588,8 +588,82 @@ describe('OutputStyleStore', () => {
       // The rest of the list reply still applies.
       expect(store.styles()).toHaveLength(3);
       expect(store.activeName()).toBe(USER_STYLE.name);
+      expect(store.failedOperation()).toBeNull();
+      // The skipped value is read again, and the switch waits for that read.
+      expect(held['outputStyle:list']).toHaveLength(2);
+      expect(store.visualReportsReady()).toBe(false);
+      held['outputStyle:list'][1].resolve(
+        listResult([BUILT_IN_DEFAULT], NO_SELECTION, [], true),
+      );
+      await settle();
+      expect(store.visualReportsEnabled()).toBe(true);
+      expect(store.visualReportsReady()).toBe(true);
+    });
+
+    it('an overlapping refresh that skipped a newer host value is reconciled once the write settled', async () => {
+      await store.refresh(); // cached off
+      const held = holdReplies(
+        'outputStyle:list',
+        'outputStyle:setVisualReports',
+      );
+
+      const writing = store.setVisualReports(true);
+      const refreshing = store.refresh();
+      held['outputStyle:setVisualReports'][0].resolve(
+        ok({ success: true, enabled: true }),
+      );
+      expect(await writing).toBe(true);
+      // Another client turned the switch off after our write; the list read saw that.
+      held['outputStyle:list'][0].resolve(
+        listResult([BUILT_IN_DEFAULT], NO_SELECTION, [], false),
+      );
+      await refreshing;
+      // The skipped value is discarded for now: the write's reply is the only value known.
+      expect(store.visualReportsEnabled()).toBe(true);
+
+      expect(held['outputStyle:list']).toHaveLength(2);
+      held['outputStyle:list'][1].resolve(
+        listResult([BUILT_IN_DEFAULT], NO_SELECTION, [], false),
+      );
+      await settle();
+
+      expect(store.visualReportsEnabled()).toBe(false);
       expect(store.visualReportsReady()).toBe(true);
       expect(store.failedOperation()).toBeNull();
+      // Exactly one extra read, not a loop.
+      expect(held['outputStyle:list']).toHaveLength(2);
+    });
+
+    it('a list reply that arrives while the write is pending is reconciled after the write', async () => {
+      await store.refresh(); // cached off
+      const held = holdReplies(
+        'outputStyle:list',
+        'outputStyle:setVisualReports',
+      );
+
+      const writing = store.setVisualReports(true);
+      const refreshing = store.refresh();
+      held['outputStyle:list'][0].resolve(
+        listResult([BUILT_IN_DEFAULT], NO_SELECTION, [], false),
+      );
+      await refreshing;
+      // The write is still pending: no extra read yet, and the pending write keeps its value.
+      expect(held['outputStyle:list']).toHaveLength(1);
+      expect(store.visualReportsEnabled()).toBe(true);
+
+      held['outputStyle:setVisualReports'][0].resolve(
+        ok({ success: true, enabled: true }),
+      );
+      expect(await writing).toBe(true);
+      await settle();
+      expect(held['outputStyle:list']).toHaveLength(2);
+      held['outputStyle:list'][1].resolve(
+        listResult([BUILT_IN_DEFAULT], NO_SELECTION, [], true),
+      );
+      await settle();
+
+      expect(store.visualReportsEnabled()).toBe(true);
+      expect(store.visualReportsReady()).toBe(true);
     });
 
     /** Lets every pending promise callback run, so a re-read reaches the held call list. */
