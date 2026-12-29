@@ -85,6 +85,10 @@
   };
   /** Per-tab flag: the last close was the desktop app quitting (close 4410, reason 'quit'). */
   const HOST_QUIT_FLAG = 'ptah.remote.hostQuit.v1';
+  /** The quit time counts as a restart for this long (a restart, not an old quit). */
+  const HOST_QUIT_TTL_MS = 30 * 60 * 1000;
+  /** After a quit, session-check 403s count as unreachable for this long (host still starting). */
+  const HOST_QUIT_FORBIDDEN_GRACE_MS = 3 * 60 * 1000;
   const HOST_QUIT_REASON = 'quit';
   const RESTARTED_PAIR_REASON = 'restarted';
   const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]', '::1'];
@@ -234,7 +238,33 @@
 
   /** True after the desktop app quit, in this page or before a reload of this tab. */
   function hostQuitSeen() {
-    return hostQuit || readTabFlag(HOST_QUIT_FLAG);
+    let at = hostQuitAt;
+    if (at === null) {
+      try {
+        const stored = Number(window.sessionStorage.getItem(HOST_QUIT_FLAG));
+        at = Number.isFinite(stored) && stored > 0 ? stored : null;
+      } catch {
+        at = null;
+      }
+    }
+    if (at === null) return false;
+    const age = Date.now() - at;
+    return age >= 0 && age <= HOST_QUIT_TTL_MS;
+  }
+
+  function noteHostQuit() {
+    hostQuitAt = Date.now();
+    try {
+      window.sessionStorage.setItem(HOST_QUIT_FLAG, String(hostQuitAt));
+    } catch {
+      // The in-memory time still serves this page.
+    }
+  }
+
+  function clearHostQuit() {
+    hostQuitAt = null;
+    first403At = null;
+    clearTabFlag(HOST_QUIT_FLAG);
   }
 
   function isLoopbackOrigin() {
@@ -434,7 +464,9 @@
   /** One timer that replays a real wake that the 15 s gap denied. */
   let deferredWakeTimer = null;
   /** The desktop app announced a quit and has not authenticated this page since. */
-  let hostQuit = false;
+  let hostQuitAt = null;
+  /** Start of the current run of session-check 403s after a quit. */
+  let first403At = null;
   let retryTimer = null;
   let retryDueAt = null;
   let reloadTimer = null;
@@ -707,8 +739,7 @@
     cancelSessionCheck();
     clearTimers();
     resetRetryState();
-    hostQuit = false;
-    clearTabFlag(HOST_QUIT_FLAG);
+    clearHostQuit();
     if (modulesStarted && moduleLoadFailed) {
       reloadPage();
       return;
@@ -882,8 +913,7 @@
       case REMOTE_CLOSE.DISABLED:
         if (reason === HOST_QUIT_REASON) {
           // The desktop app is closing or restarting: reconnect like an outage.
-          hostQuit = true;
-          setTabFlag(HOST_QUIT_FLAG);
+          noteHostQuit();
           scheduleReconnect();
           return;
         }
@@ -916,10 +946,13 @@
 
   function stop(stateId) {
     clearDeferredWake();
-    if (stateId !== 'cannot-reach') {
-      // A definite stop ends the restart: the flag must not relabel a later revoke.
-      hostQuit = false;
-      clearTabFlag(HOST_QUIT_FLAG);
+    if (
+      stateId === 'disabled' ||
+      stateId === 'too-many-tabs' ||
+      stateId === 'opened-elsewhere'
+    ) {
+      // These stops end the restart: the flag must not relabel a later revoke.
+      clearHostQuit();
     }
     stopped = true;
     stoppedByOutage = false;
@@ -1084,6 +1117,7 @@
       );
     }
     if (!settle()) return undefined;
+    if (status !== 403) first403At = null;
     if (status === 200) {
       // Only consecutive failed upgrades count; a dropped working connection does not.
       if (!wasAuthed) failedUpgradesWithSession += 1;
@@ -1096,9 +1130,14 @@
     }
     if (status === 403) {
       if (hostQuitSeen()) {
-        // The restarting host may not have verified its address yet: keep reconnecting.
-        onSessionUnreachable();
-        return undefined;
+        // The restarting host may not have verified its address yet: keep reconnecting
+        // for a few minutes, then treat the address as not allowed.
+        const now = Date.now();
+        if (first403At === null) first403At = now;
+        if (now - first403At <= HOST_QUIT_FORBIDDEN_GRACE_MS) {
+          onSessionUnreachable();
+          return undefined;
+        }
       }
       stop('address-not-allowed');
       return undefined;

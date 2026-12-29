@@ -30,22 +30,33 @@ loopback devices on the next listener start); a device paired over the tailnet k
 - No in-app updater exists (no `autoUpdater` or `quitAndInstall` in the app or libs): an update restart
   goes through a normal quit or an installer kill.
 
+## Details added by review
+- The quit flag stores the quit time. It counts as a restart for 30 minutes; later, a loopback revoke
+  keeps the plain "revoked" text. A stop for remote access off, too many tabs or another tab clears it.
+  The outage-limit stop keeps it, so Retry or a wake window still shows the restart text.
+- After a quit, a 403 from the session check (the host listens but has not verified its tailnet
+  address yet) counts as unreachable for 3 minutes from the first 403 in a row, then the page stops
+  with "address not allowed".
+- A real wake that only the 15 s gap denied is replayed once when the gap ends (one timer, cleared on
+  stops, auth:ok and freeze). A backward clock step does not block a window.
+
 ## Tests
-- `bridge.spec.ts`: describe `host restart (quit close)` and `wake windows after the 10-minute limit`
-  (written red first), `pair.spec.ts` (reason banner), existing specs that pinned one window now say
+- `bridge.spec.ts`: describes `host restart (quit close)` and `wake windows after the 10-minute limit`
+  (written red first), `pair.spec.ts` (reason banner). Older tests that pinned one window now say
   "within 15 s of the window start".
-- `remote-access-host.integration.spec.ts`: H9b, a real restart: sockets close with 4410 `quit`, the
-  loopback token is refused (session and WebSocket), the tailnet token gets 200 and logs in.
-  This pins existing host behaviour, so it passes without a code change.
+- Host side: the existing integration specs H5 (4410 quit closes authenticated sockets) and H9 (after a
+  restart the loopback token is refused, the tailnet token gets 200 and logs in) are enough; no new host test.
 - Electron e2e with a relaunched host: not run. The continuity harness already has a `host-restart`
   case; its acceptance values are not written for this behaviour yet.
+- Visual check in Chromium with a simulated socket: restart overlay and pair banner, both colour
+  schemes, desktop and phone width.
 
 ## Not tested
 A real phone over Tailscale.
 
 ## Follow-ups (low)
-- A quit flag that stays after a long outage could relabel a later manual revoke as "restarted"
-  (keep a timestamp in the flag).
 - The restart text also covers a reconnect where `/api/session` answers 200 but the upgrade fails.
+- Crash, kill or update restart sends no quit close: a loopback device then sees "Signed out from the desktop".
 - Inside a wake window, repeated wakes each reconnect at once (existing behaviour, bounded by 250 ms
   wake coalescing and the 10 s window).
+- A focus after sleep with no earlier blur, hide, freeze or online event does not start a window.

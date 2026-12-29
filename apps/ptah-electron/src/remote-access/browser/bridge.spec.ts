@@ -2573,11 +2573,68 @@ describe('host restart (quit close)', () => {
     expect(overlayTitle()).toBe('This address is not allowed by the desktop');
   });
 
+  it.each([
+    ['within 30 minutes of the quit', 'restarted', 15 * 60_000],
+    ['more than 30 minutes after the quit', 'revoked', 31 * 60_000],
+  ])('a loopback 401 revoked %s says %s', async (_name, expected, wait) => {
+    const env = load({ hostname: '127.0.0.1' });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    await failUntilCannotReach(env);
+    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).not.toBeNull();
+    jest.advanceTimersByTime(Math.max(0, wait - 11 * 60_000));
+    env.fetch.mockImplementation(() =>
+      sessionReply(401, { reason: 'revoked' }),
+    );
+    visibleAction()?.click();
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(env.location.replace).toHaveBeenCalledWith(
+      '/pair?reason=' + expected,
+    );
+  });
+
+  it('keeps tolerating 403 from the session check only for 3 minutes', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    env.fetch.mockImplementation(() => sessionReply(403));
+    let elapsed = 0;
+    for (
+      let i = 0;
+      i < 40 && overlayTitle() !== 'This address is not allowed by the desktop';
+      i += 1
+    ) {
+      jest.advanceTimersByTime(31_000);
+      elapsed += 31_000;
+      const sock = lastSocket();
+      if (sock.readyState !== 3) {
+        sock.serverClose(1006);
+        await flush();
+      }
+    }
+    expect(overlayTitle()).toBe('This address is not allowed by the desktop');
+    expect(elapsed).toBeGreaterThanOrEqual(150_000);
+    expect(elapsed).toBeLessThanOrEqual(300_000);
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  it('keeps the quit flag when the outage limit stops the page', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    await failUntilCannotReach(env);
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).not.toBeNull();
+  });
+
   it('a definite stop after a quit clears the quit flag', () => {
     load({ hostname: TAILNET });
     authOk();
     lastSocket().serverClose(4410, 'quit');
-    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).toBe('1');
+    expect(Number(window.sessionStorage.getItem(HOST_QUIT_FLAG))).toBe(
+      Date.now(),
+    );
     jest.advanceTimersByTime(1_000);
     lastSocket().serverClose(4410, 'disabled');
     expect(overlayTitle()).toBe('Remote access is off on the desktop');
@@ -2629,7 +2686,9 @@ describe('host restart (quit close)', () => {
     authOk();
     lastSocket().serverClose(4410, 'quit');
     expect(first.location.replace).not.toHaveBeenCalled();
-    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).toBe('1');
+    expect(Number(window.sessionStorage.getItem(HOST_QUIT_FLAG))).toBe(
+      Date.now(),
+    );
     for (const cleanup of bridgeCleanups) cleanup();
     bridgeCleanups = [];
     FakeSocket.instances = [];
