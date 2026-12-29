@@ -4,6 +4,7 @@ import {
   AppStateManager,
   COMMAND_CENTER_ENDPOINT_MS_KEY,
   COMMAND_CENTER_HANDS_FREE_PRESET_KEY,
+  COMMAND_CENTER_MIC_MODE_KEY,
   COMMAND_CENTER_SEND_WAIT_MS_KEY,
   SURFACE_ACTIVE,
 } from '@ptah-extension/core';
@@ -1944,10 +1945,12 @@ describe('CommandCenterVoiceService', () => {
       localStorage.removeItem(COMMAND_CENTER_ENDPOINT_MS_KEY);
       localStorage.removeItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY);
       localStorage.removeItem(COMMAND_CENTER_SEND_WAIT_MS_KEY);
+      localStorage.removeItem(COMMAND_CENTER_MIC_MODE_KEY);
     });
 
     it('applies the 1000 ms hands-free endpoint and defaults to the Normal preset', async () => {
       localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
+      localStorage.setItem(COMMAND_CENTER_MIC_MODE_KEY, 'hands-free');
       const setEndpointMs = jest.spyOn(
         VoiceSessionLoop.prototype,
         'setEndpointMs',
@@ -1957,8 +1960,43 @@ describe('CommandCenterVoiceService', () => {
         'setHandsFreePreset',
       );
       await prepare();
-      expect(setEndpointMs).toHaveBeenCalledWith(1000);
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1000);
       expect(setHandsFreePreset).toHaveBeenCalledWith('normal');
+    });
+
+    it('keeps the saved endpoint, capped at the send wait, for tap and push-to-talk', async () => {
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
+      const setEndpointMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setEndpointMs',
+      );
+      await prepare();
+      const appState = TestBed.inject(AppStateManager);
+      // Tap is the default mic mode.
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1300);
+
+      appState.setCommandCenterMicMode('ptt');
+      TestBed.tick();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1300);
+
+      appState.setCommandCenterMicMode('hands-free');
+      TestBed.tick();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1000);
+
+      appState.setCommandCenterMicMode('tap');
+      TestBed.tick();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1300);
+    });
+
+    it('caps the tap endpoint at the saved send wait', async () => {
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '2500');
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
+      const setEndpointMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setEndpointMs',
+      );
+      await prepare();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(2000);
     });
 
     it('reads the saved hands-free preset directly when set', async () => {

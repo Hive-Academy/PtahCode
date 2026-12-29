@@ -300,13 +300,27 @@ export class CommandCenterVoiceService {
     });
 
     // Hands-free uses the minimum 1000 ms VAD endpoint and feeds the saved
-    // Fast/Normal/Patient class-wait preset, so a live settings change applies
-    // to the next pause with no restart.
+    // Fast/Normal/Patient class-wait preset. Tap and push-to-talk keep the
+    // saved endpoint, capped at the send wait, so their clips end as before.
+    // A live settings or mode change applies to the next pause with no restart.
     effect(() => {
       const preset = this.appState?.commandCenterHandsFreePreset();
-      if (preset === undefined) return;
+      const micMode = this.appState?.commandCenterMicMode();
+      const sendWaitMs = this.appState?.commandCenterSendWaitMs();
+      const rawEndpointMs = this.appState?.commandCenterEndpointMs();
+      if (
+        preset === undefined ||
+        micMode === undefined ||
+        sendWaitMs === undefined ||
+        rawEndpointMs === undefined
+      )
+        return;
+      const endpointMs =
+        micMode === 'hands-free'
+          ? MIN_COMMAND_ENDPOINT_MS
+          : Math.min(rawEndpointMs, sendWaitMs);
       untracked(() => {
-        this.voice.setEndpointMs(MIN_COMMAND_ENDPOINT_MS);
+        this.voice.setEndpointMs(endpointMs);
         this.voice.setHandsFreePreset(preset);
       });
     });

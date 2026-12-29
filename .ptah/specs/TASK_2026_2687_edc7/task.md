@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2687_edc7
-status: in_progress
+status: in_review
 type: FEATURE
 title: 'Send hands-free voice by sentence class, not a fixed wait'
 depends_on: []
 created: '2026-12-29T15:13:32.590Z'
-updated: '2026-12-29T16:09:38.467Z'
+updated: '2026-12-29T18:16:18.863Z'
 description: >-
   G28 PR 1a: class waits (question 0.7 s, statement 0.9 s, no end mark 1.4 s,
   open clause held), local-only snapshot STT, consent read retry, no permanent
