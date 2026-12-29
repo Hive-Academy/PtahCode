@@ -102,9 +102,9 @@ export function spawnRequestTarget(
   const hasBindingId =
     'accountBindingId' in resumeRecord &&
     resumeRecord.accountBindingId !== undefined;
-  const keepRecordedOwner =
-    resumeRecord.quotaOwner !== undefined &&
-    (request.accountSelection?.kind !== 'named' || hasBinding);
+  // Only a bound lane keeps the account it ran on. An unbound lane resumes on
+  // the login that is current now, so its recorded owner would be stale.
+  const keepRecordedOwner = resumeRecord.quotaOwner !== undefined && hasBinding;
   return {
     cli: 'claude',
     resumeState: 'known',

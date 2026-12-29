@@ -1688,6 +1688,7 @@ describe('Claude resume limit gate across transports', () => {
 
   function resumeHarness(options: {
     readonly storedProfileId?: string | null;
+    readonly exhaustedOwners?: readonly (typeof AMBIENT_OWNER)[];
     readonly resumeRecord: NonNullable<AgentNamespace['resumeRecord']>;
   }): Harness {
     const lookup = new LaneLimitLookupService(
@@ -1703,15 +1704,18 @@ describe('Claude resume limit gate across transports', () => {
         typeof LaneLimitLookupService
       >[2],
       {
-        snapshotFor: jest.fn((key: string) =>
-          key === AMBIENT_OWNER.key
+        snapshotFor: jest.fn((key: string) => {
+          const owner = (options.exhaustedOwners ?? [AMBIENT_OWNER]).find(
+            (candidate) => candidate.key === key,
+          );
+          return owner
             ? {
-                owner: AMBIENT_OWNER,
+                owner,
                 windows: [],
                 ownerEvidence: [{ observedAt: NOW, source: 'error-derived' }],
               }
-            : undefined,
-        ),
+            : undefined;
+        }),
       } as unknown as ConstructorParameters<typeof LaneLimitLookupService>[3],
       {
         readStoredSelection: jest.fn(async () => ({
@@ -1798,6 +1802,73 @@ describe('Claude resume limit gate across transports', () => {
         cli: 'claude',
         pinReason: 'resume ambient',
         resume_session_id: 'sess-ambient',
+      });
+
+      expect(res.isError).toBe(true);
+      expect(res.text).toContain(
+        'agent_spawn refused: claude is at its plan limit',
+      );
+      expect(h.spawn).not.toHaveBeenCalled();
+    });
+
+    it('gates an unbound resume on the current login, not on the recorded owner', async () => {
+      const recordedOwner = {
+        providerId: 'anthropic',
+        identityKind: 'account' as const,
+        key: 'anthropic#account:previous',
+        label: 'Previous',
+      };
+      for (const accountSelection of [
+        undefined,
+        { kind: 'ambient' as const },
+      ]) {
+        const h = resumeHarness({
+          resumeRecord: async () => ({
+            cli: 'claude',
+            quotaOwner: recordedOwner,
+            routeFacts: null,
+          }),
+        });
+
+        const res = await call(h, {
+          task: 'continue after login change',
+          cli: 'claude',
+          pinReason: 'resume after login change',
+          resume_session_id: 'sess-unbound',
+          ...(accountSelection && { accountSelection }),
+        });
+
+        expect(res.isError).toBe(true);
+        expect(res.text).toContain(
+          'agent_spawn refused: claude is at its plan limit',
+        );
+        expect(h.spawn).not.toHaveBeenCalled();
+      }
+    });
+
+    it('refuses a resumed named Claude lane when its own account is at its limit', async () => {
+      const namedOwner = {
+        providerId: 'anthropic',
+        identityKind: 'account' as const,
+        key: 'anthropic#account:named',
+        label: 'Named',
+      };
+      const h = resumeHarness({
+        exhaustedOwners: [namedOwner],
+        resumeRecord: async () => ({
+          cli: 'claude',
+          quotaOwner: namedOwner,
+          accountBinding: NAMED_BINDING,
+          accountBindingId: NAMED_BINDING.runId,
+          routeFacts: null,
+        }),
+      });
+
+      const res = await call(h, {
+        task: 'continue named',
+        cli: 'claude',
+        pinReason: 'resume named',
+        resume_session_id: 'sess-named-full',
       });
 
       expect(res.isError).toBe(true);

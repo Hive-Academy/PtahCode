@@ -349,6 +349,21 @@ describe('agent limit formatter (TASK_2026_596 Batch 14)', () => {
       accountSelection: { kind: 'named', profileId: 'p-1' },
     });
 
+    expect(
+      spawnRequestTarget(
+        {
+          cli: 'claude',
+          resume_session_id: 's-ambient',
+          accountSelection: { kind: 'ambient' },
+        },
+        { cli: 'claude', quotaOwner, routeFacts: null },
+      ),
+    ).toEqual({
+      cli: 'claude',
+      resumeState: 'known',
+      accountSelection: { kind: 'ambient' },
+    });
+
     await expect(
       resolveSpawnLimitTarget(
         { cli: 'claude', resume_session_id: 's-unknown' },
