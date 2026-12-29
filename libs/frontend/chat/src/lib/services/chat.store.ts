@@ -251,18 +251,21 @@ export class ChatStore {
     tabId: string,
     sessionId: string,
     liveSeed?: ReplayLiveSeed,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const parsedTabId = TabId.safeParse(tabId);
     const parsedSessionId = SessionId.safeParse(sessionId);
-    if (!parsedTabId || !parsedSessionId) return;
+    if (!parsedTabId || !parsedSessionId) return false;
     try {
-      await this.sessionLoader.switchSession(parsedSessionId, {
+      const result = await this.sessionLoader.switchSession(parsedSessionId, {
         targetTabId: parsedTabId,
         reason: 'resync',
         liveSeed,
       });
+      return result?.replayed === true;
     } catch {
+      // degradation-audit: reported - the failure is logged here and the caller keeps the tab marked for a retry on the next reconnect.
       console.warn('[ChatStore] Stream resync failed');
+      return false;
     }
   }
 
@@ -392,7 +395,10 @@ export class ChatStore {
     return this.conversation.abortWithConfirmation();
   }
 
-  async abortWithConfirmationFor(tabId: string, sessionId: SessionId): Promise<boolean> {
+  async abortWithConfirmationFor(
+    tabId: string,
+    sessionId: SessionId,
+  ): Promise<boolean> {
     return this.conversation.abortWithConfirmationFor(tabId, sessionId);
   }
 
@@ -519,7 +525,10 @@ export class ChatStore {
 
   readonly routingTargetRevision = this.permissionHandler.routingTargetRevision;
 
-  isQuestionClaimedByWorkflow(request: { readonly tabId?: string; readonly sessionId?: string }): boolean {
+  isQuestionClaimedByWorkflow(request: {
+    readonly tabId?: string;
+    readonly sessionId?: string;
+  }): boolean {
     return this.streamRouter.interactiveSurfaceOwning(request) !== null;
   }
 

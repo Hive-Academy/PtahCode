@@ -2,7 +2,7 @@ import { CommandCenterVoiceService } from '../voice/command-center-voice.service
 import { TestBed } from '@angular/core/testing';
 import { CommandCenterSendLockService } from '@ptah-extension/chat-state';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
-import { PcmCapture } from '../voice/pcm-capture';
+import { PcmCapture } from '@ptah-extension/live-voice';
 import { createHarness } from './integration-harness.testing';
 
 describe('Command Center session integration', () => {

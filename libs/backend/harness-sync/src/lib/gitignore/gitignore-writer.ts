@@ -37,6 +37,7 @@ import { execFile } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
 import { join, posix } from 'path';
 import { promisify } from 'util';
+import { withGitHostOptions } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { atomicWriteWithRetry } from '../fs/atomic-write';
 import { isLinkedWorktreeRootSync } from '../workspace/linked-worktree';
@@ -497,7 +498,12 @@ async function gitTrackedPaths(
   try {
     ({ stdout: output } = await execFileAsync(
       'git',
-      ['ls-files', '-z', '--', ...relPaths.map((rel) => `${rel}/`)],
+      withGitHostOptions([
+        'ls-files',
+        '-z',
+        '--',
+        ...relPaths.map((rel) => `${rel}/`),
+      ]),
       {
         cwd: workspaceRoot,
         encoding: 'utf-8',

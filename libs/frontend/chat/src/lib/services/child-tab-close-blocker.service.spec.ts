@@ -8,13 +8,13 @@ describe('ChildTabCloseBlocker', () => {
   let blocker: ChildTabCloseBlocker;
   const hasPendingPermissionForTab = jest.fn();
   const draftForClose = jest.fn();
-    const findTabByIdAcrossWorkspaces = jest.fn();
+  const findTabByIdAcrossWorkspaces = jest.fn();
   const isTabStreaming = jest.fn();
 
   beforeEach(() => {
     hasPendingPermissionForTab.mockReset().mockReturnValue(false);
     draftForClose.mockReset();
-        findTabByIdAcrossWorkspaces.mockReset().mockReturnValue(null);
+    findTabByIdAcrossWorkspaces.mockReset().mockReturnValue(null);
     isTabStreaming.mockReset().mockReturnValue(false);
     TestBed.configureTestingModule({
       providers: [
@@ -54,11 +54,16 @@ describe('ChildTabCloseBlocker', () => {
   ] as const)('reports live-turn for %s', (_name, status, id, spinner) => {
     openTab(status, id);
     isTabStreaming.mockReturnValue(spinner);
-    draftForClose.mockReturnValue({ text: 'hello', files: [], images: [] });
 
     expect(blocker.blockerOf('a')).toBe('live-turn');
     expect(findTabByIdAcrossWorkspaces).toHaveBeenCalledWith('a');
-    expect(draftForClose).not.toHaveBeenCalled();
+  });
+
+  it('reports unsent input when a streaming tab also has a draft', () => {
+    openTab('streaming');
+    draftForClose.mockReturnValue({ text: 'hello', files: [], images: [] });
+
+    expect(blocker.blockerOf('a')).toBe('unsent-input');
   });
 
   it('prioritizes a pending permission prompt over a live turn', () => {
@@ -81,7 +86,12 @@ describe('ChildTabCloseBlocker', () => {
     ['files only', { files: [{}] }],
     ['images only', { images: [{}] }],
   ] as const)('blocks a draft with %s', (_name, changes) => {
-    draftForClose.mockReturnValue({ text: '', files: [], images: [], ...changes });
+    draftForClose.mockReturnValue({
+      text: '',
+      files: [],
+      images: [],
+      ...changes,
+    });
 
     expect(blocker.blockerOf('a')).toBe('unsent-input');
     expect(draftForClose).toHaveBeenCalledWith('a');
@@ -109,4 +119,3 @@ describe('ChildTabCloseBlocker', () => {
     expect(draftForClose).not.toHaveBeenCalled();
   });
 });
-

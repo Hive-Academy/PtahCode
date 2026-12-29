@@ -28,6 +28,8 @@ import {
   CHAT_ADMISSION_RPC_TIMEOUT_MS,
   type ChatCarryOverCheckResult,
   type ChatCarryOverResult,
+  createExecutionChatMessage,
+  type ExecutionChatMessage,
   type SessionId,
 } from '@ptah-extension/shared';
 import { TabManagerService } from '@ptah-extension/chat-state';
@@ -38,8 +40,10 @@ import {
   CARRY_OVER_EXPIRED_TEXT,
   CARRY_OVER_IN_FLIGHT_TEXT,
   CARRY_OVER_NOTICE_MS,
+  CARRY_OVER_PARTIAL_HISTORY_TEXT,
   CARRY_OVER_RECOVERY_MS,
   CARRY_OVER_START_FAILED_TEXT,
+  CARRY_OVER_UNKNOWN_HISTORY_TEXT,
   CARRY_OVER_UNREADABLE_TEXT,
   ProviderCarryOverService,
   carryOverNotice,
@@ -83,8 +87,17 @@ describe('ProviderCarryOverService', () => {
   let rpc: MockRpcService;
   let calls: RecordedCall[];
   let responders: Record<string, Array<Deferred<RpcResult<unknown>>>>;
-  let tabs: Map<string, { id: string; claudeSessionId: SessionId | null; name: string }>;
+  let tabs: Map<
+    string,
+    {
+      id: string;
+      claudeSessionId: SessionId | null;
+      name: string;
+      messages?: readonly ExecutionChatMessage[];
+    }
+  >;
   let showInfo: jest.Mock;
+  let setSessionProvider: jest.Mock;
   let auth: AuthStateService;
   let service: ProviderCarryOverService;
 
@@ -102,8 +115,7 @@ describe('ProviderCarryOverService', () => {
   /** The request ID launch `index` sent; the host stamps it on its resolution. */
   function requestIdOf(index = 0): string {
     const params = callsOf('chat:carry-over')[index]?.params as
-      | { requestId?: string }
-      | undefined;
+      { requestId?: string } | undefined;
     if (!params?.requestId) throw new Error(`no request ID on launch ${index}`);
     return params.requestId;
   }
@@ -129,6 +141,13 @@ describe('ProviderCarryOverService', () => {
     success: true,
     providerId: 'openai-codex',
     providerName: 'Codex',
+    historyComplete: true,
+  });
+  const PARTIAL = rpcSuccess<ChatCarryOverResult>({
+    success: true,
+    providerId: 'openai-codex',
+    providerName: 'Codex',
+    historyComplete: false,
   });
 
   /** Flag a refusal for TAB/OLD and resolve its eligibility check. */
@@ -136,7 +155,12 @@ describe('ProviderCarryOverService', () => {
     message = 'Sign in to Claude',
     errorCode: 'AUTH_REQUIRED' | 'PROVIDER_MISMATCH' = 'AUTH_REQUIRED',
   ): Promise<CarryOverOffer> {
-    const generation = auth.flagAuthRequired('anthropic', message, ORIGIN, errorCode);
+    const generation = auth.flagAuthRequired(
+      'anthropic',
+      message,
+      ORIGIN,
+      errorCode,
+    );
     const check = expectCall<ChatCarryOverCheckResult>('chat:carry-over-check');
     const pending = service.offerFor(generation);
     check.resolve(rpcSuccess(ELIGIBLE));
@@ -149,6 +173,7 @@ describe('ProviderCarryOverService', () => {
   beforeEach(() => {
     calls = [];
     responders = {};
+    setSessionProvider = jest.fn();
     tabs = new Map([
       [TAB, { id: TAB, claudeSessionId: OLD, name: 'Refused chat' }],
       [TAB_B, { id: TAB_B, claudeSessionId: OTHER, name: 'Other chat' }],
@@ -180,6 +205,7 @@ describe('ProviderCarryOverService', () => {
           provide: TabManagerService,
           useValue: {
             activeTabId: () => TAB_B,
+            setSessionProvider,
             findTabByIdAcrossWorkspaces: (tabId: string) => {
               const tab = tabs.get(tabId);
               return tab ? { tab, workspacePath: WS } : null;
@@ -227,7 +253,9 @@ describe('ProviderCarryOverService', () => {
 
     it('makes no offer when the session is not eligible (AC 1.2)', async () => {
       const generation = auth.flagAuthRequired('anthropic', 'x', ORIGIN);
-      const check = expectCall<ChatCarryOverCheckResult>('chat:carry-over-check');
+      const check = expectCall<ChatCarryOverCheckResult>(
+        'chat:carry-over-check',
+      );
       const pending = service.offerFor(generation);
       check.resolve(rpcSuccess({ eligible: false }));
       await pending;
@@ -236,7 +264,9 @@ describe('ProviderCarryOverService', () => {
 
     it('makes no offer when the check fails (AC 1.3)', async () => {
       const generation = auth.flagAuthRequired('anthropic', 'x', ORIGIN);
-      const check = expectCall<ChatCarryOverCheckResult>('chat:carry-over-check');
+      const check = expectCall<ChatCarryOverCheckResult>(
+        'chat:carry-over-check',
+      );
       const pending = service.offerFor(generation);
       check.resolve(rpcError('RPC timeout: chat:carry-over-check'));
       await pending;
@@ -245,7 +275,9 @@ describe('ProviderCarryOverService', () => {
 
     it('makes no offer when a newer refusal replaced the banner during the check (AC 1.6)', async () => {
       const generation = auth.flagAuthRequired('anthropic', 'x', ORIGIN);
-      const check = expectCall<ChatCarryOverCheckResult>('chat:carry-over-check');
+      const check = expectCall<ChatCarryOverCheckResult>(
+        'chat:carry-over-check',
+      );
       const pending = service.offerFor(generation);
       auth.flagAuthRequired('anthropic', 'newer', ORIGIN);
       check.resolve(rpcSuccess(ELIGIBLE));
@@ -343,22 +375,121 @@ describe('ProviderCarryOverService', () => {
       expect(showInfo).not.toHaveBeenCalled();
       expect(auth.authRequiredBanner()).not.toBeNull();
 
-      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe('bind');
+      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe(
+        'bind',
+      );
       expect(service.isPending(TAB)).toBe(true);
       service.completeBinding(TAB);
 
       expect(showInfo).toHaveBeenCalledTimes(1);
       expect(showInfo).toHaveBeenCalledWith(
-        carryOverNotice('Codex'),
+        carryOverNotice('Codex', true),
         TAB,
         CARRY_OVER_NOTICE_MS,
       );
-      expect(carryOverNotice('Codex')).toBe(
+      expect(carryOverNotice('Codex', true)).toBe(
         "Continued with Codex in a new chat from a summary of this conversation. The original conversation is unchanged. This conversation's text was sent to Codex.",
       );
       expect(auth.authRequiredBanner()).toBeNull();
       expect(service.offer()).toBeNull();
       expect(service.isPending(TAB)).toBe(false);
+    });
+
+    it('says that older messages remain when the host read a part of the chat', async () => {
+      const offer = await offerReady();
+      const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
+      const started = service.start(offer);
+      launch.resolve(PARTIAL);
+      await started;
+      service.claimSessionResolution(TAB, NEW, requestIdOf());
+      service.completeBinding(TAB);
+      expect(showInfo).toHaveBeenCalledWith(
+        `${carryOverNotice('Codex', true)} ${CARRY_OVER_PARTIAL_HISTORY_TEXT}`,
+        TAB,
+        CARRY_OVER_NOTICE_MS,
+      );
+    });
+
+    it('adds the older-messages text when the bind came before the answer', async () => {
+      const offer = await offerReady();
+      const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
+      const started = service.start(offer);
+      await flush();
+      service.claimSessionResolution(TAB, NEW, requestIdOf());
+      service.completeBinding(TAB);
+      expect(showInfo).toHaveBeenLastCalledWith(
+        carryOverNotice('Codex', null),
+        TAB,
+        CARRY_OVER_NOTICE_MS,
+      );
+      tabs.set(TAB, { id: TAB, claudeSessionId: NEW, name: 'Refused chat' });
+      launch.resolve(PARTIAL);
+      await started;
+      expect(showInfo).toHaveBeenLastCalledWith(
+        carryOverNotice('Codex', false),
+        TAB,
+        CARRY_OVER_NOTICE_MS,
+      );
+    });
+
+    it('does not claim a complete history when the answer is lost', async () => {
+      const offer = await offerReady();
+      const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
+      const started = service.start(offer);
+      launch.resolve(rpcError('RPC timeout: chat:carry-over'));
+      await started;
+      service.claimSessionResolution(TAB, NEW, requestIdOf());
+      service.completeBinding(TAB);
+      expect(showInfo).toHaveBeenCalledWith(
+        `${carryOverNotice('Codex', true)} ${CARRY_OVER_UNKNOWN_HISTORY_TEXT}`,
+        TAB,
+        CARRY_OVER_NOTICE_MS,
+      );
+    });
+
+    it('holds the sends of a tab for a switch, apart from a launch', () => {
+      service.setSwitching(TAB, true);
+      expect(service.holdsSends(TAB)).toBe(true);
+      expect(service.holdsSends('tab-other')).toBe(false);
+      expect(service.isPending(TAB)).toBe(false);
+      service.setSwitching(TAB, false);
+      expect(service.holdsSends(TAB)).toBe(false);
+    });
+
+    it('stores the new provider on the tab once it shows the new chat', async () => {
+      const offer = await offerReady();
+      const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
+      const started = service.start(offer);
+      launch.resolve(SUCCESS);
+      await started;
+      service.claimSessionResolution(TAB, NEW, requestIdOf());
+      expect(setSessionProvider).not.toHaveBeenCalled();
+      tabs.set(TAB, { id: TAB, claudeSessionId: NEW, name: 'Refused chat' });
+      service.completeBinding(TAB);
+      expect(setSessionProvider).toHaveBeenCalledWith(TAB, NEW, 'openai-codex');
+    });
+
+    it('sends the prose the refused tab shows', async () => {
+      const offer = await offerReady();
+      tabs.set(TAB, {
+        id: TAB,
+        claudeSessionId: OLD,
+        name: 'Refused chat',
+        messages: [
+          createExecutionChatMessage({
+            id: 'u1',
+            role: 'user',
+            rawContent: 'old question',
+          }),
+        ],
+      });
+      expectCall<ChatCarryOverResult>('chat:carry-over').resolve(SUCCESS);
+      await service.start(offer);
+      expect(callsOf('chat:carry-over')[0].params).toEqual(
+        expect.objectContaining({
+          visibleTurns: [{ role: 'user', text: 'old question' }],
+        }),
+      );
     });
 
     it('completeBinding twice shows one notice', async () => {
@@ -392,9 +523,15 @@ describe('ProviderCarryOverService', () => {
       launch.resolve(SUCCESS);
       await started;
       expect(service.claimSessionResolution(TAB_B, NEW)).toBe('none');
-      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe('bind');
+      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe(
+        'bind',
+      );
       service.completeBinding(TAB);
-      expect(showInfo).toHaveBeenCalledWith(expect.any(String), TAB, CARRY_OVER_NOTICE_MS);
+      expect(showInfo).toHaveBeenCalledWith(
+        expect.any(String),
+        TAB,
+        CARRY_OVER_NOTICE_MS,
+      );
     });
 
     it('a newer refusal mid-flight survives the completion (AC 7.5)', async () => {
@@ -409,10 +546,15 @@ describe('ProviderCarryOverService', () => {
       });
       launch.resolve(SUCCESS);
       await started;
-      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe('bind');
+      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe(
+        'bind',
+      );
       service.completeBinding(TAB);
       expect(auth.authRequiredBanner()).toEqual(
-        expect.objectContaining({ generation: newer, message: 'newer refusal' }),
+        expect.objectContaining({
+          generation: newer,
+          message: 'newer refusal',
+        }),
       );
       expect(showInfo).toHaveBeenCalledTimes(1);
       expect(showInfo.mock.calls[0][1]).toBe(TAB);
@@ -426,7 +568,9 @@ describe('ProviderCarryOverService', () => {
       tabs.delete(TAB);
       launch.resolve(SUCCESS);
       await started;
-      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe('skip');
+      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe(
+        'skip',
+      );
       expect(service.isPending(TAB)).toBe(false);
       expect(callsOf('chat:abort')).toHaveLength(0);
       service.completeBinding(TAB);
@@ -441,8 +585,12 @@ describe('ProviderCarryOverService', () => {
       tabs.set(TAB, { id: TAB, claudeSessionId: OTHER, name: 'x' });
       launch.resolve(SUCCESS);
       await started;
-      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe(
+        'skip',
+      );
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
       expect(service.isPending(TAB)).toBe(false);
       expect(showInfo).not.toHaveBeenCalled();
     });
@@ -452,7 +600,9 @@ describe('ProviderCarryOverService', () => {
       const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
       const started = service.start(offer);
       await flush();
-      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe('bind');
+      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe(
+        'bind',
+      );
       service.completeBinding(TAB);
       launch.resolve(SUCCESS);
       await started;
@@ -462,7 +612,9 @@ describe('ProviderCarryOverService', () => {
   });
 
   describe('failure mappings (button)', () => {
-    async function failWith(result: RpcResult<ChatCarryOverResult>): Promise<CarryOverOffer> {
+    async function failWith(
+      result: RpcResult<ChatCarryOverResult>,
+    ): Promise<CarryOverOffer> {
       const offer = await offerReady();
       const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
       const started = service.start(offer);
@@ -554,11 +706,18 @@ describe('ProviderCarryOverService', () => {
         const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
         const started = service.start(offer);
         await flush();
-        const newer = auth.flagAuthRequired('anthropic', 'newer refusal', ORIGIN);
+        const newer = auth.flagAuthRequired(
+          'anthropic',
+          'newer refusal',
+          ORIGIN,
+        );
         launch.resolve(failure(reason));
         await started;
         expect(auth.authRequiredBanner()).toEqual(
-          expect.objectContaining({ generation: newer, message: 'newer refusal' }),
+          expect.objectContaining({
+            generation: newer,
+            message: 'newer refusal',
+          }),
         );
         expect(service.isPending(TAB)).toBe(false);
       },
@@ -593,7 +752,11 @@ describe('ProviderCarryOverService', () => {
     it('an unresolved entry of a closed tab is dropped at the next launch', async () => {
       await failWith(rpcError('RPC timeout: chat:carry-over'));
       tabs.delete(TAB);
-      tabs.set('tab-new', { id: 'tab-new', claudeSessionId: OLD, name: 'Reopened' });
+      tabs.set('tab-new', {
+        id: 'tab-new',
+        claudeSessionId: OLD,
+        name: 'Reopened',
+      });
       expectCall<ChatCarryOverCheckResult>('chat:carry-over-check').resolve(
         rpcSuccess(ELIGIBLE),
       );
@@ -626,9 +789,15 @@ describe('ProviderCarryOverService', () => {
       launch.resolve(SUCCESS);
       expect(await started).toEqual({ success: true });
       expect(showInfo).not.toHaveBeenCalled();
-      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe('bind');
+      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe(
+        'bind',
+      );
       service.completeBinding(TAB);
-      expect(showInfo).toHaveBeenCalledWith(carryOverNotice('Codex'), TAB, CARRY_OVER_NOTICE_MS);
+      expect(showInfo).toHaveBeenCalledWith(
+        carryOverNotice('Codex', true),
+        TAB,
+        CARRY_OVER_NOTICE_MS,
+      );
       expect(clear).not.toHaveBeenCalled();
     });
 
@@ -643,7 +812,7 @@ describe('ProviderCarryOverService', () => {
       expect(service.offer()).toBeNull();
     });
 
-    it('with another tab\'s banner: success leaves that banner', async () => {
+    it("with another tab's banner: success leaves that banner", async () => {
       const other = auth.flagAuthRequired('anthropic', 'other', {
         sessionId: OTHER,
         tabId: TAB_B,
@@ -677,13 +846,18 @@ describe('ProviderCarryOverService', () => {
       expect(flag).not.toHaveBeenCalled();
     });
 
-    it('HISTORY_UNREADABLE with the tab\'s own banner replaces that banner', async () => {
+    it("HISTORY_UNREADABLE with the tab's own banner replaces that banner", async () => {
       await offerReady();
       const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
       const started = service.startFromCompact(COMPACT);
       launch.resolve(failure('HISTORY_UNREADABLE'));
-      expect(await started).toEqual({ success: false, errorAlreadyShown: true });
-      expect(auth.authRequiredBanner()?.message).toBe(CARRY_OVER_UNREADABLE_TEXT);
+      expect(await started).toEqual({
+        success: false,
+        errorAlreadyShown: true,
+      });
+      expect(auth.authRequiredBanner()?.message).toBe(
+        CARRY_OVER_UNREADABLE_TEXT,
+      );
     });
 
     it('START_FAILED AUTH_REQUIRED without a banner flags with no origin (AC 5.2)', async () => {
@@ -691,10 +865,21 @@ describe('ProviderCarryOverService', () => {
       const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
       const started = service.startFromCompact(COMPACT);
       launch.resolve(
-        failure('START_FAILED', { errorCode: 'AUTH_REQUIRED', error: 'Sign in.' }),
+        failure('START_FAILED', {
+          errorCode: 'AUTH_REQUIRED',
+          error: 'Sign in.',
+        }),
       );
-      expect(await started).toEqual({ success: false, errorAlreadyShown: true });
-      expect(flag).toHaveBeenCalledWith(null, 'Sign in.', undefined, 'AUTH_REQUIRED');
+      expect(await started).toEqual({
+        success: false,
+        errorAlreadyShown: true,
+      });
+      expect(flag).toHaveBeenCalledWith(
+        null,
+        'Sign in.',
+        undefined,
+        'AUTH_REQUIRED',
+      );
       expect(auth.authRequiredBanner()?.origin).toBeNull();
       expect(service.offer()).toBeNull();
     });
@@ -709,8 +894,16 @@ describe('ProviderCarryOverService', () => {
           error: 'Provider changed.',
         }),
       );
-      expect(await started).toEqual({ success: false, errorAlreadyShown: true });
-      expect(flag).toHaveBeenCalledWith(null, 'Provider changed.', undefined, 'PROVIDER_MISMATCH');
+      expect(await started).toEqual({
+        success: false,
+        errorAlreadyShown: true,
+      });
+      expect(flag).toHaveBeenCalledWith(
+        null,
+        'Provider changed.',
+        undefined,
+        'PROVIDER_MISMATCH',
+      );
     });
 
     it('START_FAILED without AUTH_REQUIRED and without a banner is the send failure', async () => {
@@ -718,7 +911,10 @@ describe('ProviderCarryOverService', () => {
       const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
       const started = service.startFromCompact(COMPACT);
       launch.resolve(
-        failure('START_FAILED', { errorCode: 'CODEX_UNAVAILABLE', error: 'Codex chat could not start.' }),
+        failure('START_FAILED', {
+          errorCode: 'CODEX_UNAVAILABLE',
+          error: 'Codex chat could not start.',
+        }),
       );
       expect(await started).toEqual({
         success: false,
@@ -727,16 +923,22 @@ describe('ProviderCarryOverService', () => {
       expect(flag).not.toHaveBeenCalled();
     });
 
-    it('IN_FLIGHT and a transport failure give the busy text', async () => {
+    it('IN_FLIGHT gives the wait text and a transport failure the busy text', async () => {
       const inFlight = expectCall<ChatCarryOverResult>('chat:carry-over');
       const first = service.startFromCompact(COMPACT);
       inFlight.resolve(failure('IN_FLIGHT'));
-      expect(await first).toEqual({ success: false, error: CARRY_OVER_BUSY_TEXT });
+      expect(await first).toEqual({
+        success: false,
+        error: CARRY_OVER_IN_FLIGHT_TEXT,
+      });
 
       const timeout = expectCall<ChatCarryOverResult>('chat:carry-over');
       const second = service.startFromCompact(COMPACT);
       timeout.resolve(rpcError('RPC timeout: chat:carry-over'));
-      expect(await second).toEqual({ success: false, error: CARRY_OVER_BUSY_TEXT });
+      expect(await second).toEqual({
+        success: false,
+        error: CARRY_OVER_BUSY_TEXT,
+      });
       expect(service.isPending(TAB)).toBe(true);
     });
 
@@ -744,18 +946,27 @@ describe('ProviderCarryOverService', () => {
       expectCall<ChatCarryOverResult>('chat:carry-over');
       void service.startFromCompact(COMPACT);
       expect(await service.startFromCompact(COMPACT)).toBe('busy');
-      tabs.set(TAB_B, { id: TAB_B, claudeSessionId: OLD, name: 'Same session' });
+      tabs.set(TAB_B, {
+        id: TAB_B,
+        claudeSessionId: OLD,
+        name: 'Same session',
+      });
       expectCall<ChatCarryOverCheckResult>('chat:carry-over-check').resolve(
         rpcSuccess(ELIGIBLE),
       );
-      expect(
-        await service.tryCompact({ ...COMPACT, tabId: TAB_B }),
-      ).toBe('busy');
+      expect(await service.tryCompact({ ...COMPACT, tabId: TAB_B })).toBe(
+        'busy',
+      );
       expect(callsOf('chat:carry-over')).toHaveLength(1);
     });
 
     describe('tryCompact', () => {
-      const ORIGIN_C = { sessionId: OLD, tabId: TAB, workspacePath: WS, name: 'Refused chat' };
+      const ORIGIN_C = {
+        sessionId: OLD,
+        tabId: TAB,
+        workspacePath: WS,
+        name: 'Refused chat',
+      };
 
       it('checks with the 5 s cap and launches when eligible', async () => {
         expectCall<ChatCarryOverCheckResult>('chat:carry-over-check').resolve(
@@ -777,6 +988,34 @@ describe('ProviderCarryOverService', () => {
         });
       });
 
+      it('launches nothing when the caller withdraws during the check', async () => {
+        const check = expectCall<ChatCarryOverCheckResult>(
+          'chat:carry-over-check',
+        );
+        let free = true;
+        const result = service.tryCompact({
+          ...ORIGIN_C,
+          canLaunch: () => free,
+        });
+        free = false;
+        check.resolve(rpcSuccess(ELIGIBLE));
+        expect(await result).toBe('busy');
+        expect(callsOf('chat:carry-over')).toHaveLength(0);
+        expect(service.isPending(TAB)).toBe(false);
+      });
+
+      it('sends the turns the caller captured, not the ones left in the tab', async () => {
+        const visibleTurns = [{ role: 'user' as const, text: 'captured' }];
+        expectCall<ChatCarryOverCheckResult>('chat:carry-over-check').resolve(
+          rpcSuccess(ELIGIBLE),
+        );
+        expectCall<ChatCarryOverResult>('chat:carry-over').resolve(SUCCESS);
+        await service.tryCompact({ ...ORIGIN_C, visibleTurns });
+        const { params } = callsOf('chat:carry-over')[0];
+        expect(params).toEqual(expect.objectContaining({ visibleTurns }));
+        expect(params).not.toHaveProperty('canLaunch');
+      });
+
       it('not eligible gives not-eligible with no launch', async () => {
         expectCall<ChatCarryOverCheckResult>('chat:carry-over-check').resolve(
           rpcSuccess({ eligible: false }),
@@ -788,14 +1027,17 @@ describe('ProviderCarryOverService', () => {
       it.each([
         ['an RPC error', 'Method failed'],
         ['a 5 s timeout', 'RPC timeout: chat:carry-over-check'],
-      ])('%s gives check-failed with no launch (AC 9.3, row 38)', async (_label, error) => {
-        expectCall<ChatCarryOverCheckResult>('chat:carry-over-check').resolve(
-          rpcError(error),
-        );
-        expect(await service.tryCompact(ORIGIN_C)).toBe('check-failed');
-        expect(callsOf('chat:carry-over')).toHaveLength(0);
-        expect(service.isPending(TAB)).toBe(false);
-      });
+      ])(
+        '%s gives check-failed with no launch (AC 9.3, row 38)',
+        async (_label, error) => {
+          expectCall<ChatCarryOverCheckResult>('chat:carry-over-check').resolve(
+            rpcError(error),
+          );
+          expect(await service.tryCompact(ORIGIN_C)).toBe('check-failed');
+          expect(callsOf('chat:carry-over')).toHaveLength(0);
+          expect(service.isPending(TAB)).toBe(false);
+        },
+      );
     });
   });
 
@@ -807,7 +1049,9 @@ describe('ProviderCarryOverService', () => {
       providerId: 'openai-codex',
       providerName: 'Codex',
     };
-    const TIMEOUT = rpcError<ChatCarryOverResult>('RPC timeout: chat:carry-over');
+    const TIMEOUT = rpcError<ChatCarryOverResult>(
+      'RPC timeout: chat:carry-over',
+    );
 
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());
@@ -831,10 +1075,14 @@ describe('ProviderCarryOverService', () => {
     }
 
     it('a host error envelope releases the tab at once and shows the failure (button)', async () => {
-      await launchWith(rpcError('Invalid carry-over request', 'INVALID_PARAMS'));
+      await launchWith(
+        rpcError('Invalid carry-over request', 'INVALID_PARAMS'),
+      );
       expect(service.isPending(TAB)).toBe(false);
       expect(service.isBusy(OLD)).toBe(false);
-      expect(auth.authRequiredBanner()?.message).toBe(CARRY_OVER_START_FAILED_TEXT);
+      expect(auth.authRequiredBanner()?.message).toBe(
+        CARRY_OVER_START_FAILED_TEXT,
+      );
       expect(auth.authRequiredBanner()?.origin).toEqual(ORIGIN);
     });
 
@@ -887,13 +1135,15 @@ describe('ProviderCarryOverService', () => {
 
     it('a resolution within the window binds as usual and cancels the deadline', async () => {
       await launchWith(TIMEOUT);
-      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe('bind');
+      expect(service.claimSessionResolution(TAB, NEW, requestIdOf())).toBe(
+        'bind',
+      );
       service.completeBinding(TAB);
       expect(showInfo).toHaveBeenCalledTimes(1);
       jest.advanceTimersByTime(CARRY_OVER_RECOVERY_MS);
       expect(showInfo).toHaveBeenCalledTimes(1);
       expect(showInfo).toHaveBeenCalledWith(
-        carryOverNotice('Codex'),
+        carryOverNotice('Codex', null),
         TAB,
         CARRY_OVER_NOTICE_MS,
       );
@@ -902,7 +1152,9 @@ describe('ProviderCarryOverService', () => {
     it('a late resolution after expiry does not bind and its session is aborted', async () => {
       await expireLaunch();
       expect(service.claimSessionResolution(TAB, NEW)).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
       expect(service.isPending(TAB)).toBe(false);
       service.completeBinding(TAB);
       expect(showInfo).toHaveBeenCalledTimes(1);
@@ -914,7 +1166,9 @@ describe('ProviderCarryOverService', () => {
       const offer = await expireLaunch();
       expectCall<ChatCarryOverResult>('chat:carry-over').resolve(SUCCESS);
       await service.start(offer);
-      expect(service.claimSessionResolution(TAB, RETRY, requestIdOf(1))).toBe('bind');
+      expect(service.claimSessionResolution(TAB, RETRY, requestIdOf(1))).toBe(
+        'bind',
+      );
       service.completeBinding(TAB);
       tabs.set(TAB, { id: TAB, claudeSessionId: RETRY, name: 'Refused chat' });
 
@@ -922,7 +1176,9 @@ describe('ProviderCarryOverService', () => {
       expect(service.claimSessionResolution(TAB, RETRY)).toBe('none');
       // The expired launch's late session is skipped and aborted.
       expect(service.claimSessionResolution(TAB, NEW)).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
     });
 
     it('the late-resolution marker lapses after its window', async () => {
@@ -945,7 +1201,9 @@ describe('ProviderCarryOverService', () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());
 
-    const TIMEOUT = rpcError<ChatCarryOverResult>('RPC timeout: chat:carry-over');
+    const TIMEOUT = rpcError<ChatCarryOverResult>(
+      'RPC timeout: chat:carry-over',
+    );
 
     it('each launch sends its own UUID request ID', async () => {
       const offer = await offerReady();
@@ -974,7 +1232,9 @@ describe('ProviderCarryOverService', () => {
       const retryId = requestIdOf(1);
 
       expect(service.claimSessionResolution(TAB, NEW, expiredId)).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
       // The retry still holds the tab and still binds its own session.
       expect(service.isPending(TAB)).toBe(true);
       expect(service.claimSessionResolution(TAB, RETRY, retryId)).toBe('bind');
@@ -982,7 +1242,7 @@ describe('ProviderCarryOverService', () => {
       // The expiry notice of the first launch, then the bind notice.
       expect(showInfo.mock.calls).toEqual([
         [CARRY_OVER_EXPIRED_TEXT, TAB, CARRY_OVER_NOTICE_MS],
-        [carryOverNotice('Codex'), TAB, CARRY_OVER_NOTICE_MS],
+        [carryOverNotice('Codex', null), TAB, CARRY_OVER_NOTICE_MS],
       ]);
       expect(callsOf('chat:abort')).toHaveLength(1);
 
@@ -1000,14 +1260,22 @@ describe('ProviderCarryOverService', () => {
       const STRAY_ID = '99999999-9999-4999-8999-999999999999';
 
       expect(service.claimSessionResolution(TAB, NEW, STRAY_ID)).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
       expect(service.isPending(TAB)).toBe(true);
-      expect(service.claimSessionResolution(TAB, RETRY, requestIdOf(0))).toBe('bind');
+      expect(service.claimSessionResolution(TAB, RETRY, requestIdOf(0))).toBe(
+        'bind',
+      );
     });
 
     it('a tagged resolution with nothing pending and no marker is none', () => {
       expect(
-        service.claimSessionResolution(TAB, NEW, '99999999-9999-4999-8999-999999999999'),
+        service.claimSessionResolution(
+          TAB,
+          NEW,
+          '99999999-9999-4999-8999-999999999999',
+        ),
       ).toBe('none');
       expect(callsOf('chat:abort')).toHaveLength(0);
     });
@@ -1023,13 +1291,17 @@ describe('ProviderCarryOverService', () => {
 
       // The old launch's late init, untagged: aborted, the retry keeps the tab.
       expect(service.claimSessionResolution(TAB, NEW)).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
       expect(service.isPending(TAB)).toBe(true);
       // The old session and an already-bound session are never aborted.
       expect(service.claimSessionResolution(TAB, OLD)).toBe('none');
       expect(callsOf('chat:abort')).toHaveLength(1);
 
-      expect(service.claimSessionResolution(TAB, RETRY, requestIdOf(1))).toBe('bind');
+      expect(service.claimSessionResolution(TAB, RETRY, requestIdOf(1))).toBe(
+        'bind',
+      );
       service.completeBinding(TAB);
       retry.resolve(SUCCESS);
       await retried;
@@ -1043,7 +1315,9 @@ describe('ProviderCarryOverService', () => {
       expect(service.isPending(TAB)).toBe(false);
 
       // The host still holds launch A's ticket: the retry is refused.
-      expectCall<ChatCarryOverResult>('chat:carry-over').resolve(failure('IN_FLIGHT'));
+      expectCall<ChatCarryOverResult>('chat:carry-over').resolve(
+        failure('IN_FLIGHT'),
+      );
       await service.start(offer);
       expect(service.isPending(TAB)).toBe(false);
       expect(service.offer()).toEqual(offer);
@@ -1055,13 +1329,17 @@ describe('ProviderCarryOverService', () => {
 
       // A's process inits late; its tag has lapsed, so it arrives untagged.
       expect(service.claimSessionResolution(TAB, NEW)).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
       expect(tabs.get(TAB)?.claudeSessionId).toBe(OLD);
 
       // The retry now goes through and binds only its own session.
       expectCall<ChatCarryOverResult>('chat:carry-over').resolve(SUCCESS);
       await service.start(offer);
-      expect(service.claimSessionResolution(TAB, RETRY, requestIdOf(2))).toBe('bind');
+      expect(service.claimSessionResolution(TAB, RETRY, requestIdOf(2))).toBe(
+        'bind',
+      );
     });
 
     it('an ordinary new chat in the released tab is not aborted', async () => {
@@ -1086,7 +1364,9 @@ describe('ProviderCarryOverService', () => {
 
       jest.advanceTimersByTime(CARRY_OVER_LATE_RESOLUTION_MS);
       expect(service.claimSessionResolution(TAB, NEW, expiredId)).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
     });
 
     it('an expired request ID lapses after CARRY_OVER_LATE_RESOLUTION_MS', async () => {
@@ -1106,11 +1386,14 @@ describe('ProviderCarryOverService', () => {
       // which follows admission.
       const hostTagAfterAdmission = CARRY_OVER_RESOLUTION_DEADLINE_MS;
       const rendererHoldAfterAcceptance = CARRY_OVER_RESOLUTION_DEADLINE_MS;
-      expect(hostTagAfterAdmission).toBeLessThanOrEqual(rendererHoldAfterAcceptance);
+      expect(hostTagAfterAdmission).toBeLessThanOrEqual(
+        rendererHoldAfterAcceptance,
+      );
       // Indeterminate path: the renderer releases RPC timeout + recovery
       // after it sent the RPC, which precedes the host's receipt.
       const hostTagAfterReceipt = CHAT_ADMISSION_RPC_TIMEOUT_MS;
-      const rendererHoldAfterSend = CHAT_ADMISSION_RPC_TIMEOUT_MS + CARRY_OVER_RECOVERY_MS;
+      const rendererHoldAfterSend =
+        CHAT_ADMISSION_RPC_TIMEOUT_MS + CARRY_OVER_RECOVERY_MS;
       expect(hostTagAfterReceipt).toBeLessThan(rendererHoldAfterSend);
       // The host's retry block lasts LATE after its tag; the renderer's late
       // window lasts LATE after its release, so it covers the whole block.
@@ -1160,15 +1443,20 @@ describe('ProviderCarryOverService', () => {
 
     it('a late tagged resolution of the expired accepted launch is aborted, once', async () => {
       await accepted();
-      const acceptedId = (callsOf('chat:carry-over')[0].params as { requestId: string })
-        .requestId;
+      const acceptedId = (
+        callsOf('chat:carry-over')[0].params as { requestId: string }
+      ).requestId;
       jest.advanceTimersByTime(CARRY_OVER_RESOLUTION_DEADLINE_MS);
 
       expect(service.claimSessionResolution(TAB, NEW, acceptedId)).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
       expect(service.isPending(TAB)).toBe(false);
       // The marker is used once.
-      expect(service.claimSessionResolution(TAB, OTHER, acceptedId)).toBe('none');
+      expect(service.claimSessionResolution(TAB, OTHER, acceptedId)).toBe(
+        'none',
+      );
     });
 
     it('a late untagged resolution of the expired accepted launch is aborted', async () => {
@@ -1176,7 +1464,9 @@ describe('ProviderCarryOverService', () => {
       jest.advanceTimersByTime(CARRY_OVER_RESOLUTION_DEADLINE_MS);
 
       expect(service.claimSessionResolution(TAB, NEW)).toBe('skip');
-      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([{ sessionId: NEW, source: 'carry-over' }]);
+      expect(callsOf('chat:abort').map((c) => c.params)).toEqual([
+        { sessionId: NEW, source: 'carry-over' },
+      ]);
     });
 
     it('a retry after the deadline launches again', async () => {
@@ -1190,14 +1480,15 @@ describe('ProviderCarryOverService', () => {
 
     it('a bind before the deadline cancels it', async () => {
       await accepted();
-      const acceptedId = (callsOf('chat:carry-over')[0].params as { requestId: string })
-        .requestId;
+      const acceptedId = (
+        callsOf('chat:carry-over')[0].params as { requestId: string }
+      ).requestId;
       expect(service.claimSessionResolution(TAB, NEW, acceptedId)).toBe('bind');
       service.completeBinding(TAB);
       jest.advanceTimersByTime(CARRY_OVER_RESOLUTION_DEADLINE_MS);
       expect(showInfo).toHaveBeenCalledTimes(1);
       expect(showInfo).toHaveBeenCalledWith(
-        carryOverNotice('Codex'),
+        carryOverNotice('Codex', true),
         TAB,
         CARRY_OVER_NOTICE_MS,
       );

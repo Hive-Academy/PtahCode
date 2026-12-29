@@ -1,0 +1,61 @@
+/*
+ * Shared by every section that paints a part. The eight slots c1..c8 and the
+ * outside slot are the only literal colors of the sections: they sit in the
+ * state file as slot names, never as colors. Every part also shows a glyph,
+ * a name and a class label, so a slot is paint only. Two palettes follow the
+ * dark and light theme modes; every other color comes from theme tokens
+ * (`--b1`, `--b2`, `--b3`, `--bc`, `--bcm`, `--state-ink-*`, `--ptah-*`).
+ * Glyph ink (`--proj-on-color`) keeps 4.5:1 on its slot.
+ */
+:host {
+  --proj-c1: #6fa2ff;
+  --proj-c2: #f07bc0;
+  --proj-c3: #3fc9a8;
+  --proj-c4: #a98bff;
+  --proj-c5: #e0a54a;
+  --proj-c6: #b5ce5a;
+  --proj-c7: #5bc8e8;
+  --proj-c8: #e86f6f;
+  --proj-outside: #afbcc9;
+  --proj-on-color: #17191d;
+
+  --sec-surface: oklch(var(--b1));
+  --sec-surface-2: oklch(var(--b2));
+  --sec-line: oklch(var(--bc) / 0.35);
+  --sec-text: oklch(var(--bc));
+  --sec-muted: oklch(var(--bcm, var(--bc)));
+  --sec-need: var(--state-ink-need, oklch(var(--wa)));
+  --sec-err: var(--state-ink-err, oklch(var(--er)));
+  --sec-done: var(--state-ink-done, oklch(var(--su)));
+  --sec-run: var(--state-ink-run, oklch(var(--in)));
+  --sec-focus: var(--ptah-focus-ring-color, currentColor);
+}
+
+:host-context([data-theme-mode='light']) {
+  --proj-c1: #2563c9;
+  --proj-c2: #a4176f;
+  --proj-c3: #0e7a63;
+  --proj-c4: #5b2fbf;
+  --proj-c5: #9a5b06;
+  --proj-c6: #5e7a0e;
+  --proj-c7: #0b6f8a;
+  --proj-c8: #b02a37;
+  --proj-outside: #3b4654;
+  --proj-on-color: #ffffff;
+}
+
+:host button:focus-visible,
+:host [tabindex='0']:focus-visible,
+:host [tabindex='-1']:focus-visible {
+  outline: var(--ptah-focus-ring-width, 2px) solid var(--sec-focus);
+  outline-offset: var(--ptah-focus-ring-offset, 2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host *,
+  :host *::before,
+  :host *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

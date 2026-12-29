@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { createPinFixture } from '../../../test-utils/user-lane-pin-fixture';
 
 import * as path from 'path';
 
@@ -76,7 +77,7 @@ interface Suite {
   profile: ProviderProfile;
 }
 
-function makeSuite(): Suite {
+function makeSuite(pins?: ReturnType<typeof createPinFixture>): Suite {
   const logger = createMockLogger();
 
   const profile: ProviderProfile = {
@@ -158,6 +159,7 @@ function makeSuite(): Suite {
     registry as unknown as PtahCliRegistry,
     agentAdapter as unknown as SdkAgentAdapter,
     sdkContext as unknown as ChatSdkContextService,
+    pins?.recorder,
   );
 
   return {
@@ -172,6 +174,26 @@ function makeSuite(): Suite {
 }
 
 describe('ChatPtahCliService', () => {
+  it('records before start, binds the resolved session and undoes a rejected continuation', async () => {
+    const pins = createPinFixture();
+    const s = makeSuite(pins);
+    s.agentAdapter.startChatSession.mockImplementationOnce(async () => {
+      expect(pins.verify(TAB_UUID, 'codex')).toBe('named');
+      return { async *[Symbol.asyncIterator]() { /* empty stream */ } };
+    });
+    await s.service.handleStart({ tabId: TAB_UUID, workspacePath: '/tmp/ws', ptahCliId: AGENT_ID, prompt: 'use codex' });
+    s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
+    expect(pins.verify(SESSION_UUID, 'codex')).toBe('named');
+    expect(pins.verify(AGENT_ID, 'codex')).toBe('not-named');
+    s.agentAdapter.sendMessageToSession.mockImplementationOnce(async () => {
+      expect(pins.verify(SESSION_UUID, 'antigravity')).toBe('named');
+      throw new Error('rejected');
+    });
+    await expect(s.service.handleContinue({
+      tabId: TAB_UUID, sessionId: SESSION_UUID as SessionId, prompt: 'use antigravity',
+    })).rejects.toThrow('rejected');
+    expect(pins.verify(SESSION_UUID, 'codex')).toBe('named');
+  });
   describe('handleStart', () => {
     it('resolves profile via registry and forwards to SdkAgentAdapter.startChatSession', async () => {
       const s = makeSuite();
@@ -433,7 +455,7 @@ describe('ChatPtahCliService', () => {
       expect(s.agentAdapter.sendMessageToSession).not.toHaveBeenCalled();
     });
 
-    it('dispatches sendMessageToSession when the session is a known Ptah CLI session', async () => {
+    it('forwards the prompt with its reminder block when the session is a known Ptah CLI session', async () => {
       const s = makeSuite();
       await s.service.handleStart({
         prompt: 'hi',
@@ -441,16 +463,18 @@ describe('ChatPtahCliService', () => {
         workspacePath: '/tmp/ws',
         ptahCliId: AGENT_ID,
       } as ChatStartParams);
+      s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
 
+      const prompt = 'more\n\n<system-reminder>\nSpeak.\n</system-reminder>';
       const out = await s.service.handleContinue({
-        prompt: 'more',
+        prompt,
         sessionId: SESSION_UUID as SessionId,
         tabId: TAB_UUID,
       } as ChatContinueParams);
 
       expect(s.agentAdapter.sendMessageToSession).toHaveBeenCalledWith(
         SESSION_UUID,
-        'more',
+        prompt,
         { files: [] },
       );
       expect(out.success).toBe(true);
@@ -466,6 +490,7 @@ describe('ChatPtahCliService', () => {
         workspacePath: '/tmp/ws',
         ptahCliId: AGENT_ID,
       } as ChatStartParams);
+      s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
 
       const out = await s.service.handleContinue({
         prompt: 'more',
@@ -475,6 +500,71 @@ describe('ChatPtahCliService', () => {
 
       expect(out.success).toBe(false);
       expect(s.agentAdapter.sendMessageToSession).not.toHaveBeenCalled();
+    });
+
+    it('refuses a registered CLI tab continuing a session the tab does not own (recheck C)', async () => {
+      const OTHER_SESSION = '77777777-8888-4999-8aaa-bbbbbbbbbbbb';
+      const s = makeSuite();
+      s.agentAdapter.isSessionActive.mockReturnValue(true);
+      await s.service.handleStart({
+        prompt: 'hi',
+        tabId: TAB_UUID,
+        workspacePath: '/tmp/ws',
+        ptahCliId: AGENT_ID,
+      } as ChatStartParams);
+      s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
+
+      const out = await s.service.handleContinue({
+        prompt: 'x',
+        tabId: TAB_UUID,
+        sessionId: OTHER_SESSION as SessionId,
+        files: ['/up/a.txt'],
+      } as ChatContinueParams);
+
+      expect(out.success).toBe(false);
+      expect(out.error).not.toBe('__NOT_PTAH_CLI__');
+      expect(out.error).toContain(AGENT_ID);
+      expect(s.agentAdapter.sendMessageToSession).not.toHaveBeenCalled();
+    });
+
+    it('refuses a tab fallback before the tab has a resolved SDK session', async () => {
+      const s = makeSuite();
+      await s.service.handleStart({
+        prompt: 'hi',
+        tabId: TAB_UUID,
+        workspacePath: '/tmp/ws',
+        ptahCliId: AGENT_ID,
+      } as ChatStartParams);
+
+      const out = await s.service.handleContinue({
+        prompt: 'x',
+        tabId: TAB_UUID,
+        sessionId: SESSION_UUID as SessionId,
+        files: ['/up/a.txt'],
+      } as ChatContinueParams);
+
+      expect(out.success).toBe(false);
+      expect(out.error).not.toBe('__NOT_PTAH_CLI__');
+      expect(out.error).toContain(AGENT_ID);
+      expect(s.agentAdapter.sendMessageToSession).not.toHaveBeenCalled();
+    });
+
+    it('dispatches by session key even without a resolved tab id', async () => {
+      const s = makeSuite();
+      s.service.registerResumedSession(SESSION_UUID, AGENT_ID, TAB_UUID, '/ws');
+
+      const out = await s.service.handleContinue({
+        prompt: 'more',
+        tabId: TAB_UUID,
+        sessionId: SESSION_UUID as SessionId,
+      } as ChatContinueParams);
+
+      expect(s.agentAdapter.sendMessageToSession).toHaveBeenCalledWith(
+        SESSION_UUID,
+        'more',
+        { files: [] },
+      );
+      expect(out.success).toBe(true);
     });
   });
 
@@ -552,6 +642,26 @@ describe('ChatPtahCliService', () => {
       const s = makeSuite();
       s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
       expect(s.service.getSdkSessionId(TAB_UUID)).toBe(SESSION_UUID);
+    });
+
+    it('isPtahCliSession recognises keys and resolved SDK ids only', async () => {
+      const s = makeSuite();
+      await s.service.handleStart({
+        prompt: 'hi',
+        tabId: TAB_UUID,
+        workspacePath: '/tmp/ws',
+        ptahCliId: AGENT_ID,
+      } as ChatStartParams);
+
+      expect(s.service.isPtahCliSession(TAB_UUID)).toBe(true);
+      expect(s.service.isPtahCliSession(SESSION_UUID)).toBe(false);
+
+      s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
+
+      expect(s.service.isPtahCliSession(SESSION_UUID)).toBe(true);
+      expect(
+        s.service.isPtahCliSession('77777777-8888-4999-8aaa-bbbbbbbbbbbb'),
+      ).toBe(false);
     });
   });
 

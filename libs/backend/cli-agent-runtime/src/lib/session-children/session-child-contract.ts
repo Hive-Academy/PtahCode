@@ -6,8 +6,6 @@
  * exits; a child session never exits on its own, it goes idle in its tab.
  */
 
-import { PTAH_MCP_TOOL_GUIDANCE } from '../cli-agents/ptah-mcp-tool-guidance.constant';
-
 export interface SessionChildContractInput {
   /** How the parent is named to the child (its label or tab id). */
   readonly parentLabel: string;
@@ -20,6 +18,11 @@ export interface SessionChildContractInput {
   readonly taskFolder?: string;
   /** Absolute deliverable paths. */
   readonly deliverables: readonly string[];
+  /**
+   * The level of the child tab. `yolo` means the child has no extra limit.
+   * Any other value, or none, is a limited child (fail closed).
+   */
+  readonly permissionLevel?: string;
 }
 
 /** The contract text, opened and closed by a marker line the child can quote. */
@@ -30,25 +33,33 @@ export function renderSessionChildContract(
     input.bashAllowlist.length > 0
       ? input.bashAllowlist.map((entry) => `\`${entry}\``).join(', ')
       : '(none: every Bash command needs approval)';
+  const limited = input.permissionLevel !== 'yolo';
   const lines: string[] = [
     '<ptah-session-contract>',
     `You are child session "${input.label}", started by the parent session ` +
       `${input.parentLabel} with ptah_session_start.`,
     `You work on branch ${input.branch} in the git worktree ${input.worktreePath}. ` +
       'Stay inside that worktree.',
-    'You run unattended in your own tab; the user may also type there. ' +
-      'AskUserQuestion and plan approval (ExitPlanMode) are shown in the ' +
-      `tab of the parent session ${input.parentLabel}, named with this ` +
-      'session, and wait there for the user to answer; you can also enter ' +
-      'plan mode. If the parent is not live, AskUserQuestion is refused and ' +
-      'you must decide yourself, note the assumption, and continue.',
-    PTAH_MCP_TOOL_GUIDANCE,
-    'Report progress, decisions and blockers to the parent with ' +
-      'ptah_agent_report. If a report is refused because the parent is not ' +
-      'live, repeat its content in your final message of the turn so the ' +
-      'parent reads it later.',
-    'You cannot start sessions of your own (ptah_session_start is refused for ' +
-      'child sessions).',
+    'You run unattended in your tab but users may type there. You can enter ' +
+      'plan mode. AskUserQuestion and plan approval (ExitPlanMode) await user ' +
+      'replies under your name in the parent tab. With no live parent, ' +
+      'AskUserQuestion is refused. Decide, note your assumption and continue.',
+    'MCP server `ptah` provides ptah_agent_report, ptah_agent_list, ' +
+      'ptah_agent_spawn and ptah_agent_message. ' +
+      (limited
+        ? 'At ask or auto-edit, ptah_agent_message needs approval: give each ' +
+          'lane a complete brief at the start. '
+        : '') +
+      'Use exact listed names (bare ' +
+      'or prefixed). For deferred tools, search `ptah` and call there with the ' +
+      'returned identifier. Never guess prefixes.',
+    'Send progress, decisions and blockers to the parent via ' +
+      'ptah_agent_report. If `ptah` is missing or an offline parent causes ' +
+      'refusal, include the full report in this turn’s final message and ' +
+      'continue the task.',
+    'Child sessions cannot start sessions (ptah_session_start is refused).',
+    'For initial and later parent fixes, delegate edits to a permitted lane with ' +
+      'write paths, read ranges and a focused verify command unless one bounded edit is allowed.',
     'Runtime and usage budget warnings are advice. Finish your current task or milestone. ' +
       'If the whole task is complete, report the result and stay idle. If substantial work remains ' +
       'after the milestone, write HANDOFF.md and call ptah_session_handoff at that boundary. ' +
@@ -60,6 +71,15 @@ export function renderSessionChildContract(
       'another branch, and never remove the worktree: the user owns merge, PR ' +
       'and worktree cleanup.',
   ];
+  if (limited) {
+    lines.push(
+      'Your permission mode limits file and command rights, but it is not a ' +
+        'sandbox. An allowed command such as `npm run`, `npx nx`, `npm test`, ' +
+        '`npx jest` or a git hook runs project code, and you can write that ' +
+        'code. Do not use it to go beyond your limits. Lanes you start are ' +
+        'limited the same way.',
+    );
+  }
   if (input.taskFolder) {
     lines.push(`Task folder: ${input.taskFolder}`);
   }

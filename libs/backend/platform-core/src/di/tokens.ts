@@ -106,10 +106,14 @@ export const PLATFORM_TOKENS = {
   SESSION_USAGE_SINK: Symbol.for('PlatformSessionUsageSink'),
 
   /** UsageReconciliationTrigger - schedules reconciliation after settled usage. */
-  USAGE_RECONCILIATION_TRIGGER: Symbol.for('PlatformUsageReconciliationTrigger'),
+  USAGE_RECONCILIATION_TRIGGER: Symbol.for(
+    'PlatformUsageReconciliationTrigger',
+  ),
 
   /** RepositoryIdentityResolver - resolves a worktree's repository identity. */
-  REPOSITORY_IDENTITY_RESOLVER: Symbol.for('PlatformRepositoryIdentityResolver'),
+  REPOSITORY_IDENTITY_RESOLVER: Symbol.for(
+    'PlatformRepositoryIdentityResolver',
+  ),
 
   /** ISessionBlobStore — per-session bulk files. Registered with SESSION_RECORD_REPOSITORY. */
   SESSION_BLOB_STORE: Symbol.for('PlatformSessionBlobStore'),
@@ -211,4 +215,10 @@ export const PLATFORM_TOKENS = {
 
   /** GitWindowHost — Electron-only detached Git dock; unbound elsewhere. */
   GIT_WINDOW_HOST: Symbol.for('PlatformGitWindowHost'),
+
+  /** ISpaceHost — Electron-only app connections of the Spaces; unbound elsewhere. */
+  SPACE_HOST: Symbol.for('PlatformSpaceHost'),
+
+  /** SpaceStateService — Electron-only Space session bindings and snapshots; unbound elsewhere. */
+  SPACE_STATE_SERVICE: Symbol.for('PlatformSpaceStateService'),
 } as const;

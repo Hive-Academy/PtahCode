@@ -8,6 +8,8 @@ export type {
   CodexInstructionSource,
   CodexMcpServer,
   CodexMcpSecrets,
+  CodexApiLaunchCredentialPort,
+  CodexApiProvider,
   CodexExecutionProfile,
   CodexThreadIdentity,
   CodexTurnInput,
@@ -53,7 +55,7 @@ export type {
   CodexHomeAuthReader,
 } from './lib/codex-home-auth-reader';
 export { CODEX_RUNTIME_TOKENS } from './lib/di/tokens';
-export { CodexRuntime } from './lib/codex-runtime';
+export { CodexRuntime, type CodexOpenOptions } from './lib/codex-runtime';
 export { CodexActiveSkillCatalog } from './lib/codex-active-skill-catalog';
 export { ownCodexContext } from './lib/owned-codex-context';
 export { CodexContextStateError } from './lib/codex-context-state-error';
@@ -112,6 +114,8 @@ export {
 } from './lib/codex-lane-thread-config';
 export {
   buildCodexMcpConfigOverrides,
+  mergeCodexApiProviderConfig,
+  type CodexApiThreadConfig,
   CodexMcpConfigError,
 } from './lib/codex-mcp-config';
 export {
@@ -120,6 +124,8 @@ export {
 } from './lib/codex-ptah-mcp';
 export {
   CODEX_MIN_SUPPORTED_VERSION,
+  CODEX_API_MIN_SUPPORTED_VERSION,
+  assertCodexApiExecutableSupported,
   CodexExecutableUnavailableError,
   CodexSelectionSnapshot,
   createNodeCodexExecutableProbes,

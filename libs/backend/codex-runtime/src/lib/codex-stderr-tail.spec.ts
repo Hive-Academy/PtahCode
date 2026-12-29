@@ -1,4 +1,4 @@
-import { CodexStderrTail, redactCodexDiagnostics } from './codex-stderr-tail';
+import { CodexStderrTail, redactCodexDiagnostics, scrubActiveSecret } from './codex-stderr-tail';
 
 describe('redactCodexDiagnostics — JSON colon form', () => {
   it('redacts a double-quoted "apiKey" value', () => {
@@ -102,5 +102,36 @@ describe('CodexStderrTail', () => {
     tail.append(bytes.subarray(0, 1));
     tail.append(bytes.subarray(1));
     expect(tail.tail()).toBe('é');
+  });
+});
+
+describe('active Codex API secret', () => {
+  it('scrubs literal matches before pattern redaction', () => {
+    const value = 'prefix.sk-test$[x]suffix';
+    expect(scrubActiveSecret(value + value, value)).toBe('[REDACTED][REDACTED]');
+    expect(redactCodexDiagnostics(value, value)).toBe('[REDACTED]');
+    expect(scrubActiveSecret('unchanged', '')).toBe('unchanged');
+  });
+
+  it('withholds every possible split, including UTF-8 and embedded newlines', () => {
+    const secret = 'SENTINEL_KEY_9f8a7b🟢\nend';
+    const bytes = Buffer.from(secret);
+    for (let split = 1; split < bytes.length; split++) {
+      const tail = new CodexStderrTail(secret);
+      tail.append(bytes.subarray(0, split));
+      expect(tail.tail()).toBe('');
+      expect(JSON.stringify(tail)).not.toContain('SENTINEL');
+      tail.append(bytes.subarray(split));
+      expect(tail.tail()).toBe('[REDACTED]');
+      expect(tail.tail(4)).toBe('TED]');
+    }
+  });
+
+  it('scrubs before enforcing line and byte limits', () => {
+    const tail = new CodexStderrTail();
+    const secret = 's'.repeat(9000) + '\n'.repeat(60) + 'end';
+    tail.setActiveSecret(secret);
+    tail.append('before ' + secret + ' after');
+    expect(tail.tail()).toBe('before [REDACTED] after');
   });
 });

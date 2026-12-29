@@ -36,3 +36,7 @@ The enabled state is the saved default for new and resumed sessions. A change ap
 :::caution
 Full Auto lets the agent run commands and change files without a prompt. Use it only for trusted tasks in a workspace that you trust.
 :::
+
+:::note
+A remote browser session can never select **Full Auto** (`yolo`). Only the desktop app can select it. See the [security model of remote browser access](/workspace/remote-browser-access/#security-model).
+:::

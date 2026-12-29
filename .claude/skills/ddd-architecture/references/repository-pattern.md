@@ -27,7 +27,17 @@ export interface OrderRepository {
 export const ORDER_REPOSITORY = Symbol('ORDER_REPOSITORY');
 ```
 
-## Prisma Implementation
+## Implementation, with one ORM as the worked example
+
+Every code sample from here down uses one ORM, because a sample has to use something. It is an
+illustration of where the adapter sits, **not** this project's persistence choice. That choice is
+made in the Stage A sourcing pass and recorded in `.ptah/scope-decisions.md`; read it before you
+write any of this, and substitute throughout. What matters is the shape: the interface above lives
+in the domain layer and names no persistence technology, while the **adapter** examples below —
+the repository implementation, the criteria mapper, the module wiring and the adapter's own tests
+— live in infrastructure and may name one freely. Not everything below this line is
+infrastructure: the specification and repository-port examples further down are domain code, and
+each example names its own path in a comment, which is what tells you which layer it belongs to.
 
 ```typescript
 // libs/orders/infrastructure/src/lib/repositories/prisma-order.repository.ts
@@ -216,59 +226,116 @@ export class SubmitOrderHandler implements ICommandHandler<SubmitOrderCommand> {
 
 ## Specification Pattern
 
-For complex queries:
+For complex queries. **The domain specification names no ORM.** The repository interface above is
+defined in the domain layer with no infrastructure dependencies, and a specification that returns
+an ORM query type breaks exactly that rule — the domain then cannot compile without the ORM, and
+the ORM choice can no longer be made after the model is written. Keep the criteria in domain terms
+and let infrastructure translate them.
+
+### The domain side
 
 ```typescript
 // libs/orders/domain/src/lib/specifications/order.specification.ts
+
+// Domain terms only. No ORM type appears in this file.
+export type OrderCriteria =
+  | { field: 'status'; equals: OrderStatus }
+  | { field: 'createdAt'; from: Date; to: Date }
+  | { all: OrderCriteria[] };
+
 export interface OrderSpecification {
-  toQuery(): Prisma.OrderWhereInput;
+  /** The criteria, for a repository to translate. */
+  readonly criteria: OrderCriteria;
+  /** The same rule in memory, so the domain can test it with no database. */
+  isSatisfiedBy(order: Order): boolean;
 }
 
 export class OrdersByStatusSpecification implements OrderSpecification {
   constructor(private readonly status: OrderStatus) {}
 
-  toQuery(): Prisma.OrderWhereInput {
-    return { status: this.status };
+  get criteria(): OrderCriteria {
+    return { field: 'status', equals: this.status };
+  }
+
+  isSatisfiedBy(order: Order): boolean {
+    return order.status === this.status;
   }
 }
 
 export class OrdersByDateRangeSpecification implements OrderSpecification {
-  constructor(private readonly startDate: Date, private readonly endDate: Date) {}
+  constructor(
+    private readonly startDate: Date,
+    private readonly endDate: Date,
+  ) {}
 
-  toQuery(): Prisma.OrderWhereInput {
-    return {
-      createdAt: {
-        gte: this.startDate,
-        lte: this.endDate,
-      },
-    };
+  get criteria(): OrderCriteria {
+    return { field: 'createdAt', from: this.startDate, to: this.endDate };
+  }
+
+  isSatisfiedBy(order: Order): boolean {
+    return order.createdAt >= this.startDate && order.createdAt <= this.endDate;
   }
 }
 
 export class CompositeSpecification implements OrderSpecification {
-  constructor(private readonly specs: OrderSpecification[]) {}
+  constructor(private readonly specs: readonly OrderSpecification[]) {}
 
-  toQuery(): Prisma.OrderWhereInput {
-    return {
-      AND: this.specs.map((s) => s.toQuery()),
-    };
+  get criteria(): OrderCriteria {
+    return { all: this.specs.map((s) => s.criteria) };
   }
+
+  isSatisfiedBy(order: Order): boolean {
+    return this.specs.every((s) => s.isSatisfiedBy(order));
+  }
+}
+```
+
+Taking a specification is a capability of the port, so it is declared beside the five methods of
+`OrderRepository` above — in the domain layer, where `OrderSpecification` also lives:
+
+```typescript
+// libs/orders/domain/src/lib/repositories/order.repository.ts
+export interface OrderRepository {
+  // ...the five methods above, unchanged
+  findBySpecification(spec: OrderSpecification): Promise<Order[]>;
+}
+```
+
+`isSatisfiedBy` is not redundant. It is how the rule is unit-tested without a database, and how an
+in-memory repository (see the last section of this file) satisfies that same declaration.
+
+### The infrastructure side
+
+One translation function per persistence technology, in the infrastructure layer. The example below
+uses one ORM because an example has to use something; it is **not** a recommendation, and the
+project's own choice comes from `.ptah/scope-decisions.md`. The same `OrderCriteria` translates just
+as well to SQL, to a query builder, or to a document-store filter.
+
+```typescript
+// libs/orders/infrastructure/src/lib/order-criteria.mapper.ts
+// Replace the return type and body for whichever persistence this project chose.
+export function toWhere(criteria: OrderCriteria): Prisma.OrderWhereInput {
+  if ('all' in criteria) return { AND: criteria.all.map(toWhere) };
+  if (criteria.field === 'status') return { status: criteria.equals };
+  return { createdAt: { gte: criteria.from, lte: criteria.to } };
 }
 ```
 
 ### Using Specifications
 
 ```typescript
-// In repository
+// In the repository implementation, which lives in infrastructure/src/lib/repositories
+import { toWhere } from '../order-criteria.mapper';
+
 async findBySpecification(spec: OrderSpecification): Promise<Order[]> {
   const data = await this.prisma.order.findMany({
-    where: spec.toQuery(),
+    where: toWhere(spec.criteria),
     include: { items: true },
   });
-  return data.map(d => this.toDomain(d));
+  return data.map((d) => this.toDomain(d));
 }
 
-// Usage
+// Usage, from the application layer
 const pendingThisWeek = new CompositeSpecification([
   new OrdersByStatusSpecification(OrderStatus.PENDING),
   new OrdersByDateRangeSpecification(startOfWeek, endOfWeek),
@@ -276,6 +343,7 @@ const pendingThisWeek = new CompositeSpecification([
 
 const orders = await orderRepository.findBySpecification(pendingThisWeek);
 ```
+
 
 ## Unit of Work (Optional)
 
@@ -388,6 +456,11 @@ export class InMemoryOrderRepository implements OrderRepository {
 
   async findByCustomerId(customerId: CustomerId): Promise<Order[]> {
     return Array.from(this.orders.values()).filter((o) => o.customerId.equals(customerId));
+  }
+
+  // The specification travels unchanged: no criteria translation, just the rule itself.
+  async findBySpecification(spec: OrderSpecification): Promise<Order[]> {
+    return Array.from(this.orders.values()).filter((o) => spec.isSatisfiedBy(o));
   }
 
   async save(order: Order): Promise<void> {

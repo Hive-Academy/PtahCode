@@ -65,6 +65,100 @@ describe('TaskFilterBarComponent', () => {
   const at = (host: HTMLElement, testid: string): HTMLElement | null =>
     host.querySelector(`[data-testid="${testid}"]`);
 
+  it('keeps selected facets available behind the compact Filters control', () => {
+    const { fixture, host } = render({ statuses: ['done'] });
+    const toggle = at(host, 'task-filter-toggle') as HTMLButtonElement;
+    const options = host.querySelector('#task-filter-options');
+
+    expect(toggle.textContent).toContain('Filters');
+    expect(toggle.textContent).toContain('(1)');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(options?.classList.contains('is-open')).toBe(false);
+
+    toggle.click();
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(options?.classList.contains('is-open')).toBe(true);
+    expect(
+      host.querySelector<HTMLDetailsElement>(
+        '[data-testid="facet-menu-status"]',
+      )?.open,
+    ).toBe(false);
+    host
+      .querySelector<HTMLElement>('[data-testid="facet-menu-status"] summary')
+      ?.click();
+    expect(
+      host.querySelector<HTMLDetailsElement>(
+        '[data-testid="facet-menu-status"]',
+      )?.open,
+    ).toBe(true);
+  });
+
+  it('counts warnings, archived and text once and exposes a compact search count and clear', () => {
+    const { host, emitted } = render({
+      hasValidationIssues: true,
+      showArchived: true,
+      text: 'board',
+    });
+    expect(at(host, 'task-filter-toggle')?.textContent).toContain('(3)');
+    expect(at(host, 'task-filter-count-compact')?.textContent).toContain(
+      '23 of 181',
+    );
+    at(host, 'task-filter-clear-compact')?.click();
+    expect(emitted.at(-1)).toEqual(EMPTY_TASK_FILTER);
+  });
+
+  it('keeps a rightmost facet menu inside a narrow viewport', () => {
+    const { host } = render();
+    const details = host.querySelector<HTMLDetailsElement>(
+      '[data-testid="facet-menu-status"]',
+    ) as HTMLDetailsElement;
+    const summary = details.querySelector('summary') as HTMLElement;
+    const panel = details.querySelector('.dropdown-content') as HTMLElement;
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 360,
+    });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: 390,
+    });
+    const summaryBounds = jest
+      .spyOn(summary, 'getBoundingClientRect')
+      .mockReturnValue({
+        left: 280,
+        right: 320,
+        top: 240,
+        bottom: 284,
+      } as DOMRect);
+    const panelBounds = jest
+      .spyOn(panel, 'getBoundingClientRect')
+      .mockReturnValue({
+        width: 240,
+        height: 190,
+      } as DOMRect);
+    try {
+      details.open = true;
+      details.dispatchEvent(new Event('toggle'));
+      expect(panel.style.position).toBe('fixed');
+      expect(panel.style.left).toBe('112px');
+      expect(panel.style.top).toBe('46px');
+    } finally {
+      summaryBounds.mockRestore();
+      panelBounds.mockRestore();
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: width,
+      });
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        value: height,
+      });
+    }
+  });
+
   it('states the matched count over the indexed count while filtering (FR-C1.2)', () => {
     const { host } = render({ statuses: ['done'] });
     expect(

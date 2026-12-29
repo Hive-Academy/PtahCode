@@ -31,6 +31,11 @@ describe('memory-trigger-config', () => {
       );
       expect(MEMORY_TRIGGER_DEFAULTS.maxCuratesPerHour).toBe(20);
       expect(out.sessionStart).toEqual(MEMORY_TRIGGER_DEFAULTS.sessionStart);
+      expect(out.sessionStart).toEqual({
+        injectionEnabled: true,
+        observationCount: 3,
+        corpusCount: 2,
+      });
       expect(out.curatorProvider).toBe('');
       expect(out.curatorModel).toBe('');
     });
@@ -52,8 +57,8 @@ describe('memory-trigger-config', () => {
           [`ptah.${MEMORY_TRIGGER_KEYS.sessionEnd.enabled}`]: false,
           [`ptah.${MEMORY_TRIGGER_KEYS.maxCuratesPerHour}`]: 24,
           [`ptah.${MEMORY_TRIGGER_KEYS.sessionStart.injectionEnabled}`]: false,
-          [`ptah.${MEMORY_TRIGGER_KEYS.sessionStart.observationCount}`]: 3,
-          [`ptah.${MEMORY_TRIGGER_KEYS.sessionStart.corpusCount}`]: 2,
+          [`ptah.${MEMORY_TRIGGER_KEYS.sessionStart.observationCount}`]: 4,
+          [`ptah.${MEMORY_TRIGGER_KEYS.sessionStart.corpusCount}`]: 3,
           [`ptah.${MEMORY_TRIGGER_KEYS.curatorProvider}`]: 'anthropic',
           [`ptah.${MEMORY_TRIGGER_KEYS.curatorModel}`]:
             'claude-haiku-4-5-20251001',
@@ -76,8 +81,8 @@ describe('memory-trigger-config', () => {
         maxCuratesPerHour: 24,
         sessionStart: {
           injectionEnabled: false,
-          observationCount: 3,
-          corpusCount: 2,
+          observationCount: 4,
+          corpusCount: 3,
         },
         curatorProvider: 'anthropic',
         curatorModel: 'claude-haiku-4-5-20251001',

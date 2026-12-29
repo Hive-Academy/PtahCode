@@ -34,6 +34,7 @@ import { HarnessFsService } from './io/harness-fs.service';
 import { HarnessMcpInstallService } from './io/harness-mcp-install.service';
 import { HarnessSkillInstallService } from './io/harness-skill-install.service';
 import { HarnessLlmRunner } from './ai/harness-llm-runner.service';
+import { NewProjectFactsService } from './ai/new-project-facts.service';
 import { HarnessSuggestionService } from './ai/harness-suggestion.service';
 import { HarnessSubagentDesignService } from './ai/harness-subagent-design.service';
 import { HarnessSkillGenerationService } from './ai/harness-skill-generation.service';
@@ -80,6 +81,10 @@ export function registerHarnessServices(container: DependencyContainer): void {
     HarnessSkillInstallService,
   );
   container.registerSingleton(HARNESS_TOKENS.LLM_RUNNER, HarnessLlmRunner);
+  container.registerSingleton(
+    HARNESS_TOKENS.NEW_PROJECT_FACTS,
+    NewProjectFactsService,
+  );
   container.registerSingleton(
     HARNESS_TOKENS.SUGGESTION,
     HarnessSuggestionService,

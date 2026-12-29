@@ -1,6 +1,7 @@
-import { constants, promises as fs } from 'node:fs';
+import { piWorkingDirectory } from '@ptah-extension/provider-session-contracts';
+import { constants, promises as fs, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import type { SessionMetadataStore } from '@ptah-extension/agent-sdk';
+import type { SessionMetadata, SessionMetadataStore } from '@ptah-extension/agent-sdk';
 import type {
   IPlatformInfo,
   IWorkspaceProvider,
@@ -57,6 +58,18 @@ export async function validateSessionPolicyRoot(
   }
 }
 
+/** The folder the metadata names, unchecked: a caller that reads there validates it. */
+export function storedSessionFolder(
+  metadata: Pick<
+    SessionMetadata,
+    'workspaceId' | 'workingDirectory' | 'providerSessionExecution' | 'providerSessionThread'
+  >,
+): string {
+  if (metadata.providerSessionExecution?.providerSession?.profile === 'pi')
+    return piWorkingDirectory(metadata.workspaceId, metadata.providerSessionThread);
+  return metadata.workingDirectory?.trim() ? metadata.workingDirectory : metadata.workspaceId;
+}
+
 /** A distinct saved cwd is authoritative; failure never redirects to its parent. */
 export async function resolveSessionFolder({
   sessionId,
@@ -72,11 +85,16 @@ export async function resolveSessionFolder({
       'SESSION_NOT_FOUND',
     );
   }
-  const candidate = metadata.workingDirectory?.trim()
-    ? metadata.workingDirectory
-    : metadata.workspaceId;
+  let candidate: string | undefined;
   try {
+    candidate = storedSessionFolder(metadata);
     await validateSessionPolicyRoot(candidate, workspaceProvider, platformInfo);
+    if (
+      metadata.providerSessionExecution?.providerSession?.profile === 'pi' &&
+      metadata.providerSessionThread?.piCwd &&
+      realpathSync(candidate) !== candidate
+    )
+      throw new Error('The saved Pi working directory has changed.');
     return candidate;
   } catch (error) {
     const cause =

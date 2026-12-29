@@ -154,7 +154,7 @@ describe('SessionStatsAggregatorService', () => {
             ...contextCapacity,
             providerId: 'openai-codex',
             tokens: null,
-            source: 'unknown',
+            source: 'unknown' as const,
           },
         },
       ],
@@ -181,7 +181,7 @@ describe('SessionStatsAggregatorService', () => {
             ...contextCapacity,
             providerId: 'openai-codex',
             tokens: null,
-            source: 'unknown',
+            source: 'unknown' as const,
           },
         },
       ],
@@ -273,7 +273,8 @@ describe('SessionStatsAggregatorService', () => {
   it('N7 — drops the event without active-tab fallback when no tab is bound', () => {
     findTabsBySessionIdMock.mockReturnValue([]);
     service.handleSessionStats({ ...baseStats, sessionId: SESS_UNKNOWN });
-    expect(warn).toHaveBeenCalledWith(
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
       '[ChatStore] handleSessionStats: no tab bound to sessionId, dropping event',
       { sessionId: SESS_UNKNOWN },
     );
@@ -289,7 +290,10 @@ describe('SessionStatsAggregatorService', () => {
     const BG_SESSION = SessionId.create();
 
     it('applies the stats to the background tab and delegates to streamingHandler instead of dropping', () => {
-      const bgTab = makeTab({ id: 'bg-tab' as TabId, claudeSessionId: BG_SESSION });
+      const bgTab = makeTab({
+        id: 'bg-tab' as TabId,
+        claudeSessionId: BG_SESSION,
+      });
       findTabsBySessionIdMock.mockReturnValue([]);
       findBackgroundTabsMock.mockReturnValue([bgTab]);
 
@@ -387,14 +391,14 @@ describe('SessionStatsAggregatorService', () => {
     });
   });
 
-  it('still warns when neither a tab nor a surface owns the session', () => {
-    // Nothing routed the event anywhere — that is a real drop and a real bug.
+  it('logs at debug when neither a tab nor a surface owns the session', () => {
     findTabsBySessionIdMock.mockReturnValue([]);
     surfacesForSessionMock.mockReturnValue([]);
 
     service.handleSessionStats({ ...baseStats, sessionId: SESS_UNKNOWN });
 
-    expect(warn).toHaveBeenCalledWith(
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
       '[ChatStore] handleSessionStats: no tab bound to sessionId, dropping event',
       { sessionId: SESS_UNKNOWN },
     );
@@ -524,7 +528,7 @@ describe('SessionStatsAggregatorService', () => {
             contextWindow: 100000,
             contextCapacity: {
               tokens: 100000,
-              source: 'sdk-native',
+              source: 'sdk-native' as const,
               providerId: null,
               model: 'opus',
             },
@@ -552,20 +556,28 @@ describe('SessionStatsAggregatorService', () => {
       const legacy = snapshot(1, 1);
       const estimated = { ...snapshot(2, 2), costBasis: 'estimated' as const };
       const covered = {
-        ...snapshot(3, 3), costBasis: 'covered-by-subscription' as const,
+        ...snapshot(3, 3),
+        costBasis: 'covered-by-subscription' as const,
       };
-      const unavailable = { ...snapshot(4, 4), totalCost: null, costBasis: 'unknown' as const };
+      const unavailable = {
+        ...snapshot(4, 4),
+        totalCost: null,
+        costBasis: 'unknown' as const,
+      };
 
       for (const sessionStats of [legacy, estimated, covered, unavailable]) {
         service.handleSessionStats({ ...baseStats, sessionStats });
       }
 
-      expect(installSessionStatsMock.mock.calls.map((call) => call[1])).toEqual([
-        legacy, estimated, covered, unavailable,
-      ]);
-      expect(installSessionStatsMock.mock.calls[0]?.[1]).not.toHaveProperty('costBasis');
+      expect(installSessionStatsMock.mock.calls.map((call) => call[1])).toEqual(
+        [legacy, estimated, covered, unavailable],
+      );
+      expect(installSessionStatsMock.mock.calls[0]?.[1]).not.toHaveProperty(
+        'costBasis',
+      );
       expect(streamHandleStatsMock).toHaveBeenLastCalledWith({
-        ...baseStats, sessionStats: unavailable,
+        ...baseStats,
+        sessionStats: unavailable,
       });
     });
 
@@ -933,6 +945,74 @@ describe('SessionStatsAggregatorService', () => {
   // primary model away from the user's pick.
   // ------------------------------------------------------------------
   describe('N5 — sticky primary model by sessionModel', () => {
+    describe('Pi model changes', () => {
+      const sessionStats = { ...makeSnapshot(SESS_1, 3, 1), model: 'current' };
+      const lane = {
+        model: 'prior',
+        inputTokens: 100,
+        outputTokens: 10,
+        contextWindow: 200000,
+        costUSD: 5,
+        lastTurnContextTokens: 500,
+      };
+      const main = {
+        ...lane,
+        model: 'current',
+        costUSD: 1,
+        lastTurnContextTokens: 50,
+      };
+
+      beforeEach(() => {
+        tabs = [makeTab({ providerId: 'ptah-pi', sessionModel: 'prior' })];
+        installSessionStatsMock.mockReturnValue(true);
+      });
+
+      it('uses the admitted model despite a more expensive previous model', () => {
+        service.handleSessionStats({
+          ...baseStats,
+          sessionStats,
+          modelUsage: [lane, main],
+        });
+        expect(setLiveModelStatsMock).toHaveBeenCalledWith(
+          tabs[0].id,
+          expect.objectContaining({ model: 'current', contextUsed: 50 }),
+        );
+      });
+
+      it('never falls back to sub-agent usage for the Pi header', () => {
+        service.handleSessionStats({
+          ...baseStats,
+          sessionStats,
+          modelUsage: [lane],
+        });
+        expect(setLiveModelStatsMock).not.toHaveBeenCalled();
+      });
+
+      it('forwards a footer without a snapshot without inferring a model', () => {
+        service.handleSessionStats({ ...baseStats, modelUsage: [lane] });
+        expect(streamHandleStatsMock).toHaveBeenCalledTimes(1);
+        expect(setLiveModelStatsMock).not.toHaveBeenCalled();
+      });
+
+      it('drops rejected and foreign results before updating the tab', () => {
+        installSessionStatsMock.mockReturnValue(false);
+        service.handleSessionStats({
+          ...baseStats,
+          sessionStats,
+          modelUsage: [main],
+        });
+        service.handleSessionStats({
+          ...baseStats,
+          sessionStats: { ...sessionStats, sessionId: SESS_UNKNOWN },
+          modelUsage: [main],
+        });
+        expect(installSessionStatsMock).toHaveBeenCalledTimes(1);
+        expect(setLiveModelStatsMock).not.toHaveBeenCalled();
+        expect(clearCompactionStateMock).not.toHaveBeenCalled();
+        expect(streamHandleStatsMock).not.toHaveBeenCalled();
+      });
+    });
+
     it('prefers tab sessionModel over the higher-cost cost-based pick', () => {
       tabs = [
         makeTab({

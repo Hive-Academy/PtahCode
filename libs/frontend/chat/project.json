@@ -7,6 +7,12 @@
   "tags": ["scope:webview", "type:feature"],
   "targets": {
     "test": {
+      "inputs": [
+        "default",
+        "^production",
+        "jestRuntime",
+        "{workspaceRoot}/libs/backend/provider-session-contracts/src/**/*"
+      ],
       "options": {
         "passWithNoTests": true
       }

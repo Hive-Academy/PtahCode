@@ -1,4 +1,4 @@
-import { signal } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type { EditorTarget } from '@ptah-extension/shared';
 import {
@@ -490,5 +490,216 @@ describe('GitDockHeaderComponent', () => {
     fixture.detectChanges();
     expect(query(fixture, 'stash-popover')).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('closes only branch details on Escape when focus moved into sibling review tabs inside a sheet', () => {
+    @Component({
+      standalone: true,
+      imports: [GitDockHeaderComponent],
+      template: `
+        <section
+          role="dialog"
+          aria-modal="true"
+          tabindex="-1"
+          data-testid="compact-git-sheet"
+          (keydown.escape)="onSheetEscape($event)"
+        >
+          <ptah-git-dock-header [compact]="true" />
+          <div role="tablist">
+            <button type="button" role="tab" data-testid="review-tab-changes">
+              Changes
+            </button>
+          </div>
+        </section>
+      `,
+    })
+    class SheetHostComponent {
+      sheetEscapeCount = 0;
+      onSheetEscape(event: Event): void {
+        if (event.defaultPrevented) return;
+        this.sheetEscapeCount += 1;
+      }
+    }
+
+    const hostFixture = TestBed.createComponent(SheetHostComponent);
+    hostFixture.detectChanges();
+    const hostEl = hostFixture.nativeElement as HTMLElement;
+    document.body.appendChild(hostEl);
+    try {
+      const detailsBtn = hostEl.querySelector<HTMLButtonElement>(
+        'button[aria-label="Branch details"]',
+      );
+      const reviewTab = hostEl.querySelector<HTMLButtonElement>(
+        '[data-testid="review-tab-changes"]',
+      );
+      expect(detailsBtn).not.toBeNull();
+      expect(reviewTab).not.toBeNull();
+
+      detailsBtn?.click();
+      hostFixture.detectChanges();
+      expect(
+        hostEl.querySelector('[data-testid="branch-details"]'),
+      ).not.toBeNull();
+
+      // Move focus outside ptah-git-dock-header into the review tabs
+      reviewTab?.focus();
+      expect(document.activeElement).toBe(reviewTab);
+
+      // Dispatch an unprevented Escape event; only branch details closes
+      const firstEsc = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      reviewTab?.dispatchEvent(firstEsc);
+      hostFixture.detectChanges();
+
+      expect(hostEl.querySelector('[data-testid="branch-details"]')).toBeNull();
+      expect(document.activeElement).toBe(detailsBtn);
+      expect(hostFixture.componentInstance.sheetEscapeCount).toBe(0);
+
+      // Second Escape reaches the outer sheet
+      detailsBtn?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      hostFixture.detectChanges();
+      expect(hostFixture.componentInstance.sheetEscapeCount).toBe(1);
+    } finally {
+      hostEl.remove();
+    }
+  });
+
+  it('closes only the Open in menu on Escape when activated from the caret while branch details is open inside a sheet', () => {
+    @Component({
+      standalone: true,
+      imports: [GitDockHeaderComponent],
+      template: `
+        <section
+          role="dialog"
+          aria-modal="true"
+          tabindex="-1"
+          data-testid="compact-git-sheet"
+          (keydown.escape)="onSheetEscape($event)"
+        >
+          <ptah-git-dock-header [compact]="true" />
+        </section>
+      `,
+    })
+    class SheetHostComponent {
+      sheetEscapeCount = 0;
+      onSheetEscape(event: Event): void {
+        if (event.defaultPrevented) return;
+        this.sheetEscapeCount += 1;
+      }
+    }
+
+    const hostFixture = TestBed.createComponent(SheetHostComponent);
+    hostFixture.detectChanges();
+    const hostEl = hostFixture.nativeElement as HTMLElement;
+    document.body.appendChild(hostEl);
+    try {
+      const detailsBtn = hostEl.querySelector<HTMLButtonElement>(
+        'button[aria-label="Branch details"]',
+      );
+      const caret = hostEl.querySelector<HTMLButtonElement>(
+        '[data-testid="open-in-caret"]',
+      );
+      expect(detailsBtn).not.toBeNull();
+      expect(caret).not.toBeNull();
+
+      detailsBtn?.click();
+      hostFixture.detectChanges();
+      expect(
+        hostEl.querySelector('[data-testid="branch-details"]'),
+      ).not.toBeNull();
+
+      caret?.focus();
+      caret?.click();
+      hostFixture.detectChanges();
+      expect(
+        hostEl.querySelector('[data-testid="open-in-menu"]'),
+      ).not.toBeNull();
+      expect(caret?.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(caret);
+
+      // First Escape closes only the Open in menu while Branch details and the sheet remain open
+      caret?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      hostFixture.detectChanges();
+
+      expect(hostEl.querySelector('[data-testid="open-in-menu"]')).toBeNull();
+      expect(caret?.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(caret);
+      expect(
+        hostEl.querySelector('[data-testid="branch-details"]'),
+      ).not.toBeNull();
+      expect(hostFixture.componentInstance.sheetEscapeCount).toBe(0);
+
+      // Second Escape closes Branch details and returns focus to detailsBtn; sheet stays open
+      caret?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      hostFixture.detectChanges();
+
+      expect(hostEl.querySelector('[data-testid="branch-details"]')).toBeNull();
+      expect(document.activeElement).toBe(detailsBtn);
+      expect(hostFixture.componentInstance.sheetEscapeCount).toBe(0);
+
+      // Reopen both, move focus to Stashes (simulating Shift+Tab across header), then Escape twice
+      detailsBtn?.click();
+      hostFixture.detectChanges();
+      caret?.click();
+      hostFixture.detectChanges();
+      const stashBtn = hostEl.querySelector<HTMLButtonElement>(
+        '[data-testid="git-stash-button"]',
+      );
+      expect(stashBtn).not.toBeNull();
+      stashBtn?.focus();
+      expect(document.activeElement).toBe(stashBtn);
+
+      stashBtn?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      hostFixture.detectChanges();
+
+      expect(hostEl.querySelector('[data-testid="open-in-menu"]')).toBeNull();
+      expect(
+        hostEl.querySelector('[data-testid="branch-details"]'),
+      ).not.toBeNull();
+      expect(document.activeElement).toBe(caret);
+      expect(hostFixture.componentInstance.sheetEscapeCount).toBe(0);
+
+      caret?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      hostFixture.detectChanges();
+
+      expect(hostEl.querySelector('[data-testid="branch-details"]')).toBeNull();
+      expect(document.activeElement).toBe(detailsBtn);
+      expect(hostFixture.componentInstance.sheetEscapeCount).toBe(0);
+    } finally {
+      hostEl.remove();
+    }
   });
 });

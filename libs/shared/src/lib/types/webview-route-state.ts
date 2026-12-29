@@ -62,6 +62,13 @@ const ELECTRON_PANEL_ID = 'electron-main';
 const SKILL_REF_ROUTE =
   /^\/marketplace\/skills\/(?:(?:ptah-plugin|community-skill|marketplace-plugin):|marketplace-plugin:external:)[^/;?#:]+(?:[;?#][^:]*)?$/;
 
+/**
+ * Second route shape allowed to carry one colon: a Space route
+ * `/spaces/<connection-uuid>:<launch-tool-name>`. Matches SpaceIdSchema.
+ */
+const SPACE_ROUTE =
+  /^\/spaces\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}:[A-Za-z0-9_.-]{1,128}(?:[;?#][^:]*)?$/;
+
 /** A percent-encoded colon, which a Router-serialized URL never contains. */
 const ENCODED_COLON = /%3a/i;
 
@@ -157,7 +164,9 @@ function isSafeRouteText(value: string): boolean {
  */
 function hasOnlyAllowedColons(value: string): boolean {
   if (ENCODED_COLON.test(value)) return false;
-  return !value.includes(':') || SKILL_REF_ROUTE.test(value);
+  return (
+    !value.includes(':') || SKILL_REF_ROUTE.test(value) || SPACE_ROUTE.test(value)
+  );
 }
 
 /** `decodeURIComponent`, or `null` for a malformed escape such as `%` or `%GG`. */

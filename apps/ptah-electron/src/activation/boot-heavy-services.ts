@@ -32,6 +32,7 @@ import {
 } from './plugin-activation';
 import type { BootCoordinator } from './boot-coordinator';
 import { normalizeWorkspaceRoot } from '@ptah-extension/shared';
+import { startBrowserProfileHost } from '../di/browser-profile-composition';
 import { startReviewWorker } from './review-worker.activation';
 import { startTaskEndHook } from './task-end-hook.activation';
 import { startSearchWorkerAfterMigrations } from './search-worker-prestart';
@@ -156,23 +157,24 @@ export function createHeavyServicesBooter(
   let installScopeMigrationStarted = false;
 
   /** The governor, or `null` when this container has none (a spec, a bare host). */
-  const resolveInstallScopeMigrationGovernor = (): BackgroundWorkAdmission | null => {
-    if (!container.isRegistered(TOKENS.BACKGROUND_WORK_GOVERNOR, true)) {
-      return null;
-    }
-    try {
-      return container.resolve<BackgroundWorkAdmission>(
-        TOKENS.BACKGROUND_WORK_GOVERNOR,
-      );
-    } catch (error: unknown) {
-      // degradation-audit: optional-capability - an unresolvable governor means the migration runs ungoverned, exactly as before this fix.
-      console.warn(
-        '[Ptah Electron] Background-work governor unavailable; the install-scope migration runs ungoverned:',
-        error instanceof Error ? error.message : String(error),
-      );
-      return null;
-    }
-  };
+  const resolveInstallScopeMigrationGovernor =
+    (): BackgroundWorkAdmission | null => {
+      if (!container.isRegistered(TOKENS.BACKGROUND_WORK_GOVERNOR, true)) {
+        return null;
+      }
+      try {
+        return container.resolve<BackgroundWorkAdmission>(
+          TOKENS.BACKGROUND_WORK_GOVERNOR,
+        );
+      } catch (error: unknown) {
+        // degradation-audit: optional-capability - an unresolvable governor means the migration runs ungoverned, exactly as before this fix.
+        console.warn(
+          '[Ptah Electron] Background-work governor unavailable; the install-scope migration runs ungoverned:',
+          error instanceof Error ? error.message : String(error),
+        );
+        return null;
+      }
+    };
 
   /**
    * Start the one-time install-scope migration (TASK_2026_853 D-6) without
@@ -282,19 +284,25 @@ export function createHeavyServicesBooter(
     coordinator.markPersistenceSettled({
       sqliteOpen: thoth.sqliteConnection?.isOpen ?? false,
     });
-    if (workspaceRoot) await migrateWorkspaceAnalysisIndex(container, workspaceRoot);
+    if (workspaceRoot)
+      await migrateWorkspaceAnalysisIndex(container, workspaceRoot);
     // Migrated: fork the read-only search worker now, not on the first search.
-    if (thoth.sqliteConnection?.isOpen) startSearchWorkerAfterMigrations(container);
+    if (thoth.sqliteConnection?.isOpen)
+      startSearchWorkerAfterMigrations(container);
     // Migrated: move WAL checkpoints out of main-thread COMMITs (fix 11).
     if (thoth.sqliteConnection?.isOpen) {
-      refs.walCheckpointScheduler = startWalCheckpointsAfterMigrations(container);
+      refs.walCheckpointScheduler =
+        startWalCheckpointsAfterMigrations(container);
     }
     // Background usage import in its own utility process (TASK_2026_2422). It
     // writes sessions.sqlite, not ptah.sqlite, so it is not gated on the
     // connection above; it waits for the session store itself plus a 20 s
     // delay. Once per app: later workspace boots keep the first handle.
     if (refs.usageImportWorker === null && !signal.aborted) {
-      refs.usageImportWorker = startUsageImportAfterMigrations(container, signal);
+      refs.usageImportWorker = startUsageImportAfterMigrations(
+        container,
+        signal,
+      );
     }
     coordinator.setPhase('harness', 'Syncing skills and agents');
     refs.memoryCurator = thoth.memoryCurator;
@@ -520,8 +528,13 @@ export function createHeavyServicesBooter(
         const workspaceWatcher = container.resolve<IWorkspaceWatcher>(
           PLATFORM_TOKENS.WORKSPACE_WATCHER,
         );
-        const organization = container.isRegistered(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER, true)
-          ? container.resolve<ISessionOrganizationRecorder>(PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER)
+        const organization = container.isRegistered(
+          PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER,
+          true,
+        )
+          ? container.resolve<ISessionOrganizationRecorder>(
+              PLATFORM_TOKENS.SESSION_ORGANIZATION_RECORDER,
+            )
           : undefined;
         const watcher = new GitWatcherService(
           gitInfoSvc,
@@ -530,7 +543,11 @@ export function createHeavyServicesBooter(
           (path) => {
             rememberRemovedTaskWorktree(path);
             const cleanup = organization?.clearRemovedWorktree?.(path);
-            if (cleanup && 'error' in cleanup) logger.warn('[GitWatcher] Worktree removed but session link cleanup failed', { error: cleanup.error.message });
+            if (cleanup && 'error' in cleanup)
+              logger.warn(
+                '[GitWatcher] Worktree removed but session link cleanup failed',
+                { error: cleanup.error.message },
+              );
           },
         );
         const broadcast = (type: string, payload: unknown): void => {
@@ -555,7 +572,12 @@ export function createHeavyServicesBooter(
         if (pool instanceof GitRootWatcherPool) {
           pool.attach({
             createWatcher: () =>
-              new GitWatcherService(gitInfoSvc, logger, workspaceWatcher, rememberRemovedTaskWorktree),
+              new GitWatcherService(
+                gitInfoSvc,
+                logger,
+                workspaceWatcher,
+                rememberRemovedTaskWorktree,
+              ),
             broadcast,
             primaryRoot: () => watcher.watchedRoot(),
           });
@@ -576,6 +598,8 @@ export function createHeavyServicesBooter(
         );
       }
     }
+    if (signal.aborted) return;
+    await startBrowserProfileHost(container);
     if (signal.aborted) return;
     coordinator.setPhase('index', 'Starting background services');
     if (container.isRegistered(REVIEW_CORE_TOKENS.ORCHESTRATOR)) {

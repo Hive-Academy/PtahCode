@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2459_fd52
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix Gemini/Codex API cards visual-review findings (PR #1791 follow-up)'
 depends_on: []

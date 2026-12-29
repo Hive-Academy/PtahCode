@@ -430,7 +430,7 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
 
       const response = await h.rpcHandler.handleMessage({
         method: 'auth:deleteStoredKey',
-        params: providerId === 'codex' ? { providerId, expectedRevision: 1, confirmation: 'D' } : { providerId },
+        params: providerId === 'codex' ? { providerId, expectedKeyRevision: 0 } : { providerId },
         correlationId,
       });
 

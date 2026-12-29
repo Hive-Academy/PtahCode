@@ -34,6 +34,21 @@ describe('autocomplete-rpc.schema', () => {
     expect(parseAutocompleteCommandsParams({ providerId: '' })).toBeNull();
     expect(parseAutocompleteCommandsParams({ providerId: 42 })).toBeNull();
   });
+
+  it('accepts optional bounded sessionId and rejects empty or non-string sessionId', () => {
+    expect(
+      parseAutocompleteCommandsParams({
+        providerId: 'antigravity-cli',
+        sessionId: '  sess-1  ',
+      }),
+    ).toEqual({
+      providerId: 'antigravity-cli',
+      sessionId: 'sess-1',
+    });
+    expect(parseAutocompleteCommandsParams({ sessionId: '' })).toBeNull();
+    expect(parseAutocompleteCommandsParams({ sessionId: '   ' })).toBeNull();
+    expect(parseAutocompleteCommandsParams({ sessionId: 123 })).toBeNull();
+  });
   describe.each([
     ['parseAutocompleteAgentsParams', parseAutocompleteAgentsParams],
     ['parseAutocompleteCommandsParams', parseAutocompleteCommandsParams],

@@ -333,6 +333,33 @@ describe('AgentSessionAdoptionService', () => {
       expect(service.startupCancellations().size).toBe(0);
     });
 
+    it('dismisses a failed start and reports a refusal', async () => {
+      const failed = { ...queued, state: { kind: 'failed' as const, detail: 'attach refused' } };
+      rpc.call.mockResolvedValueOnce(snapshot(failed));
+      start();
+      await Promise.resolve();
+      rpc.call.mockResolvedValueOnce({ success: true, data: { kind: 'not-dismissable' } });
+
+      await service.dismissFailedStart(failed);
+
+      expect(rpc.call).toHaveBeenLastCalledWith('chat:dismiss-failed-start', {
+        workspaceRoot: failed.workspaceRoot, childSessionId: failed.childSessionId,
+      });
+      expect(service.startupCancelNotice()).toContain('cannot be dismissed');
+      expect(service.startupCancellations().size).toBe(0);
+    });
+
+    it('does not dismiss a start that is not failed', async () => {
+      rpc.call.mockResolvedValueOnce(snapshot(queued));
+      start();
+      await Promise.resolve();
+      rpc.call.mockClear();
+
+      await service.dismissFailedStart(queued);
+
+      expect(rpc.call).not.toHaveBeenCalled();
+    });
+
     it('clears startup state on switch and ignores the old workspace snapshot and pushes', async () => {
       let resolveInitial: (value: ReturnType<typeof snapshot>) => void = () => undefined;
       rpc.call.mockReturnValueOnce(new Promise((resolve) => { resolveInitial = resolve; }));

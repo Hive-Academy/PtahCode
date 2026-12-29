@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('ptahClipboard', {
  * anyway. `captureCpuProfile(10000)` resolves to the written `.cpuprofile` path.
  */
 contextBridge.exposeInMainWorld('ptahDiag', {
+  captureHeapSnapshot: () => ipcRenderer.invoke('diag:heap-snapshot'),
   captureCpuProfile: (durationMs?: number): Promise<string> =>
     ipcRenderer.invoke('diag:cpu-profile', durationMs),
 });

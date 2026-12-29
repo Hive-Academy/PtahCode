@@ -1355,6 +1355,58 @@ describe('ReviewCanvasComponent', () => {
       fixture.destroy();
       expect(ro.disconnected).toBe(true);
     });
+
+    it('tracks the active file across top, middle, bottom, and past-end scroll positions in O(log N) layout reads', async () => {
+      const manyFiles: GitFileStatus[] = Array.from({ length: 64 }, (_, i) => ({
+        path: `src/file-${String(i).padStart(2, '0')}.ts`,
+        status: 'M' as const,
+        staged: false,
+        additions: 2,
+        deletions: 1,
+      }));
+      statusFiles.set(manyFiles);
+      await createWithLayout();
+
+      const activeTreePath = (): string | null =>
+        host()
+          .querySelector<HTMLElement>(
+            'ptah-changed-file-tree [aria-current="location"], ptah-changed-file-tree [aria-selected="true"]',
+          )
+          ?.textContent?.trim() ?? null;
+      const getRectSpy = spies[2];
+
+      // Top of the list (first section).
+      getRectSpy.mockClear();
+      userScroll(0);
+      expect(getRectSpy.mock.calls.length).toBeLessThanOrEqual(12);
+      await settle();
+      expect(readingPosition()).toEqual({ path: 'src/file-00.ts', offset: 0 });
+
+      // Middle of the list (section 32, scrolled 40px into it).
+      getRectSpy.mockClear();
+      userScroll(32 * SECTION_PX + 40);
+      expect(getRectSpy.mock.calls.length).toBeLessThanOrEqual(12);
+      await settle();
+      expect(readingPosition()).toEqual({ path: 'src/file-32.ts', offset: 40 });
+
+      // Bottom of the list (last section, index 63).
+      getRectSpy.mockClear();
+      userScroll(63 * SECTION_PX + 10);
+      expect(getRectSpy.mock.calls.length).toBeLessThanOrEqual(12);
+      await settle();
+      expect(readingPosition()).toEqual({ path: 'src/file-63.ts', offset: 10 });
+      expect(activeTreePath()).toContain('file-63.ts');
+
+      // Verify anchor restored accurately for the last file after hide/show.
+      hide();
+      show();
+      expect(readingPosition()).toEqual({ path: 'src/file-63.ts', offset: 10 });
+
+      // Scrolled completely past the last section: no throw, keeps prior active.
+      userScroll(70 * SECTION_PX);
+      await settle();
+      expect(activeTreePath()).toContain('file-63.ts');
+    });
   });
 
   it('has no axe violations', async () => {

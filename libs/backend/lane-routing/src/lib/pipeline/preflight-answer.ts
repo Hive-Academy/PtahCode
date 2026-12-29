@@ -192,6 +192,7 @@ function preflightAnswer<T extends string>(
       name: question.name,
       source,
       reportedConfidence: confidence,
+      confidenceIsProbability: validation?.probabilities !== undefined,
       fallbackCause: cause,
       ...(proposal === null || source !== 'skill-table'
         ? {}
