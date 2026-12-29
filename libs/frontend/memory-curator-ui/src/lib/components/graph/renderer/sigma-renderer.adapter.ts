@@ -507,11 +507,14 @@ class SigmaRenderer implements GraphRendererPort {
       camera.setState(state);
       return;
     }
-    // degradation-audit: optional-capability - a camera animation that a newer
-    // one replaces ends early; that is not a failure, so nothing is shown or logged.
+    // Sigma resolves, and does not reject, an animation that a newer one
+    // replaces or that cancelAnimation stops. A rejection is a real fault in
+    // the camera code, so it is logged.
     void Promise.resolve(
       camera.animate(state, { duration: CAMERA_ANIMATION_MS }),
-    ).catch(() => undefined);
+    ).catch((err: unknown) => {
+      console.warn('[sigma-adapter] camera animation failed', err);
+    });
   }
 
   public positions(): ReadonlyMap<string, Point> {

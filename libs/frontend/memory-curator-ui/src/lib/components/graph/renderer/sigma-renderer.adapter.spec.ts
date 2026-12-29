@@ -757,6 +757,27 @@ describe('SigmaRenderer', () => {
       renderer.destroy();
     });
 
+    it('logs a camera animation that rejects instead of swallowing it', async () => {
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+      const renderer = createSigmaRenderer();
+      renderer.mount(document.createElement('div'), { reducedMotion: false });
+      renderer.setModel(makeModel());
+      const sigma = sigmaMockInstances[0];
+      const camera = sigma.getCamera() as { animate: jest.Mock };
+      camera.animate.mockReturnValueOnce(Promise.reject(new Error('boom')));
+      renderer.focus('a');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warn).toHaveBeenCalledWith(
+        '[sigma-adapter] camera animation failed',
+        expect.any(Error),
+      );
+      warn.mockRestore();
+      renderer.destroy();
+    });
+
     it('pans only when asked to reveal a node that the inspector covers', () => {
       const { renderer, sigma, camera } = mounted();
       sigma.graphToViewport.mockReturnValue({ x: 300, y: 200 });
