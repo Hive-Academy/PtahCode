@@ -16,7 +16,7 @@ working.
 2. A draft stores the exact `SKILL.md` bytes, the resolved destination, the canonical workspace
    root, the proposing host session and a SHA-256 over all shown fields (name, description, tools,
    scope, workspace, destination, content).
-3. RPC: `harness:skill-drafts-list` and `harness:skill-draft-discard` (shared),
+3. RPC: `harness:skill-drafts-list` and `harness:skill-draft-discard` (host-only, like accept),
    `harness:skill-draft-accept` (host-only). Accept (`HarnessRpcHandlers.acceptSkillDraft`) reads
    the draft once, checks the hash the screen sent, checks the open workspace and the destination,
    and writes with exclusive create. It never overwrites an existing skill in either scope.
@@ -25,7 +25,7 @@ working.
 5. Skills page: "Waiting for your review" shows name, destination in words and as a path, the
    proposer, tools, and the full content as plain text with hidden characters made visible.
    Accept is enabled only after the user opened the full content of that exact draft; nothing is
-   preselected; Accept is disabled on remote clients and when a skill with that name exists.
+   preselected; remote clients load no drafts and show no section; Accept is disabled when a skill with that name exists.
 6. Limits: 5 pending drafts per session (drafts without a session share one limit), 20 in total,
    64 KB per draft.
 7. User-made skills (`harness:create-skill`, onboarding drafts, the skill-creator workflow) are

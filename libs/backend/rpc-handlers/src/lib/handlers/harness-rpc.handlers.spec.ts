@@ -3658,7 +3658,7 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
       );
     });
 
-    it('harness:skill-draft-accept refuses a remote caller and keeps the draft', async () => {
+    it('harness:skill-draft-accept, -discard and -drafts-list refuse a remote caller and keep the draft', async () => {
       await withTempPtahHome(
         'ptah-rpc-accept-remote-',
         async ({ wsDir, store }) => {
@@ -3688,16 +3688,29 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
           suite.handlers.register();
           const accept = getHandler(suite.rpc, 'harness:skill-draft-accept');
 
-          const refused = await runWithRpcSource(
-            { kind: 'remote', deviceId: 'device-1', clientId: 'client-1' },
+          const remote = {
+            kind: 'remote',
+            deviceId: 'device-1',
+            clientId: 'client-1',
+          } as const;
+          const discard = getHandler(suite.rpc, 'harness:skill-draft-discard');
+          const list = getHandler(suite.rpc, 'harness:skill-drafts-list');
+          const calls = [
             () =>
               accept({
                 draftId: draft.draftId,
                 contentHash: draft.contentHash,
-              }).catch((e: unknown) => e),
-          );
-          expect(refused).toBeInstanceOf(RpcUserError);
-          expect(refused).toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+              }),
+            () => discard({ draftId: draft.draftId }),
+            () => list({}),
+          ];
+          for (const call of calls) {
+            const refused = await runWithRpcSource(remote, () =>
+              call().catch((e: unknown) => e),
+            );
+            expect(refused).toBeInstanceOf(RpcUserError);
+            expect(refused).toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+          }
           expect(existsSync(dest)).toBe(false);
           expect(await store.get(draft.draftId)).not.toBeNull();
         },

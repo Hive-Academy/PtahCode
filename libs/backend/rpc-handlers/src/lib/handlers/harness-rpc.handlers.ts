@@ -799,11 +799,26 @@ export class HarnessRpcHandlers {
     }
   }
 
+  /**
+   * The remote gate marks the three skill draft methods host-only; this check
+   * holds on its own if that gate is ever bypassed. Only a remote source is
+   * refused, so the desktop and the in-process CLI transport keep working.
+   */
+  private assertNotRemoteSkillDraftCaller(): void {
+    if (currentRpcSource().kind === 'remote') {
+      throw new RpcUserError(
+        'Skill drafts are managed on the desktop only.',
+        'REMOTE_FORBIDDEN',
+      );
+    }
+  }
+
   private registerSkillDraftsList(): void {
     this.wire<HarnessSkillDraftListParams, HarnessSkillDraftListResponse>(
       'harness:skill-drafts-list',
       'registerSkillDraftsList',
       async (params) => {
+        this.assertNotRemoteSkillDraftCaller();
         HarnessSkillDraftListParamsSchema.parse(params ?? {});
         const currentWorkspaceRoot =
           this.workspaceProvider.getWorkspaceRoot() ?? null;
@@ -837,14 +852,7 @@ export class HarnessRpcHandlers {
       'harness:skill-draft-accept',
       'registerSkillDraftAccept',
       async (params) => {
-        // The remote gate already marks this method host-only; this check
-        // holds on its own if that gate is ever bypassed.
-        if (currentRpcSource().kind === 'remote') {
-          throw new RpcUserError(
-            'Skill drafts are accepted on the desktop only.',
-            'REMOTE_FORBIDDEN',
-          );
-        }
+        this.assertNotRemoteSkillDraftCaller();
         const parsed = HarnessSkillDraftAcceptParamsSchema.parse(params);
         return this.acceptSkillDraft(parsed);
       },
@@ -1039,6 +1047,7 @@ export class HarnessRpcHandlers {
       'harness:skill-draft-discard',
       'registerSkillDraftDiscard',
       async (params) => {
+        this.assertNotRemoteSkillDraftCaller();
         const { draftId } = HarnessSkillDraftDiscardParamsSchema.parse(params);
         const discarded = await this.skillDraftStore.discard(draftId);
         if (discarded) {
