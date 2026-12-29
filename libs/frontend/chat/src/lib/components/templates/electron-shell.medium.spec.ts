@@ -115,7 +115,10 @@ import { NotificationSoundService } from '@ptah-extension/notification-center';
 import { PtahIconButtonDirective } from '@ptah-extension/ui';
 import { ChatFailedTurnAttentionService } from '../../services/chat-failed-turn-attention.service';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
-import { ChangeSetActionsService } from '../../services/change-set/change-set-actions.service';
+import {
+  ChangeSetActionsService,
+  CompactGitBridge,
+} from '../../services/change-set/change-set-actions.service';
 import { ChangeSetStore } from '../../services/change-set/change-set.store';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 import { SessionGitStatsStore } from '../../services/session-git-stats/session-git-stats.store';
@@ -768,6 +771,42 @@ describe('ElectronShellComponent medium branch & state split', () => {
     ).toBeNull();
     expect(mockSelectComparison).not.toHaveBeenCalled();
     expect(layoutStub.setEditorPanelVisible).not.toHaveBeenCalled();
+  });
+
+  it('refuses a late medium Git request while a navigation that skips the shell is under way', async () => {
+    await mount('medium');
+    const bridge = TestBed.inject(CompactGitBridge);
+    const epoch = bridge.epoch;
+    const overlay = () =>
+      document.querySelector('[data-testid="medium-git-body"]');
+
+    // The More menu's Settings goes through AppStateManager: the router has the
+    // new surface pending while the current view and the epoch are unchanged.
+    surfaceRouterStub.pendingSurface.mockReturnValue('settings');
+    try {
+      expect(bridge.epoch).toBe(epoch);
+      expect(bridge.open()).toBe(false);
+      // The refusal marks the request stale, so its caller shows no error.
+      expect(bridge.epoch).toBeGreaterThan(epoch);
+    } finally {
+      surfaceRouterStub.pendingSurface.mockReturnValue(null);
+    }
+
+    // Settled, but the surface effect has not run yet.
+    appStateStub.currentView.set('analytics');
+    expect(bridge.open()).toBe(false);
+    fixture.detectChanges();
+    expect(overlay()).toBeNull();
+
+    // At rest, and during a same-surface navigation, the request is accepted.
+    surfaceRouterStub.pendingSurface.mockReturnValue('analytics');
+    try {
+      expect(bridge.open()).toBe(true);
+    } finally {
+      surfaceRouterStub.pendingSurface.mockReturnValue(null);
+    }
+    fixture.detectChanges();
+    expect(overlay()).not.toBeNull();
   });
 
   it('closes drawer and Git overlay when growing from medium to expanded, preserves desktop state, and keeps one AppShell instance', async () => {

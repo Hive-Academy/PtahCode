@@ -1450,6 +1450,11 @@ export class ElectronShellComponent {
   }
 
   private openMediumGitFromAction(options?: CompactGitOpenOptions): boolean {
+    if (this.isLeavingSurface()) {
+      // Marks the refused request as stale, so its caller shows no error.
+      this.compactGitEpoch += 1;
+      return false;
+    }
     return this.openMediumGit(options ?? {});
   }
 
