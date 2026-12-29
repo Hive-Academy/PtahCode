@@ -74,7 +74,8 @@ import {
 } from '@ptah-extension/codex-runtime';
 
 const SDK_UUID = '11111111-2222-4333-8444-555555555555';
-const GENERIC_FAILURE = 'Ptah could not complete this request. Please try again.';
+const GENERIC_FAILURE =
+  'Ptah could not complete this request. Please try again.';
 const PROFILE: ProviderProfile = {
   providerId: 'openrouter',
   authEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000' },
@@ -112,7 +113,10 @@ function hasConsumedMethods<B extends object>(
   );
 }
 
-function requireConsumed<B extends object>(value: object, methods: readonly string[]): B {
+function requireConsumed<B extends object>(
+  value: object,
+  methods: readonly string[],
+): B {
   if (!hasConsumedMethods<B>(value, methods)) {
     throw new Error(
       `gateway bridge double is missing a consumed method: ${methods.join(', ')}`,
@@ -185,7 +189,9 @@ function createModelSettings(): BridgeDeps[5] {
 
 class FakeGateway extends EventEmitter {
   appendOutboundChunk = jest.fn<void, [OutboundRoute, string]>();
-  drainOutbound = jest.fn<Promise<void>, [ConversationKey]>(async () => undefined);
+  drainOutbound = jest.fn<Promise<void>, [ConversationKey]>(
+    async () => undefined,
+  );
   completeOutboundTurn = jest.fn<Promise<void>, [ConversationKey]>(
     async () => undefined,
   );
@@ -207,7 +213,9 @@ class FakeGateway extends EventEmitter {
 class FakePermissionHandler {
   listener: ((event: PermissionPromptLifecycleEvent) => void) | null = null;
   onPromptLifecycle = jest.fn(
-    (listener: (event: PermissionPromptLifecycleEvent) => void): (() => void) => {
+    (
+      listener: (event: PermissionPromptLifecycleEvent) => void,
+    ): (() => void) => {
       this.listener = listener;
       return () => {
         this.listener = null;
@@ -333,7 +341,10 @@ function gatedStream(
   };
 }
 
-async function flushUntil(predicate: () => boolean, attempts = 50): Promise<void> {
+async function flushUntil(
+  predicate: () => boolean,
+  attempts = 50,
+): Promise<void> {
   for (let i = 0; i < attempts; i++) {
     if (predicate()) return;
     await Promise.resolve();
@@ -392,7 +403,9 @@ function throwingIdentityLookup(): SessionRuntimeIdentityLookup {
 interface NativeHarness {
   bridge: GatewayChatBridge;
   gateway: FakeGateway;
-  conversations: { setPtahSessionId: jest.Mock<void, [GatewayConversationId, string]> };
+  conversations: {
+    setPtahSessionId: jest.Mock<void, [GatewayConversationId, string]>;
+  };
   startChatSession: jest.Mock<
     Promise<AsyncIterable<FlatStreamEventUnion>>,
     [AgentSessionStartConfig]
@@ -429,7 +442,9 @@ function setup(options: {
     Promise<AsyncIterable<FlatStreamEventUnion>>,
     [SessionId, AgentSessionResumeConfig?]
   >();
-  const isSessionActive = jest.fn<boolean, [SessionId]>().mockReturnValue(false);
+  const isSessionActive = jest
+    .fn<boolean, [SessionId]>()
+    .mockReturnValue(false);
   const permissionHandler = new FakePermissionHandler();
   const resolveProviderProfileForWorkspace = jest.fn<
     Promise<ProviderProfile | undefined>,
@@ -574,7 +589,8 @@ function setup(options: {
     claimInterruptedInboundTurns: gatewayDouble.claimInterruptedInboundTurns,
   };
   const permissionDouble: Pick<BridgeDeps[9], 'onPromptLifecycle'> = {
-    onPromptLifecycle: (listener) => permissionHandler.onPromptLifecycle(listener),
+    onPromptLifecycle: (listener) =>
+      permissionHandler.onPromptLifecycle(listener),
   };
   const deps = [
     createLogger(),
@@ -615,6 +631,9 @@ function setup(options: {
     ]),
     options.hostCapabilities,
     options.identities,
+    undefined,
+    undefined,
+    { assertNotBotOwned: jest.fn(async () => undefined) },
   ] satisfies BridgeDeps;
   return {
     bridge: new GatewayChatBridge(...deps),
@@ -906,9 +925,7 @@ describe('GatewayChatBridge native consumer', () => {
     const conversation = makeConversation(binding, SDK_UUID);
     h.bridge.start();
     h.gateway.emit('inbound', makeEvent(binding, conversation, 'again'));
-    await flushUntil(
-      () => h.gateway.appendOutboundChunk.mock.calls.length > 0,
-    );
+    await flushUntil(() => h.gateway.appendOutboundChunk.mock.calls.length > 0);
 
     expect(h.resolveExecutionProfile).not.toHaveBeenCalled();
     expect(h.resumeSession).not.toHaveBeenCalled();
@@ -939,9 +956,7 @@ describe('GatewayChatBridge native consumer', () => {
     const conversation = makeConversation(binding, malformed);
     h.bridge.start();
     h.gateway.emit('inbound', makeEvent(binding, conversation, 'again'));
-    await flushUntil(
-      () => h.gateway.appendOutboundChunk.mock.calls.length > 0,
-    );
+    await flushUntil(() => h.gateway.appendOutboundChunk.mock.calls.length > 0);
 
     expect(h.resolveExecutionProfile).not.toHaveBeenCalled();
     expect(h.resumeSession).not.toHaveBeenCalled();
@@ -974,7 +989,9 @@ describe('GatewayChatBridge native consumer', () => {
     expect(h.resumeSession).toHaveBeenCalledTimes(1);
     expect(h.startChatSession).toHaveBeenCalledTimes(1);
     expect(h.startChatSession.mock.calls[0][0].runtime).toBe('claude-sdk');
-    expect(h.startChatSession.mock.calls[0][0].providerProfile).toEqual(PROFILE);
+    expect(h.startChatSession.mock.calls[0][0].providerProfile).toEqual(
+      PROFILE,
+    );
     expect(conversation.ptahSessionId).toBe(SDK_UUID);
   });
 
@@ -1014,9 +1031,9 @@ describe('GatewayChatBridge native consumer', () => {
 
     await runTurn(h, 'go', null);
 
-    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
-      'corrected answer',
-    ]);
+    expect(
+      h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text),
+    ).toEqual(['corrected answer']);
   });
 
   it('seals a shorter native final instead of the streamed prefix', async () => {
@@ -1031,9 +1048,9 @@ describe('GatewayChatBridge native consumer', () => {
 
     await runTurn(h, 'go', null);
 
-    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
-      'hi',
-    ]);
+    expect(
+      h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text),
+    ).toEqual(['hi']);
   });
 
   it('contributes nothing for a block a native complete delta replaces with empty text', async () => {
@@ -1049,9 +1066,9 @@ describe('GatewayChatBridge native consumer', () => {
 
     await runTurn(h, 'go', null);
 
-    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
-      'tail',
-    ]);
+    expect(
+      h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text),
+    ).toEqual(['tail']);
   });
 
   it('joins native messages in arrival order and blocks by blockIndex', async () => {
@@ -1079,9 +1096,9 @@ describe('GatewayChatBridge native consumer', () => {
 
     await runTurn(h, 'go', null);
 
-    expect(h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text)).toEqual([
-      'ABC',
-    ]);
+    expect(
+      h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text),
+    ).toEqual(['ABC']);
   });
 
   it('drains a partial native body once and sends the failure reply when the stream throws', async () => {
@@ -1095,7 +1112,9 @@ describe('GatewayChatBridge native consumer', () => {
 
     await runTurn(h, 'go', null);
 
-    const chunks = h.gateway.appendOutboundChunk.mock.calls.map(([, text]) => text);
+    const chunks = h.gateway.appendOutboundChunk.mock.calls.map(
+      ([, text]) => text,
+    );
     expect(chunks.filter((text) => text === 'partial')).toEqual(['partial']);
     expect(chunks).toContain(GENERIC_FAILURE);
     expect(h.gateway.drainOutbound).toHaveBeenCalled();

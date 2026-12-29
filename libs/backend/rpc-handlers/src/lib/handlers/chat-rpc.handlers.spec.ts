@@ -40,11 +40,21 @@ import {
 } from '@ptah-extension/vscode-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 
-import type { ISessionAttachmentGuard, IWorkspaceProvider } from '@ptah-extension/platform-core';
+import type {
+  ISessionAttachmentGuard,
+  IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 
 import type { SdkPermissionHandler } from '@ptah-extension/agent-sdk';
-import type { ISessionSpawner, SessionChildStartupUpdate } from '@ptah-extension/cli-agent-runtime';
-import { MESSAGE_TYPES, type AgentSessionOpenedPayload, type ChatStartResult } from '@ptah-extension/shared';
+import type {
+  ISessionSpawner,
+  SessionChildStartupUpdate,
+} from '@ptah-extension/cli-agent-runtime';
+import {
+  MESSAGE_TYPES,
+  type AgentSessionOpenedPayload,
+  type ChatStartResult,
+} from '@ptah-extension/shared';
 
 import { ChatRpcHandlers } from './chat-rpc.handlers';
 import type { ChatPtahCliService } from '../chat/ptah-cli/chat-ptah-cli.service';
@@ -96,7 +106,10 @@ function buildSuite(
     attached?: boolean;
     spawner?: ISessionSpawner;
     followUpQueue?: FollowUpQueueStub;
-    workspace?: Pick<IWorkspaceProvider, 'getWorkspaceFolders' | 'getWorkspaceRoot'>;
+    workspace?: Pick<
+      IWorkspaceProvider,
+      'getWorkspaceFolders' | 'getWorkspaceRoot'
+    >;
     webviewManager?: Pick<WebviewManager, 'broadcastMessage'>;
   } = {},
 ): Suite {
@@ -163,6 +176,7 @@ function buildSuite(
     opts.followUpQueue ?? null,
     opts.workspace,
     opts.webviewManager,
+    { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
   );
 
   return {
@@ -202,9 +216,14 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
   it('does not log success when native session startup returns an RPC error', async () => {
     const h = buildSuite();
     h.handlers.register();
-    const failure = new RpcUserError('Codex chat could not start.', 'SESSION_ENDED');
+    const failure = new RpcUserError(
+      'Codex chat could not start.',
+      'SESSION_ENDED',
+    );
     h.session.startSession.mockRejectedValueOnce(failure);
-    await expect(getHandler(h.rpc, 'chat:start')({ tabId: TAB_UUID, prompt: 'hello' })).rejects.toBe(failure);
+    await expect(
+      getHandler(h.rpc, 'chat:start')({ tabId: TAB_UUID, prompt: 'hello' }),
+    ).rejects.toBe(failure);
     expect(h.logger.debug).not.toHaveBeenCalledWith('RPC: chat:start success');
   });
 
@@ -220,7 +239,10 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
     h.session.startSession.mockResolvedValueOnce(failure);
 
     await expect(
-      getHandler(h.rpc, 'chat:start')({ tabId: TAB_UUID, prompt: 'private prompt' }),
+      getHandler(
+        h.rpc,
+        'chat:start',
+      )({ tabId: TAB_UUID, prompt: 'private prompt' }),
     ).resolves.toBe(failure);
 
     expect(h.logger.debug.mock.calls).toEqual([
@@ -228,8 +250,12 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
       ['RPC: chat:start failed (CODEX_UNSUPPORTED_OPTION)'],
     ]);
     expect(h.logger.debug).not.toHaveBeenCalledWith('RPC: chat:start success');
-    expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(failure.error);
-    expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain('private prompt');
+    expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(
+      failure.error,
+    );
+    expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(
+      'private prompt',
+    );
     expect(h.logger.warn).not.toHaveBeenCalled();
     expect(h.logger.error).not.toHaveBeenCalled();
   });
@@ -319,7 +345,10 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
     suite.handlers.register();
 
     await expect(
-      getHandler(suite.rpc, 'chat:setStreamViewport')({
+      getHandler(
+        suite.rpc,
+        'chat:setStreamViewport',
+      )({
         protocolVersion: 2,
         visibleTabIds: [],
       }),
@@ -576,31 +605,69 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
     });
 
     it.each([
-      ['chat:carry-over-check', 'a non-UUID sessionId', { ...checkParams, sessionId: 'tab_1' }],
-      ['chat:carry-over-check', 'an empty workspacePath', { ...checkParams, workspacePath: '' }],
-      ['chat:carry-over-check', 'an extra key', { ...checkParams, prompt: 'private' }],
+      [
+        'chat:carry-over-check',
+        'a non-UUID sessionId',
+        { ...checkParams, sessionId: 'tab_1' },
+      ],
+      [
+        'chat:carry-over-check',
+        'an empty workspacePath',
+        { ...checkParams, workspacePath: '' },
+      ],
+      [
+        'chat:carry-over-check',
+        'an extra key',
+        { ...checkParams, prompt: 'private' },
+      ],
       ['chat:carry-over-check', 'no params', undefined],
-      ['chat:carry-over', 'a non-UUID sessionId', { ...carryParams, sessionId: 'tab_1' }],
-      ['chat:carry-over', 'a non-UUID tabId', { ...carryParams, tabId: 'tab_1' }],
-      ['chat:carry-over', 'an over-long name', { ...carryParams, name: 'x'.repeat(201) }],
-      ['chat:carry-over', 'an extra key', { ...carryParams, prompt: 'private' }],
-    ])('%s rejects %s with INVALID_PARAMS before the service', async (method, _label, params) => {
-      const h = buildSuite();
-      h.handlers.register();
+      [
+        'chat:carry-over',
+        'a non-UUID sessionId',
+        { ...carryParams, sessionId: 'tab_1' },
+      ],
+      [
+        'chat:carry-over',
+        'a non-UUID tabId',
+        { ...carryParams, tabId: 'tab_1' },
+      ],
+      [
+        'chat:carry-over',
+        'an over-long name',
+        { ...carryParams, name: 'x'.repeat(201) },
+      ],
+      [
+        'chat:carry-over',
+        'an extra key',
+        { ...carryParams, prompt: 'private' },
+      ],
+    ])(
+      '%s rejects %s with INVALID_PARAMS before the service',
+      async (method, _label, params) => {
+        const h = buildSuite();
+        h.handlers.register();
 
-      const failure = await getHandler(h.rpc, method)(params).then(
-        () => undefined,
-        (error: unknown) => error,
-      );
+        const failure = await getHandler(
+          h.rpc,
+          method,
+        )(params).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
 
-      expect(failure).toBeInstanceOf(RpcUserError);
-      expect((failure as RpcUserError).errorCode).toBe('INVALID_PARAMS');
-      expect((failure as RpcUserError).message).toBe('Invalid carry-over request');
-      expect(h.carryOver.check).not.toHaveBeenCalled();
-      expect(h.carryOver.carryOver).not.toHaveBeenCalled();
-      expect(h.sentry.captureException).not.toHaveBeenCalled();
-      expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain('private');
-    });
+        expect(failure).toBeInstanceOf(RpcUserError);
+        expect((failure as RpcUserError).errorCode).toBe('INVALID_PARAMS');
+        expect((failure as RpcUserError).message).toBe(
+          'Invalid carry-over request',
+        );
+        expect(h.carryOver.check).not.toHaveBeenCalled();
+        expect(h.carryOver.carryOver).not.toHaveBeenCalled();
+        expect(h.sentry.captureException).not.toHaveBeenCalled();
+        expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(
+          'private',
+        );
+      },
+    );
   });
 
   describe('chat:agent-sessions', () => {
@@ -665,60 +732,85 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
       suite.handlers.register();
       const list = getHandler(suite.rpc, 'chat:agent-sessions');
 
-      await expect(list({ workspaceRoot: '/repo' })).resolves.toEqual({ sessions: [child], startup });
-      await expect(list({ workspaceRoot: '/outside' })).resolves.toEqual({ sessions: [] });
+      await expect(list({ workspaceRoot: '/repo' })).resolves.toEqual({
+        sessions: [child],
+        startup,
+      });
+      await expect(list({ workspaceRoot: '/outside' })).resolves.toEqual({
+        sessions: [],
+      });
       await expect(list({})).resolves.toEqual({ sessions: [child] });
       expect(listStartup.mock.calls).toEqual([['/repo']]);
     });
 
     it('publishes authorized startup updates and releases the subscription', () => {
       const unsubscribe = jest.fn();
-      const onStartupChanged = jest.fn<() => void, [(update: SessionChildStartupUpdate) => void]>()
+      const onStartupChanged = jest
+        .fn<() => void, [(update: SessionChildStartupUpdate) => void]>()
         .mockReturnValue(unsubscribe);
       const spawner = { ...spawnerReturning([]), onStartupChanged };
       const broadcastMessage = jest.fn().mockResolvedValue(undefined);
-      const suite = buildSuite({ spawner, workspace, webviewManager: { broadcastMessage } });
+      const suite = buildSuite({
+        spawner,
+        workspace,
+        webviewManager: { broadcastMessage },
+      });
       suite.handlers.register();
       const [[publish]] = onStartupChanged.mock.calls;
       const update: SessionChildStartupUpdate = {
-        kind: 'removed', workspaceRoot: '/repo', childSessionId: TAB_UUID, revision: 2,
+        kind: 'removed',
+        workspaceRoot: '/repo',
+        childSessionId: TAB_UUID,
+        revision: 2,
       };
       publish(update);
       publish({ ...update, workspaceRoot: '/outside' });
-      expect(broadcastMessage.mock.calls).toEqual([[MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED, update]]);
+      expect(broadcastMessage.mock.calls).toEqual([
+        [MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED, update],
+      ]);
       suite.handlers.dispose();
       expect(unsubscribe).toHaveBeenCalledTimes(1);
     });
 
     it('validates cancel input and active workspace, and preserves the atomic race outcome', async () => {
-      const cancelQueuedStart = jest.fn().mockResolvedValue({ kind: 'already-advanced' });
+      const cancelQueuedStart = jest
+        .fn()
+        .mockResolvedValue({ kind: 'already-advanced' });
       const spawner = { ...spawnerReturning([]), cancelQueuedStart };
       const suite = buildSuite({ spawner, workspace });
       suite.handlers.register();
       const cancel = getHandler(suite.rpc, 'chat:cancel-queued-start');
 
-      await expect(cancel({ workspaceRoot: '/repo', childSessionId: 'malformed' }))
-        .rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-      await expect(cancel({ workspaceRoot: '/other', childSessionId: TAB_UUID }))
-        .resolves.toEqual({ kind: 'unavailable' });
-      await expect(cancel({ workspaceRoot: '/repo', childSessionId: TAB_UUID }))
-        .resolves.toEqual({ kind: 'already-advanced' });
+      await expect(
+        cancel({ workspaceRoot: '/repo', childSessionId: 'malformed' }),
+      ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+      await expect(
+        cancel({ workspaceRoot: '/other', childSessionId: TAB_UUID }),
+      ).resolves.toEqual({ kind: 'unavailable' });
+      await expect(
+        cancel({ workspaceRoot: '/repo', childSessionId: TAB_UUID }),
+      ).resolves.toEqual({ kind: 'already-advanced' });
       expect(cancelQueuedStart.mock.calls).toEqual([['/repo', TAB_UUID]]);
     });
 
     it('validates dismiss input and active workspace, and forwards to the spawner', async () => {
-      const dismissFailedStart = jest.fn().mockResolvedValue({ kind: 'dismissed' });
+      const dismissFailedStart = jest
+        .fn()
+        .mockResolvedValue({ kind: 'dismissed' });
       const spawner = { ...spawnerReturning([]), dismissFailedStart };
       const suite = buildSuite({ spawner, workspace });
       suite.handlers.register();
       const dismiss = getHandler(suite.rpc, 'chat:dismiss-failed-start');
 
-      await expect(dismiss({ workspaceRoot: '/repo', childSessionId: 'malformed' }))
-        .rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-      await expect(dismiss({ workspaceRoot: '/other', childSessionId: TAB_UUID }))
-        .resolves.toEqual({ kind: 'unavailable' });
-      await expect(dismiss({ workspaceRoot: '/repo', childSessionId: TAB_UUID }))
-        .resolves.toEqual({ kind: 'dismissed' });
+      await expect(
+        dismiss({ workspaceRoot: '/repo', childSessionId: 'malformed' }),
+      ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+      await expect(
+        dismiss({ workspaceRoot: '/other', childSessionId: TAB_UUID }),
+      ).resolves.toEqual({ kind: 'unavailable' });
+      await expect(
+        dismiss({ workspaceRoot: '/repo', childSessionId: TAB_UUID }),
+      ).resolves.toEqual({ kind: 'dismissed' });
       expect(dismissFailedStart.mock.calls).toEqual([['/repo', TAB_UUID]]);
     });
 
@@ -967,11 +1059,17 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
 
   describe('backend-owned follow-up queue (TASK_2026_884)', () => {
     const ITEM_UUID = '33333333-4444-4555-8666-777777777777';
-    const item = { sessionId: SESSION_UUID, tabId: TAB_UUID, clientMessageId: ITEM_UUID };
+    const item = {
+      sessionId: SESSION_UUID,
+      tabId: TAB_UUID,
+      clientMessageId: ITEM_UUID,
+    };
 
     function queueStub(): FollowUpQueueStub {
       return {
-        list: jest.fn().mockReturnValue([{ clientMessageId: ITEM_UUID, content: 'next' }]),
+        list: jest
+          .fn()
+          .mockReturnValue([{ clientMessageId: ITEM_UUID, content: 'next' }]),
         withdraw: jest.fn().mockResolvedValue(true),
         steer: jest.fn().mockResolvedValue({ ok: true }),
         abandonPending: jest.fn().mockReturnValue(undefined),
@@ -987,9 +1085,15 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
       const handler = getHandler(suite.rpc, 'chat:continue');
       const base = { sessionId: SESSION_UUID, tabId: TAB_UUID, prompt: 'next' };
 
-      await expect(handler({ ...base, queueIntent: 'next-turn' })).rejects.toBeInstanceOf(ZodError);
       await expect(
-        handler({ ...base, queueIntent: 'next-turn', clientMessageId: 'bubble-1' }),
+        handler({ ...base, queueIntent: 'next-turn' }),
+      ).rejects.toBeInstanceOf(ZodError);
+      await expect(
+        handler({
+          ...base,
+          queueIntent: 'next-turn',
+          clientMessageId: 'bubble-1',
+        }),
       ).rejects.toBeInstanceOf(ZodError);
       await expect(
         handler({ ...base, queueIntent: 'later', clientMessageId: ITEM_UUID }),
@@ -1013,14 +1117,22 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
 
     it.each([
       ['chat:queued-list', { sessionId: SESSION_UUID, tabId: 'tab-1' }],
-      ['chat:queued-list', { sessionId: SESSION_UUID, tabId: TAB_UUID, extra: 1 }],
+      [
+        'chat:queued-list',
+        { sessionId: SESSION_UUID, tabId: TAB_UUID, extra: 1 },
+      ],
       ['chat:queued-withdraw', { ...item, clientMessageId: 'bubble-1' }],
-      ['chat:queued-steer', { sessionId: SESSION_UUID, clientMessageId: ITEM_UUID }],
+      [
+        'chat:queued-steer',
+        { sessionId: SESSION_UUID, clientMessageId: ITEM_UUID },
+      ],
     ])('%s rejects malformed params %#', async (method, params) => {
       const followUpQueue = queueStub();
       const suite = buildSuite({ followUpQueue });
       suite.handlers.register();
-      await expect(getHandler(suite.rpc, method)(params)).rejects.toBeInstanceOf(ZodError);
+      await expect(
+        getHandler(suite.rpc, method)(params),
+      ).rejects.toBeInstanceOf(ZodError);
       expect(followUpQueue.list).not.toHaveBeenCalled();
       expect(followUpQueue.withdraw).not.toHaveBeenCalled();
       expect(followUpQueue.steer).not.toHaveBeenCalled();
@@ -1032,27 +1144,51 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
       suite.handlers.register();
 
       await expect(
-        getHandler(suite.rpc, 'chat:queued-list')({ sessionId: SESSION_UUID, tabId: TAB_UUID }),
-      ).resolves.toEqual({ items: [{ clientMessageId: ITEM_UUID, content: 'next' }] });
-      await expect(getHandler(suite.rpc, 'chat:queued-withdraw')(item)).resolves.toEqual({
+        getHandler(
+          suite.rpc,
+          'chat:queued-list',
+        )({ sessionId: SESSION_UUID, tabId: TAB_UUID }),
+      ).resolves.toEqual({
+        items: [{ clientMessageId: ITEM_UUID, content: 'next' }],
+      });
+      await expect(
+        getHandler(suite.rpc, 'chat:queued-withdraw')(item),
+      ).resolves.toEqual({
         withdrawn: true,
       });
-      await expect(getHandler(suite.rpc, 'chat:queued-steer')(item)).resolves.toEqual({ ok: true });
+      await expect(
+        getHandler(suite.rpc, 'chat:queued-steer')(item),
+      ).resolves.toEqual({ ok: true });
       expect(followUpQueue.list).toHaveBeenCalledWith(SESSION_UUID, TAB_UUID);
-      expect(followUpQueue.withdraw).toHaveBeenCalledWith(SESSION_UUID, TAB_UUID, ITEM_UUID);
-      expect(followUpQueue.steer).toHaveBeenCalledWith(SESSION_UUID, TAB_UUID, ITEM_UUID);
+      expect(followUpQueue.withdraw).toHaveBeenCalledWith(
+        SESSION_UUID,
+        TAB_UUID,
+        ITEM_UUID,
+      );
+      expect(followUpQueue.steer).toHaveBeenCalledWith(
+        SESSION_UUID,
+        TAB_UUID,
+        ITEM_UUID,
+      );
     });
 
     it('answers empty / false / UNSUPPORTED without a coordinator', async () => {
       const suite = buildSuite();
       suite.handlers.register();
       await expect(
-        getHandler(suite.rpc, 'chat:queued-list')({ sessionId: SESSION_UUID, tabId: TAB_UUID }),
+        getHandler(
+          suite.rpc,
+          'chat:queued-list',
+        )({ sessionId: SESSION_UUID, tabId: TAB_UUID }),
       ).resolves.toEqual({ items: [] });
-      await expect(getHandler(suite.rpc, 'chat:queued-withdraw')(item)).resolves.toEqual({
+      await expect(
+        getHandler(suite.rpc, 'chat:queued-withdraw')(item),
+      ).resolves.toEqual({
         withdrawn: false,
       });
-      await expect(getHandler(suite.rpc, 'chat:queued-steer')(item)).resolves.toEqual({
+      await expect(
+        getHandler(suite.rpc, 'chat:queued-steer')(item),
+      ).resolves.toEqual({
         ok: false,
         code: 'UNSUPPORTED',
       });
@@ -1060,12 +1196,17 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
 
     it('surfaces an ownership refusal as a user error without Sentry', async () => {
       const followUpQueue = queueStub();
-      const refusal = new RpcUserError('This conversation is not open in this tab.', 'SESSION_NOT_FOUND');
+      const refusal = new RpcUserError(
+        'This conversation is not open in this tab.',
+        'SESSION_NOT_FOUND',
+      );
       followUpQueue.withdraw.mockRejectedValueOnce(refusal);
       const suite = buildSuite({ followUpQueue });
       suite.handlers.register();
 
-      await expect(getHandler(suite.rpc, 'chat:queued-withdraw')(item)).rejects.toBe(refusal);
+      await expect(
+        getHandler(suite.rpc, 'chat:queued-withdraw')(item),
+      ).rejects.toBe(refusal);
       expect(suite.sentry.captureException).not.toHaveBeenCalled();
     });
   });

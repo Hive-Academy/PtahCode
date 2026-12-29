@@ -45,6 +45,10 @@ function handler() {
       ensureSessionActiveForRewind,
       gateSessionAccount: jest.fn().mockResolvedValue(undefined),
     },
+    // An ordinary session: the required ownership guard admits it.
+    botOwnershipGuard: {
+      assertNotBotOwned: jest.fn().mockResolvedValue(undefined),
+    },
     logger: { debug: jest.fn(), info: jest.fn(), error: jest.fn() },
     sentryService: { captureException: jest.fn() },
   }) as SessionRpcHandlers;

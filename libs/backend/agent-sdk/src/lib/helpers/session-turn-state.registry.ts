@@ -349,7 +349,23 @@ export class SessionTurnStateRegistry {
     string,
     { revision: number; nextTurnSeq: number }
   >();
+  /**
+   * Registry-wide sequence of real turn ends (`settleTurn`, `forceIdle`) and,
+   * per session id, the value at its last one. Kept across `clear` and moved by
+   * `rekey`, bounded like the revision floors. A level snapshot that re-commits
+   * a terminal phase does not advance it.
+   */
+  private turnEndCounter = 0;
+  private readonly turnEnds = new Map<string, number>();
   private readonly generatingListeners = new Set<() => void>();
+
+  /**
+   * Sequence of the last real turn end of `sessionId` (0 when none is known).
+   * Grows only when a turn ends, never when a snapshot re-commits a phase.
+   */
+  turnEndSequence(sessionId: string): number {
+    return this.turnEnds.get(sessionId) ?? 0;
+  }
 
   /**
    * Every record currently `generating`, with the time it entered that phase.
@@ -493,6 +509,7 @@ export class SessionTurnStateRegistry {
     record.failure = null;
     record.generatingEmitted = false;
     record.turnOpen = false;
+    this.noteTurnEnd(sessionId);
 
     const state = this.commit(sessionId, record, {
       phase,
@@ -569,6 +586,7 @@ export class SessionTurnStateRegistry {
     record.failure = null;
     record.generatingEmitted = false;
     record.turnOpen = false;
+    this.noteTurnEnd(sessionId);
     const state = this.commit(sessionId, record, {
       phase: 'idle',
       backgroundTasks: [],
@@ -680,6 +698,14 @@ export class SessionTurnStateRegistry {
     }
     if (baseline > 0 || nextTurnSeq > 1) {
       this.noteFloor(realId, baseline, nextTurnSeq);
+    }
+    const turnEnd = Math.max(
+      this.turnEnds.get(placeholderId) ?? 0,
+      this.turnEnds.get(realId) ?? 0,
+    );
+    this.turnEnds.delete(placeholderId);
+    if (turnEnd > 0) {
+      this.storeTurnEnd(realId, turnEnd);
     }
   }
 
@@ -810,6 +836,21 @@ export class SessionTurnStateRegistry {
     record.state = next;
     this.noteFloor(sessionId, next.revision, record.nextTurnSeq);
     return next;
+  }
+
+  private noteTurnEnd(sessionId: string): void {
+    this.turnEndCounter += 1;
+    this.storeTurnEnd(sessionId, this.turnEndCounter);
+  }
+
+  /** Same recency and bound as `noteFloor`. */
+  private storeTurnEnd(sessionId: string, sequence: number): void {
+    this.turnEnds.delete(sessionId);
+    if (this.turnEnds.size >= REVISION_FLOOR_MAP_LIMIT) {
+      const oldest = this.turnEnds.keys().next().value;
+      if (oldest !== undefined) this.turnEnds.delete(oldest);
+    }
+    this.turnEnds.set(sessionId, sequence);
   }
 
   /**

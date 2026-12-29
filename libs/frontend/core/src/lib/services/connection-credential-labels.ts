@@ -45,16 +45,13 @@ type StaticLabels = Omit<
   ) => string | null;
 };
 
+/**
+ * The one key-state subtitle a drawer may fall back to. The native state
+ * matrix names every other key state (absent, unreadable, inactive, active
+ * outside Ptah), so a fallback for them would repeat or contradict it.
+ */
 const API_KEY_SUBTITLES: Partial<Record<CredentialKeyState, string>> = {
   stored: 'Key saved on this machine',
-  none: 'API key · No key saved',
-  unreadable: 'API key · Saved key unreadable',
-};
-
-const CODEX_API_KEY_SUBTITLES: Partial<Record<CredentialKeyState, string>> = {
-  ...API_KEY_SUBTITLES,
-  'not-active': 'API key · Not active',
-  'active-unsaved': 'API key · Active in Codex, not saved in Ptah',
 };
 
 function connectionNames(id: keyof typeof CONNECTION_DISPLAY_NAMES) {
@@ -99,7 +96,7 @@ const LABELS: Readonly<Record<string, StaticLabels>> = {
     badge: 'API key',
     cardSubtitle: 'API key · pay-as-you-go',
     drawerSubtitle: ({ keyState }) =>
-      (keyState && CODEX_API_KEY_SUBTITLES[keyState]) ?? null,
+      (keyState && API_KEY_SUBTITLES[keyState]) ?? null,
     authMode: 'OpenAI API key',
     overviewCredential: () => null,
     billing: "OpenAI bills this key's usage.",

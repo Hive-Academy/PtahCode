@@ -1,0 +1,1878 @@
+import 'reflect-metadata';
+import {
+  BOT_HOST_DENIED_TOOLS,
+  SessionTurnStateRegistry,
+  type BotTurnDispatchListener,
+  type SessionEndCause,
+  type SessionIdResolvedPayload,
+} from '@ptah-extension/agent-sdk';
+import type { BotHostEvent } from '@ptah-extension/bots';
+import type { SessionId, SessionTurnState } from '@ptah-extension/shared';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import { createMockModelSettings } from '../../test-utils/mock-settings';
+import type { TurnStateListener } from '../chat/streaming/chat-stream-broadcaster.service';
+import {
+  BotSessionHostAdapter,
+  type BotSessionHostDependencies,
+} from './bot-session-host.adapter';
+
+function createHarness(overrides: Partial<BotSessionHostDependencies> = {}) {
+  let idResolvedCb: ((payload: SessionIdResolvedPayload) => void) | undefined;
+  let sessionEndCb:
+    | ((payload: {
+        sessionId: string;
+        workspaceRoot: string;
+        cause: SessionEndCause;
+      }) => void)
+    | undefined;
+  let turnStateCb: TurnStateListener | undefined;
+  let generatingChangeCb: (() => void) | undefined;
+  let dispatchCb: BotTurnDispatchListener | undefined;
+  let generatingList: Array<{ sessionId: string; since: number }> = [];
+  const turnStates = new Map<string, SessionTurnState>();
+  // Models the registry's turn-end sequence: a real turn end advances it, a
+  // snapshot re-commit (`recommit`) does not.
+  let turnEndCounter = 0;
+  const turnEnds = new Map<string, number>();
+  const noteTurnEnd = (id: string) => {
+    turnEndCounter += 1;
+    turnEnds.set(id, turnEndCounter);
+  };
+
+  const deps: BotSessionHostDependencies = {
+    logger: createMockLogger(),
+    chatSession: {
+      startBotSession: jest.fn().mockResolvedValue({ success: true }),
+      continueBotSession: jest.fn().mockResolvedValue({ success: true }),
+    },
+    sdkAdapter: {
+      isSessionActive: jest.fn().mockReturnValue(true),
+      interruptSession: jest.fn().mockResolvedValue(undefined),
+      interruptCurrentTurn: jest.fn().mockResolvedValue(true),
+    },
+    activeProvider: {
+      resolveActiveAuthForPath: jest.fn(() => ({
+        authMethod: 'apiKey' as const,
+        providerId: 'anthropic',
+      })),
+    },
+    workspaceProviderProfileResolver: {
+      resolveStoredModel: jest.fn((_ws, model) => model || 'default'),
+      resolveProviderProfileForWorkspace: jest.fn().mockResolvedValue({
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+      } as never),
+    },
+    modelSettings: (() => {
+      const s = createMockModelSettings();
+      s.selectedModel.get.mockReturnValue('claude-sonnet-4-5');
+      return s;
+    })(),
+    catalog: {
+      read: jest.fn().mockResolvedValue({
+        status: 'available',
+        mainProviders: [],
+        lanes: [],
+        skills: [{ id: 'code-review' }],
+        toolIds: [],
+        diagnostics: [],
+      }),
+    },
+    streamBroadcaster: {
+      onTurnState: jest.fn((cb) => {
+        turnStateCb = cb;
+        return () => {
+          turnStateCb = undefined;
+        };
+      }),
+    },
+    sessionIdResolvedEvents: {
+      register: jest.fn((cb) => {
+        idResolvedCb = cb;
+        return () => {
+          idResolvedCb = undefined;
+        };
+      }),
+    },
+    sessionEndEvents: {
+      register: jest.fn((cb) => {
+        sessionEndCb = cb;
+        return () => {
+          sessionEndCb = undefined;
+        };
+      }),
+    },
+    turnStateRegistry: {
+      get: jest.fn((id: string) => turnStates.get(id)),
+      generatingSessions: jest.fn(() => generatingList),
+      turnEndSequence: jest.fn((id: string) => turnEnds.get(id) ?? 0),
+      onGeneratingChange: jest.fn((cb) => {
+        generatingChangeCb = cb;
+        return () => {
+          generatingChangeCb = undefined;
+        };
+      }),
+    },
+    sessionLifecycle: {
+      find: jest.fn().mockReturnValue(undefined),
+      onBotTurnDispatched: jest.fn((cb: BotTurnDispatchListener) => {
+        dispatchCb = cb;
+        return () => {
+          dispatchCb = undefined;
+        };
+      }),
+    },
+    contextUsagePort: {
+      getLast: jest.fn().mockReturnValue({
+        totalTokens: 1500,
+        maxTokens: 2000,
+        source: 'sdk-getContextUsage',
+      }),
+    },
+    historyRouter: {
+      readSessionHistory: jest.fn().mockResolvedValue({
+        events: [
+          {
+            id: 'e1',
+            eventType: 'message_start',
+            role: 'assistant',
+            messageId: 'm1',
+            timestamp: 1,
+            source: 'history',
+          },
+          {
+            id: 'e2',
+            eventType: 'text_delta',
+            messageId: 'm1',
+            blockIndex: 0,
+            delta: 'Full summary ',
+            timestamp: 2,
+            source: 'history',
+          },
+          {
+            id: 'e3',
+            eventType: 'text_delta',
+            messageId: 'm1',
+            blockIndex: 0,
+            delta: 'across chunks.',
+            timestamp: 3,
+            source: 'history',
+          },
+        ],
+        stats: null,
+      }),
+    },
+    ...overrides,
+  };
+
+  return {
+    adapter: new BotSessionHostAdapter(deps),
+    deps,
+    emitIdResolved: (tabId: string, realSessionId: string) =>
+      idResolvedCb?.({
+        tabId,
+        realSessionId,
+        isNewSession: true,
+        timestamp: 1,
+      }),
+    emitSessionEnd: (sessionId: string, cause: SessionEndCause = 'user-stop') =>
+      sessionEndCb?.({ sessionId, workspaceRoot: '/ws', cause }),
+    emitTurnState: (
+      tabId: string,
+      sessionId: string | undefined,
+      state: SessionTurnState,
+      options: { recommit?: boolean } = {},
+    ) => {
+      turnStates.set(sessionId ?? tabId, state);
+      if (state.phase !== 'generating' && !options.recommit) {
+        noteTurnEnd(sessionId ?? tabId);
+      }
+      turnStateCb?.({
+        tabId,
+        sessionId,
+        event: {
+          ...state,
+          id: 'ts-1',
+          eventType: 'turn_state',
+          messageId: `turn-state-${sessionId ?? tabId}`,
+          source: 'stream',
+        },
+      });
+    },
+    /** The stream hands an admitted bot turn of `botRunId` to the SDK. */
+    emitDispatch: (
+      sessionId: string,
+      botRunId: string,
+      realSessionId: string | null = sessionId,
+      tabId = 'tab-1',
+      previousEndPending = false,
+    ) =>
+      dispatchCb?.({
+        sessionId,
+        tabId,
+        realSessionId,
+        botRunId,
+        previousEndPending,
+      }),
+    seedTurnState: (sessionId: string, state: SessionTurnState) => {
+      turnStates.set(sessionId, state);
+    },
+    clearTurnState: (sessionId: string) => {
+      turnStates.delete(sessionId);
+    },
+    setGenerating: (
+      ids: string[],
+      settled?: { id: string; state: SessionTurnState },
+    ) => {
+      if (settled) {
+        turnStates.set(settled.id, settled.state);
+        noteTurnEnd(settled.id);
+      }
+      generatingList = ids.map((sessionId) => ({ sessionId, since: 100 }));
+      generatingChangeCb?.();
+    },
+  };
+}
+
+describe('BotSessionHostAdapter', () => {
+  it('resolves default runtime on claude-sdk provider with hostDeny', async () => {
+    const { adapter } = createHarness();
+    const res = await adapter.resolve({
+      botId: 'bot-1',
+      workspaceRoot: '/ws',
+      runtime: { kind: 'default' },
+      skills: [],
+    });
+
+    expect(res).toEqual({
+      ok: true,
+      runtime: 'claude-sdk',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      hostDeny: [...BOT_HOST_DENIED_TOOLS],
+    });
+  });
+
+  it('refuses lane runtimes and mismatched main providers with visible reasons', async () => {
+    const { adapter } = createHarness();
+
+    const laneRes = await adapter.resolve({
+      botId: 'bot-1',
+      workspaceRoot: '/ws',
+      runtime: { kind: 'lane', target: { kind: 'system', cli: 'codex' } },
+      skills: [],
+    });
+    expect(laneRes).toEqual({
+      ok: false,
+      code: 'BOT_RUNTIME_UNSUPPORTED',
+      reason: expect.stringMatching(/lane/i),
+    });
+
+    const mismatchRes = await adapter.resolve({
+      botId: 'bot-1',
+      workspaceRoot: '/ws',
+      runtime: {
+        kind: 'main',
+        providerId: 'zai',
+        model: 'glm-4.7',
+      },
+      skills: [],
+    });
+    expect(mismatchRes).toEqual({
+      ok: false,
+      code: 'BOT_RUNTIME_UNSUPPORTED',
+      reason: expect.stringContaining('zai'),
+    });
+
+    const codexWorkspace = createHarness({
+      activeProvider: {
+        resolveActiveAuthForPath: jest.fn(() => ({
+          authMethod: 'apiKey' as const,
+          providerId: 'openai-codex',
+        })),
+      },
+    });
+    const nonSdkRes = await codexWorkspace.adapter.resolve({
+      botId: 'bot-1',
+      workspaceRoot: '/ws',
+      runtime: { kind: 'default' },
+      skills: [],
+    });
+    expect(nonSdkRes).toEqual({
+      ok: false,
+      code: 'BOT_RUNTIME_UNSUPPORTED',
+      reason: expect.stringContaining('claude-sdk'),
+    });
+  });
+
+  it('refuses missing skills or unavailable models with BOT_RESOURCE_MISSING', async () => {
+    const { adapter } = createHarness({
+      catalog: {
+        read: jest.fn().mockResolvedValue({
+          status: 'available',
+          mainProviders: [],
+          lanes: [],
+          skills: [],
+          toolIds: [],
+          diagnostics: [
+            {
+              code: 'SKILL_UNRESOLVED',
+              field: 'skills',
+              message: 'Selected skill is unavailable.',
+              severity: 'warning',
+            },
+          ],
+        }),
+      },
+    });
+
+    const res = await adapter.resolve({
+      botId: 'bot-1',
+      workspaceRoot: '/ws',
+      runtime: { kind: 'default' },
+      skills: [{ id: 'missing-skill' }],
+    });
+    expect(res).toEqual({
+      ok: false,
+      code: 'BOT_RESOURCE_MISSING',
+      reason: 'Selected skill is unavailable.',
+    });
+  });
+
+  it('uses interruptCurrentTurn for interruptTurn (never endSession/interruptSession) and interruptSession for retireForRevision/end', async () => {
+    const { adapter, deps } = createHarness();
+
+    await expect(adapter.interruptTurn('sdk-1')).resolves.toBe(true);
+    expect(deps.sdkAdapter.interruptCurrentTurn).toHaveBeenCalledWith(
+      'sdk-1' as SessionId,
+      'user-stop',
+    );
+    expect(deps.sdkAdapter.interruptSession).not.toHaveBeenCalled();
+
+    await adapter.retireForRevision('tab-1', 'sdk-1');
+    expect(deps.sdkAdapter.interruptSession).toHaveBeenCalledWith(
+      'sdk-1' as SessionId,
+      'config-reinit',
+    );
+
+    await adapter.end('sdk-1');
+    expect(deps.sdkAdapter.interruptSession).toHaveBeenCalledWith(
+      'sdk-1' as SessionId,
+      'parent-stop',
+    );
+  });
+
+  it('emits session-bound, turn-settled (completed/failed/aborted), and session-ended events without duplicates', () => {
+    const h = createHarness();
+    const events: BotHostEvent[] = [];
+    const unsub = h.adapter.subscribe((e) => events.push(e));
+
+    h.emitIdResolved('tab-1', 'sdk-1');
+    h.emitTurnState('tab-1', 'sdk-1', {
+      phase: 'idle',
+      revision: 2,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'completed',
+      timestamp: 10,
+    });
+    // Duplicate revision via generating change should not re-emit.
+    h.setGenerating(['sdk-1']);
+    h.setGenerating([], {
+      id: 'sdk-1',
+      state: {
+        phase: 'idle',
+        revision: 2,
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: 'completed',
+        timestamp: 10,
+      },
+    });
+    // Failed turn with prompt_too_long
+    h.emitTurnState('tab-1', 'sdk-1', {
+      phase: 'failed',
+      revision: 3,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'prompt_too_long',
+      error: 'invalid_request',
+      timestamp: 20,
+    });
+    // Aborted turn via generating registry alone
+    h.setGenerating(['sdk-2']);
+    h.setGenerating([], {
+      id: 'sdk-2',
+      state: {
+        phase: 'idle',
+        revision: 4,
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: 'aborted_streaming',
+        stopCause: 'user-stop',
+        timestamp: 30,
+      },
+    });
+    h.emitSessionEnd('sdk-1', 'stream-exit');
+    unsub();
+
+    expect(events).toEqual([
+      { type: 'session-bound', tabId: 'tab-1', sessionId: 'sdk-1' },
+      {
+        type: 'turn-settled',
+        tabId: 'tab-1',
+        sessionId: 'sdk-1',
+        outcome: 'completed',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        tabId: 'tab-1',
+        sessionId: 'sdk-1',
+        outcome: 'failed',
+        errorCode: 'PROVIDER_SESSION_RUNTIME_FAILED',
+        error: 'invalid_request',
+        promptTooLong: true,
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        sessionId: 'sdk-2',
+        outcome: 'stopped',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'session-ended',
+        sessionId: 'sdk-1',
+        reason: 'stream-exit',
+        errorCode: 'SESSION_ENDED',
+      },
+    ]);
+  });
+
+  it('classifies aborted_tools without stopCause as interrupted across both event sources while preserving user-stop, completed, and failed outcomes', () => {
+    const h = createHarness();
+    const events: BotHostEvent[] = [];
+    const unsub = h.adapter.subscribe((e) => events.push(e));
+
+    // 1) streamBroadcaster.onTurnState: aborted_tools without stopCause -> interrupted
+    h.emitTurnState('tab-1', 'sdk-stream-abort', {
+      phase: 'idle',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'aborted_tools',
+      timestamp: 10,
+    });
+
+    // 2) turnStateRegistry.onGeneratingChange: aborted_tools without stopCause -> interrupted
+    h.setGenerating(['sdk-reg-abort']);
+    h.setGenerating([], {
+      id: 'sdk-reg-abort',
+      state: {
+        phase: 'idle',
+        revision: 1,
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: 'aborted_tools',
+        timestamp: 20,
+      },
+    });
+
+    // 3) streamBroadcaster.onTurnState: aborted_tools with user-stop -> stopped
+    h.emitTurnState('tab-2', 'sdk-stream-stop', {
+      phase: 'idle',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'aborted_tools',
+      stopCause: 'user-stop',
+      timestamp: 30,
+    });
+
+    // 4) turnStateRegistry.onGeneratingChange: aborted_tools with user-stop -> stopped
+    h.setGenerating(['sdk-reg-stop']);
+    h.setGenerating([], {
+      id: 'sdk-reg-stop',
+      state: {
+        phase: 'idle',
+        revision: 1,
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: 'aborted_tools',
+        stopCause: 'user-stop',
+        timestamp: 40,
+      },
+    });
+
+    // 5) Normal completion stays completed
+    h.emitTurnState('tab-3', 'sdk-completed', {
+      phase: 'idle',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'completed',
+      timestamp: 50,
+    });
+
+    // 6) Failed phase stays failed (even if stopCause or aborted_tools is present)
+    h.emitTurnState('tab-4', 'sdk-failed', {
+      phase: 'failed',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'aborted_tools',
+      stopCause: 'user-stop',
+      error: 'server_error',
+      timestamp: 60,
+    });
+
+    unsub();
+
+    expect(events).toEqual([
+      {
+        type: 'turn-settled',
+        tabId: 'tab-1',
+        sessionId: 'sdk-stream-abort',
+        outcome: 'interrupted',
+        errorCode: 'SESSION_ENDED',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        sessionId: 'sdk-reg-abort',
+        outcome: 'interrupted',
+        errorCode: 'SESSION_ENDED',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        tabId: 'tab-2',
+        sessionId: 'sdk-stream-stop',
+        outcome: 'stopped',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        sessionId: 'sdk-reg-stop',
+        outcome: 'stopped',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        tabId: 'tab-3',
+        sessionId: 'sdk-completed',
+        outcome: 'completed',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+      {
+        type: 'turn-settled',
+        tabId: 'tab-4',
+        sessionId: 'sdk-failed',
+        outcome: 'failed',
+        errorCode: 'PROVIDER_SESSION_RUNTIME_FAILED',
+        error: 'server_error',
+        contextUsage: { usedTokens: 1500, limitTokens: 2000 },
+      },
+    ]);
+  });
+
+  it('summarizes by sending a prompt, waiting for turn settlement, and reading full text from history', async () => {
+    const h = createHarness();
+    (h.deps.chatSession.continueBotSession as jest.Mock).mockImplementation(
+      async () => {
+        queueMicrotask(() => {
+          h.emitDispatch('sdk-1', 'run-summary-1');
+          h.emitTurnState('tab-1', 'sdk-1', {
+            phase: 'generating',
+            revision: 4,
+            backgroundTasks: [],
+            sessionCrons: [],
+            terminalReason: null,
+            timestamp: 40,
+          });
+          h.emitTurnState('tab-1', 'sdk-1', {
+            phase: 'idle',
+            revision: 5,
+            backgroundTasks: [],
+            sessionCrons: [],
+            terminalReason: 'completed',
+            lastAssistantMessage: 'Truncated',
+            timestamp: 50,
+          });
+        });
+        return { success: true };
+      },
+    );
+
+    const res = await h.adapter.summarize({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-summary-1',
+      prompt: 'Summarize state',
+      systemPrompt: 'sys',
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'deny',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+          noTools: true,
+        },
+      },
+      maxChars: 8000,
+      timeoutMs: 5000,
+    });
+
+    expect(h.deps.chatSession.continueBotSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientMessageId: 'run-summary-1',
+        botRunId: 'run-summary-1',
+        permissionLevel: 'ask',
+        noTools: true,
+      }),
+    );
+    expect(res).toEqual({
+      ok: true,
+      text: 'Full summary across chunks.',
+    });
+  });
+
+  it('refuses summarize unless policy mode is deny with noTools=true, and maps effort strictly at the SDK boundary', async () => {
+    const h = createHarness();
+
+    const nonDeny = await h.adapter.summarize({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-summary-bad',
+      prompt: 'Summarize state',
+      systemPrompt: 'sys',
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+      maxChars: 8000,
+      timeoutMs: 5000,
+    });
+    expect(nonDeny).toEqual({
+      ok: false,
+      code: 'BOT_POLICY_UNAVAILABLE',
+      reason: 'Rollover summary requires a tool-free deny policy.',
+    });
+    expect(h.deps.chatSession.continueBotSession).not.toHaveBeenCalled();
+
+    const denyWithoutNoTools = await h.adapter.summarize({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-summary-missing-notools',
+      prompt: 'Summarize state',
+      systemPrompt: 'sys',
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'deny',
+          initialLevel: 'ask',
+          allow: [],
+          deny: ['Read'],
+          hostDeny: [],
+        },
+      },
+      maxChars: 8000,
+      timeoutMs: 5000,
+    });
+    expect(denyWithoutNoTools).toEqual({
+      ok: false,
+      code: 'BOT_POLICY_UNAVAILABLE',
+      reason: 'Rollover summary requires a tool-free deny policy.',
+    });
+    expect(h.deps.chatSession.continueBotSession).not.toHaveBeenCalled();
+
+    const badStartEffort = await h.adapter.start({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      workspaceRoot: '/ws',
+      runId: 'run-1',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        effort: 'ultra',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+    });
+    expect(badStartEffort).toEqual({
+      started: false,
+      code: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      reason: 'Unsupported effort level for claude-sdk.',
+      confirmedNotDelivered: true,
+    });
+
+    const badSendEffort = await h.adapter.send({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-2',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        effort: 'turbo',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'ask',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+        },
+      },
+    });
+    expect(badSendEffort).toEqual({
+      sent: false,
+      code: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      reason: 'Unsupported effort level for claude-sdk.',
+      confirmedNotDelivered: true,
+    });
+
+    const badSummaryEffort = await h.adapter.summarize({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-summary-2',
+      prompt: 'Summarize state',
+      systemPrompt: 'sys',
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        effort: 'turbo',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'deny',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+          noTools: true,
+        },
+      },
+      maxChars: 8000,
+      timeoutMs: 5000,
+    });
+    expect(badSummaryEffort).toEqual({
+      ok: false,
+      code: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+      reason: 'Unsupported effort level for claude-sdk.',
+    });
+  });
+
+  it('forwards retirementId on config-reinit session-ended and retires unbound sessions by tabId', async () => {
+    const h = createHarness();
+    const events: BotHostEvent[] = [];
+    const unsub = h.adapter.subscribe((e) => events.push(e));
+
+    await h.adapter.retireForRevision('tab-1', 'sdk-1', 'ret-42');
+    h.emitSessionEnd('sdk-1', 'config-reinit');
+    // Unrelated stream-exit must not reuse an already-consumed or stale retirementId.
+    h.emitSessionEnd('sdk-1', 'stream-exit');
+    unsub();
+
+    expect(events).toEqual([
+      {
+        type: 'session-ended',
+        sessionId: 'sdk-1',
+        reason: 'config-reinit',
+        errorCode: 'SESSION_ENDED',
+        retirementId: 'ret-42',
+      },
+      {
+        type: 'session-ended',
+        sessionId: 'sdk-1',
+        reason: 'stream-exit',
+        errorCode: 'SESSION_ENDED',
+      },
+    ]);
+
+    await expect(h.adapter.retireUnboundSession('tab-unbound')).resolves.toBe(
+      true,
+    );
+    expect(h.deps.sdkAdapter.interruptSession).toHaveBeenCalledWith(
+      'tab-unbound' as SessionId,
+      'user-stop',
+    );
+
+    (h.deps.sdkAdapter.isSessionActive as jest.Mock).mockReturnValueOnce(false);
+    await expect(h.adapter.retireUnboundSession('tab-missing')).resolves.toBe(
+      false,
+    );
+  });
+
+  it('sanitizes raw exception messages containing local paths and logs timeout cleanup failures', async () => {
+    const secretPath = '/Users/alice/private/secret-workspace/auth.json';
+    const h = createHarness({
+      activeProvider: {
+        resolveActiveAuthForPath: jest.fn(() => {
+          throw new Error(`EACCES reading ${secretPath}`);
+        }),
+      },
+    });
+
+    const resolved = await h.adapter.resolve({
+      botId: 'bot-1',
+      workspaceRoot: '/ws',
+      runtime: { kind: 'default' },
+      skills: [],
+    });
+    expect(resolved.ok).toBe(false);
+    if (!resolved.ok) {
+      expect(resolved.reason).not.toContain(secretPath);
+    }
+
+    (h.deps.chatSession.continueBotSession as jest.Mock).mockRejectedValueOnce(
+      new Error(`ENOENT ${secretPath}`),
+    );
+    const summaryErr = await h.adapter.summarize({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-sum-err',
+      prompt: 'Summarize state',
+      systemPrompt: 'sys',
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'deny',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+          noTools: true,
+        },
+      },
+      maxChars: 8000,
+      timeoutMs: 5000,
+    });
+    expect(summaryErr).toEqual({
+      ok: false,
+      code: 'PROVIDER_SESSION_RUNTIME_FAILED',
+      reason: 'Provider session failed.',
+    });
+    expect(h.deps.logger.warn).toHaveBeenCalled();
+
+    // Timeout cleanup logs a sanitized diagnostic on interruptTurn rejection.
+    (h.deps.chatSession.continueBotSession as jest.Mock).mockResolvedValueOnce({
+      success: true,
+    });
+    (h.deps.sdkAdapter.interruptCurrentTurn as jest.Mock).mockRejectedValueOnce(
+      new Error(`Interrupt failed at ${secretPath}`),
+    );
+    const timedOut = await h.adapter.summarize({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-sum-timeout',
+      prompt: 'Summarize state',
+      systemPrompt: 'sys',
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'deny',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+          noTools: true,
+        },
+      },
+      maxChars: 8000,
+      timeoutMs: 5,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(timedOut).toEqual({
+      ok: false,
+      code: 'SEND_TIMEOUT',
+      reason: 'Rollover summary timed out.',
+    });
+    expect(h.deps.logger.warn).toHaveBeenCalledWith(
+      '[BotSessionHostAdapter] Rollover summary timeout interrupt failed',
+      expect.objectContaining({
+        sessionId: 'sdk-1',
+        errorKind: 'Error',
+      }),
+    );
+
+    // M1: delayed preparation cancelled via interruptTurn marks isCancelled=true and timeout retires on false interrupt.
+    let resolveDelayedPrep!: (res: { success: true }) => void;
+    let capturedIsCancelled: (() => boolean) | undefined;
+    (h.deps.chatSession.continueBotSession as jest.Mock).mockImplementationOnce(
+      (params: { isCancelled?: () => boolean }) => {
+        capturedIsCancelled = params.isCancelled;
+        return new Promise<{ success: true }>((resolve) => {
+          resolveDelayedPrep = resolve;
+        });
+      },
+    );
+    (h.deps.sdkAdapter.interruptCurrentTurn as jest.Mock).mockResolvedValueOnce(
+      false,
+    );
+
+    const delayedSummaryPromise = h.adapter.summarize({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-sum-delayed',
+      prompt: 'Summarize state',
+      systemPrompt: 'sys',
+      config: {
+        schemaVersion: 1,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        skills: [],
+        memoryScope: { kind: 'private' },
+        policy: {
+          mode: 'deny',
+          initialLevel: 'ask',
+          allow: [],
+          deny: [],
+          hostDeny: [],
+          noTools: true,
+        },
+      },
+      maxChars: 8000,
+      timeoutMs: 15,
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(capturedIsCancelled?.()).toBe(false);
+    await h.adapter.interruptTurn('sdk-1');
+    expect(capturedIsCancelled?.()).toBe(true);
+
+    const delayedRes = await delayedSummaryPromise;
+    expect(delayedRes).toEqual({
+      ok: false,
+      code: 'SEND_TIMEOUT',
+      reason: 'Rollover summary timed out.',
+    });
+    expect(h.deps.sdkAdapter.interruptSession).toHaveBeenCalledWith(
+      'sdk-1' as SessionId,
+      'parent-stop',
+    );
+    resolveDelayedPrep({ success: true });
+    await new Promise((r) => setTimeout(r, 5));
+  });
+
+  it('probes process liveness and rollover owner liveness', async () => {
+    const probeTimes = new Map<number, number | null>([[999_991, 1000]]);
+    const h = createHarness({
+      processStartTimeProbe: {
+        supported: true,
+        toleranceMs: 2_000,
+        probe: jest.fn(async () => probeTimes),
+      },
+      runRepository: {
+        listActiveRollovers: jest.fn(() => [
+          {
+            id: 'conv-live',
+            botId: 'bot-1',
+            workspaceRoot: '/ws',
+            rolloverToken: 'tok-live',
+            rolloverStartedAt: 100,
+            rolloverOwnerPid: process.pid,
+            rolloverOwnerStartedAt: h.adapter.hostIdentity().startedAt,
+            lastRolloverFailure: null,
+            createdAt: 100,
+            updatedAt: 100,
+          },
+          {
+            id: 'conv-stale',
+            botId: 'bot-1',
+            workspaceRoot: '/ws',
+            rolloverToken: 'tok-stale',
+            rolloverStartedAt: 100,
+            rolloverOwnerPid: 999_999_999,
+            rolloverOwnerStartedAt: 100,
+            lastRolloverFailure: null,
+            createdAt: 100,
+            updatedAt: 100,
+          },
+        ]),
+      },
+    });
+
+    const id = h.adapter.hostIdentity();
+    await expect(h.adapter.isProcessAlive(id.pid, id.startedAt)).resolves.toBe(
+      true,
+    );
+    await expect(h.adapter.isProcessAlive(id.pid, 1)).resolves.toBe(false);
+    await expect(h.adapter.isProcessAlive(999_999_999, 100)).resolves.toBe(
+      false,
+    );
+
+    await expect(
+      h.adapter.isRolloverOwnerAlive('conv-live', 'tok-live'),
+    ).resolves.toBe(true);
+    await expect(
+      h.adapter.isRolloverOwnerAlive('conv-stale', 'tok-stale'),
+    ).resolves.toBe(false);
+    await expect(
+      h.adapter.isRolloverOwnerAlive('conv-live', 'wrong-tok'),
+    ).resolves.toBe(false);
+  });
+
+  it('maps contextUsage and isTurnActive accurately', () => {
+    const h = createHarness();
+    expect(h.adapter.contextUsage('sdk-1')).toEqual({
+      usedTokens: 1500,
+      limitTokens: 2000,
+    });
+
+    expect(h.adapter.isTurnActive('sdk-1')).toBe(false);
+    h.emitTurnState('tab-1', 'sdk-1', {
+      phase: 'generating',
+      revision: 1,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: null,
+      timestamp: 10,
+    });
+    expect(h.adapter.isTurnActive('sdk-1')).toBe(true);
+    expect(h.adapter.hostIdentity()).toEqual({
+      pid: process.pid,
+      startedAt: expect.any(Number),
+    });
+  });
+
+  it('CR-5076076230: propagates AbortSignal to startBotSession and continueBotSession and short-circuits when already aborted', async () => {
+    const h = createHarness();
+    const aborted = new AbortController();
+    aborted.abort();
+
+    const baseConfig = {
+      schemaVersion: 1 as const,
+      runtime: 'claude-sdk' as const,
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      skills: [],
+      memoryScope: { kind: 'private' as const },
+      policy: {
+        mode: 'ask' as const,
+        initialLevel: 'ask' as const,
+        allow: [],
+        deny: [],
+        hostDeny: [],
+      },
+    };
+
+    const preAbortedStart = await h.adapter.start({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      workspaceRoot: '/ws',
+      runId: 'run-1',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+      signal: aborted.signal,
+    });
+    expect(preAbortedStart).toEqual({
+      started: false,
+      code: 'SESSION_ENDED',
+      reason: 'Bot session ended.',
+      confirmedNotDelivered: true,
+    });
+    expect(h.deps.chatSession.startBotSession).not.toHaveBeenCalled();
+
+    const preAbortedSend = await h.adapter.send({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-2',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+      signal: aborted.signal,
+    });
+    expect(preAbortedSend).toEqual({
+      sent: false,
+      code: 'SESSION_ENDED',
+      reason: 'Bot session ended.',
+      confirmedNotDelivered: true,
+    });
+    expect(h.deps.chatSession.continueBotSession).not.toHaveBeenCalled();
+
+    const liveController = new AbortController();
+    let capturedStartCancelled: (() => boolean) | undefined;
+    (h.deps.chatSession.startBotSession as jest.Mock).mockImplementationOnce(
+      async (params: { isCancelled?: () => boolean }) => {
+        capturedStartCancelled = params.isCancelled;
+        return { success: true };
+      },
+    );
+    await h.adapter.start({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      workspaceRoot: '/ws',
+      runId: 'run-3',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+      signal: liveController.signal,
+    });
+    expect(capturedStartCancelled?.()).toBe(false);
+
+    let capturedSendCancelled: (() => boolean) | undefined;
+    (h.deps.chatSession.continueBotSession as jest.Mock).mockImplementationOnce(
+      async (params: { isCancelled?: () => boolean }) => {
+        capturedSendCancelled = params.isCancelled;
+        return { success: true };
+      },
+    );
+    await h.adapter.send({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-4',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+      signal: liveController.signal,
+    });
+    expect(capturedSendCancelled?.()).toBe(false);
+    liveController.abort();
+    expect(capturedStartCancelled?.()).toBe(true);
+    expect(capturedSendCancelled?.()).toBe(true);
+
+    // Minor 1: exception paths never return confirmedNotDelivered: true.
+    (h.deps.chatSession.startBotSession as jest.Mock).mockRejectedValueOnce(
+      new Error('IPC lost after launch'),
+    );
+    const threwStart = await h.adapter.start({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      workspaceRoot: '/ws',
+      runId: 'run-5',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+    });
+    expect(threwStart.started).toBe(false);
+    if (!threwStart.started) {
+      expect(threwStart.confirmedNotDelivered).not.toBe(true);
+    }
+
+    (h.deps.chatSession.continueBotSession as jest.Mock).mockRejectedValueOnce(
+      new Error('IPC lost after send'),
+    );
+    const threwSend = await h.adapter.send({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId: 'run-6',
+      prompt: 'hi',
+      systemPrompt: 'sys',
+      config: baseConfig,
+    });
+    expect(threwSend.sent).toBe(false);
+    if (!threwSend.sent) {
+      expect(threwSend.confirmedNotDelivered).not.toBe(true);
+    }
+  });
+  describe('run ids', () => {
+    const runConfig = {
+      schemaVersion: 1 as const,
+      runtime: 'claude-sdk' as const,
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      skills: [],
+      memoryScope: { kind: 'private' as const },
+      policy: {
+        mode: 'ask' as const,
+        initialLevel: 'ask' as const,
+        allow: [],
+        deny: [],
+        hostDeny: [],
+      },
+    };
+    const sendInput = (runId: string) => ({
+      botId: 'bot-1',
+      botName: 'Reviewer',
+      botRevision: 1,
+      conversationId: 'conv-1',
+      linkId: 'link-1',
+      tabId: 'tab-1',
+      sessionId: 'sdk-1',
+      workspaceRoot: '/ws',
+      runId,
+      prompt: 'next',
+      systemPrompt: 'sys',
+      config: runConfig,
+    });
+    const idleState = (revision: number): SessionTurnState => ({
+      phase: 'idle',
+      revision,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'completed',
+      timestamp: revision,
+    });
+    const settledRunIds = (events: BotHostEvent[]) =>
+      events
+        .filter((e) => e.type === 'turn-settled')
+        .map((e) => (e.type === 'turn-settled' ? e.runId : undefined));
+
+    it('passes the run id to the send seam as botRunId', async () => {
+      const h = createHarness();
+
+      await h.adapter.send(sendInput('run-7'));
+
+      expect(h.deps.chatSession.continueBotSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientMessageId: 'run-7',
+          botRunId: 'run-7',
+        }),
+      );
+    });
+
+    const generatingState = (revision: number): SessionTurnState => ({
+      ...idleState(revision),
+      phase: 'generating',
+      terminalReason: null,
+    });
+    const failedState = (revision: number): SessionTurnState => ({
+      ...idleState(revision),
+      phase: 'failed',
+      error: 'unknown',
+    });
+
+    it('tags each settled turn with the run that started it, also when a steer is sent mid-turn', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.seedTurnState('sdk-1', generatingState(1));
+      h.setGenerating(['sdk-1']);
+      // A steer hands the next prompt over before the interrupted turn settles.
+      await h.adapter.send(sendInput('run-b'));
+      h.setGenerating([], { id: 'sdk-1', state: idleState(2) });
+      h.emitDispatch('sdk-1', 'run-b');
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(3) });
+
+      expect(settledRunIds(events)).toEqual(['run-a', 'run-b']);
+    });
+
+    it('settles a dispatched run whose own result ends idle without a generating phase', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.emitTurnState('tab-1', 'sdk-1', idleState(2));
+
+      expect(settledRunIds(events)).toEqual(['run-a']);
+    });
+
+    it('settles a dispatched run whose turn fails before it generated', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-c'));
+      h.emitDispatch('sdk-1', 'run-c');
+      h.emitTurnState('tab-1', 'sdk-1', failedState(2));
+
+      expect(settledRunIds(events)).toEqual(['run-c']);
+    });
+
+    it('settles a dispatched run on generating then idle, and on generating then failed', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.emitTurnState('tab-1', 'sdk-1', generatingState(2));
+      h.emitTurnState('tab-1', 'sdk-1', idleState(3));
+      await h.adapter.send(sendInput('run-b'));
+      h.emitDispatch('sdk-1', 'run-b');
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: failedState(4) });
+
+      expect(settledRunIds(events)).toEqual(['run-a', 'run-b']);
+      expect(events.filter((e) => e.type === 'turn-settled')).toEqual([
+        expect.objectContaining({ runId: 'run-a', outcome: 'completed' }),
+        expect.objectContaining({ runId: 'run-b', outcome: 'failed' }),
+      ]);
+    });
+
+    it('settles a stopped dispatched run with the stopped outcome', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.setGenerating(['sdk-1']);
+      await expect(h.adapter.interruptTurn('sdk-1')).resolves.toBe(true);
+      h.setGenerating([], {
+        id: 'sdk-1',
+        state: {
+          ...idleState(2),
+          terminalReason: 'aborted_tools',
+          stopCause: 'user-stop',
+        },
+      });
+
+      expect(events.filter((e) => e.type === 'turn-settled')).toEqual([
+        expect.objectContaining({ runId: 'run-a', outcome: 'stopped' }),
+      ]);
+    });
+
+    it('does not tag the next run with late terminal events of the previous turn before its dispatch', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(2) });
+      await h.adapter.send(sendInput('run-b'));
+      h.emitTurnState('tab-1', 'sdk-1', idleState(3));
+      h.emitTurnState('tab-1', 'sdk-1', failedState(4));
+
+      expect(settledRunIds(events)).toEqual(['run-a', undefined, undefined]);
+
+      h.emitDispatch('sdk-1', 'run-b');
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(5) });
+
+      expect(settledRunIds(events)).toEqual([
+        'run-a',
+        undefined,
+        undefined,
+        'run-b',
+      ]);
+    });
+
+    it('does not settle the next run with a late failed state of a failed turn that has a higher revision', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.emitTurnState('tab-1', 'sdk-1', generatingState(1));
+      h.emitTurnState('tab-1', 'sdk-1', failedState(2));
+      await h.adapter.send(sendInput('run-b'));
+      // A level signal re-commits turn A's failed phase after B was sent.
+      h.emitTurnState('tab-1', 'sdk-1', failedState(7), { recommit: true });
+
+      expect(settledRunIds(events)).toEqual(['run-a', undefined]);
+
+      h.emitDispatch('sdk-1', 'run-b');
+      // The same re-commit after B's dispatch is not a turn end either.
+      h.emitTurnState('tab-1', 'sdk-1', failedState(8), { recommit: true });
+
+      expect(settledRunIds(events)).toEqual(['run-a', undefined, undefined]);
+
+      // B's own turn fails.
+      h.emitTurnState('tab-1', 'sdk-1', failedState(9));
+
+      expect(settledRunIds(events)).toEqual([
+        'run-a',
+        undefined,
+        undefined,
+        'run-b',
+      ]);
+    });
+
+    it('does not settle a steer run with the late interrupt settle of the previous turn', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.seedTurnState('sdk-1', generatingState(1));
+      h.setGenerating(['sdk-1']);
+      await h.adapter.send(sendInput('run-s'));
+      // The interrupt acknowledgement released the pump; S is dispatched
+      // while the retirement of A's turn is still waiting in the stream.
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', true);
+      h.setGenerating([], {
+        id: 'sdk-1',
+        state: { ...idleState(2), terminalReason: 'aborted_streaming' },
+      });
+
+      expect(settledRunIds(events)).toEqual([undefined]);
+
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(3) });
+
+      expect(settledRunIds(events)).toEqual([undefined, 'run-s']);
+    });
+
+    it('does not settle a dispatched run with a snapshot re-commit before its turn generates', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(2) });
+      await h.adapter.send(sendInput('run-b'));
+      h.emitDispatch('sdk-1', 'run-b');
+      h.emitTurnState('tab-1', 'sdk-1', idleState(3), { recommit: true });
+      h.emitTurnState('tab-1', 'sdk-1', failedState(4), { recommit: true });
+
+      expect(settledRunIds(events)).toEqual(['run-a', undefined, undefined]);
+
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(5) });
+
+      expect(settledRunIds(events)).toEqual([
+        'run-a',
+        undefined,
+        undefined,
+        'run-b',
+      ]);
+    });
+
+    it('binds the dispatched run under the tab id as well', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-old', 'run-a', null, 'tab-1');
+      h.emitTurnState('tab-1', undefined, idleState(2));
+
+      expect(settledRunIds(events)).toEqual(['run-a']);
+    });
+
+    it('settles only real turn ends with the real turn-state registry', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      registry.markGenerating('sdk-1');
+      registry.settleTurn('sdk-1', 'completed');
+      await h.adapter.send(sendInput('run-b'));
+      h.emitDispatch('sdk-1', 'run-b');
+      const recommit = registry.applySnapshot('sdk-1', [], {
+        levelSignal: true,
+      });
+      if (!recommit) throw new Error('expected a re-committed state');
+      h.emitTurnState('tab-1', 'sdk-1', recommit, { recommit: true });
+      registry.markGenerating('sdk-1');
+      // Steer: S is dispatched while B's interrupt retirement is pending.
+      await h.adapter.send(sendInput('run-s'));
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', true);
+      registry.settleTurn('sdk-1', 'aborted_streaming');
+      registry.markGenerating('sdk-1');
+      registry.settleTurn('sdk-1', 'completed');
+
+      expect(settledRunIds(events)).toEqual([
+        'run-a',
+        undefined,
+        undefined,
+        'run-s',
+      ]);
+    });
+
+    it('settles a run dispatched over a stale generating state when no previous end is pending', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.seedTurnState('sdk-1', generatingState(1));
+      h.setGenerating(['sdk-1']);
+      await h.adapter.send(sendInput('run-s'));
+      // The interrupt of A timed out, or a trailing chunk of A re-marked
+      // generating after its retirement: no end of A is still to come.
+      h.emitDispatch('sdk-1', 'run-s');
+      h.setGenerating([], { id: 'sdk-1', state: idleState(2) });
+
+      expect(settledRunIds(events)).toEqual(['run-s']);
+    });
+
+    it('skips the pending retirement of a previous turn that never generated', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-s'));
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', true);
+      // The retirement of the interrupted turn settles first.
+      h.emitTurnState('tab-1', 'sdk-1', {
+        ...idleState(2),
+        terminalReason: 'aborted_streaming',
+      });
+      h.emitTurnState('tab-1', 'sdk-1', idleState(3));
+
+      expect(settledRunIds(events)).toEqual([undefined, 'run-s']);
+    });
+
+    it('stops skipping once the run starts generating, so an abandoned retirement cannot strand it', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-s'));
+      h.emitDispatch('sdk-1', 'run-s', 'sdk-1', 'tab-1', true);
+      // The pending retirement is never drained; S's own turn starts.
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(2) });
+
+      expect(settledRunIds(events)).toEqual(['run-s']);
+    });
+
+    it('settles the start run across a registry rekey to the real session id', async () => {
+      const registry = new SessionTurnStateRegistry();
+      const h = createHarness({ turnStateRegistry: registry });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.start({
+        botId: 'bot-1',
+        botName: 'Reviewer',
+        botRevision: 1,
+        conversationId: 'conv-1',
+        linkId: 'link-1',
+        tabId: 'tab-9',
+        workspaceRoot: '/ws',
+        runId: 'run-start',
+        prompt: 'hi',
+        systemPrompt: 'sys',
+        config: runConfig,
+      });
+      h.emitDispatch('tab-9', 'run-start', null, 'tab-9');
+      registry.markGenerating('tab-9');
+      h.emitIdResolved('tab-9', 'sdk-9');
+      registry.rekey('tab-9', 'sdk-9');
+      // A level snapshot after the rekey is not a turn end.
+      const recommit = registry.applySnapshot('sdk-9', [], {
+        levelSignal: true,
+      });
+      if (recommit)
+        h.emitTurnState('tab-9', 'sdk-9', recommit, { recommit: true });
+      const settled = registry.settleTurn('sdk-9', 'completed');
+      h.emitTurnState('tab-9', 'sdk-9', settled);
+
+      expect(settledRunIds(events)).toEqual(['run-start']);
+    });
+
+    it('does not tag a sent run with an idle settle that arrives before its dispatch', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-b'));
+      h.emitTurnState('tab-1', 'sdk-1', idleState(2));
+
+      expect(settledRunIds(events)).toEqual([undefined]);
+    });
+
+    it('drops the bound run of a session that ended, so the next run binds its own turn', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.setGenerating(['sdk-1']);
+      // The turn of run A never delivers a terminal event.
+      h.setGenerating([]);
+      h.emitSessionEnd('sdk-1', 'user-stop');
+      await h.adapter.send(sendInput('run-b'));
+      h.emitTurnState('tab-1', 'sdk-1', failedState(2));
+      h.emitDispatch('sdk-1', 'run-b');
+      h.emitTurnState('tab-1', 'sdk-1', generatingState(3));
+      h.emitTurnState('tab-1', 'sdk-1', idleState(4));
+
+      expect(settledRunIds(events)).toEqual([undefined, 'run-b']);
+    });
+
+    it('lets a dispatched run replace a binding whose turn ended without a terminal event', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.seedTurnState('sdk-1', generatingState(1));
+      h.setGenerating(['sdk-1']);
+      // The registry still reports turn A as generating when B is sent.
+      await h.adapter.send(sendInput('run-b'));
+      // A's loop exits without a terminal state; `clear` drops its record.
+      h.clearTurnState('sdk-1');
+      h.setGenerating([]);
+      h.emitDispatch('sdk-1', 'run-b');
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(3) });
+
+      expect(settledRunIds(events)).toEqual(['run-b']);
+    });
+
+    it('drops a binding kept across a config-reinit retirement when the next run is sent', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      h.seedTurnState('sdk-1', generatingState(1));
+      h.setGenerating(['sdk-1']);
+      // The query of run A is retired without a terminal state of its turn.
+      h.clearTurnState('sdk-1');
+      h.setGenerating([]);
+      h.emitSessionEnd('sdk-1', 'config-reinit');
+      await h.adapter.send(sendInput('run-b'));
+      // A terminal state that arrives before B is dispatched.
+      h.emitTurnState('tab-1', 'sdk-1', failedState(3));
+
+      expect(settledRunIds(events)).toEqual([undefined]);
+
+      h.emitDispatch('sdk-1', 'run-b');
+      h.emitTurnState('tab-1', 'sdk-1', failedState(4));
+
+      expect(settledRunIds(events)).toEqual([undefined, 'run-b']);
+    });
+
+    it('keeps the bound run of a turn that is still in flight when the next run is sent', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+      (h.deps.sessionLifecycle?.find as jest.Mock).mockReturnValue({
+        turnInFlight: true,
+        nativeTurnActive: false,
+      });
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitDispatch('sdk-1', 'run-a');
+      await h.adapter.send(sendInput('run-b'));
+      h.emitTurnState('tab-1', 'sdk-1', idleState(2));
+
+      expect(settledRunIds(events)).toEqual(['run-a']);
+    });
+
+    it('drops the run of a session that ended before its turn was dispatched', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.emitSessionEnd('sdk-1', 'user-stop');
+      h.emitTurnState('tab-1', 'sdk-1', failedState(2));
+
+      expect(settledRunIds(events)).toEqual([undefined]);
+    });
+
+    it('carries no run id for a turn that no bot run started', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-d'));
+      h.emitDispatch('sdk-1', 'run-d');
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(2) });
+      // A second turn with no new dispatch of a bot turn.
+      h.setGenerating(['sdk-1']);
+      h.emitTurnState('tab-1', 'sdk-1', idleState(3));
+
+      expect(settledRunIds(events)).toEqual(['run-d', undefined]);
+    });
+
+    it('carries no run id when the host reports no dispatches', async () => {
+      const h = createHarness({
+        sessionLifecycle: { find: jest.fn().mockReturnValue(undefined) },
+      });
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.send(sendInput('run-a'));
+      h.setGenerating(['sdk-1']);
+      h.setGenerating([], { id: 'sdk-1', state: idleState(2) });
+
+      expect(settledRunIds(events)).toEqual([undefined]);
+    });
+
+    it('carries the start run id across the session id binding', async () => {
+      const h = createHarness();
+      const events: BotHostEvent[] = [];
+      h.adapter.subscribe((e) => events.push(e));
+
+      await h.adapter.start({
+        botId: 'bot-1',
+        botName: 'Reviewer',
+        botRevision: 1,
+        conversationId: 'conv-1',
+        linkId: 'link-1',
+        tabId: 'tab-9',
+        workspaceRoot: '/ws',
+        runId: 'run-start',
+        prompt: 'hi',
+        systemPrompt: 'sys',
+        config: runConfig,
+      });
+      h.emitDispatch('tab-9', 'run-start', null, 'tab-9');
+      h.emitIdResolved('tab-9', 'sdk-9');
+      h.setGenerating(['sdk-9']);
+      h.setGenerating([], { id: 'sdk-9', state: idleState(2) });
+
+      expect(settledRunIds(events)).toEqual(['run-start']);
+    });
+
+    it('refuses a rollover summary without a run id before sending', async () => {
+      const h = createHarness();
+
+      const res = await h.adapter.summarize({
+        botId: 'bot-1',
+        botName: 'Reviewer',
+        conversationId: 'conv-1',
+        linkId: 'link-1',
+        tabId: 'tab-1',
+        sessionId: 'sdk-1',
+        workspaceRoot: '/ws',
+        prompt: 'Summarize state',
+        systemPrompt: 'sys',
+        config: {
+          ...runConfig,
+          policy: { ...runConfig.policy, mode: 'deny', noTools: true },
+        },
+        maxChars: 8000,
+        timeoutMs: 5000,
+      });
+
+      expect(res).toMatchObject({ ok: false, code: 'BOT_POLICY_UNAVAILABLE' });
+      expect(h.deps.chatSession.continueBotSession).not.toHaveBeenCalled();
+    });
+  });
+});

@@ -1,4 +1,5 @@
 import { RemoteClientHub } from './remote-client-hub';
+import { dispatchRemoteRpc } from './remote-rpc-dispatch';
 import { TOKENS } from '../remote-access.constants';
 const clock = {
   now: () => Date.now(),
@@ -97,6 +98,45 @@ it('extends idle on activity, caps at absolute expiry and checks resume', () => 
   expect(a.ws.send).toHaveBeenCalledTimes(1);
   expect(a.ws.close).toHaveBeenCalledWith(4401, 'expired');
   expect(hub.hasLiveClients()).toBe(false);
+});
+it('still expires the 14-day idle limit while wake pings continue', async () => {
+  const gateway = {
+    dispatchRpc: jest.fn(),
+    dispatchFireAndForget: jest.fn(),
+    readStartupConfig: jest.fn(),
+  };
+  const a = connect('a', Infinity, 5000 - TOKENS.idleLifetimeMs);
+  jest.advanceTimersByTime(2500);
+  await dispatchRemoteRpc(
+    { type: 'remote:ping', id: 1 },
+    a.client,
+    hub,
+    gateway,
+  );
+  expect(a.ws.send).toHaveBeenCalledTimes(1);
+  expect(store.touch).not.toHaveBeenCalled();
+  expect(a.ws.close).not.toHaveBeenCalled();
+
+  jest.advanceTimersByTime(1500);
+  await dispatchRemoteRpc(
+    { type: 'remote:ping', id: 2 },
+    a.client,
+    hub,
+    gateway,
+  );
+  expect(a.ws.send).toHaveBeenCalledTimes(2);
+  expect(a.ws.close).not.toHaveBeenCalled();
+
+  jest.advanceTimersByTime(1000);
+  expect(a.ws.close).toHaveBeenCalledWith(4401, 'expired');
+  expect(hub.hasLiveClients()).toBe(false);
+  await dispatchRemoteRpc(
+    { type: 'remote:ping', id: 3 },
+    a.client,
+    hub,
+    gateway,
+  );
+  expect(a.ws.send).toHaveBeenCalledTimes(2);
 });
 it('filters nested admin and auth pushes on a copy, serializes once and isolates failures', () => {
   const a = connect('a'),

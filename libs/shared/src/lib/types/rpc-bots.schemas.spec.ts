@@ -296,13 +296,19 @@ describe('bots contracts', () => {
       expect(BotAvatarDataSchema.safeParse(value).success).toBe(false);
     }
   });
-  it('rejects execution availability and result extras', () => {
+  it('accepts boolean execution availability and rejects non-booleans and result extras', () => {
     const result = { record, diagnostics: [], executionAvailable: false };
     expect(BotsRpcSchemas['bots:get'].result.parse(result)).toEqual(result);
     expect(
-      BotsRpcSchemas['bots:get'].result.safeParse({
+      BotsRpcSchemas['bots:get'].result.parse({
         ...result,
         executionAvailable: true,
+      }),
+    ).toEqual({ ...result, executionAvailable: true });
+    expect(
+      BotsRpcSchemas['bots:get'].result.safeParse({
+        ...result,
+        executionAvailable: 'true',
       }).success,
     ).toBe(false);
     expect(

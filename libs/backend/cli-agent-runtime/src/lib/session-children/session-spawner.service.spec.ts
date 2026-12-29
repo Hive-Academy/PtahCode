@@ -3206,7 +3206,8 @@ describe('SessionSpawnerService — settle and completion push', () => {
     h.phases.set(CHILD_SDK, 'idle');
 
     h.turnEnded(CHILD_SDK, {
-      lastAssistantMessage: '<!-- spoken: omitted -->\ndone',
+      lastAssistantMessage:
+        '<!-- spoken: omitted -->\ndone\n<!-- spoken: also omitted -->',
     });
     await flush();
 

@@ -358,7 +358,7 @@ export class RpcHandler {
         : original;
       this.logger.error(
         `RpcHandler: Method "${method}" failed`,
-        redacted ? { correlationId } : errorObj,
+        redacted ? { correlationId, errorName: errorObj.name } : errorObj,
       );
       this.reportToSentry(errorObj, {
         errorSource: 'rpc-handler',

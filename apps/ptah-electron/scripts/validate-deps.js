@@ -67,7 +67,7 @@ function validateNativeDeps() {
 }
 
 // Step 0: Native runtime preconditions. Must run before any pack/publish.
-// Catches the Sentry NODE-NESTJS-46/47 class of bug (missing platform binary
+// Catches the missing-platform-binary class of bug (a native binary that
 // stays trapped inside app.asar → memory/skills tables never created).
 validateNativeDeps();
 

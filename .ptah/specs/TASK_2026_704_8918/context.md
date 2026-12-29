@@ -46,3 +46,9 @@ Verdict: UNSURE (lane grok; Claude agrees). No status change.
 - Note: this folder also holds `code-logic-review.md` / `code-logic-rereview.md` for an unrelated RPC-timeout change.
 
 Next step: check the Electron DevTools console on current main. If NG0956 no longer appears, cancel as obsolete.
+
+## Cancelled (2026-12-29)
+
+Issue #2184 closed as not planned. Not fixed: no unstable tracking key was found in the current code and the code that emits the warning is not known. Open again with a stack trace of the warning.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

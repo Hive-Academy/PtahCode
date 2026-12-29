@@ -1,30 +1,53 @@
 import type { ExecutionNode } from '@ptah-extension/shared';
-import { extractMessageSummary, summarizeExecutionNodes } from './message-summary.utils';
+import {
+  extractMessageSummary,
+  summarizeExecutionNodes,
+} from './message-summary.utils';
 
 describe('summarizeExecutionNodes', () => {
   it('counts only parent tools and files when agent children are absent', () => {
     const parent = text('parent');
     const task: ExecutionNode = {
-      ...text('task'), type: 'tool', toolName: 'Task',
-      toolInput: { description: 'Delegate' }, children: [],
+      ...text('task'),
+      type: 'tool',
+      toolName: 'Task',
+      toolInput: { description: 'Delegate' },
+      children: [],
     };
     const write: ExecutionNode = {
-      ...text('write'), type: 'tool', toolName: 'Write',
-      toolInput: { file_path: 'parent.ts' }, children: [],
+      ...text('write'),
+      type: 'tool',
+      toolName: 'Write',
+      toolInput: { file_path: 'parent.ts' },
+      children: [],
     };
-    expect(summarizeExecutionNodes([{ ...parent, children: [task, write] }]))
-      .toEqual({ toolCount: 2, filesChanged: 1 });
+    expect(
+      summarizeExecutionNodes([{ ...parent, children: [task, write] }]),
+    ).toEqual({ toolCount: 2, filesChanged: 1 });
   });
   it('counts nested tools and distinct file paths across roots', () => {
     const tool = (id: string, file: string): ExecutionNode => ({
-      id, type: 'tool', status: 'complete', content: '', isCollapsed: false,
-      toolInput: { file_path: file }, children: [],
+      id,
+      type: 'tool',
+      status: 'complete',
+      content: '',
+      isCollapsed: false,
+      toolInput: { file_path: file },
+      children: [],
     });
-    expect(summarizeExecutionNodes([
-      { ...text('root'), children: [tool('a', 'one.ts'), tool('b', 'one.ts')] },
-      tool('c', 'two.ts'),
-    ])).toEqual({ toolCount: 3, filesChanged: 2 });
-    expect(summarizeExecutionNodes([])).toEqual({ toolCount: 0, filesChanged: 0 });
+    expect(
+      summarizeExecutionNodes([
+        {
+          ...text('root'),
+          children: [tool('a', 'one.ts'), tool('b', 'one.ts')],
+        },
+        tool('c', 'two.ts'),
+      ]),
+    ).toEqual({ toolCount: 3, filesChanged: 2 });
+    expect(summarizeExecutionNodes([])).toEqual({
+      toolCount: 0,
+      filesChanged: 0,
+    });
   });
 });
 
@@ -49,6 +72,13 @@ describe('extractMessageSummary', () => {
     expect(extractMessageSummary(message)).toEqual(
       extractMessageSummary(text(body)),
     );
+    expect(
+      extractMessageSummary(
+        text(
+          '<!-- spoken: opening -->\n' + body + '\n<!-- spoken: closing -->',
+        ),
+      ),
+    ).toEqual(extractMessageSummary(text(body)));
     expect(extractMessageSummary(text('<!-- spoken: partial')).title).toBe(
       'Assistant response',
     );
@@ -60,7 +90,11 @@ describe('extractMessageSummary', () => {
 
   it.each([
     ['keeps plain prose', 'The recap   is\nready.', 'The recap is ready.'],
-    ['strips inline-code delimiters from the collapsed title', 'Updated `sub` package.', 'Updated sub package.'],
+    [
+      'strips inline-code delimiters from the collapsed title',
+      'Updated `sub` package.',
+      'Updated sub package.',
+    ],
     [
       'keeps prose before a display fence',
       'The recap is ready.\n' + display('title Recap\ngrid 2\n  card Changes'),

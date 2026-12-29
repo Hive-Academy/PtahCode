@@ -372,7 +372,10 @@ export function resolveClaudeLanePermissionOptions(
     surface: 'lane',
   }) as NonNullable<Options['permissionMode']>;
 
-  if (limitedByChild && (sdkMode === 'bypassPermissions' || !registerUnattended)) {
+  if (
+    limitedByChild &&
+    (sdkMode === 'bypassPermissions' || !registerUnattended)
+  ) {
     // Fail closed: a limited lane never runs without its own policy.
     throw new Error(
       'A lane of a limited child session needs its own permission policy, and none can be registered.',
@@ -392,17 +395,25 @@ export function resolveClaudeLanePermissionOptions(
   const routableSessionId = SessionId.safeParse(routingId) ?? undefined;
   // Never share a policy across lanes with the same malformed session id.
   // A limited lane always registers, whatever its level or session id.
-  const policy = limitedByChild || (!routableSessionId && level === 'auto-edit')
-    ? registerUnattended?.()
-    : undefined;
+  const policy =
+    limitedByChild || (!routableSessionId && level === 'auto-edit')
+      ? registerUnattended?.()
+      : undefined;
   if (policy) {
     const { denyWindowMs } = policy;
-    const outcome = denyWindowMs > 0
-      ? `prompt for up to ${denyWindowMs} ms, then deny without approval (deny earlier if delivery fails)`
-      : 'deny immediately without a prompt (0 ms)';
-    logger.info(`[ClaudeLane] Unattended policy for out-of-policy calls: ${outcome}`, {
-      routingHint: policy.routingId, sdkMode, level, denyWindowMs,
-    });
+    const outcome =
+      denyWindowMs > 0
+        ? `prompt for up to ${denyWindowMs} ms, then deny without approval (deny earlier if delivery fails)`
+        : 'deny immediately without a prompt (0 ms)';
+    logger.info(
+      `[ClaudeLane] Unattended policy for out-of-policy calls: ${outcome}`,
+      {
+        routingHint: policy.routingId,
+        sdkMode,
+        level,
+        denyWindowMs,
+      },
+    );
   } else if (!routableSessionId) {
     logger.warn(
       `[PtahCliRegistry] Spawned agent has no routable session id — tool prompts reach the agent monitor panel only, and auto-deny on timeout if that panel is not listening`,
@@ -424,6 +435,9 @@ export function resolveClaudeLanePermissionOptions(
         ? undefined
         : () => lanePermissionLevel ?? level,
       policy?.routingId ?? routingId,
+      undefined,
+      undefined,
+      false,
     ),
   };
 }

@@ -43,6 +43,7 @@ import type {
   QueryFunction,
 } from '../../types/sdk-types/claude-sdk.types';
 import type { SessionMetadata } from '../../session-metadata-store';
+import { getSessionBotMarker } from './bot-send-admission';
 import type { NamedAccountQueryHandle } from '../sdk-query-runner.service';
 import type { SubagentToolStartCallbackRegistry } from '../subagent-tool-start-callback-registry';
 import { SubagentStartTap } from './subagent-start-tap';
@@ -336,6 +337,7 @@ class CompactionSessionTap {
     private readonly subagentMonitor: SubagentBudgetSink | null = null,
     private readonly idle: IdleCompactionSignals | null = null,
     private readonly nativeAnthropic = false,
+    private readonly isBotSession: () => boolean = () => false,
   ) {}
 
   attachQuery(query: Query): void {
@@ -615,8 +617,11 @@ class CompactionSessionTap {
         { sessionId: id, state },
       );
     });
+    const isBot = this.isBotSession();
     this.guardIdle('session-bound', (idle) =>
-      idle.sessionBound(id, this.runToken, this.nativeAnthropic),
+      isBot
+        ? idle.sessionBound(id, this.runToken, this.nativeAnthropic, true)
+        : idle.sessionBound(id, this.runToken, this.nativeAnthropic),
     );
   }
 
@@ -1845,11 +1850,13 @@ export class SessionQueryExecutor {
         throw error;
       }
       const initialClientMessageId = initialPrompt?.clientMessageId;
+      const initialBotRunId = initialPrompt?.botRunId;
       rec.messageQueue.push({
         message: sdkUserMessage,
         ...(initialClientMessageId
           ? { clientMessageId: initialClientMessageId }
           : {}),
+        ...(initialBotRunId ? { botRunId: initialBotRunId } : {}),
       });
       this.logger.info(
         `[SessionLifecycle] Queued initial prompt for session ${sessionId}`,
@@ -1873,6 +1880,7 @@ export class SessionQueryExecutor {
       this.subagentBudgetMonitor,
       this.idle,
       rec.capacityRoute?.kind === 'native',
+      () => getSessionBotMarker(rec) !== undefined,
     );
     const firstCall = new FirstCallMetricsTap(this.usageSink);
     let subagentStartTap: SubagentStartTap | null = null;
@@ -1976,15 +1984,27 @@ export class SessionQueryExecutor {
         sessionId,
         abortController,
       );
+      const resolvedBotLevel =
+        permissionLevel === undefined
+          ? await this.queryOptionsBuilder.resolveBotInitialLevel?.({
+              sessionConfig,
+              resumeSessionId,
+              sessionId: sessionId as string,
+              sessionIdResolver: () => rec.realSessionId ?? undefined,
+            })
+          : undefined;
       const currentLevel =
-        permissionLevel ?? this.permissionHandler.getPermissionLevel();
+        permissionLevel ??
+        resolvedBotLevel ??
+        this.permissionHandler.getPermissionLevel();
       // Seed this session's level on its record and bind the canUseTool
       // resolver to it. A caller-supplied `permissionLevel` (e.g. the gateway
       // bridge passing `'yolo'`) wins over the global default so the first tool
-      // call already runs at the right level. Reading `rec.permissionLevel`
-      // live keeps mid-session toggles working while scoping the level per
-      // session — a tool call here never sees the level of a session running in
-      // another workspace.
+      // call already runs at the right level. Bot sessions without an explicit
+      // level take their policy initial level, never the global default. Reading
+      // `rec.permissionLevel` live keeps mid-session toggles working while
+      // scoping the level per session — a tool call here never sees the level
+      // of a session running in another workspace.
       rec.permissionLevel = currentLevel;
       const permissionLevelResolver = () => rec.permissionLevel;
       // YOLO maps to 'default' (not 'bypassPermissions') so the canUseTool
@@ -2042,6 +2062,21 @@ export class SessionQueryExecutor {
       const queryOptions = await (named
         ? named.wait(buildOptions)
         : buildOptions);
+      if (queryOptions.botSession) {
+        rec.bot = {
+          botId: queryOptions.botSession.botId,
+          getLookupIds: queryOptions.botSession.getBotLookupIds,
+        };
+        for (const turn of rec.messageQueue) {
+          if (turn.botRunId === undefined) {
+            (turn as { botRunId?: string }).botRunId =
+              queryOptions.botSession.runId;
+          }
+        }
+      }
+      if (permissionLevel === undefined && queryOptions.botInitialLevel) {
+        rec.permissionLevel = queryOptions.botInitialLevel;
+      }
       const { firstCallSections } = queryOptions;
       const sdkOptions: Options = {
         ...(queryOptions.options as Options),
@@ -2299,15 +2334,17 @@ export class SessionQueryExecutor {
               rec,
               message as typeof message & ResultUserMessageIdentity,
             ).isInterruptedResult;
-          const automaticContinuation = !lateInterruptResult
-            ? cancellationGuard.observe(rec, message, (text) =>
-                this.reportCancellationBackstop?.(
-                  rec.tabId,
-                  message.session_id ?? rec.realSessionId ?? rec.tabId,
-                  text,
-                ),
-              )
-            : undefined;
+          const isBotSession = getSessionBotMarker(rec) !== undefined;
+          const automaticContinuation =
+            !lateInterruptResult && !isBotSession
+              ? cancellationGuard.observe(rec, message, (text) =>
+                  this.reportCancellationBackstop?.(
+                    rec.tabId,
+                    message.session_id ?? rec.realSessionId ?? rec.tabId,
+                    text,
+                  ),
+                )
+              : undefined;
           if (lateInterruptResult) {
             cancellationGuard.recordLateResult(
               rec,
@@ -2330,6 +2367,7 @@ export class SessionQueryExecutor {
           const compaction = compactionTap.observe(message, rec.capacityRoute);
           if (
             !automaticContinuation ||
+            isBotSession ||
             rec.ending ||
             rec.query !== sdkQuery ||
             this.registry.find(registerKey) !== rec ||

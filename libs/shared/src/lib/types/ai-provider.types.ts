@@ -179,6 +179,14 @@ export interface AIMessageOptions {
    */
   readonly queueIntent?: 'next-turn';
   /**
+   * In-process only, set by the bot host. Id of the `starting` or `running`
+   * bot run that this message belongs to. A live bot session admits a message
+   * only when this id matches its active run at send time; every other sender
+   * leaves it unset and is refused for a bot session. Ignored for an ordinary
+   * session.
+   */
+  readonly botRunId?: string;
+  /**
    * Where the sender of this message can answer questions. A Codex thread
    * applies it to the open session; the Claude adapter ignores it, because a
    * query keeps the tool list it was built with (the chat host rebuilds it).
@@ -266,6 +274,12 @@ export interface AISessionConfig {
   readonly ptahUiFence?: boolean;
   readonly projectPath?: string;
   readonly workspaceId?: string;
+  /**
+   * Bot identifier when this session belongs to a bot conversation.
+   * Used by the adapter and options builder to enforce `BotRunPolicyProvider`
+   * and persist the durable `botId` session marker.
+   */
+  readonly botId?: string;
   /** Ordered governing plugin-config roots, nearest ancestor first. Internal session context. */
   readonly pluginConfigAncestorRoots?: readonly string[];
   readonly maxTokens?: number;

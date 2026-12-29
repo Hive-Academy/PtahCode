@@ -25,7 +25,10 @@
  *
  * Logs carry ids, attempt counts and the error type, never handoff text.
  */
-import { BUDGET_MONITOR_CLI, BUDGET_MONITOR_LABEL } from '@ptah-extension/shared';
+import {
+  BUDGET_MONITOR_CLI,
+  BUDGET_MONITOR_LABEL,
+} from '@ptah-extension/shared';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import type { SDKMessageOrigin } from '../../types/sdk-types/claude-sdk.types';
 import type { HandoffSubject } from './subagent-handoff-message';
@@ -83,8 +86,11 @@ function errorType(error: unknown): string {
 }
 
 function escapeAttribute(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
-    .replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
 }
 
 export class SubagentHandoffDelivery {
@@ -161,6 +167,13 @@ export class SubagentHandoffDelivery {
             { sessionId: liveId, toolCallId, attempt },
           );
           return { settled: true };
+        }
+        if (
+          error instanceof RpcUserError &&
+          error.errorCode === 'BOT_SESSION_OWNED'
+        ) {
+          // A bot session refuses every host push; a retry cannot succeed.
+          return { settled: false, errorType: lastErrorType };
         }
       }
     }

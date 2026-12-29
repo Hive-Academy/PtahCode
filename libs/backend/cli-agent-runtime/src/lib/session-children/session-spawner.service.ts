@@ -6304,7 +6304,10 @@ function rollbackStepOutcome(step: SessionChildRollbackStep): string {
 
 /** The closed refusal a failed send is reported to the parent as. */
 function sendFailure(error: unknown): SessionChildSendResult {
-  if (error instanceof SessionAdmissionRefusedError) {
+  if (
+    error instanceof SessionAdmissionRefusedError &&
+    error.reason !== 'bot-run-required'
+  ) {
     return {
       delivered: false,
       reason: error.reason,

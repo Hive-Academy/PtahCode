@@ -24,7 +24,7 @@ import {
   CaptureError,
 } from './pcm-capture';
 import { SentenceChunker } from './sentence-chunker';
-import { toSpokenText } from './spoken-text';
+import { spokenBlocks, toSpokenText } from './spoken-text';
 import { SubmitWindow } from './submit-window';
 import {
   sendSpeech,
@@ -77,6 +77,10 @@ interface ReplyRecord {
   /** The 'reply' group epoch this reply is valid under, kept across a retry's own re-key. */
   readonly epoch: number;
   status: 'active' | 'failed' | 'retrying';
+  /** The opening block of a turn: its Retry ends with the turn, as it is stale after the work. */
+  opening?: true;
+  /** An opening whose turn ended: if it still fails, nothing offers its Retry. */
+  stale?: true;
   /**
    * Set to a fresh, ever-increasing value each time this record becomes
    * `'failed'`. "The most recent failure owns Retry" means the most recent
@@ -87,6 +91,11 @@ interface ReplyRecord {
    */
   failedAt: number;
 }
+
+/** The speech group key of an opening block: a new user send, Stop, Skip and barge-in cut it on their own. */
+const OPENING_KEY = 'reply:opening';
+const isReplyKey = (key: string): boolean =>
+  key === 'reply' || key === 'reply:retry' || key === OPENING_KEY;
 
 /** Spec section 4: the agent line lingers after its audio ends, the user line after its send. */
 const AGENT_CAPTION_LINGER_MS = 1200;
@@ -368,7 +377,7 @@ export class VoiceSessionLoop {
     // after this one does (round 5c). `onPlaybackState`'s terminal branch
     // deletes the record once nothing of this attempt is left in the queue.
     const { key, attempt } = sentence.group;
-    const isReply = key === 'reply' || key === 'reply:retry';
+    const isReply = isReplyKey(key);
     if (isReply) {
       const record = this.replies.get(attempt);
       // No record for this attempt means it has already been replaced by its
@@ -376,21 +385,27 @@ export class VoiceSessionLoop {
       // in the UI still refers to it, so report nothing for it (round 7
       // finding 1's late-result case).
       if (!record) return;
-      record.status = 'failed';
-      record.failedAt = ++this.nextFailureSeq;
-      // The record that was just marked `'failed'` is now the newest failure
-      // at its epoch, so any other `'failed'` record at that epoch is
-      // provably superseded; once its own queue has also drained, nothing
-      // can ever select or re-fail it again, so it is safe to drop now
-      // rather than let it sit in the map forever (round 7 finding 3).
-      for (const [otherAttempt, other] of this.replies) {
-        if (
-          other !== record &&
-          other.status === 'failed' &&
-          other.epoch === record.epoch &&
-          !this.playback.hasAttempt(otherAttempt)
-        )
-          this.replies.delete(otherAttempt);
+      if (record.stale) {
+        // The opening of a turn that ended: its failure is not worth a Retry.
+        this.replies.delete(attempt);
+        if (!(error instanceof SpeechNotApprovedError)) return;
+      } else {
+        record.status = 'failed';
+        record.failedAt = ++this.nextFailureSeq;
+        // The record that was just marked `'failed'` is now the newest failure
+        // at its epoch, so any other `'failed'` record at that epoch is
+        // provably superseded; once its own queue has also drained, nothing
+        // can ever select or re-fail it again, so it is safe to drop now
+        // rather than let it sit in the map forever (round 7 finding 3).
+        for (const [otherAttempt, other] of this.replies) {
+          if (
+            other !== record &&
+            other.status === 'failed' &&
+            other.epoch === record.epoch &&
+            !this.playback.hasAttempt(otherAttempt)
+          )
+            this.replies.delete(otherAttempt);
+        }
       }
     }
     if (error instanceof SpeechNotApprovedError) {
@@ -438,7 +453,7 @@ export class VoiceSessionLoop {
       // record that never failed leaves immediately; a `'failed'` one stays
       // for Retry (TASK_2026_2553_03d0 round 6).
       const { key, attempt } = sentence.group;
-      if (key === 'reply' || key === 'reply:retry') {
+      if (isReplyKey(key)) {
         const record = this.replies.get(attempt);
         if (
           !this.playback.hasAttempt(attempt) &&
@@ -497,9 +512,18 @@ export class VoiceSessionLoop {
     replace?: number,
   ): void {
     const enqueued = this.enqueueSpoken(text, group, origin);
+    // A retry of an opening is still an opening.
+    const replaced =
+      replace === undefined ? undefined : this.replies.get(replace);
     if (replace !== undefined) this.replies.delete(replace);
     if (enqueued > 0)
-      this.replies.set(group.attempt, { text, epoch, status, failedAt: 0 });
+      this.replies.set(group.attempt, {
+        text,
+        epoch,
+        status,
+        failedAt: 0,
+        ...(replaced?.opening && { opening: true as const }),
+      });
   }
 
   /** Applies a new hands-free endpoint; the next utterance end uses it. */
@@ -851,6 +875,12 @@ export class VoiceSessionLoop {
       // this moment is dropped, however many 'backend' arms shared the
       // baseline epoch, and the new one escapes it.
       const retryEpoch = this.groupEpochs.get('reply:retry');
+      // An opening plays under its own key (see `speakOpening`).
+      const opening = {
+        key: OPENING_KEY,
+        epoch: this.groupEpochs.get('reply') ?? 0,
+        attempt: attempt - 1,
+      };
       // Reserved now, at the confirmed-arm moment, not at dispatch: a send
       // that is later refused or fails never arms, so it never invalidates
       // an older, still-valid reply (R2's own admission must still succeed
@@ -864,10 +894,11 @@ export class VoiceSessionLoop {
       this.groupEpochs.set('reply', epoch);
       this.playback.invalidateMany(
         retryEpoch === undefined
-          ? [{ key: 'reply', epoch: previous, attempt: attempt - 1 }]
+          ? [{ key: 'reply', epoch: previous, attempt: attempt - 1 }, opening]
           : [
               { key: 'reply', epoch: previous, attempt: attempt - 1 },
               { key: 'reply:retry', epoch: retryEpoch, attempt: attempt - 1 },
+              opening,
             ],
       );
       // A `'failed'` record sitting outside the live queue never generates
@@ -940,15 +971,62 @@ export class VoiceSessionLoop {
   }
 
   /**
+   * Speaks an opening block while the turn still works: the user hears what
+   * the agent is about to do. It never ends the turn, never changes the awaited
+   * token or the turn queue and never touches the microphone, so the closing
+   * block still speaks once, at the turn end. It speaks under its own
+   * 'reply:opening' key with an attempt of its own: a newer user send, Stop,
+   * Skip, barge-in and mute cut it, but Skip on it never makes the closing
+   * block or a queued reply stale, and a failure of its synthesis pins Retry
+   * to it alone. With `turnToken` the turn must still be the awaited one and
+   * not superseded; without it (a chat turn is armed only once it is finished)
+   * it follows the live epoch like a backend reply. Text must come from
+   * {@link spokenBlocks}. A `'dropped'` opening was not heard and is never
+   * spoken later.
+   */
+  public speakOpening(text: string, turnToken?: number): 'spoken' | 'dropped' {
+    if (!text || !this.active || this.outputMuted) return 'dropped';
+    let epoch = this.replyEpoch();
+    if (turnToken !== undefined) {
+      if (turnToken !== this.awaitingTurnToken || !this.awaitingBoundary)
+        return 'dropped';
+      const group = this.replyGroupForTurn();
+      if (!group) return 'dropped';
+      epoch = group.epoch;
+    }
+    // Its own key: Skip or barge-in on the opening raises only this key's
+    // threshold, so the closing block and any reply queued behind it stay valid.
+    const group: SpeechGroup = {
+      key: OPENING_KEY,
+      epoch,
+      attempt: ++this.nextAttempt,
+    };
+    this.submitReply(text, group, epoch, 'active', this.currentReplyOrigin);
+    const record = this.replies.get(group.attempt);
+    if (!record) return 'dropped';
+    record.opening = true;
+    // The opening is the first audio of this send; the closing block adds no second latency mark.
+    this.currentReplyOrigin = null;
+    return 'spoken';
+  }
+
+  /**
    * Called after the assistant stream and its tool calls settle. Pass
    * `speak: false` when the caller already showed the reply as a caption and
    * the text itself must not be spoken (e.g. a recap cut to its character
    * cap, unreadable aloud mid-sentence or mid-word).
+   *
+   * `alreadySpoken` lists the opening blocks the user heard while the turn
+   * worked. Leading blocks equal to them are not spoken again. A reply with
+   * authored blocks that has none left speaks nothing more. When nothing was
+   * heard early and the reply has several blocks, only the last one, the
+   * result, is spoken: an opening is stale once the work is done.
    */
   public onTurnBoundary(
     assistantText: string,
     turnToken: number,
     speak = true,
+    alreadySpoken: readonly string[] = [],
   ): void {
     if (
       !this.active ||
@@ -958,12 +1036,25 @@ export class VoiceSessionLoop {
       return;
     this.awaitingBoundary = false;
     this.awaitingTurnToken = null;
+    this.dropFailedOpenings();
     if (this.port.state.voiceError()?.kind === 'chat')
       this.port.state.setVoiceError(null);
     if (speak) {
-      const spokenText = toSpokenText(assistantText, 'reply');
+      const blocks = spokenBlocks(assistantText);
+      let heard = 0;
+      while (
+        heard < alreadySpoken.length &&
+        blocks[heard] === alreadySpoken[heard]
+      )
+        heard++;
+      const remaining = heard > 0 ? blocks.slice(heard) : blocks.slice(-1);
+      const finished = blocks.length > 0 && remaining.length === 0;
+      const spokenText =
+        blocks.length > 0
+          ? remaining.join(' ')
+          : toSpokenText(assistantText, 'reply');
       const group = this.replyGroupForTurn();
-      if (group) {
+      if (group && !finished) {
         // The text actually enqueued below, fallback included: pinning
         // `spokenText` itself would remember an empty string whenever there
         // is no spoken content, so a failure of the fallback sentence would
@@ -992,6 +1083,7 @@ export class VoiceSessionLoop {
   ): void {
     if (turnToken !== this.awaitingTurnToken) return;
     this.awaitingTurnToken = null;
+    this.dropFailedOpenings();
     if (outcome === 'failed' || outcome === 'timed-out') {
       const message =
         outcome === 'timed-out'
@@ -1010,6 +1102,27 @@ export class VoiceSessionLoop {
       }
     }
     this.finishTurn();
+  }
+
+  /** A failed opening is stale once its turn ended; Retry must not replay it after the work. */
+  private dropFailedOpenings(): void {
+    let dropped = false;
+    for (const [attempt, record] of this.replies) {
+      if (!record.opening) continue;
+      if (record.status === 'failed') {
+        this.replies.delete(attempt);
+        dropped = true;
+      } else record.stale = true;
+    }
+    const failedLeft = [...this.replies.values()].some(
+      (record) => record.status === 'failed',
+    );
+    if (
+      dropped &&
+      !failedLeft &&
+      this.port.state.toast()?.action === 'retry-speech'
+    )
+      this.port.state.setToast(null);
   }
 
   /** Stop work: the awaited turn and every queued one end without narration. */

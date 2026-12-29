@@ -1,15 +1,17 @@
 ---
 id: TASK_2026_587_bffd
-status: backlog
+status: cancelled
 type: FEATURE
 title: >-
-  Thoth Overview tab: memory health, needs-attention and recent outcomes from lane-outcomes
+  Thoth Overview tab: memory health, needs-attention and recent outcomes from
+  lane-outcomes
 depends_on: []
-created: "2026-10-01T00:00:00.000Z"
-updated: '2026-11-07T00:00:00.000Z'
+created: '2026-10-01T00:00:00.000Z'
+updated: '2026-12-29T13:15:15.243Z'
 description: >-
-  Add an Overview tab to thoth-shell with memory storage health, a needs-attention list and Recent
-  outcomes read from libs/backend/lane-outcomes through a new RPC. No new ledger table.
+  Add an Overview tab to thoth-shell with memory storage health, a
+  needs-attention list and Recent outcomes read from libs/backend/lane-outcomes
+  through a new RPC. No new ledger table.
 estimate: L
 parent: TASK_2026_637_e30b
 labels:

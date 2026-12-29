@@ -159,7 +159,10 @@ import {
   BackgroundModelRouter,
 } from '../background-run/background-model-router';
 import { BackgroundNativeRunnerRegistry } from '../background-run/background-native-runner-registry';
-import type { IBackgroundModelRunner, IBackgroundNativeRunnerRegistry } from '../background-run/background-run.types';
+import type {
+  IBackgroundModelRunner,
+  IBackgroundNativeRunnerRegistry,
+} from '../background-run/background-run.types';
 import { SdkBackgroundRunner } from '../background-run/sdk-background-runner';
 import { StructuredDecisionAdapter } from '../lane-routing/structured-decision.adapter';
 import { CommitMessageGenerator } from '../commit-message/commit-message-generator.service';
@@ -240,6 +243,12 @@ function createIdleCompactionService(
             SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
           )
           .sendIdleCompact(sessionId, beforeEnqueue),
+      isBotSession: (sessionId) =>
+        c
+          .resolve<SessionLifecycleManager>(
+            SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER,
+          )
+          .isBotSession(sessionId),
     },
     c.resolve<CompactionCallbackRegistry>(
       SDK_TOKENS.SDK_COMPACTION_CALLBACK_REGISTRY,
@@ -1061,28 +1070,46 @@ export function registerSdkServices(
 
   container.register<IBackgroundNativeRunnerRegistry>(
     SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
-    { useFactory: instanceCachingFactory((c) => new BackgroundNativeRunnerRegistry(c.resolve(TOKENS.LOGGER))) },
+    {
+      useFactory: instanceCachingFactory(
+        (c) => new BackgroundNativeRunnerRegistry(c.resolve(TOKENS.LOGGER)),
+      ),
+    },
   );
-  container.register(SdkBackgroundRunner, { useClass: SdkBackgroundRunner }, { lifecycle: Lifecycle.Singleton });
+  container.register(
+    SdkBackgroundRunner,
+    { useClass: SdkBackgroundRunner },
+    { lifecycle: Lifecycle.Singleton },
+  );
   container.register(BackgroundEligibilityService, {
-    useFactory: instanceCachingFactory((c) => new BackgroundEligibilityService(
-      c.resolve<IBackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY),
-      {
-        readProviderFacts: (...args) => {
-          // The host can register its live adapter after constructing the SDK graph.
-          return c.isRegistered(BackgroundEligibilityFactsBinding, true)
-            ? c.resolve(BackgroundEligibilityFactsBinding).facts.readProviderFacts(...args)
-            : undefined;
-        },
-      },
-      {
-        resolveInheritedTarget: (...args) => c.resolve<BackgroundEligibilityTargetPort>(
-          SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
-        ).resolveInheritedTarget(...args),
-      },
-      undefined,
-      c.resolve(TOKENS.LOGGER),
-    )),
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new BackgroundEligibilityService(
+          c.resolve<IBackgroundNativeRunnerRegistry>(
+            SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY,
+          ),
+          {
+            readProviderFacts: (...args) => {
+              // The host can register its live adapter after constructing the SDK graph.
+              return c.isRegistered(BackgroundEligibilityFactsBinding, true)
+                ? c
+                    .resolve(BackgroundEligibilityFactsBinding)
+                    .facts.readProviderFacts(...args)
+                : undefined;
+            },
+          },
+          {
+            resolveInheritedTarget: (...args) =>
+              c
+                .resolve<BackgroundEligibilityTargetPort>(
+                  SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
+                )
+                .resolveInheritedTarget(...args),
+          },
+          undefined,
+          c.resolve(TOKENS.LOGGER),
+        ),
+    ),
   });
   container.register<IBackgroundModelRunner>(
     SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER,

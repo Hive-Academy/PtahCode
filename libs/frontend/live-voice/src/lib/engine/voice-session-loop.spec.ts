@@ -3104,7 +3104,8 @@ describe('VoiceSessionLoop', () => {
       // Both groups are invalidated in the same batched call: B never gets
       // a chance to play() even once before being discarded as stale.
       expect(invalidateMany).toHaveBeenCalledTimes(1);
-      expect(invalidateMany.mock.calls[0][0]).toHaveLength(2);
+      // 'reply', 'reply:retry' and the key of an opening block.
+      expect(invalidateMany.mock.calls[0][0]).toHaveLength(3);
       expect(h.audio.play).toHaveBeenCalledTimes(1);
     });
 
@@ -3982,6 +3983,373 @@ describe('VoiceSessionLoop', () => {
       expect(h.store.muted()).toBe(false);
       expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
       expect(await h.loop.start()).toBe(true);
+    });
+  });
+
+  describe('opening block before the work (answer first)', () => {
+    const synthesizedTexts = (h: Harness): string[] =>
+      h.rpc.call.mock.calls
+        .filter(([method]) => method === 'voice:synthesize')
+        .map(([, params]) => (params as { text: string }).text);
+
+    const armUserTurn = (h: Harness): number => {
+      h.loop.armTypedTurn(undefined, { origin: 'user' });
+      return h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+    };
+
+    it('speaks the opening while the turn is still awaited, then only the closing block', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+
+      expect(h.loop.speakOpening('I will check the build.', token)).toBe(
+        'spoken',
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['I will check the build.']);
+      // The turn is not finished: the token is still awaited and no next turn began.
+      expect(h.loop['awaitingTurnToken']).toBe(token);
+      expect(h.loop['awaitingBoundary']).toBe(true);
+
+      h.loop.onTurnBoundary(
+        '<!-- spoken: I will check the build. -->\nWork.\n<!-- spoken: The build passed. -->',
+        token,
+        true,
+        ['I will check the build.'],
+      );
+      await flush();
+      await flush();
+      expect(h.loop['awaitingTurnToken']).toBeNull();
+      expect(synthesizedTexts(h)).toEqual([
+        'I will check the build.',
+        'The build passed.',
+      ]);
+    });
+
+    it('speaks nothing more when the opening was the only block', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakOpening('I will look.', token);
+      await flush();
+      h.loop.onTurnBoundary(
+        '<!-- spoken: I will look. --> Text.',
+        token,
+        true,
+        ['I will look.'],
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['I will look.']);
+    });
+
+    it('speaks the closing block alone when the final text lacks the opening block', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakOpening('I will look.', token);
+      await flush();
+      h.loop.onTurnBoundary('<!-- spoken: All done. -->', token, true, [
+        'I will look.',
+      ]);
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['I will look.', 'All done.']);
+    });
+
+    it('speaks only the last block when nothing was heard early', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.onTurnBoundary(
+        '<!-- spoken: Opening. --> x <!-- spoken: Result. -->',
+        token,
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Result.']);
+    });
+
+    it('keeps the present behaviour for one block and for no block', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, '<!-- spoken: Only one. --> Text.');
+      await speakReply(h, 'Plain prose reply.');
+      expect(synthesizedTexts(h)).toEqual(['Only one.', 'Plain prose reply.']);
+    });
+
+    it('never speaks an unclosed block', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, '<!-- spoken: I will start and');
+      // The half-written block is never read; the present fallback line is.
+      expect(synthesizedTexts(h)).toEqual([
+        'The turn finished without a spoken reply.',
+      ]);
+    });
+
+    it('drops the opening of a turn that is not the awaited one', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      expect(h.loop.speakOpening('Stale.', token + 1)).toBe('dropped');
+      h.loop.onTurnBoundary('Done.', token);
+      expect(h.loop.speakOpening('Late.', token)).toBe('dropped');
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Done.']);
+    });
+
+    it('drops the opening once a newer user send superseded the turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const first = armUserTurn(h);
+      armUserTurn(h);
+      expect(h.loop.speakOpening('Old plan.', first)).toBe('dropped');
+      await flush();
+      expect(synthesizedTexts(h)).toEqual([]);
+    });
+
+    it('silences a playing opening on a new user send and on Stop', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const first = armUserTurn(h);
+      h.loop.speakOpening('One.', first);
+      await flush();
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
+      armUserTurn(h);
+      expect(h.loop['playback'].hasPending).toBe(false);
+
+      const second = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Free.', second);
+      const third = armUserTurn(h);
+      h.loop.speakOpening('Two.', third);
+      await flush();
+      h.loop.silenceSpeech();
+      expect(h.loop['playback'].hasPending).toBe(false);
+    });
+
+    it('drops the opening while muted and never speaks it late', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.toggleOutputMute();
+      expect(h.loop.speakOpening('Muted plan.', token)).toBe('dropped');
+      h.loop.toggleOutputMute();
+      h.loop.onTurnBoundary('Done.', token, true, ['Muted plan.']);
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Done.']);
+    });
+
+    it('ends an awaited turn with an opening through abandonTurn without speaking the rest', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakOpening('I will try.', token);
+      await flush();
+      h.loop.abandonTurn(token, 'aborted');
+      expect(h.loop['awaitingTurnToken']).toBeNull();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['I will try.']);
+    });
+
+    it('speaks the failure status after an opening on a failed turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakOpening('I will try.', token);
+      await flush();
+      h.loop.abandonTurn(token, 'failed');
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual([
+        'I will try.',
+        'The turn could not finish.',
+        'Please try again.',
+      ]);
+    });
+
+    it('does not move the microphone or the queued turn when the opening speaks', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.armTypedTurn(1, { origin: 'user' });
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.armTypedTurn(2, { origin: 'user' });
+      const mic = h.store.micState();
+      h.loop.speakOpening('Plan.', token);
+      await flush();
+      await flush();
+      // Only the first send began waiting; the second stays queued behind the boundary.
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+      expect(h.store.micState()).toBe(mic);
+      h.loop.onTurnBoundary('Result.', token, true, ['Plan.']);
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the closing block after the user muted and unmuted during the opening', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakOpening('I will check.', token);
+      await flush();
+      h.loop.toggleOutputMute();
+      expect(h.loop['playback'].hasPending).toBe(false);
+      h.loop.toggleOutputMute();
+      h.loop.onTurnBoundary(
+        '<!-- spoken: I will check. --> x <!-- spoken: Done. -->',
+        token,
+        true,
+        ['I will check.'],
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['I will check.', 'Done.']);
+    });
+
+    it('lets the opening play on when a backend turn is armed behind it', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakOpening('I will check.', token);
+      await flush();
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      expect(h.loop['playback'].hasPending).toBe(true);
+      // The first turn is still the awaited one; the second waits behind it.
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+      h.loop.onTurnBoundary('Done.', token, true, ['I will check.']);
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
+    });
+
+    it('speaks an opening and the closing block in order, one after the other', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakOpening('First.', token);
+      h.loop.onTurnBoundary(
+        '<!-- spoken: First. --> x <!-- spoken: Second. -->',
+        token,
+        true,
+        ['First.'],
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['First.', 'Second.']);
+    });
+
+    it('lets Retry replay a failed opening only until the turn ends', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.rpc.call.mockImplementationOnce(async () => ({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      }));
+      h.loop.speakOpening('I will check.', token);
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)?.text).toBe('I will check.');
+      h.loop.onTurnBoundary('Done.', token, true, ['I will check.']);
+      expect(retryTargetOf(h)).toBeNull();
+    });
+
+    it('still speaks the closing block after Skip or barge-in on the opening', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakOpening('I will check.', token);
+      await flush();
+      h.loop.interruptSpeech();
+      h.loop.onTurnBoundary(
+        '<!-- spoken: I will check. --> x <!-- spoken: Done. -->',
+        token,
+        true,
+        ['I will check.'],
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['I will check.', 'Done.']);
+      expect(h.loop['playback'].hasPending).toBe(true);
+    });
+
+    it('keeps a retried opening stale-able and ends its Retry with the turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.rpc.call.mockImplementationOnce(async () => ({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      }));
+      h.loop.speakOpening('I will check.', token);
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)?.text).toBe('I will check.');
+      // The retry fails again: the new record is still an opening.
+      h.rpc.call.mockImplementationOnce(async () => ({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      }));
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+      expect(retryTargetOf(h)?.text).toBe('I will check.');
+      h.loop.onTurnBoundary('Done.', token, true, ['I will check.']);
+      expect(retryTargetOf(h)).toBeNull();
+    });
+
+    it('speaks a queued backend reply after Skip on the opening of the awaited turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      h.loop.speakOpening('I will check.', token);
+      await flush();
+      h.loop.interruptSpeech();
+      h.loop.onTurnBoundary('Done.', token);
+      const second = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Lane finished.', second);
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual([
+        'I will check.',
+        'Done.',
+        'Lane finished.',
+      ]);
+    });
+
+    it('lets a chat turn speak an opening without an awaited turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      expect(h.loop.speakOpening('Looking now.')).toBe('spoken');
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Looking now.']);
+      expect(h.loop['awaitingTurnToken']).toBeNull();
+    });
+
+    it('records one latency mark for the send, not a second one for the closing block', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      h.submitDraft.mockImplementationOnce(async () => {
+        h.loop.armTypedTurn(undefined, { origin: 'user' });
+        return 'sent';
+      });
+      await h.transcribe('a', 'Status');
+      await flush();
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.advance(300);
+      h.loop.speakOpening('On it.', token);
+      await flush();
+      await flush();
+      h.advance(900);
+      h.loop.onTurnBoundary('Done.', token, true, ['On it.']);
+      await flush();
+      await flush();
+      expect(h.loop.getLatencyMarks()).toHaveLength(1);
     });
   });
 
