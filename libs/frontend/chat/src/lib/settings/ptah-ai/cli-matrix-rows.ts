@@ -52,7 +52,7 @@ export type CliEffortSettingKey =
 
 /**
  * Status column. System rows show only what detection reports (D11: no quota state, no system-CLI test):
- * Ready / Disabled / Not installed, and Needs API key for key-based lanes. Instance rows map `PtahCliSummary.status`
+ * Ready / Disabled / Not installed, and Needs key for key-based lanes. Instance rows map `PtahCliSummary.status`
  * (#43), with Disabled when the instance is switched off.
  */
 export type CliMatrixStatusKind =
@@ -99,7 +99,10 @@ export interface SystemCliMatrixRow extends CliMatrixRowBase {
    */
   readonly provider: string | null;
   /** Saved delegated model (`''` = CLI default). `key` is null for a CLI without a model setting (Kimi). */
-  readonly model: { readonly key: CliModelSettingKey | null; readonly value: string };
+  readonly model: {
+    readonly key: CliModelSettingKey | null;
+    readonly value: string;
+  };
   /** Saved reasoning effort; null for CLIs without an effort setting (Cursor, opencode). */
   readonly effort: {
     readonly key: CliEffortSettingKey;
@@ -201,11 +204,17 @@ export interface CliMatrixSources {
         | 'detectedClis'
         | 'disabledClis'
         | 'preferredAgentOrder'
-              | LoadedCliSettingKey
+        | LoadedCliSettingKey
       > &
-        Partial<Record<ForwardCliSettingKey, string>> & { readonly missingFields?: readonly string[] })
+        Partial<Record<ForwardCliSettingKey, string>> & {
+          readonly missingFields?: readonly string[];
+        })
     | null;
-  readonly cliAgents: (readonly PtahCliSummary[] & { readonly missingFields?: readonly string[] }) | null;
+  readonly cliAgents:
+    | (readonly PtahCliSummary[] & {
+        readonly missingFields?: readonly string[];
+      })
+    | null;
   readonly cliModels: ProvidersCliModels | null;
   readonly cliTest: ProvidersCliTest | null;
 }
@@ -228,7 +237,8 @@ type SystemCliSpecKey = SystemCliType | 'claude';
 /** One detected executable. Only an explicit spawn can opt into key billing. */
 function agyChoice(nativeConnectionId: GeminiConnectionId) {
   return {
-    label: credentialLabels(nativeConnectionId)?.pickerOption ?? 'Payer unavailable',
+    label:
+      credentialLabels(nativeConnectionId)?.pickerOption ?? 'Payer unavailable',
     args: { cli: 'antigravity', nativeConnectionId },
   } as const;
 }
@@ -303,7 +313,9 @@ const SYSTEM_CLIS: Readonly<Record<SystemCliSpecKey, SystemCliSpec>> = {
 };
 
 /** Claude uses the bundled SDK. Both Codex lanes use the same executable. */
-export function laneInstaller(cli: SystemCliType): CliSetupProviderId | undefined {
+export function laneInstaller(
+  cli: SystemCliType,
+): CliSetupProviderId | undefined {
   if (cli === 'claude') return undefined;
   return CLI_SETUP_PROVIDER_IDS.find((id) => cliSetupEntry(id).cliType === cli);
 }
@@ -339,7 +351,7 @@ const NOT_INSTALLED: CliMatrixStatus = {
 };
 const NEEDS_KEY: CliMatrixStatus = {
   kind: 'needs-key',
-  label: 'Needs API key',
+  label: 'Needs key',
   tone: 'warning',
 };
 
@@ -385,11 +397,17 @@ function providerFromModelId(model: string): string | null {
 function systemRows(
   orchestration: NonNullable<CliMatrixSources['orchestration']>,
 ): SystemCliMatrixRow[] {
-  const disabled = new Set(Array.isArray(orchestration.disabledClis) ? orchestration.disabledClis : []);
+  const disabled = new Set(
+    Array.isArray(orchestration.disabledClis) ? orchestration.disabledClis : [],
+  );
   const rows: SystemCliMatrixRow[] = [];
   const seen = new Set<SystemCliType>();
-  const detections = Array.isArray(orchestration.detectedClis) ? orchestration.detectedClis : [];
-  const codex = detections.find((item) => item.cli === 'codex' && !item.ptahCliId);
+  const detections = Array.isArray(orchestration.detectedClis)
+    ? orchestration.detectedClis
+    : [];
+  const codex = detections.find(
+    (item) => item.cli === 'codex' && !item.ptahCliId,
+  );
   for (const detected of detections) {
     // Ptah instances come from `cliAgents()`, not from detection.
     if (
@@ -405,22 +423,37 @@ function systemRows(
     const installed = detected.installed;
     const model = spec.modelKey ? (orchestration[spec.modelKey] ?? '') : '';
     const missingApi = cli === 'codex-api' && !installed;
-    const updateCodex = missingApi && codex?.installed && needsCodexUpdate(codex.version);
-    if (missingApi && codex?.installed === false && detected.codexReason !== 'needs-key') continue;
+    const updateCodex =
+      missingApi && codex?.installed && needsCodexUpdate(codex.version);
+    if (
+      missingApi &&
+      codex?.installed === false &&
+      detected.codexReason !== 'needs-key'
+    )
+      continue;
     const credentialAction =
       cli === 'cursor' ||
       (missingApi && !updateCodex && detected.codexReason === 'needs-key');
     const status: CliMatrixStatus = updateCodex
       ? { kind: 'update-codex', label: 'Update Codex', tone: 'warning' }
       : installed
-        ? enabled ? READY : DISABLED
-        : credentialAction ? NEEDS_KEY : NOT_INSTALLED;
+        ? enabled
+          ? READY
+          : DISABLED
+        : credentialAction
+          ? NEEDS_KEY
+          : NOT_INSTALLED;
     const version = detected.version?.trim();
-    const codexStatusLine = (cli === 'codex' || cli === 'codex-api') && installed && version && detected.codexSource
-      ? `${detected.codexSource === 'installed' ? 'Installed' : 'Bundled'} Codex ${version}` +
-        (detected.codexSource === 'bundled' && detected.codexReason
-          ? ` — ${detected.codexReason.split('; using bundled Codex')[0]}` : '')
-      : null;
+    const codexStatusLine =
+      (cli === 'codex' || cli === 'codex-api') &&
+      installed &&
+      version &&
+      detected.codexSource
+        ? `${detected.codexSource === 'installed' ? 'Installed' : 'Bundled'} Codex ${version}` +
+          (detected.codexSource === 'bundled' && detected.codexReason
+            ? ` — ${detected.codexReason.split('; using bundled Codex')[0]}`
+            : '')
+        : null;
     rows.push({
       kind: 'system',
       manifest: detected.manifest,
@@ -463,7 +496,10 @@ function keyStatus(agent: PtahCliSummary): CliKeyStatus {
   if (agent.hasApiKey) {
     return {
       kind: 'keyless',
-      label: agent.providerId === SIGN_IN_PROVIDER_ID ? 'Cloud sign-in' : 'No key needed',
+      label:
+        agent.providerId === SIGN_IN_PROVIDER_ID
+          ? 'Cloud sign-in'
+          : 'No key needed',
     };
   }
   return { kind: 'missing', label: 'No API key' };
@@ -483,7 +519,12 @@ function instanceRow(
     id: agent.id,
     name: agent.name,
     status: agent.enabled ? READY : DISABLED,
-    runtimeStatus: agent.status === 'error' ? 'Error' : agent.status === 'initializing' ? 'Initializing' : null,
+    runtimeStatus:
+      agent.status === 'error'
+        ? 'Error'
+        : agent.status === 'initializing'
+          ? 'Initializing'
+          : null,
     enabled: agent.enabled,
     interactive: agent.enabled,
     providerId: agent.providerId,
@@ -532,22 +573,39 @@ function byPreferredOrder<T extends { readonly id: string }>(
 export function cliMatrixRows(sources: CliMatrixSources): CliMatrixRows {
   const orchestration = sources.orchestration;
   const missing = new Set(orchestration?.missingFields ?? []);
-  for (const field of ['detectedClis', 'disabledClis', 'preferredAgentOrder'] as const) {
-    if (orchestration && !Array.isArray(orchestration[field])) missing.add(field);
+  for (const field of [
+    'detectedClis',
+    'disabledClis',
+    'preferredAgentOrder',
+  ] as const) {
+    if (orchestration && !Array.isArray(orchestration[field]))
+      missing.add(field);
   }
-  const detected = Array.isArray(orchestration?.detectedClis) ? orchestration.detectedClis : [];
+  const detected = Array.isArray(orchestration?.detectedClis)
+    ? orchestration.detectedClis
+    : [];
   const system = sources.orchestration ? systemRows(sources.orchestration) : [];
-  for (const field of sources.cliAgents?.missingFields ?? []) missing.add(field);
-  if (sources.cliAgents !== null && !Array.isArray(sources.cliAgents)) missing.add('cliAgents');
-  const instances = (Array.isArray(sources.cliAgents) ? sources.cliAgents : []).map((agent) =>
-    instanceRow(agent, sources.cliModels, sources.cliTest,
-      detected.find(detected => detected.ptahCliId === agent.id)?.manifest),
+  for (const field of sources.cliAgents?.missingFields ?? [])
+    missing.add(field);
+  if (sources.cliAgents !== null && !Array.isArray(sources.cliAgents))
+    missing.add('cliAgents');
+  const instances = (
+    Array.isArray(sources.cliAgents) ? sources.cliAgents : []
+  ).map((agent) =>
+    instanceRow(
+      agent,
+      sources.cliModels,
+      sources.cliTest,
+      detected.find((detected) => detected.ptahCliId === agent.id)?.manifest,
+    ),
   );
   return {
     missing: [...missing],
     installed: byPreferredOrder<CliMatrixRow>(
       [...system.filter((row) => row.installed), ...instances],
-      Array.isArray(orchestration?.preferredAgentOrder) ? orchestration.preferredAgentOrder : [],
+      Array.isArray(orchestration?.preferredAgentOrder)
+        ? orchestration.preferredAgentOrder
+        : [],
     ),
     uninstalled: system.filter((row) => !row.installed),
   };
