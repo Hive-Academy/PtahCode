@@ -1976,15 +1976,27 @@ export class SessionQueryExecutor {
         sessionId,
         abortController,
       );
+      const resolvedBotLevel =
+        permissionLevel === undefined
+          ? await this.queryOptionsBuilder.resolveBotInitialLevel?.({
+              sessionConfig,
+              resumeSessionId,
+              sessionId: sessionId as string,
+              sessionIdResolver: () => rec.realSessionId ?? undefined,
+            })
+          : undefined;
       const currentLevel =
-        permissionLevel ?? this.permissionHandler.getPermissionLevel();
+        permissionLevel ??
+        resolvedBotLevel ??
+        this.permissionHandler.getPermissionLevel();
       // Seed this session's level on its record and bind the canUseTool
       // resolver to it. A caller-supplied `permissionLevel` (e.g. the gateway
       // bridge passing `'yolo'`) wins over the global default so the first tool
-      // call already runs at the right level. Reading `rec.permissionLevel`
-      // live keeps mid-session toggles working while scoping the level per
-      // session — a tool call here never sees the level of a session running in
-      // another workspace.
+      // call already runs at the right level. Bot sessions without an explicit
+      // level take their policy initial level, never the global default. Reading
+      // `rec.permissionLevel` live keeps mid-session toggles working while
+      // scoping the level per session — a tool call here never sees the level
+      // of a session running in another workspace.
       rec.permissionLevel = currentLevel;
       const permissionLevelResolver = () => rec.permissionLevel;
       // YOLO maps to 'default' (not 'bypassPermissions') so the canUseTool
@@ -2042,6 +2054,9 @@ export class SessionQueryExecutor {
       const queryOptions = await (named
         ? named.wait(buildOptions)
         : buildOptions);
+      if (permissionLevel === undefined && queryOptions.botInitialLevel) {
+        rec.permissionLevel = queryOptions.botInitialLevel;
+      }
       const { firstCallSections } = queryOptions;
       const sdkOptions: Options = {
         ...(queryOptions.options as Options),

@@ -1,0 +1,21 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+.panel-surface,
+.queued-card {
+  border-radius: var(--ptah-radius-surface, 12px);
+}
+.panel-surface {
+  border: 1px solid var(--surface-border, var(--border));
+  background: var(--surface-1);
+}
+.panel-surface--raised {
+  background: var(--surface-2);
+}
+.muted {
+  color: var(--bcm);
+}
+.assistant-reply {
+  border-top: 1px solid var(--surface-border, var(--border));
+}

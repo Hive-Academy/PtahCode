@@ -333,6 +333,7 @@ describe('CliOrchestrationMatrixComponent', () => {
           // A getter: other children inject this service when the matrix is created, before a test flips `electron`.
           provide: VSCodeService,
           useValue: {
+            isAvailableRemotely: () => true,
             get isElectron() {
               return electron;
             },
@@ -383,6 +384,41 @@ describe('CliOrchestrationMatrixComponent', () => {
     if (!found) throw new Error('Missing lane ' + id);
     return found;
   }
+
+  it('remote matrix disables instance mutations, shows one notice and sends no blocked write', async () => {
+    fixture.destroy();
+    const blocked = new Set([
+      'ptahCli:create',
+      'ptahCli:update',
+      'ptahCli:delete',
+      'agent:installCli',
+      'agent:openCliSignIn',
+      'provider:setAccountSelection',
+    ]);
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => !blocked.has(method));
+    fixture = TestBed.createComponent(CliOrchestrationMatrixComponent);
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.querySelectorAll('#lanes-desktop-only')).toHaveLength(1);
+    expect(root.textContent).toContain('desktop app');
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-testid="cli-matrix-add"]')
+        ?.disabled,
+    ).toBe(true);
+    const toggles = root.querySelectorAll<HTMLInputElement>(
+      '[data-testid^="cli-matrix-toggle-"]',
+    );
+    expect(toggles.length).toBeGreaterThan(0);
+    for (const control of toggles) {
+      expect(control.disabled).toBe(true);
+      control.dispatchEvent(new Event('change'));
+    }
+    fixture.componentInstance['openAdd']('header');
+    expect(fixture.componentInstance['addOpen']()).toBe(false);
+    expect(state.saveSettings).not.toHaveBeenCalled();
+  });
 
   it('routes system and instance toggles through the existing settings write', async () => {
     check('codex', false);
@@ -472,7 +508,9 @@ describe('CliOrchestrationMatrixComponent', () => {
       CONTEXT,
     );
     Array.from(
-      document.querySelectorAll<HTMLButtonElement>('.cdk-dialog-container button'),
+      document.querySelectorAll<HTMLButtonElement>(
+        '.cdk-dialog-container button',
+      ),
     )
       .find((button) => button.textContent?.trim() === 'Confirm')
       ?.click();
@@ -512,7 +550,13 @@ describe('CliOrchestrationMatrixComponent', () => {
       ready({ ...ORCHESTRATION, preferredAgentOrder: originalOrder }),
     );
     fixture.detectChanges();
-    expect(numbered()).toEqual(['codex', 'antigravity', 'glm-1', 'copilot', 'opencode']);
+    expect(numbered()).toEqual([
+      'codex',
+      'antigravity',
+      'glm-1',
+      'copilot',
+      'opencode',
+    ]);
     table().reordered.emit({
       order: ['antigravity', 'codex', 'glm-1', 'copilot', 'opencode'],
       movedId: 'codex',
@@ -582,19 +626,36 @@ describe('CliOrchestrationMatrixComponent', () => {
   });
 
   it('writes the full order from the Reorder up / down buttons, keeps undisplayed ids in their slots, with Undo', async () => {
-    const originalOrder = ['codex', 'cursor', 'antigravity', 'glm-1', 'copilot'];
-    state.orchestration.set(ready({ ...ORCHESTRATION, preferredAgentOrder: originalOrder }));
+    const originalOrder = [
+      'codex',
+      'cursor',
+      'antigravity',
+      'glm-1',
+      'copilot',
+    ];
+    state.orchestration.set(
+      ready({ ...ORCHESTRATION, preferredAgentOrder: originalOrder }),
+    );
     fixture.detectChanges();
     enterReorder();
     element()
-      .querySelector<HTMLButtonElement>('[data-testid="policy-order-down-codex"]')
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="policy-order-down-codex"]',
+      )
       ?.click();
     await flush();
     expect(state.saveSettings).toHaveBeenCalledTimes(1);
     expect(state.saveSettings).toHaveBeenCalledWith(
       {
         orchestration: {
-          preferredAgentOrder: ['antigravity', 'cursor', 'codex', 'glm-1', 'copilot', 'opencode'],
+          preferredAgentOrder: [
+            'antigravity',
+            'cursor',
+            'codex',
+            'glm-1',
+            'copilot',
+            'opencode',
+          ],
         },
       },
       CONTEXT,
@@ -609,7 +670,16 @@ describe('CliOrchestrationMatrixComponent', () => {
 
   it('writes a drag over two positions once, with the undisplayed ids in their slots', async () => {
     state.orchestration.set(
-      ready({ ...ORCHESTRATION, preferredAgentOrder: ['codex', 'cursor', 'antigravity', 'glm-1', 'copilot'] }),
+      ready({
+        ...ORCHESTRATION,
+        preferredAgentOrder: [
+          'codex',
+          'cursor',
+          'antigravity',
+          'glm-1',
+          'copilot',
+        ],
+      }),
     );
     fixture.detectChanges();
     enterReorder();
@@ -618,14 +688,20 @@ describe('CliOrchestrationMatrixComponent', () => {
         `[data-testid="cli-provider-card-${id}"], [data-testid="cli-matrix-row-${id}"]`,
       )!;
     const drag = (type: string, target: Element, clientY = 0) => {
-      const event = new Event(type, { bubbles: true, cancelable: true }) as DragEvent;
+      const event = new Event(type, {
+        bubbles: true,
+        cancelable: true,
+      }) as DragEvent;
       Object.defineProperty(event, 'clientY', { value: clientY });
       Object.defineProperty(event, 'dataTransfer', {
         value: { setData: jest.fn(), effectAllowed: '', dropEffect: '' },
       });
       target.dispatchEvent(event);
     };
-    drag('dragstart', element().querySelector('[data-testid="policy-order-grip-codex"]')!);
+    drag(
+      'dragstart',
+      element().querySelector('[data-testid="policy-order-grip-codex"]')!,
+    );
     // jsdom rects are 0-sized: clientY 1 is the lower half of the target row (insert after it).
     drag('dragover', rowOf('glm-1'), 1);
     fixture.detectChanges();
@@ -635,7 +711,14 @@ describe('CliOrchestrationMatrixComponent', () => {
     expect(state.saveSettings).toHaveBeenCalledWith(
       {
         orchestration: {
-          preferredAgentOrder: ['antigravity', 'cursor', 'glm-1', 'codex', 'copilot', 'opencode'],
+          preferredAgentOrder: [
+            'antigravity',
+            'cursor',
+            'glm-1',
+            'codex',
+            'copilot',
+            'opencode',
+          ],
         },
       },
       CONTEXT,
@@ -651,15 +734,21 @@ describe('CliOrchestrationMatrixComponent', () => {
   };
 
   it('blocks Reorder and every move after a failed agent:getConfig with a usable instance list (finding 1)', async () => {
-    state.orchestration.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
-    state.cliAgents.set(
-      ready([GLM, { ...GLM, id: 'glm-2', name: 'Glm two' }]),
-    );
+    state.orchestration.set({
+      status: 'error',
+      data: null,
+      error: 'Could not load this section. Retry.',
+    });
+    state.cliAgents.set(ready([GLM, { ...GLM, id: 'glm-2', name: 'Glm two' }]));
     fixture.detectChanges();
     expect(numbered()).toEqual(['glm-1', 'glm-2']);
     expect(reorderToggle().disabled).toBe(true);
     expect(table().canReorder()).toBe(false);
-    table().reordered.emit({ ...MOVE, order: ['glm-2', 'glm-1'], movedId: 'glm-2' });
+    table().reordered.emit({
+      ...MOVE,
+      order: ['glm-2', 'glm-1'],
+      movedId: 'glm-2',
+    });
     await flush();
     expect(state.saveSettings).not.toHaveBeenCalled();
   });
@@ -685,7 +774,11 @@ describe('CliOrchestrationMatrixComponent', () => {
 
   it('keeps Done operable when the order read fails during Reorder (finding 1)', () => {
     enterReorder();
-    state.orchestration.set({ status: 'loading', data: ORCHESTRATION, error: null });
+    state.orchestration.set({
+      status: 'loading',
+      data: ORCHESTRATION,
+      error: null,
+    });
     fixture.detectChanges();
     expect(reorderToggle().textContent).toContain('Done');
     expect(reorderToggle().disabled).toBe(false);
@@ -717,16 +810,25 @@ describe('CliOrchestrationMatrixComponent', () => {
       (patch: unknown) =>
         new Promise<boolean>((resolve) => {
           readBack = () => {
-            const order = (patch as { orchestration: { preferredAgentOrder: string[] } })
-              .orchestration.preferredAgentOrder;
-            state.orchestration.set(ready({ ...ORCHESTRATION, preferredAgentOrder: order }));
+            const order = (
+              patch as { orchestration: { preferredAgentOrder: string[] } }
+            ).orchestration.preferredAgentOrder;
+            state.orchestration.set(
+              ready({ ...ORCHESTRATION, preferredAgentOrder: order }),
+            );
             state.commit.set({ ...idle, status: 'saved' });
             resolve(true);
           };
         }),
     );
     enterReorder();
-    expect(numbered()).toEqual(['codex', 'antigravity', 'glm-1', 'copilot', 'opencode']);
+    expect(numbered()).toEqual([
+      'codex',
+      'antigravity',
+      'glm-1',
+      'copilot',
+      'opencode',
+    ]);
     q<HTMLButtonElement>('[data-testid="policy-order-down-codex"]')!.click();
     fixture.detectChanges();
     await flush();
@@ -734,7 +836,13 @@ describe('CliOrchestrationMatrixComponent', () => {
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
     _render();
     await fixture.whenStable();
-    expect(numbered()).toEqual(['antigravity', 'codex', 'glm-1', 'copilot', 'opencode']);
+    expect(numbered()).toEqual([
+      'antigravity',
+      'codex',
+      'glm-1',
+      'copilot',
+      'opencode',
+    ]);
     expect(q('[data-testid="policy-order-live"]')?.textContent?.trim()).toBe(
       'Codex moved to position 2 of 5',
     );
@@ -763,44 +871,61 @@ describe('CliOrchestrationMatrixComponent', () => {
     _render();
     await fixture.whenStable();
     expect(state.saveSettings).toHaveBeenCalledTimes(1);
-    expect(q('[data-testid="policy-order-live"]')?.textContent?.trim()).toBe('');
+    expect(q('[data-testid="policy-order-live"]')?.textContent?.trim()).toBe(
+      '',
+    );
     expect(document.activeElement).toBe(q('[data-testid="lanes-order-edit"]'));
   });
 
   it.each([
     [
       'the Ptah CLI instance list is not ready',
-      () => state.cliAgents.set({ status: 'loading', data: [GLM], error: null }),
+      () =>
+        state.cliAgents.set({ status: 'loading', data: [GLM], error: null }),
     ],
     [
       'the Ptah CLI instance list is incomplete',
-      () => state.cliAgents.set(ready(Object.assign([GLM], { missingFields: ['cliAgents'] }))),
+      () =>
+        state.cliAgents.set(
+          ready(Object.assign([GLM], { missingFields: ['cliAgents'] })),
+        ),
     ],
     [
       'a lane joined the numbered lanes during the save',
-      () => state.cliAgents.set(ready([GLM, { ...GLM, id: 'glm-2', name: 'Glm two' }])),
+      () =>
+        state.cliAgents.set(
+          ready([GLM, { ...GLM, id: 'glm-2', name: 'Glm two' }]),
+        ),
     ],
     [
       'a lane left the numbered lanes during the save',
       () => state.cliAgents.set(ready([])),
     ],
-  ])('announces no position after a saved move when %s (PR review C)', async (_name, change) => {
-    state.saveSettings.mockImplementation(async (patch: unknown) => {
-      const order = (patch as { orchestration: { preferredAgentOrder: string[] } })
-        .orchestration.preferredAgentOrder;
-      state.orchestration.set(ready({ ...ORCHESTRATION, preferredAgentOrder: order }));
-      change();
-      state.commit.set({ ...idle, status: 'saved' });
-      return true;
-    });
-    enterReorder();
-    q<HTMLButtonElement>('[data-testid="policy-order-down-codex"]')!.click();
-    await flush();
-    _render();
-    await fixture.whenStable();
-    expect(state.saveSettings).toHaveBeenCalledTimes(1);
-    expect(q('[data-testid="policy-order-live"]')?.textContent?.trim()).toBe('');
-  });
+  ])(
+    'announces no position after a saved move when %s (PR review C)',
+    async (_name, change) => {
+      state.saveSettings.mockImplementation(async (patch: unknown) => {
+        const order = (
+          patch as { orchestration: { preferredAgentOrder: string[] } }
+        ).orchestration.preferredAgentOrder;
+        state.orchestration.set(
+          ready({ ...ORCHESTRATION, preferredAgentOrder: order }),
+        );
+        change();
+        state.commit.set({ ...idle, status: 'saved' });
+        return true;
+      });
+      enterReorder();
+      q<HTMLButtonElement>('[data-testid="policy-order-down-codex"]')!.click();
+      await flush();
+      _render();
+      await fixture.whenStable();
+      expect(state.saveSettings).toHaveBeenCalledTimes(1);
+      expect(q('[data-testid="policy-order-live"]')?.textContent?.trim()).toBe(
+        '',
+      );
+    },
+  );
 
   it('restores focus with no move announcement when the order save fails (finding 5)', async () => {
     state.saveSettings.mockImplementation(async () => {
@@ -812,7 +937,9 @@ describe('CliOrchestrationMatrixComponent', () => {
     await flush();
     _render();
     await fixture.whenStable();
-    expect(q('[data-testid="policy-order-live"]')?.textContent?.trim()).toBe('');
+    expect(q('[data-testid="policy-order-live"]')?.textContent?.trim()).toBe(
+      '',
+    );
     expect(document.activeElement).toBe(
       q('[data-testid="policy-order-down-codex"]'),
     );

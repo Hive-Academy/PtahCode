@@ -78,7 +78,7 @@ import {
         role="dialog"
         aria-modal="false"
         aria-labelledby="ptah-notification-center-heading"
-        class="surface-3 z-50 w-[360px] max-w-[calc(100vw-1rem)] max-h-[min(780px,calc(100vh-1rem))] overflow-y-auto rounded-2xl border border-[color:var(--surface-border)]"
+        class="surface-3 z-50 w-[360px] max-w-[calc(100vw-1rem)] max-h-[min(780px,calc(100dvh-1rem))] compact:w-[calc(100vw-1rem)] overflow-y-auto rounded-2xl border border-[color:var(--surface-border)]"
         [class.absolute]="!isCompact()"
         [class.right-0]="!isCompact()"
         [class.top-full]="!isCompact()"
@@ -161,7 +161,7 @@ import {
                 @for (item of store.needsYou(); track item.key) {
                   <div
                     role="listitem"
-                    class="notification-row surface-2 relative rounded-xl border border-[color:var(--surface-border)] shadow-[var(--elev-shadow)] p-3 pl-4 hover:bg-[color:var(--surface-highlight)]"
+                    class="notification-row surface-2 relative rounded-xl border border-[color:var(--surface-border)] shadow-[var(--elev-shadow)] p-3 pl-4 compact:min-h-11 hover:bg-[color:var(--surface-highlight)]"
                     [attr.aria-label]="
                       kindLabel(item) + ' for ' + identityPhrase(item)
                     "
@@ -312,7 +312,7 @@ import {
                 @for (item of store.recentNotices(); track item.key) {
                   <div
                     role="listitem"
-                    class="notification-row surface-2 relative rounded-xl border border-[color:var(--surface-border)] shadow-[var(--elev-shadow)] p-3 pl-4 hover:bg-[color:var(--surface-highlight)]"
+                    class="notification-row surface-2 relative rounded-xl border border-[color:var(--surface-border)] shadow-[var(--elev-shadow)] p-3 pl-4 compact:min-h-11 hover:bg-[color:var(--surface-highlight)]"
                   >
                     <span
                       class="absolute inset-y-3 left-0 w-[3px] rounded-r-full bg-state-err"

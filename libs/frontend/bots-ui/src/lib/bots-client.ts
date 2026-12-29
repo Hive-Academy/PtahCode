@@ -1,15 +1,27 @@
 import { Injectable, inject } from '@angular/core';
 import { ClaudeRpcService, type RpcResult } from '@ptah-extension/core';
-import type {
-  BotAvatarGetResult,
-  BotAvatarUploadResult,
-  BotsDeleteResult,
-  BotsGetResult,
-  BotsListResult,
-  BotsPreviewImportResult,
-  BotsRpcMethods,
-  BotsWriteResult,
+import {
+  CHAT_ADMISSION_RPC_TIMEOUT_MS,
+  type BotAvatarGetResult,
+  type BotAvatarUploadResult,
+  type BotsConversationRpcMethods,
+  type BotsDeleteResult,
+  type BotsGetResult,
+  type BotsListResult,
+  type BotsMessageResult,
+  type BotsPreviewImportResult,
+  type BotsRolloverResult,
+  type BotsRpcMethods,
+  type BotsRunsResult,
+  type BotsStartResult,
+  type BotsStatusResult,
+  type BotsStopResult,
+  type BotsTranscriptResult,
+  type BotsWriteResult,
 } from '@ptah-extension/shared';
+
+/** Renderer timeout for rollover (exceeds the 180 s host rollover + 120 s summary budget). */
+export const BOT_ROLLOVER_RPC_TIMEOUT_MS = 210_000;
 
 /** Typed transport facade. Returns RpcResult unchanged so errorCode stays available. */
 @Injectable({ providedIn: 'root' })
@@ -81,5 +93,53 @@ export class BotsClient {
     params: BotsRpcMethods['bots:get-avatar']['params'],
   ): Promise<RpcResult<BotAvatarGetResult>> {
     return this.rpc.call('bots:get-avatar', params);
+  }
+
+  public start(
+    params: BotsConversationRpcMethods['bots:start']['params'],
+  ): Promise<RpcResult<BotsStartResult>> {
+    return this.rpc.call('bots:start', params, {
+      timeout: CHAT_ADMISSION_RPC_TIMEOUT_MS,
+    });
+  }
+
+  public message(
+    params: BotsConversationRpcMethods['bots:message']['params'],
+  ): Promise<RpcResult<BotsMessageResult>> {
+    return this.rpc.call('bots:message', params, {
+      timeout: CHAT_ADMISSION_RPC_TIMEOUT_MS,
+    });
+  }
+
+  public stop(
+    params: BotsConversationRpcMethods['bots:stop']['params'],
+  ): Promise<RpcResult<BotsStopResult>> {
+    return this.rpc.call('bots:stop', params);
+  }
+
+  public status(
+    params: BotsConversationRpcMethods['bots:status']['params'],
+  ): Promise<RpcResult<BotsStatusResult>> {
+    return this.rpc.call('bots:status', params);
+  }
+
+  public rollover(
+    params: BotsConversationRpcMethods['bots:rollover']['params'],
+  ): Promise<RpcResult<BotsRolloverResult>> {
+    return this.rpc.call('bots:rollover', params, {
+      timeout: BOT_ROLLOVER_RPC_TIMEOUT_MS,
+    });
+  }
+
+  public runs(
+    params: BotsConversationRpcMethods['bots:runs']['params'],
+  ): Promise<RpcResult<BotsRunsResult>> {
+    return this.rpc.call('bots:runs', params);
+  }
+
+  public transcript(
+    params: BotsConversationRpcMethods['bots:transcript']['params'],
+  ): Promise<RpcResult<BotsTranscriptResult>> {
+    return this.rpc.call('bots:transcript', params);
   }
 }

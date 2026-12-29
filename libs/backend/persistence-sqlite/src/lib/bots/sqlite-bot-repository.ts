@@ -87,9 +87,7 @@ function content(definition: BotDefinition): unknown {
 }
 
 @injectable()
-export class SqliteBotRepository
-  implements BotRepository, BotLivenessReader
-{
+export class SqliteBotRepository implements BotRepository, BotLivenessReader {
   private now: () => number = Date.now;
   /** Set once a rollback itself fails, leaving the shared connection mid-transaction. */
   private unusable = false;
@@ -146,6 +144,20 @@ export class SqliteBotRepository
       .prepare('SELECT * FROM bots WHERE id = ? AND deleted_at IS NULL')
       .get(id);
     return raw === undefined ? null : this.decode(raw);
+  }
+
+  /**
+   * Any scope; returns true only when a tombstoned row exists for `id`.
+   * Active, archived, and missing bots all return false.
+   */
+  isTombstoned(id: string): boolean {
+    this.parse(BotIdSchema, id);
+    const raw = this.db
+      .prepare('SELECT deleted_at FROM bots WHERE id = ?')
+      .get(id);
+    if (raw === undefined) return false;
+    const row = z.object({ deleted_at: integer.nullable() }).parse(raw);
+    return row.deleted_at !== null;
   }
 
   revisions(id: string, scope: BotScope): (BotRevision | InvalidBotRevision)[] {

@@ -4,17 +4,18 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { Page } from '@playwright/test';
 import {
   BotEditableSchema,
   BotsGetResultSchema,
   BotsListResultSchema,
   BotsWriteResultSchema,
-  type BotsRpcMethods,
 } from '@ptah-extension/shared';
-import { z } from 'zod';
-import type { RpcBridge } from '../support/rpc-bridge';
-import { test, expect } from './bots.fixtures';
+import {
+  applyTheme as theme,
+  botsRpc as rpc,
+  test,
+  expect,
+} from './bots.fixtures';
 
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
@@ -23,44 +24,9 @@ const OUT = resolve(
 );
 const PRIMARY = 'Release notes writer';
 const SECONDARY = 'Dependency watcher';
-const responseSchema = z.object({
-  success: z.literal(true),
-  data: z.unknown(),
-});
-
-async function rpc<M extends keyof BotsRpcMethods>(
-  bridge: RpcBridge,
-  method: M,
-  params: BotsRpcMethods[M]['params'],
-): Promise<unknown> {
-  return responseSchema.parse(
-    await bridge.sendRpc('rpc', {
-      type: 'rpc:call',
-      payload: { method, params },
-    }),
-  ).data;
-}
-
-async function theme(page: Page, name: string): Promise<void> {
-  await page.getByRole('button', { name: 'Change theme', exact: true }).click();
-  const light = name === 'ptah-glass-light';
-  // The current picker groups both Ptah Glass themes under Glass. Use the
-  // same theme popover as settings-lanes, then verify the actual theme + mode.
-  await page.getByRole('tab', { name: 'Glass', exact: true }).click();
-  await page
-    .getByRole('button', {
-      name: light ? 'Ptah Glass Light' : 'Ptah Glass',
-      exact: true,
-    })
-    .first()
-    .click();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('html')).toHaveAttribute('data-theme', name);
-  await expect(page.locator('html')).toHaveAttribute(
-    'data-theme-mode',
-    light ? 'light' : 'dark',
-  );
-}
+// The "Talk to bot" entry (row + editor) is the only allowed launch control;
+// any other Start / Run / Talk control stays forbidden on the bots surface.
+const FORBIDDEN_CONTROL = /^(?:start|run)\b|^talk\b(?! to bot\b)/i;
 
 for (const width of [1280, 900]) {
   for (const appearance of ['ptah-glass', 'ptah-glass-light']) {
@@ -107,8 +73,8 @@ for (const width of [1280, 900]) {
           );
         });
         const forbidden = surface
-          .getByRole('button', { name: /^(start|run|talk)\b/i })
-          .or(surface.getByRole('link', { name: /^(start|run|talk)\b/i }));
+          .getByRole('button', { name: FORBIDDEN_CONTROL })
+          .or(surface.getByRole('link', { name: FORBIDDEN_CONTROL }));
         const forbiddenControls = await forbidden.count();
         const image = `bots-${state}-${width}-${appearance}.png`;
         evidence.push({
@@ -131,7 +97,10 @@ for (const width of [1280, 900]) {
           ) + '\n',
         );
         await expect
-          .soft(forbidden, `${state}: no Start / Run / Talk controls`)
+          .soft(
+            forbidden,
+            `${state}: no Start / Run controls (only "Talk to bot")`,
+          )
           .toHaveCount(0);
         await page.screenshot({
           path: join(OUT, image),

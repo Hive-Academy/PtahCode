@@ -67,7 +67,11 @@ describe('LocalTtsPanelComponent', () => {
         },
         {
           provide: VSCodeService,
-          useValue: { isElectron: true, config: signal({}) },
+          useValue: {
+            isAvailableRemotely: () => true,
+            isElectron: true,
+            config: signal({}),
+          },
         },
         SettingsSaveFeedbackService,
       ],
@@ -92,15 +96,21 @@ describe('LocalTtsPanelComponent', () => {
     return el;
   }
   function richSelect(testId: string): PtahRichSelectComponent<string> {
-    return fixture.debugElement.query(By.css(`[data-testid="${testId}"]`)).componentInstance;
+    return fixture.debugElement.query(By.css(`[data-testid="${testId}"]`))
+      .componentInstance;
   }
   function choose(testId: string, value: string): void {
     const host = byTestId(testId);
     host.querySelector<HTMLButtonElement>('button[role="combobox"]')?.click();
     fixture.detectChanges();
-    const label = richSelect(testId).options().find(option => option.value === value)?.label;
-    const option = Array.from(TestBed.inject(OverlayContainer).getContainerElement().querySelectorAll<HTMLElement>('[role="option"]'))
-      .find(button => button.textContent?.includes(label ?? '\0'));
+    const label = richSelect(testId)
+      .options()
+      .find((option) => option.value === value)?.label;
+    const option = Array.from(
+      TestBed.inject(OverlayContainer)
+        .getContainerElement()
+        .querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((button) => button.textContent?.includes(label ?? '\0'));
     if (!option) throw new Error(`Missing option ${value}`);
     option.click();
   }
@@ -117,16 +127,28 @@ describe('LocalTtsPanelComponent', () => {
     routeRpc(rpc, { 'voice:listVoices': VOICES });
     mount(rpc, localConfig());
     await settle();
-    expect(byTestId('local-tts-source-curated').closest('ptah-setting-row')).not.toBeNull();
+    expect(
+      byTestId('local-tts-source-curated').closest('ptah-setting-row'),
+    ).not.toBeNull();
     expect(rpc.call).toHaveBeenCalledWith('voice:listVoices', {
       providerId: 'local',
     });
     const host = byTestId('local-tts-voice-select');
     host.querySelector<HTMLButtonElement>('button[role="combobox"]')?.click();
     fixture.detectChanges();
-    expect(TestBed.inject(OverlayContainer).getContainerElement().querySelectorAll('[role="option"]')).toHaveLength(2);
-    expect(TestBed.inject(OverlayContainer).getContainerElement().querySelectorAll('[role="group"]')).toHaveLength(2);
-    expect(host.closest('ptah-field')?.querySelector('[data-appearance="floating"]')).not.toBeNull();
+    expect(
+      TestBed.inject(OverlayContainer)
+        .getContainerElement()
+        .querySelectorAll('[role="option"]'),
+    ).toHaveLength(2);
+    expect(
+      TestBed.inject(OverlayContainer)
+        .getContainerElement()
+        .querySelectorAll('[role="group"]'),
+    ).toHaveLength(2);
+    expect(
+      host.closest('ptah-field')?.querySelector('[data-appearance="floating"]'),
+    ).not.toBeNull();
   });
   it('keeps short model help below a full-row custom field with Save at the end', async () => {
     const rpc = createMockRpcService();
@@ -136,14 +158,22 @@ describe('LocalTtsPanelComponent', () => {
     fixture.detectChanges();
     const custom = byTestId('local-tts-custom-input').closest('ptah-field');
     expect(custom?.querySelector('.ptah-field__info')).toBeNull();
-    expect(custom?.querySelector('.ptah-field__message')?.textContent?.trim()).toBe('Use owner/name or an absolute folder path.');
+    expect(
+      custom?.querySelector('.ptah-field__message')?.textContent?.trim(),
+    ).toBe('Use owner/name or an absolute folder path.');
     expect(custom?.closest('.col-span-full')).not.toBeNull();
     // Field and Save share one row: the field takes the free width, Save sits at the end.
     expect(custom?.parentElement?.classList.contains('flex-col')).toBe(false);
     expect(custom?.classList.contains('flex-1')).toBe(true);
-    expect(custom?.nextElementSibling?.querySelector('[data-testid="local-tts-custom-save"]')).not.toBeNull();
+    expect(
+      custom?.nextElementSibling?.querySelector(
+        '[data-testid="local-tts-custom-save"]',
+      ),
+    ).not.toBeNull();
     await settle();
-    expect(byTestId('local-tts-voice-select').closest('.col-span-full')).not.toBeNull();
+    expect(
+      byTestId('local-tts-voice-select').closest('.col-span-full'),
+    ).not.toBeNull();
   });
   it('places download progress text in one polite status region', () => {
     const rpc = createMockRpcService();
@@ -151,10 +181,14 @@ describe('LocalTtsPanelComponent', () => {
     const component = mount(rpc, localConfig());
     component.isTtsDownloading.set(true);
     fixture.detectChanges();
-    const statuses = byTestId('local-tts-download-status').querySelectorAll<HTMLElement>('[role="status"]');
-    expect(Array.from(statuses, (status) => status.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
-      'Downloading voice model Starting…',
-    ]);
+    const statuses = byTestId(
+      'local-tts-download-status',
+    ).querySelectorAll<HTMLElement>('[role="status"]');
+    expect(
+      Array.from(statuses, (status) =>
+        status.textContent?.replace(/\s+/g, ' ').trim(),
+      ),
+    ).toEqual(['Downloading voice model Starting…']);
   });
   it('persists a voice change voice-only and toasts it with Undo, with no Saved chip (V17/V20)', async () => {
     const rpc = createMockRpcService();
@@ -204,7 +238,9 @@ describe('LocalTtsPanelComponent', () => {
       message: 'Could not save the text-to-speech configuration.',
       canUndo: false,
     });
-    expect(element.querySelector('[data-testid="local-tts-panel-error"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="local-tts-panel-error"]'),
+    ).toBeNull();
     expect(element.textContent).not.toContain('disk full');
     expect(element.querySelector('[data-testid="local-tts-saved"]')).toBeNull();
   });
@@ -225,7 +261,9 @@ describe('LocalTtsPanelComponent', () => {
       message: 'Could not save the text-to-speech configuration.',
       canUndo: false,
     });
-    expect(element.querySelector('[data-testid="local-tts-panel-error"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="local-tts-panel-error"]'),
+    ).toBeNull();
     expect(element.textContent).not.toContain('secret host detail');
   });
   it('never surfaces a { ok:false } host error in the save alert (F1)', async () => {
@@ -245,14 +283,19 @@ describe('LocalTtsPanelComponent', () => {
       message: 'Could not save the text-to-speech configuration.',
       canUndo: false,
     });
-    expect(element.querySelector('[data-testid="local-tts-panel-error"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="local-tts-panel-error"]'),
+    ).toBeNull();
     expect(element.textContent).not.toContain('host detail');
   });
   /** The three host-failure shapes a panel action can see (F1). */
   const HOST_FAILURES: readonly [string, () => unknown][] = [
     ['an RPC error', () => rpcError('host detail')],
     ['a thrown Error', () => Promise.reject(new Error('secret host detail'))],
-    ['an { ok:false } result', () => rpcSuccess({ ok: false, error: 'host detail' })],
+    [
+      'an { ok:false } result',
+      () => rpcSuccess({ ok: false, error: 'host detail' }),
+    ],
   ];
   function expectFixedAlert(sentence: string): void {
     const alert = byTestId('local-tts-panel-error');
@@ -262,8 +305,14 @@ describe('LocalTtsPanelComponent', () => {
   }
   /** Action failures (download, preview) are announced through the page toast, never inline. */
   function expectFixedToast(sentence: string): void {
-    expect(element.querySelector('[data-testid="local-tts-panel-error"]')).toBeNull();
-    expect(feedback.toast()).toEqual({ tone: 'alert', message: sentence, canUndo: false });
+    expect(
+      element.querySelector('[data-testid="local-tts-panel-error"]'),
+    ).toBeNull();
+    expect(feedback.toast()).toEqual({
+      tone: 'alert',
+      message: sentence,
+      canUndo: false,
+    });
     expect(element.textContent).not.toContain('host detail');
   }
   it.each(HOST_FAILURES)(
@@ -350,7 +399,9 @@ describe('LocalTtsPanelComponent', () => {
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(component.customModelValid()).toBe(false);
-    expect(isDisabledControl(byTestId<HTMLButtonElement>('local-tts-custom-save'))).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-tts-custom-save')),
+    ).toBe(true);
     input.value = 'owner/kokoro-model';
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
@@ -358,7 +409,11 @@ describe('LocalTtsPanelComponent', () => {
     byTestId<HTMLButtonElement>('local-tts-custom-save').click();
     await settle();
     expect(calls(rpc, 'voice:setTtsConfig')).toEqual([
-      { voice: 'af_heart', modelSource: 'hf', customModel: 'owner/kokoro-model' },
+      {
+        voice: 'af_heart',
+        modelSource: 'hf',
+        customModel: 'owner/kokoro-model',
+      },
     ]);
     expect(feedback.toast()).toEqual({
       tone: 'status',
@@ -390,7 +445,9 @@ describe('LocalTtsPanelComponent', () => {
       message: 'Could not save the text-to-speech configuration.',
       canUndo: false,
     });
-    expect(element.querySelector('[data-testid="local-tts-panel-error"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="local-tts-panel-error"]'),
+    ).toBeNull();
     expect(element.textContent).not.toContain('disk full');
   });
   it('returns to Curated immediately and Undo restores the previous source (V13, S-sel)', async () => {
@@ -422,7 +479,9 @@ describe('LocalTtsPanelComponent', () => {
       message: 'Saved text-to-speech model source.',
       canUndo: true,
     });
-    expect(element.querySelector('[data-testid="local-tts-custom-input"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="local-tts-custom-input"]'),
+    ).toBeNull();
     await feedback.undo();
     await settle();
     expect(calls(rpc, 'voice:setTtsConfig')).toEqual([
@@ -462,7 +521,9 @@ describe('LocalTtsPanelComponent', () => {
   });
   it('abandons an unsaved custom draft without a write when Curated is already saved (V13)', async () => {
     const rpc = createMockRpcService();
-    routeRpc(rpc, { 'voice:listVoices': () => rpcSuccess({ ok: true, voices: [] }) });
+    routeRpc(rpc, {
+      'voice:listVoices': () => rpcSuccess({ ok: true, voices: [] }),
+    });
     const component = mount(rpc, localConfig());
     await settle();
     byTestId<HTMLButtonElement>('local-tts-source-hf').click();
@@ -507,7 +568,9 @@ describe('LocalTtsPanelComponent', () => {
     });
     const component = mount(rpc, localConfig());
     await settle();
-    expect(isDisabledControl(byTestId<HTMLButtonElement>('local-tts-download-btn'))).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-tts-download-btn')),
+    ).toBe(true);
     expect(component.canDownload()).toBe(false);
   });
   it('disables save triggers while a write is in flight (D3)', async () => {
@@ -528,11 +591,61 @@ describe('LocalTtsPanelComponent', () => {
     choose('local-tts-voice-select', 'bf_emma');
     fixture.detectChanges();
     expect(select.disabled()).toBe(true);
-    expect(isDisabledControl(byTestId<HTMLButtonElement>('local-tts-preview-btn'))).toBe(true);
-    expect(isDisabledControl(byTestId<HTMLButtonElement>('local-tts-download-btn'))).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-tts-preview-btn')),
+    ).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-tts-download-btn')),
+    ).toBe(true);
     resolveWrite(rpcSuccess({ ok: true }));
     await settle();
     expect(select.disabled()).toBe(false);
     expect(calls(rpc, 'voice:setTtsConfig')).toEqual([{ voice: 'bf_emma' }]);
+  });
+
+  it('disables the voice choice on a paired phone and keeps Preview and Download', async () => {
+    const blocked = new Set<string>(['voice:setTtsConfig']);
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: {
+        isAvailableRemotely: (method: string) => !blocked.has(method),
+        isElectron: true,
+        config: signal({}),
+      },
+    });
+    const rpc = createMockRpcService();
+    routeRpc(rpc, { 'voice:listVoices': VOICES });
+    const component = mount(rpc, localConfig());
+    await settle();
+    expect(byTestId('local-tts-desktop-only').textContent).toContain(
+      'desktop app',
+    );
+    for (const id of ['curated', 'hf']) {
+      expect(
+        byTestId<HTMLButtonElement>(`local-tts-source-${id}`).disabled,
+      ).toBe(true);
+    }
+    expect(richSelect('local-tts-voice-select').disabled()).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-tts-preview-btn')),
+    ).toBe(false);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-tts-download-btn')),
+    ).toBe(false);
+    component.onSourceChange('hf');
+    expect(component.source()).toBe('curated');
+    expect(calls(rpc, 'voice:setTtsConfig')).toEqual([]);
+  });
+  it('shows no desktop-only notice on the desktop', async () => {
+    const rpc = createMockRpcService();
+    routeRpc(rpc, { 'voice:listVoices': VOICES });
+    mount(rpc, localConfig());
+    await settle();
+    expect(
+      element.querySelector('[data-testid="local-tts-desktop-only"]'),
+    ).toBeNull();
+    expect(byTestId<HTMLButtonElement>('local-tts-source-hf').disabled).toBe(
+      false,
+    );
+    expect(richSelect('local-tts-voice-select').disabled()).toBe(false);
   });
 });

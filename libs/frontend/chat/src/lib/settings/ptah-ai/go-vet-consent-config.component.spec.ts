@@ -6,6 +6,7 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import {
   ClaudeRpcService,
   ProvidersSettingsStateService,
+  VSCodeService,
   WorkspaceScopeService,
 } from '@ptah-extension/core';
 import type { RpcResult } from '@ptah-extension/core';
@@ -151,7 +152,9 @@ describe('GoVetConsentConfigComponent', () => {
     const { fixture } = mount(rpc);
     await settle(fixture);
     expect(
-      (fixture.nativeElement as HTMLElement).querySelector('section')?.getAttribute('data-glass-surface'),
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('section')
+        ?.getAttribute('data-glass-surface'),
     ).toBe('content');
     expect(text(fixture, 'go-vet-consent-root')).toBe(ROOT_A);
     expect(text(fixture, 'go-vet-consent-binary')).toBe(GO);
@@ -360,9 +363,7 @@ describe('GoVetConsentConfigComponent', () => {
     expect(toggle(fixture).checked).toBe(true);
     expect(text(fixture, 'go-vet-consent-state')).toBe('On');
     expect(q(fixture, 'go-vet-consent-success')).toBeNull();
-    expect(toast()?.message).toContain(
-      'could not be saved and verified',
-    );
+    expect(toast()?.message).toContain('could not be saved and verified');
   });
   it('a transport failure on SET reverts the toggle', async () => {
     const rpc = createMockRpcService();
@@ -376,9 +377,7 @@ describe('GoVetConsentConfigComponent', () => {
     click(fixture, 'go-vet-consent-allow');
     await settle(fixture);
     expect(toggle(fixture).checked).toBe(false);
-    expect(toast()?.message).toContain(
-      'Could not reach the app host',
-    );
+    expect(toast()?.message).toContain('Could not reach the app host');
     expect(toast()?.message).not.toContain('RPC timeout');
   });
   it('a scope change while a GET is in flight discards the old answer and re-fetches', async () => {
@@ -431,16 +430,15 @@ describe('GoVetConsentConfigComponent', () => {
     expect(errorElement.textContent).toContain(
       'Could not read the go vet setting for this workspace.',
     );
-    expect(errorElement.querySelector('button')?.textContent?.trim()).toBe('Retry');
+    expect(errorElement.querySelector('button')?.textContent?.trim()).toBe(
+      'Retry',
+    );
     expect(toggle(fixture).disabled).toBe(true);
   });
   it('clears the load error after Retry succeeds', async () => {
     const rpc = createMockRpcService();
     routeRpc(rpc, {
-      [GET]: [
-        () => rpcError('host detail'),
-        () => rpcSuccess(getResult()),
-      ],
+      [GET]: [() => rpcError('host detail'), () => rpcSuccess(getResult())],
     });
     const { fixture } = mount(rpc);
     await settle(fixture);
@@ -473,8 +471,11 @@ describe('GoVetConsentConfigComponent', () => {
     expect(card?.classList).not.toContain('bg-base-200');
     const details = q(fixture, 'go-vet-consent-table');
     expect(details?.tagName).toBe('PTAH-DESCRIPTION-LIST');
-    expect(Array.from(details?.querySelectorAll('dt') ?? []).map((term) => term.textContent?.trim()))
-      .toEqual(['Workspace', 'Go binary']);
+    expect(
+      Array.from(details?.querySelectorAll('dt') ?? []).map((term) =>
+        term.textContent?.trim(),
+      ),
+    ).toEqual(['Workspace', 'Go binary']);
     expect(q(fixture, 'go-vet-consent-root')?.textContent).toContain(ROOT_A);
     expect(q(fixture, 'go-vet-consent-binary')?.textContent).toContain('go');
     const sw = toggle(fixture);
@@ -484,7 +485,9 @@ describe('GoVetConsentConfigComponent', () => {
     expect(q(fixture, 'go-vet-consent-toggle-target')?.contains(sw)).toBe(true);
     const state = q(fixture, 'go-vet-consent-state');
     expect(state?.textContent?.trim()).toBe('On');
-    expect(state?.querySelector('ptah-status')?.getAttribute('data-ink')).toBe('done');
+    expect(state?.querySelector('ptah-status')?.getAttribute('data-ink')).toBe(
+      'done',
+    );
     const label = fixture.nativeElement.querySelector(
       'label[for="go-vet-consent-toggle"]',
     ) as HTMLElement | null;
@@ -504,7 +507,9 @@ describe('GoVetConsentConfigComponent', () => {
     expect(confirmGroup.getAttribute('aria-describedby')?.split(' ')).toContain(
       'go-vet-confirm-root',
     );
-    expect(confirmGroup.querySelector('[data-testid="inline-confirm"]')).not.toBeNull();
+    expect(
+      confirmGroup.querySelector('[data-testid="inline-confirm"]'),
+    ).not.toBeNull();
     const root = confirmGroup.querySelector('#go-vet-confirm-root');
     expect(root).not.toBeNull();
     expect(root?.textContent?.trim()).toBe(ROOT_A);
@@ -575,7 +580,11 @@ describe('GoVetConsentConfigComponent', () => {
     expect(text(fixture, 'go-vet-consent-error')).toContain(
       'Could not read the go vet setting for this workspace.',
     );
-    expect(q(fixture, 'go-vet-consent-error')?.querySelector('button')?.textContent?.trim()).toBe('Retry');
+    expect(
+      q(fixture, 'go-vet-consent-error')
+        ?.querySelector('button')
+        ?.textContent?.trim(),
+    ).toBe('Retry');
     expect(fixture.nativeElement.textContent).not.toContain('host detail');
   });
   it('keeps the concise description and state in the aside and details behind What runs', async () => {
@@ -584,39 +593,61 @@ describe('GoVetConsentConfigComponent', () => {
     const { fixture } = mount(rpc);
     await settle(fixture);
     const element = fixture.nativeElement as HTMLElement;
-    expect(element.querySelector('#go-vet-consent-title')?.getAttribute('tabindex')).toBe('-1');
+    expect(
+      element.querySelector('#go-vet-consent-title')?.getAttribute('tabindex'),
+    ).toBe('-1');
     expect(element.querySelector('h2')?.textContent).toBe('go vet checks');
     const aside = element.querySelector('[data-testid="form-section-aside"]');
-    expect(aside?.textContent).toContain('Let agents run go vet in Go workspaces to find problems before they edit.');
-    expect(aside?.querySelector('[data-testid="go-vet-consent-state"]')).not.toBeNull();
-    const button = element.querySelector<HTMLButtonElement>('ptah-native-popover button');
+    expect(aside?.textContent).toContain(
+      'Let agents run go vet in Go workspaces to find problems before they edit.',
+    );
+    expect(
+      aside?.querySelector('[data-testid="go-vet-consent-state"]'),
+    ).not.toBeNull();
+    const button = element.querySelector<HTMLButtonElement>(
+      'ptah-native-popover button',
+    );
     expect(button?.textContent).toContain('What runs');
     expect(element.textContent).not.toContain('It does not run go:generate');
     button?.click();
     fixture.detectChanges();
-    expect(TestBed.inject(OverlayContainer).getContainerElement().textContent).toContain('It does not run go:generate');
+    expect(
+      TestBed.inject(OverlayContainer).getContainerElement().textContent,
+    ).toContain('It does not run go:generate');
     expect(element.querySelector('code')).toBeNull();
   });
   it.each([
     ['on', 'On', 'Runs in this workspace', 'ok'],
     ['off', 'Off', 'Asks before it runs', 'idle'],
     ['stale', 'Stale', 'Consent is out of date', 'warn'],
-  ] as const)('reports %s consent to the band', async (state, value, meta, tone) => {
-    const rpc = createMockRpcService();
-    routeRpc(rpc, { [GET]: [() => rpcSuccess(getResult({ state }))] });
-    const { fixture } = mount(rpc);
-    await settle(fixture);
-    expect(TestBed.inject(SearchVoiceSummaryStore).segments()).toEqual([
-      expect.objectContaining({ id: 'go-vet', value, meta, tone }),
-    ]);
-    flip(fixture, true);
-    expect(TestBed.inject(SearchVoiceSummaryStore).segments()[0]).toEqual(
-      expect.objectContaining({ value: 'Pending', meta: 'Saving', tone: 'info' }),
-    );
-  });
+  ] as const)(
+    'reports %s consent to the band',
+    async (state, value, meta, tone) => {
+      const rpc = createMockRpcService();
+      routeRpc(rpc, { [GET]: [() => rpcSuccess(getResult({ state }))] });
+      const { fixture } = mount(rpc);
+      await settle(fixture);
+      expect(TestBed.inject(SearchVoiceSummaryStore).segments()).toEqual([
+        expect.objectContaining({ id: 'go-vet', value, meta, tone }),
+      ]);
+      flip(fixture, true);
+      expect(TestBed.inject(SearchVoiceSummaryStore).segments()[0]).toEqual(
+        expect.objectContaining({
+          value: 'Pending',
+          meta: 'Saving',
+          tone: 'info',
+        }),
+      );
+    },
+  );
   it('clears the segment when the host stops supporting go vet', async () => {
     const rpc = createMockRpcService();
-    routeRpc(rpc, { [GET]: [() => rpcSuccess(getResult()), () => rpcSuccess(getResult({ supported: false }))] });
+    routeRpc(rpc, {
+      [GET]: [
+        () => rpcSuccess(getResult()),
+        () => rpcSuccess(getResult({ supported: false })),
+      ],
+    });
     const { fixture, component } = mount(rpc);
     await settle(fixture);
     expect(TestBed.inject(SearchVoiceSummaryStore).segments()).toHaveLength(1);
@@ -626,7 +657,48 @@ describe('GoVetConsentConfigComponent', () => {
     expect(q(fixture, 'go-vet-consent-card')).toBeNull();
   });
   it('uses no text size below 12 px anywhere in the component source (Batch 50b)', () => {
-    const source = readFileSync(join(__dirname, 'go-vet-consent-config.component.ts'), 'utf8');
+    const source = readFileSync(
+      join(__dirname, 'go-vet-consent-config.component.ts'),
+      'utf8',
+    );
     expect(source.match(/text-\[(?:\d|1[01])(?:\.\d+)?px\]/g)).toBeNull();
+  });
+
+  it('shows the consent on a paired phone but takes no change', async () => {
+    const blocked = new Set<string>(['diagnostics:go-vet-consent-set']);
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: {
+        isAvailableRemotely: (method: string) => !blocked.has(method),
+        isElectron: true,
+        config: signal({}),
+      },
+    });
+    const rpc = createMockRpcService();
+    routeRpc(rpc, { [GET]: [() => rpcSuccess(getResult())] });
+    const { fixture } = mount(rpc);
+    await settle(fixture);
+    const notice = q(fixture, 'go-vet-consent-desktop-only');
+    expect(notice).not.toBeNull();
+    expect(text(fixture, 'go-vet-consent-state')).toBe('Off');
+    expect(toggle(fixture).disabled).toBe(true);
+    expect(
+      toggle(fixture).getAttribute('aria-describedby')?.split(' '),
+    ).toContain(notice?.id);
+    flip(fixture, true);
+    await settle(fixture);
+    expect(toggle(fixture).checked).toBe(false);
+    expect(q(fixture, 'go-vet-consent-confirm')).toBeNull();
+    expect(setCalls(rpc)).toEqual([]);
+  });
+  it('shows no desktop-only notice on the desktop', async () => {
+    const rpc = createMockRpcService();
+    routeRpc(rpc, { [GET]: [() => rpcSuccess(getResult())] });
+    const { fixture } = mount(rpc);
+    await settle(fixture);
+    expect(q(fixture, 'go-vet-consent-desktop-only')).toBeNull();
+    expect(toggle(fixture).getAttribute('aria-describedby')).toBe(
+      'go-vet-consent-status',
+    );
+    expect(toggle(fixture).disabled).toBe(false);
   });
 });

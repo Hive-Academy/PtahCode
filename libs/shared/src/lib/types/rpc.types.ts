@@ -215,6 +215,7 @@ import type {
 } from './rpc/rpc-lane-plan-limits.types';
 import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
 import type { BotsRpcMethods } from './rpc-bots.types';
+import type { BotsConversationRpcMethods } from './rpc-bots-conversation.types';
 import type { GithubSetupRpcMethodRegistry } from './rpc/rpc-github-setup.types';
 import type { SpaceRpcMethodRegistry } from './rpc/rpc-space.types';
 import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
@@ -1256,6 +1257,7 @@ export interface RpcMethodRegistry
     GithubSetupRpcMethodRegistry,
     SpaceRpcMethodRegistry,
     BotsRpcMethods,
+    BotsConversationRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
     KnowledgeRpcMethodRegistry,
@@ -4025,6 +4027,13 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'bots:preview-import': true,
   'bots:upload-avatar': true,
   'bots:get-avatar': true,
+  'bots:start': true,
+  'bots:message': true,
+  'bots:stop': true,
+  'bots:status': true,
+  'bots:rollover': true,
+  'bots:runs': true,
+  'bots:transcript': true,
 
   'artifacts:list': true,
   'artifacts:openLink': true,
