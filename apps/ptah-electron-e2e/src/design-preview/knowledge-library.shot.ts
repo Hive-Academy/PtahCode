@@ -1,0 +1,562 @@
+/**
+ * Visual check for the knowledge ingestion surfaces (TASK_2026_2577).
+ *
+ * Captures, in both themes:
+ *   1. the Knowledge library pane of the Memory tab (bases, sources, counts),
+ *   2. its review step, where documents are kept or excluded,
+ *   3. the Setup Hub base selector before the base is on (the U8 disclosure),
+ *   4. the same selector after it is on, with the decision-state control,
+ *   5. the "Knowledge used" strip of a settled chat turn, expanded (U9 limit 5).
+ *
+ * Every fixture here is synthetic. No real document, repository or path of the
+ * user's machine appears in this file (U10).
+ *
+ * Opt-in only: `design-preview.config.ts`, never part of the e2e gate.
+ */
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type { Locator, Page } from '@playwright/test';
+import { setTheme } from '../support/axe';
+import { test, expect } from '../support/fixtures';
+
+const ROOT = resolve(__dirname, '../../../..');
+const OUT = resolve(
+  ROOT,
+  process.env['PTAH_SHOT_DIR'] ?? '.ptah/tmp/knowledge-shots',
+);
+const PHASE = process.env['PTAH_SHOT_PHASE'] ?? 'after';
+
+const WORKSPACE = 'C:\\ptah-e2e-ws';
+const BASE_ID = 'base-handbook';
+const SECOND_BASE_ID = 'base-platform';
+const SOURCE_READY = 'src-handbook-docs';
+const SOURCE_REVIEW = 'src-billing-repo';
+const SOURCE_ERROR = 'src-archive-html';
+
+const jpeg = {
+  type: 'jpeg',
+  quality: 72,
+  scale: 'css',
+  animations: 'disabled',
+} as const;
+
+const KNOWLEDGE_MOCKS = {
+  'chat:start': { success: true },
+  'knowledge:listBases': {
+    bases: [
+      {
+        id: BASE_ID,
+        name: 'Product handbook',
+        description: 'Everything the team wrote about the product.',
+        sourceCount: 3,
+        documentCount: 128,
+        excludedDocumentCount: 3,
+        chunkCount: 1_420,
+        conceptCount: 86,
+        lastPreparedAt: 1_700_000_000_000,
+        createdAt: 1_699_000_000_000,
+      },
+      {
+        id: SECOND_BASE_ID,
+        name: 'Platform notes',
+        description: null,
+        sourceCount: 1,
+        documentCount: 12,
+        chunkCount: 97,
+        conceptCount: 9,
+        lastPreparedAt: null,
+        createdAt: 1_699_500_000_000,
+      },
+    ],
+  },
+  'knowledge:listSources': {
+    sources: [
+      {
+        id: SOURCE_READY,
+        baseId: BASE_ID,
+        kind: 'markdown-folder',
+        title: 'Handbook (Markdown)',
+        rootPath: 'D:\\knowledge\\handbook',
+        sourceUrl: null,
+        capturedDate: '2026-11-02',
+        revision: null,
+        enabled: true,
+        syncState: 'ready',
+        lastError: null,
+        lastSyncedAt: 1_700_000_000_000,
+        documentCount: 96,
+        excludedDocumentCount: 2,
+        chunkCount: 1_104,
+      },
+      {
+        id: SOURCE_REVIEW,
+        baseId: BASE_ID,
+        kind: 'local-repo',
+        title: 'billing-service',
+        rootPath: 'D:\\code\\billing-service',
+        sourceUrl: null,
+        capturedDate: '2026-11-14',
+        revision: '9f21c4ab77e0d1b3',
+        enabled: true,
+        syncState: 'review',
+        lastError: null,
+        lastSyncedAt: null,
+        documentCount: 24,
+        excludedDocumentCount: 1,
+        chunkCount: 268,
+      },
+      {
+        id: SOURCE_ERROR,
+        baseId: BASE_ID,
+        kind: 'html-folder',
+        title: 'Archived help centre',
+        rootPath: 'D:\\knowledge\\help-export',
+        sourceUrl: null,
+        capturedDate: '2026-10-21',
+        revision: null,
+        enabled: true,
+        syncState: 'error',
+        lastError: 'Could not read 3 files: the folder moved or was renamed.',
+        lastSyncedAt: null,
+        documentCount: 8,
+        chunkCount: 48,
+      },
+    ],
+  },
+  'knowledge:getReview': {
+    sourceId: SOURCE_REVIEW,
+    syncState: 'review',
+    rejectedCount: 4,
+    flaggedCount: 2,
+    pendingChunkCount: 0,
+    documents: [
+      {
+        id: 'doc-pricing',
+        relativePath: 'docs/pricing.md',
+        title: 'How we price the plans',
+        qualityStatus: 'pass',
+        qualityReason: null,
+        origin: 'user-authored',
+        language: 'en',
+        chunkCount: 14,
+        duplicateOfDocumentId: null,
+        containmentRatio: null,
+        redactedSecretCount: 0,
+        decision: null,
+        preview:
+          'Every plan is billed per seat, per month. Annual plans are billed once and carry a two month discount.',
+      },
+      {
+        id: 'doc-onboarding-draft',
+        relativePath: 'docs/onboarding-draft.md',
+        title: 'Onboarding (draft, unfinished)',
+        qualityStatus: 'flagged',
+        qualityReason:
+          'Mostly headings with no text under them, and three TODO markers.',
+        origin: 'user-authored',
+        language: 'en',
+        chunkCount: 3,
+        duplicateOfDocumentId: null,
+        containmentRatio: null,
+        redactedSecretCount: 0,
+        decision: null,
+        preview: '# Onboarding\n\n## Step one\n\nTODO\n\n## Step two\n\nTODO',
+      },
+      {
+        id: 'doc-pricing-copy',
+        relativePath: 'docs/archive/pricing-copy.md',
+        title: 'How we price the plans (copy)',
+        qualityStatus: 'pass',
+        qualityReason: null,
+        origin: 'user-authored',
+        language: 'en',
+        chunkCount: 14,
+        duplicateOfDocumentId: 'doc-pricing',
+        containmentRatio: 0.97,
+        redactedSecretCount: 0,
+        decision: 'exclude',
+        preview:
+          'Every plan is billed per seat, per month. Annual plans are billed once and carry a two month discount.',
+      },
+      {
+        id: 'doc-runbook',
+        relativePath: 'docs/runbook.md',
+        title: 'On-call runbook',
+        qualityStatus: 'pass',
+        qualityReason: null,
+        origin: 'user-authored',
+        language: 'en',
+        chunkCount: 21,
+        duplicateOfDocumentId: null,
+        containmentRatio: null,
+        redactedSecretCount: 2,
+        decision: null,
+        preview:
+          'Page the on-call engineer through the rota tool. The staging credentials in this file were redacted before storage.',
+      },
+    ],
+  },
+  'knowledge:setReviewDecision': { affectedDocumentCount: 1 },
+  'knowledge:getBinding': {
+    baseId: BASE_ID,
+    enabled: false,
+    disclosureAckAt: null,
+    decisionBranch: null,
+  },
+  'knowledge:setBinding': {
+    enabled: true,
+    disclosureAckAt: 1_700_000_100_000,
+    decisionBranch: 'class-accepted',
+  },
+  // The per-area decision states. `authentication` is product-accepted with a
+  // named product, so the shot shows the name field the gate actually needs.
+  'knowledge:listDecisionStates': {
+    areas: ['tenancy-model', 'authentication', 'billing-model'],
+    states: [
+      {
+        area: 'authentication',
+        branch: 'product-accepted',
+        choice: 'Auth0',
+        className: null,
+        updatedAt: 1_700_000_100_000,
+      },
+      {
+        area: 'billing-model',
+        branch: 'class-accepted',
+        choice: null,
+        className: 'payment processor',
+        updatedAt: 1_700_000_100_000,
+      },
+    ],
+  },
+  'knowledge:setDecisionState': {
+    areas: ['tenancy-model', 'authentication', 'billing-model'],
+    states: [],
+  },
+  'knowledge:coverage': {
+    rows: [],
+    documentOnlyCount: 0,
+    codeOnlyCount: 0,
+    bothCount: 0,
+  },
+  // The Memory tab around the pane.
+  'memory:stats': {
+    core: 3,
+    recall: 5,
+    archival: 2,
+    codeIndex: 120,
+    lastCuratedAt: 1_700_000_000_000,
+  },
+  'memory:list': { memories: [], total: 0 },
+  'memory:searchSymbols': { items: [], total: 0 },
+  'indexing:getStatus': {
+    state: 'ready',
+    lastIndexedAt: 1_700_000_000_000,
+    pipelineEnabled: true,
+  },
+} as const;
+
+/** One injected passage, as the host publishes it on `knowledge:injected`. */
+function passage(
+  chunkId: string,
+  heading: string,
+  excerpt: string,
+  citation: Record<string, unknown>,
+  vendors: readonly string[] = [],
+  classes: readonly string[] = [],
+) {
+  return {
+    chunkId,
+    conceptSlug: 'billing-model',
+    heading,
+    excerpt,
+    score: 0.72,
+    vendors,
+    classes,
+    citation,
+  };
+}
+
+function knowledgeInjected(sessionId: string, injectedAt: number) {
+  return {
+    type: 'knowledge:injected',
+    payload: {
+      sessionId,
+      baseId: BASE_ID,
+      decisionArea: 'billing',
+      toolName: 'AskUserQuestion',
+      tokenCount: 418,
+      injectedAt,
+      passages: [
+        passage(
+          'chunk-pricing-3',
+          'How we price the plans',
+          'Every plan is billed per seat, per month. Annual plans are billed once and carry a two month discount.',
+          {
+            kind: 'document',
+            chunkId: 'chunk-pricing-3',
+            title: 'How we price the plans',
+            url: null,
+            relativePath: 'docs/pricing.md',
+            anchor: 'annual-plans',
+            startLine: null,
+            endLine: null,
+            commitSha: null,
+            language: null,
+            origin: 'user-authored',
+            extractedAt: 1_700_000_000_000,
+          },
+          [],
+          // Class-bound: released while the billing choice is still open, so
+          // the strip has to carry its `applies to:` scope label.
+          ['per-seat billing'],
+        ),
+        passage(
+          'chunk-billing-ts-40',
+          'Where the seat count is read',
+          'chargeForSeats() reads the seat count from the subscription row, not from the live member table.',
+          {
+            kind: 'code',
+            chunkId: 'chunk-billing-ts-40',
+            title: 'chargeForSeats',
+            url: null,
+            relativePath: 'src/billing.ts',
+            anchor: null,
+            startLine: 40,
+            endLine: 72,
+            commitSha: '9f21c4ab77e0d1b3',
+            language: 'typescript',
+            origin: 'user-authored',
+            extractedAt: 1_700_000_000_000,
+          },
+        ),
+        passage(
+          'chunk-processor-compare',
+          'Processor against merchant of record',
+          'A payment processor leaves the tax work with you; a merchant of record takes it on and charges more per transaction.',
+          {
+            kind: 'document',
+            chunkId: 'chunk-processor-compare',
+            title: 'Choosing how to take payments',
+            url: null,
+            relativePath: 'docs/payments.md',
+            anchor: 'processor-or-mor',
+            startLine: null,
+            endLine: null,
+            commitSha: null,
+            language: null,
+            origin: 'user-authored',
+            extractedAt: 1_700_000_000_000,
+          },
+          ['payment processor', 'merchant of record'],
+        ),
+      ],
+    },
+  };
+}
+
+function chunk(sessionId: string, event: Record<string, unknown>) {
+  return { type: 'chat:chunk', payload: { sessionId, event } };
+}
+
+function messageStart(
+  sessionId: string,
+  messageId: string,
+  timestamp: number,
+  role: 'assistant' | 'user' = 'assistant',
+) {
+  return chunk(sessionId, {
+    id: randomUUID(),
+    eventType: 'message_start',
+    timestamp,
+    sessionId,
+    source: 'complete',
+    messageId,
+    role,
+  });
+}
+
+function textDelta(
+  sessionId: string,
+  messageId: string,
+  timestamp: number,
+  delta: string,
+) {
+  return chunk(sessionId, {
+    id: randomUUID(),
+    eventType: 'text_delta',
+    timestamp,
+    sessionId,
+    source: 'complete',
+    messageId,
+    delta,
+    blockIndex: 0,
+  });
+}
+
+function messageComplete(
+  sessionId: string,
+  messageId: string,
+  timestamp: number,
+) {
+  return chunk(sessionId, {
+    id: randomUUID(),
+    eventType: 'message_complete',
+    timestamp,
+    sessionId,
+    source: 'complete',
+    messageId,
+  });
+}
+
+function turnStateIdle(sessionId: string, timestamp: number) {
+  return chunk(sessionId, {
+    id: randomUUID(),
+    eventType: 'turn_state',
+    timestamp,
+    sessionId,
+    messageId: `turn-state-${sessionId}`,
+    phase: 'idle',
+    revision: 1,
+    backgroundTasks: [],
+    sessionCrons: [],
+    terminalReason: 'completed',
+  });
+}
+
+async function settled(page: Page): Promise<void> {
+  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise<void>((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done())),
+    );
+  });
+}
+
+async function capture(
+  page: Page,
+  target: Locator,
+  name: string,
+): Promise<void> {
+  await target.scrollIntoViewIfNeeded();
+  await settled(page);
+  await target.screenshot({ ...jpeg, path: join(OUT, `${name}-${PHASE}.jpg`) });
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`captures the knowledge library, the base selector and the used strip, ${theme}`, async ({
+    ui,
+    mainWindow: page,
+  }) => {
+    test.setTimeout(240_000);
+    mkdirSync(OUT, { recursive: true });
+
+    await ui.mockRpc({ ...KNOWLEDGE_MOCKS });
+    await ui.prepare({
+      initialView: 'chat',
+      workspaceRoot: WORKSPACE,
+      workspaceName: 'ptah-e2e-ws',
+    });
+
+    // 1. The "Knowledge used" strip of a turn (U9 limit 5).
+    //
+    // The prompt is SENT from the composer rather than pushed: a `message_start`
+    // with `role: 'user'` is treated as an echo of a prompt the renderer already
+    // has, so a pushed one creates no user bubble and the turn keeps a null
+    // start — and an injection is attributed to the window that starts there.
+    // The answer is then streamed in, which is also what binds the tab to a
+    // session.
+    await ui.goto('chat');
+    await setTheme(page, theme);
+    const composer = page
+      .locator('ptah-chat-input textarea[role="combobox"]:visible')
+      .first();
+    await composer.fill('How do we bill annual plans?');
+    await page.getByRole('button', { name: 'Send message' }).first().click();
+    await ui.waitForObservedCall('chat:start');
+
+    // The tab is still unbound after a mocked `chat:start`, so the first
+    // streamed event binds it to this session id, exactly as a new tile picks
+    // up its first turn in production.
+    const sessionId = randomUUID();
+    const messageId = randomUUID();
+    const t0 = Date.now();
+    await ui.pushEvent(messageStart(sessionId, messageId, t0));
+    await ui.pushEvent(
+      textDelta(
+        sessionId,
+        messageId,
+        t0 + 1,
+        'Your handbook prices per seat per month, and the seat count comes from the subscription row rather than the live member table.',
+      ),
+    );
+    await ui.pushEvent(messageComplete(sessionId, messageId, t0 + 2));
+    await ui.pushEvent(knowledgeInjected(sessionId, t0 + 3));
+    await ui.pushEvent(turnStateIdle(sessionId, t0 + 4));
+
+    const strip = page.locator('[data-testid="knowledge-used-strip"]');
+    await expect(strip).toBeVisible();
+    const toggle = page.locator('[data-testid="knowledge-used-toggle"]');
+    await expect(toggle).toContainText('Knowledge used · 3 passages');
+    await toggle.click();
+    const panel = page.locator('[data-testid="knowledge-used-panel"]');
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText('docs/pricing.md');
+    await expect(panel).toContainText('src/billing.ts:40-72');
+    await expect(panel).toContainText(
+      'compares payment processor and merchant of record',
+    );
+    // The class label the gate decision added: a class-bound passage reaches
+    // the model under an open choice, so the strip must say what it is scoped
+    // to.
+    await expect(panel).toContainText('applies to: per-seat billing');
+    await capture(
+      page,
+      page.locator('[data-testid="chat-tool-output"]').first(),
+      `knowledge-used-strip-${theme}`,
+    );
+
+    // 2. The Knowledge library pane of the Memory tab.
+    await ui.openTab('memory');
+    await setTheme(page, theme);
+    await page
+      .locator('[data-testid="thoth-section-memory"]')
+      .getByRole('tab', { name: 'Knowledge library', exact: true })
+      .click();
+    const pane = page.locator('[data-testid="knowledge-library-pane"]');
+    await expect(pane).toBeVisible();
+    await expect(
+      page.locator('[data-testid="knowledge-source-list"]'),
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-testid="knowledge-base-counts"]'),
+    ).toContainText('128 documents');
+    await capture(page, pane, `knowledge-library-${theme}`);
+
+    // 3. The review step of the source that is waiting for a verdict.
+    await page.locator(`[data-testid="knowledge-review-${SOURCE_REVIEW}"]`).click();
+    const review = page.locator('[data-testid="knowledge-review-section"]');
+    await expect(review).toBeVisible();
+    await expect(review).toContainText('docs/pricing.md');
+    await capture(page, review, `knowledge-review-${theme}`);
+
+    // 4. The Setup Hub selector, before the base is on: the U8 disclosure.
+    await ui.goto('onboarding');
+    await setTheme(page, theme);
+    const selector = page.locator('[data-testid="knowledge-base-selector"]');
+    await expect(selector).toBeVisible();
+    await expect(
+      page.locator('[data-testid="knowledge-disclosure"]'),
+    ).toContainText('sent to your chat model');
+    await capture(page, selector, `knowledge-selector-off-${theme}`);
+
+    // 5. The same selector after the user acknowledges and turns it on.
+    await page.locator('[data-testid="knowledge-acknowledge"]').check();
+    await page.locator('[data-testid="knowledge-turn-on"]').click();
+    await expect(page.locator('[data-testid="knowledge-on"]')).toBeVisible();
+    await capture(page, selector, `knowledge-selector-on-${theme}`);
+
+  });
+}

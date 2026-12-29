@@ -3,6 +3,7 @@ import {
   SUBAGENT_LANE_ID,
   type LaneOutcomeSummary,
 } from '@ptah-extension/shared';
+import { buildDecisionPayload } from '../decision-model/decision-payload';
 import { ANY_EFFORT } from './choice-evidence';
 import { AUTOMATIC_MATRIX_MODEL } from './local-derivation';
 import { FAMILY_PROFILE_MODEL } from './matrix.types';
@@ -92,6 +93,55 @@ describe('outcomeFiguresFrom', () => {
     expect(outcomeFiguresFrom([summary('only', 'failed', { failureClass: 'user-stop' })])('codex', 'implement'))
       .toBeNull();
   });
+
+  it.each([false, true])(
+    'excludes infrastructure from past outcomes (byModelEffort=%s)',
+    (byModelEffort) => {
+      // A transport failure can exit zero and be stored as no-deliverable.
+      const exitZero = summary('exit-zero', 'no-deliverable', {
+        failureClass: 'infrastructure',
+        effort: 'high',
+      });
+      const lookup = (rows: readonly LaneOutcomeSummary[]) =>
+        outcomeFiguresFrom(rows, { byModelEffort })('codex', 'implement', 'gpt-5', 'high');
+      const pastOutcomes = (figure: ReturnType<typeof lookup>) =>
+        buildDecisionPayload({
+          request: 'Implement a change',
+          questions: [{
+            kind: 'lane-choice',
+            phaseId: 'implement',
+            taskKind: 'implement',
+            instructions: 'Choose an executor.',
+            options: [{
+              laneId: 'codex',
+              family: 'openai',
+              model: 'gpt-5',
+              effort: 'high',
+              limitState: 'unknown',
+              score: 50,
+            }],
+          }],
+          outcomeFigures: figure === null ? [] : [figure],
+        }).state.pastOutcomes;
+
+      const onlyInfrastructure = lookup([exitZero]);
+      expect(onlyInfrastructure).toBeNull();
+      expect(pastOutcomes(onlyInfrastructure)).toEqual({});
+
+      const mixed = lookup([
+        exitZero,
+        summary('nonzero', 'failed', { failureClass: 'infrastructure', effort: 'high' }),
+        summary('delivered', 'delivered', { effort: 'high' }),
+        summary('crash', 'failed', { failureClass: 'crash', effort: 'high' }),
+        summary('missing', 'no-deliverable', { failureClass: 'bad-output', effort: 'high' }),
+      ]);
+      expect(mixed).toMatchObject({ delivered: 1, failed: 2 });
+      const label = byModelEffort
+        ? JSON.stringify(['codex', 'implement', 'gpt-5', 'high'])
+        : 'codex/implement';
+      expect(pastOutcomes(mixed)).toEqual({ [label]: [33, 3] });
+    },
+  );
 
   it('keeps lane and task-kind pairs separate', () => {
     const lookup = outcomeFiguresFrom([
@@ -318,7 +368,7 @@ describe('outcomeFiguresFrom', () => {
       laneId: 'codex',
       taskKind: 'implement',
       delivered: 2,
-      failed: 3,
+      failed: 2,
     };
     expect(explicitFalse('codex', 'implement')).toEqual(expectedImplement);
     expect(explicitFalse('codex', 'implement')).toEqual(legacy('codex', 'implement'));

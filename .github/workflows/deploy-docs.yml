@@ -63,3 +63,25 @@ jobs:
         run: |
           doctl apps update ${{ secrets.DO_DOCS_APP_ID }} --spec .do/docs-app.yaml
           doctl apps create-deployment ${{ secrets.DO_DOCS_APP_ID }} --wait
+
+  # A best-effort step after a successful deploy, in a job of its own, so a
+  # slow deploy can never leave it without time and it can never fail the
+  # deploy. It needs only the repo's scripts, not its dependencies.
+  after-deploy:
+    needs: build-and-deploy
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # Tell IndexNow engines (Bing, which also feeds ChatGPT search and
+      # Copilot) that the docs changed. Never fails the deploy.
+      - name: Notify search engines (IndexNow)
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node scripts/seo/indexnow.mjs --origin https://docs.ptah.live --key-dir apps/ptah-docs/public

@@ -31,8 +31,12 @@ const SIZES: readonly { viewport: Size; prefix: string }[] = [
   { viewport: NARROW, prefix: 'narrow-' },
 ];
 const CAPTURE_DIR = resolve(ONBOARDING_ANALYZE_CAPTURE_DIR, '../proposal');
-const INTAKE_ROUTE = '/onboarding/new-project';
+/** The start screen with one text box. The classic form lives one step below it. */
+const START_ROUTE = '/onboarding/new-project';
+const INTAKE_ROUTE = '/onboarding/new-project/classic';
 const TEAM_ROUTE = '/onboarding/team-builder';
+const BLUEPRINTS_ROUTE = '/onboarding/new-project/blueprints';
+const BLUEPRINT_ROUTE = `${BLUEPRINTS_ROUTE}/paid-community`;
 const LEGACY_WORKSPACE_ROUTE = `/onboarding/new-project/workspace?tab=${TAB}`;
 
 async function shoot(
@@ -64,6 +68,26 @@ async function boot(
 for (const theme of ONBOARDING_CAPTURE_THEMES) {
   test.describe(`onboarding-proposal-visual (${theme})`, () => {
     for (const size of SIZES) {
+      test(`${size.prefix}new-project-start`, async ({
+        page,
+        fixtureServer,
+      }) => {
+        await boot(
+          page,
+          fixtureServer.url,
+          theme,
+          size.viewport,
+          START_ROUTE,
+          'empty',
+        );
+        await expect(page.getByTestId('project-start')).toBeVisible();
+        await expect(
+          page.getByRole('textbox', { name: 'Describe your project' }),
+        ).toBeVisible();
+        await expect(page.locator('[aria-label="Progress"]')).toHaveCount(0);
+        await shoot(page, { view: `${size.prefix}new-project-start`, theme });
+      });
+
       test(`${size.prefix}new-project-intake`, async ({
         page,
         fixtureServer,
@@ -186,9 +210,74 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
           .click();
 
         await expect(page.getByTestId('onboarding-shell')).toHaveCount(0);
+        const sent = page.getByText(
+          'Build an internal incident response workspace.',
+        );
+        await expect(sent).toBeAttached();
+        // A wizard tab opens on its Page tab when the pane is narrow, so the
+        // chat pane is hidden there: open the Chat tab, then the text must show.
+        if (!(await sent.isVisible())) {
+          await page.locator('button[data-tab="chat"]').click();
+        }
+        await expect(sent).toBeVisible();
+      });
+
+      test(`${size.prefix}blueprint-registry`, async ({
+        page,
+        fixtureServer,
+      }) => {
+        await boot(
+          page,
+          fixtureServer.url,
+          theme,
+          size.viewport,
+          BLUEPRINTS_ROUTE,
+          'empty',
+        );
+        await expect(page.getByTestId('blueprint-registry')).toBeVisible();
+        await expect(page.getByTestId('draft-badge')).toHaveCount(3);
+        await shoot(page, { view: `${size.prefix}blueprint-registry`, theme });
+      });
+
+      test(`${size.prefix}blueprint-preview`, async ({
+        page,
+        fixtureServer,
+      }) => {
+        await boot(
+          page,
+          fixtureServer.url,
+          theme,
+          size.viewport,
+          BLUEPRINT_ROUTE,
+          'empty',
+        );
+        await expect(page.getByTestId('blueprint-preview')).toBeVisible();
+        await expect(page.getByTestId('costly-marker').first()).toBeVisible();
+        await shoot(page, { view: `${size.prefix}blueprint-preview`, theme });
+      });
+
+      test(`${size.prefix}blueprint-gaps-and-create`, async ({
+        page,
+        fixtureServer,
+      }) => {
+        await boot(
+          page,
+          fixtureServer.url,
+          theme,
+          size.viewport,
+          BLUEPRINT_ROUTE,
+          'empty',
+        );
+        await page.getByTestId('use-blueprint').click();
+        await expect(page.getByTestId('blueprint-gaps')).toBeVisible();
+        await page.getByTestId('create-project').click();
         await expect(
-          page.getByText('Build an internal incident response workspace.'),
+          page.getByText('Enter a project name to continue.'),
         ).toBeVisible();
+        await shoot(page, { view: `${size.prefix}blueprint-gaps`, theme });
+        await page.getByTestId('gap-name').fill('Pebble Club');
+        await page.getByTestId('create-project').click();
+        await expect(page.getByTestId('onboarding-shell')).toHaveCount(0);
       });
 
       test(`${size.prefix}team-builder-launches-chat`, async ({

@@ -43,6 +43,7 @@ import type {
   SystemCliMatrixRow,
 } from './cli-matrix-rows';
 import { ClaudeLaneAccountCellComponent } from './claude-lane-account-cell.component';
+import { CodexApiKeyBlockComponent } from '../providers/connection-drawer/codex-api-key-block.component';
 import { CursorCredentialPopoverComponent } from './cursor-credential-popover.component';
 import {
   CliProviderCardPopoversComponent,
@@ -80,6 +81,7 @@ const NATIVE_CLAMP_CHARS = 72;
     PtahDisclosureComponent,
     PtahTableDetailLayoutComponent,
     ClaudeLaneAccountCellComponent,
+    CodexApiKeyBlockComponent,
     CursorCredentialPopoverComponent,
     CliProviderCardPopoversComponent,
     CliCapabilityDetailComponent,
@@ -164,7 +166,11 @@ export class LanesTableDetailComponent {
   protected focusCredentialKey(): void {
     // The credential form is projected into the CDK overlay, outside this host.
     this.element.nativeElement.ownerDocument
-      .querySelector<HTMLElement>('[data-testid="cursor-credential-key"]')
+      .querySelector<HTMLElement>(
+        this.systemRow()?.cli === 'codex-api'
+          ? '[data-testid="codex-api-key-input"]'
+          : '[data-testid="cursor-credential-key"]',
+      )
       ?.focus();
   }
 }

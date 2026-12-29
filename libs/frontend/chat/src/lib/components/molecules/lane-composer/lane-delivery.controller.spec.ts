@@ -155,6 +155,42 @@ describe('LaneDeliveryController', () => {
     expect(accepted).toHaveBeenCalledTimes(1);
   });
 
+  it('sends uploaded items as refs and desktop items as before, decided per item (RT-06)', async () => {
+    const fileId = '11111111-2222-4333-8444-555555555555';
+    const imageId = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+    store.sendMessage.mockResolvedValue({ mode: 'queue-next-turn', receipt: receipt() });
+    draft.set('Look');
+    attachments.addFile(FILE);
+    attachments.addFile({ ...FILE, path: `ptah-upload:${fileId}`, name: 'notes.pdf', uploadId: fileId });
+    attachments.images.set([
+      IMAGE,
+      { id: 'img-up', data: '', mediaType: 'image/jpeg', dataUrl: '', name: 'phone.jpg', uploadId: imageId },
+    ]);
+
+    await controller.send('queue');
+
+    const turn = store.sendMessage.mock.calls[0][5];
+    expect(turn.files).toEqual([FILE.path, `ptah-upload:${fileId}`]);
+    expect(turn.images).toEqual([{ data: IMAGE.data, mediaType: 'image/png' }, { uploadId: imageId }]);
+    // The gateway refuses any key besides `uploadId` on an image ref.
+    expect(Object.keys(turn.images[1])).toEqual(['uploadId']);
+  });
+
+  it('keys a retry of an uploaded image by its upload id without reading bytes (RT-06)', async () => {
+    const upload = (uploadId: string): ComposerImage => ({
+      id: `img-${uploadId}`, data: '', mediaType: 'image/png', dataUrl: '', name: 'p.png', uploadId,
+    });
+    store.sendMessage.mockRejectedValue(new Error('transport'));
+    draft.set('Retry');
+    attachments.images.set([upload('11111111-2222-4333-8444-555555555555')]);
+    await controller.send('queue');
+    await controller.send('queue');
+    expect(store.sendMessage.mock.calls[1][4]).toBe(store.sendMessage.mock.calls[0][4]);
+    attachments.images.set([upload('66666666-7777-4888-9999-aaaaaaaaaaaa')]);
+    await controller.send('queue');
+    expect(store.sendMessage.mock.calls[2][4]).not.toBe(store.sendMessage.mock.calls[0][4]);
+  });
+
   it('clears the pick once the message carrying it is accepted, so a later steer is not refused (M1)', async () => {
     store.sendMessage.mockResolvedValue({ mode: 'queue-next-turn', receipt: receipt() });
     fillComposer();
@@ -439,6 +475,73 @@ describe('LaneDeliveryController', () => {
     expect(attachments.files().map((file) => file.path)).toEqual([FILE.path]);
     expect(attachments.images().map((image) => image.data)).toEqual([IMAGE.data]);
     expect(settings.pending(AGENT)).toEqual({ model: 'opus', reasoningEffort: 'high' });
+  });
+
+  describe('images the host kept without bytes (redacted remote recovery)', () => {
+    const LOST = { data: '', mediaType: 'image/png' } as const;
+    const NOTE = 'An image could not be restored. Attach it again.';
+
+    it('restores the message without the lost image and shows one note', () => {
+      recovered.set(new Map([[AGENT, {
+        text: 'Recovered',
+        turn: { files: [FILE.path], images: [LOST, { data: IMAGE.data, mediaType: 'image/png' }] },
+      }]]));
+      TestBed.tick();
+      expect(draft()).toBe('Recovered');
+      expect(attachments.files().map((file) => file.path)).toEqual([FILE.path]);
+      expect(attachments.images().map((image) => image.data)).toEqual([IMAGE.data]);
+      expect(controller.error()).toBe(NOTE);
+    });
+
+    it('counts several lost images in one note', () => {
+      recovered.set(new Map([[AGENT, { text: 'Recovered', turn: { images: [LOST, LOST] } }]]));
+      TestBed.tick();
+      expect(attachments.images()).toEqual([]);
+      expect(controller.error()).toBe('2 images could not be restored. Attach them again.');
+    });
+
+    it('still shows the note for a message whose only content was a lost image', () => {
+      // Nothing to put back, but the user sent something: the attempt must not vanish without a trace.
+      recovered.set(new Map([[AGENT, { text: '', turn: { images: [LOST] } }]]));
+      TestBed.tick();
+      expect(draft()).toBe('');
+      expect(attachments.files()).toEqual([]);
+      expect(attachments.images()).toEqual([]);
+      expect(recovered().has(AGENT)).toBe(false);
+      expect(controller.error()).toBe(NOTE);
+    });
+
+    it('shows no note when every image still has its bytes', () => {
+      recovered.set(new Map([[AGENT, {
+        text: 'Recovered', turn: { images: [{ data: IMAGE.data, mediaType: 'image/png' }] },
+      }]]));
+      TestBed.tick();
+      expect(attachments.images().map((image) => image.data)).toEqual([IMAGE.data]);
+      expect(controller.error()).toBeNull();
+    });
+
+    it('Edit after a reload restores the queued message without the lost image and shows the note', async () => {
+      const queued = receipt();
+      store.recoverQueuedMessage.mockResolvedValue({ text: 'From the host', turn: { images: [LOST] } });
+      store.cancelMessage.mockResolvedValue({ ...queued, state: 'cancelled', reason: 'cancelled-by-user' });
+      await controller.withdraw(queued.id);
+      expect(draft()).toBe('From the host');
+      expect(attachments.images()).toEqual([]);
+      expect(controller.error()).toBe(NOTE);
+    });
+
+    it('Send now after a reload leaves the message queued instead of sending it without the image', async () => {
+      const queued = receipt();
+      store.recoverQueuedMessage.mockResolvedValue({ text: 'From the host', turn: { images: [LOST] } });
+      store.cancelMessage.mockResolvedValue({ ...queued, state: 'cancelled', reason: 'cancelled-by-user' });
+      await controller.sendQueuedNow(queued.id);
+      // The lost image is detected before the queued message is taken: it
+      // must stay queued, not cancelled and not sent without the image.
+      expect(store.cancelMessage).not.toHaveBeenCalled();
+      expect(store.sendMessage).not.toHaveBeenCalled();
+      expect(draft()).toBe('');
+      expect(controller.error()).toBe(NOTE);
+    });
   });
 
   describe('sendQueuedNow', () => {

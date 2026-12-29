@@ -9,7 +9,8 @@
  *   it answers `no-stored-credential` before any request is made.
  * - Custom entries run the same round trip as `provider:testCustomEntry`
  *   (`probeCustomProvider` with the stored key), so both write one verdict.
- * - Sign-in and CLI connections (Copilot, Codex, Claude CLI) are checked by
+ * - Codex API checks executable support and the Ptah slot locally.
+ * - Sign-in and CLI connections (Copilot, Codex subscription, Claude CLI) are checked by
  *   their existing token read or CLI authentication status. No model request is made, so they
  *   record `latencyMs: null`.
  * - Provider-session connections (Antigravity) answer from the host's
@@ -29,6 +30,12 @@
  * union, and logs carry the provider id, the reason and the error type only.
  */
 
+import { resolveCodexNativeBinaryPath } from '@ptah-extension/agent-sdk';
+import {
+  assertCodexApiExecutableSupported,
+  createNodeCodexExecutableProbes,
+  selectCodexExecutable,
+} from '@ptah-extension/codex-runtime';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   ClaudeAmbientLoginStatusReader,
@@ -126,12 +133,12 @@ export class ConnectionChecker {
     // A switch prompt needs a fresh revision even when another check is running.
     if (
       kind === 'codex' &&
-      (this.deps.readCodexHome || providerId === 'codex-api')
+      providerId === 'openai-codex' && this.deps.readCodexHome
     ) {
       return this.checkCodexHome(providerId);
     }
     const revision =
-      providerId === 'gemini-api'
+      providerId === 'gemini-api' || providerId === 'codex-api'
         ? this.deps.nativeApiKeyAccess?.revision(providerId)
         : undefined;
     const running = this.inFlight.get(providerId);
@@ -171,7 +178,7 @@ export class ConnectionChecker {
       });
       record = failedCheck('unclassified');
     }
-    if (providerId === 'gemini-api') {
+    if (providerId === 'gemini-api' || providerId === 'codex-api') {
       const current = this.deps.recorder.get(providerId);
       if (!this.deps.recorder.isCurrent(ticket)) {
         return current ?? failedCheck('cancelled');
@@ -198,11 +205,6 @@ export class ConnectionChecker {
     const ticket = this.deps.recorder.begin(providerId);
     const codexHome = await this.deps.readCodexHome?.();
     if (!this.deps.recorder.isCurrent(ticket)) return failedCheck('cancelled');
-    const prior = this.deps.recorder.get(providerId);
-    // Local account evidence cannot reverse a rejection from the provider.
-    if (providerId === 'codex-api' && prior?.reason === 'credential-rejected') {
-      return codexHome ? { ...prior, codexHome } : prior;
-    }
     let record: ConnectionCheckRecord;
     if (!codexHome || codexHome.busy || codexHome.reason === 'stale') {
       record = failedCheck('unclassified');
@@ -210,12 +212,6 @@ export class ConnectionChecker {
       record = failedCheck('not-installed');
     } else if (codexHome.homeAccount === 'unknown') {
       record = failedCheck('unclassified');
-    } else if (providerId === 'codex-api') {
-      record =
-        codexHome.homeAccount === 'apiKey' &&
-        (codexHome.ptahActivated || codexHome.activeAccountConfirmed)
-          ? verified(null)
-          : failedCheck('authentication-deferred');
     } else if (codexHome.homeAccount !== 'chatgpt') {
       record = failedCheck('signed-out');
     } else {
@@ -232,6 +228,20 @@ export class ConnectionChecker {
     }
     this.deps.recorder.complete(ticket, record);
     return codexHome ? { ...record, codexHome } : record;
+  }
+
+  private async checkCodexKey(): Promise<ConnectionCheckRecord> {
+    try {
+      const probes = createNodeCodexExecutableProbes(async () => resolveCodexNativeBinaryPath());
+      const { selected, bundledFallback } = await selectCodexExecutable(probes);
+      await assertCodexApiExecutableSupported(selected, bundledFallback);
+    } catch {
+      // No usable binary. Do not expose paths or probe diagnostics.
+      return failedCheck('not-installed');
+    }
+    const slot = await this.deps.nativeApiKeyAccess?.status('codex-api');
+    if (slot?.status === 'missing') return failedCheck('no-stored-credential');
+    return slot?.status === 'saved' ? verified(null) : failedCheck('unclassified');
   }
 
   private async checkGeminiKey(): Promise<ConnectionCheckRecord> {
@@ -273,6 +283,7 @@ export class ConnectionChecker {
         );
       }
       case 'codex': {
+        if (providerId === 'codex-api') return this.checkCodexKey();
         // An explicit check requests a fresh account snapshot.
         this.deps.codexAuth.clearCache();
         const token = await this.deps.codexAuth.getTokenStatus();

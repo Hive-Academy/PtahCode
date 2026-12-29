@@ -96,4 +96,23 @@ describe('glass surface roles', () => {
     }
     expect([...seen].filter((role) => !roles.includes(role as typeof roles[number]))).toEqual([]);
   });
+
+  it('disables backdrop-filter and heavy SVG scene with opaque fills under software GPU compositing', () => {
+    for (const mode of ['software', 'disabled']) {
+      expect(css).toMatch(
+        new RegExp(
+          `:root\\[data-gpu-compositing='${mode}'\\] \\[data-glass-surface\\]::after[\\s\\S]*?backdrop-filter:\\s*none !important;[\\s\\S]*?background:\\s*oklch\\(var\\(--b1\\)\\) !important;`,
+        ),
+      );
+      expect(css).toContain(
+        `:root[data-glass='on'][data-gpu-compositing='${mode}']::before`,
+      );
+      expect(css).toContain(
+        `:root[data-gpu-compositing='${mode}'] :is(ptah-file-section-header, [class*='backdrop-blur'])`,
+      );
+    }
+    expect(css).toContain(
+      ":root[data-glass-effects='off'] :is(ptah-file-section-header, [class*='backdrop-blur'])",
+    );
+  });
 });

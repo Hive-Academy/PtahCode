@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2465_16d7
-status: backlog
+status: done
 type: BUGFIX
 title: Fix false positive in home-path privacy guard (case-insensitive /Users/ match)
 depends_on: []

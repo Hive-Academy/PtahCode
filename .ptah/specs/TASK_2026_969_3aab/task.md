@@ -10,8 +10,6 @@ description: >-
   One focus ring, one border, one clear button, right-edge chevron, no label
   overlap in ptah form controls
 estimate: M
-relates_to:
-  - TASK_2026_924_8ac1
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

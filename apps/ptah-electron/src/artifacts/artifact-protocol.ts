@@ -1,9 +1,10 @@
-import { protocol, session } from 'electron';
+import { session, type CustomScheme } from 'electron';
 import { z } from 'zod';
 
 import { ARTIFACT_PROTOCOL_SCHEME } from '@ptah-extension/shared/mcp-apps-contracts';
 export const ARTIFACT_IFRAME_SANDBOX = 'allow-scripts';
-export const ARTIFACT_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; font-src 'none'; media-src 'none'; worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
+export const ARTIFACT_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; font-src 'none'; media-src 'none'; worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
 export const ARTIFACT_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8',
   'Cache-Control': 'no-store',
@@ -17,14 +18,10 @@ export interface ArtifactResolver {
 
 const artifactId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,127}$/);
 
-export function registerArtifactScheme(): void {
-  protocol.registerSchemesAsPrivileged([
-    {
-      scheme: ARTIFACT_PROTOCOL_SCHEME,
-      privileges: { standard: true, secure: true },
-    },
-  ]);
-}
+export const ARTIFACT_SCHEME_PRIVILEGES: CustomScheme = {
+  scheme: ARTIFACT_PROTOCOL_SCHEME,
+  privileges: { standard: true, secure: true },
+};
 
 export function createArtifactHandler(
   resolver: ArtifactResolver,

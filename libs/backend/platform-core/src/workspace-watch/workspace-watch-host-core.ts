@@ -55,6 +55,11 @@ import type {
 } from '../interfaces/workspace-watcher.interface';
 import type { EventStormBreakerOptions } from '../utils/event-storm-breaker';
 import {
+  describeWatchBudget,
+  WATCH_BUDGET_WARN_FRACTION,
+  type WatchBudgetSnapshot,
+} from '../utils/inotify-watch-budget';
+import {
   WorkspaceChangeCoalescer,
   type CoalescerTimerHandle,
   type WorkspaceChangeCoalescerClock,
@@ -167,6 +172,13 @@ export interface WorkspaceWatchHostCoreOptions {
    * entries pass `workspaceWatchListDirectoryFor(process.platform)`.
    */
   readonly listDirectory?: WorkspaceWatchListDirectory;
+  /**
+   * Reports this process's inotify watch use, for the `watch-budget` notices
+   * (TASK_2026_2502 F4). The entries pass `readInotifyWatchBudget`, which
+   * returns `null` off Linux. Left out, no budget is measured and no notice is
+   * posted: the probe reads `/proc`, so a test must opt in.
+   */
+  readonly readWatchBudget?: () => WatchBudgetSnapshot | null;
 }
 
 interface HostSubscription {
@@ -253,6 +265,11 @@ export class WorkspaceWatchHostCore {
   /** Native calls started and not yet settled or timed out. */
   private readonly inFlightNative = new Set<{ abandon(): void }>();
   private readonly listDirectory: WorkspaceWatchListDirectory | undefined;
+  private readonly readWatchBudget:
+    | (() => WatchBudgetSnapshot | null)
+    | undefined;
+  /** The budget warning is posted once per crossing, not per subscribe. */
+  private watchBudgetWarned = false;
 
   private readonly subscriptions = new Map<number, RootWatch>();
   private readonly roots = new Map<string, RootWatch>();
@@ -290,6 +307,7 @@ export class WorkspaceWatchHostCore {
     this.nativeSubscribeTimeoutMs =
       options.nativeSubscribeTimeoutMs ?? defaults.nativeSubscribeTimeoutMs;
     this.listDirectory = options.listDirectory;
+    this.readWatchBudget = options.readWatchBudget;
   }
 
   /** Number of live subscriptions. */
@@ -586,15 +604,77 @@ export class WorkspaceWatchHostCore {
     }
     return this.serializeNative(
       'subscribe',
-      async () =>
+      async () => {
         // Re-checked in the queue: the root may have been abandoned meanwhile.
-        this.isCurrent(root)
-          ? this.engine.subscribe(root.dir, callback, { ignore: [...ignore] })
-          : undefined,
+        if (!this.isCurrent(root)) return undefined;
+        // Sampled INSIDE the queued call, around the engine call itself: a
+        // reading taken before the queue would charge whatever another root's
+        // queued walk added to this root.
+        const before = this.sampleWatchBudget();
+        const subscription = await this.engine.subscribe(root.dir, callback, {
+          ignore: [...ignore],
+        });
+        this.reportWatchBudget(root.dir, before);
+        return subscription;
+      },
       // Resolved after its timeout: nobody owns it any more.
       (late) => {
         if (late) void this.unsubscribeNative(late);
       },
+    );
+  }
+
+  /** One budget reading, or `undefined` when no probe is wired or it failed. */
+  private sampleWatchBudget(): WatchBudgetSnapshot | undefined {
+    if (!this.readWatchBudget) return undefined;
+    let snapshot: WatchBudgetSnapshot | undefined;
+    try {
+      snapshot = this.readWatchBudget() ?? undefined;
+    } catch {
+      // degradation-audit: optional-capability — the budget report is
+      // diagnostics only; a probe that fails must not fail a subscribe.
+      return undefined;
+    }
+    // Any reading below the fraction re-arms the warning, including the one
+    // taken BEFORE a subscribe: an unsubscribe between two subscribes can take
+    // the process back under the line, and the next crossing is news again.
+    if (
+      snapshot &&
+      snapshot.limit > 0 &&
+      snapshot.usedFraction < WATCH_BUDGET_WARN_FRACTION
+    ) {
+      this.watchBudgetWarned = false;
+    }
+    return snapshot;
+  }
+
+  /**
+   * Post what one root costs in inotify watches, and warn once when the process
+   * passes {@link WATCH_BUDGET_WARN_FRACTION} of the kernel's ceiling
+   * (TASK_2026_2502 F4). Measured per SUBSCRIBE, never per event: the probe
+   * reads one line per watch.
+   */
+  private reportWatchBudget(
+    dir: string,
+    before: WatchBudgetSnapshot | undefined,
+  ): void {
+    const after = this.sampleWatchBudget();
+    if (!after) return;
+    const rootWatches =
+      before === undefined
+        ? undefined
+        : Math.max(0, after.watches - before.watches);
+    this.postNotice('watch-budget', dir, describeWatchBudget(after, rootWatches));
+    // An unknown ceiling cannot be compared with: report the count and leave
+    // the warning latch exactly as it was.
+    if (after.limit <= 0) return;
+    if (after.usedFraction < WATCH_BUDGET_WARN_FRACTION) return;
+    if (this.watchBudgetWarned) return;
+    this.watchBudgetWarned = true;
+    this.postNotice(
+      'watch-budget-high',
+      dir,
+      `${describeWatchBudget(after)}; further watches may fail with ENOSPC`,
     );
   }
 

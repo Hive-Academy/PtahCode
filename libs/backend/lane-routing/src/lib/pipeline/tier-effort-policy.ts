@@ -19,6 +19,12 @@ export interface AppliedRoutingRulePolicy extends PhasePolicy {
   readonly note: string | null;
 }
 
+export function policyEffortForModel(model: string, effort: ModelEffort): ModelEffort {
+  if (!/(?:^|[^a-z])(?:astra|opus|fable)(?:$|[^a-z])/i.test(model)) return effort;
+  if (effort === 'xhigh') return 'high';
+  return effort === 'high' ? 'medium' : effort;
+}
+
 const TIER_ORDER: Readonly<Record<ModelTier, number>> = {
   haiku: 0,
   sonnet: 1,

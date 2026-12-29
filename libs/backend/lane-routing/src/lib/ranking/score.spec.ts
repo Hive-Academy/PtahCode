@@ -136,6 +136,9 @@ describe('additive score', () => {
       ...unknown,
       limitEvidence: { lookup: 'timeout', state: 'unknown', status: null, readAt: null },
     }, cell, 1).parts.limit).toBe(-5);
+    expect(scoreResolvedCell({ ...unknown, limitEvidence: {
+      lookup: 'ok', state: 'unknown', status: 'service-unavailable', readAt: null,
+    } }, cell, 1).parts.limit).toBe(-5);
     expect(scoreResolvedCell({ ...noSource, limitState: 'near-limit' }, cell, 1).parts.limit).toBe(-10);
     expect(() => scoreResolvedCell({ ...noSource, limitState: 'at-limit' }, cell, 1)).toThrow('at-limit');
   });

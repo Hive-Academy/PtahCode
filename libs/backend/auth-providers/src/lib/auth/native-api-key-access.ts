@@ -1,7 +1,10 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { inspect } from 'node:util';
 import { inject, injectable } from 'tsyringe';
 import {
   isNativeApiKeySlot,
   nativeApiKeySlotFor,
+  type GeminiConnectionId,
   type NativeApiKeySlot,
   type NativeApiKeyStatus,
 } from '@ptah-extension/shared';
@@ -28,6 +31,34 @@ class GeminiLaunchCredential {
   get env(): { GEMINI_API_KEY: string } {
     return { GEMINI_API_KEY: this.#apiKey };
   }
+}
+
+export class CodexApiLaunchCredential {
+  readonly #apiKey: string;
+  readonly #digest: Buffer;
+
+  constructor(apiKey: string, readonly revision: number) {
+    this.#apiKey = apiKey;
+    this.#digest = createHash('sha256').update(apiKey).digest();
+    Object.freeze(this);
+  }
+
+  static matches(cred: CodexApiLaunchCredential, key: string): boolean {
+    return #digest in cred &&
+      timingSafeEqual(cred.#digest, createHash('sha256').update(key).digest());
+  }
+
+  materializeEnv(): { PTAH_CODEX_API_KEY: string } {
+    return Object.defineProperties({ PTAH_CODEX_API_KEY: this.#apiKey }, {
+      toJSON: { value: this.toJSON },
+      toString: { value: this.toString },
+      [inspect.custom]: { value: this[inspect.custom] },
+    });
+  }
+
+  toJSON(): string { return '[redacted]'; }
+  toString(): string { return '[redacted]'; }
+  [inspect.custom](): string { return '[redacted]'; }
 }
 
 @injectable()
@@ -75,20 +106,48 @@ export class NativeApiKeyAccess {
     }
   }
 
-  /** Host-only read inside a confirmed Codex activation. Never a launch credential. */
-  async forCodexActivation(expectedRevision: number): Promise<string | undefined> {
+  private async withCurrentCodexKey<T>(
+    expectedRevision: number,
+    accept: (key: string) => T,
+    unavailable: T,
+  ): Promise<T> {
     const current = () => !this.pending.has('codex') &&
       this.revision('codex-api') === expectedRevision;
-    if (!current()) return undefined;
+    if (!current()) return unavailable;
     const key = await this.readKey('codex');
-    return key && current() ? key : undefined;
+    return key && current() ? accept(key) : unavailable;
   }
 
-  /** Only Gemini launches with a key. Codex launches against a verified home. */
+  forCodexApiLaunch(expectedRevision: number): Promise<CodexApiLaunchCredential | undefined> {
+    return this.withCurrentCodexKey(
+      expectedRevision,
+      key => new CodexApiLaunchCredential(key, expectedRevision),
+      undefined,
+    );
+  }
+
+  isLaunchCredentialCurrent(cred: CodexApiLaunchCredential): Promise<boolean> {
+    return this.withCurrentCodexKey(
+      cred.revision,
+      key => CodexApiLaunchCredential.matches(cred, key),
+      false,
+    );
+  }
+
+  forLaunch(
+    providerId: GeminiConnectionId, expectedRevision: number,
+  ): Promise<GeminiLaunchCredential | undefined>;
+  forLaunch(
+    providerId: 'codex-api', expectedRevision: number,
+  ): Promise<CodexApiLaunchCredential | undefined>;
+  forLaunch(
+    providerId: string, expectedRevision: number,
+  ): Promise<GeminiLaunchCredential | CodexApiLaunchCredential | undefined>;
   async forLaunch(
     providerId: string,
     expectedRevision: number,
-  ): Promise<GeminiLaunchCredential | undefined> {
+  ): Promise<GeminiLaunchCredential | CodexApiLaunchCredential | undefined> {
+    if (providerId === 'codex-api') return this.forCodexApiLaunch(expectedRevision);
     if (providerId !== 'gemini-api') return undefined;
     const slot = nativeApiKeySlotFor(providerId);
     if (!slot) return undefined;

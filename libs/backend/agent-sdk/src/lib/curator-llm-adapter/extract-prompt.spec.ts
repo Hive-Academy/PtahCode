@@ -135,6 +135,24 @@ describe('EXTRACT_SYSTEM_PROMPT', () => {
     expect(EXTRACT_SYSTEM_PROMPT).not.toContain('migrated DB on');
   });
 
+  it('keeps the epistemic status of a question instead of asserting it as fact (TASK_2026_2561, finding E)', () => {
+    // Evaluation case: a transcript whose only content is a reviewer's
+    // question ("should X be unsafe here?") must not read as a checked fact.
+    // The prompt is the only guard — no schema or code enforces this — so the
+    // test is on the instruction text, not a live extraction.
+    expect(flat).toContain(
+      'Keep the epistemic status. When the transcript only asked, proposed or suspected something, record it that way ("a review asked whether …"), and never state it as established.',
+    );
+    expect(flat).toContain(
+      'Extract a claim as "fact" only when the transcript shows it was checked; put an unresolved question in "nextSteps" instead.',
+    );
+    // The rule must sit under the "content" field it governs, after the
+    // "self-contained" wording that used to reward dropping the hedge.
+    expect(flat.indexOf('Keep the epistemic status')).toBeGreaterThan(
+      flat.indexOf('self-contained and true without the transcript'),
+    );
+  });
+
   it('keeps the final-message JSON rule', () => {
     expect(flat).toContain(
       'After the last tool result, your FINAL message must contain ONLY the JSON object. A tool call is never the end of your work — the JSON is.',

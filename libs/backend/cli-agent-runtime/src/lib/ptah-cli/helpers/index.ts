@@ -13,6 +13,7 @@ export {
   summarizeToolInput,
   sanitizeErrorMessage,
 } from './ptah-cli-registry.utils';
+export { readPtahCliLaneKey } from './ptah-cli-lane-key';
 export { PtahCliConfigPersistence } from './ptah-cli-config-persistence.service';
 export {
   PtahCliSpawnOptions,

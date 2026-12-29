@@ -10,6 +10,7 @@
  * `acquire`. agent-sdk depends only on the neutral contract
  * (`@ptah-extension/provider-session-contracts`), never on a runtime library.
  */
+import type { RestoredChildLimit } from '../permission/restore-child-limit';
 import type {
   ProviderApprovalRequest,
   ProviderApprovalSink,
@@ -21,6 +22,8 @@ import type {
   AgentSessionStartConfig,
   FlatStreamEventUnion,
   McpToolProfile,
+  PermissionChangeSource,
+  ChatQuestionCards,
   PermissionLevel,
   PermissionPromptCancelledPayload,
   ProviderInfo,
@@ -46,6 +49,9 @@ export type ProviderSessionReleaseReason =
  * uses it only when it opens a process.
  */
 export interface ProviderSessionOpenOptions {
+  readonly piCwd?: string;
+  /** Original spelling of the same physical folder, for legacy saved Pi choices. */
+  readonly workspaceAlias?: string;
   /**
    * Ptah's instructions for a new session (identity, user system prompt,
    * enhanced prompt, output style, memory blocks). Absent on a resume: the
@@ -135,6 +141,7 @@ export interface ProviderSessionChatBinding {
   readonly execution: ProviderSessionExecutionIdentity;
   /** The native session mapping (`providerSessionThread`). */
   readonly thread: {
+    readonly piCwd?: string;
     readonly nativeSessionId: string;
     readonly processGeneration: number;
   };
@@ -151,6 +158,7 @@ export interface ProviderSessionChatIdentityPort {
     sessionId: SessionId,
     binding: ProviderSessionChatBinding,
     title?: string,
+    questionCards?: ChatQuestionCards,
   ): Promise<void>;
 }
 
@@ -167,6 +175,28 @@ export interface ProviderSessionChatPorts {
     config: AgentSessionStartConfig | AgentSessionResumeConfig,
     sessionId?: SessionId,
   ): Promise<ProviderSessionChatPrepared>;
+  /**
+   * Restores the stored limit of a child session on resume, before the profile
+   * is built and the resume is admitted. Returns the resolved level and the
+   * release of the registered limit, or `undefined` for a session without a
+   * limit. A rejection refuses the resume (fail closed).
+   */
+  restoreChildLimit?(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    callerLevel?: RestoredChildLimit['level'],
+  ): Promise<RestoredChildLimit | undefined>;
+  /** Stores the level the user chose in a child tab; a failure is logged only. */
+  setChildUserLevel?(
+    sessionId: SessionId,
+    level: RestoredChildLimit['level'],
+  ): Promise<void>;
+  /** Reports a live level change after it succeeded; it must not throw. */
+  notifyLevelChange?(
+    sessionId: SessionId,
+    level: PermissionLevel,
+    source: PermissionChangeSource,
+  ): void;
   /** Read the workspace default when continuing a retained chat session. */
   readSavedPermissionLevel?(workspacePath: string): PermissionLevel;
   /**
@@ -186,7 +216,10 @@ export interface ProviderSessionChatPorts {
    * next turn's `acquire` attaches the replacement.
    */
   holds(sessionId: SessionId, session: ProviderSession): boolean;
-  initialPermission?(sessionId: SessionId, session: ProviderSession): AgentSessionStartConfig['permissionLevel'];
+  initialPermission?(
+    sessionId: SessionId,
+    session: ProviderSession,
+  ): AgentSessionStartConfig['permissionLevel'];
   /** Give one session back to the pool (which closes or keeps the process). */
   release(
     sessionId: SessionId,
@@ -196,10 +229,16 @@ export interface ProviderSessionChatPorts {
   releaseAll(): Promise<void>;
   readonly identity: ProviderSessionChatIdentityPort;
   readonly presentation: ProviderSessionChatApprovalPresentation;
+  /**
+   * Update notice, control and approval routing after a tab change. Without a
+   * tab the host uses its default route.
+   */
+  setTabId?(sessionId: SessionId, tabId: string | undefined): void;
   /** Drain a follow-up turn's stream into the session's chat channel. */
   publish(
     sessionId: SessionId,
     stream: AsyncIterable<FlatStreamEventUnion>,
+    tabId?: string,
   ): Promise<void>;
   /** Deliver standalone, complete UI messages outside any turn. */
   publishNotice(

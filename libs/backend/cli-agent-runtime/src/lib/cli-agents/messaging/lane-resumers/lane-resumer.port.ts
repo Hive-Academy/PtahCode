@@ -42,6 +42,8 @@ export class LaneResumeError extends Error {
      * valid for the CLI now (for example the parent-plan cap on a CLI without
      * a plan mode). Retrying cannot help, so it is not retryable.
      * `turn-input-refused`: the resume cannot carry the turn's images.
+     * `attachment-unavailable`: one of the turn's attached files no longer
+     * exists on disk (for example a remote upload wiped by a restart).
      */
     readonly code:
       | 'no-session'
@@ -49,7 +51,8 @@ export class LaneResumeError extends Error {
       | 'blocked-command'
       | 'turn-settings-refused'
       | 'policy-refused'
-      | 'turn-input-refused',
+      | 'turn-input-refused'
+      | 'attachment-unavailable',
     message: string,
   ) {
     super(message);

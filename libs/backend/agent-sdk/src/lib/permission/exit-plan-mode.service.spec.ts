@@ -57,15 +57,33 @@ function makeService(
 
 describe('ExitPlanModeService', () => {
   it('keeps approval allowed if notification fails and logs no plan text', async () => {
-    const delegate = jest.fn<Promise<PermissionResult>, unknown[]>()
-      .mockResolvedValue({ behavior: 'allow', updatedInput: { plan: 'private plan text' } });
-    const notifyAll = jest.fn(() => { throw new Error('private plan text'); });
+    const delegate = jest
+      .fn<Promise<PermissionResult>, unknown[]>()
+      .mockResolvedValue({
+        behavior: 'allow',
+        updatedInput: { plan: 'private plan text' },
+      });
+    const notifyAll = jest.fn(() => {
+      throw new Error('private plan text');
+    });
     const { service, logger } = makeService(delegate, { notifyAll });
-    await expect(service.handleExitPlanMode(
-      { plan: 'private plan text' }, 'tool', 'session' as never, undefined, 'tab' as never,
-    )).resolves.toMatchObject({ behavior: 'allow' });
-    expect(notifyAll).toHaveBeenCalledWith({ plan: 'private plan text', sessionId: 'session', tabId: 'tab' });
-    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private plan text');
+    await expect(
+      service.handleExitPlanMode(
+        { plan: 'private plan text' },
+        'tool',
+        'session' as never,
+        undefined,
+        'tab' as never,
+      ),
+    ).resolves.toMatchObject({ behavior: 'allow' });
+    expect(notifyAll).toHaveBeenCalledWith({
+      plan: 'private plan text',
+      sessionId: 'session',
+      tabId: 'tab',
+    });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(
+      'private plan text',
+    );
   });
 
   afterEach(() => {
@@ -159,6 +177,61 @@ describe('ExitPlanModeService', () => {
     expect(broadcast).toBeUndefined();
     expect(logger.info).toHaveBeenCalledWith(
       expect.stringContaining('ExitPlanMode denied'),
+    );
+  });
+
+  it('returns deny immediately when signal is already aborted', async () => {
+    const delegate = jest.fn<Promise<PermissionResult>, unknown[]>();
+    const notifyAll = jest.fn();
+    const { service, sent } = makeService(delegate, { notifyAll });
+
+    const result = await service.handleExitPlanMode(
+      { plan: 'do it' },
+      'tool-aborted',
+      '11111111-2222-4333-8444-555555555555' as never,
+      AbortSignal.abort(),
+      'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' as never,
+    );
+
+    expect(result).toMatchObject({
+      behavior: 'deny',
+      message: expect.stringContaining('aborted'),
+    });
+    expect(delegate).not.toHaveBeenCalled();
+    expect(notifyAll).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(0);
+  });
+
+  it('notifies planApprovals without broadcasting global PLAN_MODE_CHANGED when broadcastPlanModeChange is false', async () => {
+    const delegate = jest.fn<Promise<PermissionResult>, unknown[]>(
+      async () => ({
+        behavior: 'allow',
+        updatedInput: { plan: '# Pi plan' },
+      }),
+    );
+    const notifyAll = jest.fn();
+    const { service, sent } = makeService(delegate, { notifyAll });
+    const SESSION_ID = '11111111-2222-4333-8444-555555555555';
+    const TAB_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+    const result = await service.handleExitPlanMode(
+      { plan: '# Pi plan' },
+      'tool-pi',
+      SESSION_ID as never,
+      undefined,
+      TAB_ID as never,
+      { broadcastPlanModeChange: false },
+    );
+
+    await Promise.resolve();
+    expect(result).toMatchObject({ behavior: 'allow' });
+    expect(notifyAll).toHaveBeenCalledWith({
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      plan: '# Pi plan',
+    });
+    expect(sent.some((m) => m.type === MESSAGE_TYPES.PLAN_MODE_CHANGED)).toBe(
+      false,
     );
   });
 });

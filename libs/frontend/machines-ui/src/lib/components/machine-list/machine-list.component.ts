@@ -158,6 +158,7 @@ interface MachineRow {
           <button
             #rowButton
             ptahInboxRow
+            class="compact:min-h-11 compact:min-w-11"
             [selected]="row.machineId === selectedId()"
             [attr.aria-current]="row.machineId === selectedId() ? 'true' : null"
             [attr.tabindex]="i === focusIndex() ? 0 : -1"
@@ -165,7 +166,7 @@ interface MachineRow {
             data-testid="machine-row"
             (focus)="activeId.set(row.machineId)"
             (keydown)="onKeydown($event)"
-            (click)="selected.emit(row.machineId)"
+            (click)="activeId.set(row.machineId); selected.emit(row.machineId)"
           >
             <span
               class="block text-sm font-medium text-base-content [overflow-wrap:anywhere]"

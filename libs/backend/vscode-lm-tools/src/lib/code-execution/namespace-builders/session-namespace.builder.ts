@@ -23,6 +23,7 @@ import type {
   ISessionHandoff,
   ISessionSpawner,
   SessionChildClearResult,
+  SessionChildCloseResult,
   SessionChildCompletionEnvelope,
   SessionChildLookupRefusal,
   SessionChildReadResult,
@@ -59,7 +60,10 @@ export type SessionHandoffInput = Omit<
   SessionHandoffRequest,
   'callerSessionId'
 >;
-export type SessionHandoffAckInput = Omit<SessionHandoffAckRequest, 'callerSessionId'>;
+export type SessionHandoffAckInput = Omit<
+  SessionHandoffAckRequest,
+  'callerSessionId'
+>;
 
 export interface SessionSendInput {
   readonly childSessionId: string;
@@ -78,6 +82,8 @@ export type SessionReadOutcome =
 
 export type SessionStopOutcome = SessionChildStopResult;
 
+export type SessionCloseOutcome = SessionChildCloseResult;
+
 export type SessionClearFinishedOutcome = SessionChildClearResult;
 
 export interface SessionNamespace {
@@ -90,6 +96,12 @@ export interface SessionNamespace {
     childSessionId: string,
     options?: { readonly followHandoff?: boolean },
   ): Promise<SessionStopOutcome>;
+  /**
+   * Close one child session in one step: ends it if quiet, clears it from the
+   * child list, and closes its renderer tab (deferring tab close if a turn is
+   * still ending). Never deletes worktrees, branches or transcripts.
+   */
+  close(childSessionId: string): Promise<SessionCloseOutcome>;
   clearFinished(
     childSessionIds?: readonly string[],
     options?: { readonly closeTabs?: boolean },
@@ -137,12 +149,24 @@ export function buildSessionNamespace(
         ...input,
         callerSessionId: caller(),
       });
-      if (result.ok && result.child.status === 'queued' && !result.alreadyExists) {
+      if (
+        result.ok &&
+        result.child.status === 'queued' &&
+        !result.alreadyExists
+      ) {
         spawner.onQueuedStart?.(result.child.childSessionId, (child) => {
-          deps.onWorktreeChanged?.({ action: 'created', worktreePath: child.worktreePath, branch: child.branch });
+          deps.onWorktreeChanged?.({
+            action: 'created',
+            worktreePath: child.worktreePath,
+            branch: child.branch,
+          });
         });
       }
-      if (result.ok && !result.alreadyExists && result.child.status !== 'queued') {
+      if (
+        result.ok &&
+        !result.alreadyExists &&
+        result.child.status !== 'queued'
+      ) {
         deps.onWorktreeChanged?.({
           action: 'created',
           worktreePath: result.child.worktreePath,
@@ -177,6 +201,12 @@ export function buildSessionNamespace(
         ...(options?.followHandoff !== undefined
           ? { followHandoff: options.followHandoff }
           : {}),
+      }),
+
+    close: async (childSessionId) =>
+      requireSpawner().close({
+        callerSessionId: caller(),
+        childSessionId,
       }),
 
     clearFinished: async (childSessionIds, options) => {

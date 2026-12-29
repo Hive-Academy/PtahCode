@@ -69,13 +69,25 @@ interface WatermarkState {
   value: number | null;
 }
 
+/**
+ * `runBootScan` also calls `resolveBacklogCutoff` (TASK_2026_2561 review,
+ * second round) through this SAME `this.sqlite`, under the pipeline literal
+ * `'memory-backlog-cutoff'` — a different row of the same `boot_scan_state`
+ * table this fake stands in for. Gating on the bound `pipeline` (the first
+ * parameter to both `get` and `run` in the real schema) keeps the two
+ * pipelines' state apart, exactly as the real table's primary key does;
+ * without it, the cutoff's own write would stomp `state.value`, which this
+ * file's tests reserve for the boot-scan watermark alone.
+ */
+const BOOT_SCAN_WATERMARK_PIPELINE = 'memory';
+
 function makeSqlite(state: WatermarkState): SqliteConnectionService {
   const db = {
     prepare: jest.fn((sql: string) => {
       if (sql.includes('SELECT last_scanned_session_mtime')) {
         return {
-          get: jest.fn(() =>
-            state.value === null
+          get: jest.fn((pipeline: string) =>
+            pipeline !== BOOT_SCAN_WATERMARK_PIPELINE || state.value === null
               ? undefined
               : { last_scanned_session_mtime: state.value },
           ),
@@ -84,7 +96,9 @@ function makeSqlite(state: WatermarkState): SqliteConnectionService {
       return {
         run: jest.fn((..._args: unknown[]) => {
           const args = _args as [string, string, number, number];
-          state.value = args[2];
+          if (args[0] === BOOT_SCAN_WATERMARK_PIPELINE) {
+            state.value = args[2];
+          }
           return { changes: 1, lastInsertRowid: 1 };
         }),
       };

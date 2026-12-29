@@ -58,7 +58,7 @@ const DELETE_MEMORIES_SQL = `DELETE FROM memories
    AND quarantined_at IS NULL AND owner_bot_id IS NULL`;
 
 const TRIGGER_EXISTS_SQL = `SELECT 1 FROM sqlite_master
- WHERE type = 'trigger' AND name = 'memory_chunks_vec_ad'`;
+ WHERE type = 'trigger' AND (name = 'memory_chunks_vec_ad' OR name GLOB 'memory_chunks_vec_[0-9]*_ad')`;
 
 const ARCHIVE_COUNT_SQL = `SELECT COUNT(*) AS n FROM memories m INDEXED BY idx_memories_tier_last_used
  WHERE m.tier = 'recall' AND m.last_used_at < @cutoff AND m.pinned = 0

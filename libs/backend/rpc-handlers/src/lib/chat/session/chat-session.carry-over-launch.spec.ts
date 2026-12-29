@@ -50,6 +50,8 @@ import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testi
 import { createMockModelSettings } from '../../../test-utils/mock-settings';
 import {
   CARRY_OVER_PROVIDER_CHANGED,
+  CARRY_OVER_SESSION_BUSY,
+  CarryOverSessionBusyError,
   CARRY_OVER_START_FAILED,
   ChatSessionService,
 } from './chat-session.service';
@@ -359,6 +361,23 @@ describe('ChatSessionService carry-over launch', () => {
       );
     });
 
+    it('refuses the launch when it reports a busy old session', async () => {
+      const h = makeHarness({ active: 'openrouter', execution: claude('openrouter') });
+      await expect(
+        h.service.startSession(params(), {
+          expectedProviderId: 'openrouter',
+          onAdmitted: () => {
+            throw new CarryOverSessionBusyError();
+          },
+        }),
+      ).resolves.toEqual({
+        success: false,
+        error: CARRY_OVER_SESSION_BUSY,
+        attachmentsNeverAdmitted: true,
+      });
+      expectNothingLaunched(h);
+    });
+
     it('does not run when the pin refuses the launch', async () => {
       const h = makeHarness({
         active: 'openrouter',
@@ -375,6 +394,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expect(onAdmitted).not.toHaveBeenCalled();
       expectNothingLaunched(h);
@@ -402,6 +422,7 @@ describe('ChatSessionService carry-over launch', () => {
         expect(result).toEqual({
           success: false,
           error: CARRY_OVER_PROVIDER_CHANGED,
+          attachmentsNeverAdmitted: true,
         });
         expect(h.prepare).toHaveBeenCalledTimes(1);
         expectNothingLaunched(h);
@@ -423,6 +444,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expect(h.resolveProviderProfileForWorkspace).toHaveBeenCalledTimes(1);
       expectNothingLaunched(h);
@@ -449,6 +471,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expectNothingLaunched(h);
     });
@@ -461,6 +484,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expectNothingLaunched(h);
     });
@@ -477,6 +501,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expectNothingLaunched(h);
     });
@@ -497,6 +522,7 @@ describe('ChatSessionService carry-over launch', () => {
       expect(result).toEqual({
         success: false,
         error: CARRY_OVER_START_FAILED,
+        attachmentsNeverAdmitted: true,
       });
       expectNothingLaunched(h);
       expectNoSentinel(h, result);
@@ -531,6 +557,7 @@ describe('ChatSessionService carry-over launch', () => {
       expect(result).toEqual({
         success: false,
         error: CARRY_OVER_START_FAILED,
+        attachmentsNeverAdmitted: true,
       });
       expect(h.startChatSession).toHaveBeenCalledTimes(1);
       expect(h.pendingLineage.has(TAB_ID)).toBe(false);
@@ -550,7 +577,11 @@ describe('ChatSessionService carry-over launch', () => {
 
       const result = await h.service.startSession(params());
 
-      expect(result).toEqual({ success: false, error: error.message });
+      expect(result).toEqual({
+        success: false,
+        error: error.message,
+        attachmentsNeverAdmitted: true,
+      });
       expect(h.logger.error).toHaveBeenCalledWith(
         'RPC: chat:start failed',
         error,

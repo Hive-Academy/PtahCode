@@ -1,5 +1,9 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  LoggingService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   EMPTY_REVIEW_LANE_SETTINGS,
   OperatorSettingsSchema,
@@ -46,8 +50,12 @@ class ReviewLaneSaveError extends Error {
   }
 }
 
-function laneErrorCode(code: RpcUserErrorCode | undefined): ReviewLaneErrorCode | null {
-  return code !== undefined && LANE_ERROR_CODES.includes(code) ? (code as ReviewLaneErrorCode) : null;
+function laneErrorCode(
+  code: RpcUserErrorCode | undefined,
+): ReviewLaneErrorCode | null {
+  return code !== undefined && LANE_ERROR_CODES.includes(code)
+    ? (code as ReviewLaneErrorCode)
+    : null;
 }
 const botIdentitySchema = z
   .object({
@@ -74,6 +82,14 @@ const defaultSettings: OperatorSettings = {
 export class ReviewRunsStore {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly logger = inject(LoggingService);
+  private readonly vscode = inject(VSCodeService);
+  /**
+   * Review settings, the publication pause and the bot token are host-only.
+   * A remote browser reads runs and findings and answers findings, nothing more.
+   */
+  readonly canEditSettings = computed(() =>
+    this.vscode.isAvailableRemotely('review:updateSettings'),
+  );
   /** Monotonic findings-request generation; replies from superseded loads are ignored. */
   private findingsGeneration = 0;
   /** Monotonic lane-listing generation; replies from superseded loads are ignored. */
@@ -117,7 +133,9 @@ export class ReviewRunsStore {
   readonly settingsSaveError = signal<string | null>(null);
   readonly settingsState = signal<'loading' | 'ready' | 'error'>('loading');
   /** Lanes the host last returned or stored. */
-  readonly settingsLanes = signal<ReviewLaneSettings>(EMPTY_REVIEW_LANE_SETTINGS);
+  readonly settingsLanes = signal<ReviewLaneSettings>(
+    EMPTY_REVIEW_LANE_SETTINGS,
+  );
   readonly draftLanes = signal<ReviewLaneSettings>(EMPTY_REVIEW_LANE_SETTINGS);
   /** The host could not read its stored lane document; the next save replaces it (M1). */
   readonly lanesCorrupt = signal(false);
@@ -199,13 +217,17 @@ export class ReviewRunsStore {
     try {
       const result = await this.request(
         'review:listRuns',
-        ReviewRpcSchemas['review:listRuns'].params.parse({ limit: 100, cursor }),
+        ReviewRpcSchemas['review:listRuns'].params.parse({
+          limit: 100,
+          cursor,
+        }),
         ReviewRpcSchemas['review:listRuns'].result,
       );
       // A refresh replaced the list while this page loaded: the page and its
       // cursor belong to the old list. The epoch finds a refresh that started
       // before this page and replaced the list during it.
-      if (generation !== this.listGeneration || epoch !== this.listEpoch) return;
+      if (generation !== this.listGeneration || epoch !== this.listEpoch)
+        return;
       this.runs.update((current) => {
         const known = new Set(current.map((run) => run.attemptId));
         const fresh = result.runs.filter((run) => {
@@ -218,7 +240,8 @@ export class ReviewRunsStore {
       this.nextCursor.set(result.nextCursor);
     } catch {
       // The current list stays usable; the next press of the button retries.
-      if (generation === this.listGeneration && epoch === this.listEpoch) this.loadMoreError.set(true);
+      if (generation === this.listGeneration && epoch === this.listEpoch)
+        this.loadMoreError.set(true);
     } finally {
       this.loadingMore.set(false);
     }
@@ -231,43 +254,70 @@ export class ReviewRunsStore {
     this.refreshErrorMessage.set(null);
     let selectedRepo: RepositorySettings | null = null;
     try {
-      const repositories = await this.request('review:listRepositories',
+      const repositories = await this.request(
+        'review:listRepositories',
         ReviewRpcSchemas['review:listRepositories'].params.parse({}),
-        ReviewRpcSchemas['review:listRepositories'].result);
+        ReviewRpcSchemas['review:listRepositories'].result,
+      );
       this.repositories.set(repositories);
       const enabled = repositories.filter((entry) => entry.enabled);
-      const repos = this.repoFilter() === 'all' ? enabled : enabled.filter((entry) =>
-        `${entry.owner}/${entry.name}` === this.repoFilter());
+      const repos =
+        this.repoFilter() === 'all'
+          ? enabled
+          : enabled.filter(
+              (entry) => `${entry.owner}/${entry.name}` === this.repoFilter(),
+            );
       selectedRepo = repos.length === 1 ? repos[0] : null;
       if (repos.length === 0) {
         await this.load();
         return;
       }
-      const previousPoll = await Promise.all(repos.map((repo) => this.repositoryPoll(repo)));
+      const previousPoll = await Promise.all(
+        repos.map((repo) => this.repositoryPoll(repo)),
+      );
       for (const repo of repos) {
-        const result = await this.request('review:refresh',
-          ReviewRpcSchemas['review:refresh'].params.parse({ repo: { owner: repo.owner, name: repo.name } }),
-          ReviewRpcSchemas['review:refresh'].result);
+        const result = await this.request(
+          'review:refresh',
+          ReviewRpcSchemas['review:refresh'].params.parse({
+            repo: { owner: repo.owner, name: repo.name },
+          }),
+          ReviewRpcSchemas['review:refresh'].result,
+        );
         if (!result.ok) throw new Error('Review poll failed');
       }
       await this.load();
       this.isRefreshing.set(true);
       const deadline = Date.now() + REVIEW_REFRESH_TIMEOUT_MS;
-      let refreshedPoll = await Promise.all(repos.map((repo) => this.repositoryPoll(repo)));
-      while (this.state() === 'ready' && Date.now() < deadline &&
-        refreshedPoll.some((poll, index) => poll.lastSuccessAt === previousPoll[index].lastSuccessAt &&
-          poll.lastErrorAt === previousPoll[index].lastErrorAt)) {
+      let refreshedPoll = await Promise.all(
+        repos.map((repo) => this.repositoryPoll(repo)),
+      );
+      while (
+        this.state() === 'ready' &&
+        Date.now() < deadline &&
+        refreshedPoll.some(
+          (poll, index) =>
+            poll.lastSuccessAt === previousPoll[index].lastSuccessAt &&
+            poll.lastErrorAt === previousPoll[index].lastErrorAt,
+        )
+      ) {
         await new Promise<void>((resolve) => setTimeout(resolve, 1_000));
         await this.load();
         this.isRefreshing.set(true);
-        refreshedPoll = await Promise.all(repos.map((repo) => this.repositoryPoll(repo)));
+        refreshedPoll = await Promise.all(
+          repos.map((repo) => this.repositoryPoll(repo)),
+        );
       }
-      const failedIndex = refreshedPoll.findIndex((poll, index) =>
-        poll.status === 'failed' && poll.lastErrorAt !== previousPoll[index].lastErrorAt);
+      const failedIndex = refreshedPoll.findIndex(
+        (poll, index) =>
+          poll.status === 'failed' &&
+          poll.lastErrorAt !== previousPoll[index].lastErrorAt,
+      );
       if (failedIndex >= 0) {
         this.refreshError.set(true);
         const failedRepo = repos[failedIndex];
-        if (refreshedPoll[failedIndex].error?.startsWith('No local checkout of '))
+        if (
+          refreshedPoll[failedIndex].error?.startsWith('No local checkout of ')
+        )
           this.refreshErrorMessage.set(
             `No local checkout of ${failedRepo.owner}/${failedRepo.name} is open in Ptah. Add its folder as a workspace.`,
           );
@@ -275,7 +325,11 @@ export class ReviewRunsStore {
     } catch (error: unknown) {
       // The host may finish after the RPC timeout. Reload its latest poll state.
       this.refreshError.set(true);
-      if (error instanceof Error && error.message === 'REVIEW_CHECKOUT_MISSING' && selectedRepo)
+      if (
+        error instanceof Error &&
+        error.message === 'REVIEW_CHECKOUT_MISSING' &&
+        selectedRepo
+      )
         this.refreshErrorMessage.set(
           `No local checkout of ${selectedRepo.owner}/${selectedRepo.name} is open in Ptah. Add its folder as a workspace.`,
         );
@@ -285,10 +339,21 @@ export class ReviewRunsStore {
     }
   }
 
-  private async repositoryPoll(repo: RepoIdentity): Promise<NonNullable<z.output<typeof ReviewRpcSchemas['review:listRuns']['result']>['poll']>> {
-    const result = await this.request('review:listRuns',
-      ReviewRpcSchemas['review:listRuns'].params.parse({ repo: { owner: repo.owner, name: repo.name }, limit: 1 }),
-      ReviewRpcSchemas['review:listRuns'].result);
+  private async repositoryPoll(
+    repo: RepoIdentity,
+  ): Promise<
+    NonNullable<
+      z.output<(typeof ReviewRpcSchemas)['review:listRuns']['result']>['poll']
+    >
+  > {
+    const result = await this.request(
+      'review:listRuns',
+      ReviewRpcSchemas['review:listRuns'].params.parse({
+        repo: { owner: repo.owner, name: repo.name },
+        limit: 1,
+      }),
+      ReviewRpcSchemas['review:listRuns'].result,
+    );
     return result.poll;
   }
 
@@ -352,12 +417,19 @@ export class ReviewRunsStore {
         ReviewRpcSchemas['review:listFindings'].params.parse({ attemptId }),
         ReviewRpcSchemas['review:listFindings'].result,
       );
-      if (this.findingsGeneration !== generation || this.selectedAttemptId() !== attemptId) return;
+      if (
+        this.findingsGeneration !== generation ||
+        this.selectedAttemptId() !== attemptId
+      )
+        return;
       this.findings.set(result.findings);
       this.repositoryRoot.set(result.repositoryRoot ?? null);
       this.findingsState.set('ready');
     } catch {
-      if (this.findingsGeneration === generation && this.selectedAttemptId() === attemptId) {
+      if (
+        this.findingsGeneration === generation &&
+        this.selectedAttemptId() === attemptId
+      ) {
         this.findings.set([]);
         this.findingsState.set('error');
       }
@@ -382,7 +454,7 @@ export class ReviewRunsStore {
       this.draftLanes.set(lanes);
       this.lanesSaveError.set(null);
       this.settingsState.set('ready');
-      await this.loadBotIdentity();
+      if (this.canEditSettings()) await this.loadBotIdentity();
     } catch {
       this.settingsState.set('error');
     }
@@ -399,14 +471,21 @@ export class ReviewRunsStore {
         ReviewRpcSchemas['review:getSettings'].result,
       );
       this.applyHostSettings(response);
-      if (response.settings) this.repositories.set(response.settings.repositories);
+      if (response.settings)
+        this.repositories.set(response.settings.repositories);
     } catch (error: unknown) {
       // degradation-audit: reported — lanesSaveError already tells the operator to save again.
-      this.logger.warn('ReviewRunsStore', 'Settings refresh after a lane save failure failed', error);
+      this.logger.warn(
+        'ReviewRunsStore',
+        'Settings refresh after a lane save failure failed',
+        error,
+      );
     }
   }
   private applyHostSettings(
-    response: z.output<(typeof ReviewRpcSchemas)['review:getSettings']['result']>,
+    response: z.output<
+      (typeof ReviewRpcSchemas)['review:getSettings']['result']
+    >,
   ): void {
     this.settings.set(response.settings);
     this.draftSettings.set(response.settings ?? defaultSettings);
@@ -430,7 +509,8 @@ export class ReviewRunsStore {
       this.laneListState.set('ready');
     } catch {
       // degradation-audit: reported — laneListState 'error' shows the failure and offers Retry.
-      if (generation === this.laneListGeneration) this.laneListState.set('error');
+      if (generation === this.laneListGeneration)
+        this.laneListState.set('error');
     }
   }
   updateDraftLanes(next: ReviewLaneSettings): void {
@@ -438,6 +518,7 @@ export class ReviewRunsStore {
     this.lanesSaveError.set(null);
   }
   async loadBotIdentity(): Promise<void> {
+    if (!this.canEditSettings()) return;
     this.botIdentityError.set(null);
     try {
       this.botIdentity.set(
@@ -445,19 +526,33 @@ export class ReviewRunsStore {
       );
     } catch (error: unknown) {
       this.botIdentity.set(null);
-      this.botIdentityError.set(`Could not verify the bot token: ${this.safeIdentityError(error)}`);
+      this.botIdentityError.set(
+        `Could not verify the bot token: ${this.safeIdentityError(error)}`,
+      );
     }
   }
   private safeIdentityError(error: unknown): string {
-    if (error instanceof Error && /rejected|unreachable|could not be reached|unauthorized|forbidden|network|timed out|timeout/i.test(error.message)) {
-      if (/rejected|unauthorized|forbidden/i.test(error.message)) return 'GitHub rejected the token.';
-      if (/timed out|timeout/i.test(error.message)) return 'GitHub verification timed out. Try again.';
+    if (
+      error instanceof Error &&
+      /rejected|unreachable|could not be reached|unauthorized|forbidden|network|timed out|timeout/i.test(
+        error.message,
+      )
+    ) {
+      if (/rejected|unauthorized|forbidden/i.test(error.message))
+        return 'GitHub rejected the token.';
+      if (/timed out|timeout/i.test(error.message))
+        return 'GitHub verification timed out. Try again.';
       return 'GitHub could not be reached. Try again.';
     }
     return 'Verification failed. Try again.';
   }
   async setBotToken(token: string): Promise<boolean> {
-    if (!token.trim() || this.credentialState() === 'saving') return false;
+    if (
+      !this.canEditSettings() ||
+      !token.trim() ||
+      this.credentialState() === 'saving'
+    )
+      return false;
     this.credentialState.set('saving');
     try {
       await this.request(
@@ -477,6 +572,7 @@ export class ReviewRunsStore {
     }
   }
   async clearBotToken(): Promise<void> {
+    if (!this.canEditSettings()) return;
     this.credentialState.set('saving');
     try {
       await this.request(
@@ -520,7 +616,7 @@ export class ReviewRunsStore {
     }));
   }
   async saveSettings(): Promise<void> {
-    if (this.settingsSaving()) return;
+    if (!this.canEditSettings() || this.settingsSaving()) return;
     const parsed = OperatorSettingsSchema.safeParse(this.draftSettings());
     if (!parsed.success) {
       this.settingsSaveError.set(
@@ -552,8 +648,10 @@ export class ReviewRunsStore {
     }
     // Unchanged lanes are left out, so the host keeps what it stored (Req 1.5). An unreadable stored
     // document is always replaced, so its lanes are sent even when they equal the empty fallback (M1).
-    const sentLanes = !this.lanesCorrupt() && sameLaneSettings(lanes.data, this.settingsLanes())
-      ? undefined : lanes.data;
+    const sentLanes =
+      !this.lanesCorrupt() && sameLaneSettings(lanes.data, this.settingsLanes())
+        ? undefined
+        : lanes.data;
     this.settingsSaving.set(true);
     this.settingsSaveError.set(null);
     this.lanesSaveError.set(null);
@@ -594,19 +692,29 @@ export class ReviewRunsStore {
       if (error instanceof ReviewLaneSaveError) {
         this.settingsSaveError.set(error.message);
         this.lanesSaveError.set(error.message);
-        if (error.code === ReviewLaneErrorCode.NotSaved) await this.refreshSavedSettings();
+        if (error.code === ReviewLaneErrorCode.NotSaved)
+          await this.refreshSavedSettings();
       } else {
         const message = error instanceof Error ? error.message : '';
-        this.settingsSaveError.set(message.startsWith('Only one repository can publish live') ||
-          message.startsWith('Permission attestation required') ||
-          message.startsWith('Bot identity') || message.startsWith('Connect a bot token')
-          ? message : 'Review settings could not be saved.');
+        this.settingsSaveError.set(
+          message.startsWith('Only one repository can publish live') ||
+            message.startsWith('Permission attestation required') ||
+            message.startsWith('Bot identity') ||
+            message.startsWith('Connect a bot token')
+            ? message
+            : 'Review settings could not be saved.',
+        );
       }
     } finally {
       this.settingsSaving.set(false);
     }
   }
-  async setPublicationPause(paused: boolean, confirmed = false, repo?: RepoIdentity): Promise<void> {
+  async setPublicationPause(
+    paused: boolean,
+    confirmed = false,
+    repo?: RepoIdentity,
+  ): Promise<void> {
+    if (!this.canEditSettings()) return;
     if (!paused && !confirmed) return;
     if (!this.settings() || this.pauseSaving()) return;
     this.pauseSaving.set(true);
@@ -614,15 +722,27 @@ export class ReviewRunsStore {
     try {
       const result = await this.request(
         'review:setPublicationPause',
-        ReviewRpcSchemas['review:setPublicationPause'].params.parse({ paused, repo: repo ? { owner: repo.owner, name: repo.name } : undefined }),
+        ReviewRpcSchemas['review:setPublicationPause'].params.parse({
+          paused,
+          repo: repo ? { owner: repo.owner, name: repo.name } : undefined,
+        }),
         ReviewRpcSchemas['review:setPublicationPause'].result,
       );
       if (!result.ok) throw new Error('Publication pause update failed');
       this.settings.update((current) =>
-        current ? repo ? { ...current, repositories: current.repositories.map((entry) =>
-          entry.owner.toLowerCase() === repo.owner.toLowerCase() && entry.name.toLowerCase() === repo.name.toLowerCase()
-            ? { ...entry, publicationPaused: paused } : entry) }
-          : { ...current, globalPublicationPaused: paused } : current,
+        current
+          ? repo
+            ? {
+                ...current,
+                repositories: current.repositories.map((entry) =>
+                  entry.owner.toLowerCase() === repo.owner.toLowerCase() &&
+                  entry.name.toLowerCase() === repo.name.toLowerCase()
+                    ? { ...entry, publicationPaused: paused }
+                    : entry,
+                ),
+              }
+            : { ...current, globalPublicationPaused: paused }
+          : current,
       );
     } catch (error: unknown) {
       this.logger.error(
@@ -658,32 +778,50 @@ export class ReviewRunsStore {
     T = unknown,
   >(method: M, params: RpcMethodParams<M>, schema: z.ZodType<T>): Promise<T> {
     const response = await this.rpc.call(method, params, {
-      timeout: method === 'review:refresh'
-        ? REVIEW_REFRESH_TIMEOUT_MS
-        : method === 'review:listLanes' ? REVIEW_LIST_LANES_TIMEOUT_MS : REVIEW_RPC_TIMEOUT_MS,
+      timeout:
+        method === 'review:refresh'
+          ? REVIEW_REFRESH_TIMEOUT_MS
+          : method === 'review:listLanes'
+            ? REVIEW_LIST_LANES_TIMEOUT_MS
+            : REVIEW_RPC_TIMEOUT_MS,
     });
     if (!response.isSuccess()) {
-      if (method === 'review:refresh' && response.errorCode === 'REVIEW_DISABLED' &&
-          typeof response.error === 'string' &&
-          response.error.startsWith('No local checkout of ') &&
-          response.error.endsWith(' is open in Ptah. Add its folder as a workspace.'))
+      if (
+        method === 'review:refresh' &&
+        response.errorCode === 'REVIEW_DISABLED' &&
+        typeof response.error === 'string' &&
+        response.error.startsWith('No local checkout of ') &&
+        response.error.endsWith(
+          ' is open in Ptah. Add its folder as a workspace.',
+        )
+      )
         throw new Error('REVIEW_CHECKOUT_MISSING');
       if (method === 'review:getBotIdentity') {
-        const reason = response.errorCode === 'REVIEW_DISABLED' &&
+        const reason =
+          response.errorCode === 'REVIEW_DISABLED' &&
           response.error === 'GitHub rejected the bot token or its permissions'
-          ? 'GitHub rejected the token.'
-          : response.error === 'GitHub bot verification timed out'
-            ? 'GitHub verification timed out.'
-            : response.error === 'Could not reach GitHub to verify the bot token'
-              ? 'GitHub could not be reached.'
-              : 'Verification failed.';
+            ? 'GitHub rejected the token.'
+            : response.error === 'GitHub bot verification timed out'
+              ? 'GitHub verification timed out.'
+              : response.error ===
+                  'Could not reach GitHub to verify the bot token'
+                ? 'GitHub could not be reached.'
+                : 'Verification failed.';
         throw new Error(reason);
       }
-      if (method === 'review:updateSettings' && response.errorCode === 'REVIEW_DISABLED' &&
-          typeof response.error === 'string' &&
-          /^(Only one repository can publish live at a time|Permission attestation required for this repository|Bot identity verification failed|Connect a bot token before enabling live publication)$/.test(response.error))
+      if (
+        method === 'review:updateSettings' &&
+        response.errorCode === 'REVIEW_DISABLED' &&
+        typeof response.error === 'string' &&
+        /^(Only one repository can publish live at a time|Permission attestation required for this repository|Bot identity verification failed|Connect a bot token before enabling live publication)$/.test(
+          response.error,
+        )
+      )
         throw new Error(response.error);
-      const laneCode = method === 'review:updateSettings' ? laneErrorCode(response.errorCode) : null;
+      const laneCode =
+        method === 'review:updateSettings'
+          ? laneErrorCode(response.errorCode)
+          : null;
       if (laneCode !== null) throw new ReviewLaneSaveError(laneCode);
       throw new Error('Review data is unavailable');
     }
@@ -691,13 +829,23 @@ export class ReviewRunsStore {
   }
 }
 
-function sameLaneEntry(a: ReviewLaneEntry | undefined, b: ReviewLaneEntry | undefined): boolean {
+function sameLaneEntry(
+  a: ReviewLaneEntry | undefined,
+  b: ReviewLaneEntry | undefined,
+): boolean {
   return a?.lane === b?.lane && a?.model === b?.model;
 }
 
 /** Pool order counts; pins compare per role. */
-function sameLaneSettings(a: ReviewLaneSettings, b: ReviewLaneSettings): boolean {
-  return a.pool.length === b.pool.length &&
+function sameLaneSettings(
+  a: ReviewLaneSettings,
+  b: ReviewLaneSettings,
+): boolean {
+  return (
+    a.pool.length === b.pool.length &&
     a.pool.every((entry, index) => sameLaneEntry(entry, b.pool[index])) &&
-    ReviewLaneRoleSchema.options.every((role) => sameLaneEntry(a.pins[role], b.pins[role]));
+    ReviewLaneRoleSchema.options.every((role) =>
+      sameLaneEntry(a.pins[role], b.pins[role]),
+    )
+  );
 }

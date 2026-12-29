@@ -1,4 +1,5 @@
 import {
+  SUBAGENT_LANE_ID,
   LANE_DEFAULT_MODEL,
   LANE_USER_STOP_CLASS,
   type AgentRoutingDecisionModelEvidence,
@@ -50,13 +51,45 @@ export interface ChoiceCell {
   readonly funnel: FunnelCounts;
   readonly aggregates: FunnelAggregates;
   readonly local?: ValueMatrixCell;
+  readonly anchor?: number;
+  readonly reviewCount?: number;
   /** Runs whose requested effort was outside the native list or refused by the lane. */
   readonly effortNotSent: number;
 }
 
 export type DecisionModelEvidence = AgentRoutingDecisionModelEvidence;
 
+export interface ExplorationHistory {
+  readonly automatic: number;
+  readonly byLane: ReadonlyMap<string, number>;
+  readonly quality: ReadonlyMap<string, { sampleCount: number; reviewCount: number }>;
+}
+
+function emptyHistory() {
+  return {
+    automatic: 0,
+    byLane: new Map<string, number>(),
+    quality: new Map<string, { sampleCount: number; reviewCount: number }>(),
+  };
+}
+
+function countLaneRun(history: ReturnType<typeof emptyHistory>, row: LaneOutcomeSummary): void {
+  const id = row.laneId;
+  if (!id.trim() || id === SUBAGENT_LANE_ID || row.failureClass === LANE_USER_STOP_CLASS) return;
+  if (row.routingSource === 'ranking' || row.routingSource === 'model') {
+    history.automatic++;
+    history.byLane.set(id, (history.byLane.get(id) ?? 0) + 1);
+  }
+  if (isExcludedFromRates(row.failureClass)) return;
+  const reviewed = row.finalReview !== null || row.reviseRounds > 0;
+  if (!reviewed && row.verdict === 'unverified') return;
+  const quality = history.quality.get(id) ?? { sampleCount: 0, reviewCount: 0 };
+  quality.sampleCount++;
+  if (reviewed) quality.reviewCount++;
+  history.quality.set(id, quality);
+}
 export interface ChoiceEvidence {
+  history?(taskKind: OutcomeTaskKind): ExplorationHistory;
   cell(key: ChoiceKey): ChoiceCell | undefined;
   cells(): readonly ChoiceCell[];
   routedRuns(laneId: string, taskKind: OutcomeTaskKind): number;
@@ -233,6 +266,7 @@ export function deriveChoiceEvidence(
   assertFiniteNow(nowMs);
   const sinceMs = nowMs - OUTCOME_WINDOW_MS;
   const drafts = new Map<string, ChoiceDraft>();
+  const histories = new Map<OutcomeTaskKind, ReturnType<typeof emptyHistory>>();
   const routed = new Map<string, number>();
   const decisions = new Map<string, DecisionDraft>();
   const laneFunnels = new Map<string, AgentRoutingLaneFunnel & { funnel: FunnelDraft }>();
@@ -253,6 +287,9 @@ export function deriveChoiceEvidence(
     addToFunnel(lane.funnel, row, capacity);
     if (taskKind === null) continue;
 
+    const history = histories.get(taskKind) ?? emptyHistory();
+    countLaneRun(history, row);
+    histories.set(taskKind, history);
     const model = choiceModelOf(row);
     const effort = sentEffortBucket(row.effort);
     const models = row.model === LANE_DEFAULT_MODEL && model !== FAMILY_PROFILE_MODEL
@@ -287,7 +324,7 @@ export function deriveChoiceEvidence(
       funnel,
       aggregates,
       effortNotSent,
-      ...(local === undefined ? {} : { local }),
+      ...local,
     });
   }
 
@@ -301,6 +338,7 @@ export function deriveChoiceEvidence(
     funnel,
   }));
   return {
+    history: (kind) => histories.get(kind) ?? emptyHistory(),
     cell: (key) => byKey.get(choiceId(key)),
     cells: () => cells,
     routedRuns: (laneId, taskKind) => routed.get(laneTaskId(laneId, taskKind)) ?? 0,

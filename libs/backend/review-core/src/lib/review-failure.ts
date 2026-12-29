@@ -2,13 +2,13 @@ import { ZodError } from 'zod';
 import { GitHubReviewError } from '@ptah-extension/review-github';
 import { ReviewRepositoryUnavailableError } from './stages/context-stage.runner';
 import { ReviewGitTimeoutError } from './context/review-worktree.service';
-import { ReviewGitHeadMissingError, ReviewGitWorktreeError } from './context/review-worktree.service';
+import { ReviewGitHeadMissingError, ReviewGitOutputLimitError, ReviewGitWorktreeError } from './context/review-worktree.service';
 import { isReviewGitTransportFailure, ReviewGitFetchError, type ReviewFailureRetry } from './review-failure-retry';
 import { sanitizeReviewFailureMessage } from './review-failure-sanitizer';
 export { sanitizeReviewFailureMessage } from './review-failure-sanitizer';
 export { NON_RETRYABLE_REVIEW_FAILURE_CODES } from './review-failure-retry';
 
-export const REVIEW_FAILURE_CODES = ['checkout-missing', 'head-missing', 'git-timeout', 'git-failed', 'command-scope', 'github-auth', 'github-rate-limit', 'github-http', 'diff-too-large', 'publication-blocked', 'lane-unavailable', 'lane-timeout', 'lane-failed', 'prompt-too-large', 'schema-invalid', 'persistence', 'unknown'] as const;
+export const REVIEW_FAILURE_CODES = ['checkout-missing', 'head-missing', 'git-timeout', 'git-output-limit', 'git-failed', 'command-scope', 'github-auth', 'github-rate-limit', 'github-http', 'diff-too-large', 'publication-blocked', 'lane-unavailable', 'lane-timeout', 'lane-failed', 'prompt-too-large', 'schema-invalid', 'persistence', 'unknown'] as const;
 export type ReviewFailureCode = typeof REVIEW_FAILURE_CODES[number];
 export const REVIEW_FAILURE_STAGES = ['discovery', 'context', 'lanes', 'verification', 'publication', 'other'] as const;
 export type ReviewFailureStage = typeof REVIEW_FAILURE_STAGES[number];
@@ -34,6 +34,7 @@ export function classifyReviewFailure(error: unknown, stage: ReviewFailureStage)
   else if (error instanceof ReviewRepositoryUnavailableError) code = 'checkout-missing';
   else if (error instanceof ReviewGitHeadMissingError) code = 'head-missing';
   else if (error instanceof ReviewGitTimeoutError) code = 'git-timeout';
+  else if (error instanceof ReviewGitOutputLimitError) code = 'git-output-limit';
   else if (error instanceof ReviewGitWorktreeError || error instanceof ReviewGitFetchError) code = 'git-failed';
   else if (error instanceof ZodError) code = 'schema-invalid';
   else if (named.startsWith('Sqlite') || /SQLITE_/i.test(detail)) code = 'persistence';

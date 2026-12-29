@@ -106,6 +106,7 @@ export function buildUserMessageFromStart(
     rawContent: extractHistoryTextForMessage(state, start.messageId),
     sessionId,
     timestamp: start.timestamp,
+    ...(start.attachmentNames ? { files: [...start.attachmentNames] } : {}),
     ...(start.imageCount ? { imageCount: start.imageCount } : {}),
     ...(start.inboundPeer
       ? { inboundPeer: { label: start.inboundPeer.label } }
@@ -178,15 +179,21 @@ export class HistoryMessageBuilder {
     try {
       let allTrees = this.treeBuilder.buildTree(state, options.cacheKey);
       const nativeToolCallIds = new Set(
-        [...state.events.values()]
-          .flatMap((event) => event.eventType === 'agent_status' && event.native?.provider === 'codex'
+        [...state.events.values()].flatMap((event) =>
+          event.eventType === 'agent_status' &&
+          event.native?.provider === 'codex'
             ? [event.parentToolUseId]
-            : event.eventType === 'agent_start' && event.agentType === 'codex' &&
-              event.parentToolUseId === event.toolCallId ? [event.toolCallId] : []),
+            : event.eventType === 'agent_start' &&
+                event.agentType === 'codex' &&
+                event.parentToolUseId === event.toolCallId
+              ? [event.toolCallId]
+              : [],
+        ),
       );
       if (options.resumableSubagents?.length) {
         const resumableToolCallIds = new Set(
-          options.resumableSubagents.map((subagent) => subagent.toolCallId)
+          options.resumableSubagents
+            .map((subagent) => subagent.toolCallId)
             .filter((toolCallId) => !nativeToolCallIds.has(toolCallId)),
         );
         allTrees = allTrees.map((tree) =>
@@ -280,13 +287,17 @@ export class HistoryMessageBuilder {
   }
 
   private markStreamingAgentsAsInterrupted(
-    node: ExecutionNode, nativeToolCallIds: ReadonlySet<string>,
+    node: ExecutionNode,
+    nativeToolCallIds: ReadonlySet<string>,
   ): ExecutionNode {
     const updatedChildren = node.children.map((child) =>
       this.markStreamingAgentsAsInterrupted(child, nativeToolCallIds),
     );
-    if (node.type === 'agent' && node.status === 'streaming' &&
-      (!node.toolCallId || !nativeToolCallIds.has(node.toolCallId))) {
+    if (
+      node.type === 'agent' &&
+      node.status === 'streaming' &&
+      (!node.toolCallId || !nativeToolCallIds.has(node.toolCallId))
+    ) {
       return { ...node, status: 'interrupted', children: updatedChildren };
     }
     return updatedChildren !== node.children

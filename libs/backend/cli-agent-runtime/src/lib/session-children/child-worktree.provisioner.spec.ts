@@ -37,6 +37,8 @@ import type { IOutputChannel } from '@ptah-extension/platform-core';
 import {
   DEFAULT_GIT_TIMEOUT_MS,
   WORKTREE_GIT_TIMEOUT_MS,
+  clearPendingWorktreeCheckout,
+  recordPendingWorktreeCheckout,
   reconcilePendingWorktreeCheckout,
   readManagedWorktrees,
   readPendingWorktreeCheckout,
@@ -52,7 +54,12 @@ const ROOT = join('/', 'repo');
 const BRANCH = 'feat/child-1';
 const SHA = 'a'.repeat(40);
 const WORKTREE = resolveWorktreePath(ROOT, BRANCH);
-const CHECKOUT = { root: ROOT, branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA };
+const CHECKOUT = {
+  root: ROOT,
+  branch: BRANCH,
+  worktreePath: WORKTREE,
+  baseSha: SHA,
+};
 
 const execGitMock = execGit as jest.MockedFunction<typeof execGit>;
 const lstatMock = fs.lstat as unknown as jest.Mock;
@@ -108,7 +115,10 @@ beforeEach(() => {
     .mocked(readPendingWorktreeCheckout)
     .mockReset()
     .mockResolvedValue(undefined);
-  jest.mocked(reconcilePendingWorktreeCheckout).mockReset().mockResolvedValue({ kind: 'absent' });
+  jest
+    .mocked(reconcilePendingWorktreeCheckout)
+    .mockReset()
+    .mockResolvedValue({ kind: 'absent' });
   jest
     .mocked(linkWorktreeNodeModules)
     .mockResolvedValue({ status: 'source-absent', linkPath: WORKTREE });
@@ -163,6 +173,143 @@ describe('ChildWorktreeProvisioner.create', () => {
     ).resolves.toMatchObject({ ok: true });
     expect(output.appendLine).toHaveBeenCalledWith(
       expect.stringContaining('callback failed'),
+    );
+  });
+
+  it('starts no checkout after a stop that comes later than the lease', async () => {
+    const stop = new AbortController();
+    jest
+      .mocked(recordPendingWorktreeCheckout)
+      .mockImplementationOnce(async () => {
+        stop.abort();
+        return undefined as never;
+      });
+    jest.mocked(clearPendingWorktreeCheckout).mockResolvedValueOnce(undefined);
+    scriptGit(structuredClone(HAPPY));
+    const { provisioner } = makeProvisioner();
+    await expect(
+      provisioner.create(ROOT, BRANCH, undefined, stop.signal),
+    ).resolves.toMatchObject({ ok: false, refusal: 'worktree-failed' });
+    expect(gitCalls().some((call) => call.startsWith('worktree add'))).toBe(
+      false,
+    );
+    expect(clearPendingWorktreeCheckout).toHaveBeenCalledWith(
+      'common-dir',
+      WORKTREE,
+    );
+  });
+
+  it('refuses before git commands when the checkout guard fails after lease acquisition', async () => {
+    scriptGit(structuredClone(HAPPY));
+    const onLeaseAcquired = jest.fn();
+    const guard = jest.fn(() => {
+      throw new Error('Pi approval revoked');
+    });
+    const { provisioner } = makeProvisioner();
+    await expect(
+      (
+        provisioner.create as (
+          ...args: [...Parameters<typeof provisioner.create>, (() => void)?]
+        ) => ReturnType<typeof provisioner.create>
+      )(ROOT, BRANCH, undefined, undefined, onLeaseAcquired, 'start-1', guard),
+    ).resolves.toEqual({
+      ok: false,
+      refusal: 'worktree-failed',
+      detail: 'Pi approval revoked',
+    });
+    expect(onLeaseAcquired).toHaveBeenCalledTimes(1);
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(execGitMock).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the checkout guard synchronously before worktree add and clears pending tracking on refusal', async () => {
+    let calls = 0;
+    const trackingBeforeSpawn = jest.fn();
+    jest.mocked(recordPendingWorktreeCheckout).mockResolvedValueOnce({
+      beforeSpawn: trackingBeforeSpawn,
+      onSpawn: jest.fn(),
+      onClose: jest.fn(),
+    });
+    jest.mocked(clearPendingWorktreeCheckout).mockResolvedValueOnce(undefined);
+    scriptGit(structuredClone(HAPPY));
+    const guard = jest.fn(() => {
+      calls += 1;
+      // 1: after lease acquisition, 2: before recording pending tracking, 3: right before git worktree add.
+      if (calls >= 3)
+        throw new Error('Pi approval revoked before worktree add');
+    });
+    const { provisioner } = makeProvisioner();
+    await expect(
+      (
+        provisioner.create as (
+          ...args: [...Parameters<typeof provisioner.create>, (() => void)?]
+        ) => ReturnType<typeof provisioner.create>
+      )(ROOT, BRANCH, undefined, undefined, undefined, 'start-2', guard),
+    ).resolves.toEqual({
+      ok: false,
+      refusal: 'worktree-failed',
+      detail: 'Pi approval revoked before worktree add',
+    });
+    expect(trackingBeforeSpawn).not.toHaveBeenCalled();
+    expect(clearPendingWorktreeCheckout).toHaveBeenCalledWith(
+      'common-dir',
+      WORKTREE,
+    );
+    expect(gitCalls().some((call) => call.startsWith('worktree add'))).toBe(
+      false,
+    );
+  });
+
+  it('rechecks the checkout guard in beforeSpawn after git queue wait and clears pending tracking on refusal', async () => {
+    let calls = 0;
+    const trackingBeforeSpawn = jest.fn();
+    jest.mocked(recordPendingWorktreeCheckout).mockResolvedValueOnce({
+      beforeSpawn: trackingBeforeSpawn,
+      onSpawn: jest.fn(),
+      onClose: jest.fn(),
+    });
+    jest.mocked(clearPendingWorktreeCheckout).mockResolvedValueOnce(undefined);
+    let spawned = false;
+    execGitMock.mockImplementation(async (args, _cwd, options) => {
+      if (args[0] === 'check-ref-format') {
+        return { exitCode: 0, stdout: BRANCH, stderr: '' };
+      }
+      if (args.join(' ').startsWith('rev-parse --verify --quiet refs/heads/')) {
+        return { exitCode: 1, stdout: '', stderr: '' };
+      }
+      if (
+        args.join(' ').startsWith('rev-parse --verify --quiet HEAD^{commit}')
+      ) {
+        return { exitCode: 0, stdout: `${SHA}\n`, stderr: '' };
+      }
+      if (args[0] === 'worktree') {
+        options?.beforeSpawn?.();
+        spawned = true;
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const guard = jest.fn(() => {
+      calls += 1;
+      // 4th call happens inside beforeSpawn right before spawning git.
+      if (calls >= 4) throw new Error('Pi approval revoked in git queue');
+    });
+    const { provisioner } = makeProvisioner();
+    await expect(
+      (
+        provisioner.create as (
+          ...args: [...Parameters<typeof provisioner.create>, (() => void)?]
+        ) => ReturnType<typeof provisioner.create>
+      )(ROOT, BRANCH, undefined, undefined, undefined, 'start-3', guard),
+    ).resolves.toEqual({
+      ok: false,
+      refusal: 'worktree-failed',
+      detail: 'Pi approval revoked in git queue',
+    });
+    expect(spawned).toBe(false);
+    expect(trackingBeforeSpawn).not.toHaveBeenCalled();
+    expect(clearPendingWorktreeCheckout).toHaveBeenCalledWith(
+      'common-dir',
+      WORKTREE,
     );
   });
 
@@ -372,10 +519,12 @@ describe('ChildWorktreeProvisioner.create', () => {
       },
     });
     jest.mocked(reconcilePendingWorktreeCheckout).mockResolvedValue({
-      kind: 'complete', checkout: CHECKOUT,
+      kind: 'complete',
+      checkout: CHECKOUT,
     });
     jest.mocked(readPendingWorktreeCheckout).mockResolvedValue({
-      ...CHECKOUT, phase: 'closed',
+      ...CHECKOUT,
+      phase: 'closed',
     });
     await expect(provisioner.create(ROOT, BRANCH)).resolves.toMatchObject({
       ok: false,
@@ -394,7 +543,8 @@ describe('ChildWorktreeProvisioner.create', () => {
       ...structuredClone(HAPPY),
       'worktree add': [new Error('git worktree timed out')],
     });
-    jest.mocked(reconcilePendingWorktreeCheckout)
+    jest
+      .mocked(reconcilePendingWorktreeCheckout)
       .mockResolvedValueOnce({ kind: 'absent' })
       .mockResolvedValueOnce({ kind: 'complete', checkout: CHECKOUT });
     const { provisioner } = makeProvisioner();

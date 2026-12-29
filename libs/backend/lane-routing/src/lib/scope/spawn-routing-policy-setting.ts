@@ -1,7 +1,7 @@
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type { SpawnRoutingPolicy } from '@ptah-extension/shared';
 
-export const DEFAULT_SPAWN_ROUTING_POLICY = 'advise' satisfies SpawnRoutingPolicy;
+export const DEFAULT_SPAWN_ROUTING_POLICY = 'enforce' satisfies SpawnRoutingPolicy;
 
 export class SpawnRoutingPolicySetting {
   constructor(private readonly workspace: Pick<IWorkspaceProvider, 'getConfiguration'>) {}
@@ -12,7 +12,7 @@ export class SpawnRoutingPolicySetting {
       const stored = this.workspace.getConfiguration<unknown>(
         'ptah', 'agentOrchestration.spawnRoutingPolicy',
       );
-      if (stored === 'off' || stored === DEFAULT_SPAWN_ROUTING_POLICY || stored === 'enforce') {
+      if (stored === 'off' || stored === 'advise' || stored === 'enforce') {
         return stored;
       }
     } catch {
