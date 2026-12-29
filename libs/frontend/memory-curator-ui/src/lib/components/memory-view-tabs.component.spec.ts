@@ -102,7 +102,13 @@ describe('MemoryViewTabsComponent', () => {
     expect(list[2].getAttribute('aria-label')).toBe(
       'Code index, 12,408 symbols · Indexed',
     );
-    expect(list[2].className).toContain('border-l');
+    expect(list[2].className).toContain('ml-3');
+    expect(
+      list[2].querySelector('[data-testid="memory-view-tab-separator"]'),
+    ).not.toBeNull();
+    expect(
+      list[0].querySelector('[data-testid="memory-view-tab-separator"]'),
+    ).toBeNull();
     expect(
       root.querySelector('[data-testid="memory-stat-code-index"]')?.textContent,
     ).toContain('12,408 symbols ·');

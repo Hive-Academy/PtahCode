@@ -49,14 +49,6 @@ export interface MemoryViewTab {
   readonly ariaLabel?: string;
 }
 
-const DOT_CLASSES: Readonly<Record<MemoryViewTabMetaState, string>> = {
-  ok: 'bg-state-done',
-  warn: 'bg-state-need',
-  err: 'bg-state-err',
-  run: 'bg-state-run',
-  idle: 'bg-base-content-muted',
-};
-
 let instanceCounter = 0;
 
 /**
@@ -93,7 +85,14 @@ let instanceCounter = 0;
             type="button"
             role="tab"
             class="relative -mb-px inline-flex h-12 max-sm:h-11 shrink-0 items-center gap-2 rounded-t-lg border-b-[3px] text-[15px] leading-none whitespace-nowrap transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ptah-focus disabled:cursor-not-allowed disabled:opacity-40"
-            [class]="tabClasses(tab, isActive)"
+            [class]="
+              isActive
+                ? 'surface-3 border-b-primary font-semibold text-base-content'
+                : 'border-b-transparent font-medium text-base-content-muted hover:bg-surface-2 hover:text-base-content'
+            "
+            [class.px-4]="tabDensity() === 'full'"
+            [class.px-3]="tabDensity() !== 'full'"
+            [class.ml-3]="tab.separatorBefore === true"
             [id]="tabDomId(tab.id)"
             [attr.aria-controls]="panelDomId()"
             [attr.aria-selected]="isActive"
@@ -105,6 +104,14 @@ let instanceCounter = 0;
             (click)="select(tab)"
             (keydown)="onKeydown($event)"
           >
+            @if (tab.separatorBefore) {
+              <!-- Out of the flex flow (absolute), so the gap does not change. -->
+              <span
+                aria-hidden="true"
+                data-testid="memory-view-tab-separator"
+                class="pointer-events-none absolute -left-2 top-3 bottom-3 border-l border-surface-border-strong"
+              ></span>
+            }
             <lucide-angular
               [img]="tab.icon"
               class="size-[18px] shrink-0"
@@ -126,7 +133,17 @@ let instanceCounter = 0;
                 @if (meta.dot) {
                   <span
                     class="inline-block size-2 shrink-0 rounded-full"
-                    [class]="dotClass(meta.state)"
+                    [class]="
+                      meta.state === 'ok'
+                        ? 'bg-state-done'
+                        : meta.state === 'warn'
+                          ? 'bg-state-need'
+                          : meta.state === 'err'
+                            ? 'bg-state-err'
+                            : meta.state === 'run'
+                              ? 'bg-state-run'
+                              : 'bg-base-content-muted'
+                    "
                   ></span>
                 }
                 <span class="font-mono tabular-nums">{{
@@ -385,21 +402,6 @@ export class MemoryViewTabsComponent {
     if (!tab.meta) return tab.label;
     const metaText = `${tab.meta.prefix ?? ''}${tab.meta.text}`.trim();
     return metaText ? `${tab.label}, ${metaText}` : tab.label;
-  }
-
-  protected tabClasses(tab: MemoryViewTab, isActive: boolean): string {
-    const pad = this.tabDensity() === 'full' ? 'px-4' : 'px-3';
-    const state = isActive
-      ? 'surface-3 border-b-primary font-semibold text-base-content'
-      : 'border-b-transparent font-medium text-base-content-muted hover:bg-surface-2 hover:text-base-content';
-    const sep = tab.separatorBefore
-      ? " ml-3 before:content-[''] before:absolute before:-left-2 before:top-3 before:bottom-3 before:border-l before:border-surface-border-strong"
-      : '';
-    return `${pad} ${state}${sep}`;
-  }
-
-  protected dotClass(state: MemoryViewTabMetaState | undefined): string {
-    return DOT_CLASSES[state ?? 'idle'];
   }
 
   protected select(tab: MemoryViewTab): void {
