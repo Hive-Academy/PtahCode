@@ -29,69 +29,57 @@ readRepository.getOpenFailures = jest.fn().mockResolvedValue([]);
 describe('ContextStageRunner repository resolution', () => {
   it('feeds new-commit paths and old open failures into incremental evidence', async () => {
     const github = Object.create(null) as IGitHubReviewPort;
-    github.getDiff = jest
-      .fn()
-      .mockResolvedValue({
-        baseSha: 'b'.repeat(40),
-        patch: 'full PR patch',
-        truncated: false,
-      });
+    github.getDiff = jest.fn().mockResolvedValue({
+      baseSha: 'b'.repeat(40),
+      patch: 'full PR patch',
+      truncated: false,
+    });
     const worktree = Object.create(
       ReviewWorktreeService.prototype,
     ) as ReviewWorktreeService;
-    jest
-      .spyOn(worktree, 'create')
-      .mockResolvedValue({
-        root: '/attempt',
-        src: '/attempt/src',
-        out: '/attempt/out',
-        meta: '/attempt/meta',
-      });
-    jest
-      .spyOn(worktree, 'snapshot')
-      .mockResolvedValue({
-        headSha: claim.headSha,
-        checksum: 'checksum',
-        files: [],
-      });
+    jest.spyOn(worktree, 'create').mockResolvedValue({
+      root: '/attempt',
+      src: '/attempt/src',
+      out: '/attempt/out',
+      meta: '/attempt/meta',
+    });
+    jest.spyOn(worktree, 'snapshot').mockResolvedValue({
+      headSha: claim.headSha,
+      checksum: 'checksum',
+      files: [],
+    });
     const context = Object.create(
       ReviewContextService.prototype,
     ) as ReviewContextService;
-    jest
-      .spyOn(context, 'diffSince')
-      .mockResolvedValue({
-        patch: 'incremental patch',
-        changedPaths: ['src/new.ts'],
-      });
-    jest
-      .spyOn(context, 'build')
-      .mockResolvedValue({
-        changedPaths: ['src/new.ts'],
-        changedLockfiles: [],
-        dependentPaths: ['src/caller.ts'],
-        callers: [
-          {
-            symbol: 'changedApi',
-            path: 'src/caller.ts',
-            line: 4,
-            outsideDiff: true,
-          },
-        ],
-        truncatedSymbols: [],
-      });
+    jest.spyOn(context, 'diffSince').mockResolvedValue({
+      patch: 'incremental patch',
+      changedPaths: ['src/new.ts'],
+    });
+    jest.spyOn(context, 'build').mockResolvedValue({
+      changedPaths: ['src/new.ts'],
+      changedLockfiles: [],
+      dependentPaths: ['src/caller.ts'],
+      callers: [
+        {
+          symbol: 'changedApi',
+          path: 'src/caller.ts',
+          line: 4,
+          outsideDiff: true,
+        },
+      ],
+      truncatedSymbols: [],
+    });
     const dependencies = Object.create(
       ReviewDependenciesService.prototype,
     ) as ReviewDependenciesService;
-    jest
-      .spyOn(dependencies, 'prepare')
-      .mockResolvedValue({
-        status: 'available',
-        reason: null,
-        source: 'test',
-        lockfileSha256: null,
-        scriptsDisabled: true,
-        invocation: null,
-      });
+    jest.spyOn(dependencies, 'prepare').mockResolvedValue({
+      status: 'available',
+      reason: null,
+      source: 'test',
+      lockfileSha256: null,
+      scriptsDisabled: true,
+      invocation: null,
+    });
     const checks = Object.create(
       ReviewChecksService.prototype,
     ) as ReviewChecksService;
@@ -138,74 +126,62 @@ describe('ContextStageRunner repository resolution', () => {
   });
   it('passes exported symbols and bounded changed-file checks into deterministic context', async () => {
     const github = Object.create(null) as IGitHubReviewPort;
-    github.getDiff = jest
-      .fn()
-      .mockResolvedValue({
-        baseSha: 'b'.repeat(40),
-        patch:
-          'diff --git a/libs/backend/sample/src/a.ts b/libs/backend/sample/src/a.ts\n+export function changedApi() {}',
-        truncated: false,
-      });
+    github.getDiff = jest.fn().mockResolvedValue({
+      baseSha: 'b'.repeat(40),
+      patch:
+        'diff --git a/libs/backend/sample/src/a.ts b/libs/backend/sample/src/a.ts\n+export function changedApi() {}',
+      truncated: false,
+    });
     const worktree = Object.create(
       ReviewWorktreeService.prototype,
     ) as ReviewWorktreeService;
-    jest
-      .spyOn(worktree, 'create')
-      .mockResolvedValue({
-        root: '/attempt',
-        src: '/attempt/src',
-        out: '/attempt/out',
-        meta: '/attempt/meta',
-      });
-    jest
-      .spyOn(worktree, 'snapshot')
-      .mockResolvedValue({
-        headSha: claim.headSha,
-        checksum: 'checksum',
-        files: [],
-      });
+    jest.spyOn(worktree, 'create').mockResolvedValue({
+      root: '/attempt',
+      src: '/attempt/src',
+      out: '/attempt/out',
+      meta: '/attempt/meta',
+    });
+    jest.spyOn(worktree, 'snapshot').mockResolvedValue({
+      headSha: claim.headSha,
+      checksum: 'checksum',
+      files: [],
+    });
     const context = Object.create(
       ReviewContextService.prototype,
     ) as ReviewContextService;
-    const build = jest
-      .spyOn(context, 'build')
-      .mockResolvedValue({
-        changedPaths: ['libs/backend/sample/src/a.ts'],
-        changedLockfiles: [],
-        dependentPaths: ['libs/backend/other/src/b.ts'],
-        callers: [
-          {
-            symbol: 'changedApi',
-            path: 'libs/backend/other/src/b.ts',
-            line: 4,
-            outsideDiff: true,
-          },
-        ],
-        truncatedSymbols: [],
-      });
+    const build = jest.spyOn(context, 'build').mockResolvedValue({
+      changedPaths: ['libs/backend/sample/src/a.ts'],
+      changedLockfiles: [],
+      dependentPaths: ['libs/backend/other/src/b.ts'],
+      callers: [
+        {
+          symbol: 'changedApi',
+          path: 'libs/backend/other/src/b.ts',
+          line: 4,
+          outsideDiff: true,
+        },
+      ],
+      truncatedSymbols: [],
+    });
     const dependencies = Object.create(
       ReviewDependenciesService.prototype,
     ) as ReviewDependenciesService;
-    jest
-      .spyOn(dependencies, 'prepare')
-      .mockResolvedValue({
-        status: 'available',
-        reason: null,
-        source: 'test',
-        lockfileSha256: null,
-        scriptsDisabled: true,
-        invocation: null,
-      });
+    jest.spyOn(dependencies, 'prepare').mockResolvedValue({
+      status: 'available',
+      reason: null,
+      source: 'test',
+      lockfileSha256: null,
+      scriptsDisabled: true,
+      invocation: null,
+    });
     const checks = Object.create(
       ReviewChecksService.prototype,
     ) as ReviewChecksService;
     const runChecks = jest.spyOn(checks, 'run').mockResolvedValue([]);
-    const baseConfig = jest
-      .fn()
-      .mockResolvedValue({
-        version: 1,
-        pathInstructions: [{ glob: 'src/**', instruction: 'Check callers' }],
-      });
+    const baseConfig = jest.fn().mockResolvedValue({
+      version: 1,
+      pathInstructions: [{ glob: 'src/**', instruction: 'Check callers' }],
+    });
     const runner = new ContextStageRunner(
       github,
       {
@@ -338,6 +314,54 @@ describe('ContextStageRunner repository resolution', () => {
     expect(runChecks).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    'handles an all-excluded incremental diff with open findings: %s',
+    async (hasOpenFinding) => {
+      const { runner, context, build, prepare, runChecks } = setup(
+        'diff --git a/src/old.ts b/src/old.ts\n+code',
+      );
+      jest
+        .spyOn(readRepository, 'getLastReviewedHead')
+        .mockResolvedValueOnce('c'.repeat(40));
+      jest
+        .mocked(readRepository.getOpenFailures)
+        .mockResolvedValueOnce(
+          hasOpenFinding ? [{ id: 'root-1', path: 'src/old.ts' }] : [],
+        );
+      jest.spyOn(context, 'diffSince').mockResolvedValue({
+        patch:
+          'diff --git a/.ptah/specs/TASK_1/task.md b/.ptah/specs/TASK_1/task.md\n+notes',
+        changedPaths: ['.ptah/specs/TASK_1/task.md'],
+      });
+
+      const result = await runner.run(claim);
+      expect(result.promptInput.diff).toBe('');
+      expect(result.coverage).toContain('excluded:workflow-artifacts (1 file)');
+      if (hasOpenFinding) {
+        expect(result.skipped).toBeUndefined();
+        expect(result.coverage).not.toContain('skipped:docs-only');
+        expect(build).toHaveBeenCalledWith(
+          claim.repo,
+          '/attempt/src',
+          [],
+          [],
+          expect.any(AbortSignal),
+        );
+        expect(
+          JSON.parse(result.promptInput.deterministicEvidence).incrementalScope,
+        ).toMatchObject({ recheckFailureIds: ['root-1'] });
+        expect(prepare).toHaveBeenCalled();
+        expect(runChecks).toHaveBeenCalled();
+      } else {
+        expect(result.skipped).toBe('docs-only');
+        expect(result.coverage).toContain('skipped:docs-only');
+        expect(build).not.toHaveBeenCalled();
+        expect(prepare).not.toHaveBeenCalled();
+        expect(runChecks).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('reviews workflow artifacts when the exclusion list is configured empty', async () => {
     const patch =
       'diff --git a/.ptah/specs/TASK_1/task.md b/.ptah/specs/TASK_1/task.md\n+notes';
@@ -452,46 +476,38 @@ describe('ContextStageRunner repository resolution', () => {
     const worktree = Object.create(
       ReviewWorktreeService.prototype,
     ) as ReviewWorktreeService;
-    jest
-      .spyOn(worktree, 'create')
-      .mockResolvedValue({
-        root: '/attempt',
-        src: '/attempt/src',
-        out: '/attempt/out',
-        meta: '/attempt/meta',
-      });
-    jest
-      .spyOn(worktree, 'snapshot')
-      .mockResolvedValue({
-        headSha: claim.headSha,
-        checksum: 'checksum',
-        files: [],
-      });
+    jest.spyOn(worktree, 'create').mockResolvedValue({
+      root: '/attempt',
+      src: '/attempt/src',
+      out: '/attempt/out',
+      meta: '/attempt/meta',
+    });
+    jest.spyOn(worktree, 'snapshot').mockResolvedValue({
+      headSha: claim.headSha,
+      checksum: 'checksum',
+      files: [],
+    });
     const context = Object.create(
       ReviewContextService.prototype,
     ) as ReviewContextService;
-    const build = jest
-      .spyOn(context, 'build')
-      .mockResolvedValue({
-        changedPaths: [],
-        changedLockfiles: [],
-        dependentPaths: [],
-        callers: [],
-        truncatedSymbols: [],
-      });
+    const build = jest.spyOn(context, 'build').mockResolvedValue({
+      changedPaths: [],
+      changedLockfiles: [],
+      dependentPaths: [],
+      callers: [],
+      truncatedSymbols: [],
+    });
     const dependencies = Object.create(
       ReviewDependenciesService.prototype,
     ) as ReviewDependenciesService;
-    const prepare = jest
-      .spyOn(dependencies, 'prepare')
-      .mockResolvedValue({
-        status: 'available',
-        reason: null,
-        source: 'test',
-        lockfileSha256: null,
-        scriptsDisabled: true,
-        invocation: null,
-      });
+    const prepare = jest.spyOn(dependencies, 'prepare').mockResolvedValue({
+      status: 'available',
+      reason: null,
+      source: 'test',
+      lockfileSha256: null,
+      scriptsDisabled: true,
+      invocation: null,
+    });
     const checks = Object.create(
       ReviewChecksService.prototype,
     ) as ReviewChecksService;
@@ -521,62 +537,50 @@ describe('ContextStageRunner repository resolution', () => {
     function setup(previousHead: string | null) {
       const github = Object.create(null) as IGitHubReviewPort;
       github.getDiff = jest.fn().mockRejectedValue(tooLarge);
-      github.getPull = jest
-        .fn()
-        .mockResolvedValue({
-          number: 1,
-          headSha: claim.headSha,
-          baseSha: 'b'.repeat(40),
-        });
+      github.getPull = jest.fn().mockResolvedValue({
+        number: 1,
+        headSha: claim.headSha,
+        baseSha: 'b'.repeat(40),
+      });
       const worktree = Object.create(
         ReviewWorktreeService.prototype,
       ) as ReviewWorktreeService;
-      jest
-        .spyOn(worktree, 'create')
-        .mockResolvedValue({
-          root: '/attempt',
-          src: '/attempt/src',
-          out: '/attempt/out',
-          meta: '/attempt/meta',
-        });
-      jest
-        .spyOn(worktree, 'snapshot')
-        .mockResolvedValue({
-          headSha: claim.headSha,
-          checksum: 'checksum',
-          files: [],
-        });
+      jest.spyOn(worktree, 'create').mockResolvedValue({
+        root: '/attempt',
+        src: '/attempt/src',
+        out: '/attempt/out',
+        meta: '/attempt/meta',
+      });
+      jest.spyOn(worktree, 'snapshot').mockResolvedValue({
+        headSha: claim.headSha,
+        checksum: 'checksum',
+        files: [],
+      });
       const context = Object.create(
         ReviewContextService.prototype,
       ) as ReviewContextService;
-      jest
-        .spyOn(context, 'diffSince')
-        .mockResolvedValue({
-          patch: 'incremental patch',
-          changedPaths: ['src/new.ts'],
-        });
-      jest
-        .spyOn(context, 'build')
-        .mockResolvedValue({
-          changedPaths: ['src/new.ts'],
-          changedLockfiles: [],
-          dependentPaths: [],
-          callers: [],
-          truncatedSymbols: [],
-        });
+      jest.spyOn(context, 'diffSince').mockResolvedValue({
+        patch: 'incremental patch',
+        changedPaths: ['src/new.ts'],
+      });
+      jest.spyOn(context, 'build').mockResolvedValue({
+        changedPaths: ['src/new.ts'],
+        changedLockfiles: [],
+        dependentPaths: [],
+        callers: [],
+        truncatedSymbols: [],
+      });
       const dependencies = Object.create(
         ReviewDependenciesService.prototype,
       ) as ReviewDependenciesService;
-      jest
-        .spyOn(dependencies, 'prepare')
-        .mockResolvedValue({
-          status: 'available',
-          reason: null,
-          source: 'test',
-          lockfileSha256: null,
-          scriptsDisabled: true,
-          invocation: null,
-        });
+      jest.spyOn(dependencies, 'prepare').mockResolvedValue({
+        status: 'available',
+        reason: null,
+        source: 'test',
+        lockfileSha256: null,
+        scriptsDisabled: true,
+        invocation: null,
+      });
       const checks = Object.create(
         ReviewChecksService.prototype,
       ) as ReviewChecksService;

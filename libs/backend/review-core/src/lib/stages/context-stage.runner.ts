@@ -273,6 +273,7 @@ export class ContextStageRunner {
     const docsOnly =
       rawChangedPaths.length > 0 &&
       changedPaths.length === 0 &&
+      openFailures.length === 0 &&
       !truncated &&
       allHeadersExcluded;
     const coverage = [

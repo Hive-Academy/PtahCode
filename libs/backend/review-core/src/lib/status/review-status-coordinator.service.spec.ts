@@ -115,16 +115,14 @@ describe('ReviewStatusCoordinatorService', () => {
     f.records.set('old', pending);
     Object.assign(f.repository, {
       getMachineStatusSync: jest.fn().mockResolvedValue([pending]),
-      getAttempt: jest
-        .fn()
-        .mockResolvedValue({
-          attemptId: 'old',
-          repoId: 'acme/repo',
-          prNumber: 4,
-          headSha: attempt.headSha,
-          state: 'cancelled',
-          queuedAt: attempt.queuedAt,
-        }),
+      getAttempt: jest.fn().mockResolvedValue({
+        attemptId: 'old',
+        repoId: 'acme/repo',
+        prNumber: 4,
+        headSha: attempt.headSha,
+        state: 'cancelled',
+        queuedAt: attempt.queuedAt,
+      }),
     });
     await f.service.recoverOwnPending();
     expect(f.port.upsertStatus).not.toHaveBeenCalled();
@@ -181,16 +179,14 @@ describe('ReviewStatusCoordinatorService', () => {
       f.records.set('new', pending);
       Object.assign(f.repository, {
         getMachineStatusSync: jest.fn().mockResolvedValue([pending]),
-        getAttempt: jest
-          .fn()
-          .mockResolvedValue({
-            attemptId: 'new',
-            repoId: 'acme/repo',
-            prNumber: 4,
-            headSha: attempt.headSha,
-            state: attemptState,
-            queuedAt: attempt.queuedAt,
-          }),
+        getAttempt: jest.fn().mockResolvedValue({
+          attemptId: 'new',
+          repoId: 'acme/repo',
+          prNumber: 4,
+          headSha: attempt.headSha,
+          state: attemptState,
+          queuedAt: attempt.queuedAt,
+        }),
       });
       await f.service.recoverOwnPending();
       expect(f.port.upsertStatus).toHaveBeenCalledWith(
@@ -224,6 +220,23 @@ describe('ReviewStatusCoordinatorService', () => {
       description: 'Review skipped: docs-only',
       syncPending: false,
     });
+    expect(f.port.updateProgressComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: attempt.repo,
+        prNumber: attempt.prNumber,
+        headSha: attempt.headSha,
+      }),
+      'Review skipped: docs-only',
+    );
+  });
+
+  it("does not let a superseded skipped attempt overwrite a newer attempt's progress comment", async () => {
+    const f = fixture();
+    f.repository.getCurrentAttemptId
+      .mockResolvedValueOnce('new')
+      .mockResolvedValueOnce('newer');
+    await f.service.skipped(attempt, 'docs-only');
+    expect(f.port.updateProgressComment).not.toHaveBeenCalled();
   });
 
   it('drops a failed older retry after a newer result was published', async () => {
