@@ -132,6 +132,8 @@ import { sql as sql0102ReviewMentions } from './0102_review_mentions';
 import { sql as sql0103LaneOutcomeRunFacts } from './0103_lane_outcome_run_facts';
 import { sql as sql0104KnowledgeStore } from './0104_knowledge_store';
 import { sql as sql0105BotRuns } from './0105_bot_runs';
+// 0106 is reserved for an open pull request; the runner accepts the gap.
+import { sql as sql0107BotDrafts } from './0107_bot_drafts';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -676,5 +678,10 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 105,
     name: '0105_bot_runs',
     sql: sql0105BotRuns,
+  },
+  {
+    version: 107,
+    name: '0107_bot_drafts',
+    sql: sql0107BotDrafts,
   },
 ];

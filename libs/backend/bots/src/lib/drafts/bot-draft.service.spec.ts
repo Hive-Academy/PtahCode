@@ -1,0 +1,1829 @@
+import {
+  BOT_DRAFT_LIMITS,
+  BOT_GET_DATA_NOTE,
+  BotDraftViewSchema,
+  type BotEditable,
+  type BotRecord,
+  type BotRuntime,
+  type BotScope,
+} from '@ptah-extension/shared';
+import { BotDraftError } from './bot-draft-errors';
+import type {
+  BotDraftBotsPort,
+  BotDraftCaller,
+  BotDraftRepositoryPort,
+  BotDraftRow,
+  BotDraftRowStatus,
+  BotDraftViewer,
+} from './bot-draft-ports';
+import { BotDraftService } from './bot-draft.service';
+
+const WS_A = '/workspaces/acme';
+const WS_B = '/workspaces/other';
+
+class InMemoryDraftRepository implements BotDraftRepositoryPort {
+  rows = new Map<string, BotDraftRow>();
+
+  insert(row: BotDraftRow): void {
+    if (row.clientKey !== null) {
+      const dup = this.findByClientKey(row.sessionId, row.clientKey);
+      if (dup) {
+        throw new Error('UNIQUE constraint failed: sessionId, clientKey');
+      }
+    }
+    this.rows.set(row.draftId, { ...row });
+  }
+
+  get(draftId: string): BotDraftRow | null {
+    const row = this.rows.get(draftId);
+    return row ? { ...row } : null;
+  }
+
+  findByClientKey(sessionId: string, clientKey: string): BotDraftRow | null {
+    for (const row of this.rows.values()) {
+      if (row.sessionId === sessionId && row.clientKey === clientKey) {
+        return { ...row };
+      }
+    }
+    return null;
+  }
+
+  findPendingCreateByName(
+    sessionId: string,
+    normalizedName: string,
+  ): BotDraftRow[] {
+    return [...this.rows.values()]
+      .filter(
+        (row) =>
+          row.sessionId === sessionId &&
+          row.status === 'pending-review' &&
+          row.operation === 'create' &&
+          row.normalizedName === normalizedName,
+      )
+      .map((row) => ({ ...row }));
+  }
+
+  countPending(filter: { rootSessionId?: string }): number {
+    let count = 0;
+    for (const row of this.rows.values()) {
+      if (row.status !== 'pending-review') continue;
+      if (
+        filter.rootSessionId !== undefined &&
+        row.rootSessionId !== filter.rootSessionId
+      ) {
+        continue;
+      }
+      count++;
+    }
+    return count;
+  }
+
+  replaceRevision(
+    draftId: string,
+    expectedRevision: number,
+    patch: Pick<
+      BotDraftRow,
+      | 'draftRevision'
+      | 'normalizedName'
+      | 'proposedJson'
+      | 'proposedHash'
+      | 'rationale'
+      | 'hintsJson'
+      | 'suggestedJson'
+      | 'updatedAt'
+      | 'expiresAt'
+    >,
+  ): boolean {
+    const row = this.rows.get(draftId);
+    if (
+      !row ||
+      row.status !== 'pending-review' ||
+      row.draftRevision !== expectedRevision
+    ) {
+      return false;
+    }
+    this.rows.set(draftId, { ...row, ...patch });
+    return true;
+  }
+
+  setStatus(
+    draftId: string,
+    from: readonly BotDraftRowStatus[],
+    to: BotDraftRowStatus,
+    patch?: Partial<
+      Pick<
+        BotDraftRow,
+        | 'supersededBy'
+        | 'updatedAt'
+        | 'expiresAt'
+        | 'draftRevision'
+        | 'proposedHash'
+      >
+    >,
+  ): boolean {
+    const row = this.rows.get(draftId);
+    if (!row || !from.includes(row.status)) return false;
+    this.rows.set(draftId, { ...row, ...patch, status: to });
+    return true;
+  }
+
+  claimAccept(
+    draftId: string,
+    draftRevision: number,
+    proposedHash: string,
+    claim: string,
+    now: number,
+  ): boolean {
+    const row = this.rows.get(draftId);
+    if (
+      !row ||
+      row.status !== 'pending-review' ||
+      row.draftRevision !== draftRevision ||
+      row.proposedHash !== proposedHash
+    ) {
+      return false;
+    }
+    this.rows.set(draftId, {
+      ...row,
+      status: 'accepting',
+      acceptClaim: claim,
+      acceptClaimedAt: now,
+    });
+    return true;
+  }
+
+  completeAccept(
+    draftId: string,
+    claim: string,
+    status: 'created' | 'updated',
+    resultJson: string,
+    editedByUser: boolean,
+    finalName: string,
+    now: number,
+  ): boolean {
+    const row = this.rows.get(draftId);
+    if (!row || row.status !== 'accepting' || row.acceptClaim !== claim) {
+      return false;
+    }
+    this.rows.set(draftId, {
+      ...row,
+      status,
+      acceptClaim: null,
+      acceptClaimedAt: null,
+      resultJson,
+      editedByUser,
+      finalName,
+      updatedAt: now,
+    });
+    return true;
+  }
+
+  releaseAccept(draftId: string, claim: string): boolean {
+    const row = this.rows.get(draftId);
+    if (!row || row.status !== 'accepting' || row.acceptClaim !== claim) {
+      return false;
+    }
+    this.rows.set(draftId, {
+      ...row,
+      status: 'pending-review',
+      acceptClaim: null,
+      acceptClaimedAt: null,
+    });
+    return true;
+  }
+
+  listStaleAccepting(claimedBefore: number): BotDraftRow[] {
+    return [...this.rows.values()]
+      .filter(
+        (row) =>
+          row.status === 'accepting' &&
+          row.acceptClaimedAt !== null &&
+          row.acceptClaimedAt < claimedBefore,
+      )
+      .map((row) => ({ ...row }));
+  }
+
+  expireDue(now: number): string[] {
+    const expired: string[] = [];
+    for (const [id, row] of this.rows) {
+      if (
+        row.status === 'pending-review' &&
+        (now > row.expiresAt || now > row.absoluteExpiresAt)
+      ) {
+        this.rows.set(id, { ...row, status: 'expired', updatedAt: now });
+        expired.push(id);
+      }
+    }
+    return expired;
+  }
+
+  expireSession(sessionId: string, now: number): number {
+    let count = 0;
+    for (const [id, row] of this.rows) {
+      if (row.sessionId === sessionId && row.status === 'pending-review') {
+        this.rows.set(id, { ...row, status: 'expired', updatedAt: now });
+        count++;
+      }
+    }
+    return count;
+  }
+}
+
+class InMemoryBotsPort implements BotDraftBotsPort {
+  bots = new Map<string, BotRecord>();
+  originDrafts = new Map<string, string>();
+  catalogStatus: 'available' | 'partial' | 'unavailable' = 'available';
+  catalogThrows = false;
+  installedSkills = new Set<string>(['pr-checklist', 'ts-lint']);
+  availableTools = new Set<string>(['read_file', 'grep', 'run_command']);
+  unavailableRuntime = false;
+  createInputs: Array<{
+    definition: BotEditable;
+    enabled: boolean;
+    origin: {
+      kind: 'agent-draft';
+      draftId: string;
+      surface: 'chat' | 'team-builder' | 'designer';
+      inactiveTriggerNotes: string[];
+    };
+  }> = [];
+  updateInputs: Array<{
+    id: string;
+    expectedRevision: number;
+    definition: BotEditable;
+  }> = [];
+  createShouldThrow: Error | null = null;
+  updateShouldThrow: Error | null = null;
+  private botCounter = 0;
+
+  async listVisible(workspaceRoot: string | null): Promise<BotRecord[]> {
+    return [...this.bots.values()].filter(
+      (bot) =>
+        bot.archivedAt === null &&
+        (bot.scope.kind === 'user' ||
+          (workspaceRoot !== null &&
+            bot.scope.kind === 'workspace' &&
+            bot.scope.workspaceRoot === workspaceRoot)),
+    );
+  }
+
+  async get(id: string): Promise<BotRecord | null> {
+    return this.bots.get(id) ?? null;
+  }
+
+  async catalog(_scope: BotScope) {
+    if (this.catalogThrows) throw new Error('Catalog crashed');
+    return {
+      status: this.catalogStatus,
+      skillIds: [...this.installedSkills],
+      toolIds: [...this.availableTools],
+      runtimeAvailable: (_runtime: BotRuntime) => !this.unavailableRuntime,
+    };
+  }
+
+  async create(input: {
+    definition: BotEditable;
+    enabled: boolean;
+    origin: {
+      kind: 'agent-draft';
+      draftId: string;
+      surface: 'chat' | 'team-builder' | 'designer';
+      inactiveTriggerNotes: string[];
+    };
+  }): Promise<{ id: string; revision: number; enabled: boolean }> {
+    this.createInputs.push(input);
+    if (this.createShouldThrow) throw this.createShouldThrow;
+    this.botCounter++;
+    const id = `10000000-0000-4000-8000-${String(this.botCounter).padStart(12, '0')}`;
+    const record: BotRecord = {
+      schemaVersion: 2,
+      id,
+      revision: 1,
+      enabled: input.enabled,
+      createdAt: 1000,
+      updatedAt: 1000,
+      archivedAt: null,
+      ...input.definition,
+      origin: { kind: 'manual' },
+    };
+    this.bots.set(id, record);
+    this.originDrafts.set(input.origin.draftId, id);
+    return { id, revision: 1, enabled: input.enabled };
+  }
+
+  async update(input: {
+    id: string;
+    expectedRevision: number;
+    definition: BotEditable;
+  }): Promise<{ id: string; revision: number; enabled: boolean }> {
+    this.updateInputs.push(input);
+    if (this.updateShouldThrow) throw this.updateShouldThrow;
+    const existing = this.bots.get(input.id);
+    if (!existing || existing.revision !== input.expectedRevision) {
+      throw new BotDraftError('REVISION_CONFLICT');
+    }
+    const nextRevision = existing.revision + 1;
+    const updated: BotRecord = {
+      ...existing,
+      ...input.definition,
+      revision: nextRevision,
+      enabled: existing.enabled,
+      updatedAt: existing.updatedAt + 1,
+    };
+    this.bots.set(input.id, updated);
+    return {
+      id: updated.id,
+      revision: updated.revision,
+      enabled: updated.enabled,
+    };
+  }
+
+  async findByOriginDraft(
+    draftId: string,
+  ): Promise<{ id: string; revision: number; enabled: boolean } | null> {
+    const botId = this.originDrafts.get(draftId);
+    if (!botId) return null;
+    const bot = this.bots.get(botId);
+    return bot
+      ? { id: bot.id, revision: bot.revision, enabled: bot.enabled }
+      : null;
+  }
+}
+
+function makeUuid(n: number): string {
+  return `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
+}
+
+function makeBotRecord(
+  id: string,
+  overrides: Partial<BotRecord> = {},
+): BotRecord {
+  return {
+    schemaVersion: 2,
+    id,
+    revision: 1,
+    enabled: true,
+    createdAt: 100,
+    updatedAt: 100,
+    archivedAt: null,
+    name: 'Existing Bot',
+    description: 'Existing description',
+    instructions: 'Follow instructions.',
+    scope: { kind: 'workspace', workspaceRoot: WS_A },
+    skills: [{ id: 'pr-checklist' }],
+    runtime: { kind: 'default' },
+    memoryScope: { kind: 'private' },
+    toolRequirements: { allow: ['read_file'], deny: ['bash'] },
+    triggers: [],
+    approvalRules: { mode: 'ask' },
+    origin: { kind: 'manual' },
+    ...overrides,
+  };
+}
+
+function createHarness(initialNow = 1_000_000) {
+  let currentNow = initialNow;
+  let idSeq = 0;
+  const repository = new InMemoryDraftRepository();
+  const bots = new InMemoryBotsPort();
+  const logger = { warn: jest.fn() };
+  const service = new BotDraftService({
+    repository,
+    bots,
+    now: () => currentNow,
+    newId: () => makeUuid(++idSeq),
+    logger,
+  });
+  const caller: BotDraftCaller = {
+    sessionId: 'session-1',
+    rootSessionId: 'session-1',
+    sessionKind: 'top-level',
+    sessionTitle: null,
+    workspaceRoot: WS_A,
+    surface: 'chat',
+  };
+  const viewer: BotDraftViewer = { workspaceRoots: [WS_A] };
+  return {
+    service,
+    repository,
+    bots,
+    logger,
+    caller,
+    viewer,
+    setNow: (t: number) => {
+      currentNow = t;
+    },
+    advance: (ms: number) => {
+      currentNow += ms;
+    },
+  };
+}
+
+const expectDraftError = async (
+  promise: Promise<unknown>,
+  code: BotDraftError['code'],
+  field?: string,
+) => {
+  try {
+    await promise;
+    throw new Error(`Expected BotDraftError(${code}), got resolved`);
+  } catch (error) {
+    expect(error).toBeInstanceOf(BotDraftError);
+    const err = error as BotDraftError;
+    expect(err.code).toBe(code);
+    if (field !== undefined) {
+      expect(err.field).toBe(field);
+    }
+    return err;
+  }
+};
+
+describe('BotDraftService', () => {
+  describe('propose defaults, validation, and limits', () => {
+    it('applies defaults, strips hidden characters, records hints, and computes workspaceLabel', async () => {
+      const { service, caller, viewer } = createHarness();
+      const res = await service.propose(
+        {
+          draft: {
+            name: 'PR\u200B Reviewer',
+            whyBot: 'Remembers review style.',
+            instructions: 'Check https://example.com\nRead token safely\u202E',
+          },
+        },
+        caller,
+      );
+
+      expect(res.status).toBe('pending-review');
+      expect(res.draftRevision).toBe(1);
+
+      const view = await service.view(res.draftId, viewer);
+      expect(view.workspaceLabel).toBe('acme');
+      expect(view.proposed).toEqual({
+        name: 'PR Reviewer',
+        description: '',
+        whyBot: 'Remembers review style.',
+        instructions: 'Check https://example.com\nRead token safely',
+        scope: 'workspace',
+        runtime: { kind: 'default' },
+        skills: [],
+        toolRequirements: { allow: [], deny: [] },
+        memory: 'private',
+        approvalMode: 'ask',
+        triggerNotes: [],
+      });
+      expect(view.hints).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'hidden-characters-removed',
+            field: 'name',
+          }),
+          expect.objectContaining({
+            code: 'hidden-characters-removed',
+            field: 'instructions',
+            line: 2,
+          }),
+          expect.objectContaining({
+            code: 'link',
+            field: 'instructions',
+            line: 1,
+          }),
+          expect.objectContaining({
+            code: 'sensitive-word',
+            field: 'instructions',
+            line: 2,
+          }),
+        ]),
+      );
+    });
+
+    it('rejects invalid input with first issue path, >64 KB payloads, and workspace scope with null root', async () => {
+      const { service, caller } = createHarness();
+      await expectDraftError(
+        service.propose(
+          { draft: { name: '', whyBot: 'x', instructions: 'y' } },
+          caller,
+        ),
+        'INVALID_PARAMS',
+        'draft.name',
+      );
+
+      await expectDraftError(
+        service.propose(
+          {
+            draft: {
+              name: '\u200B',
+              whyBot: 'valid',
+              instructions: 'valid',
+            },
+          },
+          caller,
+        ),
+        'INVALID_PARAMS',
+        'name',
+      );
+
+      // 16,000 4-byte emojis = 64,000 bytes + other fields > 64 KB
+      await expectDraftError(
+        service.propose(
+          {
+            draft: {
+              name: 'Big Bot',
+              whyBot: '😀'.repeat(500),
+              instructions: '😀'.repeat(16_000),
+            },
+          },
+          caller,
+        ),
+        'INVALID_PARAMS',
+      );
+
+      await expectDraftError(
+        service.propose(
+          {
+            draft: {
+              name: 'Scoped',
+              whyBot: 'Needs workspace',
+              instructions: 'Do work',
+              scope: 'workspace',
+            },
+          },
+          { ...caller, workspaceRoot: null },
+        ),
+        'NO_REVIEW_SURFACE',
+      );
+    });
+
+    it('enforces 5 pending per session, 20 total pending, 10 calls per 10 min, and 20 revisions', async () => {
+      const { service, caller, advance } = createHarness();
+
+      for (let i = 1; i <= BOT_DRAFT_LIMITS.pendingPerSession; i++) {
+        await service.propose(
+          {
+            draft: {
+              name: `Bot ${i}`,
+              whyBot: 'Why',
+              instructions: 'Do',
+            },
+          },
+          caller,
+        );
+      }
+
+      await expectDraftError(
+        service.propose(
+          { draft: { name: 'Bot 6', whyBot: 'Why', instructions: 'Do' } },
+          caller,
+        ),
+        'DRAFT_LIMIT',
+      );
+
+      // 20 total across 4 root sessions (5 each)
+      for (let s = 2; s <= 4; s++) {
+        for (let i = 1; i <= 5; i++) {
+          await service.propose(
+            {
+              draft: {
+                name: `S${s} Bot ${i}`,
+                whyBot: 'Why',
+                instructions: 'Do',
+              },
+            },
+            {
+              ...caller,
+              sessionId: `session-${s}`,
+              rootSessionId: `session-${s}`,
+            },
+          );
+        }
+      }
+      await expectDraftError(
+        service.propose(
+          { draft: { name: 'Bot 21', whyBot: 'Why', instructions: 'Do' } },
+          { ...caller, sessionId: 'session-5', rootSessionId: 'session-5' },
+        ),
+        'DRAFT_LIMIT',
+      );
+
+      // 10 proposal calls per 10 min on a fresh root session (superseding same name keeps pending count at 1)
+      const rateCaller: BotDraftCaller = {
+        ...caller,
+        sessionId: 'rate-session',
+        rootSessionId: 'rate-session',
+      };
+      // Clear store pending first by expiring session-4
+      await service.expireSession('session-4');
+      for (let i = 1; i <= BOT_DRAFT_LIMITS.proposalCallsPerWindow; i++) {
+        await service.propose(
+          {
+            draft: {
+              name: 'Same Name',
+              whyBot: 'Why',
+              instructions: `Instruction v${i}`,
+            },
+          },
+          rateCaller,
+        );
+      }
+      await expectDraftError(
+        service.propose(
+          {
+            draft: {
+              name: 'Same Name',
+              whyBot: 'Why',
+              instructions: 'Instruction v11',
+            },
+          },
+          rateCaller,
+        ),
+        'DRAFT_LIMIT',
+      );
+
+      // After 10 minutes pass, rate limit resets
+      advance(BOT_DRAFT_LIMITS.proposalCallWindowMs + 1);
+      const afterWait = await service.propose(
+        {
+          draft: {
+            name: 'Keyed Bot',
+            whyBot: 'Why',
+            instructions: 'v1',
+          },
+          clientKey: 'rev-key',
+        },
+        rateCaller,
+      );
+      expect(afterWait.draftRevision).toBe(1);
+
+      // 20 revisions limit via clientKey
+      for (let r = 2; r <= BOT_DRAFT_LIMITS.revisionsMax; r++) {
+        advance(BOT_DRAFT_LIMITS.proposalCallWindowMs + 1);
+        const updated = await service.propose(
+          {
+            draft: {
+              name: 'Keyed Bot',
+              whyBot: 'Why',
+              instructions: `v${r}`,
+            },
+            clientKey: 'rev-key',
+          },
+          rateCaller,
+        );
+        expect(updated.draftRevision).toBe(r);
+      }
+      advance(BOT_DRAFT_LIMITS.proposalCallWindowMs + 1);
+      await expectDraftError(
+        service.propose(
+          {
+            draft: {
+              name: 'Keyed Bot',
+              whyBot: 'Why',
+              instructions: 'v21',
+            },
+            clientKey: 'rev-key',
+          },
+          rateCaller,
+        ),
+        'DRAFT_LIMIT',
+      );
+    });
+  });
+
+  describe('clientKey idempotency and supersede by name', () => {
+    it('returns existing draft on identical clientKey+content and bumps revision on new content', async () => {
+      const { service, caller, viewer, advance } = createHarness();
+      const first = await service.propose(
+        {
+          draft: { name: 'Alpha', whyBot: 'Why', instructions: 'v1' },
+          clientKey: 'alpha-key',
+        },
+        caller,
+      );
+      const replay = await service.propose(
+        {
+          draft: { name: 'Alpha', whyBot: 'Why', instructions: 'v1' },
+          clientKey: 'alpha-key',
+        },
+        caller,
+      );
+      expect(replay.draftId).toBe(first.draftId);
+      expect(replay.draftRevision).toBe(1);
+
+      advance(60_000);
+      const next = await service.propose(
+        {
+          draft: { name: 'Alpha', whyBot: 'Why', instructions: 'v2' },
+          clientKey: 'alpha-key',
+        },
+        caller,
+      );
+      expect(next.draftId).toBe(first.draftId);
+      expect(next.draftRevision).toBe(2);
+
+      const view = await service.view(first.draftId, viewer);
+      expect(view.proposed.instructions).toBe('v2');
+      expect(view.updatedAt).toBe(1_060_000);
+    });
+
+    it('supersedes prior pending create draft with same normalized name when clientKey is omitted', async () => {
+      const { service, caller, viewer } = createHarness();
+      const first = await service.propose(
+        {
+          draft: {
+            name: '  PR  Reviewer ',
+            whyBot: 'Why',
+            instructions: 'v1',
+          },
+        },
+        caller,
+      );
+      const second = await service.propose(
+        {
+          draft: {
+            name: 'pr  reviewer',
+            whyBot: 'Why',
+            instructions: 'v2',
+          },
+        },
+        caller,
+      );
+
+      expect(second.draftId).not.toBe(first.draftId);
+      const firstView = await service.view(first.draftId, viewer);
+      expect(firstView.status).toBe('superseded');
+      expect(firstView.supersededBy).toBe(second.draftId);
+
+      const status = await service.statusForAgent(
+        { draftId: first.draftId },
+        caller,
+      );
+      expect(status.status).toBe('superseded');
+    });
+  });
+
+  describe('expiry and renew', () => {
+    it('lazily expires after 72 h idle and caps lifetime at 7 days across revisions and renew', async () => {
+      const { service, caller, viewer, advance } = createHarness(1_000_000);
+      const first = await service.propose(
+        {
+          draft: { name: 'Expiry Bot', whyBot: 'Why', instructions: 'v1' },
+          clientKey: 'exp-key',
+        },
+        caller,
+      );
+
+      // Advance 70 h and update -> expiresAt extends, capped by 7 days from createdAt
+      advance(70 * 60 * 60 * 1000);
+      await service.propose(
+        {
+          draft: { name: 'Expiry Bot', whyBot: 'Why', instructions: 'v2' },
+          clientKey: 'exp-key',
+        },
+        caller,
+      );
+      let view = await service.view(first.draftId, viewer);
+      expect(view.status).toBe('pending-review');
+      expect(view.expiresAt).toBe(1_000_000 + (70 + 72) * 60 * 60 * 1000);
+
+      // Advance 72 h + 1 ms -> lazily expired
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      view = await service.view(first.draftId, viewer);
+      expect(view.status).toBe('expired');
+
+      // Renew before 7 days -> pending-review with new revision
+      const renewed = await service.renew({ draftId: first.draftId }, viewer);
+      expect(renewed.status).toBe('pending-review');
+      expect(renewed.draftRevision).toBe(3);
+      expect(renewed.expiresAt).toBe(
+        1_000_000 + BOT_DRAFT_LIMITS.absoluteTtlMs,
+      );
+
+      // Advance past 7 days -> expired and cannot renew past absolute cap
+      advance(BOT_DRAFT_LIMITS.absoluteTtlMs);
+      await expectDraftError(
+        service.renew({ draftId: first.draftId }, viewer),
+        'DRAFT_EXPIRED',
+      );
+    });
+
+    it('expires update drafts lazily when target bot is archived or deleted, and supports expireDue/expireSession', async () => {
+      const { service, bots, caller, viewer, advance } = createHarness(10_000);
+      const targetId = makeUuid(50);
+      bots.bots.set(targetId, makeBotRecord(targetId, { revision: 2 }));
+
+      const upd = await service.proposeUpdate(
+        {
+          botId: targetId,
+          expectedRevision: 2,
+          changes: { instructions: 'Updated instructions' },
+          rationale: 'Tighten checks',
+        },
+        caller,
+      );
+      expect(upd.changedFields).toEqual(['instructions']);
+
+      // Archive target bot -> draft lazily expires
+      bots.bots.set(
+        targetId,
+        makeBotRecord(targetId, { revision: 2, archivedAt: 15_000 }),
+      );
+      const view = await service.view(upd.draftId, viewer);
+      expect(view.status).toBe('expired');
+
+      // Create another draft and expire via expireSession & expireDue
+      const d2 = await service.propose(
+        { draft: { name: 'Temp 1', whyBot: 'Why', instructions: 'Do' } },
+        caller,
+      );
+      const d3 = await service.propose(
+        { draft: { name: 'Temp 2', whyBot: 'Why', instructions: 'Do' } },
+        {
+          ...caller,
+          sessionId: 'other-session',
+          rootSessionId: 'other-session',
+        },
+      );
+
+      expect(await service.expireSession(caller.sessionId)).toBe(1);
+      expect((await service.view(d2.draftId, viewer)).status).toBe('expired');
+      expect((await service.view(d3.draftId, viewer)).status).toBe(
+        'pending-review',
+      );
+
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      expect(await service.expireDue()).toBe(1);
+      expect((await service.view(d3.draftId, viewer)).status).toBe('expired');
+    });
+  });
+
+  describe('duplicate names and suggested wider options', () => {
+    it('detects NFKC/case-insensitive duplicates against workspace + user bots while ignoring archived and update target', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+      const wsBotId = makeUuid(60);
+      const userBotId = makeUuid(61);
+      const archivedId = makeUuid(62);
+      const foreignId = makeUuid(63);
+
+      bots.bots.set(wsBotId, makeBotRecord(wsBotId, { name: 'PR Reviewer' }));
+      bots.bots.set(
+        userBotId,
+        makeBotRecord(userBotId, {
+          name: 'User Helper',
+          scope: { kind: 'user' },
+        }),
+      );
+      bots.bots.set(
+        archivedId,
+        makeBotRecord(archivedId, {
+          name: 'Archived Bot',
+          archivedAt: 500,
+        }),
+      );
+      bots.bots.set(
+        foreignId,
+        makeBotRecord(foreignId, {
+          name: 'Foreign Bot',
+          scope: { kind: 'workspace', workspaceRoot: WS_B },
+        }),
+      );
+
+      // Full-width NFKC compatibility match
+      const dupRes = await service.propose(
+        {
+          draft: {
+            name: '  ｐｒ reviewer ',
+            whyBot: 'Why',
+            instructions: 'Do',
+          },
+        },
+        caller,
+      );
+      expect(dupRes.diagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'DUPLICATE_NAME', field: 'name' }),
+        ]),
+      );
+
+      expect(
+        await service.checkName(
+          { draftId: dupRes.draftId, name: 'USER HELPER' },
+          viewer,
+        ),
+      ).toEqual({ available: false, conflictBotId: userBotId });
+
+      expect(
+        await service.checkName(
+          { draftId: dupRes.draftId, name: 'Archived Bot' },
+          viewer,
+        ),
+      ).toEqual({ available: true });
+
+      expect(
+        await service.checkName(
+          { draftId: dupRes.draftId, name: 'Foreign Bot' },
+          viewer,
+        ),
+      ).toEqual({ available: true });
+
+      // Update draft excludes its own targetBotId from duplicate conflict
+      const upd = await service.proposeUpdate(
+        {
+          botId: wsBotId,
+          expectedRevision: 1,
+          changes: { description: 'Updated desc' },
+          rationale: 'Update',
+        },
+        caller,
+      );
+      expect(upd.diagnostics).toEqual([]);
+      const updView = await service.view(upd.draftId, viewer);
+      expect(BotDraftViewSchema.safeParse(updView).success).toBe(true);
+      expect(updView.target?.current.whyBot).toBe('');
+      expect(
+        await service.checkName(
+          { draftId: upd.draftId, name: 'pr reviewer' },
+          viewer,
+        ),
+      ).toEqual({ available: true });
+    });
+
+    it('keeps wider agent values in proposed and populates suggested', async () => {
+      const { service, caller, viewer } = createHarness();
+      const res = await service.propose(
+        {
+          draft: {
+            name: 'Wide Bot',
+            whyBot: 'Why',
+            instructions: 'Do',
+            approvalMode: 'auto',
+            memory: 'private',
+            scope: 'user',
+          },
+        },
+        caller,
+      );
+      const view = await service.view(res.draftId, viewer);
+      expect(view.proposed.approvalMode).toBe('auto');
+      expect(view.proposed.scope).toBe('user');
+      expect(view.suggested).toEqual({
+        approvalMode: 'auto',
+        scope: 'user',
+      });
+
+      const wsWide = await service.propose(
+        {
+          draft: {
+            name: 'Memory Bot',
+            whyBot: 'Why',
+            instructions: 'Do',
+            memory: 'workspace',
+          },
+        },
+        caller,
+      );
+      const wsView = await service.view(wsWide.draftId, viewer);
+      expect(wsView.proposed.memory).toBe('workspace');
+      expect(wsView.suggested).toEqual({ memory: 'workspace' });
+    });
+  });
+
+  describe('accept lifecycle, security gates, concurrency, and recovery', () => {
+    it('enforces viewer authorization, replays stored result, and enforces status/hash/operation checks', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+      const res = await service.propose(
+        {
+          draft: {
+            name: 'Safe Bot',
+            whyBot: 'Why',
+            instructions: 'Review code',
+            skills: ['pr-checklist'],
+          },
+        },
+        caller,
+      );
+      const view = await service.view(res.draftId, viewer);
+
+      // Foreign viewer refused
+      await expectDraftError(
+        service.view(res.draftId, { workspaceRoots: [WS_B] }),
+        'NOT_FOUND',
+      );
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: res.draftId,
+            draftRevision: view.draftRevision,
+            proposedHash: view.proposedHash,
+            instructionsShown: true,
+            definition: view.proposed,
+            enableAfterCreate: false,
+          },
+          { workspaceRoots: [WS_B] },
+        ),
+        'NOT_FOUND',
+      );
+
+      // Hash / revision / operation mismatch -> DRAFT_CHANGED
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: res.draftId,
+            draftRevision: view.draftRevision + 1,
+            proposedHash: view.proposedHash,
+            instructionsShown: true,
+            definition: view.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'DRAFT_CHANGED',
+      );
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'update',
+            draftId: res.draftId,
+            draftRevision: view.draftRevision,
+            proposedHash: view.proposedHash,
+            instructionsShown: true,
+            definition: view.proposed,
+          },
+          viewer,
+        ),
+        'DRAFT_CHANGED',
+      );
+
+      // Accept with enableAfterCreate: false -> bots.create receives enabled: false
+      const created = await service.accept(
+        {
+          operation: 'create',
+          draftId: res.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true,
+          definition: view.proposed,
+          enableAfterCreate: false,
+        },
+        viewer,
+      );
+      expect(created).toMatchObject({
+        status: 'created',
+        revision: 1,
+        enabled: false,
+        replayed: false,
+      });
+      expect(bots.createInputs[0].enabled).toBe(false);
+
+      // Replay returns stored result with replayed: true
+      const replayed = await service.accept(
+        {
+          operation: 'create',
+          draftId: res.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true,
+          definition: view.proposed,
+          enableAfterCreate: true,
+        },
+        viewer,
+      );
+      expect(replayed).toEqual({ ...created, replayed: true });
+      expect(bots.createInputs).toHaveLength(1);
+    });
+
+    it('rejects non-pending and expired drafts on accept and reject', async () => {
+      const { service, caller, viewer, advance } = createHarness();
+      const d1 = await service.propose(
+        { draft: { name: 'Rejectable', whyBot: 'Why', instructions: 'Do' } },
+        caller,
+      );
+      const v1 = await service.view(d1.draftId, viewer);
+      expect(await service.reject({ draftId: d1.draftId }, viewer)).toEqual({
+        status: 'rejected',
+      });
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: d1.draftId,
+            draftRevision: v1.draftRevision,
+            proposedHash: v1.proposedHash,
+            instructionsShown: true,
+            definition: v1.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'DRAFT_NOT_PENDING',
+      );
+
+      const d2 = await service.propose(
+        { draft: { name: 'Expirable', whyBot: 'Why', instructions: 'Do' } },
+        caller,
+      );
+      const v2 = await service.view(d2.draftId, viewer);
+      advance(BOT_DRAFT_LIMITS.idleTtlMs + 1);
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: d2.draftId,
+            draftRevision: v2.draftRevision,
+            proposedHash: v2.proposedHash,
+            instructionsShown: true,
+            definition: v2.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'DRAFT_EXPIRED',
+      );
+    });
+
+    it('enforces all four confirmation kinds on create and update', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+
+      // Create with autoApproval + workspaceMemory
+      const dCreate = await service.propose(
+        {
+          draft: {
+            name: 'Wide Create',
+            whyBot: 'Why',
+            instructions: 'Do',
+            approvalMode: 'auto',
+            memory: 'workspace',
+          },
+        },
+        caller,
+      );
+      const vCreate = await service.view(dCreate.draftId, viewer);
+      const err1 = await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: dCreate.draftId,
+            draftRevision: vCreate.draftRevision,
+            proposedHash: vCreate.proposedHash,
+            instructionsShown: true,
+            definition: vCreate.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'CONFIRMATION_REQUIRED',
+      );
+      expect(err1.confirmations).toEqual(['autoApproval', 'workspaceMemory']);
+
+      // User edits scope to 'user' with private memory -> needs userScope confirmation
+      const errUser = await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: dCreate.draftId,
+            draftRevision: vCreate.draftRevision,
+            proposedHash: vCreate.proposedHash,
+            instructionsShown: true,
+            definition: {
+              ...vCreate.proposed,
+              scope: 'user',
+              memory: 'private',
+              approvalMode: 'ask',
+            },
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'CONFIRMATION_REQUIRED',
+      );
+      expect(errUser.confirmations).toEqual(['userScope']);
+
+      // With confirmations provided, create succeeds and sets editedByUser: true
+      const okUser = await service.accept(
+        {
+          operation: 'create',
+          draftId: dCreate.draftId,
+          draftRevision: vCreate.draftRevision,
+          proposedHash: vCreate.proposedHash,
+          instructionsShown: true,
+          confirmations: { userScope: true },
+          definition: {
+            ...vCreate.proposed,
+            scope: 'user',
+            memory: 'private',
+            approvalMode: 'ask',
+          },
+          enableAfterCreate: false,
+        },
+        viewer,
+      );
+      expect(okUser.status).toBe('created');
+      const status = await service.statusForAgent(
+        { draftId: dCreate.draftId },
+        caller,
+      );
+      expect(status.editedByUser).toBe(true);
+
+      // Update toolWidening (added allow or removed deny) and update never changes enabled
+      const targetId = makeUuid(70);
+      bots.bots.set(
+        targetId,
+        makeBotRecord(targetId, {
+          revision: 4,
+          enabled: false,
+          approvalRules: { mode: 'auto' },
+          toolRequirements: { allow: ['read_file'], deny: ['bash', 'rm'] },
+        }),
+      );
+      const dUpdate = await service.proposeUpdate(
+        {
+          botId: targetId,
+          expectedRevision: 4,
+          changes: {
+            toolRequirements: {
+              allow: ['read_file', 'write_file'],
+              deny: ['bash'],
+            },
+          },
+          rationale: 'Allow writes and remove rm deny',
+        },
+        caller,
+      );
+      const vUpdate = await service.view(dUpdate.draftId, viewer);
+
+      // Existing autoApproval does not need re-confirming, only toolWidening
+      const errWiden = await expectDraftError(
+        service.accept(
+          {
+            operation: 'update',
+            draftId: dUpdate.draftId,
+            draftRevision: vUpdate.draftRevision,
+            proposedHash: vUpdate.proposedHash,
+            instructionsShown: true,
+            definition: vUpdate.proposed,
+          },
+          viewer,
+        ),
+        'CONFIRMATION_REQUIRED',
+      );
+      expect(errWiden.confirmations).toEqual(['toolWidening']);
+
+      const updated = await service.accept(
+        {
+          operation: 'update',
+          draftId: dUpdate.draftId,
+          draftRevision: vUpdate.draftRevision,
+          proposedHash: vUpdate.proposedHash,
+          instructionsShown: true,
+          confirmations: { toolWidening: true },
+          definition: vUpdate.proposed,
+        },
+        viewer,
+      );
+      expect(updated).toEqual({
+        status: 'updated',
+        botId: targetId,
+        revision: 5,
+        enabled: false,
+        replayed: false,
+      });
+    });
+
+    it('rejects accept on CATALOG_UNAVAILABLE, SKILL_UNRESOLVED, unavailable runtime, WORKSPACE_CHANGED, DUPLICATE_NAME, and REVISION_CONFLICT', async () => {
+      const { service, bots, caller, viewer } = createHarness();
+      const d1 = await service.propose(
+        {
+          draft: {
+            name: 'Dep Bot',
+            whyBot: 'Why',
+            instructions: 'Do',
+            skills: ['missing-skill'],
+          },
+        },
+        caller,
+      );
+      const v1 = await service.view(d1.draftId, viewer);
+
+      // Catalog partial / unavailable -> CATALOG_UNAVAILABLE
+      bots.catalogStatus = 'partial';
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: d1.draftId,
+            draftRevision: v1.draftRevision,
+            proposedHash: v1.proposedHash,
+            instructionsShown: true,
+            definition: v1.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'CATALOG_UNAVAILABLE',
+      );
+
+      // Skill unresolved -> SKILL_UNRESOLVED
+      bots.catalogStatus = 'available';
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: d1.draftId,
+            draftRevision: v1.draftRevision,
+            proposedHash: v1.proposedHash,
+            instructionsShown: true,
+            definition: v1.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'SKILL_UNRESOLVED',
+      );
+
+      // Unavailable runtime -> INVALID_PARAMS with field 'runtime'
+      bots.unavailableRuntime = true;
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: d1.draftId,
+            draftRevision: v1.draftRevision,
+            proposedHash: v1.proposedHash,
+            instructionsShown: true,
+            definition: { ...v1.proposed, skills: ['pr-checklist'] },
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'INVALID_PARAMS',
+        'runtime',
+      );
+      bots.unavailableRuntime = false;
+
+      // WORKSPACE_CHANGED: user-scope draft edited to workspace scope when workspace is closed
+      const dUser = await service.propose(
+        {
+          draft: {
+            name: 'Scope Switch',
+            whyBot: 'Why',
+            instructions: 'Do',
+            scope: 'user',
+          },
+        },
+        caller,
+      );
+      const vUser = await service.view(dUser.draftId, { workspaceRoots: [] });
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: dUser.draftId,
+            draftRevision: vUser.draftRevision,
+            proposedHash: vUser.proposedHash,
+            instructionsShown: true,
+            definition: { ...vUser.proposed, scope: 'workspace' },
+            enableAfterCreate: false,
+          },
+          { workspaceRoots: [] },
+        ),
+        'WORKSPACE_CHANGED',
+      );
+
+      // DUPLICATE_NAME at accept
+      const existingId = makeUuid(80);
+      bots.bots.set(existingId, makeBotRecord(existingId, { name: 'Taken' }));
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: d1.draftId,
+            draftRevision: v1.draftRevision,
+            proposedHash: v1.proposedHash,
+            instructionsShown: true,
+            definition: { ...v1.proposed, name: 'TAKEN', skills: [] },
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        'DUPLICATE_NAME',
+      );
+
+      // REVISION_CONFLICT on update when target revision moved
+      const updTargetId = makeUuid(81);
+      bots.bots.set(updTargetId, makeBotRecord(updTargetId, { revision: 2 }));
+      const dUpd = await service.proposeUpdate(
+        {
+          botId: updTargetId,
+          expectedRevision: 2,
+          changes: { description: 'Changed' },
+          rationale: 'Refresh',
+        },
+        caller,
+      );
+      const vUpd = await service.view(dUpd.draftId, viewer);
+      bots.bots.set(updTargetId, makeBotRecord(updTargetId, { revision: 3 }));
+      await expectDraftError(
+        service.accept(
+          {
+            operation: 'update',
+            draftId: dUpd.draftId,
+            draftRevision: vUpd.draftRevision,
+            proposedHash: vUpd.proposedHash,
+            instructionsShown: true,
+            definition: vUpd.proposed,
+          },
+          viewer,
+        ),
+        'REVISION_CONFLICT',
+      );
+    });
+
+    it('releases claim on error, recovers stale claims after 5 minutes, and serializes concurrent same-name accepts', async () => {
+      const { service, repository, bots, caller, viewer, advance } =
+        createHarness(1_000_000);
+
+      // 1. Release claim on create error
+      const dFail = await service.propose(
+        { draft: { name: 'Retryable', whyBot: 'Why', instructions: 'Do' } },
+        caller,
+      );
+      const vFail = await service.view(dFail.draftId, viewer);
+      bots.createShouldThrow = new Error('SQLite busy');
+      await expect(
+        service.accept(
+          {
+            operation: 'create',
+            draftId: dFail.draftId,
+            draftRevision: vFail.draftRevision,
+            proposedHash: vFail.proposedHash,
+            instructionsShown: true,
+            definition: vFail.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+      ).rejects.toThrow('SQLite busy');
+      bots.createShouldThrow = null;
+      expect(repository.get(dFail.draftId)?.status).toBe('pending-review');
+
+      // 2. Stale claim recovery (> 5 min): if bot already created -> completes & replays
+      repository.claimAccept(
+        dFail.draftId,
+        vFail.draftRevision,
+        vFail.proposedHash,
+        'crashed-claim-1',
+        1_000_000,
+      );
+      const createdBot = await bots.create({
+        definition: {
+          name: 'Retryable',
+          description: '',
+          instructions: 'Do',
+          scope: { kind: 'workspace', workspaceRoot: WS_A },
+          skills: [],
+          runtime: { kind: 'default' },
+          memoryScope: { kind: 'private' },
+          toolRequirements: { allow: [], deny: [] },
+          triggers: [],
+          approvalRules: { mode: 'ask' },
+        },
+        enabled: false,
+        origin: {
+          kind: 'agent-draft',
+          draftId: dFail.draftId,
+          surface: 'chat',
+          inactiveTriggerNotes: [],
+        },
+      });
+      advance(5 * 60 * 1000 + 1);
+      const replayed = await service.accept(
+        {
+          operation: 'create',
+          draftId: dFail.draftId,
+          draftRevision: vFail.draftRevision,
+          proposedHash: vFail.proposedHash,
+          instructionsShown: true,
+          definition: vFail.proposed,
+          enableAfterCreate: false,
+        },
+        viewer,
+      );
+      expect(replayed).toEqual({
+        status: 'created',
+        botId: createdBot.id,
+        revision: 1,
+        enabled: false,
+        replayed: true,
+      });
+
+      // 3. Stale claim recovery (> 5 min) without bot -> releases back to pending-review
+      const dRelease = await service.propose(
+        {
+          draft: { name: 'Recover Release', whyBot: 'Why', instructions: 'Do' },
+        },
+        caller,
+      );
+      const vRelease = await service.view(dRelease.draftId, viewer);
+      repository.claimAccept(
+        dRelease.draftId,
+        vRelease.draftRevision,
+        vRelease.proposedHash,
+        'crashed-claim-2',
+        1_300_001,
+      );
+      advance(5 * 60 * 1000 + 1);
+      const createdAfterRelease = await service.accept(
+        {
+          operation: 'create',
+          draftId: dRelease.draftId,
+          draftRevision: vRelease.draftRevision,
+          proposedHash: vRelease.proposedHash,
+          instructionsShown: true,
+          definition: vRelease.proposed,
+          enableAfterCreate: false,
+        },
+        viewer,
+      );
+      expect(createdAfterRelease.status).toBe('created');
+      expect(createdAfterRelease.replayed).toBe(false);
+
+      // 4. Two concurrent accepts of different drafts with the same name -> one wins, one gets DUPLICATE_NAME
+      const dA = await service.propose(
+        { draft: { name: 'Twin Bot', whyBot: 'Why', instructions: 'A' } },
+        caller,
+      );
+      const dB = await service.propose(
+        { draft: { name: 'Twin Bot', whyBot: 'Why', instructions: 'B' } },
+        { ...caller, sessionId: 'session-2', rootSessionId: 'session-2' },
+      );
+      const vA = await service.view(dA.draftId, viewer);
+      const vB = await service.view(dB.draftId, viewer);
+
+      const results = await Promise.allSettled([
+        service.accept(
+          {
+            operation: 'create',
+            draftId: dA.draftId,
+            draftRevision: vA.draftRevision,
+            proposedHash: vA.proposedHash,
+            instructionsShown: true,
+            definition: vA.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+        service.accept(
+          {
+            operation: 'create',
+            draftId: dB.draftId,
+            draftRevision: vB.draftRevision,
+            proposedHash: vB.proposedHash,
+            instructionsShown: true,
+            definition: vB.proposed,
+            enableAfterCreate: false,
+          },
+          viewer,
+        ),
+      ]);
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+        code: 'DUPLICATE_NAME',
+      });
+    });
+  });
+
+  describe('agent read tools and session isolation', () => {
+    it('never returns archived bots, foreign bots, or host paths, and caps list at 50 rows', async () => {
+      const { service, bots, caller } = createHarness();
+      for (let i = 1; i <= 55; i++) {
+        const id = makeUuid(100 + i);
+        bots.bots.set(
+          id,
+          makeBotRecord(id, {
+            name: `Bot ${i}`,
+            instructions: 'SECRET INSTRUCTIONS',
+            scope: { kind: 'workspace', workspaceRoot: WS_A },
+          }),
+        );
+      }
+      const userId = makeUuid(200);
+      bots.bots.set(
+        userId,
+        makeBotRecord(userId, {
+          name: 'User Bot',
+          scope: { kind: 'user' },
+          instructions: 'USER INSTRUCTIONS',
+        }),
+      );
+      const archivedId = makeUuid(201);
+      bots.bots.set(
+        archivedId,
+        makeBotRecord(archivedId, {
+          name: 'Archived Bot',
+          archivedAt: 999,
+        }),
+      );
+      const foreignId = makeUuid(202);
+      bots.bots.set(
+        foreignId,
+        makeBotRecord(foreignId, {
+          name: 'Foreign Bot',
+          scope: { kind: 'workspace', workspaceRoot: WS_B },
+        }),
+      );
+
+      const listed = await service.listForAgent({}, caller);
+      expect(listed.bots).toHaveLength(BOT_DRAFT_LIMITS.listMaxRows);
+      expect(listed.truncated).toBe(true);
+      const serialized = JSON.stringify(listed);
+      expect(serialized).not.toContain(WS_A);
+      expect(serialized).not.toContain(WS_B);
+      expect(serialized).not.toContain('SECRET INSTRUCTIONS');
+
+      const userOnly = await service.listForAgent(
+        { scopeFilter: 'user' },
+        caller,
+      );
+      expect(userOnly.bots).toHaveLength(1);
+      expect(userOnly.bots[0].id).toBe(userId);
+      expect(userOnly.bots[0].scopeKind).toBe('user');
+
+      const got = await service.getForAgent({ id: userId }, caller);
+      expect(got.note).toBe(BOT_GET_DATA_NOTE);
+      expect(got.bot.instructions).toBe('USER INSTRUCTIONS');
+      expect(JSON.stringify(got)).not.toContain(WS_A);
+
+      await expectDraftError(
+        service.getForAgent({ id: archivedId }, caller),
+        'NOT_FOUND',
+      );
+      await expectDraftError(
+        service.getForAgent({ id: foreignId }, caller),
+        'NOT_FOUND',
+      );
+    });
+
+    it('refuses statusForAgent for drafts belonging to another session while allowing proposing session and its root session', async () => {
+      const { service, caller } = createHarness();
+      const childCaller: BotDraftCaller = {
+        ...caller,
+        sessionId: 'child-1',
+        rootSessionId: caller.sessionId,
+        sessionKind: 'child',
+        sessionTitle: 'Research sub-tab',
+      };
+      const siblingChild: BotDraftCaller = {
+        ...caller,
+        sessionId: 'child-2',
+        rootSessionId: caller.sessionId,
+        sessionKind: 'child',
+        sessionTitle: 'Other sub-tab',
+      };
+      const created = await service.propose(
+        { draft: { name: 'Private Draft', whyBot: 'Why', instructions: 'Do' } },
+        childCaller,
+      );
+      expect(
+        (
+          await service.statusForAgent(
+            { draftId: created.draftId },
+            childCaller,
+          )
+        ).status,
+      ).toBe('pending-review');
+      expect(
+        (await service.statusForAgent({ draftId: created.draftId }, caller))
+          .status,
+      ).toBe('pending-review');
+
+      await expectDraftError(
+        service.statusForAgent({ draftId: created.draftId }, siblingChild),
+        'NOT_FOUND',
+      );
+      await expectDraftError(
+        service.statusForAgent(
+          { draftId: created.draftId },
+          {
+            ...caller,
+            sessionId: 'other-session',
+            rootSessionId: 'other-session',
+          },
+        ),
+        'NOT_FOUND',
+      );
+    });
+
+    it('shares pending and rate limits across children of one root session, keeps clientKey/supersede per sessionId, and sets proposer on child view', async () => {
+      const { service, caller, viewer, advance } = createHarness();
+      const childA: BotDraftCaller = {
+        ...caller,
+        sessionId: 'child-a',
+        rootSessionId: 'root-x',
+        sessionKind: 'child',
+        sessionTitle: 'Child A Tab',
+      };
+      const childB: BotDraftCaller = {
+        ...caller,
+        sessionId: 'child-b',
+        rootSessionId: 'root-x',
+        sessionKind: 'child',
+        sessionTitle: 'Child B Tab',
+      };
+
+      // Child A creates 3, Child B creates 2 -> 5 pending for root-x
+      for (let i = 1; i <= 3; i++) {
+        await service.propose(
+          { draft: { name: `A-${i}`, whyBot: 'Why', instructions: 'Do' } },
+          childA,
+        );
+      }
+      for (let i = 1; i <= 2; i++) {
+        await service.propose(
+          { draft: { name: `B-${i}`, whyBot: 'Why', instructions: 'Do' } },
+          childB,
+        );
+      }
+      // Child B's 6th pending draft for root-x hits DRAFT_LIMIT
+      await expectDraftError(
+        service.propose(
+          { draft: { name: 'B-3', whyBot: 'Why', instructions: 'Do' } },
+          childB,
+        ),
+        'DRAFT_LIMIT',
+      );
+
+      // Child draft view includes proposer metadata from row
+      const childDraft = await service.propose(
+        {
+          draft: { name: 'B-1', whyBot: 'Why', instructions: 'Updated B-1' },
+        },
+        childB,
+      );
+      const childView = await service.view(childDraft.draftId, viewer);
+      expect(childView.proposer).toEqual({
+        sessionKind: 'child',
+        sessionTitle: 'Child B Tab',
+      });
+
+      // clientKey and supersede-by-name stay per sessionId (do not collide across childA and childB)
+      const childADupName = await service.propose(
+        {
+          draft: { name: 'Shared Name', whyBot: 'Why', instructions: 'From A' },
+          clientKey: 'same-key',
+        },
+        { ...childA, rootSessionId: 'root-y' },
+      );
+      const childBDupName = await service.propose(
+        {
+          draft: { name: 'Shared Name', whyBot: 'Why', instructions: 'From B' },
+          clientKey: 'same-key',
+        },
+        { ...childB, rootSessionId: 'root-z' },
+      );
+      expect(childADupName.draftId).not.toBe(childBDupName.draftId);
+      expect((await service.view(childADupName.draftId, viewer)).status).toBe(
+        'pending-review',
+      );
+
+      // Two children of one root share the 10-call/10-min rate limit
+      const rateRootA: BotDraftCaller = {
+        ...childA,
+        sessionId: 'rate-child-a',
+        rootSessionId: 'rate-root',
+      };
+      const rateRootB: BotDraftCaller = {
+        ...childB,
+        sessionId: 'rate-child-b',
+        rootSessionId: 'rate-root',
+      };
+      for (let i = 1; i <= 6; i++) {
+        await service.propose(
+          { draft: { name: 'Rate A', whyBot: 'Why', instructions: `A-${i}` } },
+          rateRootA,
+        );
+      }
+      for (let i = 1; i <= 4; i++) {
+        await service.propose(
+          { draft: { name: 'Rate B', whyBot: 'Why', instructions: `B-${i}` } },
+          rateRootB,
+        );
+      }
+      await expectDraftError(
+        service.propose(
+          { draft: { name: 'Rate B', whyBot: 'Why', instructions: 'B-5' } },
+          rateRootB,
+        ),
+        'DRAFT_LIMIT',
+      );
+      advance(BOT_DRAFT_LIMITS.proposalCallWindowMs + 1);
+      await expect(
+        service.propose(
+          { draft: { name: 'Rate B', whyBot: 'Why', instructions: 'B-6' } },
+          rateRootB,
+        ),
+      ).resolves.toMatchObject({ status: 'pending-review' });
+    });
+  });
+});

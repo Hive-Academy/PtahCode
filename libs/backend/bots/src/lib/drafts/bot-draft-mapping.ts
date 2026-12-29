@@ -1,0 +1,605 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { z } from 'zod';
+import {
+  BOT_DRAFT_LIMITS,
+  BotDraftFieldNameSchema,
+  type BotAvatar,
+  type BotDiagnostic,
+  type BotDraftAcceptResult,
+  type BotDraftConfirmationKind,
+  type BotDraftFieldName,
+  type BotDraftHint,
+  type BotDraftInput,
+  type BotDraftOperation,
+  type BotDraftSavedValues,
+  type BotDraftSessionKind,
+  type BotDraftStatus,
+  type BotDraftSurface,
+  type BotDraftView,
+  type BotEditable,
+  type BotRecord,
+  type BotRuntime,
+  type BotToolSummary,
+} from '@ptah-extension/shared';
+import { BOT_DRAFT_ERROR_MESSAGES, BotDraftError } from './bot-draft-errors';
+import type {
+  BotDraftBotsPort,
+  BotDraftRepositoryPort,
+  BotDraftRow,
+  BotDraftViewer,
+} from './bot-draft-ports';
+
+export type BotDraftToolDiagnostic = {
+  code: string;
+  message: string;
+  severity: 'warning' | 'error';
+  field?: BotDraftFieldName;
+};
+
+const PERSISTED_DRAFT_FIELDS: readonly BotDraftFieldName[] =
+  BotDraftFieldNameSchema.options.filter((field) => field !== 'whyBot');
+
+/** Normalizes a bot name for NFKC and case-insensitive duplicate checks. */
+export function normalizeBotName(name: string): string {
+  return name.normalize('NFKC').trim().toLowerCase();
+}
+
+/** Extracts only the folder name from a workspace root for UI display. */
+export function workspaceFolderLabel(
+  workspaceRoot: string | null,
+): string | null {
+  if (workspaceRoot === null) return null;
+  const trimmed = workspaceRoot.replace(/[\\/]+$/, '');
+  if (!trimmed) return workspaceRoot;
+  const sepIndex = Math.max(
+    trimmed.lastIndexOf('/'),
+    trimmed.lastIndexOf('\\'),
+  );
+  return sepIndex >= 0 ? trimmed.slice(sepIndex + 1) : trimmed;
+}
+
+/** Formats a bot runtime as a short, host-path-free display label. */
+export function formatRuntimeLabel(runtime: BotRuntime): string {
+  if (runtime.kind === 'default') return 'Default';
+  if (runtime.kind === 'main') {
+    const base = `${runtime.providerId} / ${runtime.model}`;
+    return runtime.effort ? `${base} (${runtime.effort})` : base;
+  }
+  const target =
+    runtime.target.kind === 'system'
+      ? runtime.target.cli
+      : runtime.target.ptahCliId;
+  const qualifier = runtime.model ?? runtime.modelTier;
+  return qualifier ? `${target} (${qualifier})` : target;
+}
+
+/** Projects a BotRecord into the instruction-free agent list summary. */
+export function toBotToolSummary(bot: BotRecord): BotToolSummary {
+  return {
+    id: bot.id,
+    name: bot.name,
+    description: bot.description,
+    scopeKind: bot.scope.kind,
+    enabled: bot.enabled,
+    runtimeLabel: formatRuntimeLabel(bot.runtime),
+    skillIds: bot.skills.map((skill) => skill.id),
+    approvalMode: bot.approvalRules.mode,
+    memory: bot.memoryScope.kind,
+    revision: bot.revision,
+  };
+}
+
+/** True when a bot is unarchived and visible from the caller's bound root. */
+export function isBotVisibleToCaller(
+  bot: BotRecord,
+  workspaceRoot: string | null,
+): boolean {
+  if (bot.archivedAt !== null) return false;
+  if (bot.scope.kind === 'user') return true;
+  return workspaceRoot !== null && bot.scope.workspaceRoot === workspaceRoot;
+}
+
+/** Records agent-requested options that are wider than the safe defaults. */
+export function computeSuggested(
+  proposed: BotDraftInput,
+  current?: BotDraftSavedValues | BotDraftInput,
+): BotDraftView['suggested'] {
+  const suggested: BotDraftView['suggested'] = {};
+  if (proposed.approvalMode === 'auto' && current?.approvalMode !== 'auto') {
+    suggested.approvalMode = 'auto';
+  }
+  if (proposed.memory === 'workspace' && current?.memory !== 'workspace') {
+    suggested.memory = 'workspace';
+  }
+  if (proposed.scope === 'user' && current?.scope !== 'user') {
+    suggested.scope = 'user';
+  }
+  return suggested;
+}
+
+/** Computes changed persisted fields between saved and proposed bot inputs. */
+export function computeChangedFields(
+  before: BotDraftSavedValues | BotDraftInput,
+  after: BotDraftInput,
+): BotDraftFieldName[] {
+  return PERSISTED_DRAFT_FIELDS.filter(
+    (field) => !isDeepStrictEqual(before[field], after[field]),
+  );
+}
+
+/** Lists confirmation boxes required to accept a create draft. */
+export function mapCreateConfirmations(
+  definition: BotDraftInput,
+): BotDraftConfirmationKind[] {
+  const required: BotDraftConfirmationKind[] = [];
+  if (definition.approvalMode === 'auto') required.push('autoApproval');
+  if (definition.memory === 'workspace') required.push('workspaceMemory');
+  if (definition.scope === 'user') required.push('userScope');
+  return required;
+}
+
+/** Lists confirmation boxes required to accept an update draft. */
+export function mapUpdateConfirmations(
+  definition: BotDraftInput,
+  targetBot: BotRecord,
+): BotDraftConfirmationKind[] {
+  const required: BotDraftConfirmationKind[] = [];
+  if (
+    definition.approvalMode === 'auto' &&
+    targetBot.approvalRules.mode !== 'auto'
+  ) {
+    required.push('autoApproval');
+  }
+  if (
+    definition.memory === 'workspace' &&
+    targetBot.memoryScope.kind !== 'workspace'
+  ) {
+    required.push('workspaceMemory');
+  }
+  if (definition.scope === 'user' && targetBot.scope.kind !== 'user') {
+    required.push('userScope');
+  }
+  const savedAllow = new Set(targetBot.toolRequirements.allow);
+  const finalDeny = new Set(definition.toolRequirements.deny);
+  const addedAllow = definition.toolRequirements.allow.some(
+    (id) => !savedAllow.has(id),
+  );
+  const removedDeny = targetBot.toolRequirements.deny.some(
+    (id) => !finalDeny.has(id),
+  );
+  if (addedAllow || removedDeny) {
+    required.push('toolWidening');
+  }
+  return required;
+}
+
+/** Maps a validated draft input and bound workspace root into a BotEditable. */
+export function toBotEditable(
+  draft: BotDraftInput,
+  boundWorkspaceRoot: string | null,
+  existingAvatar?: BotAvatar,
+): BotEditable {
+  let scope: BotEditable['scope'];
+  if (draft.scope === 'workspace') {
+    if (boundWorkspaceRoot === null) {
+      throw new BotDraftError(
+        'WORKSPACE_CHANGED',
+        'Workspace scope requires an open workspace root.',
+        { field: 'scope' },
+      );
+    }
+    scope = { kind: 'workspace', workspaceRoot: boundWorkspaceRoot };
+  } else {
+    scope = { kind: 'user' };
+  }
+
+  let memoryScope: BotEditable['memoryScope'];
+  if (draft.memory === 'workspace') {
+    if (draft.scope === 'user') {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'User bots require private memory.',
+        { field: 'memory' },
+      );
+    }
+    if (boundWorkspaceRoot === null) {
+      throw new BotDraftError(
+        'WORKSPACE_CHANGED',
+        'Workspace memory requires an open workspace root.',
+        { field: 'memory' },
+      );
+    }
+    memoryScope = { kind: 'workspace', workspaceRoot: boundWorkspaceRoot };
+  } else {
+    memoryScope = { kind: 'private' };
+  }
+
+  return {
+    name: draft.name,
+    description: draft.description,
+    instructions: draft.instructions,
+    scope,
+    skills: draft.skills.map((id) => ({ id })),
+    runtime: draft.runtime,
+    memoryScope,
+    toolRequirements: {
+      allow: [...draft.toolRequirements.allow],
+      deny: [...draft.toolRequirements.deny],
+    },
+    triggers: [],
+    approvalRules: { mode: draft.approvalMode },
+    ...(existingAvatar === undefined ? {} : { avatar: existingAvatar }),
+  };
+}
+
+function extractTriggerNotes(record: BotRecord): string[] {
+  if (record.origin.kind === 'legacy') {
+    return [...record.origin.inactiveTriggers];
+  }
+  const maybeDraftOrigin = record.origin as {
+    kind: string;
+    inactiveTriggerNotes?: unknown;
+  };
+  if (
+    maybeDraftOrigin.kind === 'agent-draft' &&
+    Array.isArray(maybeDraftOrigin.inactiveTriggerNotes)
+  ) {
+    return maybeDraftOrigin.inactiveTriggerNotes.filter(
+      (entry): entry is string => typeof entry === 'string',
+    );
+  }
+  return [];
+}
+
+/**
+ * Converts a saved BotRecord into saved draft values for Before/After
+ * comparison. `whyBot` is draft-only, so saved bots use `''`.
+ */
+export function fromBotRecordToDraftInput(
+  record: BotRecord,
+): BotDraftSavedValues {
+  return {
+    name: record.name,
+    description: record.description,
+    whyBot: '',
+    instructions: record.instructions,
+    scope: record.scope.kind,
+    runtime: record.runtime,
+    skills: record.skills.map((skill) => skill.id),
+    toolRequirements: {
+      allow: [...record.toolRequirements.allow],
+      deny: [...record.toolRequirements.deny],
+    },
+    memory: record.memoryScope.kind,
+    approvalMode: record.approvalRules.mode,
+    triggerNotes: extractTriggerNotes(record),
+  };
+}
+
+/** Creates an initial pending-review BotDraftRow with TTL bounds. */
+export function buildInitialDraftRow(input: {
+  draftId: string;
+  sessionId: string;
+  rootSessionId: string;
+  sessionKind: BotDraftSessionKind;
+  sessionTitle: string | null;
+  workspaceRoot: string | null;
+  surface: BotDraftSurface;
+  operation: BotDraftOperation;
+  targetBotId: string | null;
+  baseRevision: number | null;
+  clientKey: string | null;
+  normalizedName: string;
+  proposed: BotDraftInput;
+  proposedHash: string;
+  rationale: string | null;
+  hints: readonly BotDraftHint[];
+  suggested: BotDraftView['suggested'];
+  now: number;
+}): BotDraftRow {
+  return {
+    draftId: input.draftId,
+    sessionId: input.sessionId,
+    rootSessionId: input.rootSessionId,
+    sessionKind: input.sessionKind,
+    sessionTitle:
+      input.sessionTitle === null ? null : input.sessionTitle.slice(0, 200),
+    workspaceRoot: input.workspaceRoot,
+    surface: input.surface,
+    operation: input.operation,
+    targetBotId: input.targetBotId,
+    baseRevision: input.baseRevision,
+    status: 'pending-review',
+    draftRevision: 1,
+    clientKey: input.clientKey,
+    normalizedName: input.normalizedName,
+    proposedJson: JSON.stringify(input.proposed),
+    proposedHash: input.proposedHash,
+    rationale: input.rationale,
+    hintsJson: JSON.stringify(input.hints),
+    suggestedJson: JSON.stringify(input.suggested),
+    createdAt: input.now,
+    updatedAt: input.now,
+    expiresAt: input.now + BOT_DRAFT_LIMITS.idleTtlMs,
+    absoluteExpiresAt: input.now + BOT_DRAFT_LIMITS.absoluteTtlMs,
+    supersededBy: null,
+    acceptClaim: null,
+    acceptClaimedAt: null,
+    resultJson: null,
+    editedByUser: false,
+    finalName: null,
+  };
+}
+
+/** Checks whether an unarchived visible bot already uses `normalizedName`. */
+export async function checkBotDuplicateName(
+  bots: BotDraftBotsPort,
+  normalizedName: string,
+  workspaceRoot: string | null,
+  excludeBotId: string | null,
+): Promise<{ available: boolean; conflictBotId?: string }> {
+  const visible = await bots.listVisible(workspaceRoot);
+  const conflict = visible.find(
+    (bot) =>
+      bot.archivedAt === null &&
+      bot.id !== excludeBotId &&
+      normalizeBotName(bot.name) === normalizedName,
+  );
+  return conflict
+    ? { available: false, conflictBotId: conflict.id }
+    : { available: true };
+}
+
+/** Collects non-blocking catalog/skill/runtime diagnostics for a draft or bot. */
+export async function collectBotCatalogDiagnostics(
+  bots: BotDraftBotsPort,
+  scope: BotEditable['scope'],
+  skillIds: readonly string[],
+  runtime: BotRuntime,
+  severity: 'warning' | 'error',
+): Promise<BotDraftToolDiagnostic[]> {
+  let catalog;
+  try {
+    catalog = await bots.catalog(scope);
+  } catch {
+    return [
+      {
+        code: 'CATALOG_UNAVAILABLE',
+        message: 'Bot catalog is unavailable.',
+        severity,
+      },
+    ];
+  }
+  const diagnostics: BotDraftToolDiagnostic[] = [];
+  if (catalog.status !== 'available') {
+    diagnostics.push({
+      code: 'CATALOG_UNAVAILABLE',
+      message: 'Bot catalog is unavailable.',
+      severity,
+    });
+    if (catalog.status === 'unavailable') return diagnostics;
+  }
+  for (const skillId of skillIds) {
+    if (!catalog.skillIds.includes(skillId)) {
+      diagnostics.push({
+        code: 'SKILL_UNRESOLVED',
+        message: `Skill ${skillId} is not installed.`,
+        field: 'skills',
+        severity,
+      });
+    }
+  }
+  if (!catalog.runtimeAvailable(runtime)) {
+    diagnostics.push({
+      code: 'RUNTIME_UNRESOLVED',
+      message: 'Selected runtime is unavailable.',
+      field: 'runtime',
+      severity,
+    });
+  }
+  return diagnostics;
+}
+
+/** Collects duplicate-name and catalog diagnostics for a proposed draft. */
+export async function collectProposalDiagnostics(
+  bots: BotDraftBotsPort,
+  proposed: BotDraftInput,
+  workspaceRoot: string | null,
+  excludeBotId: string | null,
+  severity: 'warning' | 'error',
+): Promise<BotDraftToolDiagnostic[]> {
+  const diagnostics: BotDraftToolDiagnostic[] = [];
+  const duplicate = await checkBotDuplicateName(
+    bots,
+    normalizeBotName(proposed.name),
+    workspaceRoot,
+    excludeBotId,
+  );
+  if (!duplicate.available) {
+    diagnostics.push({
+      code: 'DUPLICATE_NAME',
+      message: 'A bot with this name already exists.',
+      field: 'name',
+      severity,
+    });
+  }
+  const scope: BotEditable['scope'] =
+    proposed.scope === 'workspace' && workspaceRoot !== null
+      ? { kind: 'workspace', workspaceRoot }
+      : { kind: 'user' };
+  diagnostics.push(
+    ...(await collectBotCatalogDiagnostics(
+      bots,
+      scope,
+      proposed.skills,
+      proposed.runtime,
+      severity,
+    )),
+  );
+  return diagnostics;
+}
+
+/** Verifies catalog availability, skills, and runtime strictly before accept. */
+export async function verifyAcceptCatalog(
+  bots: BotDraftBotsPort,
+  scope: BotEditable['scope'],
+  definition: BotDraftInput,
+): Promise<void> {
+  let catalog;
+  try {
+    catalog = await bots.catalog(scope);
+  } catch {
+    throw new BotDraftError('CATALOG_UNAVAILABLE');
+  }
+  if (catalog.status !== 'available')
+    throw new BotDraftError('CATALOG_UNAVAILABLE');
+  for (const skillId of definition.skills) {
+    if (!catalog.skillIds.includes(skillId)) {
+      throw new BotDraftError('SKILL_UNRESOLVED', undefined, {
+        field: 'skills',
+      });
+    }
+  }
+  if (!catalog.runtimeAvailable(definition.runtime)) {
+    throw new BotDraftError(
+      'INVALID_PARAMS',
+      'Selected runtime is unavailable.',
+      {
+        field: 'runtime',
+      },
+    );
+  }
+}
+
+/** Assembles a renderer-facing BotDraftView from a stored row and target state. */
+export function buildBotDraftView(input: {
+  row: BotDraftRow;
+  proposed: BotDraftInput;
+  target?: BotDraftView['target'];
+  changedFields: BotDraftFieldName[];
+  diagnostics: BotDiagnostic[];
+  storedResult: BotDraftAcceptResult | null;
+}): BotDraftView {
+  const { row, proposed, target, changedFields, diagnostics, storedResult } =
+    input;
+  const viewStatus: BotDraftStatus =
+    row.status === 'accepting' ? 'pending-review' : row.status;
+  return {
+    draftId: row.draftId,
+    draftRevision: row.draftRevision,
+    proposedHash: row.proposedHash,
+    status: viewStatus,
+    operation: row.operation,
+    surface: row.surface,
+    workspaceLabel: workspaceFolderLabel(row.workspaceRoot),
+    proposer: {
+      sessionKind: row.sessionKind,
+      sessionTitle: row.sessionTitle,
+    },
+    proposed,
+    ...(target ? { target } : {}),
+    ...(row.rationale !== null ? { rationale: row.rationale } : {}),
+    changedFields,
+    hints: JSON.parse(row.hintsJson) as BotDraftHint[],
+    diagnostics,
+    suggested: JSON.parse(row.suggestedJson) as BotDraftView['suggested'],
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    expiresAt: row.expiresAt,
+    ...(row.supersededBy ? { supersededBy: row.supersededBy } : {}),
+    ...(storedResult
+      ? {
+          result: {
+            botId: storedResult.botId,
+            revision: storedResult.revision,
+            enabled: storedResult.enabled,
+          },
+        }
+      : {}),
+  };
+}
+
+/** Validates an unknown payload against a Zod schema, throwing INVALID_PARAMS on failure. */
+export function parseDraftSchema<T>(schema: z.ZodType<T>, input: unknown): T {
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0];
+    const issuePath = firstIssue?.path.length
+      ? firstIssue.path.join('.')
+      : undefined;
+    const message = issuePath
+      ? `Invalid bot draft parameters (${issuePath}).`
+      : BOT_DRAFT_ERROR_MESSAGES.INVALID_PARAMS;
+    throw new BotDraftError(
+      'INVALID_PARAMS',
+      message,
+      issuePath ? { field: issuePath } : undefined,
+    );
+  }
+  return parsed.data;
+}
+
+/** Executes a repository call and maps storage errors to PERSISTENCE_UNAVAILABLE. */
+export function runDraftRepo<T>(action: () => T): T {
+  try {
+    return action();
+  } catch (error: unknown) {
+    if (error instanceof BotDraftError) throw error;
+    throw new BotDraftError('PERSISTENCE_UNAVAILABLE');
+  }
+}
+
+/** Parses the stored proposed draft JSON from a repository row. */
+export function parseProposedDraft(row: BotDraftRow): BotDraftInput {
+  return JSON.parse(row.proposedJson) as BotDraftInput;
+}
+
+/** Parses the stored accept result JSON from a repository row, or null. */
+export function parseStoredAcceptResult(
+  row: BotDraftRow,
+): BotDraftAcceptResult | null {
+  if (row.resultJson === null) return null;
+  return JSON.parse(row.resultJson) as BotDraftAcceptResult;
+}
+
+/** Loads a draft row and enforces viewer authorization (workspace root or user scope). */
+export function requireViewerDraftRow(
+  repository: BotDraftRepositoryPort,
+  draftId: string,
+  viewer: BotDraftViewer,
+): BotDraftRow {
+  const row = runDraftRepo(() => repository.get(draftId));
+  if (!row) throw new BotDraftError('NOT_FOUND');
+  const proposed = parseProposedDraft(row);
+  const authorized =
+    proposed.scope === 'user' ||
+    (row.workspaceRoot !== null &&
+      viewer.workspaceRoots.includes(row.workspaceRoot));
+  if (!authorized) throw new BotDraftError('NOT_FOUND');
+  return row;
+}
+
+/** Lazily expires a pending draft row when TTL elapsed or its update target vanished. */
+export async function lazilyExpireDraftRow(
+  repository: BotDraftRepositoryPort,
+  bots: BotDraftBotsPort,
+  row: BotDraftRow,
+  now: number,
+): Promise<void> {
+  if (row.status !== 'pending-review') return;
+  let shouldExpire = now > row.expiresAt || now > row.absoluteExpiresAt;
+  if (!shouldExpire && row.operation === 'update' && row.targetBotId !== null) {
+    const target = await bots.get(row.targetBotId);
+    if (!target || target.archivedAt !== null) shouldExpire = true;
+  }
+  if (!shouldExpire) return;
+  const changed = runDraftRepo(() =>
+    repository.setStatus(row.draftId, ['pending-review'], 'expired', {
+      updatedAt: now,
+    }),
+  );
+  if (changed) {
+    row.status = 'expired';
+    row.updatedAt = now;
+  }
+}

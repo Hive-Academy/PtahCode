@@ -1,0 +1,726 @@
+import { randomUUID } from 'node:crypto';
+import type { z } from 'zod';
+import {
+  BOT_DRAFT_LIMITS,
+  BOT_DRAFT_PENDING_TOOL_MESSAGE,
+  BOT_GET_DATA_NOTE,
+  BotDraftAcceptParamsSchema,
+  BotDraftCheckNameParamsSchema,
+  BotDraftFieldNameSchema,
+  BotDraftInputSchema,
+  BotDraftRejectParamsSchema,
+  BotDraftRenewParamsSchema,
+  BotDraftStatusToolArgsSchema,
+  BotGetToolArgsSchema,
+  BotIdSchema,
+  BotListToolArgsSchema,
+  BotProposeToolArgsSchema,
+  BotProposeUpdateToolArgsSchema,
+  type BotDiagnostic,
+  type BotDraftAcceptResult,
+  type BotDraftFieldName,
+  type BotDraftHint,
+  type BotDraftInput,
+  type BotDraftOperation,
+  type BotDraftStatus,
+  type BotDraftStatusToolResult,
+  type BotDraftView,
+  type BotGetToolResult,
+  type BotListToolResult,
+  type BotProposeToolResult,
+  type BotRecord,
+} from '@ptah-extension/shared';
+import { BotDraftAcceptCoordinator } from './bot-draft-accept';
+import { BOT_DRAFT_ERROR_MESSAGES, BotDraftError } from './bot-draft-errors';
+import { computeBotDraftHash } from './bot-draft-hash';
+import {
+  sanitizeAndInspectBotDraft,
+  stripHiddenCharacters,
+} from './bot-draft-hints';
+import { BotDraftLimits } from './bot-draft-limits';
+import {
+  buildBotDraftView,
+  buildInitialDraftRow,
+  checkBotDuplicateName,
+  collectBotCatalogDiagnostics,
+  collectProposalDiagnostics,
+  computeChangedFields,
+  computeSuggested,
+  fromBotRecordToDraftInput,
+  isBotVisibleToCaller,
+  lazilyExpireDraftRow,
+  normalizeBotName,
+  parseDraftSchema,
+  parseProposedDraft,
+  parseStoredAcceptResult,
+  requireViewerDraftRow,
+  runDraftRepo,
+  toBotToolSummary,
+} from './bot-draft-mapping';
+import type {
+  BotDraftBotsPort,
+  BotDraftCaller,
+  BotDraftRepositoryPort,
+  BotDraftRow,
+  BotDraftViewer,
+} from './bot-draft-ports';
+
+export interface BotDraftServiceDependencies {
+  repository: BotDraftRepositoryPort;
+  bots: BotDraftBotsPort;
+  now?: () => number;
+  newId?: () => string;
+  logger?: { warn(message: string, meta?: unknown): void };
+}
+
+/** Domain service for agent bot proposals and user draft review lifecycle. */
+export class BotDraftService {
+  private readonly now: () => number;
+  private readonly newId: () => string;
+  private readonly limits = new BotDraftLimits();
+  private readonly acceptor: BotDraftAcceptCoordinator;
+
+  constructor(private readonly deps: BotDraftServiceDependencies) {
+    this.now = deps.now ?? Date.now;
+    this.newId = deps.newId ?? randomUUID;
+    this.acceptor = new BotDraftAcceptCoordinator({
+      repository: deps.repository,
+      bots: deps.bots,
+      now: this.now,
+      newId: this.newId,
+      logger: deps.logger,
+    });
+  }
+
+  async listForAgent(
+    raw: unknown,
+    caller: BotDraftCaller,
+  ): Promise<BotListToolResult> {
+    const params = parseDraftSchema(BotListToolArgsSchema, raw);
+    const visible = await this.deps.bots.listVisible(caller.workspaceRoot);
+    const search = params.search?.toLowerCase();
+    const filtered = visible.filter((bot) => {
+      if (!isBotVisibleToCaller(bot, caller.workspaceRoot)) return false;
+      if (params.scopeFilter === 'user' && bot.scope.kind !== 'user')
+        return false;
+      if (params.scopeFilter === 'current' && bot.scope.kind !== 'workspace')
+        return false;
+      if (
+        search &&
+        !`${bot.name}\n${bot.description}`.toLowerCase().includes(search)
+      ) {
+        return false;
+      }
+      return true;
+    });
+    return {
+      bots: filtered
+        .slice(0, BOT_DRAFT_LIMITS.listMaxRows)
+        .map(toBotToolSummary),
+      truncated: filtered.length > BOT_DRAFT_LIMITS.listMaxRows,
+    };
+  }
+
+  async getForAgent(
+    raw: unknown,
+    caller: BotDraftCaller,
+  ): Promise<BotGetToolResult> {
+    const params = parseDraftSchema(BotGetToolArgsSchema, raw);
+    const bot = await this.deps.bots.get(params.id);
+    if (!bot || !isBotVisibleToCaller(bot, caller.workspaceRoot)) {
+      throw new BotDraftError('NOT_FOUND', 'Bot not found.');
+    }
+    const diagnostics = await collectBotCatalogDiagnostics(
+      this.deps.bots,
+      bot.scope,
+      bot.skills.map((skill) => skill.id),
+      bot.runtime,
+      'warning',
+    );
+    const mapped = fromBotRecordToDraftInput(bot);
+    return {
+      note: BOT_GET_DATA_NOTE,
+      bot: {
+        ...toBotToolSummary(bot),
+        instructions: bot.instructions,
+        toolRequirements: {
+          allow: [...bot.toolRequirements.allow],
+          deny: [...bot.toolRequirements.deny],
+        },
+        inactiveTriggerNotes: mapped.triggerNotes,
+      },
+      diagnostics,
+    };
+  }
+
+  async propose(
+    raw: unknown,
+    caller: BotDraftCaller,
+  ): Promise<BotProposeToolResult> {
+    const args = this.parseWithinSizeLimit(BotProposeToolArgsSchema, raw);
+    if (args.draft.scope === 'workspace' && caller.workspaceRoot === null) {
+      throw new BotDraftError('NO_REVIEW_SURFACE');
+    }
+    if (args.draft.scope === 'user' && args.draft.memory === 'workspace') {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'User bots require private memory.',
+        {
+          field: 'memory',
+        },
+      );
+    }
+    const { cleaned, hints } = this.sanitizeFullDraft(args.draft);
+    const now = this.now();
+    runDraftRepo(() => this.deps.repository.expireDue(now));
+    this.limits.enforceProposalRateLimit(caller.rootSessionId, now);
+
+    return this.saveOrUpdateProposal({
+      caller,
+      operation: 'create',
+      targetBotId: null,
+      baseRevision: null,
+      boundWorkspaceRoot: caller.workspaceRoot,
+      proposed: cleaned,
+      rationale: null,
+      hints,
+      suggested: computeSuggested(cleaned),
+      clientKey: args.clientKey,
+      now,
+    });
+  }
+
+  async proposeUpdate(
+    raw: unknown,
+    caller: BotDraftCaller,
+  ): Promise<BotProposeToolResult> {
+    const args = this.parseWithinSizeLimit(BotProposeUpdateToolArgsSchema, raw);
+    const target = await this.deps.bots.get(args.botId);
+    if (!target || !isBotVisibleToCaller(target, caller.workspaceRoot)) {
+      throw new BotDraftError('NOT_FOUND', 'Bot not found.');
+    }
+    if (target.revision !== args.expectedRevision)
+      throw new BotDraftError('REVISION_CONFLICT');
+    if (
+      args.changes.scope !== undefined &&
+      args.changes.scope !== target.scope.kind
+    ) {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'Bot scope cannot be changed.',
+        { field: 'scope' },
+      );
+    }
+    const current = fromBotRecordToDraftInput(target);
+    const mergedRaw: BotDraftInput = {
+      ...current,
+      ...args.changes,
+      whyBot: args.changes.whyBot ?? args.rationale,
+      scope: target.scope.kind,
+    };
+    if (mergedRaw.scope === 'user' && mergedRaw.memory === 'workspace') {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'User bots require private memory.',
+        {
+          field: 'memory',
+        },
+      );
+    }
+    const cleanedRationale = stripHiddenCharacters(args.rationale).cleaned;
+    if (cleanedRationale.trim().length === 0) {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'Invalid bot draft parameters (rationale).',
+        {
+          field: 'rationale',
+        },
+      );
+    }
+    const { cleaned, hints } = this.sanitizeFullDraft(mergedRaw);
+    const now = this.now();
+    runDraftRepo(() => this.deps.repository.expireDue(now));
+    this.limits.enforceProposalRateLimit(caller.rootSessionId, now);
+
+    const boundWorkspaceRoot =
+      target.scope.kind === 'workspace'
+        ? target.scope.workspaceRoot
+        : caller.workspaceRoot;
+    const changedFields = BotDraftFieldNameSchema.options.filter((field) =>
+      Object.hasOwn(args.changes, field),
+    );
+    const result = await this.saveOrUpdateProposal({
+      caller,
+      operation: 'update',
+      targetBotId: target.id,
+      baseRevision: target.revision,
+      boundWorkspaceRoot,
+      proposed: cleaned,
+      rationale: cleanedRationale,
+      hints,
+      suggested: computeSuggested(cleaned, current),
+      clientKey: args.clientKey,
+      now,
+    });
+    return { ...result, changedFields };
+  }
+
+  async statusForAgent(
+    raw: unknown,
+    caller: BotDraftCaller,
+  ): Promise<BotDraftStatusToolResult> {
+    const params = parseDraftSchema(BotDraftStatusToolArgsSchema, raw);
+    const row = runDraftRepo(() => this.deps.repository.get(params.draftId));
+    if (
+      !row ||
+      (row.sessionId !== caller.sessionId &&
+        row.rootSessionId !== caller.sessionId)
+    ) {
+      throw new BotDraftError('NOT_FOUND');
+    }
+    await lazilyExpireDraftRow(
+      this.deps.repository,
+      this.deps.bots,
+      row,
+      this.now(),
+    );
+    const status: BotDraftStatus =
+      row.status === 'accepting' ? 'pending-review' : row.status;
+    const storedResult = parseStoredAcceptResult(row);
+    const reason =
+      status === 'superseded' && row.supersededBy
+        ? `Superseded by draft ${row.supersededBy}.`
+        : status === 'expired'
+          ? 'Draft expired.'
+          : status === 'rejected'
+            ? 'Rejected by user.'
+            : undefined;
+    return {
+      draftId: row.draftId,
+      status,
+      ...(storedResult
+        ? { botId: storedResult.botId, revision: storedResult.revision }
+        : {}),
+      editedByUser: row.editedByUser,
+      ...(row.finalName ? { finalName: row.finalName } : {}),
+      ...(reason ? { reason } : {}),
+    };
+  }
+
+  async view(draftId: string, viewer: BotDraftViewer): Promise<BotDraftView> {
+    parseDraftSchema(BotIdSchema, draftId);
+    const row = requireViewerDraftRow(this.deps.repository, draftId, viewer);
+    await lazilyExpireDraftRow(
+      this.deps.repository,
+      this.deps.bots,
+      row,
+      this.now(),
+    );
+    const proposed = parseProposedDraft(row);
+
+    let targetBot: BotRecord | null = null;
+    let targetView: BotDraftView['target'] | undefined;
+    let changedFields: BotDraftFieldName[] = [];
+    if (row.operation === 'update' && row.targetBotId !== null) {
+      targetBot = await this.deps.bots.get(row.targetBotId);
+      if (targetBot && targetBot.archivedAt === null) {
+        const current = fromBotRecordToDraftInput(targetBot);
+        targetView = {
+          botId: targetBot.id,
+          baseRevision: row.baseRevision ?? targetBot.revision,
+          current,
+          enabled: targetBot.enabled,
+        };
+        changedFields = computeChangedFields(current, proposed);
+      }
+    }
+
+    const diagnostics: BotDiagnostic[] = [];
+    if (row.status === 'pending-review' || row.status === 'accepting') {
+      diagnostics.push(
+        ...(await collectProposalDiagnostics(
+          this.deps.bots,
+          proposed,
+          row.workspaceRoot,
+          row.targetBotId,
+          'error',
+        )),
+      );
+      if (
+        row.operation === 'update' &&
+        targetBot &&
+        row.baseRevision !== null &&
+        targetBot.revision !== row.baseRevision
+      ) {
+        diagnostics.push({
+          code: 'REVISION_CONFLICT',
+          message: BOT_DRAFT_ERROR_MESSAGES.REVISION_CONFLICT,
+          severity: 'error',
+        });
+      }
+    }
+
+    return buildBotDraftView({
+      row,
+      proposed,
+      target: targetView,
+      changedFields,
+      diagnostics,
+      storedResult: parseStoredAcceptResult(row),
+    });
+  }
+
+  async checkName(
+    params: unknown,
+    viewer: BotDraftViewer,
+  ): Promise<{ available: boolean; conflictBotId?: string }> {
+    const parsed = parseDraftSchema(BotDraftCheckNameParamsSchema, params);
+    const row = requireViewerDraftRow(
+      this.deps.repository,
+      parsed.draftId,
+      viewer,
+    );
+    await lazilyExpireDraftRow(
+      this.deps.repository,
+      this.deps.bots,
+      row,
+      this.now(),
+    );
+    return checkBotDuplicateName(
+      this.deps.bots,
+      normalizeBotName(parsed.name),
+      row.workspaceRoot,
+      row.targetBotId,
+    );
+  }
+
+  async accept(
+    params: unknown,
+    viewer: BotDraftViewer,
+  ): Promise<BotDraftAcceptResult> {
+    const parsed = parseDraftSchema(BotDraftAcceptParamsSchema, params);
+    return this.acceptor.accept(parsed, viewer);
+  }
+
+  async reject(
+    params: unknown,
+    viewer: BotDraftViewer,
+  ): Promise<{ status: 'rejected' }> {
+    const parsed = parseDraftSchema(BotDraftRejectParamsSchema, params);
+    const row = requireViewerDraftRow(
+      this.deps.repository,
+      parsed.draftId,
+      viewer,
+    );
+    const now = this.now();
+    await lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now);
+    if (row.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
+    if (row.status !== 'pending-review')
+      throw new BotDraftError('DRAFT_NOT_PENDING');
+    const ok = runDraftRepo(() =>
+      this.deps.repository.setStatus(
+        row.draftId,
+        ['pending-review'],
+        'rejected',
+        { updatedAt: now },
+      ),
+    );
+    if (!ok) {
+      const fresh = runDraftRepo(() => this.deps.repository.get(row.draftId));
+      if (fresh?.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
+      throw new BotDraftError('DRAFT_NOT_PENDING');
+    }
+    return { status: 'rejected' };
+  }
+
+  async renew(params: unknown, viewer: BotDraftViewer): Promise<BotDraftView> {
+    const parsed = parseDraftSchema(BotDraftRenewParamsSchema, params);
+    const row = requireViewerDraftRow(
+      this.deps.repository,
+      parsed.draftId,
+      viewer,
+    );
+    const now = this.now();
+    await lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now);
+    if (row.status !== 'expired') {
+      throw new BotDraftError(
+        'DRAFT_NOT_PENDING',
+        'Only expired drafts can be renewed.',
+      );
+    }
+    if (now >= row.absoluteExpiresAt) {
+      throw new BotDraftError(
+        'DRAFT_EXPIRED',
+        'Bot draft exceeded its maximum lifetime.',
+      );
+    }
+    if (row.draftRevision >= BOT_DRAFT_LIMITS.revisionsMax)
+      throw new BotDraftError('DRAFT_LIMIT');
+    if (row.operation === 'update' && row.targetBotId !== null) {
+      const target = await this.deps.bots.get(row.targetBotId);
+      if (!target || target.archivedAt !== null) {
+        throw new BotDraftError('NOT_FOUND', 'Target bot no longer exists.');
+      }
+    }
+    this.limits.enforcePendingLimits(
+      this.deps.repository,
+      row.rootSessionId,
+      0,
+    );
+    const expiresAt = Math.min(
+      now + BOT_DRAFT_LIMITS.idleTtlMs,
+      row.absoluteExpiresAt,
+    );
+    const ok = runDraftRepo(() =>
+      this.deps.repository.setStatus(
+        row.draftId,
+        ['expired'],
+        'pending-review',
+        {
+          draftRevision: row.draftRevision + 1,
+          updatedAt: now,
+          expiresAt,
+        },
+      ),
+    );
+    if (!ok) throw new BotDraftError('DRAFT_NOT_PENDING');
+    return this.view(row.draftId, viewer);
+  }
+
+  async expireDue(): Promise<number> {
+    return runDraftRepo(() => this.deps.repository.expireDue(this.now()))
+      .length;
+  }
+
+  async expireSession(sessionId: string): Promise<number> {
+    return runDraftRepo(() =>
+      this.deps.repository.expireSession(sessionId, this.now()),
+    );
+  }
+
+  private async saveOrUpdateProposal(input: {
+    caller: BotDraftCaller;
+    operation: BotDraftOperation;
+    targetBotId: string | null;
+    baseRevision: number | null;
+    boundWorkspaceRoot: string | null;
+    proposed: BotDraftInput;
+    rationale: string | null;
+    hints: BotDraftHint[];
+    suggested: BotDraftView['suggested'];
+    clientKey?: string;
+    now: number;
+  }): Promise<BotProposeToolResult> {
+    const normalizedName = normalizeBotName(input.proposed.name);
+    const proposedHash = computeBotDraftHash({
+      operation: input.operation,
+      targetBotId: input.targetBotId,
+      baseRevision: input.baseRevision,
+      workspaceRoot: input.boundWorkspaceRoot,
+      rationale: input.rationale,
+      proposed: input.proposed,
+    });
+
+    if (input.clientKey !== undefined) {
+      const key = input.clientKey;
+      const existing = runDraftRepo(() =>
+        this.deps.repository.findByClientKey(input.caller.sessionId, key),
+      );
+      if (existing) {
+        return this.handleExistingClientKey({
+          existing,
+          operation: input.operation,
+          targetBotId: input.targetBotId,
+          baseRevision: input.baseRevision,
+          proposed: input.proposed,
+          proposedHash,
+          normalizedName,
+          rationale: input.rationale,
+          hints: input.hints,
+          suggested: input.suggested,
+          now: input.now,
+        });
+      }
+    }
+
+    const toSupersede =
+      input.operation === 'create' && input.clientKey === undefined
+        ? runDraftRepo(() =>
+            this.deps.repository.findPendingCreateByName(
+              input.caller.sessionId,
+              normalizedName,
+            ),
+          )
+        : [];
+    this.limits.enforcePendingLimits(
+      this.deps.repository,
+      input.caller.rootSessionId,
+      toSupersede.length,
+    );
+
+    const draftId = this.newId();
+    const row = buildInitialDraftRow({
+      draftId,
+      sessionId: input.caller.sessionId,
+      rootSessionId: input.caller.rootSessionId,
+      sessionKind: input.caller.sessionKind,
+      sessionTitle: input.caller.sessionTitle,
+      workspaceRoot: input.boundWorkspaceRoot,
+      surface: input.caller.surface,
+      operation: input.operation,
+      targetBotId: input.targetBotId,
+      baseRevision: input.baseRevision,
+      clientKey: input.clientKey ?? null,
+      normalizedName,
+      proposed: input.proposed,
+      proposedHash,
+      rationale: input.rationale,
+      hints: input.hints,
+      suggested: input.suggested,
+      now: input.now,
+    });
+    runDraftRepo(() => this.deps.repository.insert(row));
+    for (const older of toSupersede) {
+      runDraftRepo(() =>
+        this.deps.repository.setStatus(
+          older.draftId,
+          ['pending-review'],
+          'superseded',
+          {
+            supersededBy: draftId,
+            updatedAt: input.now,
+          },
+        ),
+      );
+    }
+
+    const diagnostics = await collectProposalDiagnostics(
+      this.deps.bots,
+      input.proposed,
+      input.boundWorkspaceRoot,
+      input.targetBotId,
+      'warning',
+    );
+    return {
+      draftId,
+      status: 'pending-review',
+      draftRevision: 1,
+      expiresAt: new Date(row.expiresAt).toISOString(),
+      diagnostics,
+      message: BOT_DRAFT_PENDING_TOOL_MESSAGE,
+    };
+  }
+
+  private async handleExistingClientKey(input: {
+    existing: BotDraftRow;
+    operation: BotDraftOperation;
+    targetBotId: string | null;
+    baseRevision: number | null;
+    proposed: BotDraftInput;
+    proposedHash: string;
+    normalizedName: string;
+    rationale: string | null;
+    hints: BotDraftHint[];
+    suggested: BotDraftView['suggested'];
+    now: number;
+  }): Promise<BotProposeToolResult> {
+    const { existing, now } = input;
+    await lazilyExpireDraftRow(
+      this.deps.repository,
+      this.deps.bots,
+      existing,
+      now,
+    );
+    if (existing.status !== 'pending-review') {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'Client key already belongs to a finalized draft.',
+        {
+          field: 'clientKey',
+        },
+      );
+    }
+    if (
+      existing.operation !== input.operation ||
+      existing.targetBotId !== input.targetBotId
+    ) {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'Client key does not match the draft target.',
+        {
+          field: 'clientKey',
+        },
+      );
+    }
+    if (existing.baseRevision !== input.baseRevision)
+      throw new BotDraftError('REVISION_CONFLICT');
+
+    const diagnostics = await collectProposalDiagnostics(
+      this.deps.bots,
+      input.proposed,
+      existing.workspaceRoot,
+      existing.targetBotId,
+      'warning',
+    );
+    if (existing.proposedHash === input.proposedHash) {
+      return {
+        draftId: existing.draftId,
+        status: 'pending-review',
+        draftRevision: existing.draftRevision,
+        expiresAt: new Date(existing.expiresAt).toISOString(),
+        diagnostics,
+        message: BOT_DRAFT_PENDING_TOOL_MESSAGE,
+      };
+    }
+    if (existing.draftRevision >= BOT_DRAFT_LIMITS.revisionsMax) {
+      throw new BotDraftError('DRAFT_LIMIT');
+    }
+
+    const nextRevision = existing.draftRevision + 1;
+    const expiresAt = Math.min(
+      now + BOT_DRAFT_LIMITS.idleTtlMs,
+      existing.absoluteExpiresAt,
+    );
+    const replaced = runDraftRepo(() =>
+      this.deps.repository.replaceRevision(
+        existing.draftId,
+        existing.draftRevision,
+        {
+          draftRevision: nextRevision,
+          normalizedName: input.normalizedName,
+          proposedJson: JSON.stringify(input.proposed),
+          proposedHash: input.proposedHash,
+          rationale: input.rationale,
+          hintsJson: JSON.stringify(input.hints),
+          suggestedJson: JSON.stringify(input.suggested),
+          updatedAt: now,
+          expiresAt,
+        },
+      ),
+    );
+    if (!replaced) throw new BotDraftError('REVISION_CONFLICT');
+
+    return {
+      draftId: existing.draftId,
+      status: 'pending-review',
+      draftRevision: nextRevision,
+      expiresAt: new Date(expiresAt).toISOString(),
+      diagnostics,
+      message: BOT_DRAFT_PENDING_TOOL_MESSAGE,
+    };
+  }
+
+  private sanitizeFullDraft(draft: BotDraftInput): {
+    cleaned: BotDraftInput;
+    hints: BotDraftHint[];
+  } {
+    const { cleaned, hints } = sanitizeAndInspectBotDraft(draft);
+    return { cleaned: parseDraftSchema(BotDraftInputSchema, cleaned), hints };
+  }
+
+  private parseWithinSizeLimit<T>(schema: z.ZodType<T>, raw: unknown): T {
+    const parsed = parseDraftSchema(schema, raw);
+    this.limits.assertPayloadWithinSizeLimit(parsed);
+    return parsed;
+  }
+}

@@ -1,0 +1,343 @@
+import type {
+  BotDraftAcceptParams,
+  BotDraftAcceptResult,
+  BotDraftInput,
+  BotRecord,
+  BotScope,
+} from '@ptah-extension/shared';
+import { BotDraftError } from './bot-draft-errors';
+import { computeBotDraftHash } from './bot-draft-hash';
+import {
+  checkBotDuplicateName,
+  lazilyExpireDraftRow,
+  mapCreateConfirmations,
+  mapUpdateConfirmations,
+  normalizeBotName,
+  parseProposedDraft,
+  parseStoredAcceptResult,
+  requireViewerDraftRow,
+  runDraftRepo,
+  toBotEditable,
+  verifyAcceptCatalog,
+} from './bot-draft-mapping';
+import type {
+  BotDraftBotsPort,
+  BotDraftRepositoryPort,
+  BotDraftRow,
+  BotDraftViewer,
+} from './bot-draft-ports';
+
+const STALE_ACCEPT_CLAIM_MS = 5 * 60 * 1000;
+
+class AsyncMutex {
+  private tail: Promise<void> = Promise.resolve();
+
+  async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.tail;
+    let release = (): void => undefined;
+    this.tail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+}
+
+export interface BotDraftAcceptDependencies {
+  repository: BotDraftRepositoryPort;
+  bots: BotDraftBotsPort;
+  now: () => number;
+  newId: () => string;
+  logger?: { warn(message: string, meta?: unknown): void };
+}
+
+/** Coordinates serialized draft acceptance, confirmation checks, claims, and recovery. */
+export class BotDraftAcceptCoordinator {
+  private readonly acceptMutex = new AsyncMutex();
+
+  constructor(private readonly deps: BotDraftAcceptDependencies) {}
+
+  /** Runs an accept request exclusively under the process-local mutex. */
+  accept(
+    params: BotDraftAcceptParams,
+    viewer: BotDraftViewer,
+  ): Promise<BotDraftAcceptResult> {
+    return this.acceptMutex.runExclusive(() =>
+      this.executeAccept(params, viewer),
+    );
+  }
+
+  private async executeAccept(
+    parsed: BotDraftAcceptParams,
+    viewer: BotDraftViewer,
+  ): Promise<BotDraftAcceptResult> {
+    const now = this.deps.now();
+    await this.recoverStaleClaims(now);
+
+    const row = requireViewerDraftRow(
+      this.deps.repository,
+      parsed.draftId,
+      viewer,
+    );
+    const storedResult = parseStoredAcceptResult(row);
+    if (
+      (row.status === 'created' || row.status === 'updated') &&
+      storedResult !== null
+    ) {
+      return { ...storedResult, replayed: true };
+    }
+
+    await lazilyExpireDraftRow(this.deps.repository, this.deps.bots, row, now);
+    if (row.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
+    if (row.status !== 'pending-review')
+      throw new BotDraftError('DRAFT_NOT_PENDING');
+    if (
+      parsed.draftRevision !== row.draftRevision ||
+      parsed.proposedHash !== row.proposedHash ||
+      parsed.operation !== row.operation
+    ) {
+      throw new BotDraftError('DRAFT_CHANGED');
+    }
+
+    const definition = parsed.definition;
+    if (definition.scope === 'user' && definition.memory === 'workspace') {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'User bots require private memory.',
+        {
+          field: 'memory',
+        },
+      );
+    }
+
+    const targetBot = await this.verifyAcceptTarget(row, definition, now);
+    const requiredConfirmations = targetBot
+      ? mapUpdateConfirmations(definition, targetBot)
+      : mapCreateConfirmations(definition);
+    const missing = requiredConfirmations.filter(
+      (kind) => parsed.confirmations[kind] !== true,
+    );
+    if (missing.length > 0) {
+      throw new BotDraftError('CONFIRMATION_REQUIRED', undefined, {
+        confirmations: missing,
+      });
+    }
+
+    this.assertWorkspaceOpenForAccept(definition, row.workspaceRoot, viewer);
+    const targetScope: BotScope =
+      definition.scope === 'workspace' && row.workspaceRoot !== null
+        ? { kind: 'workspace', workspaceRoot: row.workspaceRoot }
+        : { kind: 'user' };
+    await verifyAcceptCatalog(this.deps.bots, targetScope, definition);
+    this.assertWorkspaceOpenForAccept(definition, row.workspaceRoot, viewer);
+
+    const duplicate = await checkBotDuplicateName(
+      this.deps.bots,
+      normalizeBotName(definition.name),
+      row.workspaceRoot,
+      row.targetBotId,
+    );
+    if (!duplicate.available) {
+      throw new BotDraftError('DUPLICATE_NAME', undefined, { field: 'name' });
+    }
+
+    const claim = this.deps.newId();
+    const claimed = runDraftRepo(() =>
+      this.deps.repository.claimAccept(
+        row.draftId,
+        row.draftRevision,
+        row.proposedHash,
+        claim,
+        now,
+      ),
+    );
+    if (!claimed) {
+      const fresh = runDraftRepo(() => this.deps.repository.get(row.draftId));
+      if (fresh?.status === 'expired') throw new BotDraftError('DRAFT_EXPIRED');
+      if (
+        fresh &&
+        (fresh.draftRevision !== row.draftRevision ||
+          fresh.proposedHash !== row.proposedHash)
+      ) {
+        throw new BotDraftError('DRAFT_CHANGED');
+      }
+      throw new BotDraftError('DRAFT_NOT_PENDING');
+    }
+
+    return this.commitClaimedAccept(row, parsed, targetBot, claim);
+  }
+
+  private async verifyAcceptTarget(
+    row: BotDraftRow,
+    definition: BotDraftInput,
+    now: number,
+  ): Promise<BotRecord | null> {
+    if (row.operation !== 'update') return null;
+    const targetBot = row.targetBotId
+      ? await this.deps.bots.get(row.targetBotId)
+      : null;
+    if (!targetBot || targetBot.archivedAt !== null) {
+      runDraftRepo(() =>
+        this.deps.repository.setStatus(
+          row.draftId,
+          ['pending-review'],
+          'expired',
+          {
+            updatedAt: now,
+          },
+        ),
+      );
+      throw new BotDraftError('DRAFT_EXPIRED');
+    }
+    if (definition.scope !== targetBot.scope.kind) {
+      throw new BotDraftError(
+        'INVALID_PARAMS',
+        'Bot scope cannot be changed.',
+        {
+          field: 'scope',
+        },
+      );
+    }
+    if (row.baseRevision !== null && targetBot.revision !== row.baseRevision) {
+      throw new BotDraftError('REVISION_CONFLICT');
+    }
+    return targetBot;
+  }
+
+  private assertWorkspaceOpenForAccept(
+    definition: BotDraftInput,
+    workspaceRoot: string | null,
+    viewer: BotDraftViewer,
+  ): void {
+    if (
+      (definition.scope === 'workspace' || definition.memory === 'workspace') &&
+      (workspaceRoot === null || !viewer.workspaceRoots.includes(workspaceRoot))
+    ) {
+      throw new BotDraftError('WORKSPACE_CHANGED');
+    }
+  }
+
+  private async commitClaimedAccept(
+    row: BotDraftRow,
+    parsed: BotDraftAcceptParams,
+    targetBot: BotRecord | null,
+    claim: string,
+  ): Promise<BotDraftAcceptResult> {
+    const editable = toBotEditable(
+      parsed.definition,
+      row.workspaceRoot,
+      targetBot?.avatar,
+    );
+    const acceptedHash = computeBotDraftHash({
+      operation: row.operation,
+      targetBotId: row.targetBotId,
+      baseRevision: row.baseRevision,
+      workspaceRoot: row.workspaceRoot,
+      rationale: row.rationale,
+      proposed: parsed.definition,
+    });
+    const editedByUser = acceptedHash !== row.proposedHash;
+
+    try {
+      let result: BotDraftAcceptResult;
+      if (parsed.operation === 'create') {
+        const created = await this.deps.bots.create({
+          definition: editable,
+          enabled: parsed.enableAfterCreate,
+          origin: {
+            kind: 'agent-draft',
+            draftId: row.draftId,
+            surface: row.surface,
+            inactiveTriggerNotes: [...parsed.definition.triggerNotes],
+          },
+        });
+        result = {
+          status: 'created',
+          botId: created.id,
+          revision: created.revision,
+          enabled: created.enabled,
+          replayed: false,
+        };
+      } else {
+        if (row.targetBotId === null || row.baseRevision === null) {
+          throw new BotDraftError('DRAFT_CHANGED');
+        }
+        const updated = await this.deps.bots.update({
+          id: row.targetBotId,
+          expectedRevision: row.baseRevision,
+          definition: editable,
+        });
+        result = {
+          status: 'updated',
+          botId: updated.id,
+          revision: updated.revision,
+          enabled: updated.enabled,
+          replayed: false,
+        };
+      }
+      runDraftRepo(() =>
+        this.deps.repository.completeAccept(
+          row.draftId,
+          claim,
+          result.status,
+          JSON.stringify(result),
+          editedByUser,
+          parsed.definition.name,
+          this.deps.now(),
+        ),
+      );
+      return result;
+    } catch (error: unknown) {
+      try {
+        this.deps.repository.releaseAccept(row.draftId, claim);
+      } catch (releaseError: unknown) {
+        this.deps.logger?.warn('Failed to release bot draft accept claim.', {
+          draftId: row.draftId,
+          error:
+            releaseError instanceof Error ? releaseError.name : 'UnknownError',
+        });
+      }
+      throw error;
+    }
+  }
+
+  private async recoverStaleClaims(now: number): Promise<void> {
+    const staleRows = runDraftRepo(() =>
+      this.deps.repository.listStaleAccepting(now - STALE_ACCEPT_CLAIM_MS),
+    );
+    for (const stale of staleRows) {
+      const claim = stale.acceptClaim;
+      if (!claim) continue;
+      const existingBot = await this.deps.bots.findByOriginDraft(stale.draftId);
+      if (existingBot) {
+        const result: BotDraftAcceptResult = {
+          status: stale.operation === 'update' ? 'updated' : 'created',
+          botId: existingBot.id,
+          revision: existingBot.revision,
+          enabled: existingBot.enabled,
+          replayed: false,
+        };
+        const proposed = parseProposedDraft(stale);
+        runDraftRepo(() =>
+          this.deps.repository.completeAccept(
+            stale.draftId,
+            claim,
+            result.status,
+            JSON.stringify(result),
+            stale.editedByUser,
+            stale.finalName ?? proposed.name,
+            now,
+          ),
+        );
+      } else {
+        runDraftRepo(() =>
+          this.deps.repository.releaseAccept(stale.draftId, claim),
+        );
+      }
+    }
+  }
+}
