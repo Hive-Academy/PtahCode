@@ -1174,6 +1174,10 @@ describe('SettingsComponent security copy', () => {
     expect(
       warning?.classList.contains('[@container(min-width:640px)]:hidden'),
     ).toBe(true);
+    // A compact detail view hides the layout's nav footer even in a wide container.
+    expect(
+      warning?.classList.contains("[[data-compact-detail='true']_&]:!block"),
+    ).toBe(true);
     expect(warning?.hasAttribute('data-testid')).toBe(false);
     expect(warning?.querySelector('code')?.textContent?.trim()).toBe(
       '192.168.1.50:8000',

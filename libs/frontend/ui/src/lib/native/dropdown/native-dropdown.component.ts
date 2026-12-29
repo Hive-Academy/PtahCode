@@ -45,6 +45,7 @@ import {
   viewChild,
   ElementRef,
   inject,
+  computed,
   effect,
   OnDestroy,
   signal,
@@ -94,9 +95,7 @@ export const DROPDOWN_POSITION_TIMEOUT_MS = 1000;
         <!-- Floating content - starts hidden until positioned -->
         <div
           #floatingRef
-          [cdkTrapFocus]="
-            compact() && hasBackdrop() && panelRole() !== 'listbox'
-          "
+          [cdkTrapFocus]="movesFocusIntoPanel()"
           class="dropdown-panel surface-3 z-50 rounded-xl p-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
           style="visibility: hidden;"
           [attr.role]="panelRole()"
@@ -234,6 +233,23 @@ export class NativeDropdownComponent implements OnDestroy {
   readonly panelRole = input<'listbox' | null>('listbox');
 
   /**
+   * Whether a compact open moves focus into the panel and traps it there.
+   * Pass false when the trigger keeps the keyboard and drives the panel through
+   * `aria-activedescendant` (a combobox-style filter).
+   * @default true
+   */
+  readonly focusPanelOnCompact = input<boolean>(true);
+
+  /** Compact, modal-like panel that takes the focus from the trigger. */
+  protected readonly movesFocusIntoPanel = computed(
+    () =>
+      this.compact() &&
+      this.hasBackdrop() &&
+      this.panelRole() !== 'listbox' &&
+      this.focusPanelOnCompact(),
+  );
+
+  /**
    * Emitted when dropdown opens and is positioned.
    */
   readonly opened = output<void>();
@@ -320,11 +336,7 @@ export class NativeDropdownComponent implements OnDestroy {
       // under the trigger without flip or shift.
       this.revealUnderTrigger(floating, trigger);
     }
-    if (
-      this.compact() &&
-      this.hasBackdrop() &&
-      this.panelRole() !== 'listbox'
-    ) {
+    if (this.movesFocusIntoPanel()) {
       floating.focus({ preventScroll: true });
     }
     this.opened.emit();

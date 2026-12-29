@@ -46,4 +46,3 @@ I reviewed the Git snapshot, original review and fix report. Against `origin/mai
 I traced initialization, reactive reloads, draft cancellation, save feedback, Undo and delegated writes. The setup, memory and main-tier operations at `providers-commit.service.ts:222-227,340-347,489-509` use shared methods. I found no further reachable host-only method or refused preference key in the reviewed flows. Only `canvas.maxRunningSessions` passes `remote-param-rules.ts:92-106`. I found no successful remote escalation. The stale-row case concerns dispatch.
 
 Static review only. No tests, builds, rendered UI checks or branch changes were performed. Both UI skills were available in the pinned snapshot.
-

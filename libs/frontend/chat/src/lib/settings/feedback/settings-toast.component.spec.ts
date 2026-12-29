@@ -652,6 +652,22 @@ describe('SettingsToastComponent', () => {
       );
     });
 
+    it('compact short landscape beats the max-w-lg beside placement and reserves body space', () => {
+      const compact = TOAST_PLACEMENT_STYLES.slice(
+        TOAST_PLACEMENT_STYLES.indexOf('@media (max-width: 639.98px)'),
+      );
+      // Same specificity as the 51rem beside rule, later in the sheet: it wins at 844x390.
+      expect(compact).toContain(
+        'body:has(.ptah-drawer-panel.max-w-lg) .ptah-settings-toast-region,\n    body:has(.ptah-drawer-panel) .ptah-settings-toast-region,\n    .ptah-settings-toast-region {\n      left: 8px;',
+      );
+      expect(compact).toContain(
+        'body:has(.ptah-drawer-panel.max-w-lg) .ptah-settings-toast-region,\n    body:has(.ptah-drawer-panel) .ptah-settings-toast-region {\n      bottom: calc(',
+      );
+      expect(compact).toContain(
+        "body:has(.ptah-settings-toast-region) .ptah-drawer-panel [data-testid='native-drawer-body']",
+      );
+    });
+
     it('narrow window: lifts above the footer, caps the message and reserves drawer scroll space', () => {
       const all = rules();
       const lift = all.find(
@@ -672,9 +688,11 @@ describe('SettingsToastComponent', () => {
       const reserves = all.filter((r) =>
         r.selector.includes("[data-testid='native-drawer-body']"),
       );
+      // The third rule sits in the compact media block, which this simple parser reads as unconditioned.
       expect(reserves.map((r) => r.media)).toEqual([
         'width < 51rem',
         'width < 61rem',
+        null,
       ]);
       for (const r of reserves)
         expect(r.body).toContain(

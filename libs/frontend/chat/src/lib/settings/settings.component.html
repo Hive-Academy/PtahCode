@@ -82,11 +82,12 @@
       </button>
     </span>
     <!-- The layout hides [nav-footer] below its 640px split: a custom endpoint keeps a compact warning here.
-         It has no test id (custom-provider-security-copy stays unique). The wrapper owns the hide rule. -->
+         It has no test id (custom-provider-security-copy stays unique). The wrapper owns the hide rule. In a compact
+         detail view (short landscape included) the layout hides the nav footer, so the warning stays visible. -->
     @if (authState.isCustomProviderSelected()) {
       <div
         header-band
-        class="[@container(min-width:640px)]:hidden"
+        class="[@container(min-width:640px)]:hidden [[data-compact-detail='true']_&]:!block"
         data-narrow-endpoint-warning
       >
         <div

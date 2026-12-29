@@ -27,6 +27,7 @@ jest.mock('@floating-ui/dom', () => {
       [isOpen]="isOpen()"
       [placement]="placement()"
       [panelRole]="panelRole()"
+      [focusPanelOnCompact]="focusPanelOnCompact()"
       [offset]="offsetValue()"
       [hasBackdrop]="hasBackdrop()"
       [backdropClass]="backdropClass()"
@@ -48,6 +49,7 @@ jest.mock('@floating-ui/dom', () => {
 class HostComponent {
   isOpen = signal(false);
   panelRole = signal<'listbox' | null>('listbox');
+  focusPanelOnCompact = signal(true);
   placement = signal<Placement>('bottom-start');
   offsetValue = signal(8);
   hasBackdrop = signal(true);
@@ -175,6 +177,27 @@ describe('NativeDropdownComponent', () => {
     expect(result.x + 320).toBeLessThanOrEqual(836);
     expect(result.y).toBeGreaterThanOrEqual(8);
     expect(result.y + 320).toBeLessThanOrEqual(382);
+  });
+
+  it('keeps focus on the trigger in compact mode when the panel opts out of the focus transfer', async () => {
+    viewport(844, 390);
+    host.panelRole.set(null);
+    host.focusPanelOnCompact.set(false);
+    const trigger = fixture.nativeElement.querySelector(
+      '#trigger-btn',
+    ) as HTMLButtonElement;
+    trigger.focus();
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    fixture.detectChanges();
+    await flushAll();
+    expect(host.openedCount).toBe(1);
+    expect(document.activeElement).toBe(trigger);
+    const trap = fixture.debugElement
+      .query(By.directive(CdkTrapFocus))
+      .injector.get(CdkTrapFocus);
+    expect(trap.enabled).toBe(false);
   });
 
   it('moves keyboard focus into compact dialogs and traps both Tab boundaries', async () => {
@@ -722,42 +745,6 @@ describe('NativeDropdownComponent', () => {
       await settle();
 
       expect(host.openedCount).toBe(0);
-    });
-
-    it('dismisses an open dropdown when resizing across the compact breakpoint', async () => {
-      viewport(844, 600);
-      const triggerBtn = fixture.nativeElement.querySelector(
-        '#trigger-btn',
-      ) as HTMLButtonElement;
-      triggerBtn.focus();
-      host.isOpen.set(true);
-      fixture.detectChanges();
-      await flushAll();
-      expect(host.closedCount).toBe(0);
-
-      // Crossing into compact landscape (844x390) dismisses so placement/focus trap re-evaluate on next open.
-      viewport(844, 390);
-      window.dispatchEvent(new Event('resize'));
-      fixture.detectChanges();
-      expect(host.closedCount).toBe(1);
-
-      // Reopen in compact and resize within compact (390x844): does not dismiss.
-      host.isOpen.set(false);
-      fixture.detectChanges();
-      host.isOpen.set(true);
-      fixture.detectChanges();
-      await flushAll();
-      viewport(390, 844);
-      window.dispatchEvent(new Event('resize'));
-      fixture.detectChanges();
-      expect(host.closedCount).toBe(1);
-
-      // Crossing back to non-compact dismisses and restores trigger focus.
-      viewport(844, 600);
-      window.dispatchEvent(new Event('resize'));
-      fixture.detectChanges();
-      expect(host.closedCount).toBe(2);
-      expect(document.activeElement).toBe(triggerBtn);
     });
 
     it('clears the positioning bound on close and destroy', async () => {

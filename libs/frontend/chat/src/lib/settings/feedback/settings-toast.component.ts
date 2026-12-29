@@ -65,6 +65,7 @@ export const TOAST_PLACEMENT_STYLES = `
     }
   }
   @media (max-width: 639.98px), (max-height: 499.98px) and (max-width: 1023.98px) {
+    body:has(.ptah-drawer-panel.max-w-lg) .ptah-settings-toast-region,
     body:has(.ptah-drawer-panel) .ptah-settings-toast-region,
     .ptah-settings-toast-region {
       left: 8px;
@@ -73,8 +74,12 @@ export const TOAST_PLACEMENT_STYLES = `
       width: calc(100vw - 16px);
       max-width: calc(100vw - 16px);
     }
+    body:has(.ptah-drawer-panel.max-w-lg) .ptah-settings-toast-region,
     body:has(.ptah-drawer-panel) .ptah-settings-toast-region {
       bottom: calc(var(--ptah-space-12) * 2 + var(--ptah-space-4) + env(safe-area-inset-bottom));
+    }
+    body:has(.ptah-settings-toast-region) .ptah-drawer-panel [data-testid='native-drawer-body'] {
+      padding-bottom: calc(var(--ptah-space-12) * 3);
     }
   }
 `;
