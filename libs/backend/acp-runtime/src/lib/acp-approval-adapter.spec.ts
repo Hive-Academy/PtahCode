@@ -419,4 +419,79 @@ describe('acp approval adapter', () => {
     });
     expect(JSON.stringify(approval)).not.toContain('SECRET42');
   });
+
+  describe('Grok use_tool permission requests', () => {
+    /** The shape of Grok's request in grok-p2-permission-allow-once.ndjson. */
+    const grokCall = (
+      toolName: string,
+      toolInput: Record<string, unknown>,
+    ) => ({
+      kind: 'other',
+      title: toolName,
+      rawInput: {
+        variant: 'UseTool',
+        tool_name: toolName,
+        tool_input: toolInput,
+      },
+      _meta: { 'x.ai/tool': { name: 'use_tool', kind: 'use_tool' } },
+    });
+
+    it.each([
+      [
+        'ptah__ptah_desktop_type_text',
+        { text: 'SECRET42' },
+        { text: '[redacted]' },
+      ],
+      [
+        'ptah__ptah_desktop_press_keys',
+        { keys: ['Control', 'SECRET42'] },
+        { keys: '[redacted]' },
+      ],
+    ])('masks the typed input of %s', (toolName, toolInput, masked) => {
+      const call = grokCall(toolName, toolInput);
+      const calls = createAcpDesktopCallIdentities();
+      calls.observePermission({ toolCall: { toolCallId: 'c', ...call } });
+      for (const identity of [calls.identityOf('c'), undefined]) {
+        const approval = approvalOf(call, identity);
+        expect(approval).toEqual({
+          requestId: 'r',
+          toolCallId: 'c',
+          title: toolName,
+          kind: 'other',
+          input: masked,
+          desktopToolName: `mcp__ptah__${toolName.slice('ptah__'.length)}`,
+        });
+        expect(JSON.stringify(approval)).not.toContain('SECRET42');
+      }
+    });
+
+    it('masks a sparse request of a call that the first use_tool frame named', () => {
+      const calls = createAcpDesktopCallIdentities();
+      calls.observe('c', {
+        title: 'use_tool',
+        input: {
+          tool_name: 'ptah__ptah_desktop_type_text',
+          tool_input: { text: 'SECRET42' },
+        },
+      });
+      const call = {
+        kind: 'other',
+        rawInput: { tool_input: { text: 'SECRET42' } },
+      };
+      calls.observePermission({ toolCall: { toolCallId: 'c', ...call } });
+      const approval = approvalOf(call, calls.identityOf('c'));
+      expect(approval).toMatchObject({
+        input: { text: '[redacted]' },
+        desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+      });
+      expect(JSON.stringify(approval)).not.toContain('SECRET42');
+    });
+
+    it('keeps the input of another Ptah tool', () => {
+      const call = grokCall('ptah__ptah_agent_report', { message: 'hello' });
+      const approval = approvalOf(call);
+      expect(approval.input).toEqual(call.rawInput);
+      expect(approval.desktopToolName).toBeUndefined();
+    });
+  });
 });

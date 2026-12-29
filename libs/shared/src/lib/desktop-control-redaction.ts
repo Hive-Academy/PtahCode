@@ -2,8 +2,15 @@ import { antigravityMcpToolName } from './tool-guidance/tool-call-classify';
 
 export const DESKTOP_REDACTED_TEXT = '[redacted]';
 
+/**
+ * Ptah's server in front of a tool name; `ptah__` is Grok's `use_tool` form.
+ * The `ptah_lane` forms match the server names that ACP titles accept.
+ */
 const KNOWN_SERVER_PREFIXES = [
   'mcp__ptah__',
+  'mcp__ptah_lane__',
+  'ptah__',
+  'ptah_lane__',
   'ptah/',
   'ptah.',
   'ptah:',
@@ -162,7 +169,7 @@ const PRESS_KEYS_ALLOWED_KEYS: ReadonlySet<string> = new Set(['keys']);
 /**
  * Redacts sensitive typed text and key presses for `ptah_desktop_type_text`
  * and `ptah_desktop_press_keys` (normalizing separators and known `ptah`
- * server prefixes: `mcp__ptah__`, `ptah/`, `ptah.`, `ptah:`).
+ * server prefixes: `mcp__ptah__`, `ptah__`, `ptah/`, `ptah.`, `ptah:`).
  *
  * - For `ptah_desktop_type_text`, replaces `text` (any defined value) with
  *   `DESKTOP_REDACTED_TEXT`.
@@ -264,9 +271,13 @@ export function redactDesktopToolInput(
   }
 }
 
-/** Every spelling of Ptah's own server in front of a tool name, repeats included. */
+/**
+ * Every spelling of Ptah's own server in front of a tool name, repeats
+ * included: `mcp__ptah__`, `mcp_ptah_` (agy), `ptah__` (Grok `use_tool`),
+ * `ptah/`, `ptah.`, `ptah:`, each also with `ptah_lane`.
+ */
 const ACP_PTAH_PREFIXES =
-  /^(?:mcp__ptah(?:_lane)?__|mcp_ptah(?:_lane)?_(?=ptah_)|ptah(?:_lane)?[/.:])+/i;
+  /^(?:mcp__ptah(?:_lane)?__|mcp_ptah(?:_lane)?_(?=ptah_)|ptah(?:_lane)?(?:[/.:]|__))+/i;
 /** The title of a tool agy loaded up front and calls directly. */
 const AGY_DIRECT_TITLE_RE = /^Run\s+(mcp_\S+)$/i;
 const ACP_TRUSTED_SERVER_RE = /^ptah(?:_lane)?$/i;
@@ -289,7 +300,7 @@ function decodeAcpJson(value: unknown): unknown {
   return decoded;
 }
 
-/** Extracts an object `Arguments` payload from an ACP MCP wrapper envelope. */
+/** Extracts an object `Arguments` or `tool_input` payload from an ACP MCP wrapper. */
 export function extractAcpMcpArguments(
   value: unknown,
 ): Record<string, unknown> | undefined {
@@ -340,11 +351,16 @@ function qualifiedAcpTools({ title, name }: AcpToolLabels): string[] {
   return tools;
 }
 
+/** Wrapper fields that name the called tool; `tool_name` is Grok's `use_tool`. */
+const WRAPPER_TOOL_KEYS = ['ToolName', 'toolName', 'tool_name', 'tool'];
+/** Wrapper fields that carry the called tool's arguments. */
+const WRAPPER_ARGUMENT_KEYS = ['Arguments', 'arguments', 'tool_input'];
+
 /** The desktop secret tool that wrapper arguments name, trusted or not. */
 function desktopToolInArguments(
   input: Record<string, unknown>,
 ): string | undefined {
-  for (const key of ['ToolName', 'toolName', 'tool']) {
+  for (const key of WRAPPER_TOOL_KEYS) {
     const secretTool = canonicalAcpSecretTool(input[key]);
     if (secretTool) return secretTool;
   }
@@ -354,7 +370,8 @@ function desktopToolInArguments(
 /**
  * Whether arguments may name the tool of the call. An ordinary tool may take
  * `tool` and `arguments` itself, so this needs a wrapper label, Ptah's server,
- * or a `ToolName` (`toolName`) with `Arguments` (`arguments`).
+ * or a `ToolName` (`toolName`, `tool_name`) with `Arguments` (`arguments`,
+ * `tool_input`).
  */
 function hasAcpWrapperEvidence(
   { title, name }: AcpToolLabels,
@@ -363,8 +380,10 @@ function hasAcpWrapperEvidence(
   return (
     namesPtahServer(input) === true ||
     [title, name].some((label) => ACP_WRAPPER_LABEL_RE.test(label ?? '')) ||
-    (['ToolName', 'toolName'].some((key) => input[key] !== undefined) &&
-      ['Arguments', 'arguments'].some((key) => input[key] !== undefined))
+    (['ToolName', 'toolName', 'tool_name'].some(
+      (key) => input[key] !== undefined,
+    ) &&
+      WRAPPER_ARGUMENT_KEYS.some((key) => input[key] !== undefined))
   );
 }
 
@@ -372,9 +391,9 @@ function hasAcpWrapperEvidence(
  * What one ACP frame says about the identity of its tool call:
  * - `desktopTool`: the desktop secret tool (`mcp__ptah__ptah_desktop_*`) that
  *   a fixed label (`name`, `title`, `presentationToolName`) or wrapper
- *   arguments (`ServerName`/`ToolName`, also as JSON text) name. Its typed
- *   fields are masked. Arguments count only on a wrapper and never when they
- *   name another server.
+ *   arguments (`ServerName`/`ToolName`/`tool_name`, also as JSON text) name.
+ *   Its typed fields are masked. Arguments count only on a wrapper and never
+ *   when they name another server.
  * - `foreignTool`: a fixed `mcp_<server>_<tool>` label of another tool. It
  *   names the operation to show and never removes a mask.
  *
@@ -447,8 +466,9 @@ export function resolveAcpDesktopSecretTool(
 
 /**
  * Redacts an ACP desktop secret tool payload, decoding JSON text and
- * unwrapping `Arguments` envelopes when present, and falling back to safe
- * redaction for any malformed or non-object value.
+ * unwrapping `Arguments` (`arguments`, Grok's `tool_input`) envelopes when
+ * present, and falling back to safe redaction for any malformed or
+ * non-object value.
  */
 export function redactAcpDesktopInput(
   toolName: string,
@@ -458,7 +478,10 @@ export function redactAcpDesktopInput(
   try {
     payload = decodeAcpJson(input);
     if (isPlainObject(payload)) {
-      const rawArgs = payload['Arguments'] ?? payload['arguments'];
+      const record = payload;
+      const rawArgs = WRAPPER_ARGUMENT_KEYS.map((key) => record[key]).find(
+        (value) => value !== undefined && value !== null,
+      );
       payload = extractAcpMcpArguments(rawArgs) ?? payload;
     }
   } catch {

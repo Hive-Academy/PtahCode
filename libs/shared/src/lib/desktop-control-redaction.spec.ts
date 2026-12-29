@@ -521,6 +521,104 @@ describe('redactDesktopToolInput', () => {
   });
 });
 
+describe('Grok use_tool calls', () => {
+  const desktop = 'mcp__ptah__ptah_desktop_type_text';
+  const keysTool = 'mcp__ptah__ptah_desktop_press_keys';
+
+  it.each([
+    'ptah__ptah_desktop_type_text',
+    'ptah__ptah_desktop_press_keys',
+    'ptah_lane__ptah_desktop_type_text',
+    'mcp__ptah_lane__ptah_desktop_press_keys',
+  ])('recognises the Ptah server prefix of %s', (toolName) => {
+    expect(isDesktopSecretTool(toolName)).toBe(true);
+    expect(isDesktopControlToolName(toolName)).toBe(true);
+  });
+
+  it('keeps names that only look like the ptah__ prefix unmasked', () => {
+    const input = { text: SENTINEL };
+    for (const toolName of [
+      'ptah__ptah_agent_list',
+      'ptah__ptah__ptah_desktop_type_text',
+      'ptah___ptah_desktop_type_text',
+      'ptah__desktop_type_text',
+      'other__ptah_desktop_type_text',
+    ]) {
+      expect(isDesktopSecretTool(toolName)).toBe(false);
+      expect(redactDesktopToolInput(toolName, input)).toBe(input);
+    }
+  });
+
+  it.each([
+    ['ptah__ptah_desktop_type_text', desktop],
+    ['ptah_lane__ptah_desktop_type_text', desktop],
+    ['PTAH__ptah_desktop_press_keys', keysTool],
+  ])('names the desktop tool from the ACP title %s', (title, expected) => {
+    expect(acpDesktopFrameEvidence({ title })).toEqual({
+      desktopTool: expected,
+    });
+  });
+
+  it('names the desktop tool from tool_name on the first use_tool frame', () => {
+    const input = {
+      tool_name: 'ptah__ptah_desktop_type_text',
+      tool_input: { text: SENTINEL },
+    };
+    for (const sent of [input, JSON.stringify(input)]) {
+      expect(
+        acpDesktopFrameEvidence({ title: 'use_tool', input: sent }),
+      ).toEqual({ desktopTool: desktop });
+      expect(redactAcpDesktopInput(desktop, sent)).toEqual({
+        text: DESKTOP_REDACTED_TEXT,
+      });
+    }
+  });
+
+  it('treats tool_name with tool_input as wrapper evidence without a wrapper label', () => {
+    const input = {
+      variant: 'UseTool',
+      tool_name: 'ptah__ptah_desktop_press_keys',
+      tool_input: { keys: ['Enter', SENTINEL] },
+    };
+    expect(acpDesktopFrameEvidence({ title: 'Calling tool', input })).toEqual({
+      desktopTool: keysTool,
+    });
+    expect(redactAcpDesktopInput(keysTool, input)).toEqual({
+      keys: DESKTOP_REDACTED_TEXT,
+    });
+    expect(
+      redactAcpDesktopInput(keysTool, {
+        ...input,
+        tool_input: { keys: ['Enter'] },
+      }),
+    ).toEqual({ keys: ['Enter'] });
+  });
+
+  it('masks a tool_input that is not an object', () => {
+    const output = redactAcpDesktopInput(desktop, {
+      tool_name: 'ptah__ptah_desktop_type_text',
+      tool_input: SENTINEL,
+    });
+    expect(JSON.stringify(output)).not.toContain(SENTINEL);
+  });
+
+  it('gives no desktop evidence for a use_tool call of another tool', () => {
+    for (const toolName of [
+      'ptah__ptah_agent_list',
+      'ptah__ptah_agent_report',
+    ]) {
+      const input = { tool_name: toolName, tool_input: { message: SENTINEL } };
+      expect(acpDesktopFrameEvidence({ title: 'use_tool', input })).toEqual({});
+      expect(
+        acpDesktopFrameEvidence({
+          title: toolName,
+          input: { variant: 'UseTool', ...input },
+        }),
+      ).toEqual({});
+    }
+  });
+});
+
 describe('redactDesktopToolInput with keys that cannot be listed', () => {
   const unlistable = (
     target: Record<string, unknown>,
