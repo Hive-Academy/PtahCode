@@ -20,6 +20,7 @@ import {
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import type {
   AIMessageOptions,
+  PermissionLevel,
   QueuedFollowUpSnapshot,
   QueuedFollowUpStateChange,
   SessionId,
@@ -47,7 +48,22 @@ type ResolvedListener = Parameters<
   SessionIdResolvedCallbackRegistry['register']
 >[0];
 
-function makeHarness(opts: { busy?: boolean } = {}) {
+function makeHarness(
+  opts: {
+    busy?: boolean;
+    permissionLevel?: PermissionLevel;
+    globalLevel?: PermissionLevel;
+  } = {},
+) {
+  // The global (autopilot) level a query without a level starts at.
+  let globalLevel: PermissionLevel = opts.globalLevel ?? 'yolo';
+  const endListeners: Array<
+    (event: {
+      sessionId: string;
+      cause: string;
+      workspaceRoot?: string;
+    }) => void
+  > = [];
   const logger = createMockLogger();
   const resolvedListeners: ResolvedListener[] = [];
   const resolvedEvents = {
@@ -78,6 +94,7 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     turnInFlight: boolean;
     messageQueue: unknown[];
     config?: { systemPrompt?: string };
+    permissionLevel?: PermissionLevel;
   } = {
     tabId: TAB,
     realSessionId: SESSION,
@@ -86,14 +103,22 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     rootSessionState: opts.busy ? 'running' : 'idle',
     turnInFlight: opts.busy === true,
     messageQueue: [],
+    ...(opts.permissionLevel ? { permissionLevel: opts.permissionLevel } : {}),
   };
+  // The interrupt deregisters the record, as the real teardown does; the
+  // replacement query registers a new one.
+  let registered = true;
   const adapter = {
     startChatSession: jest.fn(async (config: { systemPrompt?: string }) => {
       record.config = config;
       return {};
     }),
     resumeSession: jest.fn(
-      async (_sessionId: SessionId, config: { systemPrompt?: string }) => {
+      async (
+        _sessionId: SessionId,
+        config: { systemPrompt?: string; permissionLevel?: PermissionLevel },
+      ) => {
+        registered = true;
         record.config = config;
         return {};
       },
@@ -115,7 +140,9 @@ function makeHarness(opts: { busy?: boolean } = {}) {
         onFollowUp?.({ sessionId, clientMessageId, state: 'queued' });
       },
     ),
-    interruptSession: jest.fn().mockResolvedValue(undefined),
+    interruptSession: jest.fn(async () => {
+      registered = false;
+    }),
     onQueuedFollowUpState: (next: typeof onFollowUp) => {
       onFollowUp = next;
       return () => undefined;
@@ -135,7 +162,8 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     ),
   };
   const lifecycle = {
-    find: (id: string) => (id === SESSION || id === TAB ? record : undefined),
+    find: (id: string) =>
+      registered && (id === SESSION || id === TAB) ? record : undefined,
     hasLiveClientMessage: () => false,
     holdPendingAdmission: jest.fn(),
     releasePendingAdmission: jest.fn(),
@@ -202,6 +230,7 @@ function makeHarness(opts: { busy?: boolean } = {}) {
         id === SESSION
           ? { workspaceId: WORKSPACE, workingDirectory: WORKSPACE }
           : null,
+      saveResumeState: jest.fn().mockResolvedValue(undefined),
     } as never,
     workspace as never,
     {
@@ -242,7 +271,12 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
     new SessionMcpStatusRegistry(),
     { register: () => () => undefined } as never,
-    { register: () => () => undefined } as never,
+    {
+      register: (listener: (typeof endListeners)[number]) => {
+        endListeners.push(listener);
+        return () => undefined;
+      },
+    } as never,
     undefined,
     undefined,
     undefined,
@@ -265,6 +299,9 @@ function makeHarness(opts: { busy?: boolean } = {}) {
     undefined,
     undefined,
     delegateFirst,
+    undefined,
+    undefined,
+    { getPermissionLevel: () => globalLevel },
   );
 
   let edits = 0;
@@ -280,6 +317,17 @@ function makeHarness(opts: { busy?: boolean } = {}) {
   return {
     service,
     adapter,
+    record,
+    deregister: () => {
+      registered = false;
+    },
+    setGlobalLevel: (level: PermissionLevel) => {
+      globalLevel = level;
+    },
+    endSession: (sessionId: string) =>
+      endListeners.forEach((listener) =>
+        listener({ sessionId, cause: 'stream-exit', workspaceRoot: WORKSPACE }),
+      ),
     followUpQueue,
     delegateFirst,
     begin,
@@ -1035,5 +1083,244 @@ describe('ChatSessionService and delegate-first', () => {
     expect(childResume.isChildSession).toBe(true);
     expect(childResume.delegateFirst).toBe('delegate-first');
     expect(h.delegateFirst.isActive({ sessionId: SESSION })).toBe(true);
+  });
+
+  describe('the permission level of a restarted idle live query', () => {
+    type Cause = 'delegate-first' | 'session role' | 'question cards';
+    const causeParams: Record<Cause, object> = {
+      'delegate-first': {
+        delegateFirst: 'delegate-first',
+        systemPrompt: 'delegate rules',
+      },
+      'session role': { sessionRole: 'command-center' },
+      'question cards': { questionCards: 'page' },
+    };
+
+    /**
+     * Restarts a live chat through `cause` and returns the level the
+     * replacement query was resumed with. `chat:continue` carries no level:
+     * without one, the adapter seeds the global default (the
+     * `permissionHandler.getPermissionLevel()` fallback of the executor).
+     */
+    async function restartedLevel(
+      level: PermissionLevel,
+      cause: Cause,
+      extra: {
+        toggleTo?: PermissionLevel;
+        callerLevel?: PermissionLevel;
+        globalLevel?: PermissionLevel;
+      } = {},
+    ): Promise<PermissionLevel | undefined> {
+      const h = makeHarness({
+        permissionLevel: level,
+        globalLevel: extra.globalLevel,
+      });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+      });
+      h.resolve(TAB, SESSION);
+      // A mid-session toggle writes the live record, as
+      // SessionControlService.setSessionPermissionLevel does.
+      if (extra.toggleTo) h.record.permissionLevel = extra.toggleTo;
+      await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        ...causeParams[cause],
+        ...(extra.callerLevel ? { permissionLevel: extra.callerLevel } : {}),
+      } as Parameters<ChatSessionService['continueSession']>[0]);
+      expect(h.adapter.interruptSession).toHaveBeenCalledWith(
+        SESSION,
+        'stream-exit',
+      );
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+      return h.adapter.resumeSession.mock.calls[0]?.[1]?.permissionLevel;
+    }
+
+    it.each<[PermissionLevel, Cause]>([
+      ['ask', 'delegate-first'],
+      ['plan', 'delegate-first'],
+      ['ask', 'session role'],
+      ['plan', 'question cards'],
+    ])(
+      'keeps the %s level of the chat over the global default for a %s restart',
+      async (level, cause) => {
+        expect(await restartedLevel(level, cause)).toBe(level);
+      },
+    );
+
+    it('keeps the own yolo level of a full-auto chat, not a stricter global default', async () => {
+      // The restart must not change the level the user runs the chat at.
+      expect(
+        await restartedLevel('yolo', 'delegate-first', { globalLevel: 'ask' }),
+      ).toBe('yolo');
+    });
+
+    it('uses a level the user set between the two messages', async () => {
+      expect(
+        await restartedLevel('ask', 'delegate-first', { toggleTo: 'plan' }),
+      ).toBe('plan');
+    });
+
+    it.each<[PermissionLevel, PermissionLevel, PermissionLevel]>([
+      ['plan', 'yolo', 'plan'],
+      ['ask', 'auto-edit', 'ask'],
+      ['yolo', 'ask', 'ask'],
+    ])(
+      'a %s chat with a caller level %s resumes at the stricter %s',
+      async (level, callerLevel, expected) => {
+        expect(
+          await restartedLevel(level, 'question cards', { callerLevel }),
+        ).toBe(expected);
+      },
+    );
+
+    const delegateTurn = {
+      tabId: TAB,
+      sessionId: SESSION,
+      prompt: 'next',
+      delegateFirst: 'delegate-first',
+      systemPrompt: 'delegate rules',
+    } as const;
+
+    async function liveChat(
+      level: PermissionLevel,
+      globalLevel?: PermissionLevel,
+    ): Promise<Harness> {
+      const h = makeHarness({ permissionLevel: level, globalLevel });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+      });
+      h.resolve(TAB, SESSION);
+      return h;
+    }
+
+    const resumedLevels = (h: Harness) =>
+      h.adapter.resumeSession.mock.calls.map(
+        (call) => call[1]?.permissionLevel,
+      );
+
+    it('keeps the level for the retry after the replacement resume failed', async () => {
+      const h = await liveChat('ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      expect((await h.service.continueSession(delegateTurn)).success).toBe(
+        false,
+      );
+      // The old query is gone and no replacement registered.
+      h.adapter.isSessionActive.mockReturnValue(false);
+      expect(
+        (await h.service.continueSession({ ...delegateTurn, prompt: 'retry' }))
+          .success,
+      ).toBe(true);
+      expect(resumedLevels(h)).toEqual(['ask', 'ask']);
+    });
+
+    it('clears the kept level once a resume succeeded', async () => {
+      const h = await liveChat('ask');
+      await h.service.continueSession(delegateTurn);
+      h.deregister();
+      h.adapter.isSessionActive.mockReturnValue(false);
+      await h.service.continueSession({ ...delegateTurn, prompt: 'later' });
+      // A dead-record resume keeps today's behaviour once nothing is kept.
+      expect(resumedLevels(h)).toEqual(['ask', undefined]);
+    });
+
+    it('keeps a stricter level the user set while the old query was ending', async () => {
+      const h = await liveChat('ask');
+      h.adapter.interruptSession.mockImplementationOnce(async () => {
+        h.record.permissionLevel = 'plan';
+        h.deregister();
+      });
+      await h.service.continueSession(delegateTurn);
+      expect(resumedLevels(h)).toEqual(['plan']);
+    });
+
+    it('does not loosen the early level when the old record is lowered while it ends', async () => {
+      const h = await liveChat('plan');
+      h.adapter.interruptSession.mockImplementationOnce(async () => {
+        h.record.permissionLevel = 'yolo';
+        h.deregister();
+      });
+      await h.service.continueSession(delegateTurn);
+      expect(resumedLevels(h)).toEqual(['plan']);
+    });
+
+    it('takes a stricter global level the user chose while the old query ended', async () => {
+      const h = await liveChat('ask', 'yolo');
+      h.adapter.interruptSession.mockImplementationOnce(async () => {
+        h.deregister();
+        // config:autopilot-toggle with no live record sets the global level.
+        h.setGlobalLevel('plan');
+      });
+      await h.service.continueSession(delegateTurn);
+      expect(resumedLevels(h)).toEqual(['plan']);
+    });
+
+    it('takes a stricter global level chosen between a failed resume and its retry', async () => {
+      const h = await liveChat('ask', 'yolo');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      h.setGlobalLevel('plan');
+      await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+      expect(resumedLevels(h)).toEqual(['ask', 'plan']);
+    });
+
+    it('keeps the level for a retry from another tab after the first tab closed', async () => {
+      const h = await liveChat('ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      await h.service.noteTabClosed({ tabId: TAB, sessionId: SESSION });
+      await h.service.continueSession({
+        ...delegateTurn,
+        tabId: NEW_TAB,
+        prompt: 'retry',
+      });
+      expect(resumedLevels(h)).toEqual(['ask', 'ask']);
+    });
+
+    it('clears the kept level when the session ends', async () => {
+      const h = await liveChat('ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      h.endSession(SESSION);
+      await h.service.continueSession({ ...delegateTurn, prompt: 'later' });
+      expect(resumedLevels(h)).toEqual(['ask', undefined]);
+    });
+
+    it('reads the level of a Claude session when the routing adapter knows none', async () => {
+      const h = makeHarness({ permissionLevel: 'plan' });
+      Object.assign(h.adapter, { getPermissionLevel: () => undefined });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+      });
+      h.resolve(TAB, SESSION);
+      await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        delegateFirst: 'delegate-first',
+        systemPrompt: 'delegate rules',
+      });
+      expect(h.adapter.resumeSession.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({ permissionLevel: 'plan' }),
+      );
+    });
   });
 });

@@ -85,7 +85,9 @@ import {
   type SessionMcpStatusCallbackRegistry,
   type SessionBudgetService,
   type SessionIdResolvedCallbackRegistry,
+  type SdkPermissionHandler,
   SessionAdmissionRefusedError,
+  narrowerChildLevel,
 } from '@ptah-extension/agent-sdk';
 import {
   CODEX_RESUME_PROFILE_CHANGED_MESSAGE,
@@ -446,6 +448,21 @@ function isAntigravitySlashInput(text: string): boolean {
 }
 
 /**
+ * The strictest of the given levels (plan > ask > auto-edit > yolo); a
+ * missing level is ignored. A restarted live query starts at the level it ran
+ * at, narrowed by a level the caller gives, so a caller can only make it
+ * stricter. The adapter still narrows the result by a restored child limit.
+ */
+function stricterPermissionLevel(
+  ...levels: readonly (PermissionLevel | undefined)[]
+): PermissionLevel | undefined {
+  return levels.reduce<PermissionLevel | undefined>(
+    (stricter, level) => narrowerChildLevel(stricter, level),
+    undefined,
+  );
+}
+
+/**
  * One host deadline for a whole renderer-awaited RPC that may run a named
  * account admission (`chat:start`, `chat:continue` auto-resume, `chat:resume`
  * activate), taken at handler entry so the preparation before admission (MCP
@@ -607,6 +624,20 @@ export class ChatSessionService {
   // Stream exit drops live enforcement evidence, but the open tab can still
   // receive an automatic delivery or watchdog recovery for the same session.
   private recoveryRoles?: Map<string, { tabId: string; role: ChatSessionRole }>;
+
+  // The level of a live query that a restart interrupted, with the global
+  // level when the restart began. It is kept until a resume of the session
+  // succeeds or the session ends, so a failed replacement resume does not let
+  // the retry start at the global default. A tab close keeps it: another tab
+  // can still show the session.
+  private restartLevels?: Map<
+    string,
+    {
+      tabId: string;
+      level: PermissionLevel;
+      globalAtRestart: PermissionLevel | undefined;
+    }
+  >;
 
   private recordQueryRole(
     sessionId: string,
@@ -915,6 +946,11 @@ export class ChatSessionService {
       isOptional: true,
     })
     private readonly botSessionAssociation?: IBotSessionAssociation,
+    @inject(SDK_TOKENS.SDK_PERMISSION_HANDLER, { isOptional: true })
+    private readonly globalPermissions?: Pick<
+      SdkPermissionHandler,
+      'getPermissionLevel'
+    >,
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
@@ -1217,6 +1253,7 @@ export class ChatSessionService {
           }
         }
         this.appliedRoles.delete(sessionId);
+        this.restartLevels?.delete(sessionId);
         if (cause === 'stream-exit' && pendingContinuation) {
           this.scheduleContinuationRecovery(
             sessionId,
@@ -3103,15 +3140,50 @@ export class ChatSessionService {
     }
   }
 
+  /**
+   * Applies, immediately before a resume, the level changes the user made
+   * since a restart began: a toggle of the old record while it ended, and a
+   * new global level once no record was left to toggle. An unchanged global
+   * level is not applied, so a yolo chat with a stricter default stays yolo.
+   * Each change can only make the level stricter.
+   */
+  private withRestartChanges(
+    config: AgentSessionResumeConfig,
+    restartLevel: PermissionLevel | undefined,
+    oldRecordLevel: PermissionLevel | undefined,
+    globalAtRestart: PermissionLevel | undefined,
+  ): AgentSessionResumeConfig {
+    if (!restartLevel) return config;
+    const globalNow = this.globalPermissions?.getPermissionLevel();
+    const level = stricterPermissionLevel(
+      restartLevel,
+      oldRecordLevel,
+      globalAtRestart !== undefined && globalNow !== globalAtRestart
+        ? globalNow
+        : undefined,
+    );
+    return level === restartLevel
+      ? config
+      : { ...config, permissionLevel: level };
+  }
+
+  /**
+   * The level the live query of a session runs at now. Mid-session toggles
+   * write it to the query record, so it carries the latest user change. The
+   * routing adapter answers only for native and provider sessions, so a
+   * Claude SDK session falls through to its lifecycle record.
+   */
   private getLiveSessionPermissionLevel(
     sessionId: SessionId,
-  ): string | undefined {
+  ): PermissionLevel | undefined {
     const adapterWithGetter = this.sdkAdapter as {
-      getPermissionLevel?: (id: string) => string | undefined;
+      getPermissionLevel?: (id: string) => PermissionLevel | undefined;
     };
-    if (typeof adapterWithGetter.getPermissionLevel === 'function') {
-      return adapterWithGetter.getPermissionLevel(sessionId);
-    }
+    const adapterLevel =
+      typeof adapterWithGetter.getPermissionLevel === 'function'
+        ? adapterWithGetter.getPermissionLevel(sessionId)
+        : undefined;
+    if (adapterLevel) return adapterLevel;
     return typeof this.handoffLifecycle?.find === 'function'
       ? this.handoffLifecycle.find(sessionId)?.permissionLevel
       : undefined;
@@ -5814,6 +5886,25 @@ export class ChatSessionService {
     ) {
       return { justResumed: false };
     }
+    // A live restart replaces a query the user is still in. Read its level
+    // before the interrupt drops the record: `chat:continue` carries no level,
+    // so the replacement would otherwise start at the global default and lose
+    // a stricter level of this chat. The record is kept so a toggle during the
+    // teardown is read again below. A level kept by an earlier restart whose
+    // resume failed still applies. A dead record otherwise keeps today's resume.
+    const liveRecord = live
+      ? this.handoffLifecycle?.find(sessionId)
+      : undefined;
+    const kept = this.restartLevels?.get(sessionId);
+    // A global level the user changes after this point is a newer choice.
+    const globalAtRestart = live
+      ? this.globalPermissions?.getPermissionLevel()
+      : kept?.globalAtRestart;
+    let restartLevel = stricterPermissionLevel(
+      live ? this.getLiveSessionPermissionLevel(sessionId) : undefined,
+      kept?.level,
+      params.permissionLevel,
+    );
     // Registered but with no attached stream: the record is a corpse whose
     // consumer already exited. Continuing into it would silently queue the
     // message against a dead query, so tear it down first and fall through to
@@ -5840,7 +5931,20 @@ export class ChatSessionService {
       try {
         await this.sdkAdapter.interruptSession(sessionId, 'stream-exit');
         // The old query has ended. Recovery must honor the switch even if resume fails.
-        if (live) this.recordRecoveryRole(sessionId, tabId, params.sessionRole);
+        if (live) {
+          this.recordRecoveryRole(sessionId, tabId, params.sessionRole);
+          restartLevel = stricterPermissionLevel(
+            restartLevel,
+            liveRecord?.permissionLevel,
+          );
+          if (restartLevel) {
+            (this.restartLevels ??= new Map()).set(sessionId, {
+              tabId,
+              level: restartLevel,
+              globalAtRestart,
+            });
+          }
+        }
       } catch (cleanupError) {
         if (live) throw cleanupError;
         this.logger.warn(
@@ -6039,9 +6143,7 @@ export class ChatSessionService {
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
         ...(params.botId ? { botId: params.botId } : {}),
-        ...(params.permissionLevel
-          ? { permissionLevel: params.permissionLevel }
-          : {}),
+        ...(restartLevel ? { permissionLevel: restartLevel } : {}),
         ...(knownSessionChild ? { knownSessionChild: true } : {}),
         ...(execution.runtime === 'claude-sdk'
           ? {
@@ -6124,11 +6226,17 @@ export class ChatSessionService {
       try {
         if (execution.runtime !== 'claude-sdk')
           options.beforeNativeDispatch?.();
+        const levelled = this.withRestartChanges(
+          resumeConfig,
+          restartLevel,
+          liveRecord?.permissionLevel,
+          globalAtRestart,
+        );
         stream = await this.sdkAdapter.resumeSession(
           sessionId,
           execution.runtime !== 'claude-sdk'
-            ? { ...resumeConfig, pluginConfigAncestorRoots: undefined }
-            : resumeConfig,
+            ? { ...levelled, pluginConfigAncestorRoots: undefined }
+            : levelled,
         );
         if (params.botId !== undefined) {
           const streamMeta = stream as typeof stream & {
@@ -6141,6 +6249,8 @@ export class ChatSessionService {
             : (streamMeta.createdSessionToken ?? null);
         }
         if (execution.runtime !== 'claude-sdk') options.onNativeAccepted?.();
+        // The new query carries the kept level now.
+        this.restartLevels?.delete(sessionId);
         this.recordQueryRole(
           sessionId,
           tabId,

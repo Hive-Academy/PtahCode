@@ -2173,12 +2173,12 @@ export class SessionQueryExecutor {
       // Evidence for a cancellation Ptah did not cause (phantom "doesn't want
       // to take this action"). A named account's stderr is never kept: it can
       // carry account details.
-      // Explicit opt-in from the desktop main chat; the other checks are a
-      // second line of defence for a caller that sets it by mistake.
-      rec.redeliversContinuation =
-        continuationRedelivery === true &&
-        !named &&
-        permissionLevel === undefined;
+      // Explicit opt-in from the desktop main chat; the named check is a
+      // second line of defence for a caller that sets it by mistake. An
+      // explicit level does not opt out: a restarted main chat passes its own
+      // level, and the teardown redelivers only while that level equals the
+      // global one the redelivery resume starts at.
+      rec.redeliversContinuation = continuationRedelivery === true && !named;
       if (!named) {
         const stderr = sdkOptions.stderr;
         sdkOptions.stderr = (data: string) => {

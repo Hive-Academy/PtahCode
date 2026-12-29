@@ -739,6 +739,9 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'ChatSessionService.withActivationGate' },
   'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › update:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },
+  // Keeps the level of a restarted query until its resume succeeds.
+  'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › set:dynamic':
+    { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },
   'chat/session/history-block-owners.ts › selectDeliveredBlockOwners › set:dynamic':
     { count: 2, nonRpcCaller: 'selectDeliveredBlockOwners' },
   'chat/session/session-driver-lock-coordinator.ts › SessionDriverLockCoordinator.constructor › set:dynamic':

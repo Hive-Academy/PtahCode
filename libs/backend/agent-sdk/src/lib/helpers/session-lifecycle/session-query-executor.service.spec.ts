@@ -24,7 +24,6 @@ import 'reflect-metadata';
 import type { FirstCallMetrics } from '@ptah-extension/platform-core';
 import { emptySections } from './first-call-metrics';
 
-
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   AISessionConfig,
@@ -101,8 +100,15 @@ import type {
   ContextUsageReading,
   IContextUsagePort,
 } from '../compaction/context-usage.port';
-import type { CanUseTool, Options, SDKMessage } from '../../types/sdk-types/claude-sdk.types';
-import { NO_ACTIVITY_TIMEOUT_MS, ProviderTurnEndError } from '../no-activity-watchdog';
+import type {
+  CanUseTool,
+  Options,
+  SDKMessage,
+} from '../../types/sdk-types/claude-sdk.types';
+import {
+  NO_ACTIVITY_TIMEOUT_MS,
+  ProviderTurnEndError,
+} from '../no-activity-watchdog';
 import { SessionRegistry } from './session-registry.service';
 import { SessionStreamPump } from './session-stream-pump.service';
 import { FALSE_CANCELLATION_CONTINUATION } from './false-cancellation-guard';
@@ -239,13 +245,19 @@ function makeHarness(
   } as unknown as SdkQueryOptionsBuilder;
 
   const messageFactory = {
-    createUserMessage: jest.fn(async ({ content, origin, sessionId }: Parameters<SdkMessageFactory['createUserMessage']>[0]) => ({
-      type: 'user',
-      session_id: String(sessionId),
-      message: { role: 'user', content },
-      parent_tool_use_id: null,
-      origin,
-    })),
+    createUserMessage: jest.fn(
+      async ({
+        content,
+        origin,
+        sessionId,
+      }: Parameters<SdkMessageFactory['createUserMessage']>[0]) => ({
+        type: 'user',
+        session_id: String(sessionId),
+        message: { role: 'user', content },
+        parent_tool_use_id: null,
+        origin,
+      }),
+    ),
   } as unknown as SdkMessageFactory;
   const streamPump = new SessionStreamPump(logger, registry, messageFactory);
 
@@ -273,7 +285,9 @@ function makeHarness(
     null,
     null,
     undefined,
-    compaction.recordFirstCall ? { recordFirstCall: compaction.recordFirstCall } : null,
+    compaction.recordFirstCall
+      ? { recordFirstCall: compaction.recordFirstCall }
+      : null,
   );
 
   return {
@@ -296,7 +310,9 @@ describe('hosted Claude runtime cancellation', () => {
   const assistant = {
     type: 'assistant',
     session_id,
-    message: { content: [{ type: 'tool_use', id: toolUseId, name: 'Read', input: {} }] },
+    message: {
+      content: [{ type: 'tool_use', id: toolUseId, name: 'Read', input: {} }],
+    },
   } as SDKMessage;
   const cancellation = {
     type: 'user',
@@ -304,15 +320,21 @@ describe('hosted Claude runtime cancellation', () => {
     parent_tool_use_id: null,
     message: {
       role: 'user',
-      content: [{
-        type: 'tool_result',
-        tool_use_id: toolUseId,
-        is_error: true,
-        content: "The user doesn't want to take this action right now. STOP.",
-      }],
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: toolUseId,
+          is_error: true,
+          content: "The user doesn't want to take this action right now. STOP.",
+        },
+      ],
     },
   } as SDKMessage;
-  const result = { type: 'result', subtype: 'success', session_id } as SDKMessage;
+  const result = {
+    type: 'result',
+    subtype: 'success',
+    session_id,
+  } as SDKMessage;
 
   it('waits for the root result through SDK-native tool activity and a child result', async () => {
     const h = makeHarness('ask');
@@ -325,7 +347,10 @@ describe('hosted Claude runtime cancellation', () => {
 
     const settled = jest.fn();
     const quiet = whenRootQuiet(record, record.token).then(settled);
-    await run.onMessage({ ...result, parent_tool_use_id: toolUseId } as SDKMessage);
+    await run.onMessage({
+      ...result,
+      parent_tool_use_id: toolUseId,
+    } as SDKMessage);
     expect(isRootBusy(record)).toBe(true);
     expect(settled).not.toHaveBeenCalled();
     await run.onMessage(result);
@@ -334,31 +359,40 @@ describe('hosted Claude runtime cancellation', () => {
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['idle', 'retirement'] as const)('wakes a state-based root waiter on %s', async (boundary) => {
-    const h = makeHarness('ask');
-    const run = await h.executor.executeQuery(makeConfig(tab));
-    const record = h.registry.find(tab);
-    if (!record) throw new Error('Expected a session record');
-    const state = {
-      type: 'system', subtype: 'session_state_changed', session_id,
-      uuid: '11111111-1111-1111-1111-111111111111',
-    } as const;
-    await run.onMessage({ ...state, state: 'requires_action' } as SDKMessage);
-    expect(isRootBusy(record)).toBe(true);
-    const settled = jest.fn();
-    const quiet = whenRootQuiet(record, record.token).then(settled);
-    await run.onMessage({ ...state, state: 'idle', parent_tool_use_id: toolUseId } as SDKMessage);
-    expect(isRootBusy(record)).toBe(true);
-    expect(settled).not.toHaveBeenCalled();
-    if (boundary === 'idle') {
-      await run.onMessage({ ...state, state: 'idle' } as SDKMessage);
-      expect(isRootBusy(record)).toBe(false);
-    } else {
-      h.registry.remove(record);
-    }
-    await quiet;
-    expect(settled).toHaveBeenCalledTimes(1);
-  });
+  it.each(['idle', 'retirement'] as const)(
+    'wakes a state-based root waiter on %s',
+    async (boundary) => {
+      const h = makeHarness('ask');
+      const run = await h.executor.executeQuery(makeConfig(tab));
+      const record = h.registry.find(tab);
+      if (!record) throw new Error('Expected a session record');
+      const state = {
+        type: 'system',
+        subtype: 'session_state_changed',
+        session_id,
+        uuid: '11111111-1111-1111-1111-111111111111',
+      } as const;
+      await run.onMessage({ ...state, state: 'requires_action' } as SDKMessage);
+      expect(isRootBusy(record)).toBe(true);
+      const settled = jest.fn();
+      const quiet = whenRootQuiet(record, record.token).then(settled);
+      await run.onMessage({
+        ...state,
+        state: 'idle',
+        parent_tool_use_id: toolUseId,
+      } as SDKMessage);
+      expect(isRootBusy(record)).toBe(true);
+      expect(settled).not.toHaveBeenCalled();
+      if (boundary === 'idle') {
+        await run.onMessage({ ...state, state: 'idle' } as SDKMessage);
+        expect(isRootBusy(record)).toBe(false);
+      } else {
+        h.registry.remove(record);
+      }
+      await quiet;
+      expect(settled).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('treats an authoritative root idle as quiet even when no root result arrived', async () => {
     const h = makeHarness('ask');
@@ -366,7 +400,9 @@ describe('hosted Claude runtime cancellation', () => {
     const record = h.registry.find(tab);
     if (!record) throw new Error('Expected a session record');
     const state = {
-      type: 'system', subtype: 'session_state_changed', session_id,
+      type: 'system',
+      subtype: 'session_state_changed',
+      session_id,
       uuid: '22222222-2222-2222-2222-222222222222',
     } as const;
     await run.onMessage({ ...state, state: 'running' } as SDKMessage);
@@ -390,19 +426,29 @@ describe('hosted Claude runtime cancellation', () => {
     const rec = h.registry.find(tab);
     if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
     const state = {
-      type: 'system', subtype: 'session_state_changed', session_id,
+      type: 'system',
+      subtype: 'session_state_changed',
+      session_id,
       uuid: '33333333-3333-3333-3333-333333333333',
     } as const;
 
-    const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
+    const userMessageStream = h.streamPump.createUserMessageStream(
+      tab,
+      run.abortController,
+    );
+    const input = userMessageStream[Symbol.asyncIterator]();
     await h.streamPump.sendMessage(tab, 'First turn');
     await input.next();
     rec.currentTurnUserMessageUuid = 'interrupted-uuid';
     await run.onMessage({ ...state, state: 'running' } as SDKMessage);
     await run.onMessage(assistant);
     const control = new SessionControl(
-      makeLogger(), h.registry, {} as ISdkPermissionHandler,
-      {} as SubagentRegistryService, {} as IModelResolver, {} as SessionEndCallbackRegistry,
+      makeLogger(),
+      h.registry,
+      {} as ISdkPermissionHandler,
+      {} as SubagentRegistryService,
+      {} as IModelResolver,
+      {} as SessionEndCallbackRegistry,
     );
     await expect(control.interruptCurrentTurn(tab)).resolves.toBe(true);
     expect(rec.nativeTurnActive).toBe(true);
@@ -419,10 +465,19 @@ describe('hosted Claude runtime cancellation', () => {
     await h.streamPump.sendMessage(tab, 'Follow-up turn');
     await input.next();
     rec.currentTurnUserMessageUuid = 'follow-up-uuid';
-    await run.onMessage({ ...result, user_message_uuid: 'interrupted-uuid' } as SDKMessage);
-    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
-      classification: 'stale-turn', tabId: tab, turnSequence: 1, operationId: expect.any(String),
-    }));
+    await run.onMessage({
+      ...result,
+      user_message_uuid: 'interrupted-uuid',
+    } as SDKMessage);
+    expect(logger.info).toHaveBeenCalledWith(
+      '[SessionLifecycle] Cancellation result classified',
+      expect.objectContaining({
+        classification: 'stale-turn',
+        tabId: tab,
+        turnSequence: 1,
+        operationId: expect.any(String),
+      }),
+    );
     await input.return?.();
   });
 
@@ -435,13 +490,21 @@ describe('hosted Claude runtime cancellation', () => {
       const rec = h.registry.find(tab);
       if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
 
-      const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
+      const userMessageStream = h.streamPump.createUserMessageStream(
+        tab,
+        run.abortController,
+      );
+      const input = userMessageStream[Symbol.asyncIterator]();
       await h.streamPump.sendMessage(tab, 'First turn');
       await input.next();
       rec.currentTurnUserMessageUuid = 'interrupted-uuid';
       const control = new SessionControl(
-        makeLogger(), h.registry, {} as ISdkPermissionHandler,
-        {} as SubagentRegistryService, {} as IModelResolver, {} as SessionEndCallbackRegistry,
+        makeLogger(),
+        h.registry,
+        {} as ISdkPermissionHandler,
+        {} as SubagentRegistryService,
+        {} as IModelResolver,
+        {} as SessionEndCallbackRegistry,
       );
       await expect(control.interruptCurrentTurn(tab)).resolves.toBe(true);
 
@@ -451,41 +514,67 @@ describe('hosted Claude runtime cancellation', () => {
       await run.onMessage(assistant);
       await run.onMessage(cancellation);
       if (lateResult) {
-        await run.onMessage({ ...result, user_message_uuid: 'interrupted-uuid' } as SDKMessage);
+        await run.onMessage({
+          ...result,
+          user_message_uuid: 'interrupted-uuid',
+        } as SDKMessage);
         expect(rec.messageQueue).toHaveLength(0);
-        expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
-          classification: 'stale-turn', tabId: tab, turnSequence: 1, operationId: expect.any(String),
-        }));
+        expect(logger.info).toHaveBeenCalledWith(
+          '[SessionLifecycle] Cancellation result classified',
+          expect.objectContaining({
+            classification: 'stale-turn',
+            tabId: tab,
+            turnSequence: 1,
+            operationId: expect.any(String),
+          }),
+        );
       }
-      await run.onMessage({ ...result, user_message_uuid: 'follow-up-uuid' } as SDKMessage);
+      await run.onMessage({
+        ...result,
+        user_message_uuid: 'follow-up-uuid',
+      } as SDKMessage);
       expect(rec.messageQueue).toHaveLength(1);
-      expect(rec.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(true);
+      expect(rec.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(
+        true,
+      );
       await input.return?.();
     },
   );
 
   it.each([
     { kind: 'native', authEnvOverride: {} },
-    { kind: 'proxy', authEnvOverride: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:418' } },
-  ] as const)('recovers with standard settings tiers on a $kind route', async ({ kind, authEnvOverride }) => {
-    const h = makeHarness('ask');
-    const run = await h.executor.executeQuery(makeConfig(tab, { authEnvOverride }));
-    if (!run.onMessage) throw new Error('Expected a hosted stream');
-    expect(run.capacityRoute?.kind).toBe(kind);
-    expect(h.queryRunner.invokeWithLoadedQuery).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({
-        settingSources: ['project', 'local'],
-        env: authEnvOverride,
-      }),
-    );
+    {
+      kind: 'proxy',
+      authEnvOverride: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:418' },
+    },
+  ] as const)(
+    'recovers with standard settings tiers on a $kind route',
+    async ({ kind, authEnvOverride }) => {
+      const h = makeHarness('ask');
+      const run = await h.executor.executeQuery(
+        makeConfig(tab, { authEnvOverride }),
+      );
+      if (!run.onMessage) throw new Error('Expected a hosted stream');
+      expect(run.capacityRoute?.kind).toBe(kind);
+      expect(h.queryRunner.invokeWithLoadedQuery).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({
+          settingSources: ['project', 'local'],
+          env: authEnvOverride,
+        }),
+      );
 
-    await run.onMessage(cancellation);
-    await run.onMessage(result);
-    expect(h.registry.find(tab)?.messageQueue).toHaveLength(1);
-    expect(h.registry.find(tab)?.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(true);
-  });
+      await run.onMessage(cancellation);
+      await run.onMessage(result);
+      expect(h.registry.find(tab)?.messageQueue).toHaveLength(1);
+      expect(
+        h.registry
+          .find(tab)
+          ?.messageQueue[0]?.automaticContinuation?.isCurrent(),
+      ).toBe(true);
+    },
+  );
 
   it('records a PreToolUse policy answer without logging hook input or its reason', async () => {
     const logger = makeLogger();
@@ -496,54 +585,96 @@ describe('hosted Claude runtime cancellation', () => {
         permissionDecisionReason: 'private-hook-reason',
       },
     } as const;
-    const h = makeHarness('ask', {}, {
-      logger,
-      hooks: { PreToolUse: [{ hooks: [async () => denial] }] },
-    });
+    const h = makeHarness(
+      'ask',
+      {},
+      {
+        logger,
+        hooks: { PreToolUse: [{ hooks: [async () => denial] }] },
+      },
+    );
     const run = await h.executor.executeQuery(makeConfig(tab));
-    const hook = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock.calls[0]?.[2]?.hooks?.PreToolUse?.[0]?.hooks[0];
+    const hook = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock
+      .calls[0]?.[2]?.hooks?.PreToolUse?.[0]?.hooks[0];
     if (!hook) throw new Error('Expected hosted permission hook');
     await run.onMessage?.(assistant);
-    await expect(hook({
-      hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: toolUseId,
-      tool_input: { command: 'private-hook-input' }, session_id, transcript_path: '', cwd: '',
-    }, toolUseId, { signal: run.abortController.signal })).resolves.toBe(denial);
-    expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
-      sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
-      toolUseIds: [toolUseId], operationId: expect.any(String), disposition: 'policy-deny', origin: 'pre-tool-use',
-      callback: 'pre-tool-use', elapsedMs: expect.any(Number),
-    });
-    expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toMatch(/private-hook-input|private-hook-reason/);
+    await expect(
+      hook(
+        {
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Bash',
+          tool_use_id: toolUseId,
+          tool_input: { command: 'private-hook-input' },
+          session_id,
+          transcript_path: '',
+          cwd: '',
+        },
+        toolUseId,
+        { signal: run.abortController.signal },
+      ),
+    ).resolves.toBe(denial);
+    expect(logger.debug).toHaveBeenCalledWith(
+      '[SessionLifecycle] Permission callback disposition',
+      {
+        sessionId: session_id,
+        tabId: tab,
+        turnId: expect.any(String),
+        turnSequence: 0,
+        toolUseIds: [toolUseId],
+        operationId: expect.any(String),
+        disposition: 'policy-deny',
+        origin: 'pre-tool-use',
+        callback: 'pre-tool-use',
+        elapsedMs: expect.any(Number),
+      },
+    );
+    expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toMatch(
+      /private-hook-input|private-hook-reason/,
+    );
   });
 
   it.each([
     ['the main chat opt-in', { continuationRedelivery: true }, true],
     ['no opt-in (Ptah CLI, Apps, surface, other hosts)', {}, false],
-    ['an opt-in with a caller-supplied level', { continuationRedelivery: true, permissionLevel: 'yolo' as const }, false],
-  ])('marks continuation redelivery for %s', async (_name, overrides, expected) => {
-    const h = makeHarness('ask');
-    await h.executor.executeQuery(makeConfig(tab, overrides));
-    expect(h.registry.find(tab)?.redeliversContinuation).toBe(expected);
-  });
+    // A restarted main chat passes its own level. The teardown still
+    // redelivers only when that level equals the global one.
+    [
+      'an opt-in with a caller-supplied level',
+      { continuationRedelivery: true, permissionLevel: 'plan' as const },
+      true,
+    ],
+  ])(
+    'marks continuation redelivery for %s',
+    async (_name, overrides, expected) => {
+      const h = makeHarness('ask');
+      await h.executor.executeQuery(makeConfig(tab, overrides));
+      expect(h.registry.find(tab)?.redeliversContinuation).toBe(expected);
+    },
+  );
 
   it('keeps CLI stderr as cancellation evidence and still forwards it to the builder handler', async () => {
     const logger = makeLogger();
     const stderr = jest.fn();
     const h = makeHarness('ask', {}, { logger, stderr });
     const run = await h.executor.executeQuery(makeConfig(tab));
-    const options = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock.calls[0]?.[2];
-    if (!options?.stderr || !run.onMessage) throw new Error('Expected a hosted stream with stderr');
+    const options = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock
+      .calls[0]?.[2];
+    if (!options?.stderr || !run.onMessage)
+      throw new Error('Expected a hosted stream with stderr');
     expect(options.debugFile).toBeUndefined();
     options.stderr('[WARN] control request timed out\n');
     expect(stderr).toHaveBeenCalledWith('[WARN] control request timed out\n');
     await run.onMessage(assistant);
     await run.onMessage(cancellation);
     await run.onMessage(result);
-    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
-      classification: 'ambiguous',
-      callbacks: [{ toolUseId, reachedCallback: false }],
-      cliStderrTail: ['[WARN] control request timed out'],
-    }));
+    expect(logger.info).toHaveBeenCalledWith(
+      '[SessionLifecycle] Cancellation result classified',
+      expect.objectContaining({
+        classification: 'ambiguous',
+        callbacks: [{ toolUseId, reachedCallback: false }],
+        cliStderrTail: ['[WARN] control request timed out'],
+      }),
+    );
   });
 
   it.each([
@@ -572,31 +703,61 @@ describe('hosted Claude runtime cancellation', () => {
     'handles %s through the hosted stream and input queue',
     async (scenario, recovers, permissionDisposition, permissionOrigin) => {
       const logger = makeLogger();
-      const h = makeHarness('ask', {}, {
-        logger,
-        canUseTool: async (toolName) => {
-          if (scenario === 'permission failure') throw new Error('Permission gate failed');
-          if (scenario === 'permission signal aborted') return { behavior: 'allow' };
-          if (scenario === 'user hard deny') return { behavior: 'deny', message: 'private-denial-reason', interrupt: true };
-          if (scenario === 'user deny with message') return {
-            behavior: 'deny',
-            message: `Permission denied by user for tool "${toolName}". The user reviewed this tool call and explicitly chose to deny it. User's message: "private-denial-reason".`,
-            interrupt: false,
-          };
-          if (scenario === 'host permission timeout') return {
-            behavior: 'deny', message: buildHostPermissionDenyMessage(toolName, 'host-timeout'), interrupt: false,
-          };
-          if (scenario === 'permission host origin') return {
-            behavior: 'deny', message: 'private-denial-reason', origin: 'host-delivery-failed',
-          };
-          if (scenario === 'stop during permission') return {
-            behavior: 'deny', message: buildHostPermissionDenyMessage(toolName, 'host-teardown'),
-            origin: 'host-teardown',
-          };
-          if (scenario === 'AskUserQuestion aborted') return { behavior: 'deny', message: 'Question request was aborted' };
-          return { behavior: 'deny', message: 'private-denial-reason' };
+      const h = makeHarness(
+        'ask',
+        {},
+        {
+          logger,
+          canUseTool: async (toolName) => {
+            if (scenario === 'permission failure')
+              throw new Error('Permission gate failed');
+            if (scenario === 'permission signal aborted')
+              return { behavior: 'allow' };
+            if (scenario === 'user hard deny')
+              return {
+                behavior: 'deny',
+                message: 'private-denial-reason',
+                interrupt: true,
+              };
+            if (scenario === 'user deny with message')
+              return {
+                behavior: 'deny',
+                message: `Permission denied by user for tool "${toolName}". The user reviewed this tool call and explicitly chose to deny it. User's message: "private-denial-reason".`,
+                interrupt: false,
+              };
+            if (scenario === 'host permission timeout')
+              return {
+                behavior: 'deny',
+                message: buildHostPermissionDenyMessage(
+                  toolName,
+                  'host-timeout',
+                ),
+                interrupt: false,
+              };
+            if (scenario === 'permission host origin')
+              return {
+                behavior: 'deny',
+                message: 'private-denial-reason',
+                origin: 'host-delivery-failed',
+              };
+            if (scenario === 'stop during permission')
+              return {
+                behavior: 'deny',
+                message: buildHostPermissionDenyMessage(
+                  toolName,
+                  'host-teardown',
+                ),
+                origin: 'host-teardown',
+              };
+            if (scenario === 'AskUserQuestion aborted')
+              return {
+                behavior: 'deny',
+                message: 'Question request was aborted',
+              };
+            return { behavior: 'deny', message: 'private-denial-reason' };
+          },
         },
-      });
+      );
       const run = await h.executor.executeQuery(makeConfig(tab));
       const rec = h.registry.find(tab);
       if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
@@ -604,54 +765,109 @@ describe('hosted Claude runtime cancellation', () => {
       if (scenario === 'human turn') {
         h.registry.falseCancellation.recordHostTurn(rec, 'human');
       } else {
-        await run.onMessage({ type: 'system', subtype: 'task_notification', session_id } as SDKMessage);
+        await run.onMessage({
+          type: 'system',
+          subtype: 'task_notification',
+          session_id,
+        } as SDKMessage);
       }
       await run.onMessage(assistant);
       if (permissionDisposition) {
-        const options = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock.calls[0]?.[2];
-        if (!options?.canUseTool) throw new Error('Expected hosted permission handling');
-        const permission = options.canUseTool(scenario === 'AskUserQuestion aborted' ? 'AskUserQuestion' : 'Read', { command: 'private-tool-input' }, {
-          signal: scenario === 'permission signal aborted' ? AbortSignal.abort() : run.abortController.signal,
-          toolUseID: toolUseId,
-          requestId: 'test',
-        });
+        const options = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock
+          .calls[0]?.[2];
+        if (!options?.canUseTool)
+          throw new Error('Expected hosted permission handling');
+        const permission = options.canUseTool(
+          scenario === 'AskUserQuestion aborted' ? 'AskUserQuestion' : 'Read',
+          { command: 'private-tool-input' },
+          {
+            signal:
+              scenario === 'permission signal aborted'
+                ? AbortSignal.abort()
+                : run.abortController.signal,
+            toolUseID: toolUseId,
+            requestId: 'test',
+          },
+        );
         if (scenario === 'permission failure') {
           await expect(permission).rejects.toThrow('Permission gate failed');
         } else if (scenario === 'stop during permission') {
-          h.registry.recordAbort(rec, 'control.interrupt-current-turn', 'user-stop');
+          h.registry.recordAbort(
+            rec,
+            'control.interrupt-current-turn',
+            'user-stop',
+          );
           await expect(permission).resolves.toMatchObject({
             behavior: 'deny',
-            message: 'Ptah closed the permission request because the turn was stopped.',
+            message:
+              'Ptah closed the permission request because the turn was stopped.',
           });
         } else {
           await expect(permission).resolves.toMatchObject({
-            behavior: scenario === 'permission signal aborted' ? 'allow' : 'deny',
+            behavior:
+              scenario === 'permission signal aborted' ? 'allow' : 'deny',
           });
         }
-        expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
-          sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
-          toolUseIds: [toolUseId], operationId: 'test', disposition: permissionDisposition, origin: permissionOrigin,
-          callback: 'can-use-tool', elapsedMs: expect.any(Number),
-        });
-      }
-      if (scenario === 'host interrupt' || scenario === 'user stop' || scenario === 'send now' ||
-          scenario === 'parent steer' || scenario === 'human steer') {
-        const control = new SessionControl(
-          logger, h.registry, {} as ISdkPermissionHandler,
-          {} as SubagentRegistryService, {} as IModelResolver, {} as SessionEndCallbackRegistry,
+        expect(logger.debug).toHaveBeenCalledWith(
+          '[SessionLifecycle] Permission callback disposition',
+          {
+            sessionId: session_id,
+            tabId: tab,
+            turnId: expect.any(String),
+            turnSequence: 0,
+            toolUseIds: [toolUseId],
+            operationId: 'test',
+            disposition: permissionDisposition,
+            origin: permissionOrigin,
+            callback: 'can-use-tool',
+            elapsedMs: expect.any(Number),
+          },
         );
-        const stopCause = ({
-          'host interrupt': 'host-stop', 'user stop': 'user-stop', 'send now': 'send-now',
-          'parent steer': 'parent-steer', 'human steer': undefined,
-        } as const)[scenario];
-        await expect(scenario === 'send now'
-          ? control.interruptForQueuedFollowUp(tab)
-          : control.interruptCurrentTurn(tab, stopCause)).resolves.toBe(true);
-        expect(h.registry.falseCancellation.recentAborts(rec)).toEqual([{
-          sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
-          toolUseIds: [toolUseId], operationId: expect.any(String), stopCause: stopCause ?? 'human-steer',
-          origin: scenario === 'send now' ? 'control.interrupt-for-queued-follow-up' : 'control.interrupt-current-turn',
-        }]);
+      }
+      if (
+        scenario === 'host interrupt' ||
+        scenario === 'user stop' ||
+        scenario === 'send now' ||
+        scenario === 'parent steer' ||
+        scenario === 'human steer'
+      ) {
+        const control = new SessionControl(
+          logger,
+          h.registry,
+          {} as ISdkPermissionHandler,
+          {} as SubagentRegistryService,
+          {} as IModelResolver,
+          {} as SessionEndCallbackRegistry,
+        );
+        const stopCause = (
+          {
+            'host interrupt': 'host-stop',
+            'user stop': 'user-stop',
+            'send now': 'send-now',
+            'parent steer': 'parent-steer',
+            'human steer': undefined,
+          } as const
+        )[scenario];
+        await expect(
+          scenario === 'send now'
+            ? control.interruptForQueuedFollowUp(tab)
+            : control.interruptCurrentTurn(tab, stopCause),
+        ).resolves.toBe(true);
+        expect(h.registry.falseCancellation.recentAborts(rec)).toEqual([
+          {
+            sessionId: session_id,
+            tabId: tab,
+            turnId: expect.any(String),
+            turnSequence: 0,
+            toolUseIds: [toolUseId],
+            operationId: expect.any(String),
+            stopCause: stopCause ?? 'human-steer',
+            origin:
+              scenario === 'send now'
+                ? 'control.interrupt-for-queued-follow-up'
+                : 'control.interrupt-current-turn',
+          },
+        ]);
       }
       const shapeB = scenario === 'parallel running cancellations';
       if (shapeB || scenario === 'pre-execution refusal') {
@@ -659,35 +875,60 @@ describe('hosted Claude runtime cancellation', () => {
           type: 'tool_result',
           tool_use_id: toolUseId,
           is_error: true,
-          content: "The user doesn't want to proceed with this tool use. private-tool-output" +
-            (shapeB ? ' Correction to the text above: No permission prompt was involved.' : ''),
+          content:
+            "The user doesn't want to proceed with this tool use. private-tool-output" +
+            (shapeB
+              ? ' Correction to the text above: No permission prompt was involved.'
+              : ''),
         };
         await run.onMessage({
           ...cancellation,
           message: {
             role: 'user',
-            content: shapeB ? [toolResult, { ...toolResult, tool_use_id: 'toolu_parallel' }] : [toolResult],
+            content: shapeB
+              ? [toolResult, { ...toolResult, tool_use_id: 'toolu_parallel' }]
+              : [toolResult],
           },
         } as SDKMessage);
       } else {
         await run.onMessage(cancellation);
       }
-      if (scenario === 'user input') await h.streamPump.sendMessage(tab, 'I will take over');
+      if (scenario === 'user input')
+        await h.streamPump.sendMessage(tab, 'I will take over');
       if (scenario === 'peer queued') {
-        await h.streamPump.sendMessage(tab, 'Peer follow-up', undefined, undefined, {
-          origin: { kind: 'peer', from: 'peer-session', name: 'Peer' },
-        });
+        await h.streamPump.sendMessage(
+          tab,
+          'Peer follow-up',
+          undefined,
+          undefined,
+          {
+            origin: { kind: 'peer', from: 'peer-session', name: 'Peer' },
+          },
+        );
       }
       if (scenario === 'stop') rec.ending = true;
       await run.onMessage(result);
       await run.onMessage(result);
-      const continuations = jest.mocked(h.messageFactory.createUserMessage).mock.calls
-        .filter(([input]) => input.content.startsWith(FALSE_CANCELLATION_CONTINUATION));
-      expect(continuations).toHaveLength(recovers || scenario === 'peer queued' ? 1 : 0);
-      expect(rec.messageQueue).toHaveLength(scenario === 'peer queued' ? 2 : Number(recovers || scenario === 'user input'));
+      const continuations = jest
+        .mocked(h.messageFactory.createUserMessage)
+        .mock.calls.filter(([input]) =>
+          input.content.startsWith(FALSE_CANCELLATION_CONTINUATION),
+        );
+      expect(continuations).toHaveLength(
+        recovers || scenario === 'peer queued' ? 1 : 0,
+      );
+      expect(rec.messageQueue).toHaveLength(
+        scenario === 'peer queued'
+          ? 2
+          : Number(recovers || scenario === 'user input'),
+      );
       if (scenario === 'peer queued') {
         h.registry.markTurnEnded(tab);
-        const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
+        const userMessageStream = h.streamPump.createUserMessageStream(
+          tab,
+          run.abortController,
+        );
+        const input = userMessageStream[Symbol.asyncIterator]();
         expect((await input.next()).value?.message.content).toEqual([
           { type: 'text', text: 'Peer follow-up' },
           { type: 'text', text: FALSE_CANCELLATION_CONTINUATION },
@@ -696,28 +937,51 @@ describe('hosted Claude runtime cancellation', () => {
       }
       if (recovers) {
         const toolUseIds = shapeB ? [toolUseId, 'toolu_parallel'] : [toolUseId];
-        expect(continuations[0]?.[0].content).toContain('The Ptah host cancelled the tool call(s). The user did not deny anything or ask you to stop.');
-        if (shapeB) expect(continuations[0]?.[0].content).toContain('check whether it completed partly or fully, or started work that is still running');
+        expect(continuations[0]?.[0].content).toContain(
+          'The Ptah host cancelled the tool call(s). The user did not deny anything or ask you to stop.',
+        );
+        if (shapeB)
+          expect(continuations[0]?.[0].content).toContain(
+            'check whether it completed partly or fully, or started work that is still running',
+          );
         expect(logger.info).toHaveBeenCalledWith(
           '[SessionLifecycle] Cancellation result classified',
           expect.objectContaining({
-            sessionId: session_id, tabId: tab, toolUseIds,
-            turnId: expect.any(String), turnSequence: 0,
+            sessionId: session_id,
+            tabId: tab,
+            toolUseIds,
+            turnId: expect.any(String),
+            turnSequence: 0,
           }),
         );
-        expect(rec.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(true);
+        expect(rec.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(
+          true,
+        );
         if (rec.turnInFlight) expect(h.registry.markTurnEnded(tab)).toBe(true);
-        const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
-        expect(await input.next()).toMatchObject({ done: false, value: { type: 'user' } });
+        const userMessageStream = h.streamPump.createUserMessageStream(
+          tab,
+          run.abortController,
+        );
+        const input = userMessageStream[Symbol.asyncIterator]();
+        expect(await input.next()).toMatchObject({
+          done: false,
+          value: { type: 'user' },
+        });
         expect(rec.messageQueue).toHaveLength(0);
         expect(logger.info).toHaveBeenCalledWith(
           '[SessionLifecycle] Cancellation continuation yielded',
-          expect.objectContaining({ sessionId: session_id, tabId: tab, toolUseIds }),
+          expect.objectContaining({
+            sessionId: session_id,
+            tabId: tab,
+            toolUseIds,
+          }),
         );
         await input.return?.();
       }
       const diagnostics = JSON.stringify(jest.mocked(logger.info).mock.calls);
-      expect(diagnostics).not.toMatch(/private-tool-input|private-tool-output|private-denial-reason/);
+      expect(diagnostics).not.toMatch(
+        /private-tool-input|private-tool-output|private-denial-reason/,
+      );
     },
   );
 });
@@ -766,14 +1030,18 @@ it('captures one live response per cold or resumed query and ignores released ta
   const { executor } = makeHarness('ask', {}, { recordFirstCall });
   const [cold, resumed, ended, aborted] = await Promise.all([
     executor.executeQuery(makeConfig('cold')),
-    executor.executeQuery(makeConfig('resumed', { resumeSessionId: 'resumed' })),
+    executor.executeQuery(
+      makeConfig('resumed', { resumeSessionId: 'resumed' }),
+    ),
     executor.executeQuery(makeConfig('ended')),
     executor.executeQuery(makeConfig('aborted')),
   ]);
-  const response = (tokens: number) => ({
-    type: 'assistant', parent_tool_use_id: null,
-    message: { content: [], usage: { input_tokens: tokens } },
-  }) as unknown as SDKMessage;
+  const response = (tokens: number) =>
+    ({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [], usage: { input_tokens: tokens } },
+    }) as unknown as SDKMessage;
   ended.onStreamEnd?.();
   aborted.abortController.abort();
   await ended.onMessage?.(response(10));
@@ -781,7 +1049,9 @@ it('captures one live response per cold or resumed query and ignores released ta
   await resumed.onMessage?.(response(2));
   await cold.onMessage?.(response(1));
   await cold.onMessage?.(response(3));
-  expect(recordFirstCall.mock.calls.map(([sample]) => sample.input_tokens)).toEqual([2, 1]);
+  expect(
+    recordFirstCall.mock.calls.map(([sample]) => sample.input_tokens),
+  ).toEqual([2, 1]);
 });
 
 it('forwards the resolved phase and skills to the SDK options builder', async () => {
@@ -798,7 +1068,8 @@ it('forwards the resolved phase and skills to the SDK options builder', async ()
       deliverable: [],
       verdict: [],
       acceptanceStep: [],
-      requiredCapabilities: [], machineCapabilities: [],
+      requiredCapabilities: [],
+      machineCapabilities: [],
       toolProfile,
       discipline: {
         method: '',
@@ -811,8 +1082,12 @@ it('forwards the resolved phase and skills to the SDK options builder', async ()
     toolProfile,
   };
   const skills = [{ name: 'checks', text: 'Verify output' }];
-  const run = await executor.executeQuery(makeConfig('phase-delivery', { phase, skills }));
-  expect(buildSpy).toHaveBeenCalledWith(expect.objectContaining({ phase, skills }));
+  const run = await executor.executeQuery(
+    makeConfig('phase-delivery', { phase, skills }),
+  );
+  expect(buildSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ phase, skills }),
+  );
   run.abortController.abort();
 });
 
@@ -857,7 +1132,7 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
         return {
           options: { model: 'test-model', cwd: '/tmp/test' },
           firstCallSections: emptySections(),
-        prompt: emptyAsyncIterable<SDKUserMessage>(),
+          prompt: emptyAsyncIterable<SDKUserMessage>(),
         };
       },
     );
@@ -998,9 +1273,15 @@ describe('SessionQueryExecutor — cost and capacity follow the active provider 
     const s2 = await executor.executeQuery(makeConfig('s2'));
 
     expect(s1.usageCostSource).toBe('reported');
-    expect(s1.capacityRoute).toEqual({ kind: 'native', providerId: 'anthropic' });
+    expect(s1.capacityRoute).toEqual({
+      kind: 'native',
+      providerId: 'anthropic',
+    });
     expect(s2.usageCostSource).toBe('unreported');
-    expect(s2.capacityRoute).toEqual({ kind: 'proxy', providerId: 'openrouter' });
+    expect(s2.capacityRoute).toEqual({
+      kind: 'proxy',
+      providerId: 'openrouter',
+    });
     // Records registered earlier are not rewritten by the switch.
     expect(registry.find('s1')?.usageCostSource).toBe('reported');
     // One synchronous read per registration; the executor has no resolver
@@ -1016,15 +1297,12 @@ describe('SessionQueryExecutor — cost and capacity follow the active provider 
 
     const result = await executor.executeQuery(makeConfig('no-entry'));
 
-    expect(result.usageCostSource).toBe(
-      classifyUsageCostSource({} as AuthEnv),
-    );
+    expect(result.usageCostSource).toBe(classifyUsageCostSource({} as AuthEnv));
     expect(result.usageCostSource).toBe('reported');
     expect(result.capacityRoute).toEqual(resolveCapacityRoute({}));
     expect(result.accountingAuthEnv).toEqual({});
     expect(registry.find('no-entry')?.usageCostSource).toBe('reported');
   });
-
 });
 
 describe('SessionQueryExecutor — usage cost authority (TASK_2026_533)', () => {
@@ -1103,10 +1381,14 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
   it('returns a watchdog that, on timeout, cleans up pending permissions then aborts with a surfaced error', async () => {
     const { executor, registry, cleanupSpy, queryRunner } = makeHarness('ask');
 
-    const result = await executor.executeQuery(makeConfig('tab-timeout', {
-      authEnvOverride: { ANTHROPIC_BASE_URL: 'https://private-provider.example' } as AuthEnv,
-      sessionConfig: { model: 'private-model' },
-    }));
+    const result = await executor.executeQuery(
+      makeConfig('tab-timeout', {
+        authEnvOverride: {
+          ANTHROPIC_BASE_URL: 'https://private-provider.example',
+        } as AuthEnv,
+        sessionConfig: { model: 'private-model' },
+      }),
+    );
     startFirstTurn(registry, 'tab-timeout');
     expect(queryRunner.invokeWithLoadedQuery).toHaveBeenCalledWith(
       expect.any(Function),
@@ -1136,7 +1418,9 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
     expect(reason.endCause).toBe('provider-no-response');
     expect(reason.message).toBe(result.activityWatchdog.failure?.message);
     expect(reason.message).toContain('Ptah watchdog');
-    expect(reason.message).not.toMatch(/private-provider|private-model|abort|cancel/i);
+    expect(reason.message).not.toMatch(
+      /private-provider|private-model|abort|cancel/i,
+    );
     // The true total silence reaches the person, not one window (TASK_2026_2574).
     expect(reason.message).toContain(
       `for ${(2 * NO_ACTIVITY_TIMEOUT_MS) / 1000} seconds`,
@@ -1154,9 +1438,11 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
     try {
       result.activityWatchdog.start();
       jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
-      const granted = jest.mocked(logger.info).mock.calls.find(([message]) =>
-        String(message).includes('granting the guard grace window'),
-      );
+      const granted = jest
+        .mocked(logger.info)
+        .mock.calls.find(([message]) =>
+          String(message).includes('granting the guard grace window'),
+        );
       expect(granted).toBeDefined();
       expect(granted?.[1]).toEqual(
         expect.objectContaining({
@@ -1168,15 +1454,21 @@ describe('SessionQueryExecutor — no-activity watchdog policy (TASK_2026_190)',
         }),
       );
       // Metadata only: no prompt, message or tool content in the payload.
-      expect(JSON.stringify(granted?.[1])).not.toMatch(/prompt|content|tool_use/i);
+      expect(JSON.stringify(granted?.[1])).not.toMatch(
+        /prompt|content|tool_use/i,
+      );
       // A grace starts on turns that then recover, so the configured base URL,
       // which can carry a token, stays out of it.
       expect(granted?.[1]).not.toHaveProperty('providerBaseUrl');
 
       jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS);
-      const stopped = jest.mocked(logger.warn).mock.calls.find(([message]) =>
-        String(message).includes('stayed silent through the guard grace window'),
-      );
+      const stopped = jest
+        .mocked(logger.warn)
+        .mock.calls.find(([message]) =>
+          String(message).includes(
+            'stayed silent through the guard grace window',
+          ),
+        );
       expect(stopped).toBeDefined();
       expect(stopped?.[1]).not.toHaveProperty('providerBaseUrl');
     } finally {
@@ -1381,28 +1673,54 @@ describe('SessionQueryExecutor — compaction coordinator wiring (TASK_2026_597 
     const released = jest.fn();
     const idle: IdleCompactionSignals = {
       sessionBound: bound,
-      requestStarted: jest.fn(), turnEnded: jest.fn(), turnContext: jest.fn(),
-      input: jest.fn(), promptPrefixChanged: jest.fn(), rateLimit: jest.fn(),
-      compactBoundary: jest.fn(), sessionReleased: released, rekey: jest.fn(),
+      requestStarted: jest.fn(),
+      turnEnded: jest.fn(),
+      turnContext: jest.fn(),
+      input: jest.fn(),
+      promptPrefixChanged: jest.fn(),
+      rateLimit: jest.fn(),
+      compactBoundary: jest.fn(),
+      sessionReleased: released,
+      rekey: jest.fn(),
     };
     const native = makeHarness('ask', {} as AuthEnv, { idle });
-    const nativeRun = await native.executor.executeQuery(makeConfig('native-route'));
-    feed(nativeRun, { type: 'system', subtype: 'init', session_id: 'native-sdk' } as SDKMessage);
-    expect(bound).toHaveBeenCalledWith('native-sdk', nativeRun.sessionToken, true);
+    const nativeRun = await native.executor.executeQuery(
+      makeConfig('native-route'),
+    );
+    feed(nativeRun, {
+      type: 'system',
+      subtype: 'init',
+      session_id: 'native-sdk',
+    } as SDKMessage);
+    expect(bound).toHaveBeenCalledWith(
+      'native-sdk',
+      nativeRun.sessionToken,
+      true,
+    );
     nativeRun.beforeLiveStatsDispose?.();
     nativeRun.onStreamEnd();
     nativeRun.abortController.abort();
     expect(released).toHaveBeenCalledTimes(1);
 
     const proxy = makeHarness('ask', {} as AuthEnv, { idle });
-    const proxyRun = await proxy.executor.executeQuery(makeConfig('proxy-route', {
-      authEnvOverride: {
-        ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
-        ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
-      },
-    }));
-    feed(proxyRun, { type: 'system', subtype: 'init', session_id: 'proxy-sdk' } as SDKMessage);
-    expect(bound).toHaveBeenCalledWith('proxy-sdk', proxyRun.sessionToken, false);
+    const proxyRun = await proxy.executor.executeQuery(
+      makeConfig('proxy-route', {
+        authEnvOverride: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
+          ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
+        },
+      }),
+    );
+    feed(proxyRun, {
+      type: 'system',
+      subtype: 'init',
+      session_id: 'proxy-sdk',
+    } as SDKMessage);
+    expect(bound).toHaveBeenCalledWith(
+      'proxy-sdk',
+      proxyRun.sessionToken,
+      false,
+    );
     proxyRun.abortController.abort();
   });
   const noTimers: CompactionTimers = {
@@ -1457,9 +1775,7 @@ describe('SessionQueryExecutor — compaction coordinator wiring (TASK_2026_597 
     const register = coordinator.register.bind(coordinator);
     jest
       .spyOn(coordinator, 'register')
-      .mockImplementation((id) =>
-        register(id, { e2Passed: true }),
-      );
+      .mockImplementation((id) => register(id, { e2Passed: true }));
     return coordinator;
   }
 
@@ -1651,7 +1967,12 @@ describe('SessionQueryExecutor — compaction coordinator wiring (TASK_2026_597 
 
     function realMonitor(): SubagentBudgetMonitor {
       const config = {
-        getAgentBudgetSettings: () => ({ warnRatio: 0.85, handoffContextTokens: Number.MAX_SAFE_INTEGER, stopWeightedTokens: Number.MAX_SAFE_INTEGER, maxDurationMin: 90 }),
+        getAgentBudgetSettings: () => ({
+          warnRatio: 0.85,
+          handoffContextTokens: Number.MAX_SAFE_INTEGER,
+          stopWeightedTokens: Number.MAX_SAFE_INTEGER,
+          maxDurationMin: 90,
+        }),
         getConfig: () => ({
           enabled: true,
           subagentHandoffTokens: Number.MAX_SAFE_INTEGER,
@@ -2007,7 +2328,9 @@ describe('SessionQueryExecutor — compaction coordinator wiring (TASK_2026_597 
       jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS - 1);
       expect(run.abortController.signal.aborted).toBe(false);
       jest.advanceTimersByTime(1);
-      expect(run.activityWatchdog.failure?.endCause).toBe('provider-no-response');
+      expect(run.activityWatchdog.failure?.endCause).toBe(
+        'provider-no-response',
+      );
     });
 
     it('a controlled session still completes a 216 s compaction (B8 measurement)', async () => {
@@ -2121,16 +2444,42 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
     });
 
   it.each([
-    ['stopped', 'stopped'], ['killed', 'stopped'], ['failed', 'failed'], ['completed', 'completed'],
-  ])('routes the SDK task outcome %s to the budget monitor as %s', async (status, expected) => {
-    const { monitor, recordTaskTerminal } = makeMonitor();
-    const { executor } = makeHarness('ask', {} as AuthEnv, { subagentMonitor: monitor });
-    const run = await executor.executeQuery(makeConfig('tab_terminal'));
-    feed(run, init());
-    feed(run, msg({ type: 'system', subtype: 'task_notification', session_id: REAL, task_id: 'task-1', run_id: 'run-1', tool_use_id: 'toolu_1', status }));
-    expect(recordTaskTerminal).toHaveBeenCalledWith(REAL, 'task-1', expected, 'run-1', 'toolu_1', undefined);
-    run.abortController.abort();
-  });
+    ['stopped', 'stopped'],
+    ['killed', 'stopped'],
+    ['failed', 'failed'],
+    ['completed', 'completed'],
+  ])(
+    'routes the SDK task outcome %s to the budget monitor as %s',
+    async (status, expected) => {
+      const { monitor, recordTaskTerminal } = makeMonitor();
+      const { executor } = makeHarness('ask', {} as AuthEnv, {
+        subagentMonitor: monitor,
+      });
+      const run = await executor.executeQuery(makeConfig('tab_terminal'));
+      feed(run, init());
+      feed(
+        run,
+        msg({
+          type: 'system',
+          subtype: 'task_notification',
+          session_id: REAL,
+          task_id: 'task-1',
+          run_id: 'run-1',
+          tool_use_id: 'toolu_1',
+          status,
+        }),
+      );
+      expect(recordTaskTerminal).toHaveBeenCalledWith(
+        REAL,
+        'task-1',
+        expected,
+        'run-1',
+        'toolu_1',
+        undefined,
+      );
+      run.abortController.abort();
+    },
+  );
 
   it('delivers the child report and terminal output path when the record fails final validation', async () => {
     const logger = makeLogger();
@@ -2141,7 +2490,10 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
       logger,
       {
         getAgentBudgetSettings: () => ({
-          warnRatio: 0.85, handoffContextTokens: 150_000, stopWeightedTokens: 3_000_000, maxDurationMin: 90,
+          warnRatio: 0.85,
+          handoffContextTokens: 150_000,
+          stopWeightedTokens: 3_000_000,
+          maxDurationMin: 90,
         }),
       } as unknown as CompactionConfigProvider,
       {
@@ -2152,7 +2504,13 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
         withdrawSubagentNotice: jest.fn(),
       },
       {
-        get: () => ({ agentId: 'a1', agentType: 'Explore', taskId: 'task-1', status: 'running', isBackground: true }),
+        get: () => ({
+          agentId: 'a1',
+          agentType: 'Explore',
+          taskId: 'task-1',
+          status: 'running',
+          isBackground: true,
+        }),
         getToolCallIdByAgentId: () => undefined,
         update: jest.fn(),
       } as unknown as SubagentRegistryService,
@@ -2163,7 +2521,9 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
       new SubagentStopNotices(),
       lookupTranscript,
     );
-    const { executor } = makeHarness('ask', {} as AuthEnv, { subagentMonitor: monitor });
+    const { executor } = makeHarness('ask', {} as AuthEnv, {
+      subagentMonitor: monitor,
+    });
     const run = await executor.executeQuery(makeConfig('tab_terminal_report'));
     const send = async (message: SDKMessage) => {
       run.activityWatchdog.observe(message);
@@ -2171,37 +2531,83 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
     };
     try {
       await send(init());
-      await send(taskStarted({ tool_use_id: 'toolu_1', run_id: 'run-1', is_backgrounded: true }));
-      await send(msg({
-        type: 'user', session_id: REAL, parent_tool_use_id: null,
-        message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Async agent launched' }] },
-      }));
-      await send(msg({
-        type: 'assistant', session_id: REAL, parent_tool_use_id: 'toolu_1',
-        message: {
-          id: 'usage-frame', model: 'claude-sonnet-4-5-20250929', usage: { input_tokens: 310_000, output_tokens: 1 },
-          content: [{ type: 'text', text: 'Still looking for the entry points.' }],
-        },
-      }));
+      await send(
+        taskStarted({
+          tool_use_id: 'toolu_1',
+          run_id: 'run-1',
+          is_backgrounded: true,
+        }),
+      );
+      await send(
+        msg({
+          type: 'user',
+          session_id: REAL,
+          parent_tool_use_id: null,
+          message: {
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_1',
+                content: 'Async agent launched',
+              },
+            ],
+          },
+        }),
+      );
+      await send(
+        msg({
+          type: 'assistant',
+          session_id: REAL,
+          parent_tool_use_id: 'toolu_1',
+          message: {
+            id: 'usage-frame',
+            model: 'claude-sonnet-4-5-20250929',
+            usage: { input_tokens: 310_000, output_tokens: 1 },
+            content: [
+              { type: 'text', text: 'Still looking for the entry points.' },
+            ],
+          },
+        }),
+      );
       expect(monitor.notesGatePhase('a1')).toBe('asked');
-      await send(msg({
-        type: 'assistant', session_id: REAL, parent_tool_use_id: 'toolu_1',
-        message: { id: 'report-frame', content: [{ type: 'text', text: 'The entry point is src/auth.ts.' }] },
-      }));
-      await send(msg({
-        type: 'system', subtype: 'task_notification', session_id: REAL,
-        task_id: 'task-1', run_id: 'run-1', tool_use_id: 'toolu_1', status: 'completed',
-        output_file: '/tmp/sdk/tasks/task-1.output',
-      }));
+      await send(
+        msg({
+          type: 'assistant',
+          session_id: REAL,
+          parent_tool_use_id: 'toolu_1',
+          message: {
+            id: 'report-frame',
+            content: [
+              { type: 'text', text: 'The entry point is src/auth.ts.' },
+            ],
+          },
+        }),
+      );
+      await send(
+        msg({
+          type: 'system',
+          subtype: 'task_notification',
+          session_id: REAL,
+          task_id: 'task-1',
+          run_id: 'run-1',
+          tool_use_id: 'toolu_1',
+          status: 'completed',
+          output_file: '/tmp/sdk/tasks/task-1.output',
+        }),
+      );
 
       expect(lookupTranscript).toHaveBeenCalledTimes(1);
       expect(markScrubbed).toHaveBeenCalledTimes(1);
       expect(monitor.notesGatePhase('a1')).toBeUndefined();
       expect(pushParentMessage).toHaveBeenCalledTimes(1);
       const [, handoff] = pushParentMessage.mock.calls[0];
-      expect(handoff).toContain('Ptah could not save the handoff record for a1');
+      expect(handoff).toContain(
+        'Ptah could not save the handoff record for a1',
+      );
       expect(handoff).toContain('The entry point is src/auth.ts.');
-      expect(handoff).toContain('Subagent output file: /tmp/sdk/tasks/task-1.output');
+      expect(handoff).toContain(
+        'Subagent output file: /tmp/sdk/tasks/task-1.output',
+      );
     } finally {
       run.abortController.abort();
     }
@@ -2213,7 +2619,10 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
       logger,
       {
         getAgentBudgetSettings: () => ({
-          warnRatio: 0.85, handoffContextTokens: 150_000, stopWeightedTokens: 3_000_000, maxDurationMin: 90,
+          warnRatio: 0.85,
+          handoffContextTokens: 150_000,
+          stopWeightedTokens: 3_000_000,
+          maxDurationMin: 90,
         }),
       } as unknown as CompactionConfigProvider,
       {
@@ -2224,7 +2633,13 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
         withdrawSubagentNotice: jest.fn(),
       },
       {
-        get: () => ({ agentId: 'a1', agentType: 'Explore', taskId: 'task-1', status: 'running', isBackground: true }),
+        get: () => ({
+          agentId: 'a1',
+          agentType: 'Explore',
+          taskId: 'task-1',
+          status: 'running',
+          isBackground: true,
+        }),
         getToolCallIdByAgentId: () => undefined,
         update: jest.fn(),
       } as unknown as SubagentRegistryService,
@@ -2235,7 +2650,9 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
       new SubagentStopNotices(),
       jest.fn().mockResolvedValue(undefined),
     );
-    const { executor } = makeHarness('ask', {} as AuthEnv, { subagentMonitor: monitor });
+    const { executor } = makeHarness('ask', {} as AuthEnv, {
+      subagentMonitor: monitor,
+    });
     const run = await executor.executeQuery(makeConfig('tab_resume_toolless'));
     const send = async (message: SDKMessage) => {
       run.activityWatchdog.observe(message);
@@ -2243,25 +2660,61 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
     };
     try {
       await send(init());
-      await send(taskStarted({ tool_use_id: 'toolu_1', run_id: 'run-1', is_backgrounded: true }));
-      await send(msg({
-        type: 'user', session_id: REAL, parent_tool_use_id: null,
-        message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Async agent launched' }] },
-      }));
-      await send(msg({
-        type: 'assistant', session_id: REAL, parent_tool_use_id: 'toolu_1',
-        message: { id: 'usage-frame', model: 'claude-sonnet-4-5-20250929', usage: { input_tokens: 310_000, output_tokens: 1 }, content: [] },
-      }));
+      await send(
+        taskStarted({
+          tool_use_id: 'toolu_1',
+          run_id: 'run-1',
+          is_backgrounded: true,
+        }),
+      );
+      await send(
+        msg({
+          type: 'user',
+          session_id: REAL,
+          parent_tool_use_id: null,
+          message: {
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_1',
+                content: 'Async agent launched',
+              },
+            ],
+          },
+        }),
+      );
+      await send(
+        msg({
+          type: 'assistant',
+          session_id: REAL,
+          parent_tool_use_id: 'toolu_1',
+          message: {
+            id: 'usage-frame',
+            model: 'claude-sonnet-4-5-20250929',
+            usage: { input_tokens: 310_000, output_tokens: 1 },
+            content: [],
+          },
+        }),
+      );
       expect(monitor.notesGatePhase('a1', REAL)).toBe('asked');
       // The resumed run 2 starts without a tool_use id: the executor must not drop it.
       await send(taskStarted({ run_id: 'run-2', is_backgrounded: true }));
       expect(monitor.notesGatePhase('a1', REAL)).toBeUndefined();
       // The stale terminal of run 1 is ignored; the terminal of run 2 is accepted.
-      await send(msg({
-        type: 'system', subtype: 'task_notification', session_id: REAL,
-        task_id: 'task-1', run_id: 'run-1', tool_use_id: 'toolu_1', status: 'failed',
-      }));
-      expect(monitor.getAgentBudgetState('a1', REAL)?.sdkOutcome).toBeUndefined();
+      await send(
+        msg({
+          type: 'system',
+          subtype: 'task_notification',
+          session_id: REAL,
+          task_id: 'task-1',
+          run_id: 'run-1',
+          tool_use_id: 'toolu_1',
+          status: 'failed',
+        }),
+      );
+      expect(
+        monitor.getAgentBudgetState('a1', REAL)?.sdkOutcome,
+      ).toBeUndefined();
     } finally {
       run.abortController.abort();
     }
@@ -2371,7 +2824,10 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
     const sub = subAssistant();
     feed(run, sub);
     expect(observe).toHaveBeenCalledTimes(1);
-    expect(observe).toHaveBeenCalledWith(REAL, sub, { kind: 'native', providerId: 'claude-cli' });
+    expect(observe).toHaveBeenCalledWith(REAL, sub, {
+      kind: 'native',
+      providerId: 'claude-cli',
+    });
     run.abortController.abort();
   });
 
@@ -2400,7 +2856,10 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
     });
     feed(run, spawning);
     expect(observe).toHaveBeenCalledTimes(1);
-    expect(observe).toHaveBeenCalledWith(REAL, spawning, { kind: 'native', providerId: 'claude-cli' });
+    expect(observe).toHaveBeenCalledWith(REAL, spawning, {
+      kind: 'native',
+      providerId: 'claude-cli',
+    });
     run.abortController.abort();
   });
 
