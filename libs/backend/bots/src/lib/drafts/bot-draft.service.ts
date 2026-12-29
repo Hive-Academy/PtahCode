@@ -361,6 +361,7 @@ export class BotDraftService {
           row.workspaceRoot,
           row.targetBotId,
           'error',
+          targetBot?.toolRequirements.allow ?? [],
         )),
       );
       if (
@@ -448,6 +449,11 @@ export class BotDraftService {
         revision: bot.revision,
         enabled: true,
       };
+    }
+    // The card showed the bot as created at this revision. A later edit may
+    // have widened its rights, so turning it on is left to the Bots page.
+    if (bot.revision !== storedResult.revision) {
+      throw new BotDraftError('REVISION_CONFLICT');
     }
     const updated = await this.deps.bots.setEnabled({
       id: bot.id,

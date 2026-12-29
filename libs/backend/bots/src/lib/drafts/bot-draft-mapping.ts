@@ -349,6 +349,7 @@ export async function collectBotCatalogDiagnostics(
   runtime: BotRuntime,
   severity: 'warning' | 'error',
   toolRequirements?: BotDraftInput['toolRequirements'],
+  savedAllow: readonly string[] = [],
 ): Promise<BotDraftToolDiagnostic[]> {
   let catalog;
   try {
@@ -391,8 +392,12 @@ export async function collectBotCatalogDiagnostics(
   }
   // A tool id the catalog does not know is shown, not silently accepted. When
   // the catalog is only partial, a missing id may be a gap in the catalog.
+  // A tool that the saved bot already allows is not a new grant; an update
+  // that leaves it alone is not blocked by a catalog gap.
   const toolIds = [
-    ...(toolRequirements?.allow ?? []),
+    ...(toolRequirements?.allow ?? []).filter(
+      (toolId) => !savedAllow.includes(toolId),
+    ),
     ...(toolRequirements?.deny ?? []),
   ];
   for (const toolId of new Set(toolIds)) {
@@ -415,6 +420,7 @@ export async function collectProposalDiagnostics(
   workspaceRoot: string | null,
   excludeBotId: string | null,
   severity: 'warning' | 'error',
+  savedAllow: readonly string[] = [],
 ): Promise<BotDraftToolDiagnostic[]> {
   const diagnostics: BotDraftToolDiagnostic[] = [];
   const duplicate = await checkBotDuplicateName(
@@ -443,6 +449,7 @@ export async function collectProposalDiagnostics(
       proposed.runtime,
       severity,
       proposed.toolRequirements,
+      savedAllow,
     )),
   );
   return diagnostics;
@@ -453,6 +460,7 @@ export async function verifyAcceptCatalog(
   bots: BotDraftBotsPort,
   scope: BotEditable['scope'],
   definition: BotDraftInput,
+  savedAllow: readonly string[] = [],
 ): Promise<void> {
   let catalog;
   try {
@@ -478,8 +486,10 @@ export async function verifyAcceptCatalog(
       },
     );
   }
-  // Create may not allow a tool that the catalog cannot confirm.
+  // A new allowed tool must be one that the catalog can confirm. A tool that
+  // the saved bot already allows stays as it is.
   for (const toolId of definition.toolRequirements.allow) {
+    if (savedAllow.includes(toolId)) continue;
     if (!catalog.toolIds.includes(toolId)) {
       throw new BotDraftError(
         'INVALID_PARAMS',

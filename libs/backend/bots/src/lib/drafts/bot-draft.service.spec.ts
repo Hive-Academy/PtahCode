@@ -1004,6 +1004,43 @@ describe('BotDraftService', () => {
       );
     });
 
+    it('does not block an update on a saved allowed tool that the catalog no longer lists', async () => {
+      const { service, bots, caller, viewer } = createHarness(10_000);
+      const targetId = makeUuid(52);
+      bots.bots.set(
+        targetId,
+        makeBotRecord(targetId, {
+          revision: 2,
+          toolRequirements: { allow: ['gone_tool'], deny: [] },
+        }),
+      );
+      const upd = await service.proposeUpdate(
+        {
+          botId: targetId,
+          expectedRevision: 2,
+          changes: { description: 'A new description' },
+          rationale: 'Clearer text',
+        },
+        caller,
+      );
+      const view = await service.view(upd.draftId, viewer);
+      expect(view.diagnostics.map((item) => item.code)).not.toContain(
+        'TOOL_UNRESOLVED',
+      );
+      const updated = await service.accept(
+        {
+          operation: 'update',
+          draftId: upd.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true,
+          definition: view.proposed,
+        },
+        viewer,
+      );
+      expect(updated.status).toBe('updated');
+    });
+
     it('expires update drafts lazily when target bot is archived or deleted, and supports expireDue/expireSession', async () => {
       const { service, bots, caller, viewer, advance } = createHarness(10_000);
       const targetId = makeUuid(50);
@@ -2154,13 +2191,30 @@ describe('BotDraftService', () => {
       // Stale revision from bots.setEnabled -> REVISION_CONFLICT
       const savedBot = await bots.get(accepted.botId);
       if (!savedBot) throw new Error('Expected saved bot');
-      bots.bots.set(accepted.botId, { ...savedBot, enabled: false });
+      bots.bots.set(accepted.botId, {
+        ...savedBot,
+        enabled: false,
+        revision: accepted.revision,
+      });
       bots.setEnabledShouldThrow = new BotDraftError('REVISION_CONFLICT');
       await expectDraftError(
         service.enable({ draftId: proposed.draftId }, viewer),
         'REVISION_CONFLICT',
       );
       bots.setEnabledShouldThrow = null;
+
+      // The bot was edited after the card created it -> refused, not turned on
+      const setEnabledCalls = bots.setEnabledInputs.length;
+      bots.bots.set(accepted.botId, {
+        ...savedBot,
+        enabled: false,
+        revision: accepted.revision + 3,
+      });
+      await expectDraftError(
+        service.enable({ draftId: proposed.draftId }, viewer),
+        'REVISION_CONFLICT',
+      );
+      expect(bots.setEnabledInputs).toHaveLength(setEnabledCalls);
 
       // Missing bot -> NOT_FOUND
       bots.bots.delete(accepted.botId);

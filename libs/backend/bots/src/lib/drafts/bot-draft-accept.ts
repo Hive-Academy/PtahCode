@@ -174,7 +174,12 @@ export class BotDraftAcceptCoordinator {
         ? { kind: 'workspace', workspaceRoot: row.workspaceRoot }
         : { kind: 'user' };
     await this.bounded(
-      verifyAcceptCatalog(this.deps.bots, targetScope, definition),
+      verifyAcceptCatalog(
+        this.deps.bots,
+        targetScope,
+        definition,
+        targetBot?.toolRequirements.allow ?? [],
+      ),
     );
     this.assertWorkspaceOpenForAccept(definition, row.workspaceRoot, viewer);
 
