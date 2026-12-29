@@ -36,6 +36,7 @@ import {
   type AgentProcessInfo,
   type CliDetectionResult,
   type PlanLimitWindow,
+  type QuotaOwnerRef,
   type SpawnAgentRequest,
   type SpawnAgentResult,
   type SpawnRoutingSummary,
@@ -1666,11 +1667,17 @@ describe('ptah_agent_list when the limit lookup throws', () => {
 });
 
 describe('Claude resume limit gate across transports', () => {
-  const AMBIENT_OWNER = {
+  const AMBIENT_OWNER: QuotaOwnerRef = {
     providerId: 'anthropic',
-    identityKind: 'account' as const,
+    identityKind: 'account',
     key: 'anthropic#account:ambient',
     label: 'Ambient',
+  };
+  const UNKNOWN_OWNER: QuotaOwnerRef = {
+    providerId: 'anthropic',
+    identityKind: 'unknown',
+    key: 'anthropic#unknown:login',
+    label: 'Unknown login',
   };
   const CLAUDE_ROW: CliDetectionResult = {
     cli: 'claude',
@@ -1707,7 +1714,10 @@ describe('Claude resume limit gate across transports', () => {
     stopResetAt: NOW + 3 * 60 * MIN,
     stopWindowKind: 'five_hour',
     stopResetSource: 'error-derived',
+    quotaOwner: OWNER_A,
   };
+  /** A stop whose run never recorded its owner. */
+  const { quotaOwner: _recorded, ...STOP_WITHOUT_OWNER } = STOP_ON_A;
   const NAMED_BINDING = {
     version: 1,
     provider: 'claude',
@@ -1721,11 +1731,11 @@ describe('Claude resume limit gate across transports', () => {
 
   function resumeHarness(options: {
     readonly storedProfileId?: string | null;
-    readonly exhaustedOwners?: readonly (typeof AMBIENT_OWNER)[];
+    readonly exhaustedOwners?: readonly QuotaOwnerRef[];
     /** Owners the ledger confirms room for (a fresh, low-usage window). */
-    readonly roomOwners?: readonly (typeof AMBIENT_OWNER)[];
+    readonly roomOwners?: readonly QuotaOwnerRef[];
     /** The login the lookup resolves for an unbound lane; default ambient. */
-    readonly currentOwner?: typeof AMBIENT_OWNER;
+    readonly currentOwner?: QuotaOwnerRef;
     /** Agent records the local evidence reads stops from. */
     readonly agentRecords?: readonly AgentProcessInfo[];
     readonly resumeRecord: NonNullable<AgentNamespace['resumeRecord']>;
@@ -1994,6 +2004,85 @@ describe('Claude resume limit gate across transports', () => {
 
       expect(res.isError).toBe(false);
       expect(h.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not carry a stop on account A over to a new spawn on a named account', async () => {
+      const h = resumeHarness({
+        exhaustedOwners: [OWNER_A],
+        agentRecords: [STOP_ON_A],
+        resumeRecord: async () => null,
+      });
+
+      const res = await call(h, {
+        task: 'start on named',
+        cli: 'claude',
+        pinReason: 'new spawn on named',
+        accountSelection: { kind: 'named', profileId: 'profile-b' },
+      });
+
+      expect(res.isError).toBe(false);
+      expect(h.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not carry a stop on account A over to a new spawn on a stored named profile', async () => {
+      const h = resumeHarness({
+        storedProfileId: 'profile-b',
+        exhaustedOwners: [OWNER_A],
+        agentRecords: [STOP_ON_A],
+        resumeRecord: async () => null,
+      });
+
+      const res = await call(h, {
+        task: 'start on stored named',
+        cli: 'claude',
+        pinReason: 'new spawn on stored named',
+      });
+
+      expect(res.isError).toBe(false);
+      expect(h.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    it('still refuses a new ambient spawn after a stop on an unknown login', async () => {
+      const h = resumeHarness({
+        currentOwner: UNKNOWN_OWNER,
+        exhaustedOwners: [],
+        agentRecords: [STOP_WITHOUT_OWNER],
+        resumeRecord: async () => null,
+      });
+
+      const res = await call(h, {
+        task: 'start on unknown login',
+        cli: 'claude',
+        pinReason: 'new spawn on unknown login',
+      });
+
+      expect(res.isError).toBe(true);
+      expect(res.text).toContain(
+        'agent_spawn refused: claude is at its plan limit',
+      );
+      expect(h.spawn).not.toHaveBeenCalled();
+    });
+
+    it('keeps a stop whose run recorded no owner for a row with a known owner', async () => {
+      const h = resumeHarness({
+        currentOwner: OWNER_B,
+        exhaustedOwners: [],
+        roomOwners: [OWNER_B],
+        agentRecords: [STOP_WITHOUT_OWNER],
+        resumeRecord: async () => null,
+      });
+
+      const res = await call(h, {
+        task: 'start on b',
+        cli: 'claude',
+        pinReason: 'new spawn on b',
+      });
+
+      expect(res.isError).toBe(true);
+      expect(res.text).toContain(
+        'agent_spawn refused: claude is at its plan limit',
+      );
+      expect(h.spawn).not.toHaveBeenCalled();
     });
 
     it('still refuses a resume on account A after its own stop', async () => {

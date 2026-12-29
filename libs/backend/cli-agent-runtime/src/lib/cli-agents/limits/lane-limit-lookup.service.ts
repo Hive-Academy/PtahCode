@@ -160,6 +160,12 @@ export interface LaneLimitResult<R extends LaneLimitLookupRow> {
   readonly row: R;
   readonly lookup: LaneLimitLookupStatus;
   readonly owner?: QuotaOwnerRef;
+  /**
+   * Set on a Claude row that runs on a named account, chosen by the caller or
+   * stored for the workspace. Such a row has no owner here, so this tells
+   * "a named account" from "cannot tell".
+   */
+  readonly namedAccount?: true;
   readonly snapshot?: PlanLimitOwnerSnapshot;
   readonly state: LaneStateResult;
 }
@@ -176,6 +182,7 @@ export type LaneLimitLedger = Pick<PlanLimitLedgerService, 'snapshotFor'>;
 
 interface LaneRead {
   readonly owner?: QuotaOwnerRef;
+  readonly namedAccount?: true;
   readonly snapshot?: PlanLimitOwnerSnapshot;
 }
 
@@ -316,7 +323,13 @@ export class LaneLimitLookupService {
         );
         return { kind: 'read', read: { owner } };
       }
-      const owner = row.quotaOwner ?? (await this.ownerOf(row));
+      const claude =
+        row.cli === 'claude' && !row.quotaOwner
+          ? await this.claudeOwnerOf(row)
+          : undefined;
+      const owner =
+        row.quotaOwner ?? (claude ? claude.owner : await this.ownerOf(row));
+      const namedAccount = claude?.namedAccount;
       // The ambient Copilot placeholder represents no verified account.
       const sharedCopilotOwner =
         row.cli === 'copilot' && owner?.key === copilotLaneOwner().key;
@@ -344,7 +357,12 @@ export class LaneLimitLookupService {
           },
         };
       }
-      if (!owner) return { kind: 'read', read: {} };
+      if (!owner) {
+        return {
+          kind: 'read',
+          read: namedAccount ? { namedAccount } : {},
+        };
+      }
       const plan = noUsageSource
         ? NO_USAGE_SOURCE
         : planOwnerRead(owner, {
@@ -376,6 +394,57 @@ export class LaneLimitLookupService {
   }
 
   /**
+   * A Claude row's owner. A row on a named account has none, and says so in
+   * `namedAccount`.
+   */
+  private async claudeOwnerOf(
+    row: LaneLimitLookupRow,
+  ): Promise<{ owner?: QuotaOwnerRef; namedAccount?: true }> {
+    const fingerprint =
+      row.claudeRoute?.routeFingerprint ?? laneRouteFingerprint(row);
+    if (fingerprint === null) return {};
+    if (fingerprint !== undefined) {
+      return {
+        owner: this.owners.lastLaneOwner({
+          cli: row.cli,
+          accountRouteFingerprint: fingerprint,
+        }),
+      };
+    }
+    if (row.resumeState === 'unknown') return {};
+    const explicit = row.accountSelection;
+    if (explicit?.kind === 'named') return { namedAccount: true };
+    if (
+      row.resumeState !== 'known' &&
+      (!explicit || explicit.kind === 'omitted') &&
+      this.accountSelections
+    ) {
+      // Missing context or unreadable storage cannot prove an ambient route.
+      if (!this.spawnEnvironment) return {};
+      try {
+        const root = this.spawnEnvironment.workspaceRoot();
+        let stored = await this.accountSelections.readStoredSelection(
+          root,
+          'lane',
+        );
+        if (stored.revision === -1) {
+          const mainRoot = worktreeMainRoot(root);
+          if (mainRoot !== null && mainRoot !== root) {
+            stored = await this.accountSelections.readStoredSelection(
+              mainRoot,
+              'lane',
+            );
+          }
+        }
+        if (stored.profileId !== null) return { namedAccount: true };
+      } catch {
+        return {};
+      }
+    }
+    return { owner: await this.owners.resolveOwnerForLane(row.cli, row.model) };
+  }
+
+  /**
    * The lane's owner by its rule: the CLI's own store or account home, or a
    * Ptah CLI agent's stored Ollama Cloud key. Any other Ptah CLI lane (Claude
    * and the rest) learns its owner only from a run: its own `accountInfo()`
@@ -385,48 +454,6 @@ export class LaneLimitLookupService {
   private async ownerOf(
     row: LaneLimitLookupRow,
   ): Promise<QuotaOwnerRef | undefined> {
-    if (row.cli === 'claude') {
-      const fingerprint =
-        row.claudeRoute?.routeFingerprint ?? laneRouteFingerprint(row);
-      if (fingerprint === null) return undefined;
-      if (fingerprint !== undefined) {
-        return this.owners.lastLaneOwner({
-          cli: row.cli,
-          accountRouteFingerprint: fingerprint,
-        });
-      }
-      if (row.resumeState === 'unknown') return undefined;
-      const explicit = row.accountSelection;
-      if (explicit?.kind === 'named') return undefined;
-      if (
-        row.resumeState !== 'known' &&
-        (!explicit || explicit.kind === 'omitted') &&
-        this.accountSelections
-      ) {
-        // Missing context or unreadable storage cannot prove an ambient route.
-        if (!this.spawnEnvironment) return undefined;
-        try {
-          const root = this.spawnEnvironment.workspaceRoot();
-          let stored = await this.accountSelections.readStoredSelection(
-            root,
-            'lane',
-          );
-          if (stored.revision === -1) {
-            const mainRoot = worktreeMainRoot(root);
-            if (mainRoot !== null && mainRoot !== root) {
-              stored = await this.accountSelections.readStoredSelection(
-                mainRoot,
-                'lane',
-              );
-            }
-          }
-          if (stored.profileId !== null) return undefined;
-        } catch {
-          return undefined;
-        }
-      }
-      return this.owners.resolveOwnerForLane(row.cli, row.model);
-    }
     let resolved: QuotaOwnerRef | undefined;
     if (row.cli !== 'ptah-cli') {
       resolved = await this.owners.resolveOwnerForLane(row.cli, row.model);
@@ -478,7 +505,7 @@ export class LaneLimitLookupService {
         }),
       };
     }
-    const { owner, snapshot } = outcome.read;
+    const { owner, snapshot, namedAccount } = outcome.read;
     const providerId = snapshot?.owner.providerId;
     const modelScope =
       providerId !== undefined &&
@@ -502,6 +529,7 @@ export class LaneLimitLookupService {
       row,
       lookup: owner ? 'ok' : 'no-owner',
       ...(owner && { owner }),
+      ...(namedAccount && { namedAccount }),
       ...(snapshot && { snapshot }),
       state: classifyLaneState(
         scopedSnapshot

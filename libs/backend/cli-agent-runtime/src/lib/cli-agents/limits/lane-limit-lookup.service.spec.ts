@@ -1105,6 +1105,7 @@ describe('Claude effective account selection', () => {
       },
     ]);
     expect(named.lookup).toBe('no-owner');
+    expect(named.namedAccount).toBe(true);
     expect(named.state.state).not.toBe('at-limit');
     expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
     expect(h.selections.readStoredSelection).not.toHaveBeenCalled();
@@ -1114,6 +1115,7 @@ describe('Claude effective account selection', () => {
     const h = harness('profile-a');
     const [result] = await h.service.lookup([{ cli: 'claude' }]);
     expect(result.lookup).toBe('no-owner');
+    expect(result.namedAccount).toBe(true);
     expect(h.selections.readStoredSelection).toHaveBeenCalledWith('.', 'lane');
     expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
   });
@@ -1125,6 +1127,8 @@ describe('Claude effective account selection', () => {
     );
     const [result] = await h.service.lookup([{ cli: 'claude' }]);
     expect(result.lookup).toBe('no-owner');
+    // Unreadable storage cannot tell a named account from an ambient one.
+    expect(result.namedAccount).toBeUndefined();
     expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
   });
 

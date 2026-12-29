@@ -136,20 +136,53 @@ function inWorkspace(
   return recordKey === scopeKey || recordKey.startsWith(`${scopeKey}/`);
 }
 
+/** Whether the caller picked a named account for this row. */
+function namesAccount(row: AgentLimitWithEvidence['row']): boolean {
+  if (!('accountSelection' in row)) return false;
+  const selection: unknown = row.accountSelection;
+  return (
+    typeof selection === 'object' &&
+    selection !== null &&
+    'kind' in selection &&
+    selection.kind === 'named'
+  );
+}
+
 /**
  * Whether the per-account ledger alone decides a Claude row's usage limits.
- * A stop or an outcome row names no account, so on a row with a resolved
- * owner or a named route it could belong to another account and would block
- * this one until that other account resets. A row with neither keeps the
- * lane-wide evidence.
+ * A stop or an outcome row names no account, so on a row with a known owner,
+ * a named route or a named account it could belong to another account and
+ * would block this one until that other account resets. A row with none of
+ * these keeps the lane-wide evidence. An owner of kind `unknown` is no known
+ * account: the ledger holds nothing under it.
  */
 function ledgerDecidesUsageLimits(limit: AgentLimitWithEvidence): boolean {
   const { row } = limit;
   if (row.cli !== 'claude') return false;
   return (
-    limit.owner !== undefined ||
+    (limit.owner !== undefined && limit.owner.identityKind !== 'unknown') ||
+    limit.namedAccount === true ||
+    namesAccount(row) ||
     ('claudeRoute' in row && row.claudeRoute !== undefined) ||
     ('accountBinding' in row && row.accountBinding !== undefined)
+  );
+}
+
+/**
+ * Whether the ledger already holds a recorded stop, so the lane-wide copy is
+ * redundant. A run that recorded a known owner filed its stop under that
+ * account. A stop with no known owner stays for a row that has an owner, and
+ * goes for a row with none, which cannot tell whose it is.
+ */
+function stopInLedger(
+  limit: AgentLimitWithEvidence,
+  info: AgentProcessInfo,
+): boolean {
+  if (limit.owner === undefined || limit.owner.identityKind === 'unknown') {
+    return true;
+  }
+  return (
+    info.quotaOwner !== undefined && info.quotaOwner.identityKind !== 'unknown'
   );
 }
 
@@ -158,6 +191,7 @@ function laneStops(
   records: readonly AgentProcessInfo[],
   row: AgentLimitWithEvidence['row'],
   workspaceRoot: string | undefined,
+  skipUsageLimit: (info: AgentProcessInfo) => boolean,
 ): StopWithReason[] {
   const stops: StopWithReason[] = [];
   for (const info of records) {
@@ -166,6 +200,7 @@ function laneStops(
       : info.cli === row.cli && !info.ptahCliId;
     if (!sameLane || info.stopReason === undefined) continue;
     if (!inWorkspace(info, workspaceRoot)) continue;
+    if (info.stopReason === 'usage-limit' && skipUsageLimit(info)) continue;
     const at = recordTime(info);
     if (!Number.isFinite(at)) continue;
     const model = info.observedModel ?? info.model;
@@ -441,19 +476,16 @@ export async function attachLaneEvidence(
         ledgerOnly && outcomes
           ? outcomes.filter((row) => row.failureClass !== 'usage-limit')
           : outcomes;
-      const stops = laneStops(records, limit.row, sources.workspaceRoot);
+      const stops = laneStops(
+        records,
+        limit.row,
+        sources.workspaceRoot,
+        (info) => ledgerOnly && stopInLedger(limit, info),
+      );
       const localEvidence: LaneLocalEvidence =
         laneOutcomes === undefined
           ? { unavailable: true }
-          : laneEvidence(
-              limit,
-              laneOutcomes,
-              ledgerOnly
-                ? stops.filter((stop) => stop.stopReason !== 'usage-limit')
-                : stops,
-              now,
-              windowMs,
-            );
+          : laneEvidence(limit, laneOutcomes, stops, now, windowMs);
       return {
         ...limit,
         localEvidence,
