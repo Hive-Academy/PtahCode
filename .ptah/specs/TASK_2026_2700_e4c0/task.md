@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2700_e4c0
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Use a linear-time base64 check before image regex validation
 depends_on: []
 created: '2026-12-29T22:19:10.526Z'
-updated: '2026-12-29T22:41:47.630Z'
+updated: '2026-12-29T23:17:48.861Z'
 description: >-
   Large base64 image strings can overflow the regex stack in schema checks; add
   one shared linear check, size check first, at the 5 sites.
