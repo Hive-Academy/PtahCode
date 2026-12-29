@@ -109,6 +109,29 @@ export const RPC_USER_ERROR_CODES = [
    * the lock endpoint; turns are refused until it is fixed (readiness check).
    */
   'SESSION_DRIVER_LOCK_UNAVAILABLE',
+  // Bot draft review codes (`bots:draft-*`).
+  /** A bot draft or its target does not exist for this viewer. */
+  'NOT_FOUND',
+  /** The draft is no longer waiting for review. */
+  'DRAFT_NOT_PENDING',
+  /** The draft has expired. */
+  'DRAFT_EXPIRED',
+  /** The agent changed the draft after the user opened it. */
+  'DRAFT_CHANGED',
+  /** A bot with this name already exists in the scope. */
+  'DUPLICATE_NAME',
+  /** The bot changed after the draft was made. */
+  'REVISION_CONFLICT',
+  /** The user must confirm a named review step first. */
+  'CONFIRMATION_REQUIRED',
+  /** A skill of the draft is not installed. */
+  'SKILL_UNRESOLVED',
+  /** The bot catalog is not available right now. */
+  'CATALOG_UNAVAILABLE',
+  /** The workspace folder of the draft is no longer open. */
+  'WORKSPACE_CHANGED',
+  /** An agent controls this desktop, so a bot cannot be created from a draft. */
+  'DESKTOP_CONTROL_ACTIVE',
   /** The method requires the desktop host. */
   'HOST_ONLY',
   /** Remote callers cannot perform this operation. */

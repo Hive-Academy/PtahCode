@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   BOT_DRAFT_LIMITS,
   BOT_DRAFT_PROPOSAL_TOOL_NAMES,
+  BOT_DRAFT_RPC_ERROR_CODES,
   BOT_DRAFT_RPC_METHODS,
   BOT_DRAFT_TOOL_NAMES,
   BotDraftAcceptParamsSchema,
@@ -24,6 +25,7 @@ import {
   type BotDraftStatus,
   type BotDraftSurface,
 } from './rpc-bot-drafts.schemas';
+import { RPC_USER_ERROR_CODES } from './rpc/rpc-error-codes.types';
 
 const BOT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
@@ -309,7 +311,7 @@ describe('rpc-bot-drafts schemas', () => {
       ).toBe(false);
     });
 
-    it('defines all five RPC method schemas strictly', () => {
+    it('defines all six RPC method schemas strictly', () => {
       expect(Object.keys(BotDraftsRpcSchemas).sort()).toEqual(
         [...BOT_DRAFT_RPC_METHODS].sort(),
       );
@@ -319,6 +321,23 @@ describe('rpc-bot-drafts schemas', () => {
         expect(entry.params.safeParse({ injected: true }).success).toBe(false);
         expect(entry.result.safeParse({ injected: true }).success).toBe(false);
       }
+    });
+
+    it('keeps every draft error code in the user error code list', () => {
+      for (const code of BOT_DRAFT_RPC_ERROR_CODES) {
+        expect(RPC_USER_ERROR_CODES as readonly string[]).toContain(code);
+      }
+    });
+
+    it('accepts only the enabled result of bots:draft-enable', () => {
+      const { result } = BotDraftsRpcSchemas['bots:draft-enable'];
+      expect(
+        result.safeParse({ botId: BOT_ID, revision: 2, enabled: true }).success,
+      ).toBe(true);
+      expect(
+        result.safeParse({ botId: BOT_ID, revision: 2, enabled: false })
+          .success,
+      ).toBe(false);
     });
   });
 
@@ -417,6 +436,7 @@ describe('rpc-bot-drafts schemas', () => {
         rationale: 'Tighten checks',
         changedFields: ['instructions'],
         hints: [],
+        hiddenCharacters: [],
         diagnostics: [],
         suggested: {},
         createdAt: 100,

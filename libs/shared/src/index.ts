@@ -152,3 +152,4 @@ export * from './lib/tool-guidance/tool-guidance.render';
 export * from './lib/tool-guidance/tool-call-classify';
 export * from './lib/tool-guidance/tool-call-summary';
 export * from './lib/types/rpc-bot-drafts.schemas';
+export * from './lib/types/rpc-bot-drafts.types';

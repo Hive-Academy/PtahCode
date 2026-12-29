@@ -274,6 +274,11 @@ export interface HarnessSkillDraftsChangedPayload {
   readonly draftId: string;
 }
 
+/** Payload for MESSAGE_TYPES.BOT_DRAFT_CHANGED ('bots:draft-changed'). */
+export interface BotDraftChangedMessagePayload {
+  readonly draftId: string;
+}
+
 /**
  * Payload for MESSAGE_TYPES.DASHBOARD_SPEC_PROPOSED ('dashboard:spec-proposed').
  *
@@ -513,6 +518,7 @@ export interface MessagePayloadMap {
   'setup-generation:open': SetupGenerationOpenPayload;
   'harness:config-proposed': HarnessConfigProposedPayload;
   'harness:skill-drafts-changed': HarnessSkillDraftsChangedPayload;
+  'bots:draft-changed': BotDraftChangedMessagePayload;
   'dashboard:spec-proposed': DashboardSpecProposedPayload;
   'space:teardown': {
     readonly host: string;

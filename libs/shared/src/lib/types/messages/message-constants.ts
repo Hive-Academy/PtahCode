@@ -267,6 +267,8 @@ export const MESSAGE_TYPES = {
   HARNESS_CONFIG_PROPOSED: 'harness:config-proposed',
   /** Backend → Frontend: agent skill draft queue changed (saved, accepted, or discarded). */
   HARNESS_SKILL_DRAFTS_CHANGED: 'harness:skill-drafts-changed',
+  /** Backend → Frontend: an agent bot draft changed; the payload names the draft only. */
+  BOT_DRAFT_CHANGED: 'bots:draft-changed',
   /**
    * An agent proposed a declarative dashboard spec via the
    * `ptah_dashboard_propose_spec` MCP tool (TASK_2026_493_9f58).

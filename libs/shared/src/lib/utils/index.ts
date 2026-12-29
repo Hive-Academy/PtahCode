@@ -266,6 +266,7 @@ export {
   type PlanLimitPrimaryVm,
 } from './plan-limits';
 export {
+  containsHiddenCharacterMarker,
   revealHiddenCharacters,
   type HiddenCharacterOccurrence,
   type RevealHiddenCharactersResult,

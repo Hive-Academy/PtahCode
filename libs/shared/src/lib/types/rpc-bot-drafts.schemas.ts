@@ -72,6 +72,7 @@ export const BOT_DRAFT_RPC_METHODS = [
   'bots:draft-accept',
   'bots:draft-reject',
   'bots:draft-renew',
+  'bots:draft-enable',
 ] as const;
 export type BotDraftRpcMethod = (typeof BOT_DRAFT_RPC_METHODS)[number];
 
@@ -210,6 +211,22 @@ export const BotDraftFieldNameSchema = z.enum([
   'triggerNotes',
 ]);
 export type BotDraftFieldName = z.infer<typeof BotDraftFieldNameSchema>;
+
+/** A field that can hold hidden characters: the draft fields and the rationale. */
+export const BotDraftHiddenCharacterFieldSchema = z.enum([
+  ...BotDraftFieldNameSchema.options,
+  'rationale',
+]);
+/** One kind of hidden character found in the stored content of one field. */
+export const BotDraftHiddenCharacterSchema = z.strictObject({
+  field: BotDraftHiddenCharacterFieldSchema,
+  /** `U+XXXX` text of the code point. */
+  codePoint: z.string().regex(/^U\+[0-9A-F]{4,6}$/),
+  count: z.number().int().positive(),
+});
+export type BotDraftHiddenCharacter = z.infer<
+  typeof BotDraftHiddenCharacterSchema
+>;
 
 // ---------------------------------------------------------------------------
 // MCP tool arguments and results (agent side)
@@ -386,6 +403,12 @@ export const BotDraftViewSchema = z.strictObject({
   rationale: z.string().optional(),
   changedFields: z.array(BotDraftFieldNameSchema),
   hints: z.array(BotDraftHintSchema),
+  /**
+   * Hidden characters still present in the stored content, by field. The
+   * host computes them from the stored text, which is also what the proposal
+   * hash covers. The card shows them; it never sends display text back.
+   */
+  hiddenCharacters: z.array(BotDraftHiddenCharacterSchema).max(500),
   diagnostics: z.array(BotDiagnosticSchema),
   /** Agent suggestions that are wider than the safe default. */
   suggested: z.strictObject({
@@ -476,6 +499,15 @@ export const BotDraftRejectResultSchema = z.strictObject({
 export const BotDraftRenewParamsSchema = z.strictObject({
   draftId: BotIdSchema,
 });
+/** Turns on the bot that an accepted draft created. Desktop only. */
+export const BotDraftEnableParamsSchema = z.strictObject({
+  draftId: BotIdSchema,
+});
+export const BotDraftEnableResultSchema = z.strictObject({
+  botId: BotIdSchema,
+  revision: z.number().int().positive(),
+  enabled: z.literal(true),
+});
 
 /** Fixed RPC error codes for the draft methods. */
 export const BOT_DRAFT_RPC_ERROR_CODES = [
@@ -490,6 +522,7 @@ export const BOT_DRAFT_RPC_ERROR_CODES = [
   'SKILL_UNRESOLVED',
   'CATALOG_UNAVAILABLE',
   'WORKSPACE_CHANGED',
+  'DESKTOP_CONTROL_ACTIVE',
   'PERSISTENCE_UNAVAILABLE',
 ] as const;
 export type BotDraftRpcErrorCode = (typeof BOT_DRAFT_RPC_ERROR_CODES)[number];
@@ -514,6 +547,10 @@ export const BotDraftsRpcSchemas = {
   'bots:draft-renew': {
     params: BotDraftRenewParamsSchema,
     result: BotDraftGetResultSchema,
+  },
+  'bots:draft-enable': {
+    params: BotDraftEnableParamsSchema,
+    result: BotDraftEnableResultSchema,
   },
 } as const satisfies Record<
   BotDraftRpcMethod,
