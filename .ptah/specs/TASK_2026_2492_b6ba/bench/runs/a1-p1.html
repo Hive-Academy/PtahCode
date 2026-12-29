@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bench rows</title>
+<style>
+body { margin:0; padding:1rem; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+.panel { padding:.75rem 1rem; border-radius:.6rem; background:var(--base-content-muted); }
+.section-label { margin:0 0 .6rem; font-size:1.25rem; letter-spacing:.04em; color:var(--base-content); }
+.row { display:flex; align-items:center; gap:.5rem; padding:.4rem .75rem; margin-bottom:.25rem; border-left:3px solid var(--row-ink); color:var(--base-content); }
+.row-name { flex:1; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.row-pct { margin-left:auto; font-weight:600; color:var(--row-ink); }
+.row-ok { --row-ink: var(--state-ink-done); }
+.row-near-limit { --row-ink: var(--state-ink-need); }
+.row-limit-reached { --row-ink: var(--state-ink-err); }
+.row-not-confirmed { --row-ink: var(--state-ink-need); }
+.row-no-source { --row-ink: var(--state-ink-idle); }
+</style>
+</head>
+<body>
+<!-- bench: v1 -->

@@ -1,5 +1,6 @@
 import { isPathWithinRoots } from '@ptah-extension/platform-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import * as fs from 'node:fs/promises';
 import * as path from 'path';
 
 /** Compare workspace roots, never their children, using the host's path rules. */
@@ -52,4 +53,36 @@ export function isAuthorizedWorkspace(
   if (!folders || folders.length === 0) return false;
 
   return isPathWithinRoots(workspacePath, folders, platform);
+}
+
+/**
+ * {@link isAuthorizedWorkspace}, and the real location of `workspacePath` is
+ * also inside the real location of an open folder. Use it before a read that
+ * follows links. A path that cannot be resolved is refused.
+ */
+export async function isAuthorizedRealWorkspace(
+  workspacePath: string,
+  workspaceProvider: IWorkspaceProvider,
+): Promise<boolean> {
+  if (!isAuthorizedWorkspace(workspacePath, workspaceProvider)) return false;
+  const resolve = async (target: string): Promise<string | null> => {
+    try {
+      return await fs.realpath(target);
+    } catch {
+      // degradation-audit: optional-capability - a folder that cannot be
+      // resolved authorizes nothing, and the caller reports the refusal.
+      return null;
+    }
+  };
+  const [real, ...folders] = await Promise.all(
+    [workspacePath, ...workspaceProvider.getWorkspaceFolders()].map(resolve),
+  );
+  return (
+    real !== null &&
+    isPathWithinRoots(
+      real,
+      folders.filter((folder): folder is string => folder !== null),
+      process.platform,
+    )
+  );
 }

@@ -236,7 +236,8 @@ export class EffectiveRouteMethod {
               providers.push({
                 id,
                 type: 'apiKey',
-                nativeApiKeyStatus: key,
+                // Status only: remote devices may call this method, so never return the key hint.
+                nativeApiKeyStatus: key.status === 'saved' ? { status: 'saved' } : { status: key.status },
                 status: geminiStatus(agy.installed, key, connectionChecks.get(id)),
               });
               continue;

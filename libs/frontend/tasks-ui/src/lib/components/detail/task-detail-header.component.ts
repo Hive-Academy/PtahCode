@@ -67,7 +67,7 @@ let nextStartReasonId = 0;
   },
   template: `
     <header
-      class="flex flex-col gap-2 border-b border-surface-border bg-surface-1 px-5 py-4"
+      class="flex flex-col gap-2 border-b border-surface-border bg-surface-1 px-5 py-4 compact:px-3 compact:py-2"
       data-testid="task-detail-header"
     >
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -84,18 +84,25 @@ let nextStartReasonId = 0;
             class="h-4 w-4"
             aria-hidden="true"
           />
-          Board
+          <span class="compact:hidden">Board</span>
+          <span class="hidden compact:inline">Back</span>
         </button>
         <nav
-          class="min-w-0 flex-1 truncate font-mono text-xs text-base-content-muted"
+          class="min-w-0 flex-1 truncate font-mono text-xs text-base-content-muted compact:whitespace-normal compact:[overflow-wrap:anywhere]"
           aria-label="Task folder location"
           data-testid="task-detail-breadcrumb"
+          [title]="detail()?.folderName ?? folderHint()"
         >
           .ptah / specs / {{ detail()?.folderName ?? folderHint() }}
         </nav>
 
         @if (detail(); as task) {
-          <div class="ml-auto flex min-w-0 flex-wrap items-start gap-2">
+          <!-- On a phone the actions take their own row, right-aligned: the
+               status menu opens leftward from its trigger's right edge, so a
+               trigger at the left would push the menu off screen. -->
+          <div
+            class="ml-auto flex min-w-0 flex-wrap items-start gap-2 compact:basis-full compact:justify-end"
+          >
             @if (startable()) {
               <div class="flex min-w-0 max-w-56 flex-col items-start gap-1">
                 <button
@@ -157,7 +164,7 @@ let nextStartReasonId = 0;
                 #statusMenu
                 role="menu"
                 [id]="menuId"
-                class="menu menu-sm absolute right-0 top-full z-30 mt-1 w-44 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
+                class="menu menu-sm absolute right-0 top-full z-30 mt-1 w-44 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)] compact:max-h-[50dvh] compact:flex-nowrap compact:overflow-y-auto"
                 [class.hidden]="!menuVisible()"
                 aria-label="Change status"
                 data-testid="task-detail-status-menu"
@@ -171,7 +178,7 @@ let nextStartReasonId = 0;
                       type="button"
                       role="menuitem"
                       tabindex="-1"
-                      class="focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content"
+                      class="focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content compact:min-h-11 compact:content-center"
                       [class.active]="option === task.status"
                       [attr.aria-current]="
                         option === task.status ? 'true' : null
@@ -193,7 +200,7 @@ let nextStartReasonId = 0;
       @if (detail(); as task) {
         <div class="flex flex-wrap items-center gap-2">
           <h2
-            class="min-w-0 text-xl font-semibold leading-snug text-base-content"
+            class="min-w-0 text-xl font-semibold leading-snug text-base-content compact:[overflow-wrap:anywhere]"
           >
             {{ task.title }}
           </h2>

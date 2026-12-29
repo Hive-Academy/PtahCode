@@ -12,11 +12,13 @@ import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { container as rootContainer } from 'tsyringe';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
+  readCodexUserMcpServerNames,
   type CodexAdapterFactory,
   type CodexLaneProfileResolver,
   type CodexLaneRuntimeProvider,
 } from '@ptah-extension/cli-agent-runtime';
 import {
+  assertCodexApiExecutableSupported,
   CODEX_RUNTIME_TOKENS,
   CodexAccountProbe,
   CodexRuntime,
@@ -25,8 +27,17 @@ import {
   type CodexExecutionProfile,
   type CodexSelectionSnapshotPort,
 } from '@ptah-extension/codex-runtime';
-import { Logger } from '@ptah-extension/vscode-core';
+import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import { registerCliCodexLaneFactory } from './codex-lane-runtime-composition';
+
+jest.mock('@ptah-extension/codex-runtime', () => ({
+  ...jest.requireActual('@ptah-extension/codex-runtime'),
+  assertCodexApiExecutableSupported: jest.fn(),
+}));
+jest.mock('@ptah-extension/cli-agent-runtime', () => ({
+  ...jest.requireActual('@ptah-extension/cli-agent-runtime'),
+  readCodexUserMcpServerNames: jest.fn(),
+}));
 
 describe('CLI Codex lane composition', () => {
   const logger = Object.create(Logger.prototype) as Logger;
@@ -325,12 +336,16 @@ describe('CLI Codex lane composition', () => {
     },
   );
 
-  it.each([
-    ['chatgpt', 'openai-codex', 'subscription'],
-    ['apiKey', 'codex-api', 'api-key'],
-  ])(
-    'pins %s to %s for execution and catalog and rechecks dispatch',
-    async (type, providerId, mode) => {
+  it.each(['absent', 'missing', 'unreadable', 'saved', 'legacy', 'unsupported', 'unsafe'])(
+    'keeps concurrent catalog and execution providers separate with %s credentials',
+    async (state) => {
+      const sentinel = 'FAKE_CLI_SENTINEL';
+      const gate = jest.mocked(assertCodexApiExecutableSupported);
+      gate.mockReset().mockResolvedValue(undefined);
+      if (state === 'unsupported') gate.mockRejectedValue(new Error('unsupported'));
+      const discovery = { names: ['user-child'], warnings: [], complete: state !== 'unsafe' };
+      jest.mocked(readCodexUserMcpServerNames).mockResolvedValue(discovery);
+      const type = state === 'legacy' ? 'apiKey' : 'chatgpt';
       const scope = rootContainer.createChildContainer();
       const home = realpathSync(tmpdir());
       const log = jest.fn();
@@ -343,8 +358,14 @@ describe('CLI Codex lane composition', () => {
       const probe = jest
         .fn()
         .mockResolvedValue({ status: 'signed-in', account: { type } });
-      const admit = jest.fn().mockResolvedValue(true);
-      const readBillingMode = jest.fn().mockResolvedValue(mode);
+      const admit = jest.fn().mockResolvedValue(type === 'chatgpt');
+      let key = state === 'missing' ? undefined : sentinel;
+      const getProviderKey = jest.fn(async () => {
+        if (state === 'unreadable') throw new Error(sentinel);
+        return key;
+      });
+      if (state !== 'absent') scope.registerInstance(TOKENS.AUTH_SECRETS_SERVICE, { getProviderKey });
+      const readBillingMode = jest.fn().mockResolvedValue('subscription');
       const open = jest
         .spyOn(CodexRuntime.prototype, 'open')
         .mockResolvedValue({ readBillingMode } as unknown as CodexContext);
@@ -352,7 +373,7 @@ describe('CLI Codex lane composition', () => {
         installedCandidates: async () => ['/installed'],
         bundledCandidate: async () => '/bundled',
         canonicalNativePath: async (path) => path,
-        readVersion: async () => 'codex-cli 0.166.0',
+        readVersion: async () => 'codex-cli 0.177.3',
       });
       scope.registerInstance(CODEX_RUNTIME_TOKENS.SelectionSnapshot, selection);
       scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, {
@@ -369,73 +390,82 @@ describe('CLI Codex lane composition', () => {
         .mockReturnValue({ probe } as unknown as CodexAccountProbe);
       try {
         registerCliCodexLaneFactory(scope, laneLogger, {
-          env: { CODEX_HOME: home },
+          env: { CODEX_HOME: home, PTAH_CODEX_API_KEY: sentinel, OPENAI_API_KEY: sentinel },
           platform: { platform: 'linux', arch: 'x64' },
         });
-        const { profiles, runtime } = scope
-          .resolve<CodexAdapterFactory>(
-            CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY,
-          )
-          .create() as unknown as {
-          profiles: CodexLaneProfileResolver;
-          runtime: CodexLaneRuntimeProvider;
-        };
-        const options = { workingDirectory: home, task: 'fixture' };
-        const { lane } = await profiles.resolve(options, 'first-turn');
-        expect(lane.identity).toMatchObject({
-          normalizedHome: home,
-          providerId,
+        const factory = scope.resolve<CodexAdapterFactory>(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY);
+        const subscription = factory.create();
+        const api = factory.createApi?.();
+        expect([subscription.name, api?.name]).toEqual(['codex', 'codex-api']);
+        type Bound = { profiles: CodexLaneProfileResolver; runtime: CodexLaneRuntimeProvider };
+        const subHost = subscription as unknown as Bound;
+        const apiHost = api as unknown as Bound;
+        const options = { workingDirectory: home, task: 'fixture', apiKey: sentinel };
+        const profiles = await Promise.all([subHost, apiHost].map(
+          host => host.profiles.resolve(options, 'first-turn'),
+        ));
+        expect(profiles.map(p => p.lane.identity.providerId)).toEqual(['openai-codex', 'codex-api']);
+        expect(probe).not.toHaveBeenCalled();
+        expect(getProviderKey).not.toHaveBeenCalled();
+        if (state === 'legacy') {
+          await expect(subscription.runSdk?.(options)).rejects.toThrow('ChatGPT');
+          await expect(subHost.runtime.openCatalog('/installed', home)).rejects.toThrow('ChatGPT');
+          expect(getProviderKey).not.toHaveBeenCalled();
+        }
+        await expect(api?.detect()).resolves.toMatchObject({
+          cli: 'codex-api',
+          installed: ['saved', 'legacy', 'unsafe'].includes(state),
         });
-        expect(probe).toHaveBeenCalledWith(
-          home,
-          expect.objectContaining({ refresh: true, includeQuota: true }),
-        );
-
-        const context = await runtime.openCatalog('/installed', home);
-        try {
-          expect(admit).toHaveBeenCalledWith(home, providerId);
-          expect(admit.mock.invocationCallOrder[0]).toBeLessThan(
-            open.mock.invocationCallOrder[0],
-          );
-          await expect(context.readBillingMode?.()).resolves.toBe(mode);
-          const profile = open.mock.calls[0][0] as CodexExecutionProfile & {
+        getProviderKey.mockClear();
+        gate.mockClear();
+        const [sub, paid] = await Promise.allSettled([
+          subHost.runtime.openCatalog('/installed', home),
+          apiHost.runtime.openCatalog('/installed', home),
+        ]);
+        if (state !== 'legacy') {
+          expect(sub.status).toBe('fulfilled');
+          expect(admit).toHaveBeenCalledWith(home, 'openai-codex');
+        }
+        if (sub.status === 'fulfilled') await sub.value.close();
+        const apiCall = open.mock.calls.find(([profile]) => profile.providerId === 'codex-api');
+        const subCall = open.mock.calls.find(([profile]) => profile.providerId === 'openai-codex');
+        expect(subCall?.[4]).toBeUndefined();
+        if (state === 'saved' || state === 'legacy') {
+          expect(paid.status).toBe('fulfilled');
+          expect(getProviderKey).toHaveBeenCalledWith('codex');
+          expect(gate.mock.invocationCallOrder[0]).toBeLessThan(getProviderKey.mock.invocationCallOrder[0]);
+          expect(apiCall?.[4]?.apiCredential).toBeDefined();
+          const profile = apiCall?.[0] as CodexExecutionProfile & {
             admitChatDispatch(home: string, id: string): Promise<boolean>;
           };
-          expect(profile.providerId).toBe(providerId);
-          await expect(
-            profile.admitChatDispatch(home, providerId),
-          ).resolves.toBe(true);
-          admit.mockResolvedValue(false);
-          await expect(
-            profile.admitChatDispatch(home, providerId),
-          ).resolves.toBe(false);
-          await expect(profile.admitChatDispatch(home, 'codex')).resolves.toBe(
-            false,
-          );
-          await expect(
-            profile.admitChatDispatch(home + '-other', providerId),
-          ).resolves.toBe(false);
-          expect(admit).toHaveBeenCalledTimes(3);
-          await expect(runtime.openCatalog('/installed', home)).rejects.toThrow(
-            'Codex lane account unavailable.',
-          );
-          expect(open).toHaveBeenCalledTimes(1);
-        } finally {
-          await context.close();
+          expect(profile.lane?.disabledUserMcpServers).toEqual(['user-child']);
+          await expect(profile.admitChatDispatch(home, 'codex-api')).resolves.toBe(true);
+          await expect(profile.admitChatDispatch(home, 'openai-codex')).resolves.toBe(false);
+          const sink = { request: async () => 'decline' as const };
+          const forged = { revision: 0, materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: sentinel })) };
+          await expect(apiHost.runtime.open(profile, undefined, sink, '/installed', apiCall?.[3],
+            new Map(), { apiCredential: forged })).rejects.toThrow('codexApiKeyUnavailable');
+          expect(forged.materializeEnv).not.toHaveBeenCalled();
+          const opened = await apiHost.runtime.open(profile, undefined, sink, '/installed',
+            apiCall?.[3], new Map(), apiCall?.[4]);
+          expect(open.mock.calls.at(-1)?.[4]).toBe(apiCall?.[4]);
+          await opened.close();
+          const fallback = await apiHost.runtime.openFallback?.(profile, undefined, sink,
+            '/installed', 'thread/start', apiCall?.[3], new Map(), apiCall?.[4]);
+          expect(open.mock.calls.at(-1)?.[3]?.selected.path).toBe('/bundled');
+          expect(open.mock.calls.at(-1)?.[4]).toBe(apiCall?.[4]);
+          await fallback?.close();
+          key = 'rotated';
+          await expect(profile.admitChatDispatch(home, 'codex-api')).resolves.toBe(false);
+        } else {
+          expect(paid.status).toBe('rejected');
+          if (paid.status === 'rejected') expect(String(paid.reason)).not.toContain(sentinel);
+          expect(apiCall).toBeUndefined();
+          if (state === 'unsupported' || state === 'unsafe') expect(getProviderKey).not.toHaveBeenCalled();
         }
-        probe.mockResolvedValueOnce({ status: 'signed-in' });
-        await expect(profiles.resolve(options, 'first-turn')).rejects.toThrow(
-          'Codex lane account unavailable.',
-        );
-        probe.mockRejectedValueOnce(new Error('PRIVATE_SENTINEL'));
-        await expect(profiles.resolve(options, 'first-turn')).rejects.toThrow(
-          /^Codex lane account unavailable\.$/,
-        );
-        const output = JSON.stringify(
-          { lane, logs: log.mock.calls },
-          (_key, value) => (value instanceof Error ? value.message : value),
-        );
-        expect(output).not.toContain('PRIVATE_SENTINEL');
+        if (paid.status === 'fulfilled') await paid.value.close();
+        expect(JSON.stringify([profiles, open.mock.calls, log.mock.calls],
+          (_key, value) => value instanceof Error ? value.message : value)).not.toContain(sentinel);
       } finally {
         jest.restoreAllMocks();
         await scope.dispose();

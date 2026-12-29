@@ -83,7 +83,7 @@ export function laneAccountText(
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div
-      class="flex items-center gap-1.5 w-full px-2 py-1.5 text-left hover:bg-base-200/50 transition-colors flex-shrink-0"
+      class="flex items-center gap-1.5 w-full px-2 py-1.5 text-left hover:bg-base-200/50 transition-colors flex-shrink-0 compact:flex-wrap"
       [class.!px-0]="presentation() === 'flat'"
       [class.!hover:bg-transparent]="presentation() === 'flat'"
     >

@@ -240,6 +240,19 @@ function scriptedParser(
 // (Task 25a.1) on the real Python grammar.
 // ---------------------------------------------------------------------------
 
+it('forwards shutdown to the TypeScript worker pool', async () => {
+  const inner = Object.assign(createMockDiagnosticsProvider(), {
+    dispose: jest.fn().mockResolvedValue(undefined),
+  });
+  const provider = new LanguageAwareDiagnosticsProvider(
+    inner,
+    diskFs().fsProvider,
+    realParser,
+  );
+  await provider.dispose();
+  expect(inner.dispose).toHaveBeenCalledTimes(1);
+});
+
 runDiagnosticsProviderContract('LanguageAwareDiagnosticsProvider', () => {
   const inner = createMockDiagnosticsProvider();
   const provider = new LanguageAwareDiagnosticsProvider(

@@ -37,6 +37,23 @@ describe('classifyCodexChatOptions', () => {
     expect(classifyCodexChatOptions(config).supported).not.toBe(config);
   });
 
+  it.each(['page', 'cards'] as const)('preserves questionCards: "%s" as a supported option', (questionCards) => {
+    expect(classifyCodexChatOptions({ tabId: 'tab', questionCards })).toEqual({
+      supported: { tabId: 'tab', questionCards }, stripped: [], rejected: [],
+    });
+  });
+
+  it.each(['sidebar', 'default', '', null, false, 0] as const)(
+    'rejects the unreviewed questionCards value %s',
+    (questionCards) => {
+      expect(classifyCodexChatOptions({ tabId: 'tab', questionCards })).toEqual({
+        supported: { tabId: 'tab' },
+        stripped: [],
+        rejected: ['questionCards'],
+      });
+    },
+  );
+
   it('accepts the coding tool profile for the UI hint gate', () => {
     const mcpToolProfile = 'coding';
     expect(classifyCodexChatOptions({ ptahUiFence: true, mcpToolProfile })).toEqual({

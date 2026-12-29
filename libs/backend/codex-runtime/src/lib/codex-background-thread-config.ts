@@ -4,6 +4,7 @@ import {
   buildCodexDisabledMcpServerEntries,
   buildCodexPtahMcpServerEntry,
   codexDisabledMcpServerSchema,
+  codexIsolatedFeatures,
   codexPtahMcpServerSchema,
   codexThreadMcpServerNameSchema,
 } from './codex-lane-thread-config';
@@ -60,7 +61,7 @@ export function buildCodexBackgroundThreadConfig(
 
   const common = {
     agents: { enabled: false },
-    features: { plugins: false, apps: false },
+    features: codexIsolatedFeatures,
     skills: { include_instructions: false },
     web_search: 'disabled',
     approval_policy: 'never',

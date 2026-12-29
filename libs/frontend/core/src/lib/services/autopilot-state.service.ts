@@ -70,8 +70,13 @@ export class AutopilotStateService implements MessageHandler {
   readonly handledMessageTypes = [MESSAGE_TYPES.PLAN_MODE_CHANGED] as const;
 
   handleMessage(message: { type: string; payload?: unknown }): void {
-    const payload = message.payload as { active: boolean } | undefined;
-    if (payload) {
+    const payload = message.payload as
+      { active?: boolean; sessionId?: string } | undefined;
+    // An approved plan of a provider session changes that chat's level only.
+    const sessionId = SessionId.safeParse(payload?.sessionId);
+    if (sessionId && this._isPending()) this.staleSessions.add(sessionId);
+    else if (sessionId) void this.refreshSession(sessionId);
+    else if (typeof payload?.active === 'boolean') {
       this.setAgentPlanMode(payload.active);
     }
   }
@@ -94,6 +99,8 @@ export class AutopilotStateService implements MessageHandler {
    * toggle, while a toggle in another tab leaves the read valid.
    */
   private readonly sessionWrites = new Map<SessionId, number>();
+  /** Chats whose level the host changed while a toggle was in progress. */
+  private readonly staleSessions = new Set<SessionId>();
   /**
    * Autopilot enabled state (the saved default for new and resumed sessions)
    * Read-only signal, updates reactively when toggled
@@ -309,6 +316,8 @@ export class AutopilotStateService implements MessageHandler {
       }
     } finally {
       this._isPending.set(false);
+      for (const id of this.staleSessions) void this.refreshSession(id);
+      this.staleSessions.clear();
     }
   }
 

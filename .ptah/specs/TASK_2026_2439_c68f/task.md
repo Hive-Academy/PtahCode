@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2439_c68f
-status: in_review
+status: done
 type: BUGFIX
 title: "Show the active Codex sign-in mode on its card (#1730)"
 depends_on: []

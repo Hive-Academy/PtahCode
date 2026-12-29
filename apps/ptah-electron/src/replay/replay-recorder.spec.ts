@@ -37,6 +37,7 @@ import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { IpcBridge } from '../ipc/ipc-bridge';
 import {
   atomicWriteFileSync,
+  isReplayExcludedRpc,
   createReplayRecorderIfEnabled,
   DEFAULT_FLUSH_DEBOUNCE_MS,
   isValidReplayOutputPath,
@@ -342,6 +343,123 @@ describe('ReplayRecorder and gate (B4)', () => {
   });
 
   describe('raw capture format, rpcCases creation, and rpc:response exclusion', () => {
+    it('excludes admin pushes, calls and stale answers even with a method fallback', () => {
+      let written = '';
+      const recorder = new ReplayRecorder({
+        outputPath: path.join(__dirname, 'unused.json'),
+        writeFile: (_, data) => {
+          written = data;
+        },
+      });
+      for (const method of [
+        'remoteAccess:createPairingCode',
+        'agent:permissionResponse',
+        'embedder:key',
+        'space:saveConnection',
+        'space:future',
+      ]) {
+        expect(isReplayExcludedRpc(method)).toBe(true);
+        for (const success of [true, false]) {
+          recorder.recordRpcCall('settings:get', {}, 'reused');
+          recorder.recordRpcCall(
+            method,
+            { reason: 'private', success },
+            'reused',
+          );
+          recorder.recordRpcResult(
+            'reused',
+            { success: true, data: { success, code: 'private' } },
+            method,
+          );
+          recorder.recordRpcResult('reused', {
+            success: false,
+            error: 'private',
+          });
+        }
+      }
+      expect(isReplayExcludedRpc('settings:get')).toBe(false);
+      const admin = { type: 'remoteAccess:statusChanged', payload: 'private' };
+      recorder.recordPush(admin);
+      recorder.recordPush({
+        type: MESSAGE_TYPES.BATCH,
+        payload: { events: [admin] },
+      });
+      recorder.recordPush({
+        type: MESSAGE_TYPES.BATCH,
+        payload: { events: [admin, { type: 'public' }] },
+      });
+      recorder.recordPush({ type: 'space:future', payload: 'private' });
+      recorder.flush();
+      expect(written).toContain('public');
+      expect(written).not.toMatch(
+        /private|remoteAccess:|space:|agent:permissionResponse|settings:get/,
+      );
+    });
+
+    it.each(['chat:start', 'chat:continue'])(
+      'excludes direct %s Space calls and result fallbacks',
+      (method) => {
+        const recorder = new ReplayRecorder({
+          outputPath: '/tmp/capture.json',
+          writeFile: () => undefined,
+        });
+        const params = { spaceTurn: { snapshot: 'private-selection' } };
+        recorder.recordRpcCall('settings:get', {}, 'reused');
+        recorder.recordRpcCall(method, params, 'reused');
+        recorder.recordRpcResult('reused', {
+          success: true,
+          data: 'private-answer',
+        });
+        for (const success of [true, false]) {
+          recorder.recordRpcResult(
+            'fallback',
+            { success, data: 'private-answer', error: 'private-error' },
+            method,
+            params,
+          );
+          recorder.recordRpcCall('settings:get', {}, 'pending');
+          recorder.recordRpcResult(
+            'pending',
+            { success, data: 'private-answer', error: 'private-error' },
+            method,
+            params,
+          );
+        }
+        const capture = JSON.stringify(recorder.flush());
+        expect(capture).not.toMatch(
+          /private|chat:start|chat:continue|settings:get/,
+        );
+      },
+    );
+
+    it('excludes embedder:key before reading either the request or fallback params', () => {
+      const recorder = new ReplayRecorder({
+        outputPath: '/tmp/capture.json',
+        writeFile: () => undefined,
+      });
+      const read = jest.fn(() => 'secret');
+      const params = Object.defineProperty({}, 'value', {
+        enumerable: true,
+        get: read,
+      });
+      recorder.recordRpcCall('embedder:key', params, 'set');
+      recorder.recordRpcResult(
+        'set',
+        { success: true, data: { hasKey: true } },
+        'embedder:key',
+        params,
+      );
+      recorder.recordRpcResult(
+        'other',
+        { success: false, error: 'secret' },
+        'embedder:key',
+        params,
+      );
+      expect(read).not.toHaveBeenCalled();
+      expect(JSON.stringify(recorder.flush())).not.toMatch(
+        /secret|embedder:key/,
+      );
+    });
     it('records rpc, creates rpcCases only when same method returns different data for different params, and records rpcErrors', () => {
       let currentNow = 1000;
       const writes: string[] = [];

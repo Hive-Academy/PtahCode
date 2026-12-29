@@ -129,13 +129,27 @@ const HERO_STATES: Readonly<
       gap: 8px;
       padding: 0 8px;
       border-color: color-mix(in srgb, var(--ink) 45%, transparent);
-      background: color-mix(in srgb, var(--ink) var(--hero-tint), var(--surface));
+      background: color-mix(
+        in srgb,
+        var(--ink) var(--hero-tint),
+        var(--surface)
+      );
     }
-    .hero[data-ink='run'] { --ink: var(--state-ink-run, oklch(var(--in))); }
-    .hero[data-ink='need'] { --ink: var(--state-ink-need, oklch(var(--wa))); }
-    .hero[data-ink='done'] { --ink: var(--state-ink-done, oklch(var(--su))); }
-    .hero[data-ink='err'] { --ink: var(--state-ink-err, oklch(var(--er))); }
-    .hero[data-ink='idle'] { --ink: var(--state-ink-idle, oklch(var(--bc))); }
+    .hero[data-ink='run'] {
+      --ink: var(--state-ink-run, oklch(var(--in)));
+    }
+    .hero[data-ink='need'] {
+      --ink: var(--state-ink-need, oklch(var(--wa)));
+    }
+    .hero[data-ink='done'] {
+      --ink: var(--state-ink-done, oklch(var(--su)));
+    }
+    .hero[data-ink='err'] {
+      --ink: var(--state-ink-err, oklch(var(--er)));
+    }
+    .hero[data-ink='idle'] {
+      --ink: var(--state-ink-idle, oklch(var(--bc)));
+    }
     .hero-icon {
       display: grid;
       flex: none;
@@ -175,7 +189,11 @@ const HERO_STATES: Readonly<
     .metric[data-tone='info'] {
       --ink: var(--state-ink-run, oklch(var(--in)));
       border-color: color-mix(in srgb, var(--ink) 40%, transparent);
-      background: color-mix(in srgb, var(--ink) var(--hero-tint), var(--surface));
+      background: color-mix(
+        in srgb,
+        var(--ink) var(--hero-tint),
+        var(--surface)
+      );
     }
     .metric-value {
       font-size: 1rem;
@@ -192,6 +210,13 @@ const HERO_STATES: Readonly<
     @container (max-width: 350px) {
       .metric-label lucide-angular {
         display: none;
+      }
+    }
+    @media (max-height: 650px) {
+      .rail-header {
+        block-size: 5rem;
+        padding: 6px 12px;
+        gap: 4px;
       }
     }
   `,
@@ -284,6 +309,7 @@ const HERO_STATES: Readonly<
             [attr.title]="metric.detail ?? null"
             [attr.data-test]="'header-metric-' + metric.key"
           >
+            <!-- prettier-ignore -->
             <span
               class="metric-value max-w-full truncate text-base-content"
               aria-hidden="true"

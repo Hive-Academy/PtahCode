@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "isolatedModules": true,
     "outDir": "../../dist/out-tsc",
     "module": "commonjs",
     "moduleResolution": "node",
@@ -15,6 +16,7 @@
     "jest.config.ts",
     "jest.setup.ts",
     "__mocks__/**/*.ts",
+    "worker-host/**/*.spec.ts",
     "src/**/*.test.ts",
     "src/**/*.spec.ts",
     "src/**/*.d.ts"

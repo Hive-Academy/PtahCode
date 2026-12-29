@@ -222,6 +222,27 @@ describe('ReviewSettingsDrawerComponent', () => {
       expect(store.attestorLogin()).toBe('octocat');
     });
 
+    it('defaults mentions off and explains the command and token permissions', () => {
+      const { fixture, root } = setup();
+      const changed = jest.fn();
+      fixture.componentInstance.changed.subscribe(changed);
+      const toggle = root.querySelector<HTMLInputElement>('input[aria-describedby="review-mention-help"]');
+      if (!toggle) throw new Error('Missing mention checkbox');
+      expect(toggle.labels?.[0].textContent?.trim()).toBe('Review on bot mention');
+      expect(toggle.checked).toBe(false);
+      const help = root.querySelector('#review-mention-help')?.textContent;
+      for (const phrase of ['@<botLogin> review', 'Metadata read', 'fine-grained', 'classic', 'repo', 'read:org']) {
+        expect(help).toContain(phrase);
+      }
+      toggle.click();
+      expect(changed).toHaveBeenLastCalledWith({ mentionReviewsEnabled: true });
+      fixture.componentRef.setInput('draft', settings({ mentionReviewsEnabled: true }));
+      fixture.detectChanges();
+      expect(toggle.checked).toBe(true);
+      toggle.click();
+      expect(changed).toHaveBeenLastCalledWith({ mentionReviewsEnabled: false });
+    });
+
     it('emits changed for maintainer logins, the four number fields and the polling toggle', () => {
       const { fixture, root } = setup();
       const changed = jest.fn();

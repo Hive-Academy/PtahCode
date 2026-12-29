@@ -1,9 +1,31 @@
+import { essentialLaneSession, configRejectedNotice } from './codex-app-server-lane-rejection';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
   codexRejectionNamesUserServer,
   essentialCodexConfigEntries,
 } from './codex-config-rejection';
+
+describe('API lane config refusal', () => {
+  const session = {
+    contextId: 'test', providerId: 'codex-api', consumer: 'lane',
+    normalizedHome: '/tmp', workspaceId: 'test', cwd: '/tmp', model: undefined,
+    permissionLevel: 'ask',
+    lane: { explicitFullAccess: false, suppressedTools: ['mcp:user'], disabledUserMcpServers: ['user'] },
+  } satisfies Parameters<typeof essentialLaneSession>[0];
+
+  it.each([undefined, 'mcp_servers.user', 'model_providers.ptah-api', 'features.shell_snapshot',
+    'shell_environment_policy.ignore_default_excludes', 'SENTINEL_KEY_9f8a7b'])(
+    'fails closed on security or unknown keys (%s)', key => {
+      expect(() => essentialLaneSession(session, key)).toThrow('codexApiConfigRejected');
+      expect(configRejectedNotice(session, key)).not.toContain('servers are enabled');
+    },
+  );
+
+  it('retains user server suppression on budget-only fallback', () => {
+    expect(essentialLaneSession(session, 'tool_output_token_limit').lane).toMatchObject(session.lane);
+  });
+});
 
 /** Real stderr captured from the bundled codex-cli 0.155.1 (see the source header). */
 function fixture(name: string): string {

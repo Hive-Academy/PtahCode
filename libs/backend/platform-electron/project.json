@@ -5,6 +5,7 @@
   "projectType": "library",
   "tags": ["scope:electron", "type:feature"],
   "targets": {
+    "typecheck-spec": {},
     "build": {
       "executor": "@nx/esbuild:esbuild",
       "outputs": ["{options.outputPath}"],

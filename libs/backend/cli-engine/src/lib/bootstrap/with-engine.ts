@@ -45,6 +45,7 @@ import {
   type ThothTierOption,
 } from './thoth-runtime.js';
 import { shutdownHostRuntime } from './shutdown-host-runtime.js';
+import { configureHostScriptRuntime } from './script-runtime.js';
 import { closeAccountDatabase } from '../cli-account-database.js';
 import { runLegacySmitheryCleanup } from '@ptah-extension/cli-agent-runtime';
 
@@ -265,6 +266,12 @@ export async function withEngine<T>(
   fn: (ctx: EngineContext) => Promise<T>,
 ): Promise<T> {
   const bootstrap = opts.bootstrap ?? defaultBootstrap;
+  // The packaged worker runs the engine in its own process: give the engine
+  // the bundled script runtime of that package. A run from a checkout is not
+  // changed.
+  configureHostScriptRuntime((message) =>
+    process.stderr.write(`[ptah] ${message}\n`),
+  );
 
   const bootOptions: CliBootstrapOptions = {
     bootstrapMode: opts.mode,

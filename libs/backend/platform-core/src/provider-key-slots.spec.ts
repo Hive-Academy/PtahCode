@@ -3,6 +3,7 @@ import {
   NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES,
   PROVIDER_KEY_SECRET_PREFIX,
   authProviderIdOfSecretKey,
+  embeddingProviderKeySlot,
   isSdkAuthSecretKey,
 } from './provider-key-slots';
 
@@ -64,6 +65,48 @@ describe('isSdkAuthSecretKey', () => {
       expect(isSdkAuthSecretKey(`${PROVIDER_KEY_SECRET_PREFIX}${id}`)).toBe(
         false,
       );
+    }
+  });
+});
+
+describe('embeddingProviderKeySlot', () => {
+  it.each(['voyage', 'cohere', 'jina', 'openai-compat'])(
+    'keeps %s changes outside SDK auth',
+    (providerId) => {
+      const digest = 'a'.repeat(64);
+      const slot = embeddingProviderKeySlot(providerId, digest);
+      expect(slot).toBe(
+        'embedding.' +
+          providerId +
+          (providerId === 'openai-compat' ? '.' + digest : ''),
+      );
+      // AuthSecretsService reports the same storage key on set, rotate and delete.
+      const changedKey = PROVIDER_KEY_SECRET_PREFIX + slot;
+      expect(isSdkAuthSecretKey(changedKey)).toBe(false);
+      expect(authProviderIdOfSecretKey(changedKey)).toBeNull();
+      expect(isSdkAuthSecretKey(PROVIDER_KEY_SECRET_PREFIX + providerId)).toBe(
+        true,
+      );
+    },
+  );
+
+  it('isolates compatible endpoints and rejects invalid identities without echoing them', () => {
+    const slot = (id?: string) => embeddingProviderKeySlot('openai-compat', id);
+    expect(slot('a'.repeat(64))).not.toBe(slot('b'.repeat(64)));
+    for (const id of [
+      undefined,
+      '',
+      'a'.repeat(63),
+      'z'.repeat(64),
+      'https://example.org',
+      'a'.repeat(64) + '.extra',
+    ]) {
+      expect(() => slot(id)).toThrow(
+        /^Invalid embedding credential destination$/,
+      );
+    }
+    for (const provider of ['local', 'custom', 'voyage.other']) {
+      expect(() => embeddingProviderKeySlot(provider)).toThrow(RangeError);
     }
   });
 });

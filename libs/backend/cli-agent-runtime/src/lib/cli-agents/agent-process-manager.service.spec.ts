@@ -9,7 +9,15 @@
 
 import 'reflect-metadata';
 import { laneTestFreeMemory } from '../__fixtures__/memory-probe';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import {
+  mkdtempSync,
+  mkdirSync,
+  symlinkSync,
+  rmSync,
+  promises as fsPromises,
+} from 'fs';
+const trustedWorktrees: string[] = [];
 
 // ---- Mock vscode before any imports that use it ----
 const mockGetConfiguration = jest.fn();
@@ -105,13 +113,24 @@ jest.mock('uuid', () => ({
 import {
   AgentProcessManager,
   AgentContinueError,
+  AgentCapacityError,
   LaneModelBlockedError,
   type AgentRoleStamp,
 } from './agent-process-manager.service';
-import { LaneOwnerResolver, type LaneOwnerSource } from './limits/lane-owner.resolver';
+import {
+  LaneOwnerResolver,
+  type LaneOwnerSource,
+} from './limits/lane-owner.resolver';
 import type { DependencyContainer } from 'tsyringe';
-import { SessionMetadataStore, SDK_TOKENS, flushSessionMetadataStores } from '@ptah-extension/agent-sdk';
-import { createFakeAcpAgent, createFakeAcpTransport } from '@ptah-extension/acp-runtime/testing';
+import {
+  SessionMetadataStore,
+  SDK_TOKENS,
+  flushSessionMetadataStores,
+} from '@ptah-extension/agent-sdk';
+import {
+  createFakeAcpAgent,
+  createFakeAcpTransport,
+} from '@ptah-extension/acp-runtime/testing';
 import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
 import { AgentId } from '@ptah-extension/shared';
 import { persistCliSessionReference } from '../wiring/agent-events';
@@ -150,7 +169,10 @@ import type {
   CliCommandOptions,
   SdkHandle,
 } from './cli-adapters/cli-adapter.interface';
-import { LaneTurnInputRefusal, LaneTurnSettingRefusal } from './cli-adapters/cli-adapter.interface';
+import {
+  LaneTurnInputRefusal,
+  LaneTurnSettingRefusal,
+} from './cli-adapters/cli-adapter.interface';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   ICallerWorkspaceResolver,
@@ -182,9 +204,7 @@ import type {
 
 // ---- Test Helpers ----
 
-function phaseDispatch(
-  disallowedTools: readonly string[],
-): PhaseDispatchV1 {
+function phaseDispatch(disallowedTools: readonly string[]): PhaseDispatchV1 {
   const toolProfile = {
     disallowedTools,
     permission: 'allow' as const,
@@ -200,7 +220,8 @@ function phaseDispatch(
       deliverable: [],
       verdict: [],
       acceptanceStep: [],
-      requiredCapabilities: [], machineCapabilities: [],
+      requiredCapabilities: [],
+      machineCapabilities: [],
       toolProfile,
       discipline: {
         method: 'method',
@@ -328,7 +349,11 @@ function createSdkAdapter(
       roleChannel: 'developer-instructions',
       // A supported plan mode lets the fail-closed lane default resolve.
       permissionModes: {
-        plan: { state: 'supported', nativeMode: 'plan', networkModes: ['allow'] },
+        plan: {
+          state: 'supported',
+          nativeMode: 'plan',
+          networkModes: ['allow'],
+        },
       },
       networkModes: {
         allow: { state: 'supported' },
@@ -443,6 +468,7 @@ function createMockSentryService(): Record<string, jest.Mock> {
 /** Lane owner stub: no owner unless a test sets one (TASK_2026_596). */
 interface LaneOwnersStub {
   ownerForLane: jest.Mock<QuotaOwnerRef | undefined, [string, string?]>;
+  codexApiSpendOwnerKey: jest.Mock<string, []>;
   rememberLaneOwner: jest.Mock<
     void,
     [{ cli: string; ptahCliId?: string }, QuotaOwnerRef]
@@ -493,8 +519,11 @@ function createManager(deps: {
     deps.harnessPreflight as unknown as EnvironmentArgs[5],
     deps.mcpServerStatus,
     deps.callerWorkspaceResolver ?? null,
+    { roots: () => trustedWorktrees },
   );
-  jest.spyOn(spawnEnvironment, 'freeMemory').mockImplementation(laneTestFreeMemory);
+  jest
+    .spyOn(spawnEnvironment, 'freeMemory')
+    .mockImplementation(laneTestFreeMemory);
   const outputBuffer = new AgentOutputBuffer(deps.logger);
   const laneCompletion = {
     signal: jest.fn(async () => ({
@@ -514,6 +543,9 @@ function createManager(deps: {
     })),
   };
   const laneOwners: LaneOwnersStub = {
+    codexApiSpendOwnerKey: jest.fn(
+      () => 'openai-codex#unknown:0123456789abcdef',
+    ),
     ownerForLane: jest.fn<QuotaOwnerRef | undefined, [string, string?]>(
       () => undefined,
     ),
@@ -562,6 +594,7 @@ function createManager(deps: {
 
 describe('AgentProcessManager - SDK Execution Path', () => {
   let manager: AgentProcessManager;
+  let workspaceProvider: ReturnType<typeof createMockWorkspaceProvider>;
   let onBudgetSettingsChanged: () => void;
   let outputBuffer: AgentOutputBuffer;
   let laneCompletion: { signal: jest.Mock; notifyActionNotice: jest.Mock };
@@ -589,9 +622,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     cliDetection = createMockCliDetection(sdkAdapter);
 
     setupVscodeConfig();
-    const workspaceProvider = createMockWorkspaceProvider();
+    workspaceProvider = createMockWorkspaceProvider();
     workspaceProvider['onDidChangeConfiguration'] = jest.fn((listener) => {
-      onBudgetSettingsChanged = () => listener({ affectsConfiguration: () => true });
+      onBudgetSettingsChanged = () =>
+        listener({ affectsConfiguration: () => true });
       return { dispose: jest.fn() };
     });
 
@@ -655,7 +689,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     };
     const internals = () => manager as unknown as ManagerInternals;
 
-    function restoreBudgetLane(weightedTokens: number, stopReason?: AgentProcessInfo['stopReason']): TrackedAgent {
+    function restoreBudgetLane(
+      weightedTokens: number,
+      stopReason?: AgentProcessInfo['stopReason'],
+    ): TrackedAgent {
       const startedAt = '2026-10-04T08:00:00.000Z';
       manager.restoreAgents(
         [
@@ -711,21 +748,33 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
-    it.each([undefined, 'budget', 'duration', 'telemetry-unavailable'] as const)(
-      'passes the existing session to the resume gate with historical stop reason %s', async (stopReason) => {
-      useBudgetSettings();
-      restoreBudgetLane(8_000, stopReason);
-      await manager.spawn({
-        task: 'Continue',
-        cli: 'codex',
-        workingDirectory: '/workspace/root',
-        resumeSessionId: SESSION_ID,
-      });
-      const [input] = resumeGate.evaluate.mock.calls[0];
-      expect(input).toMatchObject({ cli: 'codex', cliSessionId: SESSION_ID });
-      for (const field of ['budget', 'budgetSettings', 'pausedBudgetNotice', 'stopReason'])
-        expect(input).not.toHaveProperty(field);
-    });
+    it.each([
+      undefined,
+      'budget',
+      'duration',
+      'telemetry-unavailable',
+    ] as const)(
+      'passes the existing session to the resume gate with historical stop reason %s',
+      async (stopReason) => {
+        useBudgetSettings();
+        restoreBudgetLane(8_000, stopReason);
+        await manager.spawn({
+          task: 'Continue',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+          resumeSessionId: SESSION_ID,
+        });
+        const [input] = resumeGate.evaluate.mock.calls[0];
+        expect(input).toMatchObject({ cli: 'codex', cliSessionId: SESSION_ID });
+        for (const field of [
+          'budget',
+          'budgetSettings',
+          'pausedBudgetNotice',
+          'stopReason',
+        ])
+          expect(input).not.toHaveProperty(field);
+      },
+    );
 
     it('applies lower budget settings to an idle lane without blocking its next turn', async () => {
       const settings = {
@@ -737,23 +786,36 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const resolveSettings = jest
         .spyOn(AgentSpawnEnvironment.prototype, 'resolveAgentBudgetSettings')
         .mockReturnValue(settings);
-      jest.spyOn(AgentSpawnEnvironment.prototype, 'sdkIdleReleaseMs').mockReturnValue(100);
+      jest
+        .spyOn(AgentSpawnEnvironment.prototype, 'sdkIdleReleaseMs')
+        .mockReturnValue(100);
       const controls = createMockSdkHandle({ supportsContinuation: true });
-      sdkAdapter.runSdk.mockResolvedValue({ ...controls.handle, getSessionId: () => SESSION_ID });
+      sdkAdapter.runSdk.mockResolvedValue({
+        ...controls.handle,
+        getSessionId: () => SESSION_ID,
+      });
       const { agentId } = await manager.spawn({
-        task: 'Start work', cli: 'codex', workingDirectory: '/workspace/root',
+        task: 'Start work',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
       });
       const tracked = internals().agents.get(agentId);
       if (!tracked) throw new Error('Expected a continuation-capable lane');
       tracked.budget = createLaneBudget(settings, tracked.info.startedAt, {
-        weightedTokens: 2000, rawTokens: 0, turnIds: [], startedAtMs: Date.parse(tracked.info.startedAt),
+        weightedTokens: 2000,
+        rawTokens: 0,
+        turnIds: [],
+        startedAtMs: Date.parse(tracked.info.startedAt),
       });
       controls.resolve(0);
       await controls.handle.done;
       expect(tracked.info.status).toBe('completed');
       expect(tracked.info.actionNotice).toBeUndefined();
 
-      resolveSettings.mockReturnValue({ ...settings, stopWeightedTokens: 1000 });
+      resolveSettings.mockReturnValue({
+        ...settings,
+        stopWeightedTokens: 1000,
+      });
       onBudgetSettingsChanged();
 
       const receipt = await manager.sendToAgent(agentId, 'follow up');
@@ -761,7 +823,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(controls.continueMessages).toEqual(['follow up']);
       jest.advanceTimersByTime(500);
       expect(controls.abortController.signal.aborted).toBe(false);
-      expect(tracked.info.actionNotice).toMatchObject({ action: 'asked-handoff', reason: 'weighted-budget' });
+      expect(tracked.info.actionNotice).toMatchObject({
+        action: 'asked-handoff',
+        reason: 'weighted-budget',
+      });
       expect(manager.laneToolGateFor(agentId)()).toBeUndefined();
     });
 
@@ -770,20 +835,44 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       async (source) => {
         const tracked = restoreBudgetLane(0);
         tracked.info = { ...tracked.info, status: 'running' };
-        const notice: AgentActionNotice = source === 'budget'
-          ? { actor: 'ptah-budget', action: 'paused', reason: 'weighted-budget', unit: 'tokens',
-            nextStep: 'review-live-agent', measured: 6, limit: 3 }
-          : { actor: 'ptah-watchdog', action: 'paused', reason: 'lane-inactive', unit: 'milliseconds',
-            nextStep: 'review-live-agent', measured: 2_000, limit: 2_000 };
+        const notice: AgentActionNotice =
+          source === 'budget'
+            ? {
+                actor: 'ptah-budget',
+                action: 'paused',
+                reason: 'weighted-budget',
+                unit: 'tokens',
+                nextStep: 'review-live-agent',
+                measured: 6,
+                limit: 3,
+              }
+            : {
+                actor: 'ptah-watchdog',
+                action: 'paused',
+                reason: 'lane-inactive',
+                unit: 'milliseconds',
+                nextStep: 'review-live-agent',
+                measured: 2_000,
+                limit: 2_000,
+              };
         announceLaneNotice(tracked, source, notice);
 
-        await expect(manager.spawn({
-          task: 'Continue', cli: 'codex', workingDirectory: '/workspace/root', resumeSessionId: SESSION_ID,
-        })).rejects.toThrow(/Ptah .*Resume is refused while that lane is paused/);
+        await expect(
+          manager.spawn({
+            task: 'Continue',
+            cli: 'codex',
+            workingDirectory: '/workspace/root',
+            resumeSessionId: SESSION_ID,
+          }),
+        ).rejects.toThrow(/Ptah .*Resume is refused while that lane is paused/);
         tracked.info = { ...tracked.info, cli: 'ptah-cli' };
-        await expect(manager.prepareSdkHandleSpawn({
-          task: 'Continue', cli: 'ptah-cli', resumeSessionId: SESSION_ID,
-        })).rejects.toThrow(/Ptah .*Resume is refused while that lane is paused/);
+        await expect(
+          manager.prepareSdkHandleSpawn({
+            task: 'Continue',
+            cli: 'ptah-cli',
+            resumeSessionId: SESSION_ID,
+          }),
+        ).rejects.toThrow(/Ptah .*Resume is refused while that lane is paused/);
         expect(resumeGate.evaluate).not.toHaveBeenCalled();
         expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
       },
@@ -792,45 +881,65 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it.each([
       ['below the weighted threshold', 100],
       ['above the weighted threshold', 900],
-    ])('advises once for current-run duration after resuming a lane %s', async (_priorUsage, weightedTokens) => {
-      jest.setSystemTime(new Date('2026-10-04T11:00:00.000Z'));
-      useBudgetSettings();
-      restoreBudgetLane(weightedTokens);
-      const steer = jest.fn().mockResolvedValue(undefined);
-      Object.assign(sdkControls.handle, { steer });
+    ])(
+      'advises once for current-run duration after resuming a lane %s',
+      async (_priorUsage, weightedTokens) => {
+        jest.setSystemTime(new Date('2026-10-04T11:00:00.000Z'));
+        useBudgetSettings();
+        restoreBudgetLane(weightedTokens);
+        const steer = jest.fn().mockResolvedValue(undefined);
+        Object.assign(sdkControls.handle, { steer });
 
-      const result = await manager.spawn({
-        task: 'Continue', cli: 'codex', workingDirectory: '/workspace/root',
-        resumeSessionId: SESSION_ID, timeout: 0,
-      });
+        const result = await manager.spawn({
+          task: 'Continue',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+          resumeSessionId: SESSION_ID,
+          timeout: 0,
+        });
 
-      expect(manager.getStatus(result.agentId)).toMatchObject({
-        status: 'running', cliSessionId: SESSION_ID,
-        agentBudget: { weightedTokens, startedAtMs: Date.parse('2026-10-04T08:00:00.000Z') },
-      });
-      expect(manager.getStatus(result.agentId)).not.toHaveProperty('actionNotice');
-      expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
-      expect(steer).not.toHaveBeenCalled();
-      expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
+        expect(manager.getStatus(result.agentId)).toMatchObject({
+          status: 'running',
+          cliSessionId: SESSION_ID,
+          agentBudget: {
+            weightedTokens,
+            startedAtMs: Date.parse('2026-10-04T08:00:00.000Z'),
+          },
+        });
+        expect(manager.getStatus(result.agentId)).not.toHaveProperty(
+          'actionNotice',
+        );
+        expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
+        expect(steer).not.toHaveBeenCalled();
+        expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
 
-      const durationAskMs = 0.85 * 10 * 60_000;
-      jest.advanceTimersByTime(durationAskMs - 1);
-      expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
-      expect(steer).not.toHaveBeenCalled();
+        const durationAskMs = 0.85 * 10 * 60_000;
+        jest.advanceTimersByTime(durationAskMs - 1);
+        expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
+        expect(steer).not.toHaveBeenCalled();
 
-      jest.advanceTimersByTime(1);
-      expect(manager.getStatus(result.agentId)).toMatchObject({
-        status: 'running',
-        actionNotice: { action: 'asked-handoff', reason: 'duration', measured: durationAskMs },
-      });
-      expect(steer).toHaveBeenCalledWith(expect.stringContaining('Finish your current task or milestone.'));
+        jest.advanceTimersByTime(1);
+        expect(manager.getStatus(result.agentId)).toMatchObject({
+          status: 'running',
+          actionNotice: {
+            action: 'asked-handoff',
+            reason: 'duration',
+            measured: durationAskMs,
+          },
+        });
+        expect(steer).toHaveBeenCalledWith(
+          expect.stringContaining('Finish your current task or milestone.'),
+        );
 
-      jest.advanceTimersByTime(10 * 60_000);
-      expect(steer).toHaveBeenCalledTimes(1);
-      expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
-      expect(manager.getStatus(result.agentId)).toMatchObject({ status: 'running' });
-      expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
-    });
+        jest.advanceTimersByTime(10 * 60_000);
+        expect(steer).toHaveBeenCalledTimes(1);
+        expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
+        expect(manager.getStatus(result.agentId)).toMatchObject({
+          status: 'running',
+        });
+        expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
+      },
+    );
 
     it('advises a resumed lane once when it crosses the weighted threshold during the turn', async () => {
       jest.setSystemTime(new Date('2026-10-04T08:06:00.000Z'));
@@ -840,34 +949,57 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const segments: Array<(segment: CliOutputSegment) => void> = [];
       Object.assign(sdkControls.handle, {
         steer,
-        onSegment: (callback: (segment: CliOutputSegment) => void) => { segments.push(callback); },
+        onSegment: (callback: (segment: CliOutputSegment) => void) => {
+          segments.push(callback);
+        },
       });
       const result = await manager.spawn({
-        task: 'Continue', cli: 'codex', workingDirectory: '/workspace/root',
-        resumeSessionId: SESSION_ID, timeout: 0,
+        task: 'Continue',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        resumeSessionId: SESSION_ID,
+        timeout: 0,
       });
       expect(steer).not.toHaveBeenCalled();
 
-      const missing = { status: 'unavailable', reason: 'none', source: 'sdk' } as const;
+      const missing = {
+        status: 'unavailable',
+        reason: 'none',
+        source: 'sdk',
+      } as const;
       for (const turnId of ['resume-1', 'resume-2']) {
-        for (const emit of segments) emit({
-          type: 'info', content: 'Usage', turnTelemetry: {
-            status: 'reported', usage: {
-              turnId, modelId: 'unpriced-model', scope: 'turn', source: 'sdk',
-              inputTokens: 800, outputTokens: 0, cacheReadTokens: missing,
-              cacheWriteTokens: missing, requestContextTokens: missing, providerCostUsd: missing,
-              cacheSemantics: 'unknown',
+        for (const emit of segments)
+          emit({
+            type: 'info',
+            content: 'Usage',
+            turnTelemetry: {
+              status: 'reported',
+              usage: {
+                turnId,
+                modelId: 'unpriced-model',
+                scope: 'turn',
+                source: 'sdk',
+                inputTokens: 800,
+                outputTokens: 0,
+                cacheReadTokens: missing,
+                cacheWriteTokens: missing,
+                requestContextTokens: missing,
+                providerCostUsd: missing,
+                cacheSemantics: 'unknown',
+              },
             },
-          },
-        });
+          });
       }
 
       expect(manager.getStatus(result.agentId)).toMatchObject({
-        status: 'running', agentBudget: { weightedTokens: 1700 },
+        status: 'running',
+        agentBudget: { weightedTokens: 1700 },
         actionNotice: { action: 'asked-handoff', reason: 'weighted-budget' },
       });
       expect(steer).toHaveBeenCalledTimes(1);
-      expect(steer).toHaveBeenCalledWith(expect.stringContaining('Finish your current task or milestone.'));
+      expect(steer).toHaveBeenCalledWith(
+        expect.stringContaining('Finish your current task or milestone.'),
+      );
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
       expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
     });
@@ -876,10 +1008,16 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const tracked = restoreBudgetLane(0);
       tracked.info = { ...tracked.info, status: 'running', cli: 'ptah-cli' };
       resumeGate.evaluate.mockResolvedValueOnce({
-        decision: 'fresh', reason: 'context limit', contextTokens: null, source: 'estimate', idleMs: null,
+        decision: 'fresh',
+        reason: 'context limit',
+        contextTokens: null,
+        source: 'estimate',
+        idleMs: null,
       });
       const prepared = await manager.prepareSdkHandleSpawn({
-        task: 'Continue', cli: 'ptah-cli', resumeSessionId: SESSION_ID,
+        task: 'Continue',
+        cli: 'ptah-cli',
+        resumeSessionId: SESSION_ID,
       });
       expect(prepared.resumeSessionId).toBeUndefined();
       announceLaneNotice(tracked, 'inactivity', PAUSE_NOTICE);
@@ -891,7 +1029,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       tracked.info = { ...tracked.info, parentSessionId: 'parent-session' };
       const announced = jest.fn();
       manager.events.on('agent:action-notice', announced);
-      laneCompletion.notifyActionNotice.mockResolvedValueOnce('failed').mockResolvedValueOnce('queued');
+      laneCompletion.notifyActionNotice
+        .mockResolvedValueOnce('failed')
+        .mockResolvedValueOnce('queued');
 
       internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE);
       await jest.advanceTimersByTimeAsync(4999);
@@ -951,10 +1091,15 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const durationAsk = { phase: 'asked-handoff', reason: 'duration' };
       budgetTelemetry.dispatch('budget-lane', tracked, { admission: ask });
       budgetTelemetry.dispatch('budget-lane', tracked, { admission: ask });
-      budgetTelemetry.dispatch('budget-lane', tracked, { admission: durationAsk });
-      budgetTelemetry.dispatch('budget-lane', tracked, { admission: durationAsk });
+      budgetTelemetry.dispatch('budget-lane', tracked, {
+        admission: durationAsk,
+      });
+      budgetTelemetry.dispatch('budget-lane', tracked, {
+        admission: durationAsk,
+      });
       expect(events.map((n) => [n.action, n.reason])).toEqual([
-        ['asked-handoff', 'weighted-budget'], ['asked-handoff', 'duration'],
+        ['asked-handoff', 'weighted-budget'],
+        ['asked-handoff', 'duration'],
       ]);
       expect(
         laneCompletion.notifyActionNotice.mock.calls.map(
@@ -965,7 +1110,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         1,
         expect.objectContaining({ agentId: 'budget-lane' }),
         expect.objectContaining({ reason: 'weighted-budget' }),
-        expect.stringMatching(/^Ptah budget monitor advised budget-lane to hand off at its next milestone because .+\. The execution continues\.$/),
+        expect.stringMatching(
+          /^Ptah budget monitor advised budget-lane to hand off at its next milestone because .+\. The execution continues\.$/,
+        ),
       );
     });
 
@@ -991,7 +1138,11 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         new Error('parent gone'),
       );
       expect(() =>
-        internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE),
+        internals().publishLaneNotice(
+          'budget-lane',
+          'inactivity',
+          PAUSE_NOTICE,
+        ),
       ).not.toThrow();
       await Promise.resolve();
       await Promise.resolve();
@@ -1007,31 +1158,57 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('forwards resume images only to an adapter that carries them on resume (L3)', async () => {
       const images = [{ data: 'iVBORw0KGgo=', mediaType: 'image/png' }];
       // The fixture adapter declares no images.onResume: it would drop them.
-      await expect(manager.spawn({ task: 'look', cli: 'codex', workingDirectory: '/workspace/root',
-        turnImages: images })).rejects.toThrow('Codex CLI cannot take images when it resumes.');
+      await expect(
+        manager.spawn({
+          task: 'look',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+          turnImages: images,
+        }),
+      ).rejects.toThrow('Codex CLI cannot take images when it resumes.');
       expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
       const base = sdkAdapter.capabilities() as CliAdapterManifest;
-      sdkAdapter.capabilities.mockReturnValue({ ...base, turnInput: {
-        model: { state: 'supported' }, effort: { state: 'supported' },
-        images: { state: 'supported', onResume: true }, files: { state: 'supported' },
-        commands: { state: 'supported' }, skills: { state: 'supported' },
-      } });
-      await manager.spawn({ task: 'look', cli: 'codex', workingDirectory: '/workspace/root', turnImages: images });
-      expect(sdkAdapter.runSdk).toHaveBeenCalledWith(expect.objectContaining({ turnImages: images }));
+      sdkAdapter.capabilities.mockReturnValue({
+        ...base,
+        turnInput: {
+          model: { state: 'supported' },
+          effort: { state: 'supported' },
+          images: { state: 'supported', onResume: true },
+          files: { state: 'supported' },
+          commands: { state: 'supported' },
+          skills: { state: 'supported' },
+        },
+      });
+      await manager.spawn({
+        task: 'look',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        turnImages: images,
+      });
+      expect(sdkAdapter.runSdk).toHaveBeenCalledWith(
+        expect.objectContaining({ turnImages: images }),
+      );
     });
 
     it('queues a replied lane and releases it when memory becomes available', async () => {
       setupVscodeConfig({ maxConcurrentAgents: 3 });
       process.env['PTAH_VERIFY_FAKE_FREE_GB'] = '10';
       try {
-        const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+        const request = {
+          task: 'work',
+          cli: 'codex' as const,
+          workingDirectory: '/workspace/root',
+        };
         await manager.spawn(request);
         process.env['PTAH_VERIFY_FAKE_FREE_GB'] = '1';
         const ticket = manager.beginSpawn(request);
         manager.markSpawnReplied(ticket);
         const pending = manager.executeSpawn(ticket, request);
         await Promise.resolve();
-        expect(manager.findAgentInfo(ticket.agentId)).toMatchObject({ status: 'starting', waitingForMemory: true });
+        expect(manager.findAgentInfo(ticket.agentId)).toMatchObject({
+          status: 'starting',
+          waitingForMemory: true,
+        });
         process.env['PTAH_VERIFY_FAKE_FREE_GB'] = '10';
         await jest.advanceTimersByTimeAsync(1000);
         await expect(pending).resolves.toMatchObject({ status: 'running' });
@@ -1044,7 +1221,11 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       setupVscodeConfig({ maxConcurrentAgents: 3 });
       process.env['PTAH_VERIFY_FAKE_FREE_GB'] = '10';
       try {
-        const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+        const request = {
+          task: 'work',
+          cli: 'codex' as const,
+          workingDirectory: '/workspace/root',
+        };
         await manager.spawn(request);
         process.env['PTAH_VERIFY_FAKE_FREE_GB'] = '1';
         const ticket = manager.beginSpawn(request);
@@ -1066,23 +1247,32 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(exited).not.toHaveBeenCalled();
       expect(laneCompletion.signal).not.toHaveBeenCalled();
     });
-    it.each([false, true])('expires a %s replied admission without a handle', async (replied) => {
-      setupVscodeConfig({ maxConcurrentAgents: 1 });
-      const request = { task: 'work', cli: 'codex' as const };
-      const ticket = manager.beginSpawn(request);
-      if (replied) manager.markSpawnReplied(ticket);
-      const exited = jest.fn();
-      manager.events.on('agent:exited', exited);
-      sdkAdapter.runSdk.mockImplementationOnce(() => new Promise<SdkHandle>(() => undefined));
-      void manager.executeSpawn(ticket, request).catch(() => undefined);
-      await jest.advanceTimersByTimeAsync(1);
-      await jest.advanceTimersByTimeAsync(120_000);
-      expect(manager.findAgentInfo(ticket.agentId)?.status).toBe(replied ? 'failed' : undefined);
-      expect(exited).toHaveBeenCalledTimes(replied ? 1 : 0);
-      expect(laneCompletion.signal).toHaveBeenCalledTimes(replied ? 1 : 0);
-      expect(mcpCredentials.revokeSubject).toHaveBeenCalledWith(ticket.agentId);
-      expect(() => manager.beginSpawn(request)).not.toThrow();
-    });
+    it.each([false, true])(
+      'expires a %s replied admission without a handle',
+      async (replied) => {
+        setupVscodeConfig({ maxConcurrentAgents: 1 });
+        const request = { task: 'work', cli: 'codex' as const };
+        const ticket = manager.beginSpawn(request);
+        if (replied) manager.markSpawnReplied(ticket);
+        const exited = jest.fn();
+        manager.events.on('agent:exited', exited);
+        sdkAdapter.runSdk.mockImplementationOnce(
+          () => new Promise<SdkHandle>(() => undefined),
+        );
+        void manager.executeSpawn(ticket, request).catch(() => undefined);
+        await jest.advanceTimersByTimeAsync(1);
+        await jest.advanceTimersByTimeAsync(120_000);
+        expect(manager.findAgentInfo(ticket.agentId)?.status).toBe(
+          replied ? 'failed' : undefined,
+        );
+        expect(exited).toHaveBeenCalledTimes(replied ? 1 : 0);
+        expect(laneCompletion.signal).toHaveBeenCalledTimes(replied ? 1 : 0);
+        expect(mcpCredentials.revokeSubject).toHaveBeenCalledWith(
+          ticket.agentId,
+        );
+        expect(() => manager.beginSpawn(request)).not.toThrow();
+      },
+    );
 
     it('disposes a starting admission and clears its watchdog', async () => {
       const ticket = manager.beginSpawn({ task: 'work', cli: 'codex' });
@@ -1099,6 +1289,24 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.findAgentInfo(ticket.agentId)).toBeUndefined();
     });
 
+    it.each([false, true])(
+      'refuses the launch of an admission stopped during setup (replied: %s)',
+      async (replied) => {
+        const ticket = manager.beginSpawn({ task: 'work', cli: 'ptah-cli' });
+        expect(() => manager.assertSpawnActive(ticket)).not.toThrow();
+        if (replied) manager.markSpawnReplied(ticket);
+        await manager.stop(ticket.agentId);
+        // Setup can issue a token after stop() revoked the subject.
+        mcpCredentials.revokeSubject.mockClear();
+        expect(() => manager.assertSpawnActive(ticket)).toThrow(
+          `Spawn stopped before launch: ${ticket.agentId}`,
+        );
+        expect(mcpCredentials.revokeSubject).toHaveBeenCalledWith(
+          ticket.agentId,
+        );
+      },
+    );
+
     it('marks a live starting admission', () => {
       const ticket = manager.beginSpawn({ task: 'work', cli: 'codex' });
       expect(manager.markSpawnReplied(ticket)).toBe(true);
@@ -1106,15 +1314,25 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('admits a starting lane synchronously and counts its slot', () => {
       setupVscodeConfig({ maxConcurrentAgents: 1 });
-      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const request = {
+        task: 'work',
+        cli: 'codex' as const,
+        workingDirectory: '/workspace/root',
+      };
       const ticket = manager.beginSpawn(request);
       expect(manager.getStatus(ticket.agentId)).toMatchObject({
-        agentId: ticket.agentId, status: 'starting', startedAt: ticket.startedAt,
+        agentId: ticket.agentId,
+        status: 'starting',
+        startedAt: ticket.startedAt,
       });
-      expect(() => manager.beginSpawn(request)).toThrow('Maximum concurrent agent limit reached');
+      expect(() => manager.beginSpawn(request)).toThrow(AgentCapacityError);
     });
     it('moves the admitted record to running after the SDK handle arrives', async () => {
-      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const request = {
+        task: 'work',
+        cli: 'codex' as const,
+        workingDirectory: '/workspace/root',
+      };
       const ticket = manager.beginSpawn(request);
       expect(manager.findAgentInfo(ticket.agentId)?.status).toBe('starting');
       const result = await manager.executeSpawn(ticket, request);
@@ -1127,19 +1345,35 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('pauses the admission watchdog in the memory queue and starts the budget at release', async () => {
       setupVscodeConfig({ 'agentBudget.maxDurationMin': 10 });
       const environment = Reflect.get(manager, 'spawnEnvironment') as {
-        freeMemory: () => number; minFreeMemoryGb: () => number;
+        freeMemory: () => number;
+        minFreeMemoryGb: () => number;
       };
       jest.spyOn(environment, 'freeMemory').mockReturnValue(0);
       jest.spyOn(environment, 'minFreeMemoryGb').mockReturnValue(3);
-      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const request = {
+        task: 'work',
+        cli: 'codex' as const,
+        workingDirectory: '/workspace/root',
+      };
       const blocker = manager.beginSpawn(request);
       const ticket = manager.beginSpawn(request);
-      const tracked = (Reflect.get(manager, 'agents') as Map<string, {
-        admissionTimer?: NodeJS.Timeout; info: AgentProcessInfo;
-      }>).get(ticket.agentId);
-      const blockerTracked = (Reflect.get(manager, 'agents') as Map<string, {
-        admissionTimer?: NodeJS.Timeout;
-      }>).get(blocker.agentId);
+      const tracked = (
+        Reflect.get(manager, 'agents') as Map<
+          string,
+          {
+            admissionTimer?: NodeJS.Timeout;
+            info: AgentProcessInfo;
+          }
+        >
+      ).get(ticket.agentId);
+      const blockerTracked = (
+        Reflect.get(manager, 'agents') as Map<
+          string,
+          {
+            admissionTimer?: NodeJS.Timeout;
+          }
+        >
+      ).get(blocker.agentId);
       clearTimeout(blockerTracked?.admissionTimer);
       if (blockerTracked) blockerTracked.admissionTimer = undefined;
       expect(tracked?.admissionTimer).toBeDefined();
@@ -1155,22 +1389,31 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       await manager.stop(blocker.agentId);
       const releasedAt = Date.now();
       const spawned = await execution;
-      const budget = (manager.getStatus(spawned.agentId) as AgentProcessInfo).agentBudget;
+      const budget = (manager.getStatus(spawned.agentId) as AgentProcessInfo)
+        .agentBudget;
       expect(budget?.startedAtMs).toBe(releasedAt);
       expect(budget?.startedAtMs).toBeGreaterThan(Date.parse(ticket.startedAt));
     });
 
     it('fails a late launch once and releases the admitted slot', async () => {
       setupVscodeConfig({ maxConcurrentAgents: 1 });
-      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const request = {
+        task: 'work',
+        cli: 'codex' as const,
+        workingDirectory: '/workspace/root',
+      };
       const ticket = manager.beginSpawn(request);
       sdkAdapter.runSdk.mockRejectedValueOnce(new Error('launch failed'));
       manager.markSpawnReplied(ticket);
       const exited = jest.fn();
       manager.events.on('agent:exited', exited);
-      await expect(manager.executeSpawn(ticket, request)).rejects.toThrow('launch failed');
+      await expect(manager.executeSpawn(ticket, request)).rejects.toThrow(
+        'launch failed',
+      );
       expect(manager.findAgentInfo(ticket.agentId)?.status).toBe('failed');
-      expect(manager.readOutput(ticket.agentId).stderr).toContain('launch failed');
+      expect(manager.readOutput(ticket.agentId).stderr).toContain(
+        'launch failed',
+      );
       expect(exited).toHaveBeenCalledTimes(1);
       expect(laneCompletion.signal).toHaveBeenCalledTimes(1);
       expect(() => manager.beginSpawn(request)).not.toThrow();
@@ -1180,19 +1423,28 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       ['directly', () => new CodexLaneResumeIdentityError()],
       [
         'through its cause chain',
-        () => new Error('spawn failed', { cause: new CodexLaneResumeIdentityError() }),
+        () =>
+          new Error('spawn failed', {
+            cause: new CodexLaneResumeIdentityError(),
+          }),
       ],
     ])(
       'sends a failed completion for a resume identity refusal after the spawn replied (%s)',
       async (_label, makeError) => {
-        const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+        const request = {
+          task: 'work',
+          cli: 'codex' as const,
+          workingDirectory: '/workspace/root',
+        };
         const ticket = manager.beginSpawn(request);
         const refusal = makeError();
         sdkAdapter.runSdk.mockRejectedValueOnce(refusal);
         manager.markSpawnReplied(ticket);
         const exited = jest.fn();
         manager.events.on('agent:exited', exited);
-        await expect(manager.executeSpawn(ticket, request)).rejects.toBe(refusal);
+        await expect(manager.executeSpawn(ticket, request)).rejects.toBe(
+          refusal,
+        );
         expect(manager.findAgentInfo(ticket.agentId)?.status).toBe('failed');
         expect(exited).toHaveBeenCalledTimes(1);
         // The caller already got an acknowledgement (not the refusal itself),
@@ -1208,7 +1460,11 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     );
 
     it('sends no completion for a resume identity refusal before the spawn replied', async () => {
-      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const request = {
+        task: 'work',
+        cli: 'codex' as const,
+        workingDirectory: '/workspace/root',
+      };
       const ticket = manager.beginSpawn(request);
       const refusal = new CodexLaneResumeIdentityError();
       sdkAdapter.runSdk.mockRejectedValueOnce(refusal);
@@ -1225,27 +1481,41 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('stops a starting lane before the pipeline starts', async () => {
       setupVscodeConfig({ maxConcurrentAgents: 1 });
-      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const request = {
+        task: 'work',
+        cli: 'codex' as const,
+        workingDirectory: '/workspace/root',
+      };
       const ticket = manager.beginSpawn(request);
       manager.markSpawnReplied(ticket);
       expect((await manager.stop(ticket.agentId)).status).toBe('stopped');
-      await expect(manager.executeSpawn(ticket, request)).rejects.toThrow('stopped');
+      await expect(manager.executeSpawn(ticket, request)).rejects.toThrow(
+        'stopped',
+      );
       expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
       expect(() => manager.beginSpawn(request)).not.toThrow();
     });
 
     it('aborts an SDK handle that arrives after stop', async () => {
-      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const request = {
+        task: 'work',
+        cli: 'codex' as const,
+        workingDirectory: '/workspace/root',
+      };
       const ticket = manager.beginSpawn(request);
       manager.markSpawnReplied(ticket);
       let resolveHandle!: (handle: SdkHandle) => void;
       let reachedSdk!: () => void;
-      const sdkStarted = new Promise<void>((resolve) => { reachedSdk = resolve; });
+      const sdkStarted = new Promise<void>((resolve) => {
+        reachedSdk = resolve;
+      });
       let startupSignal: AbortSignal | undefined;
       sdkAdapter.runSdk.mockImplementationOnce((options: CliCommandOptions) => {
         startupSignal = options.startupSignal;
         reachedSdk();
-        return new Promise<SdkHandle>((resolve) => { resolveHandle = resolve; });
+        return new Promise<SdkHandle>((resolve) => {
+          resolveHandle = resolve;
+        });
       });
       const execution = manager.executeSpawn(ticket, request);
       await sdkStarted;
@@ -1262,18 +1532,24 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     });
 
     it('aborts a ptah-cli SDK handle delivered after an admitted lane stops', async () => {
-      const request = { task: 'provider work', cli: 'ptah-cli' as const, ptahCliId: 'provider-1' };
+      const request = {
+        task: 'provider work',
+        cli: 'ptah-cli' as const,
+        ptahCliId: 'provider-1',
+      };
       const ticket = manager.beginSpawn(request);
       manager.markSpawnReplied(ticket);
       await manager.stop(ticket.agentId);
-      await expect(manager.spawnFromSdkHandle(sdkControls.handle, {
-        task: request.task,
-        cli: 'ptah-cli',
-        workingDirectory: '/workspace/root',
-        expectsMcp: false,
-        admission: ticket,
-        agentId: ticket.agentId,
-      })).rejects.toThrow('stopped');
+      await expect(
+        manager.spawnFromSdkHandle(sdkControls.handle, {
+          task: request.task,
+          cli: 'ptah-cli',
+          workingDirectory: '/workspace/root',
+          expectsMcp: false,
+          admission: ticket,
+          agentId: ticket.agentId,
+        }),
+      ).rejects.toThrow('stopped');
       expect(sdkControls.abortController.signal.aborted).toBe(true);
       expect(manager.findAgentInfo(ticket.agentId)?.status).toBe('stopped');
     });
@@ -1281,43 +1557,90 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('projects a starting lane as pending in wait', async () => {
       const ticket = manager.beginSpawn({ task: 'work', cli: 'codex' });
       const result = await manager.waitForAgents([ticket.agentId], 'all', 0);
-      expect(result.entries[0]).toMatchObject({ state: 'running', info: { status: 'starting' } });
+      expect(result.entries[0]).toMatchObject({
+        state: 'running',
+        info: { status: 'starting' },
+      });
     });
     it.each([
-      ['ENOENT code', Object.assign(new Error('launch failure'), { code: 'ENOENT' }), true],
+      [
+        'ENOENT code',
+        Object.assign(new Error('launch failure'), { code: 'ENOENT' }),
+        true,
+      ],
       ['module error', new Error("Cannot find module 'x'"), false],
       ['spawn EINVAL', new Error('spawn EINVAL'), true],
-    ])('drops detection only for missing executable: %s', async (_case, error, shouldDrop) => {
-      sdkAdapter.runSdk.mockRejectedValueOnce(error);
-      await expect(manager.spawn({ task: 'work', cli: 'codex', workingDirectory: '/workspace/root' }))
-        .rejects.toThrow();
-      if (shouldDrop) expect(cliDetection.dropDetection).toHaveBeenCalledTimes(1);
-      else expect(cliDetection.dropDetection).not.toHaveBeenCalled();
-      if (shouldDrop) expect(cliDetection.dropDetection).toHaveBeenCalledWith('codex');
-    });
+    ])(
+      'drops detection only for missing executable: %s',
+      async (_case, error, shouldDrop) => {
+        sdkAdapter.runSdk.mockRejectedValueOnce(error);
+        await expect(
+          manager.spawn({
+            task: 'work',
+            cli: 'codex',
+            workingDirectory: '/workspace/root',
+          }),
+        ).rejects.toThrow();
+        if (shouldDrop)
+          expect(cliDetection.dropDetection).toHaveBeenCalledTimes(1);
+        else expect(cliDetection.dropDetection).not.toHaveBeenCalled();
+        if (shouldDrop)
+          expect(cliDetection.dropDetection).toHaveBeenCalledWith('codex');
+      },
+    );
 
     it('logs one timing line when CLI detection rejects the spawn early', async () => {
       cliDetection.getDetection.mockResolvedValueOnce({
-        cli: 'codex', installed: false, messagingMode: 'none',
+        cli: 'codex',
+        installed: false,
+        messagingMode: 'none',
       });
-      await expect(manager.spawn({ task: 'work', cli: 'codex', workingDirectory: '/workspace/root' }))
-        .rejects.toThrow('not installed');
-      const lines = logger.info.mock.calls.filter(([message]) => message === '[AgentProcessManager] spawn step timing');
+      await expect(
+        manager.spawn({
+          task: 'work',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+        }),
+      ).rejects.toThrow('not installed');
+      const lines = logger.info.mock.calls.filter(
+        ([message]) => message === '[AgentProcessManager] spawn step timing',
+      );
       expect(lines).toHaveLength(1);
-      expect(lines[0][1]).toMatchObject({ cli: 'codex', agentId: null, outcome: 'error' });
+      expect(lines[0][1]).toMatchObject({
+        cli: 'codex',
+        agentId: null,
+        outcome: 'error',
+      });
     });
     it('logs one completed spawn timing with its agent ID', async () => {
-      const result = await manager.spawn({ task: 'work', cli: 'codex', workingDirectory: '/workspace/root' });
-      const lines = logger.info.mock.calls.filter(([message]) => message === '[AgentProcessManager] spawn step timing');
+      const result = await manager.spawn({
+        task: 'work',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+      });
+      const lines = logger.info.mock.calls.filter(
+        ([message]) => message === '[AgentProcessManager] spawn step timing',
+      );
       expect(lines).toHaveLength(1);
-      expect(lines[0][1]).toMatchObject({ cli: 'codex', agentId: result.agentId, outcome: 'ok' });
+      expect(lines[0][1]).toMatchObject({
+        cli: 'codex',
+        agentId: result.agentId,
+        outcome: 'ok',
+      });
     });
 
     it('logs one failed spawn timing', async () => {
       sdkAdapter.runSdk.mockRejectedValueOnce(new Error('launch failed'));
-      await expect(manager.spawn({ task: 'work', cli: 'codex', workingDirectory: '/workspace/root' }))
-        .rejects.toThrow('launch failed');
-      const lines = logger.info.mock.calls.filter(([message]) => message === '[AgentProcessManager] spawn step timing');
+      await expect(
+        manager.spawn({
+          task: 'work',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+        }),
+      ).rejects.toThrow('launch failed');
+      const lines = logger.info.mock.calls.filter(
+        ([message]) => message === '[AgentProcessManager] spawn step timing',
+      );
       expect(lines).toHaveLength(1);
       expect(lines[0][1]).toMatchObject({ cli: 'codex', outcome: 'error' });
     });
@@ -1413,6 +1736,55 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       ).toBe(1);
     });
 
+    it('follows a configured lane outside the Pi call that started it', async () => {
+      const { handle } = createMockSdkHandle();
+      const onOutput = jest.spyOn(handle, 'onOutput');
+      const seen: unknown[] = [];
+      onOutput.mockImplementation(() => {
+        seen.push(AgentSpawnEnvironment.piCall);
+      });
+      await AgentSpawnEnvironment.withPiCall(
+        { ownerId: 'owner', chatMode: 'ask', check: jest.fn() },
+        () =>
+          manager.spawnFromSdkHandle(handle, {
+            task: 'B',
+            cli: 'ptah-cli',
+            workingDirectory: '/workspace/root',
+            expectsMcp: false,
+          }),
+      );
+      expect(seen).toEqual([undefined]);
+    });
+
+    it.each(['folder', 'capacity'])(
+      'stops a running configured lane that the %s check refuses',
+      async (check) => {
+        const meta = {
+          task: 'B',
+          cli: 'ptah-cli' as const,
+          workingDirectory: '/workspace/root',
+          expectsMcp: false,
+        };
+        if (check === 'capacity') {
+          setupVscodeConfig({ maxConcurrentAgents: 1 });
+          await manager.spawnFromSdkHandle(createMockSdkHandle().handle, meta);
+        }
+        const { handle } = createMockSdkHandle();
+        const abort = jest.spyOn(handle.abort, 'abort');
+        const before = (manager.getStatus() as AgentProcessInfo[]).length;
+        await expect(
+          manager.spawnFromSdkHandle(handle, {
+            ...meta,
+            ...(check === 'folder'
+              ? { workingDirectory: '/outside/root' }
+              : {}),
+          }),
+        ).rejects.toThrow();
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(manager.getStatus()).toHaveLength(before);
+      },
+    );
+
     it('records a tool-profile result and stamps the lane credential', async () => {
       setupVscodeConfig({ maxConcurrentAgents: 8 });
       getMcpPort.mockReturnValue(51820);
@@ -1452,7 +1824,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         executorId: 'claude',
         toolProfileStatus: 'unfiltered',
       });
-      expect(manager.getStatus(claude.agentId)).toMatchObject({ phaseKind: 'implement' });
+      expect(manager.getStatus(claude.agentId)).toMatchObject({
+        phaseKind: 'implement',
+      });
       expect(mcpCredentials.issue).not.toHaveBeenCalled();
 
       const open = await manager.spawn({
@@ -1462,15 +1836,21 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         phase: phaseDispatch([]),
       });
       expect(open.toolProfileAdapter).toBeUndefined();
-      expect(manager.getStatus(open.agentId)).toMatchObject({ phaseKind: 'implement' });
+      expect(manager.getStatus(open.agentId)).toMatchObject({
+        phaseKind: 'implement',
+      });
       expect(manager.getStatus(open.agentId)).not.toHaveProperty(
         'toolProfileAdapter',
       );
       const deniedPi = await manager.spawn({
-        task: 'Pi denied', cli: 'pi', workingDirectory: '/workspace/root', phase: denied,
+        task: 'Pi denied',
+        cli: 'pi',
+        workingDirectory: '/workspace/root',
+        phase: denied,
       });
       expect(deniedPi.toolProfileAdapter).toEqual({
-        executorId: 'pi', toolProfileStatus: 'unfiltered',
+        executorId: 'pi',
+        toolProfileStatus: 'unfiltered',
       });
 
       const plain = await manager.spawn({
@@ -1501,16 +1881,24 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         executorId: 'ptah-cli',
         toolProfileStatus: 'unfiltered',
       });
-      expect(manager.getStatus(ptahCli.agentId)).toMatchObject({ phaseKind: 'implement' });
+      expect(manager.getStatus(ptahCli.agentId)).toMatchObject({
+        phaseKind: 'implement',
+      });
       const appliedPtahCli = await manager.spawnFromSdkHandle(
         createMockSdkHandle().handle,
         {
-          task: 'F', cli: 'ptah-cli', workingDirectory: '/workspace/root',
-          expectsMcp: true, mcpPort: 51820, phase: denied, toolProfileApplied: true,
+          task: 'F',
+          cli: 'ptah-cli',
+          workingDirectory: '/workspace/root',
+          expectsMcp: true,
+          mcpPort: 51820,
+          phase: denied,
+          toolProfileApplied: true,
         },
       );
       expect(appliedPtahCli.toolProfileAdapter).toEqual({
-        executorId: 'ptah-cli', toolProfileStatus: 'filtered',
+        executorId: 'ptah-cli',
+        toolProfileStatus: 'filtered',
       });
     });
 
@@ -1523,49 +1911,77 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         definition: { ...basePhase.definition, kind: 'review' },
       };
       const first = await manager.spawn({
-        task: 'Review', cli: 'claude', workingDirectory: '/workspace/root',
-        resumeSessionId: 'review-thread', phase: reviewPhase,
+        task: 'Review',
+        cli: 'claude',
+        workingDirectory: '/workspace/root',
+        resumeSessionId: 'review-thread',
+        phase: reviewPhase,
       });
       const resumed = await manager.spawn({
-        task: 'Continue review', cli: 'claude', workingDirectory: '/workspace/root',
+        task: 'Continue review',
+        cli: 'claude',
+        workingDirectory: '/workspace/root',
         resumeSessionId: 'review-thread',
       });
       expect(manager.getStatus(resumed.agentId)).toMatchObject({
-        resumedFromAgentId: first.agentId, phaseKind: 'review',
+        resumedFromAgentId: first.agentId,
+        phaseKind: 'review',
       });
-      expect((sdkAdapter.runSdk as jest.Mock).mock.calls.at(-1)?.[0]).toMatchObject({
-        reasoningEffort: 'medium', phaseKind: 'review',
+      expect(
+        (sdkAdapter.runSdk as jest.Mock).mock.calls.at(-1)?.[0],
+      ).toMatchObject({
+        reasoningEffort: 'medium',
+        phaseKind: 'review',
       });
     });
 
-    it.each(['claude', 'codex'] as const)('passes the owner to %s runSdk', async cli => {
-      const parentSessionId = 'e16d62aa-7a74-442d-baf3-69582906b13c';
-      await manager.spawn({
-        task: 'A', cli, workingDirectory: '/workspace/root', parentSessionId,
-      });
-      expect(sdkAdapter.runSdk).toHaveBeenCalledWith(
-        expect.objectContaining({ parentSessionId }),
-      );
-    });
+    it.each(['claude', 'codex'] as const)(
+      'passes the owner to %s runSdk',
+      async (cli) => {
+        const parentSessionId = 'e16d62aa-7a74-442d-baf3-69582906b13c';
+        await manager.spawn({
+          task: 'A',
+          cli,
+          workingDirectory: '/workspace/root',
+          parentSessionId,
+        });
+        expect(sdkAdapter.runSdk).toHaveBeenCalledWith(
+          expect.objectContaining({ parentSessionId }),
+        );
+      },
+    );
 
     it('omits parentSessionId for an ownerless Claude lane', async () => {
       await manager.spawn({
-        task: 'A', cli: 'claude', workingDirectory: '/workspace/root',
+        task: 'A',
+        cli: 'claude',
+        workingDirectory: '/workspace/root',
       });
-      expect((sdkAdapter.runSdk as jest.Mock).mock.calls[0][0]).not.toHaveProperty(
-        'parentSessionId',
-      );
+      expect(
+        (sdkAdapter.runSdk as jest.Mock).mock.calls[0][0],
+      ).not.toHaveProperty('parentSessionId');
     });
 
     it('passes the current caller’s resolved owner to Claude on resume', async () => {
       const request = {
-        cli: 'claude', workingDirectory: '/workspace/root', resumeSessionId: 'thread',
+        cli: 'claude',
+        workingDirectory: '/workspace/root',
+        resumeSessionId: 'thread',
       } as const;
-      const first = await manager.spawn({ ...request, task: 'A', parentSessionId: 'previous' });
+      const first = await manager.spawn({
+        ...request,
+        task: 'A',
+        parentSessionId: 'previous',
+      });
       manager.resolveParentSessionId('current-tab', 'current-session');
-      const resumed = await manager.spawn({ ...request, task: 'B', parentSessionId: 'current-tab' });
+      const resumed = await manager.spawn({
+        ...request,
+        task: 'B',
+        parentSessionId: 'current-tab',
+      });
       expect(manager.getStatus(resumed.agentId)).toMatchObject({
-        resumedFromAgentId: first.agentId, parentSessionId: 'current-session',
+        resumedFromAgentId: first.agentId,
+        parentSessionId: 'current-session',
       });
       expect(sdkAdapter.runSdk).toHaveBeenLastCalledWith(
         expect.objectContaining({ parentSessionId: 'current-session' }),
@@ -1694,74 +2110,94 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
-    it('passes a privileged, phase-scoped Ptah MCP binding to the Kimi ACP peer', async () => {
-      const port = 51821;
-      const workingDirectory = '/workspace/root';
-      const token = 'a'.repeat(43);
-      getMcpPort.mockReturnValue(port);
-      mcpCredentials.issue.mockReturnValue(token);
-      const agent = createFakeAcpAgent({
-        agentCapabilities: { mcpCapabilities: { http: true } },
-      });
-      const transport = createFakeAcpTransport(agent);
-      const createHandle = providerSessionLane.createProviderSessionLaneHandle;
-      let handle: SdkHandle | undefined;
-      const transportOverride = jest.spyOn(providerSessionLane, 'createProviderSessionLaneHandle')
-        .mockImplementation((config) => {
-          handle = createHandle({ ...config, transportFactory: () => transport });
-          return handle;
+    it.each([
+      [undefined, 'privileged', undefined],
+      ['plan', 'lane-report', undefined],
+    ] as const)(
+      'issues a phase-scoped Kimi MCP binding for permission %s with capability %s (limitedByChild %s)',
+      async (permission, capability, limitedByChild) => {
+        const port = 51821;
+        const workingDirectory = '/workspace/root';
+        const token = 'a'.repeat(43);
+        getMcpPort.mockReturnValue(port);
+        mcpCredentials.issue.mockReturnValue(token);
+        const agent = createFakeAcpAgent({
+          agentCapabilities: { mcpCapabilities: { http: true } },
         });
-      const detection = createMockCliDetection(new KimiCliAdapter(undefined, logger), {
-        cli: 'kimi',
-        installed: true,
-        path: '/usr/local/bin/kimi',
-        version: '2.8.1',
-        messagingMode: 'queue',
-      });
-      const harness = createManager({
-        logger,
-        cliDetection: detection,
-        workspaceProvider: createMockWorkspaceProvider(),
-        reasoningSettings: { effort: { get: reasoningEffortGet } },
-        harnessPreflight: null,
-        mcpServerStatus: { getPort: getMcpPort },
-        mcpCredentials,
-      });
-
-      try {
-        const { agentId } = await harness.manager.spawn({
-          task: 'Use Ptah tools',
-          cli: 'kimi',
-          workingDirectory,
-          phase: phaseDispatch(['ptah_task_create']),
-        });
-        const request = await agent.next((message) => message.method === 'session/new');
-        expect(mcpCredentials.issue).toHaveBeenCalledWith(
+        const transport = createFakeAcpTransport(agent);
+        const createHandle =
+          providerSessionLane.createProviderSessionLaneHandle;
+        let handle: SdkHandle | undefined;
+        const transportOverride = jest
+          .spyOn(providerSessionLane, 'createProviderSessionLaneHandle')
+          .mockImplementation((config) => {
+            handle = createHandle({
+              ...config,
+              transportFactory: () => transport,
+            });
+            return handle;
+          });
+        const detection = createMockCliDetection(
+          new KimiCliAdapter(undefined, logger),
           {
-            kind: 'agent',
-            agentId,
-            workspaceRoot: workingDirectory,
-            capability: 'privileged',
-            phaseKind: 'implement',
-            disallowedTools: ['ptah_task_create'],
+            cli: 'kimi',
+            installed: true,
+            path: '/usr/local/bin/kimi',
+            version: '2.8.1',
+            messagingMode: 'queue',
           },
-          agentId,
-          expect.any(Number),
         );
-        expect(request.params).toMatchObject({
-          mcpServers: [{
-            type: 'http',
-            name: 'ptah',
-            url: `http://localhost:${port}/agent/${agentId}/workspace/%2Fworkspace%2Froot`,
-            headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
-          }],
+        const harness = createManager({
+          logger,
+          cliDetection: detection,
+          workspaceProvider: createMockWorkspaceProvider(),
+          reasoningSettings: { effort: { get: reasoningEffortGet } },
+          harnessPreflight: null,
+          mcpServerStatus: { getPort: getMcpPort },
+          mcpCredentials,
         });
-        await expect(handle?.done).resolves.toBe(0);
-      } finally {
-        transportOverride.mockRestore();
-        await transport.exit(0);
-      }
-    });
+
+        try {
+          const { agentId } = await harness.manager.spawn({
+            task: 'Use Ptah tools',
+            cli: 'kimi',
+            permission,
+            ...(limitedByChild ? { limitedByChild } : {}),
+            workingDirectory,
+            phase: phaseDispatch(['ptah_task_create']),
+          });
+          const request = await agent.next(
+            (message) => message.method === 'session/new',
+          );
+          expect(mcpCredentials.issue).toHaveBeenCalledWith(
+            {
+              kind: 'agent',
+              agentId,
+              workspaceRoot: workingDirectory,
+              capability,
+              phaseKind: 'implement',
+              disallowedTools: ['ptah_task_create'],
+            },
+            agentId,
+            expect.any(Number),
+          );
+          expect(request.params).toMatchObject({
+            mcpServers: [
+              {
+                type: 'http',
+                name: 'ptah',
+                url: `http://localhost:${port}/agent/${agentId}/workspace/%2Fworkspace%2Froot`,
+                headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+              },
+            ],
+          });
+          await expect(handle?.done).resolves.toBe(0);
+        } finally {
+          transportOverride.mockRestore();
+          await transport.exit(0);
+        }
+      },
+    );
 
     it('records a no-port warning without failing an MCP-capable lane', async () => {
       getMcpPort.mockReturnValue(null);
@@ -1827,7 +2263,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         reasoningEffort: 'high',
       });
       expect(manager.getStatus(result.agentId)).toMatchObject({
-        model: 'claude-opus-4', reasoningEffort: 'high',
+        model: 'claude-opus-4',
+        reasoningEffort: 'high',
       });
       controls.resolve(0);
     });
@@ -1873,7 +2310,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           time: Date.now(),
         }),
         waitFor: () =>
-          new Promise<import('./mcp-attachment-probe.port').McpAttachment | undefined>((resolve) => {
+          new Promise<
+            import('./mcp-attachment-probe.port').McpAttachment | undefined
+          >((resolve) => {
             resolveAttachment = resolve;
           }),
       };
@@ -1908,7 +2347,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       notifyTimeout?.();
       expect(harness.manager.getStatus(result.agentId)).toMatchObject({
         mcpAttachment: 'not-attached',
-        mcpAttachmentWarning: expect.stringContaining('(rejected); detail: forbidden'),
+        mcpAttachmentWarning: expect.stringContaining(
+          '(rejected); detail: forbidden',
+        ),
       });
       expect(logger.warn).toHaveBeenCalledWith(
         '[AgentProcessManager] MCP attachment warning',
@@ -1936,17 +2377,22 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(
         harness.laneCompletion.signal.mock.calls[0][0].mcpAttachmentWarning,
       ).toBeUndefined();
-      expect(harness.laneCompletion.signal.mock.calls[0][0].mcpAttachment).toBe('attached');
+      expect(harness.laneCompletion.signal.mock.calls[0][0].mcpAttachment).toBe(
+        'attached',
+      );
     });
 
     it('reports a handshake timeout when the Ptah CLI probe sees no request', async () => {
       const probe: import('./mcp-attachment-probe.port').IMcpAttachmentProbe = {
         get: () => undefined,
         waitFor: (_id, _port, timeout) =>
-          new Promise((resolve) => setTimeout(() => resolve(undefined), timeout)),
+          new Promise((resolve) =>
+            setTimeout(() => resolve(undefined), timeout),
+          ),
       };
       const { manager: probingManager } = createManager({
-        logger, cliDetection,
+        logger,
+        cliDetection,
         workspaceProvider: createMockWorkspaceProvider(),
         reasoningSettings: { effort: { get: reasoningEffortGet } },
         harnessPreflight: null,
@@ -1967,7 +2413,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       });
       expect(logger.warn).toHaveBeenCalledWith(
         '[AgentProcessManager] MCP attachment warning',
-        expect.objectContaining({ cause: 'handshake-timeout', detail: 'no-request-seen' }),
+        expect.objectContaining({
+          cause: 'handshake-timeout',
+          detail: 'no-request-seen',
+        }),
       );
       controls.resolve(0);
       await controls.handle.done;
@@ -1979,7 +2428,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         waitFor: () => new Promise(() => undefined),
       };
       const harness = createManager({
-        logger, cliDetection,
+        logger,
+        cliDetection,
         workspaceProvider: createMockWorkspaceProvider(),
         reasoningSettings: { effort: { get: reasoningEffortGet } },
         harnessPreflight: null,
@@ -1994,24 +2444,88 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expectsMcp: true,
         mcpPort: 51821,
       });
-      expect(harness.manager.getStatus(result.agentId)).not.toHaveProperty('mcpAttachment');
+      expect(harness.manager.getStatus(result.agentId)).not.toHaveProperty(
+        'mcpAttachment',
+      );
       const stopping = harness.manager.stop(result.agentId);
       controls.resolve(0);
       await stopping;
       const signal = harness.laneCompletion.signal.mock.calls[0][0];
       expect(signal.mcpAttachment).toBe('not-attached');
-      expect(signal.mcpAttachmentWarning).toContain('(lane-exited-before-handshake)');
+      expect(signal.mcpAttachmentWarning).toContain(
+        '(lane-exited-before-handshake)',
+      );
     });
 
+    it.each([
+      {
+        code: 0,
+        output:
+          '[Grok] Grok is rate limited: Weekly usage limit reached. It resets in 1 day.: Buy credits to keep going now, or upgrade your plan for more weekly usage.',
+        expected: { stopReason: 'usage-limit', stopWindowKind: 'weekly' },
+      },
+      {
+        code: 1,
+        output: 'HTTP 401 Unauthorized',
+        expected: { stopReason: 'auth' },
+      },
+    ])(
+      'preserves adapter failure evidence before the MCP handshake on exit $code',
+      async ({ code, output, expected }) => {
+        const harness = createManager({
+          logger,
+          cliDetection,
+          workspaceProvider: createMockWorkspaceProvider(),
+          reasoningSettings: { effort: { get: reasoningEffortGet } },
+          harnessPreflight: null,
+          mcpServerStatus: { getPort: getMcpPort },
+          attachmentProbe: {
+            get: () => undefined,
+            waitFor: () => new Promise(() => undefined),
+          },
+        });
+        const controls = createMockSdkHandle();
+        const { agentId } = await harness.manager.spawnFromSdkHandle(
+          controls.handle,
+          {
+            task: 'Use tools',
+            cli: 'grok',
+            workingDirectory: '/workspace/root',
+            expectsMcp: true,
+            mcpPort: 51821,
+          },
+        );
+        controls.emitOutput(output);
+        controls.resolve(code);
+        await jest.advanceTimersByTimeAsync(1);
+
+        expect(harness.manager.getStatus(agentId)).toMatchObject({
+          ...expected,
+          mcpAttachmentWarning: expect.stringContaining(
+            '(lane-exited-before-handshake)',
+          ),
+        });
+        expect(harness.laneCompletion.signal.mock.calls[0][0]).toMatchObject(
+          expected,
+        );
+      },
+    );
+
     it('keeps a confirmed attachment when the probe record expires before exit', async () => {
-      const entry = { agentId: '', port: 51821, method: 'initialize' as const, time: 0 };
+      const entry = {
+        agentId: '',
+        port: 51821,
+        method: 'initialize' as const,
+        time: 0,
+      };
       let recorded = true;
       const probe: import('./mcp-attachment-probe.port').IMcpAttachmentProbe = {
         get: (agentId) => (recorded ? { ...entry, agentId } : undefined),
         waitFor: (agentId) => Promise.resolve({ ...entry, agentId }),
       };
       const harness = createManager({
-        logger, cliDetection,
+        logger,
+        cliDetection,
         workspaceProvider: createMockWorkspaceProvider(),
         reasoningSettings: { effort: { get: reasoningEffortGet } },
         harnessPreflight: null,
@@ -2028,7 +2542,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       });
       await Promise.resolve();
       await Promise.resolve();
-      expect(harness.manager.getStatus(result.agentId)).toMatchObject({ mcpAttachment: 'attached' });
+      expect(harness.manager.getStatus(result.agentId)).toMatchObject({
+        mcpAttachment: 'attached',
+      });
       recorded = false;
       controls.resolve(0);
       await controls.handle.done;
@@ -2068,13 +2584,17 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         });
         expect(logger.warn).toHaveBeenCalledWith(
           '[AgentProcessManager] MCP attachment warning',
-          expect.objectContaining({ cause: 'no-credential', configAttempted: false }),
+          expect.objectContaining({
+            cause: 'no-credential',
+            configAttempted: false,
+          }),
         );
         expect(waitFor).not.toHaveBeenCalled();
         sdkControls.resolve(0);
         await sdkControls.handle.done;
-        expect(harness.laneCompletion.signal.mock.calls[0][0].mcpAttachmentWarning)
-          .toContain('(no-credential)');
+        expect(
+          harness.laneCompletion.signal.mock.calls[0][0].mcpAttachmentWarning,
+        ).toContain('(no-credential)');
       },
     );
 
@@ -2083,34 +2603,49 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       let agentId = '';
       const probe: import('./mcp-attachment-probe.port').IMcpAttachmentProbe = {
         getAttempt: () => undefined,
-        get: (id, port) => id === agentId && port === 51821
-          ? { agentId: id, port, method: 'initialize', time: Date.now() }
-          : undefined,
-        waitFor: async (id, port) => id === agentId && port === 51821
-          ? { agentId: id, port, method: 'initialize', time: Date.now() }
-          : undefined,
+        get: (id, port) =>
+          id === agentId && port === 51821
+            ? { agentId: id, port, method: 'initialize', time: Date.now() }
+            : undefined,
+        waitFor: async (id, port) =>
+          id === agentId && port === 51821
+            ? { agentId: id, port, method: 'initialize', time: Date.now() }
+            : undefined,
       };
       let notifyTimeout: (() => void) | undefined;
       const controls = createMockSdkHandle();
       (sdkAdapter.runSdk as jest.Mock).mockResolvedValue({
         ...controls.handle,
-        onMcpAttachmentTimeout: (callback: () => void) => { notifyTimeout = callback; },
+        onMcpAttachmentTimeout: (callback: () => void) => {
+          notifyTimeout = callback;
+        },
       });
       const harness = createManager({
-        logger, cliDetection,
+        logger,
+        cliDetection,
         workspaceProvider: createMockWorkspaceProvider(),
         reasoningSettings: { effort: { get: reasoningEffortGet } },
         harnessPreflight: null,
         mcpServerStatus: { getPort: getMcpPort },
-        hostAttention, attachmentProbe: probe, mcpCredentials,
+        hostAttention,
+        attachmentProbe: probe,
+        mcpCredentials,
       });
-      const result = await harness.manager.spawn({ task: 'Use tools', cli: 'codex', workingDirectory: '/workspace/root' });
+      const result = await harness.manager.spawn({
+        task: 'Use tools',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+      });
       agentId = result.agentId;
       notifyTimeout?.();
-      expect(harness.manager.getStatus(agentId)).not.toHaveProperty('mcpAttachmentWarning');
+      expect(harness.manager.getStatus(agentId)).not.toHaveProperty(
+        'mcpAttachmentWarning',
+      );
       controls.resolve(0);
       await controls.handle.done;
-      expect(harness.laneCompletion.signal.mock.calls[0][0].mcpAttachment).toBe('attached');
+      expect(harness.laneCompletion.signal.mock.calls[0][0].mcpAttachment).toBe(
+        'attached',
+      );
     });
 
     it('does not resolve an MCP port for adapters that opt out', async () => {
@@ -2186,10 +2721,18 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('carries the potential and effective capabilities on the first spawned event (F3)', async () => {
       const spawnedInfos: AgentProcessInfo[] = [];
-      manager.events.on('agent:spawned', (info: AgentProcessInfo) => spawnedInfos.push(info));
-      await manager.spawn({ task: 'Task', cli: 'codex', workingDirectory: '/workspace/root' });
+      manager.events.on('agent:spawned', (info: AgentProcessInfo) =>
+        spawnedInfos.push(info),
+      );
+      await manager.spawn({
+        task: 'Task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+      });
       expect(spawnedInfos).toHaveLength(1);
-      expect(spawnedInfos[0].potentialCapabilities).toEqual(sdkAdapter.capabilities());
+      expect(spawnedInfos[0].potentialCapabilities).toEqual(
+        sdkAdapter.capabilities(),
+      );
       expect(spawnedInfos[0].effectiveCapabilities).toMatchObject({
         source: 'live-handle',
         messaging: { continuation: { state: 'unsupported' } },
@@ -2281,12 +2824,25 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     });
 
     it('keeps the authenticated external owner on a direct SDK lane record', async () => {
-      const externalOwner = { transport: 'stdio' as const, principal: 'a'.repeat(32), exclusive: true };
-      const result = await manager.spawnFromSdkHandle(createMockSdkHandle().handle, {
-        task: 'Review', cli: 'ptah-cli', workingDirectory: '/workspace/root',
-        ptahCliId: 'ptah-cli-1', expectsMcp: false, externalOwner,
-      });
-      expect(manager['agents'].get(result.agentId)?.externalOwner).toEqual(externalOwner);
+      const externalOwner = {
+        transport: 'stdio' as const,
+        principal: 'a'.repeat(32),
+        exclusive: true,
+      };
+      const result = await manager.spawnFromSdkHandle(
+        createMockSdkHandle().handle,
+        {
+          task: 'Review',
+          cli: 'ptah-cli',
+          workingDirectory: '/workspace/root',
+          ptahCliId: 'ptah-cli-1',
+          expectsMcp: false,
+          externalOwner,
+        },
+      );
+      expect(manager['agents'].get(result.agentId)?.externalOwner).toEqual(
+        externalOwner,
+      );
     });
 
     it('accepts role fields on spawnFromSdkHandle only as one complete stamp', () => {
@@ -2450,6 +3006,57 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       },
     );
 
+    it.each(
+      (['pi', 'codex', 'kimi', 'cursor', 'grok'] as const).flatMap((cli) =>
+        (['ask', 'auto-edit', 'plan', undefined] as const).map(
+          (level) => [cli, level] as const,
+        ),
+      ),
+    )(
+      'refuses a %s lane at %s for a limited child before the adapter runs',
+      async (cli, permission) => {
+        await expect(
+          manager.spawn({
+            task: 'Task',
+            cli,
+            workingDirectory: '/workspace/root',
+            limitedByChild: true,
+            ...(permission ? { permission } : {}),
+          }),
+        ).rejects.toThrow('[limited-child-lane-refused]');
+        expect(sdkAdapter.runSdk as jest.Mock).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['pi', 'codex', 'kimi'] as const)(
+      'does not refuse a %s lane of a caller with no limit, at any level',
+      async (cli) => {
+        for (const permission of [
+          'plan',
+          'ask',
+          'auto-edit',
+          'yolo',
+          undefined,
+        ] as const) {
+          await manager
+            .spawn({
+              task: 'Task',
+              cli,
+              workingDirectory: '/workspace/root',
+              ...(permission ? { permission } : {}),
+            })
+            .catch((error: unknown) => {
+              expect(String(error)).not.toContain('limited-child-lane-refused');
+            });
+        }
+      },
+    );
+
+    it('does not mark or refuse a Pi lane of a top-level caller', async () => {
+      const runSdkCall = await spawnPi();
+      expect(runSdkCall).not.toHaveProperty('limitedByChild');
+    });
+
     it('is undefined for Pi when neither a setting nor a UI effort is set', async () => {
       setupVscodeConfig({ piReasoningEffort: '' });
 
@@ -2539,6 +3146,54 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
+    it.each([
+      ['codex', 'codex-api', 'env-key'],
+      ['codex-api', 'openai-codex', undefined],
+      ['codex-api', 'codex-api', undefined],
+      ['codex-api', 'codex-api', 'legacy'],
+    ] as const)(
+      'checks raw %s thread identity (%s, %s) before any launch',
+      async (cli, providerId, apiTransport) => {
+        Object.assign(sdkAdapter, {
+          readCodexResumeIdentity: async (threadId: string) => ({
+            threadId,
+            providerId,
+            apiTransport,
+          }),
+        });
+        await expect(
+          manager.spawn({
+            cli,
+            task: 'next',
+            resumeSessionId: 'unknown-thread',
+          }),
+        ).rejects.toThrow(
+          'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
+        );
+        expect(cliDetection.getDetection).not.toHaveBeenCalled();
+        expect(resumeGate.evaluate).not.toHaveBeenCalled();
+        expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+      },
+    );
+
+    it('passes the Codex budgets and logs policy for API spawns', async () => {
+      Object.assign(sdkControls.handle, { providerId: 'codex-api' });
+      await manager.spawn({
+        cli: 'codex-api',
+        task: 'review',
+        workingDirectory: '/workspace/root',
+      });
+      expect(sdkAdapter.runSdk).toHaveBeenCalledWith(
+        expect.objectContaining({
+          laneBudgets: expect.objectContaining({ webSearch: true }),
+        }),
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        '[AgentProcessManager] Lane policy',
+        expect.objectContaining({ cli: 'codex-api', prefixKeys: 'applied' }),
+      );
+    });
+
     it('passes the model source and the Codex lane budgets to the adapter', async () => {
       setupVscodeConfig({ 'agentBudget.handoffContextTokens': 100000 });
 
@@ -2599,10 +3254,26 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       'permissionModes' | 'networkModes'
     > = {
       permissionModes: {
-        plan: { state: 'supported', nativeMode: 'plan', networkModes: ['allow'] },
-        ask: { state: 'supported', nativeMode: 'default', networkModes: ['allow'] },
-        'auto-edit': { state: 'supported', nativeMode: 'acceptEdits', networkModes: ['allow'] },
-        yolo: { state: 'supported', nativeMode: 'bypassPermissions', networkModes: ['allow'] },
+        plan: {
+          state: 'supported',
+          nativeMode: 'plan',
+          networkModes: ['allow'],
+        },
+        ask: {
+          state: 'supported',
+          nativeMode: 'default',
+          networkModes: ['allow'],
+        },
+        'auto-edit': {
+          state: 'supported',
+          nativeMode: 'acceptEdits',
+          networkModes: ['allow'],
+        },
+        yolo: {
+          state: 'supported',
+          nativeMode: 'bypassPermissions',
+          networkModes: ['allow'],
+        },
       },
       networkModes: {
         allow: { state: 'supported' },
@@ -2614,10 +3285,26 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       'permissionModes' | 'networkModes'
     > = {
       permissionModes: {
-        plan: { state: 'supported', nativeMode: 'read-only', networkModes: ['deny'] },
-        ask: { state: 'unsupported', reason: 'no approval route', networkModes: [] },
-        'auto-edit': { state: 'supported', nativeMode: 'workspace-write', networkModes: ['allow', 'deny'] },
-        yolo: { state: 'supported', nativeMode: 'danger-full-access', networkModes: ['allow'] },
+        plan: {
+          state: 'supported',
+          nativeMode: 'read-only',
+          networkModes: ['deny'],
+        },
+        ask: {
+          state: 'unsupported',
+          reason: 'no approval route',
+          networkModes: [],
+        },
+        'auto-edit': {
+          state: 'supported',
+          nativeMode: 'workspace-write',
+          networkModes: ['allow', 'deny'],
+        },
+        yolo: {
+          state: 'supported',
+          nativeMode: 'danger-full-access',
+          networkModes: ['allow'],
+        },
       },
       networkModes: {
         allow: { state: 'supported' },
@@ -2631,19 +3318,28 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         name,
         capabilities: jest.fn().mockReturnValue({
           ...base,
-          ...(name === 'claude' ? CLAUDE_POLICY_MANIFEST : CODEX_POLICY_MANIFEST),
+          ...(name === 'claude'
+            ? CLAUDE_POLICY_MANIFEST
+            : CODEX_POLICY_MANIFEST),
         }),
       });
     }
 
-    function lastRunSdkCall(): { permission?: string; network?: string; permissionSource?: string } {
+    function lastRunSdkCall(): {
+      permission?: string;
+      network?: string;
+      permissionSource?: string;
+    } {
       const calls = (sdkAdapter.runSdk as jest.Mock).mock.calls;
       return calls[calls.length - 1][0];
     }
 
     /** The stored record and the spawn result carry the same flat policy. */
     function expectFlatPolicy(
-      result: { agentId: AgentProcessInfo['agentId']; effectivePolicy?: EffectiveLanePolicy },
+      result: {
+        agentId: AgentProcessInfo['agentId'];
+        effectivePolicy?: EffectiveLanePolicy;
+      },
       expected: EffectiveLanePolicy,
     ): void {
       const stored = manager.getStatus(result.agentId) as AgentProcessInfo;
@@ -2654,48 +3350,123 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     }
 
     it.each([
-      ['claude', { permission: 'ask', permissionSource: 'spawn' }, { permission: 'ask' }, { permission: 'ask', permissionSource: 'spawn' }],
-      ['codex', { permission: 'auto-edit', network: 'deny', permissionSource: 'spawn', networkSource: 'spawn' }, { permission: 'auto-edit', network: 'deny' }, { permission: 'auto-edit', network: 'deny', permissionSource: 'spawn' }],
-      ['claude', { permission: 'ask', permissionSource: 'spawn' }, { permission: 'ask' }, { permission: 'plan', permissionSource: 'parent-plan' }],
-      ['codex', { permission: 'auto-edit', network: 'deny', permissionSource: 'spawn' }, { permission: 'auto-edit', network: 'deny' }, { permission: 'plan', network: 'deny', permissionSource: 'parent-plan' }],
-      ['claude', { permission: 'ask', unexpected: true }, { permission: 'ask' }, { permission: 'plan' }],
-      ['codex', { permission: 'auto-edit', unexpected: true }, { permission: 'auto-edit' }, { permission: 'plan', network: 'deny' }],
-    ] as const)('persists, restores, and resumes %s policy case %#', async (cli, effectivePolicy, requestedPolicy, expected) => {
-      useAdapter(cli);
-      const storage = createMockStateStorage();
-      const store = new SessionMetadataStore(storage, logger);
-      const parent = 'policy-parent';
-      await store.create(parent, '/workspace/root', 'Parent');
-      const child = Object.assign(Object.create(null) as DependencyContainer, {
-        isRegistered: (token: symbol) => token === SDK_TOKENS.SDK_SESSION_METADATA_STORE,
-        resolve: (token: symbol) => token === SDK_TOKENS.SDK_SESSION_METADATA_STORE ? store : undefined,
-      });
-      const agentId = AgentId.from('aaaaaaaa-bbbb-4ccc-8ddd-000000000999');
-      const info: AgentProcessInfo = {
-        agentId, cli, task: 'Original', workingDirectory: '/workspace/root',
-        status: 'completed', startedAt: '2026-11-07T00:00:00.000Z',
-        cliSessionId: `thread-${cli}`, parentSessionId: parent,
-        effectivePolicy: effectivePolicy as EffectiveLanePolicy,
-        requestedPolicy,
-      };
-      await persistCliSessionReference(child, logger, '[test]', info, undefined);
-      setupVscodeConfig({ cliLaneDefaults: { claude: { permission: 'yolo', network: 'allow' }, codex: { permission: 'yolo', network: 'allow' } } });
-      const [restored] = await store.getCliSessionsForRestore(parent);
-      manager.restoreAgents([restored], '/workspace/root', parent);
-      const restoredInfo = manager.getStatus(agentId);
-      if (!restoredInfo || Array.isArray(restoredInfo)) throw new Error('Expected restored lane');
-      expect(restoredInfo.effectivePolicy?.permission).toBe('unexpected' in effectivePolicy ? 'plan' : effectivePolicy.permission);
-      const capped = 'permissionSource' in expected && expected.permissionSource === 'parent-plan';
-      const resumer = new SystemCliLaneResumer(manager, capped ? () => 'plan' : undefined);
-      await resumer.resume(restoredInfo, 'Continue');
-      expect(lastRunSdkCall()).toMatchObject(expected);
-      if ('unexpected' in effectivePolicy) {
-        // Saved defaults (yolo, network allow) must not leak into the resume.
-        expect(lastRunSdkCall().network).toBe(cli === 'codex' ? 'deny' : undefined);
-        expect(lastRunSdkCall().permissionSource).toBeUndefined();
-      }
-      await flushSessionMetadataStores();
-    });
+      [
+        'claude',
+        { permission: 'ask', permissionSource: 'spawn' },
+        { permission: 'ask' },
+        { permission: 'ask', permissionSource: 'spawn' },
+      ],
+      [
+        'codex',
+        {
+          permission: 'auto-edit',
+          network: 'deny',
+          permissionSource: 'spawn',
+          networkSource: 'spawn',
+        },
+        { permission: 'auto-edit', network: 'deny' },
+        { permission: 'auto-edit', network: 'deny', permissionSource: 'spawn' },
+      ],
+      [
+        'claude',
+        { permission: 'ask', permissionSource: 'spawn' },
+        { permission: 'ask' },
+        { permission: 'plan', permissionSource: 'parent-plan' },
+      ],
+      [
+        'codex',
+        { permission: 'auto-edit', network: 'deny', permissionSource: 'spawn' },
+        { permission: 'auto-edit', network: 'deny' },
+        {
+          permission: 'plan',
+          network: 'deny',
+          permissionSource: 'parent-plan',
+        },
+      ],
+      [
+        'claude',
+        { permission: 'ask', unexpected: true },
+        { permission: 'ask' },
+        { permission: 'plan' },
+      ],
+      [
+        'codex',
+        { permission: 'auto-edit', unexpected: true },
+        { permission: 'auto-edit' },
+        { permission: 'plan', network: 'deny' },
+      ],
+    ] as const)(
+      'persists, restores, and resumes %s policy case %#',
+      async (cli, effectivePolicy, requestedPolicy, expected) => {
+        useAdapter(cli);
+        const storage = createMockStateStorage();
+        const store = new SessionMetadataStore(storage, logger);
+        const parent = 'policy-parent';
+        await store.create(parent, '/workspace/root', 'Parent');
+        const child = Object.assign(
+          Object.create(null) as DependencyContainer,
+          {
+            isRegistered: (token: symbol) =>
+              token === SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+            resolve: (token: symbol) =>
+              token === SDK_TOKENS.SDK_SESSION_METADATA_STORE
+                ? store
+                : undefined,
+          },
+        );
+        const agentId = AgentId.from('aaaaaaaa-bbbb-4ccc-8ddd-000000000999');
+        const info: AgentProcessInfo = {
+          agentId,
+          cli,
+          task: 'Original',
+          workingDirectory: '/workspace/root',
+          status: 'completed',
+          startedAt: '2026-11-07T00:00:00.000Z',
+          cliSessionId: `thread-${cli}`,
+          parentSessionId: parent,
+          effectivePolicy: effectivePolicy as EffectiveLanePolicy,
+          requestedPolicy,
+        };
+        await persistCliSessionReference(
+          child,
+          logger,
+          '[test]',
+          info,
+          undefined,
+        );
+        setupVscodeConfig({
+          cliLaneDefaults: {
+            claude: { permission: 'yolo', network: 'allow' },
+            codex: { permission: 'yolo', network: 'allow' },
+          },
+        });
+        const [restored] = await store.getCliSessionsForRestore(parent);
+        manager.restoreAgents([restored], '/workspace/root', parent);
+        const restoredInfo = manager.getStatus(agentId);
+        if (!restoredInfo || Array.isArray(restoredInfo))
+          throw new Error('Expected restored lane');
+        expect(restoredInfo.effectivePolicy?.permission).toBe(
+          'unexpected' in effectivePolicy ? 'plan' : effectivePolicy.permission,
+        );
+        const capped =
+          'permissionSource' in expected &&
+          expected.permissionSource === 'parent-plan';
+        const resumer = new SystemCliLaneResumer(
+          manager,
+          capped ? () => 'plan' : undefined,
+        );
+        await resumer.resume(restoredInfo, 'Continue');
+        expect(lastRunSdkCall()).toMatchObject(expected);
+        if ('unexpected' in effectivePolicy) {
+          // Saved defaults (yolo, network allow) must not leak into the resume.
+          expect(lastRunSdkCall().network).toBe(
+            cli === 'codex' ? 'deny' : undefined,
+          );
+          expect(lastRunSdkCall().permissionSource).toBeUndefined();
+        }
+        await flushSessionMetadataStores();
+      },
+    );
 
     it.each([
       ['claude', 'ask', undefined],
@@ -2718,9 +3489,13 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expectFlatPolicy(result, { permission, permissionSource: 'spawn' });
         expect(result.requestedPolicy).toEqual({ permission, network });
         expect(
-          (manager.getStatus(result.agentId) as AgentProcessInfo).requestedPolicy,
+          (manager.getStatus(result.agentId) as AgentProcessInfo)
+            .requestedPolicy,
         ).toEqual({ permission, network });
-        expect(lastRunSdkCall()).toMatchObject({ permission, permissionSource: 'spawn' });
+        expect(lastRunSdkCall()).toMatchObject({
+          permission,
+          permissionSource: 'spawn',
+        });
       },
     );
 
@@ -2729,25 +3504,35 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       // saved lane default does. The MCP schema and execute_code refusals
       // only see the raw request, so this is the one place that catches it.
       useAdapter('codex');
-      setupVscodeConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } });
-      await expect(manager.spawn({
-        task: 'Task',
-        cli: 'codex',
-        workingDirectory: '/workspace/root',
-        deliverables: ['report.md'],
-      })).rejects.toThrow(/permission "plan" refuses writes/);
+      setupVscodeConfig({
+        cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } },
+      });
+      await expect(
+        manager.spawn({
+          task: 'Task',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+          deliverables: ['report.md'],
+        }),
+      ).rejects.toThrow(/permission "plan" refuses writes/);
       expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
     });
 
     it('allows deliverables when the effective permission resolves to something other than plan', async () => {
       useAdapter('codex');
-      setupVscodeConfig({ cliLaneDefaults: { codex: { permission: 'auto-edit', network: 'deny' } } });
-      await expect(manager.spawn({
-        task: 'Task',
-        cli: 'codex',
-        workingDirectory: '/workspace/root',
-        deliverables: ['report.md'],
-      })).resolves.toBeDefined();
+      setupVscodeConfig({
+        cliLaneDefaults: {
+          codex: { permission: 'auto-edit', network: 'deny' },
+        },
+      });
+      await expect(
+        manager.spawn({
+          task: 'Task',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+          deliverables: ['report.md'],
+        }),
+      ).resolves.toBeDefined();
       expect(sdkAdapter.runSdk).toHaveBeenCalled();
     });
 
@@ -2790,7 +3575,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         });
 
         expectFlatPolicy(resumed, { permission, permissionSource: 'spawn' });
-        expect(lastRunSdkCall()).toMatchObject({ permission, permissionSource: 'spawn' });
+        expect(lastRunSdkCall()).toMatchObject({
+          permission,
+          permissionSource: 'spawn',
+        });
       },
     );
 
@@ -2816,7 +3604,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         permissionSource: 'parent-plan',
         networkSource: 'parent-plan',
       });
-      expect(lastRunSdkCall()).toMatchObject({ permission: 'plan', network: 'deny' });
+      expect(lastRunSdkCall()).toMatchObject({
+        permission: 'plan',
+        network: 'deny',
+      });
     });
 
     it('lets an SDK-handle effectivePolicy replace the stored policy', async () => {
@@ -2848,18 +3639,42 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     const SESSION = 'thread-1';
 
     it.each([
-      ['claude', { permission: 'ask' as const, permissionSource: 'spawn' as const }, { permission: 'ask' as const }],
-      ['codex', { permission: 'auto-edit' as const, network: 'deny' as const }, { permission: 'auto-edit' as const, network: 'deny' as const }],
-    ] as const)('restores %s lane policy snapshots', (cli, effectivePolicy, requestedPolicy) => {
-      const agentId = 'policy-previous' as CliSessionReference['agentId'];
-      manager.restoreAgents([{
-        cliSessionId: SESSION, cli, agentId, task: 'Continue',
-        startedAt: '2026-10-04T08:00:00.000Z', status: 'completed',
-        effectivePolicy, requestedPolicy,
-      }], '/workspace/root');
+      [
+        'claude',
+        { permission: 'ask' as const, permissionSource: 'spawn' as const },
+        { permission: 'ask' as const },
+      ],
+      [
+        'codex',
+        { permission: 'auto-edit' as const, network: 'deny' as const },
+        { permission: 'auto-edit' as const, network: 'deny' as const },
+      ],
+    ] as const)(
+      'restores %s lane policy snapshots',
+      (cli, effectivePolicy, requestedPolicy) => {
+        const agentId = 'policy-previous' as CliSessionReference['agentId'];
+        manager.restoreAgents(
+          [
+            {
+              cliSessionId: SESSION,
+              cli,
+              agentId,
+              task: 'Continue',
+              startedAt: '2026-10-04T08:00:00.000Z',
+              status: 'completed',
+              effectivePolicy,
+              requestedPolicy,
+            },
+          ],
+          '/workspace/root',
+        );
 
-      expect(manager.getStatus(agentId)).toMatchObject({ effectivePolicy, requestedPolicy });
-    });
+        expect(manager.getStatus(agentId)).toMatchObject({
+          effectivePolicy,
+          requestedPolicy,
+        });
+      },
+    );
 
     function restorePreviousLane(): void {
       const ref: CliSessionReference = {
@@ -2893,26 +3708,36 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     }
 
     it('passes the explicit interruption marker and resumes after the idle window', async () => {
-      manager.restoreAgents([{
-        cliSessionId: SESSION,
-        cli: 'codex',
-        agentId: 'interrupted-previous' as CliSessionReference['agentId'],
-        task: 'Implement the parser',
-        startedAt: '2026-10-04T08:00:00.000Z',
-        completedAt: '2026-10-04T08:01:00.000Z',
-        lastActivityAt: '2026-10-04T08:01:00.000Z',
-        status: 'stopped',
-        stopReason: 'host-restart',
-      }], '/workspace/root');
-      const previous = manager.getStatus('interrupted-previous') as AgentProcessInfo;
-      if (!previous.completedAt) throw new Error('Expected interruption timestamp');
-      resumeGate.evaluate.mockImplementationOnce(async (input: { interruptedByHostRestart?: boolean }) => ({
-        decision: input.interruptedByHostRestart ? 'resume' : 'fresh',
-        reason: 'host restart interrupted the lane',
-        contextTokens: null,
-        source: 'estimate',
-        idleMs: 601_000,
-      }));
+      manager.restoreAgents(
+        [
+          {
+            cliSessionId: SESSION,
+            cli: 'codex',
+            agentId: 'interrupted-previous' as CliSessionReference['agentId'],
+            task: 'Implement the parser',
+            startedAt: '2026-10-04T08:00:00.000Z',
+            completedAt: '2026-10-04T08:01:00.000Z',
+            lastActivityAt: '2026-10-04T08:01:00.000Z',
+            status: 'stopped',
+            stopReason: 'host-restart',
+          },
+        ],
+        '/workspace/root',
+      );
+      const previous = manager.getStatus(
+        'interrupted-previous',
+      ) as AgentProcessInfo;
+      if (!previous.completedAt)
+        throw new Error('Expected interruption timestamp');
+      resumeGate.evaluate.mockImplementationOnce(
+        async (input: { interruptedByHostRestart?: boolean }) => ({
+          decision: input.interruptedByHostRestart ? 'resume' : 'fresh',
+          reason: 'host restart interrupted the lane',
+          contextTokens: null,
+          source: 'estimate',
+          idleMs: 601_000,
+        }),
+      );
 
       const result = await manager.spawn({
         task: 'Continue',
@@ -3080,6 +3905,43 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       ).toBeUndefined();
     });
 
+    it('keeps limitedByChild when the gate turns a resume of a limited lane into a fresh handoff', async () => {
+      manager.restoreAgents(
+        [
+          {
+            cliSessionId: SESSION,
+            cli: 'claude',
+            agentId: 'limited-previous' as CliSessionReference['agentId'],
+            task: 'Implement the parser',
+            startedAt: '2026-10-04T08:00:00.000Z',
+            completedAt: '2026-10-04T08:01:00.000Z',
+            status: 'stopped',
+            limitedByChild: true,
+            effectivePolicy: { permission: 'plan' },
+          },
+        ],
+        '/workspace/root',
+      );
+      resumeGate.evaluate.mockResolvedValueOnce({
+        decision: 'fresh',
+        reason: 'lifetime budget expired',
+        contextTokens: null,
+        source: 'estimate',
+        idleMs: 0,
+      });
+      const result = await manager.spawn({
+        task: 'Continue',
+        cli: 'claude',
+        workingDirectory: '/workspace/root',
+        resumeSessionId: SESSION,
+        permission: 'plan',
+      });
+      expect(result.resumeDecision?.decision).toBe('fresh');
+      const call = (sdkAdapter.runSdk as jest.Mock).mock.calls[0][0];
+      expect(call.resumeSessionId).toBeUndefined();
+      expect(call.limitedByChild).toBe(true);
+    });
+
     it('links a fresh handoff of a restored lane to the record it resumes (F2)', async () => {
       manager.restoreAgents(
         [
@@ -3096,11 +3958,18 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         '/workspace/root',
       );
       resumeGate.evaluate.mockResolvedValueOnce({
-        decision: 'fresh', reason: 'lifetime budget expired', contextTokens: null, source: 'estimate', idleMs: 0,
+        decision: 'fresh',
+        reason: 'lifetime budget expired',
+        contextTokens: null,
+        source: 'estimate',
+        idleMs: 0,
       });
       const result = await manager.spawn({
-        task: 'Continue', cli: 'codex', workingDirectory: '/workspace/root',
-        resumeSessionId: SESSION, resumedFromAgentId: 'orphan-previous',
+        task: 'Continue',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        resumeSessionId: SESSION,
+        resumedFromAgentId: 'orphan-previous',
       });
       expect(result.resumeDecision?.decision).toBe('fresh');
       const info = manager.getStatus(result.agentId) as AgentProcessInfo;
@@ -3109,9 +3978,14 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('ignores a resumed-from id that names no record of the same CLI (F2)', async () => {
       const result = await manager.spawn({
-        task: 'Fresh', cli: 'codex', workingDirectory: '/workspace/root', resumedFromAgentId: 'no-such-lane',
+        task: 'Fresh',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        resumedFromAgentId: 'no-such-lane',
       });
-      expect(manager.getStatus(result.agentId)).not.toHaveProperty('resumedFromAgentId');
+      expect(manager.getStatus(result.agentId)).not.toHaveProperty(
+        'resumedFromAgentId',
+      );
     });
 
     it('does not inherit an owner from a restored lane when resume omits the owner', async () => {
@@ -3197,7 +4071,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(task).toContain(
         'Started on the parser. Parser done; lexer tests still fail.',
       );
-      expect(task.endsWith(`New instruction:\nFix the lexer tests${PLAN_SUFFIX}`)).toBe(true);
+      expect(
+        task.endsWith(`New instruction:\nFix the lexer tests${PLAN_SUFFIX}`),
+      ).toBe(true);
       // The record keeps the caller's message as its task, and is a new lane:
       // it does not claim the old session.
       const info = manager.getStatus(result.agentId) as AgentProcessInfo;
@@ -3250,7 +4126,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const secondTask: string = (sdkAdapter.runSdk as jest.Mock).mock
         .calls[1][0].task;
       expect(secondTask).toContain('Original task:\nImplement the parser');
-      expect(secondTask.endsWith(`New instruction:\nNow the docs${PLAN_SUFFIX}`)).toBe(true);
+      expect(
+        secondTask.endsWith(`New instruction:\nNow the docs${PLAN_SUFFIX}`),
+      ).toBe(true);
       expect(
         (manager.getStatus(second.agentId) as AgentProcessInfo).originalTask,
       ).toBe('Implement the parser');
@@ -3498,8 +4376,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       beforeEach(() => {
         recordUsage.mockReset();
-        (manager as unknown as { usageSink: { recordUsage: jest.Mock } }).usageSink =
-          { recordUsage };
+        (
+          manager as unknown as { usageSink: { recordUsage: jest.Mock } }
+        ).usageSink = { recordUsage };
         const segmentCallbacks: Array<(segment: CliOutputSegment) => void> = [];
         Object.assign(sdkControls.handle, {
           outcomeUsageIsTurnTotal: true,
@@ -3520,7 +4399,13 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           inputTokens: 120,
           outputTokens: 30,
           models: [
-            { modelId: 'gpt-5', inputTokens: 120, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            {
+              modelId: 'gpt-5',
+              inputTokens: 120,
+              outputTokens: 30,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+            },
           ],
         },
       };
@@ -3537,7 +4422,13 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
         const first = manager.findAgentUsage(agentId);
         expect(first).toEqual(usageSegment.usage);
-        first?.models?.push({ modelId: 'extra', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 });
+        first?.models?.push({
+          modelId: 'extra',
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        });
         if (first?.models?.[0]) first.models[0].inputTokens = 999;
 
         expect(manager.findAgentUsage(agentId)).toEqual(usageSegment.usage);
@@ -3568,16 +4459,43 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expect(manager.findAgentUsage(agentId)).toBeUndefined();
       });
 
-      it.each(['ambient:ab', 'profile-1', undefined])('records the launched Codex usage scope %s', async (codexUsageRef) => {
-        Object.assign(sdkControls.handle, { codexUsageRef });
-        await manager.spawn({ task: 'Review', cli: 'codex', workingDirectory: '/workspace/root' });
+      it('records one API usage total with the historical home spend key', async () => {
+        Object.assign(sdkControls.handle, { providerId: 'codex-api' });
+        await manager.spawn({
+          task: 'Review',
+          cli: 'codex-api',
+          workingDirectory: '/workspace/root',
+        });
         emit(usageSegment);
         sdkControls.resolve(0);
         await Promise.resolve();
-
         expect(recordUsage).toHaveBeenCalledTimes(1);
-        expect(recordUsage.mock.calls[0][0].accountRef).toBe(codexUsageRef);
+        expect(recordUsage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            providerId: 'codex-api',
+            billingMode: 'api-key',
+            ownerKey: 'openai-codex#unknown:0123456789abcdef',
+          }),
+        );
       });
+
+      it.each(['ambient:ab', 'profile-1', undefined])(
+        'records the launched Codex usage scope %s',
+        async (codexUsageRef) => {
+          Object.assign(sdkControls.handle, { codexUsageRef });
+          await manager.spawn({
+            task: 'Review',
+            cli: 'codex',
+            workingDirectory: '/workspace/root',
+          });
+          emit(usageSegment);
+          sdkControls.resolve(0);
+          await Promise.resolve();
+
+          expect(recordUsage).toHaveBeenCalledTimes(1);
+          expect(recordUsage.mock.calls[0][0].accountRef).toBe(codexUsageRef);
+        },
+      );
 
       it('keys ledger rows by the spawn request usageWorkspaceRoot', async () => {
         const { agentId } = await manager.spawn({
@@ -3586,13 +4504,40 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           workingDirectory: '/workspace/root/.reviews/worktree',
           usageWorkspaceRoot: '/workspace/root',
         });
-        expect(manager.findAgentInfo(agentId)).not.toHaveProperty('usageWorkspaceRoot');
+        expect(manager.findAgentInfo(agentId)).not.toHaveProperty(
+          'usageWorkspaceRoot',
+        );
         emit(usageSegment);
         sdkControls.resolve(0);
         await Promise.resolve();
 
         expect(recordUsage).toHaveBeenCalledWith(
-          expect.objectContaining({ runId: String(agentId), workspaceKey: '/workspace/root' }),
+          expect.objectContaining({
+            runId: String(agentId),
+            workspaceKey: '/workspace/root',
+          }),
+        );
+      });
+
+      it('keys SDK handle ledger rows by the supplied repository workspace', async () => {
+        const { agentId } = await manager.spawnFromSdkHandle(
+          sdkControls.handle,
+          {
+            task: 'Review',
+            cli: 'ptah-cli',
+            workingDirectory: '/workspace/root/.reviews/worktree',
+            expectsMcp: false,
+            usageWorkspaceRoot: '/workspace/root',
+          },
+        );
+        emit(usageSegment);
+        sdkControls.resolve(0);
+        await Promise.resolve();
+        expect(recordUsage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            runId: String(agentId),
+            workspaceKey: '/workspace/root',
+          }),
         );
       });
 
@@ -3607,70 +4552,107 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         await Promise.resolve();
 
         expect(recordUsage).toHaveBeenCalledWith(
-          expect.objectContaining({ runId: String(agentId), workspaceKey: '/workspace/root' }),
+          expect.objectContaining({
+            runId: String(agentId),
+            workspaceKey: '/workspace/root',
+          }),
         );
       });
 
-      it.each(['gpt-5', undefined])('records the Codex turn model %s from usage evidence', async (model) => {
-        await manager.spawn({
+      it.each(['gpt-5', undefined])(
+        'records the Codex turn model %s from usage evidence',
+        async (model) => {
+          await manager.spawn({
+            task: 'Review',
+            cli: 'codex',
+            workingDirectory: '/workspace/root',
+          });
+          emit({
+            type: 'info',
+            content: 'Codex turn usage.',
+            usageScope: 'turn',
+            usage: { inputTokens: 7, outputTokens: 2, model },
+          });
+          sdkControls.resolve(0);
+          await Promise.resolve();
+
+          expect(recordUsage).toHaveBeenCalledWith(
+            expect.objectContaining({
+              producer: 'cli-lane',
+              models: [
+                expect.objectContaining({
+                  modelId: model ?? null,
+                  inputTokens: 7,
+                  outputTokens: 2,
+                }),
+              ],
+            }),
+          );
+        },
+      );
+
+      it('records Copilot usage when the lane fails', async () => {
+        const { agentId } = await manager.spawn({
           task: 'Review',
-          cli: 'codex',
+          cli: 'copilot',
           workingDirectory: '/workspace/root',
         });
         emit({
           type: 'info',
-          content: 'Codex turn usage.',
-          usageScope: 'turn',
-          usage: { inputTokens: 7, outputTokens: 2, model },
-        });
-        sdkControls.resolve(0);
-        await Promise.resolve();
-
-        expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({
-          producer: 'cli-lane',
-          models: [expect.objectContaining({
-            modelId: model ?? null, inputTokens: 7, outputTokens: 2,
-          })],
-        }));
-      });
-
-      it('records Copilot usage when the lane fails', async () => {
-        const { agentId } = await manager.spawn({
-          task: 'Review', cli: 'copilot', workingDirectory: '/workspace/root',
-        });
-        emit({
-          type: 'info',
           content: 'Provider turn usage.',
-          usage: { model: 'billed-model', inputTokens: 7, outputTokens: 2, cacheReadTokens: 3, costUsd: 0.01 },
+          usage: {
+            model: 'billed-model',
+            inputTokens: 7,
+            outputTokens: 2,
+            cacheReadTokens: 3,
+            costUsd: 0.01,
+          },
         });
         sdkControls.resolve(1);
         await Promise.resolve();
         expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed' });
-        expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({
-          runId: String(agentId),
-          models: [expect.objectContaining({
-            modelId: 'billed-model', inputTokens: 7, outputTokens: 2, cacheReadTokens: 3,
-          })],
-        }));
+        expect(recordUsage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            runId: String(agentId),
+            models: [
+              expect.objectContaining({
+                modelId: 'billed-model',
+                inputTokens: 7,
+                outputTokens: 2,
+                cacheReadTokens: 3,
+              }),
+            ],
+          }),
+        );
       });
 
       it('preserves Copilot session evidence alongside separate turn ledger totals', async () => {
         const continuable = createMockSdkHandle({ supportsContinuation: true });
         const callbacks: Array<(segment: CliOutputSegment) => void> = [];
-        const evidenceCallbacks: Array<(snapshot: LaneSessionUsageEvidence) => void> = [];
+        const evidenceCallbacks: Array<
+          (snapshot: LaneSessionUsageEvidence) => void
+        > = [];
         Object.assign(continuable.handle, {
-          onSessionUsage: (callback: (snapshot: LaneSessionUsageEvidence) => void) =>
-            evidenceCallbacks.push(callback),
+          onSessionUsage: (
+            callback: (snapshot: LaneSessionUsageEvidence) => void,
+          ) => evidenceCallbacks.push(callback),
           outcomeUsageIsTurnTotal: true,
           usageScope: 'turn',
-          onSegment: (callback: (segment: CliOutputSegment) => void) => callbacks.push(callback),
+          onSegment: (callback: (segment: CliOutputSegment) => void) =>
+            callbacks.push(callback),
         });
         sdkAdapter.runSdk.mockResolvedValue(continuable.handle);
         const { agentId } = await manager.spawn({
-          task: 'Review', cli: 'copilot', workingDirectory: '/workspace/root',
+          task: 'Review',
+          cli: 'copilot',
+          workingDirectory: '/workspace/root',
         });
         for (const callback of callbacks) {
-          callback({ type: 'info', content: 'Usage', usage: { inputTokens: 7, outputTokens: 2 } });
+          callback({
+            type: 'info',
+            content: 'Usage',
+            usage: { inputTokens: 7, outputTokens: 2 },
+          });
         }
         continuable.resolve(0);
         await Promise.resolve();
@@ -3680,22 +4662,36 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           usage: { contextTokens: 950, cost: { amount: 1, currency: 'USD' } },
         };
         for (const callback of evidenceCallbacks) callback(idle);
-        expect(manager.findAgentInfo(agentId)?.sessionUsageEvidence).toEqual(idle);
+        expect(manager.findAgentInfo(agentId)?.sessionUsageEvidence).toEqual(
+          idle,
+        );
 
         await manager.continueConversation(agentId, 'another turn');
         const late = { ...idle, usage: { ...idle.usage, contextTokens: 975 } };
         for (const callback of evidenceCallbacks) callback(late);
-        expect(manager.findAgentInfo(agentId)?.sessionUsageEvidence).toEqual(late);
+        expect(manager.findAgentInfo(agentId)?.sessionUsageEvidence).toEqual(
+          late,
+        );
         for (const callback of callbacks) {
-          callback({ type: 'info', content: 'Usage', usage: { inputTokens: 9, outputTokens: 3 } });
+          callback({
+            type: 'info',
+            content: 'Usage',
+            usage: { inputTokens: 9, outputTokens: 3 },
+          });
         }
         continuable.resolveContinue(0);
         await Promise.resolve();
 
         expect(recordUsage).toHaveBeenCalledTimes(2);
         expect(recordUsage.mock.calls.map(([row]) => row)).toMatchObject([
-          { runId: String(agentId), models: [{ inputTokens: 7, outputTokens: 2 }] },
-          { runId: String(agentId), models: [{ inputTokens: 9, outputTokens: 3 }] },
+          {
+            runId: String(agentId),
+            models: [{ inputTokens: 7, outputTokens: 2 }],
+          },
+          {
+            runId: String(agentId),
+            models: [{ inputTokens: 9, outputTokens: 3 }],
+          },
         ]);
         const [[first], [second]] = recordUsage.mock.calls;
         expect(first.turnId).not.toBe(second.turnId);
@@ -3714,8 +4710,11 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         },
       });
       const appended: CliOutputSegment[] = [];
-      const append = jest.spyOn(outputBuffer, 'appendSegment')
-        .mockImplementation((_id, _tracked, segment: CliOutputSegment) => { appended.push(segment); });
+      const append = jest
+        .spyOn(outputBuffer, 'appendSegment')
+        .mockImplementation((_id, _tracked, segment: CliOutputSegment) => {
+          appended.push(segment);
+        });
       try {
         const spawned = await manager.spawn({
           task: 'Usage increments',
@@ -3725,19 +4724,48 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         const emit = (segment: CliOutputSegment): void => {
           for (const cb of segmentCallbacks) cb(segment);
         };
-        emit({ type: 'info', content: 'Usage', usageScope: 'message', usage: { inputTokens: 100, outputTokens: 10 } });
-        expect(appended.at(-1)?.usage).toEqual({ inputTokens: 100, outputTokens: 10 });
-        emit({ type: 'info', content: 'Usage', usageScope: 'message', usage: { inputTokens: 50, outputTokens: 5 } });
-        expect(appended.at(-1)?.usage).toEqual({ inputTokens: 50, outputTokens: 5 });
-        expect(manager.getStatus(spawned.agentId)).toHaveProperty('status', 'running');
-        emit({ type: 'info', content: 'Usage', usage: { inputTokens: 160, outputTokens: 15, costUsd: 0.01 } });
-        expect(appended.at(-1)?.usage).toEqual({ inputTokens: 10, outputTokens: 0, costUsd: 0.01 });
+        emit({
+          type: 'info',
+          content: 'Usage',
+          usageScope: 'message',
+          usage: { inputTokens: 100, outputTokens: 10 },
+        });
+        expect(appended.at(-1)?.usage).toEqual({
+          inputTokens: 100,
+          outputTokens: 10,
+        });
+        emit({
+          type: 'info',
+          content: 'Usage',
+          usageScope: 'message',
+          usage: { inputTokens: 50, outputTokens: 5 },
+        });
+        expect(appended.at(-1)?.usage).toEqual({
+          inputTokens: 50,
+          outputTokens: 5,
+        });
+        expect(manager.getStatus(spawned.agentId)).toHaveProperty(
+          'status',
+          'running',
+        );
+        emit({
+          type: 'info',
+          content: 'Usage',
+          usage: { inputTokens: 160, outputTokens: 15, costUsd: 0.01 },
+        });
+        expect(appended.at(-1)?.usage).toEqual({
+          inputTokens: 10,
+          outputTokens: 0,
+          costUsd: 0.01,
+        });
 
         sdkControls.resolve(0);
         await Promise.resolve();
         expect(laneCompletion.signal).toHaveBeenCalledWith(
           expect.objectContaining({ agentId: spawned.agentId }),
-          expect.objectContaining({ usage: { inputTokens: 160, outputTokens: 15, costUsd: 0.01 } }),
+          expect.objectContaining({
+            usage: { inputTokens: 160, outputTokens: 15, costUsd: 0.01 },
+          }),
         );
       } finally {
         append.mockRestore();
@@ -3777,40 +4805,76 @@ describe('AgentProcessManager - SDK Execution Path', () => {
   });
 
   describe('standalone agy connection', () => {
-    const base = { cli: 'antigravity', task: 'continue', workingDirectory: '/workspace/root' } as const;
+    const base = {
+      cli: 'antigravity',
+      task: 'continue',
+      workingDirectory: '/workspace/root',
+    } as const;
     const sentinel = 'override-sentinel';
 
-    it.each([true, false])('uses only the handle owner for Gemini API (bound: %s)', async bound => {
-      const launchOwner: QuotaOwnerRef | undefined = bound ? {
-        key: 'gemini-api#credential:0123456789abcdef', providerId: 'gemini-api',
-        identityKind: 'credential', label: 'Gemini API',
-      } : undefined;
-      sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId: 'gemini-api', launchOwner });
-      laneOwners.ownerForLane.mockReturnValue(launchOwner);
-      const result = await manager.spawn({ ...base, nativeConnectionId: 'gemini-api' });
-      expect(manager.findAgentInfo(result.agentId)?.quotaOwner).toEqual(launchOwner);
-      expect(manager.recordQuotaOwner(result.agentId, {
-        key: 'antigravity#cli-store:0123456789abcdef', providerId: 'antigravity',
-        identityKind: 'cli-store', label: 'CLI',
-      })).toBe(false);
-      sdkControls.resolve(0);
-      await Promise.resolve();
-      expect(laneOwners.ownerForLane).toHaveBeenCalledWith('antigravity', undefined, 'gemini-api', launchOwner);
-      expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(bound ? 1 : 2);
-      expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
-    });
+    it.each([true, false])(
+      'uses only the handle owner for Gemini API (bound: %s)',
+      async (bound) => {
+        const launchOwner: QuotaOwnerRef | undefined = bound
+          ? {
+              key: 'gemini-api#credential:0123456789abcdef',
+              providerId: 'gemini-api',
+              identityKind: 'credential',
+              label: 'Gemini API',
+            }
+          : undefined;
+        sdkAdapter.runSdk.mockResolvedValue({
+          ...sdkControls.handle,
+          nativeConnectionId: 'gemini-api',
+          launchOwner,
+        });
+        laneOwners.ownerForLane.mockReturnValue(launchOwner);
+        const result = await manager.spawn({
+          ...base,
+          nativeConnectionId: 'gemini-api',
+        });
+        expect(manager.findAgentInfo(result.agentId)?.quotaOwner).toEqual(
+          launchOwner,
+        );
+        expect(
+          manager.recordQuotaOwner(result.agentId, {
+            key: 'antigravity#cli-store:0123456789abcdef',
+            providerId: 'antigravity',
+            identityKind: 'cli-store',
+            label: 'CLI',
+          }),
+        ).toBe(false);
+        sdkControls.resolve(0);
+        await Promise.resolve();
+        expect(laneOwners.ownerForLane).toHaveBeenCalledWith(
+          'antigravity',
+          undefined,
+          'gemini-api',
+          launchOwner,
+        );
+        expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(bound ? 1 : 2);
+        expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
+      },
+    );
 
-    it.each([undefined, 'antigravity-cli', 'gemini-api'] as const)('binds %s before runSdk', async nativeConnectionId => {
-      const resolved = nativeConnectionId ?? 'antigravity-cli';
-      sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId: resolved });
-      const result = await manager.spawn({ ...base, nativeConnectionId });
-      const options = sdkAdapter.runSdk.mock.calls[0][0];
-      expect(options.nativeConnectionId).toBe(resolved);
-      expect(options).not.toHaveProperty('apiKeyEnv');
-      expect(options).not.toHaveProperty('env');
-      expect(manager.findAgentInfo(result.agentId)?.nativeConnectionId)
-        .toBe(resolved === 'gemini-api' ? resolved : undefined);
-    });
+    it.each([undefined, 'antigravity-cli', 'gemini-api'] as const)(
+      'binds %s before runSdk',
+      async (nativeConnectionId) => {
+        const resolved = nativeConnectionId ?? 'antigravity-cli';
+        sdkAdapter.runSdk.mockResolvedValue({
+          ...sdkControls.handle,
+          nativeConnectionId: resolved,
+        });
+        const result = await manager.spawn({ ...base, nativeConnectionId });
+        const options = sdkAdapter.runSdk.mock.calls[0][0];
+        expect(options.nativeConnectionId).toBe(resolved);
+        expect(options).not.toHaveProperty('apiKeyEnv');
+        expect(options).not.toHaveProperty('env');
+        expect(manager.findAgentInfo(result.agentId)?.nativeConnectionId).toBe(
+          resolved === 'gemini-api' ? resolved : undefined,
+        );
+      },
+    );
 
     it.each([
       { cli: 'codex', nativeConnectionId: 'gemini-api' },
@@ -3821,63 +4885,120 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       { apiKeyEnv: { GEMINI_API_KEY: sentinel } },
       { credentialKind: 'api-key' },
       { GEMINI_API_KEY: sentinel },
-    ])('rejects unsupported or injected input %# without echoing it', async fields => {
-      await expect(manager.spawn({ ...base, ...fields } as never)).rejects.toThrow(
-        /^Unsupported native connection or credential override\.$/,
-      );
-      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
-      expect(JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls, logger.error.mock.calls]))
-        .not.toContain(sentinel);
-    });
+    ])(
+      'rejects unsupported or injected input %# without echoing it',
+      async (fields) => {
+        await expect(
+          manager.spawn({ ...base, ...fields } as never),
+        ).rejects.toThrow(
+          /^Unsupported native connection or credential override\.$/,
+        );
+        expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+        expect(
+          JSON.stringify([
+            logger.info.mock.calls,
+            logger.warn.mock.calls,
+            logger.error.mock.calls,
+          ]),
+        ).not.toContain(sentinel);
+      },
+    );
 
     it('rejects an inherited API selection and aborts a handle that ignores an explicit one', async () => {
-      const inherited = Object.assign(Object.create({ nativeConnectionId: 'gemini-api' }), base);
-      await expect(manager.spawn(inherited)).rejects.toThrow('Unsupported native connection');
+      const inherited = Object.assign(
+        Object.create({ nativeConnectionId: 'gemini-api' }),
+        base,
+      );
+      await expect(manager.spawn(inherited)).rejects.toThrow(
+        'Unsupported native connection',
+      );
       expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
-      await expect(manager.spawn({ ...base, nativeConnectionId: 'gemini-api' }))
-        .rejects.toThrow('did not confirm');
+      await expect(
+        manager.spawn({ ...base, nativeConnectionId: 'gemini-api' }),
+      ).rejects.toThrow('did not confirm');
       expect(sdkControls.handle.abort.signal.aborted).toBe(true);
     });
 
     it.each(['antigravity-cli', 'gemini-api', 'openai-codex', 'codex-api'])(
-      'aborts an injected %s Ptah CLI handle', async providerId => {
-        await expect(manager.spawnFromSdkHandle({ ...sdkControls.handle, providerId }, {
-          ...base, cli: 'ptah-cli', expectsMcp: false,
-        })).rejects.toThrow('Native providers');
+      'aborts an injected %s Ptah CLI handle',
+      async (providerId) => {
+        await expect(
+          manager.spawnFromSdkHandle(
+            { ...sdkControls.handle, providerId },
+            {
+              ...base,
+              cli: 'ptah-cli',
+              expectsMcp: false,
+            },
+          ),
+        ).rejects.toThrow('Native providers');
         expect(sdkControls.handle.abort.signal.aborted).toBe(true);
       },
     );
 
-    it.each(['gemini-api', undefined] as const)('restores %s and refuses a changed connection', async nativeConnectionId => {
-      const resumeSessionId = 'agy-session';
-      const storage = createMockStateStorage();
-      const store = new SessionMetadataStore(storage, logger);
-      const parentSessionId = 'agy-parent';
-      await store.create(parentSessionId, base.workingDirectory, 'Parent');
-      const child = Object.assign(Object.create(null) as DependencyContainer, {
-        isRegistered: (token: symbol) => token === SDK_TOKENS.SDK_SESSION_METADATA_STORE,
-        resolve: () => store,
-      });
-      await persistCliSessionReference(child, logger, '[test]', {
-        ...base, nativeConnectionId, cliSessionId: resumeSessionId, status: 'completed',
-        agentId: AgentId.create(), parentSessionId, startedAt: new Date().toISOString(),
-      }, undefined);
-      await flushSessionMetadataStores();
-      const restarted = new SessionMetadataStore(storage, logger);
-      const refs = await restarted.getCliSessionsForRestore(parentSessionId);
-      expect(refs).toHaveLength(1);
-      expect(refs[0].nativeConnectionId).toBe(nativeConnectionId);
-      manager.restoreAgents(refs, base.workingDirectory, parentSessionId);
-      await expect(manager.spawn({ ...base, cli: 'codex', resumeSessionId })).rejects.toThrow('Cannot verify');
-      await expect(manager.spawn({ ...base, resumeSessionId,
-        nativeConnectionId: nativeConnectionId ? 'antigravity-cli' : 'gemini-api',
-      })).rejects.toThrow('Cannot change');
-      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
-      sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId });
-      const result = await manager.spawn({ ...base, resumeSessionId });
-      expect(sdkAdapter.runSdk.mock.calls[0][0].nativeConnectionId).toBe(nativeConnectionId ?? 'antigravity-cli');
-      expect(manager.findAgentInfo(result.agentId)?.nativeConnectionId).toBe(nativeConnectionId);
-    });
+    it.each(['gemini-api', undefined] as const)(
+      'restores %s and refuses a changed connection',
+      async (nativeConnectionId) => {
+        const resumeSessionId = 'agy-session';
+        const storage = createMockStateStorage();
+        const store = new SessionMetadataStore(storage, logger);
+        const parentSessionId = 'agy-parent';
+        await store.create(parentSessionId, base.workingDirectory, 'Parent');
+        const child = Object.assign(
+          Object.create(null) as DependencyContainer,
+          {
+            isRegistered: (token: symbol) =>
+              token === SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+            resolve: () => store,
+          },
+        );
+        await persistCliSessionReference(
+          child,
+          logger,
+          '[test]',
+          {
+            ...base,
+            nativeConnectionId,
+            cliSessionId: resumeSessionId,
+            status: 'completed',
+            agentId: AgentId.create(),
+            parentSessionId,
+            startedAt: new Date().toISOString(),
+          },
+          undefined,
+        );
+        await flushSessionMetadataStores();
+        const restarted = new SessionMetadataStore(storage, logger);
+        const refs = await restarted.getCliSessionsForRestore(parentSessionId);
+        expect(refs).toHaveLength(1);
+        expect(refs[0].nativeConnectionId).toBe(nativeConnectionId);
+        manager.restoreAgents(refs, base.workingDirectory, parentSessionId);
+        await expect(
+          manager.spawn({ ...base, cli: 'codex', resumeSessionId }),
+        ).rejects.toThrow('Cannot verify');
+        await expect(
+          manager.spawn({
+            ...base,
+            resumeSessionId,
+            nativeConnectionId: nativeConnectionId
+              ? 'antigravity-cli'
+              : 'gemini-api',
+          }),
+        ).rejects.toThrow('Cannot change');
+        expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+        sdkAdapter.runSdk.mockResolvedValue({
+          ...sdkControls.handle,
+          nativeConnectionId,
+        });
+        const result = await manager.spawn({ ...base, resumeSessionId });
+        expect(sdkAdapter.runSdk.mock.calls[0][0].nativeConnectionId).toBe(
+          nativeConnectionId ?? 'antigravity-cli',
+        );
+        expect(manager.findAgentInfo(result.agentId)?.nativeConnectionId).toBe(
+          nativeConnectionId,
+        );
+      },
+    );
   });
 
   describe('model resolution', () => {
@@ -4144,12 +5265,18 @@ describe('AgentProcessManager - SDK Execution Path', () => {
   describe('inactivity watchdog for SDK agents', () => {
     it('asks at W of silence, pauses at 2W, and never ends the lane', async () => {
       const notices: Array<Record<string, unknown>> = [];
-      manager.events.on('agent:action-notice', (event: { notice: Record<string, unknown> }) =>
-        notices.push(event.notice));
+      manager.events.on(
+        'agent:action-notice',
+        (event: { notice: Record<string, unknown> }) =>
+          notices.push(event.notice),
+      );
       const exited = jest.fn();
       manager.events.on('agent:exited', exited);
       const result = await manager.spawn({
-        task: 'Slow task', cli: 'codex', workingDirectory: '/workspace/root', timeout: 5000,
+        task: 'Slow task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        timeout: 5000,
       });
       const gate = (sdkAdapter.runSdk as jest.Mock).mock.calls.at(-1)[0]
         .laneToolGate as () => unknown;
@@ -4157,19 +5284,31 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       jest.advanceTimersByTime(5000);
       await Promise.resolve();
-      expect(notices).toEqual([expect.objectContaining({
-        actor: 'ptah-watchdog', action: 'asked-handoff', reason: 'lane-inactive',
-        measured: 5000, unit: 'milliseconds',
-      })]);
+      expect(notices).toEqual([
+        expect.objectContaining({
+          actor: 'ptah-watchdog',
+          action: 'asked-handoff',
+          reason: 'lane-inactive',
+          measured: 5000,
+          unit: 'milliseconds',
+        }),
+      ]);
       expect(gate()).toBeUndefined();
 
       jest.advanceTimersByTime(5000);
       await Promise.resolve();
-      expect(notices.map((n) => n['action'])).toEqual(['asked-handoff', 'paused']);
-      expect(gate()).toEqual(expect.objectContaining({ action: 'paused', reason: 'lane-inactive' }));
+      expect(notices.map((n) => n['action'])).toEqual([
+        'asked-handoff',
+        'paused',
+      ]);
+      expect(gate()).toEqual(
+        expect.objectContaining({ action: 'paused', reason: 'lane-inactive' }),
+      );
       const status = manager.getStatus(result.agentId) as AgentProcessInfo;
       expect(status.status).toBe('running');
-      expect(status.actionNotice).toEqual(expect.objectContaining({ action: 'paused' }));
+      expect(status.actionNotice).toEqual(
+        expect.objectContaining({ action: 'paused' }),
+      );
       expect(sdkControls.handle.abort.signal.aborted).toBe(false);
       expect(exited).not.toHaveBeenCalled();
       expect(laneCompletion.signal).not.toHaveBeenCalled();
@@ -4177,16 +5316,25 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       // Real output clears the inactivity notice and re-arms from W.
       sdkControls.emitOutput('back again');
       jest.advanceTimersByTime(OUTPUT_FLUSH_INTERVAL);
-      expect((manager.getStatus(result.agentId) as AgentProcessInfo).actionNotice).toBeUndefined();
+      expect(
+        (manager.getStatus(result.agentId) as AgentProcessInfo).actionNotice,
+      ).toBeUndefined();
       expect(gate()).toBeUndefined();
       jest.advanceTimersByTime(5000);
-      expect(notices.map((n) => n['action'])).toEqual(['asked-handoff', 'paused', 'asked-handoff']);
+      expect(notices.map((n) => n['action'])).toEqual([
+        'asked-handoff',
+        'paused',
+        'asked-handoff',
+      ]);
     });
     it('counts real output received immediately before 2W even while it is buffered', async () => {
       const notices = jest.fn();
       manager.events.on('agent:action-notice', notices);
       await manager.spawn({
-        task: 'Slow task', cli: 'codex', workingDirectory: '/workspace/root', timeout: 5000,
+        task: 'Slow task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        timeout: 5000,
       });
       jest.advanceTimersByTime(9999);
       expect(notices).toHaveBeenCalledTimes(1);
@@ -4202,7 +5350,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const released = jest.fn();
       manager.events.on('agent:action-notice-cleared', released);
       await manager.spawn({
-        task: 'Slow task', cli: 'codex', workingDirectory: '/workspace/root', timeout: 5000,
+        task: 'Slow task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        timeout: 5000,
       });
       jest.advanceTimersByTime(5000);
       expect(released).not.toHaveBeenCalled();
@@ -4216,46 +5367,65 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(released).toHaveBeenCalledTimes(1);
     });
 
-    it.each([1_200_000_000, 2_200_000_000])('honors both inactivity deadlines for W = %d ms', async (window) => {
-      const onNotice = jest.fn();
-      manager.events.on('agent:action-notice', onNotice);
-      await manager.spawn({
-        task: 'Long silence', cli: 'codex', workingDirectory: '/workspace/root', timeout: window,
-      });
-      const inactivityActions = () => onNotice.mock.calls
-        .map(([event]) => event.notice as AgentActionNotice)
-        .filter((notice) => notice.reason === 'lane-inactive')
-        .map((notice) => notice.action);
-      jest.advanceTimersByTime(window - 1);
-      expect(inactivityActions()).toEqual([]);
-      jest.advanceTimersByTime(1);
-      expect(inactivityActions()).toEqual(['asked-handoff']);
-      jest.advanceTimersByTime(window - 1);
-      expect(inactivityActions()).toEqual(['asked-handoff']);
-      jest.advanceTimersByTime(1);
-      expect(inactivityActions()).toEqual(['asked-handoff', 'paused']);
-    });
+    it.each([1_200_000_000, 2_200_000_000])(
+      'honors both inactivity deadlines for W = %d ms',
+      async (window) => {
+        const onNotice = jest.fn();
+        manager.events.on('agent:action-notice', onNotice);
+        await manager.spawn({
+          task: 'Long silence',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+          timeout: window,
+        });
+        const inactivityActions = () =>
+          onNotice.mock.calls
+            .map(([event]) => event.notice as AgentActionNotice)
+            .filter((notice) => notice.reason === 'lane-inactive')
+            .map((notice) => notice.action);
+        jest.advanceTimersByTime(window - 1);
+        expect(inactivityActions()).toEqual([]);
+        jest.advanceTimersByTime(1);
+        expect(inactivityActions()).toEqual(['asked-handoff']);
+        jest.advanceTimersByTime(window - 1);
+        expect(inactivityActions()).toEqual(['asked-handoff']);
+        jest.advanceTimersByTime(1);
+        expect(inactivityActions()).toEqual(['asked-handoff', 'paused']);
+      },
+    );
 
-    it.each(['stop', 'dispose'] as const)('invalidates inactivity timers before %s finishes', async (teardown) => {
-      const notices = jest.fn();
-      manager.events.on('agent:action-notice', notices);
-      const { agentId } = await manager.spawn({
-        task: 'Pending teardown', cli: 'codex', workingDirectory: '/workspace/root', timeout: 50,
-      });
-      const pending = teardown === 'stop' ? manager.stop(agentId) : manager.disposeAll();
-      sdkControls.emitOutput('teardown output');
-      jest.advanceTimersByTime(100);
+    it.each(['stop', 'dispose'] as const)(
+      'invalidates inactivity timers before %s finishes',
+      async (teardown) => {
+        const notices = jest.fn();
+        manager.events.on('agent:action-notice', notices);
+        const { agentId } = await manager.spawn({
+          task: 'Pending teardown',
+          cli: 'codex',
+          workingDirectory: '/workspace/root',
+          timeout: 50,
+        });
+        const pending =
+          teardown === 'stop' ? manager.stop(agentId) : manager.disposeAll();
+        sdkControls.emitOutput('teardown output');
+        jest.advanceTimersByTime(100);
 
-      expect(notices).not.toHaveBeenCalled();
-      sdkControls.resolve(0);
-      await pending;
-    });
+        expect(notices).not.toHaveBeenCalled();
+        sdkControls.resolve(0);
+        await pending;
+      },
+    );
 
     it('never attaches a failed inactivity steer to pending or later caller messages', async () => {
       const controls = createMockSdkHandle({ supportsContinuation: true });
       const queueForNextTurn = jest.fn();
       let rejectSteer!: (reason: Error) => void;
-      const steer = jest.fn(() => new Promise<void>((_resolve, reject) => { rejectSteer = reject; }));
+      const steer = jest.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectSteer = reject;
+          }),
+      );
       sdkAdapter.runSdk.mockResolvedValue({
         ...controls.handle,
         getSessionId: () => 'inactivity-session',
@@ -4263,17 +5433,26 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         queueForNextTurn,
       });
       const { agentId } = await manager.spawn({
-        task: 'Slow task', cli: 'codex', workingDirectory: '/workspace/root', timeout: 5000,
+        task: 'Slow task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        timeout: 5000,
       });
-      expect((await manager.sendToAgent(agentId, 'first caller message')).mode).toBe('queue-next-turn');
+      expect(
+        (await manager.sendToAgent(agentId, 'first caller message')).mode,
+      ).toBe('queue-next-turn');
       jest.advanceTimersByTime(5000);
-      expect(steer).toHaveBeenCalledWith(expect.stringContaining('Ptah watchdog'));
+      expect(steer).toHaveBeenCalledWith(
+        expect.stringContaining('Ptah watchdog'),
+      );
 
       controls.emitOutput('work resumed');
       rejectSteer(new Error('steer unavailable'));
       await Promise.resolve();
       await Promise.resolve();
-      expect((await manager.sendToAgent(agentId, 'second caller message')).mode).toBe('queue-next-turn');
+      expect(
+        (await manager.sendToAgent(agentId, 'second caller message')).mode,
+      ).toBe('queue-next-turn');
 
       controls.resolve(0);
       for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -4281,7 +5460,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(controls.continueMessages).toEqual(['first caller message']);
       controls.resolveContinue(0);
       for (let i = 0; i < 10; i++) await Promise.resolve();
-      expect(controls.continueMessages).toEqual(['first caller message', 'second caller message']);
+      expect(controls.continueMessages).toEqual([
+        'first caller message',
+        'second caller message',
+      ]);
     });
 
     it('re-arms the window on output, so a working agent outlives it', async () => {
@@ -4354,62 +5536,108 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
   describe('agent budget lifetime', () => {
     it('rehydrates counters and the original clock when a native ID arrives after tracking', async () => {
-      setupVscodeConfig({ 'agentBudget.maxDurationMin': 10, 'agentBudget.stopWeightedTokens': 1_000 });
+      setupVscodeConfig({
+        'agentBudget.maxDurationMin': 10,
+        'agentBudget.stopWeightedTokens': 1_000,
+      });
       const firstStarted = Date.now() - 10 * 60_000;
-      manager.restoreAgents([{
-        cliSessionId: 'late-native', cli: 'codex',
-        agentId: 'prior-budget-lane' as CliSessionReference['agentId'],
-        task: 'Prior turn', startedAt: new Date(firstStarted).toISOString(),
-        status: 'completed',
-        agentBudget: {
-          weightedTokens: 900, rawTokens: 700,
-          turnIds: ['late-native:1'], turnCount: 1,
-          startedAtMs: firstStarted, stopWeightedTokens: 1000, maxDurationMin: 90,
-        },
-      }], '/workspace/root');
+      manager.restoreAgents(
+        [
+          {
+            cliSessionId: 'late-native',
+            cli: 'codex',
+            agentId: 'prior-budget-lane' as CliSessionReference['agentId'],
+            task: 'Prior turn',
+            startedAt: new Date(firstStarted).toISOString(),
+            status: 'completed',
+            agentBudget: {
+              weightedTokens: 900,
+              rawTokens: 700,
+              turnIds: ['late-native:1'],
+              turnCount: 1,
+              startedAtMs: firstStarted,
+              stopWeightedTokens: 1000,
+              maxDurationMin: 90,
+            },
+          },
+        ],
+        '/workspace/root',
+      );
       let resolved: ((id: string) => void) | undefined;
       const steer = jest.fn().mockResolvedValue(undefined);
       Object.assign(sdkControls.handle, {
-        onSessionResolved: (callback: (id: string) => void) => { resolved = callback; },
+        onSessionResolved: (callback: (id: string) => void) => {
+          resolved = callback;
+        },
         steer,
       });
       const spawned = await manager.spawn({
-        task: 'Next turn', cli: 'codex', workingDirectory: '/workspace/root', timeout: 0,
+        task: 'Next turn',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        timeout: 0,
       });
-      expect((manager.getStatus(spawned.agentId) as AgentProcessInfo).agentBudget?.rawTokens).toBe(0);
+      expect(
+        (manager.getStatus(spawned.agentId) as AgentProcessInfo).agentBudget
+          ?.rawTokens,
+      ).toBe(0);
       resolved?.('late-native');
-      const budget = (manager.getStatus(spawned.agentId) as AgentProcessInfo).agentBudget;
+      const budget = (manager.getStatus(spawned.agentId) as AgentProcessInfo)
+        .agentBudget;
       expect(budget).toMatchObject({
-        rawTokens: 700, weightedTokens: 900,
-        startedAtMs: firstStarted, turnCount: 1,
+        rawTokens: 700,
+        weightedTokens: 900,
+        startedAtMs: firstStarted,
+        turnCount: 1,
       });
       expect(steer).not.toHaveBeenCalled();
       expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
     });
     it('keeps the lane live and tools available far beyond both lifetime limits', async () => {
-      setupVscodeConfig({ 'agentBudget.maxDurationMin': 10, 'agentBudget.stopWeightedTokens': 1_000 });
+      setupVscodeConfig({
+        'agentBudget.maxDurationMin': 10,
+        'agentBudget.stopWeightedTokens': 1_000,
+      });
       let emitSegment: ((segment: CliOutputSegment) => void) | undefined;
       const steer = jest.fn().mockResolvedValue(undefined);
       Object.assign(sdkControls.handle, {
-        onSegment: (callback: (segment: CliOutputSegment) => void) => { emitSegment = callback; },
+        onSegment: (callback: (segment: CliOutputSegment) => void) => {
+          emitSegment = callback;
+        },
         steer,
       });
       const result = await manager.spawn({
-        task: 'Long running task', cli: 'codex',
-        workingDirectory: '/workspace/root', timeout: 0,
+        task: 'Long running task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        timeout: 0,
       });
 
       await jest.advanceTimersByTimeAsync(40 * 60_000);
       expect(manager.getStatus(result.agentId)).toMatchObject({
         actionNotice: { action: 'asked-handoff', reason: 'duration' },
       });
-      const missing = { status: 'unavailable', reason: 'none', source: 'sdk' } as const;
+      const missing = {
+        status: 'unavailable',
+        reason: 'none',
+        source: 'sdk',
+      } as const;
       emitSegment?.({
-        type: 'info', content: 'Usage', turnTelemetry: {
-          status: 'reported', usage: {
-            turnId: 'turn-1', modelId: 'unpriced-model', scope: 'turn', source: 'sdk',
-            inputTokens: 50_000, outputTokens: 0, cacheReadTokens: missing,
-            cacheWriteTokens: missing, requestContextTokens: missing, providerCostUsd: missing,
+        type: 'info',
+        content: 'Usage',
+        turnTelemetry: {
+          status: 'reported',
+          usage: {
+            turnId: 'turn-1',
+            modelId: 'unpriced-model',
+            scope: 'turn',
+            source: 'sdk',
+            inputTokens: 50_000,
+            outputTokens: 0,
+            cacheReadTokens: missing,
+            cacheWriteTokens: missing,
+            requestContextTokens: missing,
+            providerCostUsd: missing,
             cacheSemantics: 'unknown',
           },
         },
@@ -4421,7 +5649,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(info.agentBudget?.weightedTokens).toBeGreaterThan(2 * 1_000);
       expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
       expect(steer).toHaveBeenCalledTimes(2);
-      expect(steer).toHaveBeenCalledWith(expect.stringMatching(/finish your current task or milestone/i));
+      expect(steer).toHaveBeenCalledWith(
+        expect.stringMatching(/finish your current task or milestone/i),
+      );
       expect(sdkControls.handle.abort.signal.aborted).toBe(false);
     });
   });
@@ -4432,29 +5662,59 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('logs requested policy and one observed model outcome at completion', async () => {
       const segmentCallbacks: Array<(segment: CliOutputSegment) => void> = [];
       Object.assign(sdkControls.handle, {
-        onSegment: (cb: (segment: CliOutputSegment) => void) => segmentCallbacks.push(cb),
+        onSegment: (cb: (segment: CliOutputSegment) => void) =>
+          segmentCallbacks.push(cb),
       });
       const result = await manager.spawn({
-        task: 'Task', cli: 'codex', workingDirectory: '/workspace/root',
-        model: 'gpt-requested', modelTier: 'sonnet', effort: 'high',
+        task: 'Task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        model: 'gpt-requested',
+        modelTier: 'sonnet',
+        effort: 'high',
         routingSource: 'ranking',
       });
       expect(logger.info).toHaveBeenCalledWith(
         '[AgentProcessManager] Lane policy',
         expect.objectContaining({
-          requestedModel: 'gpt-requested', requestedTier: 'sonnet',
-          requestedEffort: 'high', routingSource: 'ranking',
+          requestedModel: 'gpt-requested',
+          requestedTier: 'sonnet',
+          requestedEffort: 'high',
+          routingSource: 'ranking',
         }),
       );
       const telemetry: CliOutputSegment = {
-        type: 'info', content: 'Usage', turnTelemetry: {
-          status: 'reported', usage: {
-            turnId: 'turn-1', modelId: 'provider/observed', scope: 'turn', source: 'sdk',
-            inputTokens: 1, outputTokens: 1,
-            cacheReadTokens: { status: 'unavailable', reason: 'none', source: 'sdk' },
-            cacheWriteTokens: { status: 'unavailable', reason: 'none', source: 'sdk' },
-            requestContextTokens: { status: 'unavailable', reason: 'none', source: 'sdk' },
-            providerCostUsd: { status: 'unavailable', reason: 'none', source: 'sdk' },
+        type: 'info',
+        content: 'Usage',
+        turnTelemetry: {
+          status: 'reported',
+          usage: {
+            turnId: 'turn-1',
+            modelId: 'provider/observed',
+            scope: 'turn',
+            source: 'sdk',
+            inputTokens: 1,
+            outputTokens: 1,
+            cacheReadTokens: {
+              status: 'unavailable',
+              reason: 'none',
+              source: 'sdk',
+            },
+            cacheWriteTokens: {
+              status: 'unavailable',
+              reason: 'none',
+              source: 'sdk',
+            },
+            requestContextTokens: {
+              status: 'unavailable',
+              reason: 'none',
+              source: 'sdk',
+            },
+            providerCostUsd: {
+              status: 'unavailable',
+              reason: 'none',
+              source: 'sdk',
+            },
             cacheSemantics: 'unknown',
           },
         },
@@ -4467,10 +5727,14 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         ([message]) => message === '[AgentProcessManager] Lane model outcome',
       );
       expect(outcomes).toHaveLength(1);
-      expect(outcomes[0][1]).toEqual(expect.objectContaining({
-        agentId: result.agentId, requestedModel: 'gpt-requested',
-        selectedModel: 'gpt-requested', actualModel: 'provider/observed',
-      }));
+      expect(outcomes[0][1]).toEqual(
+        expect.objectContaining({
+          agentId: result.agentId,
+          requestedModel: 'gpt-requested',
+          selectedModel: 'gpt-requested',
+          actualModel: 'provider/observed',
+        }),
+      );
     });
     it('flushes the final output before signalling a normal completion', async () => {
       const result = await manager.spawn({
@@ -4505,9 +5769,15 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         steer: jest.fn(async () => undefined),
         supportsSteer: () => steerOpen,
       });
-      await manager.spawn({ task: 'Task', cli: 'codex', workingDirectory: '/workspace/root' });
+      await manager.spawn({
+        task: 'Task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+      });
       const deltas: AgentOutputDelta[] = [];
-      manager.events.on('agent:output', (delta: AgentOutputDelta) => deltas.push(delta));
+      manager.events.on('agent:output', (delta: AgentOutputDelta) =>
+        deltas.push(delta),
+      );
       const flush = (data: string): void => {
         sdkControls.emitOutput(data);
         jest.advanceTimersByTime(250);
@@ -4519,14 +5789,25 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       flush('tool output');
       steerOpen = false;
       flush('tool ended');
-      expect(deltas.map((delta) => delta.steerAvailable))
-        .toEqual([false, undefined, true, undefined, false]);
+      expect(deltas.map((delta) => delta.steerAvailable)).toEqual([
+        false,
+        undefined,
+        true,
+        undefined,
+        false,
+      ]);
     });
 
     it('never stamps steerAvailable for a handle without steer (D1)', async () => {
-      await manager.spawn({ task: 'Task', cli: 'codex', workingDirectory: '/workspace/root' });
+      await manager.spawn({
+        task: 'Task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+      });
       const deltas: AgentOutputDelta[] = [];
-      manager.events.on('agent:output', (delta: AgentOutputDelta) => deltas.push(delta));
+      manager.events.on('agent:output', (delta: AgentOutputDelta) =>
+        deltas.push(delta),
+      );
       sdkControls.emitOutput('output');
       jest.advanceTimersByTime(250);
       expect(deltas).toHaveLength(1);
@@ -4534,9 +5815,15 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     });
 
     it('sends a second agent:exited with the exit code once a stopped process really exits', async () => {
-      const result = await manager.spawn({ task: 'Task', cli: 'codex', workingDirectory: '/workspace/root' });
+      const result = await manager.spawn({
+        task: 'Task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+      });
       const exits: AgentProcessInfo[] = [];
-      manager.events.on('agent:exited', (info: AgentProcessInfo) => exits.push(info));
+      manager.events.on('agent:exited', (info: AgentProcessInfo) =>
+        exits.push(info),
+      );
       const stopped = manager.stop(result.agentId);
       jest.advanceTimersByTime(600);
       await stopped;
@@ -4593,7 +5880,12 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         status: 'completed',
         exitCode: 0,
       });
-      expect(context).toEqual({ reportsDelivered: 0, reportAttempts: 0, reportsFailed: 0, authMatched: false });
+      expect(context).toEqual({
+        reportsDelivered: 0,
+        reportAttempts: 0,
+        reportsFailed: 0,
+        authMatched: false,
+      });
     });
 
     it('signals a failure', async () => {
@@ -4643,7 +5935,11 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           ...base,
           permissionModes: {
             ...base.permissionModes,
-            'auto-edit': { state: 'supported', nativeMode: 'workspace-write', networkModes: ['allow'] },
+            'auto-edit': {
+              state: 'supported',
+              nativeMode: 'workspace-write',
+              networkModes: ['allow'],
+            },
           },
         }),
       });
@@ -4691,7 +5987,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
   // The exit path reads the current turn's error segments for it, before the
   // output is discarded, and hands the result to the notifier as
   // `rateLimited`. It is not quota.
-  describe('lane completion signal: API rate limit', () => {
+  describe('lane completion signal: provider failures', () => {
     const attachSegments = (
       controls: MockSdkHandleControls,
     ): ((segment: CliOutputSegment) => void) => {
@@ -4717,6 +6013,159 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     const contextOf = (call: number): Record<string, unknown> =>
       laneCompletion.signal.mock.calls[call][1] as Record<string, unknown>;
+
+    const connectionRefused =
+      'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)';
+
+    const spawnPtahCli = async (): Promise<string> =>
+      (
+        await manager.spawn({
+          task: 'Task',
+          cli: 'ptah-cli',
+          workingDirectory: '/workspace/root',
+        })
+      ).agentId;
+
+    it('fails an exit-zero Ptah CLI turn with a structured refusal despite completion metadata', async () => {
+      const emit = attachSegments(sdkControls);
+      const agentId = await spawnPtahCli();
+      sdkControls.emitOutput(
+        `[PtahCli] Session started (model: kimi-k2.7-code:cloud)\n${connectionRefused}\n[Completed: 0 input, 0 output, $0.0000, 179.7s, 1 turns]\n`,
+      );
+      emit({ type: 'error', content: 'API Error: Connection refused' });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed',
+        exitCode: 0,
+        failureKind: undefined,
+        stopReason: undefined,
+        stopWindowKind: undefined,
+      });
+      expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject({
+        status: 'failed',
+      });
+      expect(contextOf(0)).toMatchObject({
+        infrastructureMatched: true,
+        toolCalls: 0,
+      });
+      expect(planLimits.recordCooldown).not.toHaveBeenCalled();
+      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+      expect(planLimits.recordWindowEvidence).not.toHaveBeenCalled();
+    });
+
+    it('signals a structured provider transport error', async () => {
+      const emit = attachSegments(sdkControls);
+      await spawnPtahCli();
+      emit({ type: 'error', content: 'API Error: Connection refused' });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(contextOf(0)).toMatchObject({
+        infrastructureMatched: true,
+        toolCalls: 0,
+      });
+    });
+
+    it('preserves structured authentication evidence when exit-zero output also names a transport error', async () => {
+      const emit = attachSegments(sdkControls);
+      await spawnPtahCli();
+      emit({ type: 'error', content: 'HTTP 401 Unauthorized' });
+      emit({ type: 'error', content: connectionRefused });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(contextOf(0)).toMatchObject({
+        authMatched: true,
+        infrastructureMatched: true,
+      });
+    });
+
+    it.each([
+      'Delivered the report. It explains how the client handles ECONNREFUSED.',
+      `> ${connectionRefused}`,
+      `"${connectionRefused}"`,
+      `${connectionRefused}\nContinuing with a different provider.\n`,
+      `The delivered report quotes this output:\n${connectionRefused}`,
+      'Shell error: connect ECONNREFUSED 127.0.0.1',
+    ])('leaves other output alone on exit zero: %s', async (output) => {
+      const emit = attachSegments(sdkControls);
+      const agentId = await spawnPtahCli();
+      sdkControls.emitOutput(output);
+      emit({ type: 'text', content: output });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(manager.getStatus(agentId)).toHaveProperty('status', 'completed');
+      expect(contextOf(0)).not.toHaveProperty('infrastructureMatched');
+    });
+
+    it.each([0, 1])(
+      'matches a system CLI transport error as the entire turn text on exit %i',
+      async (code) => {
+        const emit = attachSegments(sdkControls);
+        await spawnCodex();
+        emit({ type: 'info', content: 'Session started' });
+        emit({ type: 'text', content: connectionRefused });
+        emit({ type: 'info', content: 'Completed' });
+        sdkControls.resolve(code);
+        await jest.advanceTimersByTimeAsync(1);
+
+        expect(contextOf(0)).toMatchObject({
+          infrastructureMatched: true,
+          toolCalls: 0,
+        });
+      },
+    );
+
+    it('ignores a provider-shaped error from a tool call', async () => {
+      const emit = attachSegments(sdkControls);
+      await spawnPtahCli();
+      emit({
+        type: 'tool-call',
+        content: '',
+        toolCallId: 'call-1',
+        toolName: 'Bash',
+      });
+      emit({ type: 'error', content: connectionRefused });
+      sdkControls.emitOutput(connectionRefused);
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(contextOf(0)).toMatchObject({ toolCalls: 1 });
+      expect(contextOf(0)).not.toHaveProperty('infrastructureMatched');
+    });
+
+    it('ignores a tool error segment even if the tool call itself was not reported', async () => {
+      const emit = attachSegments(sdkControls);
+      await spawnPtahCli();
+      emit({ type: 'tool-result-error', content: connectionRefused });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(contextOf(0)).toMatchObject({ toolCalls: 0 });
+      expect(contextOf(0)).not.toHaveProperty('infrastructureMatched');
+    });
+
+    it('clears the transport flag and stdout boundary on continuation', async () => {
+      const controls = createMockSdkHandle({ supportsContinuation: true });
+      const emit = attachSegments(controls);
+      (sdkAdapter.runSdk as jest.Mock).mockResolvedValueOnce(controls.handle);
+      const agentId = await spawnPtahCli();
+      emit({ type: 'error', content: connectionRefused });
+      controls.emitOutput(connectionRefused);
+      controls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(contextOf(0)).toMatchObject({ infrastructureMatched: true });
+
+      await manager.continueConversation(agentId, 'Try again');
+      controls.resolveContinue(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(laneCompletion.signal).toHaveBeenCalledTimes(2);
+      expect(contextOf(1)).not.toHaveProperty('infrastructureMatched');
+    });
 
     it('flags an exit-0 turn whose error segment is the ptah-cli marker', async () => {
       const emit = attachSegments(sdkControls);
@@ -5064,7 +6513,14 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     const antigravityAccount = owner('antigravity', 'account');
 
     const spawnLane = async (
-      cli: 'codex' | 'copilot' | 'antigravity' | 'opencode' | 'grok' | 'kimi' | 'ptah-cli',
+      cli:
+        | 'codex'
+        | 'copilot'
+        | 'antigravity'
+        | 'opencode'
+        | 'grok'
+        | 'kimi'
+        | 'ptah-cli',
       model?: string,
     ): Promise<string> =>
       (
@@ -5085,43 +6541,50 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it.each(['iso', 'seconds', 'milliseconds', 'expired', 'missing'] as const)(
       'reports a transient Copilot 429 with a %s reset',
       async (format) => {
-      const reset = Math.floor(Date.now() / 1000) * 1000 + 60_000;
-      const resetValue = {
-        iso: new Date(reset).toISOString(),
-        seconds: reset / 1000,
-        milliseconds: reset,
-        expired: reset - 120_000,
-        missing: undefined,
-      }[format];
-      const hasReset = format !== 'expired' && format !== 'missing';
-      laneOwners.ownerForLane.mockReturnValue(copilotAccount);
-      Object.assign(sdkControls.handle, {
-        getPromptError: () => ({
-          code: -32000,
-          message: 'Synthetic provider failure',
-          data: { status: 429, resetsAt: resetValue },
-        }),
-      });
-      const agentId = await spawnLane('copilot');
-      sdkControls.resolve(1);
-      await settle();
-      expect(manager.getStatus(agentId)).toMatchObject({
-        status: 'failed', stopReason: 'usage-limit',
-        failureKind: undefined, stopResetAt: hasReset ? reset : undefined,
-      });
-      expect(laneCompletion.signal).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId }),
-        expect.objectContaining({ rateLimited: true }),
-      );
-      if (hasReset) {
-        expect(planLimits.recordCooldown).toHaveBeenCalledWith(copilotAccount, {
-          observedAt: expect.any(Number), until: reset,
+        const reset = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+        const resetValue = {
+          iso: new Date(reset).toISOString(),
+          seconds: reset / 1000,
+          milliseconds: reset,
+          expired: reset - 120_000,
+          missing: undefined,
+        }[format];
+        const hasReset = format !== 'expired' && format !== 'missing';
+        laneOwners.ownerForLane.mockReturnValue(copilotAccount);
+        Object.assign(sdkControls.handle, {
+          getPromptError: () => ({
+            code: -32000,
+            message: 'Synthetic provider failure',
+            data: { status: 429, resetsAt: resetValue },
+          }),
         });
-      } else {
-        expect(planLimits.recordCooldown).not.toHaveBeenCalled();
-      }
-      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
-    });
+        const agentId = await spawnLane('copilot');
+        sdkControls.resolve(1);
+        await settle();
+        expect(manager.getStatus(agentId)).toMatchObject({
+          status: 'failed',
+          stopReason: 'usage-limit',
+          failureKind: undefined,
+          stopResetAt: hasReset ? reset : undefined,
+        });
+        expect(laneCompletion.signal).toHaveBeenCalledWith(
+          expect.objectContaining({ agentId }),
+          expect.objectContaining({ rateLimited: true }),
+        );
+        if (hasReset) {
+          expect(planLimits.recordCooldown).toHaveBeenCalledWith(
+            copilotAccount,
+            {
+              observedAt: expect.any(Number),
+              until: reset,
+            },
+          );
+        } else {
+          expect(planLimits.recordCooldown).not.toHaveBeenCalled();
+        }
+        expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+      },
+    );
 
     it('files Copilot quota against the run when the production owner is unknown', async () => {
       const ownerSource: LaneOwnerSource = {
@@ -5143,7 +6606,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
       Object.assign(sdkControls.handle, {
         getPromptError: () => ({
-          code: -32000, message: 'Synthetic provider failure',
+          code: -32000,
+          message: 'Synthetic provider failure',
           data: { code: 'quota_exhausted' },
         }),
       });
@@ -5165,7 +6629,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       laneOwners.ownerForLane.mockReturnValue(copilotAccount);
       Object.assign(sdkControls.handle, {
         getPromptError: () => ({
-          code: -32000, message: 'Synthetic provider failure',
+          code: -32000,
+          message: 'Synthetic provider failure',
           data: { status: 429, code: 'quota_exhausted' },
         }),
       });
@@ -5173,42 +6638,97 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       sdkControls.resolve(1);
       await settle();
       expect(manager.getStatus(agentId)).toMatchObject({
-        failureKind: 'quota', stopReason: 'usage-limit', stopResetAt: undefined,
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+        stopResetAt: undefined,
       });
-      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(copilotAccount, {
-        observedAt: expect.any(Number), source: 'error-derived',
-      });
+      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(
+        copilotAccount,
+        {
+          observedAt: expect.any(Number),
+          source: 'error-derived',
+        },
+      );
       expect(planLimits.recordCooldown).not.toHaveBeenCalled();
     });
 
     it('does not record conversation text mentioning 429 when a Copilot turn fails', async () => {
       laneOwners.ownerForLane.mockReturnValue(copilotAccount);
       const agentId = await spawnLane('copilot');
-      sdkControls.emitOutput('The downstream API returned HTTP 429 Too Many Requests.\n');
+      sdkControls.emitOutput(
+        'The downstream API returned HTTP 429 Too Many Requests.\n',
+      );
       sdkControls.resolve(1);
       await settle();
-      expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed', stopReason: undefined });
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed',
+        stopReason: undefined,
+      });
       expect(planLimits.recordCooldown).not.toHaveBeenCalled();
       expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
     });
 
-    it.each(['codex-api', 'openai-codex'])('projects confirmed %s to the lane owner', async (providerId) => {
-      Object.assign(sdkControls.handle, { providerId });
-      const expected = providerId === 'codex-api' ? owner('codex-api', 'unknown') : codexAccount;
-      laneOwners.ownerForLane.mockReturnValue(expected);
-      const agentId = await spawnLane('codex', 'gpt-test');
-      expect(manager.getStatus(agentId)).toMatchObject({ quotaOwner: expected });
-      if (providerId === 'codex-api') {
-        expect(laneOwners.ownerForLane).toHaveBeenCalledWith('codex', 'gpt-test', 'codex-api');
-        expect(manager.getStatus(agentId)).toMatchObject({ providerId });
-        sdkControls.resolve(0);
+    it.each([0, 1])(
+      'keeps API exit %i out of the plan ledger and ignores owner upgrades',
+      async (code) => {
+        const api = owner('codex-api', 'unknown');
+        laneOwners.ownerForLane.mockReturnValue(api);
+        Object.assign(sdkControls.handle, { providerId: 'codex-api' });
+        const { agentId } = await manager.spawn({
+          cli: 'codex-api',
+          task: 'review',
+          workingDirectory: '/workspace/root',
+        });
+        expect(manager.getStatus(agentId)).toMatchObject({
+          providerId: 'codex-api',
+          quotaOwner: api,
+        });
+        expect(manager.recordQuotaOwner(agentId, codexAccount)).toBe(false);
+        if (code)
+          sdkControls.emitOutput(
+            "You've hit your usage limit. Upgrade to Pro or try again at 5:05 PM.\n",
+          );
+        sdkControls.resolve(code);
         await settle();
-        expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(1);
         expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
-      } else {
-        expect(laneOwners.ownerForLane).toHaveBeenCalledWith('codex', 'gpt-test');
-      }
-    });
+        expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(1);
+        for (const method of Object.values(planLimits))
+          expect(method).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['codex-api', 'openai-codex'])(
+      'projects confirmed %s to the lane owner',
+      async (providerId) => {
+        Object.assign(sdkControls.handle, { providerId });
+        const expected =
+          providerId === 'codex-api'
+            ? owner('codex-api', 'unknown')
+            : codexAccount;
+        laneOwners.ownerForLane.mockReturnValue(expected);
+        const agentId = await spawnLane('codex', 'gpt-test');
+        expect(manager.getStatus(agentId)).toMatchObject({
+          quotaOwner: expected,
+        });
+        if (providerId === 'codex-api') {
+          expect(laneOwners.ownerForLane).toHaveBeenCalledWith(
+            'codex',
+            'gpt-test',
+            'codex-api',
+          );
+          expect(manager.getStatus(agentId)).toMatchObject({ providerId });
+          sdkControls.resolve(0);
+          await settle();
+          expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(1);
+          expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
+        } else {
+          expect(laneOwners.ownerForLane).toHaveBeenCalledWith(
+            'codex',
+            'gpt-test',
+          );
+        }
+      },
+    );
 
     it('records the lane owner at spawn and announces it on agent:spawned', async () => {
       laneOwners.ownerForLane.mockReturnValue(codexAccount);
@@ -5273,27 +6793,56 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('does not classify a quota notice quoted in successful output', async () => {
       let emit: ((segment: CliOutputSegment) => void) | undefined;
-      Object.assign(sdkControls.handle, { onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; } });
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => {
+          emit = cb;
+        },
+      });
       laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
       const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
-      emit?.({ type: 'text', content: 'The log said: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h0m0s.' });
+      emit?.({
+        type: 'text',
+        content:
+          'The log said: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h0m0s.',
+      });
       sdkControls.resolve(0);
       await settle();
       expect(manager.getStatus(agentId)).toMatchObject({ status: 'completed' });
-      expect(manager.getStatus(agentId)).toMatchObject({ failureKind: undefined });
+      expect(manager.getStatus(agentId)).toMatchObject({
+        failureKind: undefined,
+      });
       expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
     });
 
     it('records an exit-zero Antigravity quota message for its model pool', async () => {
       let emit: ((segment: CliOutputSegment) => void) | undefined;
-      Object.assign(sdkControls.handle, { onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; } });
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => {
+          emit = cb;
+        },
+      });
       laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
       const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
-      emit?.({ type: 'text', content: '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h26m56s.\n' });
+      emit?.({
+        type: 'text',
+        content:
+          '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h26m56s.\n',
+      });
       sdkControls.resolve(0);
       await settle();
-      expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed', failureKind: 'quota', stopReason: 'usage-limit', stopResetAt: expect.any(Number) });
-      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(antigravityAccount, expect.objectContaining({ modelScope: 'antigravity/claude-gpt', resetsAt: expect.any(Number) }));
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed',
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+        stopResetAt: expect.any(Number),
+      });
+      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(
+        antigravityAccount,
+        expect.objectContaining({
+          modelScope: 'antigravity/claude-gpt',
+          resetsAt: expect.any(Number),
+        }),
+      );
     });
 
     it('classifies a quota failure from the output tail and files owner evidence (F35)', async () => {
@@ -5343,7 +6892,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       laneOwners.ownerForLane.mockReturnValue(kimiStore);
       let emit: ((segment: CliOutputSegment) => void) | undefined;
       Object.assign(sdkControls.handle, {
-        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+        onSegment: (cb: (segment: CliOutputSegment) => void) => {
+          emit = cb;
+        },
       });
       const agentId = await spawnLane('kimi');
 
@@ -5397,7 +6948,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('marks an exit-zero structured quota stop without a wording match as quota (Grok caveat)', async () => {
       let emit: ((segment: CliOutputSegment) => void) | undefined;
       Object.assign(sdkControls.handle, {
-        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+        onSegment: (cb: (segment: CliOutputSegment) => void) => {
+          emit = cb;
+        },
       });
       const agentId = await spawnLane('grok');
 
@@ -5420,7 +6973,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('keeps a transient exit-zero 429 free of a failure kind', async () => {
       let emit: ((segment: CliOutputSegment) => void) | undefined;
       Object.assign(sdkControls.handle, {
-        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+        onSegment: (cb: (segment: CliOutputSegment) => void) => {
+          emit = cb;
+        },
       });
       const agentId = await spawnLane('grok');
 
@@ -5437,7 +6992,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('does not read a 429-shaped structured line without rate-limit wording as quota (M4)', async () => {
       let emit: ((segment: CliOutputSegment) => void) | undefined;
       Object.assign(sdkControls.handle, {
-        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+        onSegment: (cb: (segment: CliOutputSegment) => void) => {
+          emit = cb;
+        },
       });
       const agentId = await spawnLane('grok');
 
@@ -5445,7 +7002,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       sdkControls.resolve(0);
       await settle();
 
-      expect(manager.getStatus(agentId)).toMatchObject({ failureKind: undefined });
+      expect(manager.getStatus(agentId)).toMatchObject({
+        failureKind: undefined,
+      });
     });
 
     it('uses a known limit ledger reset when the rate-limit error has no reset text', async () => {
@@ -5544,13 +7103,76 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       await settle();
       jest.advanceTimersByTime(5000);
 
-      expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed', failureKind: 'quota' });
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed',
+        failureKind: 'quota',
+      });
       expect(exited).toHaveBeenCalledTimes(1);
       expect(planLimits.snapshotFor).toHaveBeenCalledTimes(2);
       expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledWith(
         '[AgentProcessManager] Plan-limit ledger read failed',
         expect.objectContaining({ agentId, errorName: 'Error' }),
+      );
+    });
+
+    describe('Grok weekly limit', () => {
+      const weeklyError =
+        '[Grok] Grok is rate limited: Weekly usage limit reached. It resets in 1 day.: Buy credits to keep going now, or upgrade your plan for more weekly usage.';
+
+      it.each([0, 1])(
+        'records a weekly stop and owner-ledger window from stdout on exit %i',
+        async (code) => {
+          const grokStore = owner('grok', 'cli-store');
+          laneOwners.ownerForLane.mockReturnValue(grokStore);
+          const agentId = await spawnLane('grok');
+
+          sdkControls.emitOutput(weeklyError);
+          sdkControls.resolve(code);
+          await settle();
+
+          const expected = {
+            status: 'failed',
+            failureKind: 'quota',
+            stopReason: 'usage-limit',
+            stopWindowKind: 'weekly',
+            stopResetAt: undefined,
+          };
+          expect(manager.getStatus(agentId)).toMatchObject(expected);
+          expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject(
+            expected,
+          );
+          expect(planLimits.recordWindowEvidence).toHaveBeenCalledWith(
+            grokStore,
+            expect.objectContaining({
+              key: 'weekly',
+              kind: 'weekly',
+              exhaustion: expect.objectContaining({ source: 'error-derived' }),
+            }),
+          );
+          expect(planLimits.recordCooldown).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(['grok', 'kimi'] as const)(
+        'only accepts the structured weekly error for the Grok adapter (%s)',
+        async (cli) => {
+          let emit: ((segment: CliOutputSegment) => void) | undefined;
+          Object.assign(sdkControls.handle, {
+            onSegment: (callback: (segment: CliOutputSegment) => void) => {
+              emit = callback;
+            },
+          });
+          const agentId = await spawnLane(cli);
+          emit?.({ type: 'error', content: weeklyError });
+          sdkControls.resolve(0);
+          await settle();
+
+          expect(manager.getStatus(agentId)).toHaveProperty(
+            'stopWindowKind',
+            cli === 'grok' ? 'weekly' : undefined,
+          );
+        },
       );
     });
 
@@ -5602,48 +7224,63 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     });
 
     it.each([
-      ['error-derived', 'RESOURCE_EXHAUSTED: quota exceeded, reset after 1h', 60],
+      [
+        'error-derived',
+        'RESOURCE_EXHAUSTED: quota exceeded, reset after 1h',
+        60,
+      ],
       ['provider-api', 'RESOURCE_EXHAUSTED: quota exceeded', 30],
       ['estimated', 'RESOURCE_EXHAUSTED: quota exceeded', 15],
-    ] as const)('records a pool failure with a %s reset', async (resetSource, error, minutes) => {
-      laneOwners.ownerForLane.mockReturnValue(antigravityStore);
-      const agentId = await spawnLane('antigravity', 'gemini-2.5-pro');
-      const observedAt = Date.now();
-      const reading = {
-        key: 'weekly',
-        kind: 'weekly',
-        label: 'Weekly',
-        modelScope: 'antigravity/gemini',
-        observedAt,
-        resetsAt: observedAt + 30 * 60_000,
-        resetSource: 'provider-api',
-      };
-      planLimits.snapshotFor.mockReturnValue({
-        windows: [
-          ...(resetSource === 'estimated' ? [] : [reading]),
-          { ...reading, modelScope: 'antigravity/claude-gpt' },
-        ],
-        ownerEvidence: [],
-      });
+    ] as const)(
+      'records a pool failure with a %s reset',
+      async (resetSource, error, minutes) => {
+        laneOwners.ownerForLane.mockReturnValue(antigravityStore);
+        const agentId = await spawnLane('antigravity', 'gemini-2.5-pro');
+        const observedAt = Date.now();
+        const reading = {
+          key: 'weekly',
+          kind: 'weekly',
+          label: 'Weekly',
+          modelScope: 'antigravity/gemini',
+          observedAt,
+          resetsAt: observedAt + 30 * 60_000,
+          resetSource: 'provider-api',
+        };
+        planLimits.snapshotFor.mockReturnValue({
+          windows: [
+            ...(resetSource === 'estimated' ? [] : [reading]),
+            { ...reading, modelScope: 'antigravity/claude-gpt' },
+          ],
+          ownerEvidence: [],
+        });
 
-      sdkControls.emitOutput(error);
-      sdkControls.resolve(1);
-      await settle();
+        sdkControls.emitOutput(error);
+        sdkControls.resolve(1);
+        await settle();
 
-      expect(manager.getStatus(agentId)).toHaveProperty('failureKind', 'quota');
-      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledTimes(1);
-      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(antigravityStore, {
-        observedAt,
-        source: 'error-derived',
-        modelScope: 'antigravity/gemini',
-        resetsAt: observedAt + minutes * 60_000,
-        resetSource,
-      });
-      expect(planLimits.recordWindowEvidence).not.toHaveBeenCalled();
-      if (resetSource !== 'error-derived') {
-        expect(planLimits.snapshotFor).toHaveBeenCalledWith(antigravityStore.key);
-      }
-    });
+        expect(manager.getStatus(agentId)).toHaveProperty(
+          'failureKind',
+          'quota',
+        );
+        expect(planLimits.recordOwnerEvidence).toHaveBeenCalledTimes(1);
+        expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(
+          antigravityStore,
+          {
+            observedAt,
+            source: 'error-derived',
+            modelScope: 'antigravity/gemini',
+            resetsAt: observedAt + minutes * 60_000,
+            resetSource,
+          },
+        );
+        expect(planLimits.recordWindowEvidence).not.toHaveBeenCalled();
+        if (resetSource !== 'error-derived') {
+          expect(planLimits.snapshotFor).toHaveBeenCalledWith(
+            antigravityStore.key,
+          );
+        }
+      },
+    );
 
     it('records an antigravity completion as a plan-billed success on its pool', async () => {
       laneOwners.ownerForLane.mockReturnValue(antigravityStore);
@@ -5654,10 +7291,39 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       expect(planLimits.recordSuccess).toHaveBeenCalledWith({
         ownerKey: antigravityStore.key,
-        modelScopes: ['claude-sonnet-4.5', 'antigravity/claude-gpt', 'claude-gpt'],
+        modelScopes: [
+          'claude-sonnet-4.5',
+          'antigravity/claude-gpt',
+          'claude-gpt',
+        ],
         billing: 'plan',
         observedAt: expect.any(Number),
       });
+    });
+
+    it('records success for delivered system CLI prose ending with a quoted transport error', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (callback: (segment: CliOutputSegment) => void) => {
+          emit = callback;
+        },
+      });
+      laneOwners.ownerForLane.mockReturnValue(codexAccount);
+      const agentId = await spawnLane('codex');
+      const prose =
+        'Delivered the report with this example:\nAPI Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)';
+      sdkControls.emitOutput(prose);
+      emit?.({ type: 'text', content: prose });
+      sdkControls.resolve(0);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toHaveProperty('status', 'completed');
+      expect(laneCompletion.signal.mock.calls[0][1]).not.toHaveProperty(
+        'infrastructureMatched',
+      );
+      expect(planLimits.recordSuccess).toHaveBeenCalledWith(
+        expect.objectContaining({ ownerKey: codexAccount.key }),
+      );
     });
 
     it.each([
@@ -5776,7 +7442,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       it('rounds a fractional-second parsed reset to integer milliseconds', async () => {
         laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
-        const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
+        const agentId = await spawnLane(
+          'antigravity',
+          'claude-opus-5-5-medium',
+        );
 
         sdkControls.emitOutput(
           '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 1h2m3.1234s.\n',
@@ -5820,22 +7489,28 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           'grok',
           'You’ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later: https://grok.com/supergrok?referrer=grok-build\n',
         ],
-      ] as const)('stamps neither field on a %s quota hit', async (cli, text) => {
-        laneOwners.ownerForLane.mockReturnValue(owner(cli, 'cli-store'));
-        const agentId = await spawnLane(cli);
+      ] as const)(
+        'stamps neither field on a %s quota hit',
+        async (cli, text) => {
+          laneOwners.ownerForLane.mockReturnValue(owner(cli, 'cli-store'));
+          const agentId = await spawnLane(cli);
 
-        sdkControls.emitOutput(text);
-        sdkControls.resolve(1);
-        await settle();
+          sdkControls.emitOutput(text);
+          sdkControls.resolve(1);
+          await settle();
 
-        expect(stopFields(agentId)).toEqual({
-          stopReason: 'usage-limit',
-          stopResetAt: undefined,
-          stopWindowKind: undefined,
-          stopResetSource: undefined,
-        });
-        expect(manager.getStatus(agentId)).toHaveProperty('failureKind', 'quota');
-      });
+          expect(stopFields(agentId)).toEqual({
+            stopReason: 'usage-limit',
+            stopResetAt: undefined,
+            stopWindowKind: undefined,
+            stopResetSource: undefined,
+          });
+          expect(manager.getStatus(agentId)).toHaveProperty(
+            'failureKind',
+            'quota',
+          );
+        },
+      );
 
       it('stamps no provenance on a session-mismatch exit that also matched a limit', async () => {
         const callbacks: Array<(segment: CliOutputSegment) => void> = [];
@@ -5865,14 +7540,17 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       it('clears both fields when the conversation continues', async () => {
         const continuable = createMockSdkHandle({ supportsContinuation: true });
-        const { agentId } = await manager.spawnFromSdkHandle(continuable.handle, {
-          task: 'Task',
-          cli: 'ptah-cli',
-          workingDirectory: '/workspace/root',
-          ptahCliName: 'Lane',
-          ptahCliId: 'ptah-cli-1',
-          expectsMcp: false,
-        });
+        const { agentId } = await manager.spawnFromSdkHandle(
+          continuable.handle,
+          {
+            task: 'Task',
+            cli: 'ptah-cli',
+            workingDirectory: '/workspace/root',
+            ptahCliName: 'Lane',
+            ptahCliId: 'ptah-cli-1',
+            expectsMcp: false,
+          },
+        );
         manager.recordQuotaOwner(agentId, owner('anthropic', 'account'));
         continuable.emitOutput('Weekly limit reached ∙ resets 5pm\n');
         continuable.resolve(1);
@@ -6095,6 +7773,627 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       await Promise.resolve();
     };
 
+    const piRequest = {
+      cli: 'codex' as const,
+      task: 'inspect',
+      permission: 'plan' as const,
+      parentSessionId: 'owner',
+      parentLevel: 'ask' as const,
+    };
+    const preview = async () => {
+      workspaceProvider.getWorkspaceRoot.mockReturnValue(process.cwd());
+      workspaceProvider.getWorkspaceFolders.mockReturnValue([process.cwd()]);
+      return manager.previewPiLane('owner', {
+        action: 'spawn',
+        cli: 'codex',
+        permission: 'plan',
+        instruction: 'inspect',
+      });
+    };
+
+    it('launches with the approved model, role, files and deliverables and rejects drift', async () => {
+      await preview();
+      const manifest = sdkAdapter.capabilities();
+      sdkAdapter.capabilities.mockReturnValue({
+        ...manifest,
+        permissionModes: {
+          ...manifest.permissionModes,
+          'auto-edit': {
+            state: 'supported',
+            nativeMode: 'auto-edit',
+            networkModes: ['allow'],
+          },
+        },
+      });
+      const options = {
+        role: 'reviewer',
+        files: ['input.ts'],
+        deliverables: ['review.md'],
+        model: 'gpt-5',
+        taskFolder: 'reviews',
+        timeout: 60000,
+      };
+      const card = await manager.previewPiLane('owner', {
+        action: 'spawn',
+        cli: 'codex',
+        instruction: 'inspect',
+        permission: 'auto-edit',
+        ...options,
+      });
+      expect(card.options).toEqual(options);
+      expect(Object.isFrozen(card.options)).toBe(true);
+      expect(Object.isFrozen(card.options?.files)).toBe(true);
+      const roleDefinition = {
+        name: 'reviewer',
+        description: 'Review',
+        body: 'Check',
+        sourcePath: '/roles/reviewer.md',
+        bytes: 5,
+      };
+      const request = {
+        ...piRequest,
+        permission: 'auto-edit' as const,
+        ...options,
+        roleDefinition,
+      };
+      const context = {
+        ownerId: 'owner',
+        chatMode: 'ask' as const,
+        check: jest.fn(),
+        card,
+      };
+      await expect(
+        AgentSpawnEnvironment.withPiCall(context, () =>
+          manager.spawn({ ...request, timeout: 123 }),
+        ),
+      ).rejects.toThrow('options changed');
+      getMcpPort.mockImplementationOnce(() => {
+        options.files.push('extra');
+        return null;
+      });
+      await expect(
+        AgentSpawnEnvironment.withPiCall(context, () => manager.spawn(request)),
+      ).rejects.toThrow('options changed');
+      options.files.pop();
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+      await AgentSpawnEnvironment.withPiCall(context, () =>
+        manager.spawn(request),
+      );
+      expect(sdkAdapter.runSdk).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: options.model,
+          role: roleDefinition,
+          files: options.files,
+          deliverables: options.deliverables,
+        }),
+      );
+    });
+
+    it('pins an omitted folder through a symlink and resumes in an allowed sibling worktree', async () => {
+      const base = mkdtempSync(tmpdir() + '/pi-lane-');
+      try {
+        const link = base + '/link';
+        const worktree = base + '/worktree';
+        mkdirSync(worktree);
+        symlinkSync(worktree, link);
+        workspaceProvider.getWorkspaceRoot.mockReturnValue(link);
+        workspaceProvider.getWorkspaceFolders.mockReturnValue([link]);
+        const card = await manager.previewPiLane('owner', {
+          action: 'spawn',
+          cli: 'codex',
+          permission: 'plan',
+          instruction: 'inspect',
+        });
+        expect(card.folder).toBe(worktree);
+        jest
+          .mocked(fsPromises.realpath)
+          .mockResolvedValueOnce(worktree)
+          .mockResolvedValueOnce(worktree);
+        Object.assign(sdkControls.handle, {
+          getSessionId: () => 'owned-thread',
+        });
+        const context = {
+          ownerId: 'owner',
+          chatMode: 'ask' as const,
+          check: jest.fn(),
+          card,
+        };
+        const observed: unknown[] = [];
+        manager.events.on('agent:spawned', () =>
+          observed.push(AgentSpawnEnvironment.piCall),
+        );
+        manager.events.on('agent:exited', () =>
+          observed.push(AgentSpawnEnvironment.piCall),
+        );
+        await AgentSpawnEnvironment.withPiCall(context, () =>
+          manager.spawn(piRequest),
+        );
+        expect(sdkAdapter.runSdk).toHaveBeenCalledWith(
+          expect.objectContaining({ workingDirectory: worktree }),
+        );
+        sdkControls.resolve(0);
+        await settle();
+        expect(observed).toEqual([undefined, undefined]);
+        workspaceProvider.getWorkspaceRoot.mockReturnValue(process.cwd());
+        workspaceProvider.getWorkspaceFolders.mockReturnValue([process.cwd()]);
+        trustedWorktrees.push(worktree);
+        const resume = await manager.previewPiLane('owner', {
+          action: 'resume',
+          targetId: 'owned-thread',
+          instruction: 'inspect',
+        });
+        await AgentSpawnEnvironment.withPiCall(
+          { ...context, card: resume },
+          () =>
+            manager.spawn({ ...piRequest, resumeSessionId: 'owned-thread' }),
+        );
+        expect(sdkAdapter.runSdk).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            workingDirectory: worktree,
+            resumeSessionId: 'owned-thread',
+          }),
+        );
+      } finally {
+        trustedWorktrees.length = 0;
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
+
+    it('reports a missing Pi folder without its path', async () => {
+      await expect(
+        manager.previewPiLane('owner', {
+          action: 'spawn',
+          cli: 'codex',
+          permission: 'plan',
+          instruction: 'inspect',
+          folder: '/missing/private/lane',
+        }),
+      ).rejects.toMatchObject({
+        name: 'PiLaneFolderError',
+        message: 'Pi lane folder does not exist or is unavailable',
+      });
+    });
+
+    it('switches from check to lease during the memory wait', async () => {
+      setupVscodeConfig({ maxConcurrentAgents: 3 });
+      process.env['PTAH_VERIFY_FAKE_FREE_GB'] = '10';
+      try {
+        await spawnWithHandle(sdkControls.handle);
+        const card = await preview();
+        process.env['PTAH_VERIFY_FAKE_FREE_GB'] = '1';
+        const check = jest.fn();
+        const lease = jest.fn();
+        const { pending, ticket } = AgentSpawnEnvironment.withPiCall(
+          { ownerId: 'owner', chatMode: 'ask', card, check, lease },
+          () => {
+            const ticket = manager.beginSpawn(piRequest);
+            manager.markSpawnReplied(ticket);
+            return { ticket, pending: manager.executeSpawn(ticket, piRequest) };
+          },
+        );
+        expect(manager.getStatus(ticket.agentId)).toMatchObject({
+          waitingForMemory: true,
+        });
+        expect(lease).not.toHaveBeenCalled();
+        check.mockImplementation(() => {
+          throw new Error('turn ended');
+        });
+        process.env['PTAH_VERIFY_FAKE_FREE_GB'] = '10';
+        await jest.advanceTimersByTimeAsync(1000);
+        await expect(pending).resolves.toMatchObject({ status: 'running' });
+        expect(lease).toHaveBeenCalled();
+      } finally {
+        delete process.env['PTAH_VERIFY_FAKE_FREE_GB'];
+      }
+    });
+
+    it.each([
+      'normal end',
+      'user stopped the turn',
+      'permission mode changed',
+      'chat closed',
+    ])(
+      'checks the lease for a queued start and message after %s',
+      async (reason) => {
+        const controls = createMockSdkHandle({ supportsContinuation: true });
+        const agentId = await spawnWithHandle(controls.handle);
+        const card = await preview();
+        const tracked = manager.getMessageRoutableAgent(agentId);
+        if (!tracked) throw new Error('Missing lane');
+        Object.assign(tracked.info, {
+          parentSessionId: 'owner',
+          workingDirectory: card.folder,
+          effectivePolicy: { permission: 'plan', network: 'allow' },
+        });
+        const messageCard = await manager.previewPiLane('owner', {
+          action: 'message',
+          targetId: agentId,
+          instruction: 'review',
+        });
+        const check = jest.fn();
+        const lease = jest.fn(() => {
+          if (reason !== 'normal end')
+            throw Object.assign(new Error(reason), {
+              name: 'PiLaneLeaseError',
+            });
+        });
+        const context = {
+          ownerId: 'owner',
+          chatMode: 'ask' as const,
+          card,
+          check,
+          lease,
+        };
+        const ticket = AgentSpawnEnvironment.withPiCall(context, () =>
+          manager.beginSpawn(piRequest),
+        );
+        manager.markSpawnReplied(ticket);
+        const receipt = await AgentSpawnEnvironment.withPiCall(
+          { ...context, card: messageCard },
+          () => manager.sendToAgent(agentId, 'review', 'queue', 'pi-receipt'),
+        );
+        expect(receipt.mode).toBe('queue-next-turn');
+        expect(lease).not.toHaveBeenCalled();
+        check.mockImplementation(() => {
+          throw new Error('turn ended');
+        });
+        controls.resolve(0);
+        await settle();
+        if (reason === 'normal end') {
+          await expect(
+            manager.executeSpawn(ticket, piRequest),
+          ).resolves.toMatchObject({ status: 'running' });
+          expect(controls.continueMessages).toEqual(['review']);
+        } else {
+          await expect(manager.executeSpawn(ticket, piRequest)).rejects.toThrow(
+            reason,
+          );
+          expect(manager.getStatus(ticket.agentId)).toMatchObject({
+            status: 'failed',
+            lastError: reason,
+          });
+          expect(controls.continueMessages).toEqual([]);
+          expect(
+            manager.getAgentMessageStatus(agentId, 'pi-receipt'),
+          ).toMatchObject({
+            status: 'failed',
+            lastError: expect.stringContaining(reason),
+          });
+        }
+        expect(lease).toHaveBeenCalled();
+      },
+    );
+    it('does not deliver a queued message after its cancellation', async () => {
+      const controls = createMockSdkHandle({ supportsContinuation: true });
+      const agentId = await spawnWithHandle(controls.handle);
+      const card = await preview();
+      const tracked = manager.getMessageRoutableAgent(agentId);
+      if (!tracked) throw new Error('Missing lane');
+      Object.assign(tracked.info, {
+        parentSessionId: 'owner',
+        workingDirectory: card.folder,
+        effectivePolicy: { permission: 'plan', network: 'allow' },
+      });
+      const messageCard = await manager.previewPiLane('owner', {
+        action: 'message',
+        targetId: agentId,
+        instruction: 'review',
+      });
+      const receipt = await AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: 'owner',
+          chatMode: 'ask',
+          card: messageCard,
+          check: jest.fn(),
+          lease: jest.fn(),
+        },
+        () => manager.sendToAgent(agentId, 'review', 'queue'),
+      );
+      if (!receipt.messageId) throw new Error('Expected a queued message');
+      expect(
+        manager.cancelPendingAgentMessage(agentId, receipt.messageId),
+      ).toBe(true);
+      controls.resolve(0);
+      await settle();
+      expect(controls.continueMessages).toEqual([]);
+      expect(manager.getAgentMessageStatus(agentId, receipt.messageId)).toEqual(
+        { status: 'failed', reason: 'cancelled' },
+      );
+    });
+    it('binds a fresh configured lane admission to its exact configuration', async () => {
+      Object.assign(manager, {
+        configuredLanes: {
+          loadConfigs: () => [
+            {
+              id: 'configured',
+              enabled: true,
+              name: 'Fixture',
+              providerId: 'anthropic-api',
+              updatedAt: 1,
+            },
+          ],
+        },
+      });
+      const folder = process.cwd();
+      const card = await manager.previewPiLane('owner', {
+        action: 'spawn',
+        ptahCliId: 'configured',
+        instruction: piRequest.task,
+        folder,
+        permission: 'auto-edit',
+        network: 'allow',
+      });
+      expect(card).toMatchObject({
+        target: 'ptah-cli',
+        targetId: 'configured',
+        folder,
+        effectiveMode: 'auto-edit',
+        configuredAgent: {
+          name: 'Fixture',
+          providerId: 'anthropic-api',
+          updatedAt: 1,
+          credentialSource: 'instance',
+          model: 'agent default',
+          modelTier: 'sonnet',
+        },
+        proposedMode: 'auto-edit',
+        instruction: piRequest.task,
+        network: true,
+      });
+      AgentSpawnEnvironment.withPiCall(
+        { ownerId: 'owner', chatMode: 'ask', card, check: jest.fn() },
+        () => {
+          const req = {
+            ...piRequest,
+            cli: 'ptah-cli',
+            workingDirectory: folder,
+            permission: 'auto-edit',
+          } as const;
+          expect(() =>
+            manager.beginSpawn({ ...req, ptahCliId: 'changed' }),
+          ).toThrow(/approval/);
+          expect(
+            manager.beginSpawn({ ...req, ptahCliId: 'configured' }),
+          ).toHaveProperty('agentId');
+        },
+      );
+    });
+
+    it('refuses a configured target during preview before looking up a system adapter', async () => {
+      await expect(
+        manager.previewPiLane('owner', {
+          action: 'spawn',
+          cli: 'copilot',
+          ptahCliId: 'configured-agent',
+          instruction: 'review',
+          permission: 'plan',
+        }),
+      ).rejects.toThrow('Use a cli lane from ptah_agent_list');
+      expect(cliDetection.getAdapter).not.toHaveBeenCalled();
+    });
+
+    it.each(['codex', 'copilot'] as const)(
+      'starts, messages and resumes an approved %s lane',
+      async (cli) => {
+        Object.assign(sdkAdapter, { name: cli });
+        cliDetection.getDetection.mockResolvedValue({
+          cli,
+          installed: true,
+          path: '/fake/' + cli,
+          messagingMode: 'queue',
+        });
+        const folder = process.cwd();
+        workspaceProvider.getWorkspaceRoot.mockReturnValue(folder);
+        workspaceProvider.getWorkspaceFolders.mockReturnValue([folder]);
+        const request = {
+          cli,
+          task: 'inspect',
+          permission: 'plan' as const,
+          workingDirectory: folder,
+          parentSessionId: 'owner',
+          parentLevel: 'ask' as const,
+        };
+        const card = await manager.previewPiLane('owner', {
+          action: 'spawn',
+          cli,
+          folder,
+          instruction: request.task,
+          permission: request.permission,
+        });
+        const controls = createMockSdkHandle({ supportsContinuation: true });
+        Object.assign(controls.handle, { getSessionId: () => 'pi-thread' });
+        sdkAdapter.runSdk.mockResolvedValue(controls.handle);
+        let valid = true;
+        const check = jest.fn(() => {
+          if (!valid) throw new Error('Gate revision changed');
+        });
+        const context = {
+          ownerId: 'owner',
+          chatMode: 'ask' as const,
+          card,
+          check,
+        };
+        const stale = AgentSpawnEnvironment.withPiCall(context, () =>
+          manager.beginSpawn(request),
+        );
+        valid = false;
+        await expect(manager.executeSpawn(stale, request)).rejects.toThrow(
+          'Gate revision changed',
+        );
+        expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+        valid = true;
+        const ticket = AgentSpawnEnvironment.withPiCall(context, () =>
+          manager.beginSpawn(request),
+        );
+        expect(AgentSpawnEnvironment.piCall).toBeUndefined();
+        check.mockClear();
+        const result = await manager.executeSpawn(ticket, request);
+        expect(check).toHaveBeenCalled();
+        expect(sdkAdapter.runSdk).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workingDirectory: card.folder,
+            permission: card.effectiveMode,
+            network: 'allow',
+          }),
+        );
+        expect(manager.getStatus(result.agentId)).toMatchObject({
+          parentSessionId: 'owner',
+          effectivePolicy: { permission: 'plan', network: 'allow' },
+        });
+        const messageCard = await manager.previewPiLane('owner', {
+          action: 'message',
+          targetId: result.agentId,
+          instruction: 'review the result',
+        });
+        const queued = await AgentSpawnEnvironment.withPiCall(
+          { ...context, card: messageCard },
+          () => manager.sendToAgent(result.agentId, messageCard.instruction),
+        );
+        expect(queued.mode).toBe('queue-next-turn');
+        controls.resolve(0);
+        await settle();
+        expect(controls.continueMessages).toEqual([messageCard.instruction]);
+        controls.resolveContinue(0);
+        await settle();
+
+        const resume = {
+          action: 'resume' as const,
+          targetId: 'pi-thread',
+          instruction: 'continue',
+        };
+        await expect(manager.previewPiLane('other', resume)).rejects.toThrow();
+        resumeGate.evaluate.mockResolvedValueOnce({
+          decision: 'fresh',
+          reason: 'stale',
+        });
+        await expect(manager.previewPiLane('owner', resume)).rejects.toThrow(
+          'new spawn is needed',
+        );
+        const resumeCard = await manager.previewPiLane('owner', resume);
+        resumeGate.evaluate.mockResolvedValueOnce({
+          decision: 'fresh',
+          reason: 'stale',
+        });
+        await expect(
+          AgentSpawnEnvironment.withPiCall(
+            {
+              ownerId: 'owner',
+              chatMode: 'ask',
+              card: resumeCard,
+              check: jest.fn(),
+            },
+            () =>
+              manager.spawn({
+                ...request,
+                task: 'continue',
+                resumeSessionId: 'pi-thread',
+              }),
+          ),
+        ).rejects.toThrow();
+        expect(sdkAdapter.runSdk).toHaveBeenCalledTimes(1);
+        const approvedResume = await manager.previewPiLane('owner', resume);
+        await AgentSpawnEnvironment.withPiCall(
+          { ...context, card: approvedResume },
+          () =>
+            manager.spawn({
+              ...request,
+              task: approvedResume.instruction,
+              resumeSessionId: resume.targetId,
+            }),
+        );
+        expect(sdkAdapter.runSdk).toHaveBeenCalledTimes(2);
+        expect(sdkAdapter.runSdk).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            resumeSessionId: approvedResume.targetId,
+            workingDirectory: approvedResume.folder,
+            permission: approvedResume.effectiveMode,
+            network: 'allow',
+          }),
+        );
+      },
+    );
+
+    it.each(['copilot', 'codex'] as const)(
+      'refuses a replaced %s adapter immediately before launch',
+      async (cli) => {
+        Object.assign(sdkAdapter, { name: cli });
+        const folder = process.cwd();
+        workspaceProvider.getWorkspaceRoot.mockReturnValue(folder);
+        workspaceProvider.getWorkspaceFolders.mockReturnValue([folder]);
+        const card = await manager.previewPiLane('owner', {
+          action: 'spawn',
+          cli,
+          instruction: 'inspect',
+          permission: 'plan',
+          folder,
+        });
+        const replacement = { ...sdkAdapter, runSdk: jest.fn() };
+        getMcpPort.mockImplementationOnce(() => {
+          cliDetection.getAdapter.mockReturnValue(replacement);
+          return null;
+        });
+        await expect(
+          AgentSpawnEnvironment.withPiCall(
+            {
+              ownerId: 'owner',
+              chatMode: 'ask',
+              card,
+              check: jest.fn(),
+            },
+            () =>
+              manager.spawn({
+                cli,
+                parentSessionId: 'owner',
+                parentLevel: 'ask',
+                permission: 'plan',
+                workingDirectory: folder,
+                task: card.instruction,
+              }),
+          ),
+        ).rejects.toThrow('Pi adapter launch parameters changed');
+        expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+        expect(replacement.runSdk).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses a queued Pi message when its policy changes before delivery', async () => {
+      const controls = createMockSdkHandle({ supportsContinuation: true });
+      const agentId = await spawnWithHandle(controls.handle);
+      const tracked = manager.getMessageRoutableAgent(agentId);
+      if (!tracked) throw new Error('Expected tracked lane');
+      const folder = process.cwd();
+      Object.assign(tracked.info, {
+        parentSessionId: 'owner',
+        workingDirectory: folder,
+        effectivePolicy: { permission: 'auto-edit', network: 'allow' },
+      });
+      const result = await AgentSpawnEnvironment.withPiCall(
+        {
+          ownerId: 'owner',
+          chatMode: 'ask',
+          check: jest.fn(),
+          card: {
+            action: 'message',
+            targetId: agentId,
+            target: 'codex',
+            folder,
+            effectiveMode: 'auto-edit',
+            network: true,
+            instruction: 'review',
+            separateLaneSpending: true,
+          },
+        },
+        () => manager.sendToAgent(agentId, 'review'),
+      );
+      expect(result.mode).toBe('queue-next-turn');
+      Object.assign(tracked.info, {
+        effectivePolicy: { permission: 'yolo', network: 'allow' },
+      });
+      controls.resolve(0);
+      await settle();
+      expect(controls.continueMessages).toEqual([]);
+    });
+
     it('steers when the live handle owns a steer channel', async () => {
       const steerSpy = jest.fn();
       const controls = createMockSdkHandle({ supportsContinuation: true });
@@ -6206,10 +8505,14 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       await settle();
       const tracked = manager.getMessageRoutableAgent(agentId);
       if (!tracked) throw new Error('Expected tracked lane');
-      Object.assign(tracked, { heldBudgetWarning: 'Budget warning: finish work.' });
+      Object.assign(tracked, {
+        heldBudgetWarning: 'Budget warning: finish work.',
+      });
 
       await manager.sendToAgent(agentId, 'first message');
-      expect(controls.continueMessages).toEqual(['Budget warning: finish work.\n\nfirst message']);
+      expect(controls.continueMessages).toEqual([
+        'Budget warning: finish work.\n\nfirst message',
+      ]);
       expect(logger.info).toHaveBeenCalledWith(
         '[LaneBudgetTelemetry] Held budget warning delivered with parent message',
         { agentId, mode: 'start-turn' },
@@ -6227,14 +8530,26 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       await settle();
       const afterSpawnTurn = laneCompletion.signal.mock.calls.length;
 
-      await manager.sendToAgent(agentId, '/context', 'queue', undefined, false,
-        { rawBody: '/context', noSteer: true });
+      await manager.sendToAgent(
+        agentId,
+        '/context',
+        'queue',
+        undefined,
+        false,
+        { rawBody: '/context', noSteer: true },
+      );
       controls.resolveContinue(0);
       await settle();
       expect(laneCompletion.signal.mock.calls.length).toBe(afterSpawnTurn);
 
-      await manager.sendToAgent(agentId, '[Ptah message m2 from the user]\n\nnow do the work', 'queue', undefined, false,
-        { rawBody: 'now do the work' });
+      await manager.sendToAgent(
+        agentId,
+        '[Ptah message m2 from the user]\n\nnow do the work',
+        'queue',
+        undefined,
+        false,
+        { rawBody: 'now do the work' },
+      );
       controls.resolveContinue(0);
       await settle();
       expect(laneCompletion.signal.mock.calls.length).toBe(afterSpawnTurn + 1);
@@ -6247,15 +8562,25 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       await settle();
       const tracked = manager.getMessageRoutableAgent(agentId);
       if (!tracked) throw new Error('Expected tracked lane');
-      Object.assign(tracked, { heldBudgetWarning: 'Budget warning: finish work.' });
+      Object.assign(tracked, {
+        heldBudgetWarning: 'Budget warning: finish work.',
+      });
 
-      await manager.sendToAgent(agentId, '/skill-design-principles', 'queue', undefined, false,
-        { rawBody: '/skill-design-principles', noSteer: true });
+      await manager.sendToAgent(
+        agentId,
+        '/skill-design-principles',
+        'queue',
+        undefined,
+        false,
+        { rawBody: '/skill-design-principles', noSteer: true },
+      );
       expect(controls.continueMessages).toEqual(['/skill-design-principles']);
       controls.resolveContinue(0);
       await settle();
       await manager.sendToAgent(agentId, 'next message');
-      expect(controls.continueMessages[1]).toBe('Budget warning: finish work.\n\nnext message');
+      expect(controls.continueMessages[1]).toBe(
+        'Budget warning: finish work.\n\nnext message',
+      );
     });
 
     it('refuses with unsupported when the handle offers no mechanism at all', async () => {
@@ -6463,6 +8788,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       ),
     )('honours %s as a preferred CLI', async (cli) => {
       setupVscodeConfig({ preferredAgentOrder: [cli] });
+      if (cli === 'codex-api')
+        Object.assign(sdkControls.handle, { providerId: cli });
 
       const result = await manager.spawn({
         task: 'Task without explicit CLI',
@@ -6498,7 +8825,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       if (prepareContinuation) {
         Object.assign(continuableControls.handle, { prepareContinuation });
       }
-      (sdkAdapter.runSdk as jest.Mock).mockResolvedValue(continuableControls.handle);
+      (sdkAdapter.runSdk as jest.Mock).mockResolvedValue(
+        continuableControls.handle,
+      );
       const result = await manager.spawn({
         task: 'Initial task',
         cli: 'codex',
@@ -6548,13 +8877,21 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('continues a completed turn with a historical budget stop reason', async () => {
       const agentId = await spawnContinuable();
       await completeTurn1();
-      const tracked = (Reflect.get(manager, 'agents') as Map<string, { info: AgentProcessInfo }>).get(agentId);
+      const tracked = (
+        Reflect.get(manager, 'agents') as Map<
+          string,
+          { info: AgentProcessInfo }
+        >
+      ).get(agentId);
       expect(tracked?.info).toHaveProperty('status', 'completed');
       Object.assign(tracked?.info ?? {}, { stopReason: 'budget' });
 
       await manager.continueConversation(agentId, 'another turn');
       expect(continuableControls.continueCallCount()).toBe(1);
-      expect(manager.getStatus(agentId)).toMatchObject({ status: 'running', stopReason: undefined });
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'running',
+        stopReason: undefined,
+      });
     });
 
     it('emits agent:spawned with supportsContinuation in the info payload', async () => {
@@ -6570,13 +8907,20 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('keeps the settled turn intact when provider input preflight refuses a raw skill', async () => {
       const reason = 'This Codex skill is no longer available or enabled.';
-      const prepare = jest.fn(async () => { throw new LaneTurnInputRefusal(reason); });
+      const prepare = jest.fn(async () => {
+        throw new LaneTurnInputRefusal(reason);
+      });
       const agentId = await spawnContinuable(prepare);
       await completeTurn1();
       const previous = { ...manager.getStatus(agentId) };
 
-      await expect(manager.continueConversation(agentId, '/session-handoff'))
-        .rejects.toMatchObject({ code: 'unsupported', receiptReason: 'turn-input-unsupported', message: reason });
+      await expect(
+        manager.continueConversation(agentId, '/session-handoff'),
+      ).rejects.toMatchObject({
+        code: 'unsupported',
+        receiptReason: 'turn-input-unsupported',
+        message: reason,
+      });
       expect(manager.getStatus(agentId)).toEqual(previous);
       expect(continuableControls.continueCallCount()).toBe(0);
     });
@@ -6746,7 +9090,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const info = manager.getStatus(agentId) as AgentProcessInfo;
       expect(info.status).toBe('running');
       expect(info.actionNotice).toEqual(
-        expect.objectContaining({ action: 'asked-handoff', reason: 'lane-inactive' }),
+        expect.objectContaining({
+          action: 'asked-handoff',
+          reason: 'lane-inactive',
+        }),
       );
     });
     it('fires the abort path when stopping a continued (re-running) agent', async () => {
@@ -6798,40 +9145,66 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     describe('turn input pre-flight', () => {
       const turnManifest = (): CliAdapterManifest => ({
         messaging: {
-          steer: { state: 'unsupported', reason: 'x' }, interrupt: { state: 'unsupported', reason: 'x' },
-          continuation: { state: 'supported' }, resume: { state: 'supported' },
+          steer: { state: 'unsupported', reason: 'x' },
+          interrupt: { state: 'unsupported', reason: 'x' },
+          continuation: { state: 'supported' },
+          resume: { state: 'supported' },
         },
-        roleChannel: 'task-prompt', permissionModes: {},
-        networkModes: { allow: { state: 'supported' }, deny: { state: 'unsupported', reason: 'x' } },
-        limitReader: { state: 'no-reliable-source', reason: 'x' }, mcp: { state: 'unsupported', reason: 'x' },
+        roleChannel: 'task-prompt',
+        permissionModes: {},
+        networkModes: {
+          allow: { state: 'supported' },
+          deny: { state: 'unsupported', reason: 'x' },
+        },
+        limitReader: { state: 'no-reliable-source', reason: 'x' },
+        mcp: { state: 'unsupported', reason: 'x' },
         turnInput: {
           model: { state: 'supported', appliesAt: 'next-turn' },
           effort: { state: 'supported', appliesAt: 'next-turn' },
-          images: { state: 'unsupported', reason: 'Codex lanes take no images here.' },
+          images: {
+            state: 'unsupported',
+            reason: 'Codex lanes take no images here.',
+          },
           files: { state: 'supported', delivery: 'reference' },
           commands: { state: 'supported', blocked: ['always-approve'] },
           skills: { state: 'unsupported', reason: 'x' },
         },
       });
       const trackedOf = (agentId: string) =>
-        (Reflect.get(manager, 'agents') as Map<string, { info: AgentProcessInfo }>).get(agentId);
+        (
+          Reflect.get(manager, 'agents') as Map<
+            string,
+            { info: AgentProcessInfo }
+          >
+        ).get(agentId);
 
       const idleLane = async (): Promise<string> => {
         const agentId = await spawnContinuable();
         await completeTurn1();
         const tracked = trackedOf(agentId);
-        if (tracked) tracked.info = { ...tracked.info, potentialCapabilities: turnManifest() };
+        if (tracked)
+          tracked.info = {
+            ...tracked.info,
+            potentialCapabilities: turnManifest(),
+          };
         return agentId;
       };
 
       it('refuses formatted text whose rawBody is a blocked command before any state change', async () => {
         const agentId = await idleLane();
         const before = { ...trackedOf(agentId)?.info };
-        await expect(manager.continueConversation(
-          agentId, '[Ptah message from user]\n/always-approve on', 'env-1', undefined, '/always-approve on',
-        )).rejects.toMatchObject({
+        await expect(
+          manager.continueConversation(
+            agentId,
+            '[Ptah message from user]\n/always-approve on',
+            'env-1',
+            undefined,
+            '/always-approve on',
+          ),
+        ).rejects.toMatchObject({
           code: 'unsupported',
-          message: 'Ptah does not allow /always-approve in a lane: its approval mode is set at spawn.',
+          message:
+            'Ptah does not allow /always-approve in a lane: its approval mode is set at spawn.',
         });
         expect(trackedOf(agentId)?.info.status).toBe(before.status);
         expect(trackedOf(agentId)?.info.turnSeq).toBe(before.turnSeq);
@@ -6840,9 +9213,14 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       it('refuses content the lane cannot take', async () => {
         const agentId = await idleLane();
-        await expect(manager.continueConversation(agentId, 'look', undefined,
-          { images: [{ data: 'aGk=', mediaType: 'image/png' }] }))
-          .rejects.toMatchObject({ code: 'unsupported', message: 'Codex lanes take no images here.' });
+        await expect(
+          manager.continueConversation(agentId, 'look', undefined, {
+            images: [{ data: 'aGk=', mediaType: 'image/png' }],
+          }),
+        ).rejects.toMatchObject({
+          code: 'unsupported',
+          message: 'Codex lanes take no images here.',
+        });
         expect(continuableControls.continueCallCount()).toBe(0);
       });
 
@@ -6851,9 +9229,15 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         const order: string[] = [];
         const applyTurnSettings = jest.fn(async () => {
           order.push('apply');
-          return { model: 'gpt-5', reasoningEffort: 'high', appliesAt: 'next-turn' as const };
+          return {
+            model: 'gpt-5',
+            reasoningEffort: 'high',
+            appliesAt: 'next-turn' as const,
+          };
         });
-        const handle = continuableControls.handle as { -readonly [K in keyof SdkHandle]: SdkHandle[K] };
+        const handle = continuableControls.handle as {
+          -readonly [K in keyof SdkHandle]: SdkHandle[K];
+        };
         handle.applyTurnSettings = applyTurnSettings;
         const original = handle.continue;
         const contents: unknown[] = [];
@@ -6865,43 +9249,87 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         };
         const spawned: AgentProcessInfo[] = [];
         manager.events.on('agent:spawned', (info) => spawned.push(info));
-        await manager.continueConversation(agentId, 'go', undefined,
-          { model: 'gpt-5', reasoningEffort: 'high', files: ['src/a.ts'] });
-        expect(applyTurnSettings).toHaveBeenCalledWith({ model: 'gpt-5', reasoningEffort: 'high' });
+        await manager.continueConversation(agentId, 'go', undefined, {
+          model: 'gpt-5',
+          reasoningEffort: 'high',
+          files: ['src/a.ts'],
+        });
+        expect(applyTurnSettings).toHaveBeenCalledWith({
+          model: 'gpt-5',
+          reasoningEffort: 'high',
+        });
         expect(order).toEqual(['apply', 'continue']);
         expect(contents).toEqual([{ files: ['src/a.ts'] }]);
-        expect(trackedOf(agentId)?.info).toMatchObject({ model: 'gpt-5', reasoningEffort: 'high', status: 'running' });
-        expect(spawned.at(-1)).toMatchObject({ model: 'gpt-5', reasoningEffort: 'high' });
+        expect(trackedOf(agentId)?.info).toMatchObject({
+          model: 'gpt-5',
+          reasoningEffort: 'high',
+          status: 'running',
+        });
+        expect(spawned.at(-1)).toMatchObject({
+          model: 'gpt-5',
+          reasoningEffort: 'high',
+        });
       });
 
       it('a settings refusal is turn-options-refused and leaves status and turnSeq unchanged', async () => {
         const agentId = await idleLane();
-        const handle = continuableControls.handle as { -readonly [K in keyof SdkHandle]: SdkHandle[K] };
+        const handle = continuableControls.handle as {
+          -readonly [K in keyof SdkHandle]: SdkHandle[K];
+        };
         handle.applyTurnSettings = jest.fn(async () => {
-          throw new LaneTurnSettingRefusal('model', 'Codex did not accept the model gpt-x.');
+          throw new LaneTurnSettingRefusal(
+            'model',
+            'Codex did not accept the model gpt-x.',
+          );
         });
         const before = { ...trackedOf(agentId)?.info };
-        await expect(manager.continueConversation(agentId, 'go', undefined, { model: 'gpt-x' }))
-          .rejects.toMatchObject({ code: 'turn-options-refused', message: 'Codex did not accept the model gpt-x.' });
+        await expect(
+          manager.continueConversation(agentId, 'go', undefined, {
+            model: 'gpt-x',
+          }),
+        ).rejects.toMatchObject({
+          code: 'turn-options-refused',
+          message: 'Codex did not accept the model gpt-x.',
+        });
         expect(trackedOf(agentId)?.info).toMatchObject({
-          status: before.status, turnSeq: before.turnSeq, model: before.model,
+          status: before.status,
+          turnSeq: before.turnSeq,
+          model: before.model,
         });
         expect(continuableControls.continueCallCount()).toBe(0);
       });
 
       it('refuses a second concurrent settings change on one lane as busy', async () => {
         const agentId = await idleLane();
-        const handle = continuableControls.handle as { -readonly [K in keyof SdkHandle]: SdkHandle[K] };
+        const handle = continuableControls.handle as {
+          -readonly [K in keyof SdkHandle]: SdkHandle[K];
+        };
         let release: (() => void) | undefined;
-        const applyTurnSettings = jest.fn(() => new Promise<{ model: string; appliesAt: 'next-turn' }>((resolve) => {
-          release = () => resolve({ model: 'gpt-5', appliesAt: 'next-turn' });
-        }));
+        const applyTurnSettings = jest.fn(
+          () =>
+            new Promise<{ model: string; appliesAt: 'next-turn' }>(
+              (resolve) => {
+                release = () =>
+                  resolve({ model: 'gpt-5', appliesAt: 'next-turn' });
+              },
+            ),
+        );
         handle.applyTurnSettings = applyTurnSettings;
-        const first = manager.continueConversation(agentId, 'one', undefined, { model: 'gpt-5' });
-        for (let tick = 0; tick < 50 && applyTurnSettings.mock.calls.length === 0; tick += 1) await Promise.resolve();
+        const first = manager.continueConversation(agentId, 'one', undefined, {
+          model: 'gpt-5',
+        });
+        for (
+          let tick = 0;
+          tick < 50 && applyTurnSettings.mock.calls.length === 0;
+          tick += 1
+        )
+          await Promise.resolve();
         expect(applyTurnSettings).toHaveBeenCalledTimes(1);
-        await expect(manager.continueConversation(agentId, 'two', undefined, { model: 'gpt-6' }))
-          .rejects.toMatchObject({ code: 'busy' });
+        await expect(
+          manager.continueConversation(agentId, 'two', undefined, {
+            model: 'gpt-6',
+          }),
+        ).rejects.toMatchObject({ code: 'busy' });
         release?.();
         await first;
         expect(applyTurnSettings).toHaveBeenCalledTimes(1);
@@ -6915,8 +9343,13 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           manager.continueConversation(agentId, 'one'),
           manager.continueConversation(agentId, 'two'),
         ]);
-        expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
-        const rejected = results.find((result) => result.status === 'rejected') as PromiseRejectedResult;
+        expect(results.map((result) => result.status).sort()).toEqual([
+          'fulfilled',
+          'rejected',
+        ]);
+        const rejected = results.find(
+          (result) => result.status === 'rejected',
+        ) as PromiseRejectedResult;
         expect(rejected.reason).toMatchObject({ code: 'busy' });
         expect(continuableControls.continueCallCount()).toBe(1);
         expect(trackedOf(agentId)?.info.turnSeq).toBe(before + 1);
@@ -6924,17 +9357,32 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       it('refuses the turn when the subprocess is released while settings apply', async () => {
         const agentId = await idleLane();
-        const handle = continuableControls.handle as { -readonly [K in keyof SdkHandle]: SdkHandle[K] };
+        const handle = continuableControls.handle as {
+          -readonly [K in keyof SdkHandle]: SdkHandle[K];
+        };
         let release: (() => void) | undefined;
-        handle.applyTurnSettings = jest.fn(() => new Promise<{ model: string; appliesAt: 'next-turn' }>((resolve) => {
-          release = () => resolve({ model: 'gpt-5', appliesAt: 'next-turn' });
-        }));
+        handle.applyTurnSettings = jest.fn(
+          () =>
+            new Promise<{ model: string; appliesAt: 'next-turn' }>(
+              (resolve) => {
+                release = () =>
+                  resolve({ model: 'gpt-5', appliesAt: 'next-turn' });
+              },
+            ),
+        );
         const spawned: AgentProcessInfo[] = [];
         manager.events.on('agent:spawned', (info) => spawned.push(info));
-        const pending = manager.continueConversation(agentId, 'go', undefined, { model: 'gpt-5' });
-        for (let tick = 0; tick < 50 && !release; tick += 1) await Promise.resolve();
-        const tracked = (Reflect.get(manager, 'agents') as Map<string, { subprocessReleased: boolean; info: AgentProcessInfo }>)
-          .get(agentId);
+        const pending = manager.continueConversation(agentId, 'go', undefined, {
+          model: 'gpt-5',
+        });
+        for (let tick = 0; tick < 50 && !release; tick += 1)
+          await Promise.resolve();
+        const tracked = (
+          Reflect.get(manager, 'agents') as Map<
+            string,
+            { subprocessReleased: boolean; info: AgentProcessInfo }
+          >
+        ).get(agentId);
         if (tracked) tracked.subprocessReleased = true;
         const statusBefore = tracked?.info.status;
         release?.();
@@ -6948,17 +9396,42 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         const agentId = await idleLane();
         const tracked = trackedOf(agentId);
         if (tracked) tracked.info = { ...tracked.info, status: 'running' };
-        const handle = continuableControls.handle as { -readonly [K in keyof SdkHandle]: SdkHandle[K] };
-        handle.applyTurnSettings = jest.fn(async () => ({ model: 'gpt-5', appliesAt: 'next-turn' as const }));
-        await manager.prepareInterruptTurn(agentId, 'go', { model: 'gpt-5' }, undefined);
-        expect(trackedOf(agentId)?.info).toMatchObject({ model: 'gpt-5', status: 'running' });
+        const handle = continuableControls.handle as {
+          -readonly [K in keyof SdkHandle]: SdkHandle[K];
+        };
+        handle.applyTurnSettings = jest.fn(async () => ({
+          model: 'gpt-5',
+          appliesAt: 'next-turn' as const,
+        }));
+        await manager.prepareInterruptTurn(
+          agentId,
+          'go',
+          { model: 'gpt-5' },
+          undefined,
+        );
+        expect(trackedOf(agentId)?.info).toMatchObject({
+          model: 'gpt-5',
+          status: 'running',
+        });
 
         handle.applyTurnSettings = jest.fn(async () => {
-          throw new LaneTurnSettingRefusal('model', 'Codex did not accept the model gpt-x.');
+          throw new LaneTurnSettingRefusal(
+            'model',
+            'Codex did not accept the model gpt-x.',
+          );
         });
-        await expect(manager.prepareInterruptTurn(agentId, 'go', { model: 'gpt-x' }, undefined))
-          .rejects.toMatchObject({ code: 'turn-options-refused' });
-        expect(trackedOf(agentId)?.info).toMatchObject({ model: 'gpt-5', status: 'running' });
+        await expect(
+          manager.prepareInterruptTurn(
+            agentId,
+            'go',
+            { model: 'gpt-x' },
+            undefined,
+          ),
+        ).rejects.toMatchObject({ code: 'turn-options-refused' });
+        expect(trackedOf(agentId)?.info).toMatchObject({
+          model: 'gpt-5',
+          status: 'running',
+        });
         expect(continuableControls.continueCallCount()).toBe(0);
       });
 
@@ -6966,9 +9439,13 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         const agentId = await idleLane();
         const tracked = trackedOf(agentId);
         if (tracked) tracked.info = { ...tracked.info, model: 'gpt-5' };
-        const handle = continuableControls.handle as { -readonly [K in keyof SdkHandle]: SdkHandle[K] };
+        const handle = continuableControls.handle as {
+          -readonly [K in keyof SdkHandle]: SdkHandle[K];
+        };
         handle.applyTurnSettings = jest.fn();
-        await manager.continueConversation(agentId, 'go', undefined, { model: 'gpt-5' });
+        await manager.continueConversation(agentId, 'go', undefined, {
+          model: 'gpt-5',
+        });
         expect(handle.applyTurnSettings).not.toHaveBeenCalled();
         expect(continuableControls.continueMessages).toEqual(['go']);
       });
@@ -7644,15 +10121,22 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       manager.adoptLanes([OLD_TAB], NEW_TAB);
       jest.advanceTimersByTime(10000);
       await finish(lane);
-      expect(manager.getStatus(lane.agentId)).not.toHaveProperty('actionNotice');
+      expect(manager.getStatus(lane.agentId)).not.toHaveProperty(
+        'actionNotice',
+      );
       expect(signalsFor(lane.agentId)).toHaveLength(0);
 
       manager.settleLaneAdoption([lane.agentId], 'kept');
 
-      expect(signalsFor(lane.agentId)[0][0]).toEqual(expect.objectContaining({
-        parentSessionId: NEW_TAB,
-        actionNotice: expect.objectContaining({ action: 'paused', reason: 'lane-inactive' }),
-      }));
+      expect(signalsFor(lane.agentId)[0][0]).toEqual(
+        expect.objectContaining({
+          parentSessionId: NEW_TAB,
+          actionNotice: expect.objectContaining({
+            action: 'paused',
+            reason: 'lane-inactive',
+          }),
+        }),
+      );
     });
 
     it('gives the lane its previous parent back on revert and sends the held signal there', async () => {
@@ -8130,6 +10614,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           expect(admitted).toHaveLength(max);
           expect(refused).toHaveLength(10 - max);
           for (const outcome of refused) {
+            expect(outcome.reason).toBeInstanceOf(AgentCapacityError);
             expect(
               ((outcome as PromiseRejectedResult).reason as Error).message,
             ).toContain('Maximum concurrent agent limit reached');

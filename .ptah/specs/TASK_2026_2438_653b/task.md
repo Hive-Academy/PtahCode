@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2438_653b
-status: in_review
+status: done
 type: FEATURE
 title: "Log the Claude route and settle the 1M beta (#1731)"
 depends_on: []

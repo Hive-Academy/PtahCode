@@ -114,12 +114,11 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
   }
 
   async admit(home: string, provider: CodexConnectionId): Promise<boolean> {
-    const snapshot = await this.inspect(home, provider === 'codex-api');
+    if (provider !== 'openai-codex') return false;
+    const snapshot = await this.inspect(home, false);
     if (snapshot.busy || this.queue.pending || snapshot.revision !== this.queue.revision)
       return false;
-    if (provider === 'openai-codex') return snapshot.homeAccount === 'chatgpt';
-    return provider === 'codex-api' && snapshot.homeAccount === 'apiKey' &&
-      (snapshot.ptahActivated || snapshot.activeAccountConfirmed);
+    return snapshot.homeAccount === 'chatgpt';
   }
 
   private inspect(home: string, withSlot: boolean): Promise<CodexHomeSnapshot> {

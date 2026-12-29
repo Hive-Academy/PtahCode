@@ -90,19 +90,28 @@ function paletteName(
   selector: 'ptah-command-scene',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: [':host { display: block; height: 100%; min-height: 0; }'],
   template: `
     <div
       #stage
-      class="relative h-full min-h-[320px] w-full overflow-hidden"
+      class="relative h-full min-h-[320px] w-full overflow-hidden compact:min-h-0"
       role="group"
       aria-label="Command Center scene"
     >
       <canvas
         #canvas
         class="absolute inset-0 h-full w-full"
+        [style.visibility]="
+          sceneViewport().sceneRect.height === 0 ? 'hidden' : null
+        "
         aria-hidden="true"
       ></canvas>
-      <div class="pointer-events-none absolute inset-0">
+      <div
+        class="pointer-events-none absolute inset-0"
+        [style.visibility]="
+          sceneViewport().sceneRect.height === 0 ? 'hidden' : null
+        "
+      >
         @if (layout().overflowChip; as chip) {
           <span
             class="absolute right-5 max-w-[90%] rounded-full bg-base-200 px-2 py-1 text-xs text-base-content"
@@ -141,6 +150,16 @@ export class CommandSceneComponent {
   private readonly viewport = signal({ width: 0, height: 0 });
   private readonly reducedMotion = signal(false);
   private readonly logoRevision = signal(0);
+  private readonly contextRevision = signal(0);
+  private contextRestorePending = false;
+  private readonly projectedFailedIds = computed(
+    () =>
+      new Set(
+        this.projection()
+          .nodes.filter((node) => node.state === 'failed')
+          .map((node) => node.id),
+      ),
+  );
   private readonly vscodeService = inject(VSCodeService, { optional: true });
   private readonly ready = signal(false);
   private readonly inks = signal<SceneInks>(FALLBACK_INKS.dark);
@@ -161,7 +180,12 @@ export class CommandSceneComponent {
       idle: read('idle', baseContent ? `oklch(${baseContent})` : style.color),
     });
   }
-  private cache?: { theme: CommandTheme; dpr: number; sprites: SpriteCache };
+  private cache?: {
+    theme: CommandTheme;
+    dpr: number;
+    sprites: SpriteCache;
+    contextRevision: number;
+  };
 
   private createCache(theme: CommandTheme, dpr: number) {
     const sprites = new SpriteCache(
@@ -173,7 +197,7 @@ export class CommandSceneComponent {
       },
       this.cache?.sprites,
     );
-    return { theme, dpr, sprites };
+    return { theme, dpr, sprites, contextRevision: this.contextRevision() };
   }
   private renderer: CommandSceneRenderer | null = null;
   private observer: ResizeObserver | null = null;
@@ -217,6 +241,14 @@ export class CommandSceneComponent {
   });
 
   private readonly measuredLayout = computed(() => {
+    if (this.sceneViewport().sceneRect.height === 0)
+      return {
+        nodes: [],
+        orbitCount: 0,
+        overflowCompleted: 0,
+        overflowOther: 0,
+        overflowChip: null,
+      };
     const labels = this.overlayLabels();
     const measured = new Map(
       labels.map((label) => [
@@ -264,8 +296,11 @@ export class CommandSceneComponent {
       // Theme and voice halo DPR changes release canvases during lookup.
       // Stage those changes separately until the renderer owns the new frame.
       const previous = this.cache;
+      const contextRevision = this.contextRevision();
       const next =
-        previous?.theme === theme && previous.dpr === dpr
+        previous?.theme === theme &&
+        previous.dpr === dpr &&
+        previous.contextRevision === contextRevision
           ? previous
           : this.createCache(theme, dpr);
       const cache = next.sprites;
@@ -288,8 +323,7 @@ export class CommandSceneComponent {
           id: request.node.id,
           rim: request.palette.rim,
           image: cache.get(request),
-          halo:
-            sceneNode.kind === 'root' ? undefined : cache.getHalo(request),
+          halo: sceneNode.kind === 'root' ? undefined : cache.getHalo(request),
         };
       });
       const root = layout.nodes.find((node) => node.kind === 'root');
@@ -304,6 +338,8 @@ export class CommandSceneComponent {
       this.zone.runOutsideAngular(() => {
         this.renderer?.setSnapshot({
           layout,
+          projectedFailedIds: this.projectedFailedIds(),
+          contextRevision,
           sceneRect: this.sceneViewport().sceneRect,
           sprites,
           voiceHalo,
@@ -316,7 +352,7 @@ export class CommandSceneComponent {
           theme,
         });
         this.cache = next;
-        if (previous !== next) previous?.sprites.prune(new Set());
+        if (previous !== next) previous?.sprites.dispose();
         cache.prune(live);
         this.renderer?.setCardAnchor(this.cardAnchor, this.cardAnchorNodeId);
       });
@@ -440,6 +476,7 @@ export class CommandSceneComponent {
       this.media = window.matchMedia('(prefers-reduced-motion: reduce)');
       this.media.addEventListener('change', this.onMotion);
       canvas.addEventListener('pointermove', this.onPointerMove);
+      canvas.addEventListener('contextrestored', this.onContextRestored);
       canvas.addEventListener('pointerleave', this.onPointerLeave);
       canvas.addEventListener('click', this.onCanvasClick);
       this.resize();
@@ -469,7 +506,17 @@ export class CommandSceneComponent {
   }
 
   private readonly onVisibility = (): void => {
-    this.renderer?.setHidden(document.hidden || !this.intersecting);
+    const hidden = document.hidden || !this.intersecting;
+    this.renderer?.setHidden(hidden);
+    if (!hidden && this.contextRestorePending) this.onContextRestored();
+  };
+
+  private readonly onContextRestored = (): void => {
+    this.contextRestorePending = document.hidden || !this.intersecting;
+    if (!this.contextRestorePending)
+      this.zone.run(() =>
+        this.contextRevision.update((revision) => revision + 1),
+      );
   };
 
   private readonly onMotion = (): void => {
@@ -528,10 +575,11 @@ export class CommandSceneComponent {
       document.removeEventListener('visibilitychange', this.onVisibility);
       const canvas = this.canvasRef().nativeElement;
       canvas.removeEventListener('pointermove', this.onPointerMove);
+      canvas.removeEventListener('contextrestored', this.onContextRestored);
       canvas.removeEventListener('pointerleave', this.onPointerLeave);
       canvas.removeEventListener('click', this.onCanvasClick);
       this.renderer?.destroy();
-      this.cache?.sprites.prune(new Set());
+      this.cache?.sprites.dispose();
       this.cache = undefined;
       this.hoveredId = null;
     });

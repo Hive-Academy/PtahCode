@@ -141,11 +141,13 @@ export class BackgroundEligibilityService {
       ...ROLE_CELLS.flatMap(cell => Object.keys(this.matrix[cell])),
       ...getCustomProviderEntries().map(entry => entry.id),
     ])];
-    const [inputs, setup, curator, enhancement] = await Promise.all([
+    const [inputs, setup, curator, enhancement, intern, voiceRefiner] = await Promise.all([
       this.readFacts(providerIds, workspaceRoot, signal),
       this.inheritedTarget('setup', workspaceRoot, signal),
       this.inheritedTarget('memory-curator', workspaceRoot, signal),
       this.inheritedTarget('enhancement', workspaceRoot, signal),
+      this.inheritedTarget('intern', workspaceRoot, signal),
+      this.inheritedTarget('voice-refiner', workspaceRoot, signal),
     ]);
     const providers = providerIds.map(id => ({
       id,
@@ -164,10 +166,12 @@ export class BackgroundEligibilityService {
         'setup-tools-off': entries('setup-tools-off'),
         'memory-curator': entries('memory-curator'),
         enhancement: entries('enhancement'),
+        intern: entries('intern'),
+        'voice-refiner': entries('voice-refiner'),
       },
       facts: Object.fromEntries(providers.map(({ id, facts }) => [id, facts])),
       roleCells: BACKGROUND_ROLE_CELLS,
-      inherited: { setup, 'memory-curator': curator, enhancement },
+      inherited: { setup, 'memory-curator': curator, enhancement, intern, 'voice-refiner': voiceRefiner },
     };
   }
 
