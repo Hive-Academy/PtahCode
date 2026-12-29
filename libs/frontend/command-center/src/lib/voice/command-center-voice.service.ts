@@ -161,14 +161,6 @@ export class CommandCenterVoiceService {
           graceEligible: false,
         });
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
-        // Work that was already running when the turn was armed is not this
-        // turn's opening (a backend-started turn gets none).
-        const tab = this.tabs.tabs().find((entry) => entry.id === tabId);
-        this.openings.skipCurrent(
-          tabId,
-          this.queued?.queuedState(tabId) ?? tab?.streamingState,
-          tab?.status === 'streaming',
-        );
       },
       onCaptureOpened: (justActivated) => {
         // Baselined synchronously, in the same call stack as activation, not
@@ -696,6 +688,17 @@ export class CommandCenterVoiceService {
     // history pass as new once binding lands. Leave it undefined so the arm
     // falls back to that tab's real last pulse once it is known.
     const minPulseSeq = tabId ? this.currentPulseSeq() : undefined;
+    // Work that already runs before this send (a backend-started turn) is not
+    // this turn's opening. The baseline is taken before the send: the turn's
+    // own stream can start before the send settles and arms the turn.
+    if (tabId && !this.armedTurns.some((turn) => turn.tabId === tabId)) {
+      const tab = this.tabs.tabs().find((entry) => entry.id === tabId);
+      this.openings.skipCurrent(
+        tabId,
+        this.queued?.queuedState(tabId) ?? tab?.streamingState,
+        tab?.status === 'streaming',
+      );
+    }
     if (tabId) this.pendingSendTabs.add(tabId);
     else this.pendingUnboundSend = true;
     let sent: boolean;

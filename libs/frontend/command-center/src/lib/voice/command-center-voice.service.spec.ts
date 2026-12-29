@@ -541,6 +541,30 @@ describe('CommandCenterVoiceService', () => {
       expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
     });
 
+    it('speaks the opening of its own turn when the stream starts before the send settles', async () => {
+      const { rpc, tabs, sender, service, tabId } = await start();
+      let accept!: () => void;
+      sender.send.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            accept = () => resolve({ success: true });
+          }),
+      );
+      const sent = service.sendCommand('Check the build.');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(true) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      accept();
+      expect(await sent).toBe(true);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
+    });
+
     it('speaks no opening before a tool call starts', async () => {
       const { rpc, tabs, service, tabId } = await start();
       await service.sendCommand('Check the build.');

@@ -288,6 +288,23 @@ describe('OpeningLedger', () => {
     ]);
   });
 
+  it('does not count a marker quoted in a code fence as a started block', () => {
+    const ledger = new OpeningLedger();
+    ledger.skipCurrent(
+      'a',
+      stateOf([{ text: 'Example:\n```\n<!-- spoken: quoted' }]),
+      true,
+    );
+    const later = stateOf([
+      { text: 'Example:\n```\n<!-- spoken: quoted\n```\n' },
+      { text: '<!-- spoken: I will check the build. -->', block: 1 },
+      { tool: 't1' },
+    ]);
+    expect(ledger.pending('a', later, true)?.blocks).toEqual([
+      'I will check the build.',
+    ]);
+  });
+
   it('counts a block that is still open at the baseline as heard', () => {
     const ledger = new OpeningLedger();
     ledger.skipCurrent(

@@ -1,4 +1,5 @@
 import type { StreamingState } from '@ptah-extension/chat-types';
+import { scanSpokenDirectives } from '@ptah-extension/shared';
 import { spokenBlocks } from '../engine/spoken-text';
 
 type MessageEvents = NonNullable<
@@ -61,8 +62,12 @@ function writtenText(events: MessageEvents): string {
  */
 function startedBlocks(events: MessageEvents): number {
   const written = writtenText(events);
-  const open =
-    written.lastIndexOf('<!-- spoken:') > written.lastIndexOf('-->') ? 1 : 0;
+  // A marker that is open at the tail counts, one quoted in a code fence does not.
+  const open = scanSpokenDirectives(written, { allowUnboundedTail: true }).some(
+    (match) => !match.complete && !match.fenced,
+  )
+    ? 1
+    : 0;
   return spokenBlocks(written, { fencedFallback: false }).length + open;
 }
 
