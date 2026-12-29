@@ -13,6 +13,6 @@ Created 2026-10-12 by the memory and skills backlog triage (code audit against `
 
 ## Cancelled (2026-12-29)
 
-Epic issue #2178 closed as not planned. This is internal cleanup without a present user problem. The spec type-check gap is tracked in #2154.
+Epic issue #2178 closed as not planned. This is internal cleanup without a present user problem. The spec type-check gap is tracked in #2154. Child TASK_2026_642_fb22 (dead code and hidden spec type errors in memory-curator) stays open under #2154.
 
 Issue and task sync (goal G7). It can be opened again when there is new evidence.
