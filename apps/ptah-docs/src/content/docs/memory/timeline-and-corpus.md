@@ -1,11 +1,13 @@
 ---
 title: Timeline & Corpus
-description: Browse memories in time order, and save a memory filter as a named corpus.
+description: Browse memories in time order, and save a memory filter as a named board.
 ---
 
 # Timeline & Corpus
 
-The **Memory** tab in **Thoth** has a row of view tabs: **Memories**, **Timeline**, **Corpus**, **Code index**, and **Maintenance**. This page describes the **Timeline** and **Corpus** views.
+The **Memory** tab in **Thoth** has a row of view tabs: **Graph**, **List**, **Timeline**, **Code index**, and **Health**. This page describes the **Timeline** view and the knowledge boards.
+
+Boards (named snapshots of a memory filter) are no longer on the **Memory** tab. They are in **Thoth → Knowledge → Boards**. The older Memory sub-views for boards and the library now open **Knowledge**.
 
 ## Timeline
 
@@ -15,15 +17,15 @@ The **Timeline** view shows memories as a list of compact rows. Each row shows t
 
 The filter strip is at the top of the view.
 
-| Control | What it does |
-| ------- | ------------ |
-| Search box (**Filter timeline (BM25 + filters)...**) | A text query for the rows |
+| Control                                                                        | What it does                                                                      |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| Search box (**Filter timeline (BM25 + filters)...**)                           | A text query for the rows                                                         |
 | **Bugfix**, **Feature**, **Decision**, **Discovery**, **Refactor**, **Change** | Memory type chips. Click a chip to include that type. Click it again to remove it |
-| **Concepts (comma-separated)** | Show only rows with these concepts |
-| **Files (comma-separated)** | Show only rows with these files |
-| **From** and **To** | A date range |
-| **Apply** | Runs the search with the current filters |
-| **Reset** | Clears all filters and the anchor |
+| **Concepts (comma-separated)**                                                 | Show only rows with these concepts                                                |
+| **Files (comma-separated)**                                                    | Show only rows with these files                                                   |
+| **From** and **To**                                                            | A date range                                                                      |
+| **Apply**                                                                      | Runs the search with the current filters                                          |
+| **Reset**                                                                      | Clears all filters and the anchor                                                 |
 
 When vector embeddings are not available for a search, a **BM25 only** badge shows next to the date range. For more about the two search methods, see [Searching memory](/memory/searching/).
 
@@ -46,55 +48,54 @@ While an anchor is set, the view shows **Anchored on** with the memory ID. Click
 
 The view loads 50 rows at a time. When more rows are available, a **Load more** button shows below the list. Click it to load the next 50 rows.
 
-## Corpus
+## Boards
 
-A corpus is a named snapshot of a memory filter. You can open a chat that starts with the corpus loaded, so that you can ask questions about it.
+A board is a named snapshot of a memory filter. You can open a chat that starts with the board loaded, so that you can ask questions about it. The product also calls a board a corpus in some dialogs and messages.
 
-The **Corpus** view has two parts: **Suggested boards** and the **Knowledge corpora** list.
+The **Boards** view is in **Thoth → Knowledge → Boards**. It has two parts: **Suggested boards** and the **Knowledge boards** list.
 
-### Knowledge corpora
+### Knowledge boards
 
-The **Knowledge corpora** list shows each corpus with its name, the number of memories, and the time it was built. After a rebuild, the row also shows the time of the rebuild.
+The **Knowledge boards** list shows each board with its name, the number of memories, and the time it was built. After a rebuild, the row also shows the time of the rebuild.
 
 Each row has these actions:
 
-| Action | What it does |
-| ------ | ------------ |
-| **Prime in new chat** | Opens a new chat session that starts with the corpus loaded |
-| **Reprime** | Ends the primed sessions of the corpus and opens a new one |
-| **Rebuild** | Runs the saved filter again to add new memories. The result shows how many memories were added and removed |
-| **Delete** | Deletes the corpus after you confirm. The memories stay. Only the snapshot is removed |
+| Action                | What it does                                                                                               |
+| --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| **Prime in new chat** | Opens a new chat session that starts with the board loaded                                                 |
+| **Reprime**           | Ends the primed sessions of the board and opens a new one                                                  |
+| **Rebuild**           | Runs the saved filter again to add new memories. The result shows how many memories were added and removed |
+| **Delete**            | Deletes the board after you confirm. The memories stay. Only the snapshot is removed                       |
 
 Click **Refresh** to read the list again.
 
-### Build a corpus
+### Build a board
 
-1. Open **Thoth → Memory**.
-2. Click the **Corpus** view tab.
-3. Click **Build corpus**.
-4. In the **Build new corpus** dialog, type a **Name**.
-5. Optional: set the filter fields (see the table below).
-6. Click **Build**.
+1. Open **Thoth → Knowledge**, then select the **Boards** view.
+2. Click **Build board**.
+3. In the **Build new corpus** dialog, type a **Name**.
+4. Optional: set the filter fields (see the table below).
+5. Click **Build**.
 
-The **Build** button is available only when the name is not empty. Each corpus name must be unique.
+The **Build** button is available only when the name is not empty. Each board name must be unique.
 
-| Field | What it does |
-| ----- | ------------ |
-| **Name** | The name of the corpus |
-| Memory type chips | Include only the selected memory types |
-| **Concepts (comma-separated)** | Include only memories with these concepts |
-| **Files (comma-separated)** | Include only memories with these files |
-| **Query (optional)** | A search query for the memories |
-| **Limit** | The maximum number of memories. The default is `100` and the maximum is `500` |
-| **Scope to current workspace** | Include only memories from the open workspace. On by default |
+| Field                          | What it does                                                                  |
+| ------------------------------ | ----------------------------------------------------------------------------- |
+| **Name**                       | The name of the board                                                         |
+| Memory type chips              | Include only the selected memory types                                        |
+| **Concepts (comma-separated)** | Include only memories with these concepts                                     |
+| **Files (comma-separated)**    | Include only memories with these files                                        |
+| **Query (optional)**           | A search query for the memories                                               |
+| **Limit**                      | The maximum number of memories. The default is `100` and the maximum is `500` |
+| **Scope to current workspace** | Include only memories from the open workspace. On by default                  |
 
-When the build is complete, a message shows the name of the corpus and its number of memories.
+When the build is complete, a message shows the name of the board and its number of memories.
 
 ### Suggested boards
 
-**Suggested boards** are corpora that PtahCode proposes from clusters of your memories. Each card shows a name, the number of memories, the top concepts, and the reason for the suggestion.
+**Suggested boards** are boards that PtahCode proposes from clusters of your memories. Each card shows a name, the number of memories, the top concepts, and the reason for the suggestion.
 
-- Click **Create** to build the corpus from the suggestion.
+- Click **Create** to build the board from the suggestion.
 - Click **×** to dismiss the suggestion.
 
 ## Related

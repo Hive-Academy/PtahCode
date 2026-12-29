@@ -69,10 +69,12 @@ export interface BotTurnDispatch {
   readonly realSessionId: string | null;
   readonly botRunId: string;
   /**
-   * The previous turn was interrupted and its retirement has not been drained
-   * yet, so that turn's end is still to come and arrives before this turn's.
+   * Client message id of the interrupted previous turn whose retirement has
+   * not been drained yet, so that turn's end is still to come and arrives
+   * before this turn's. The drain settles it under this id. Null when no
+   * retirement is pending.
    */
-  readonly previousEndPending: boolean;
+  readonly previousEndRetirementId: string | null;
 }
 
 export type BotTurnDispatchListener = (dispatch: BotTurnDispatch) => void;
@@ -482,7 +484,7 @@ export class SessionStreamPump {
                   tabId: session.tabId,
                   realSessionId: session.realSessionId,
                   botRunId: turn.botRunId,
-                  previousEndPending: session.interruptRetirement !== null,
+                  previousEndRetirementId: session.interruptRetirement,
                 });
               }
               const stopContext = registry.takeStopContext(session);

@@ -485,13 +485,15 @@ export class MemoryCuratorTabComponent implements OnInit {
   private onWorkspaceSwitch(path: string | null): void {
     this.clearSearchDebounce();
     if (!this.isElectron()) return;
-    // In 'all' scope the data is cross-workspace and identical before/after a
-    // switch, so there is nothing new to fetch — skip the round trips.
-    if (this.state.scopeFilter() === 'all') return;
-    this.state.invalidateStats?.();
-    void this.state.loadStats();
-    void this.state.refresh();
-    void this.state.loadSymbols();
+    // In 'all' scope the memory data is cross-workspace and identical
+    // before/after a switch, so skip those round trips. Diagnostics and the
+    // indexing status always belong to one workspace.
+    if (this.state.scopeFilter() !== 'all') {
+      this.state.invalidateStats?.();
+      void this.state.loadStats();
+      void this.state.refresh();
+      void this.state.loadSymbols();
+    }
     void this.diagnosticsState()?.refresh();
     if (path) {
       void this.indexingService
@@ -729,7 +731,9 @@ export class MemoryCuratorTabComponent implements OnInit {
     }
     const dbHealth = diag.dbHealth();
     const storage = diag.storage();
-    const err = diag.error();
+    // Only a failed load: a failed action (Run curator now, a trigger save)
+    // does not mean the diagnostics could not be read.
+    const err = diag.loadError();
 
     if (err !== null || (dbHealth?.countErrors?.length ?? 0) > 0) {
       return { text: 'Error', shortText: 'Error', state: 'err', dot: true };

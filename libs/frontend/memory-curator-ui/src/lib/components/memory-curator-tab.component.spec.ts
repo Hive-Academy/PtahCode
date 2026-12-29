@@ -58,6 +58,7 @@ function diagnosticsStateStub(): Partial<MemoryDiagnosticsStateService> {
     storage: signal(null).asReadonly(),
     loading: signal(false).asReadonly(),
     error: signal(null).asReadonly(),
+    loadError: signal(null).asReadonly(),
     hasActiveSession: signal(false).asReadonly(),
     curatorRunning: signal(false).asReadonly(),
     startPolling: jest.fn(),
@@ -952,6 +953,26 @@ describe('MemoryCuratorTabComponent — workspace switch', () => {
     expect(state.loadStats).not.toHaveBeenCalled();
   });
 
+  it('still refreshes the indexing status and diagnostics on switch when scope is "all"', () => {
+    scope = 'all';
+    const state = buildStateMock();
+    const fixture = render(state);
+    fixture.detectChanges();
+    const indexing = TestBed.inject(WorkspaceIndexingService);
+    const diagnostics = TestBed.inject(MemoryDiagnosticsStateService);
+    jest.mocked(indexing.loadStatus).mockClear();
+    jest.mocked(diagnostics.refresh).mockClear();
+    state.loadSymbols.mockClear();
+
+    workspaceInfoSignal.set({ name: 'b', path: '/ws-b', type: 'workspace' });
+    fixture.detectChanges();
+
+    expect(indexing.loadStatus).toHaveBeenCalledTimes(1);
+    expect(indexing.loadStatus).toHaveBeenCalledWith('/ws-b');
+    expect(diagnostics.refresh).toHaveBeenCalledTimes(1);
+    expect(state.loadSymbols).not.toHaveBeenCalled();
+  });
+
   // Issue 7 — baseline-mismatch-at-first-flush. A switch that lands between
   // component construction and the effect's first flush must be treated as a
   // real switch (extra fetch), not silently recorded as the baseline. The
@@ -1432,6 +1453,7 @@ describe('MemoryCuratorTabComponent — tab meta states and alert row cap', () =
       countErrors?: readonly string[];
     } | null>(null);
     const diagError = signal<string | null>(null);
+    const diagLoadError = signal<string | null>(null);
     const memoryPausedSig = signal(true);
     const tlDateRange = signal<{ fromMs?: number; toMs?: number } | null>(null);
     const tlError = signal<string | null>(null);
@@ -1498,6 +1520,7 @@ describe('MemoryCuratorTabComponent — tab meta states and alert row cap', () =
             memoryPaused: memoryPausedSig.asReadonly(),
             dbHealth: diagDbHealth.asReadonly(),
             error: diagError.asReadonly(),
+            loadError: diagLoadError.asReadonly(),
           },
         },
         {
@@ -1613,7 +1636,12 @@ describe('MemoryCuratorTabComponent — tab meta states and alert row cap', () =
     fixture.detectChanges();
     expect(tab('health')?.getAttribute('aria-label')).toBe('Health, Check');
 
-    diagError.set('boom');
+    // A failed action writes error(); only a failed load marks Health.
+    diagError.set('Could not save the trigger settings.');
+    fixture.detectChanges();
+    expect(tab('health')?.getAttribute('aria-label')).toBe('Health, Check');
+
+    diagLoadError.set('Could not load the curator diagnostics. Try again.');
     fixture.detectChanges();
     expect(tab('health')?.getAttribute('aria-label')).toBe('Health, Error');
   });
