@@ -47,7 +47,7 @@ const SAVE_SCOPE = 'global';
         max="100"
         step="1"
         inputmode="numeric"
-        class="w-20 font-mono text-xs text-base-content"
+        class="compact:!min-h-11 compact:!min-w-11 compact:!text-base w-20 font-mono text-xs text-base-content"
         [value]="maxConcurrent() ?? ''"
         [disabled]="maxConcurrent() === null || !canWrite()"
         aria-label="Max concurrent agents (1 to 100)"

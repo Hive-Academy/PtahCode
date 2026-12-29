@@ -11,6 +11,7 @@ import {
   AppStateManager,
   ClaudeRpcService,
   LoggingService,
+  VSCodeService,
 } from '@ptah-extension/core';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import {
@@ -101,8 +102,8 @@ type SetAnswer = 'acknowledged' | 'refused' | 'unknown';
         </ptah-setting-row>
       </div>
       <p id="host-routing-help" class="sr-only">
-        Before planning, Ptah checks whether the engineering task is agreed
-        and suggests a task type, depth and available executors. Uses one
+        Before planning, Ptah checks whether the engineering task is agreed and
+        suggests a task type, depth and available executors. Uses one
         decision-model call per message.
       </p>
 
@@ -138,6 +139,7 @@ type SetAnswer = 'acknowledged' | 'refused' | 'unknown';
             </button>
           </div>
         }
+        @case ('desktop-only') {}
         @default {
           @if (!modelConfigured()) {
             <ptah-alert
@@ -196,8 +198,17 @@ export class HostRoutingSettingComponent implements OnInit {
     if (stored === false) return 'off';
     return stored === null ? 'unknown' : routingBadgeOf(this.status());
   });
-  readonly routingBadgeLabel = computed(() => ROUTING_BADGE_LABELS[this.routingBadge()]);
-  protected readonly load = signal<'loading' | 'ready' | 'error'>('loading');
+  readonly routingBadgeLabel = computed(
+    () => ROUTING_BADGE_LABELS[this.routingBadge()],
+  );
+  private readonly vscode = inject(VSCodeService);
+  /** A paired phone can neither read nor write this setting; the page says so once, above the rows. */
+  private readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('settings:set'),
+  );
+  protected readonly load = signal<
+    'loading' | 'ready' | 'error' | 'desktop-only'
+  >('loading');
   /** True while this row's write or read runs. */
   protected readonly saving = signal(false);
 
@@ -218,6 +229,13 @@ export class HostRoutingSettingComponent implements OnInit {
   /** Reads the stored flag and the decision model together; either failing shows Retry. */
   protected async reload(): Promise<void> {
     if (this.saving()) return;
+    if (!this.canChange()) {
+      this.load.set('desktop-only');
+      // The routing model is still readable, so the page keeps its "Routing model" badge.
+      this.status.set(await this.readRoutingBadge());
+      this.modelConfiguredChange.emit(this.modelConfigured());
+      return;
+    }
     this.saving.set(true);
     this.load.set('loading');
     try {
@@ -229,7 +247,9 @@ export class HostRoutingSettingComponent implements OnInit {
       this.status.set(model);
       this.modelConfiguredChange.emit(this.modelConfigured());
       this.routingBadgeChange.emit(this.routingBadge());
-      this.load.set(stored !== null && this.modelConfigured() !== null ? 'ready' : 'error');
+      this.load.set(
+        stored !== null && this.modelConfigured() !== null ? 'ready' : 'error',
+      );
     } finally {
       this.saving.set(false);
     }
@@ -339,7 +359,9 @@ export class HostRoutingSettingComponent implements OnInit {
       });
       if (!response.isSuccess()) return null;
       const model = response.data.decisionModel;
-      return parseDecisionModelStatus(model) ?? parseDecisionModelRowStatus(model);
+      return (
+        parseDecisionModelStatus(model) ?? parseDecisionModelRowStatus(model)
+      );
     } catch (error: unknown) {
       // degradation-audit: reported - a failed read shows the error row with Retry.
       this.logger.warn('HostRoutingSetting', 'agent:getConfig failed', {

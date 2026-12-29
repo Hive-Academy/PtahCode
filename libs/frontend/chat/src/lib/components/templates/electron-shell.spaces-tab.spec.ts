@@ -141,6 +141,9 @@ describe('ElectronShellComponent Space tabs', () => {
           useValue: {
             breakpoint: breakpointSignal,
             isCompact: computed(() => breakpointSignal() === 'compact'),
+            isMedium: computed(() => breakpointSignal() === 'medium'),
+            isExpanded: computed(() => breakpointSignal() === 'expanded'),
+            isBelowExpanded: computed(() => breakpointSignal() !== 'expanded'),
           },
         },
         { provide: AppStateManager, useValue: appStateStub },

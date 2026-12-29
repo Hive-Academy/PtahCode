@@ -1,4 +1,7 @@
-import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
+import {
+  CONNECTION_DISPLAY_NAMES,
+  connectionDisplayName,
+} from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -12,6 +15,7 @@ import {
 } from '@angular/core';
 import { Boxes, Eye, EyeOff, LucideAngularModule, X } from 'lucide-angular';
 import {
+  VSCodeService,
   AppStateManager,
   ProvidersSettingsStateService,
   type ProvidersConnection,
@@ -115,6 +119,12 @@ export class AddCliInstanceModalComponent {
   protected readonly EyeOffIcon = EyeOff;
   protected readonly focusRing = FOCUS;
   protected readonly duplicateMessage = DUPLICATE_NAME;
+  private readonly vscode = inject(VSCodeService);
+  protected readonly canManage = computed(() =>
+    this.vscode.isAvailableRemotely(
+      this.editing() ? 'ptahCli:update' : 'ptahCli:create',
+    ),
+  );
   protected readonly state = inject(ProvidersSettingsStateService);
   private readonly appState = inject(AppStateManager);
   private readonly feedback = inject(SettingsSaveFeedbackService);
@@ -150,7 +160,8 @@ export class AddCliInstanceModalComponent {
       .filter((connection) => !EXCLUDED_PROVIDERS.has(connection.id))
       .map((connection) => ({
         id: connection.id,
-        label: connectionDisplayName(connection.id) ??
+        label:
+          connectionDisplayName(connection.id) ??
           `${connection.name} · ${MODALITY[connection.authMode] ?? connection.authMode}`,
       })),
   );
@@ -161,7 +172,10 @@ export class AddCliInstanceModalComponent {
     const target = this.editing();
     if (target && this.unsupportedProvider()) return true;
     if (!target || this.state.connections().status !== 'ready') return false;
-    const id = target.providerId === ANTHROPIC_API_LANE_ENTRY.id ? 'anthropic' : target.providerId;
+    const id =
+      target.providerId === ANTHROPIC_API_LANE_ENTRY.id
+        ? 'anthropic'
+        : target.providerId;
     return !this.providerOptions().some((option) => option.id === id);
   });
   protected readonly provider = computed<ProvidersConnection | null>(() => {
@@ -258,6 +272,7 @@ export class AddCliInstanceModalComponent {
   });
 
   protected readonly canSubmit = computed(() => {
+    if (!this.canManage()) return false;
     if (
       this.busy() ||
       this.unsupportedProvider() ||
@@ -270,7 +285,10 @@ export class AddCliInstanceModalComponent {
     if (target)
       return this.name().trim() !== target.name || !!this.key().trim();
     const provider = this.provider();
-    if (!provider || !this.providerOptions().some((option) => option.id === provider.id))
+    if (
+      !provider ||
+      !this.providerOptions().some((option) => option.id === provider.id)
+    )
       return false;
     if (
       provider.id === 'anthropic' &&
@@ -314,9 +332,11 @@ export class AddCliInstanceModalComponent {
 
   protected connectProvider(): void {
     this.requestClose();
-    this.appState.requestSettingsTab({ tab: 'providers', section: 'more-providers' });
+    this.appState.requestSettingsTab({
+      tab: 'providers',
+      section: 'more-providers',
+    });
   }
-
 
   /** Esc, the backdrop, Cancel and ✕: closes even mid-save (the write continues and the page toast reports it). */
   protected requestClose(): void {
