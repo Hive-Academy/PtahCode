@@ -56,8 +56,8 @@ given every clip passes; one host request (`voice:getProviderConfig`) per clip a
 
 | Phase | Task | Branch / PR | State |
 |---|---|---|---|
-| PR 1a: turn end by class, consent retry, preset (release) | TASK_2026_2687_edc7 | feat/voice-turn-end (from #2195 head 5aa33e7bf4) | in progress |
-| PR 2: G22 answer first, then delegate | TASK_2026_2688_0938 | feat/voice-two-way | in progress |
+| PR 1a: turn end by class, consent retry, preset, D52 cloud snapshots, the two #2195 follow-ups (release) | TASK_2026_2687_edc7 | feat/voice-turn-end (#2195 head ac1ce5640e merged in) | reviewed and verified locally; waits for the parent's scan before the first push |
+| PR 2: G22 answer first, then delegate | TASK_2026_2688_0938 | feat/voice-two-way | reviewed and verified locally; waits for the parent's scan before the first push |
 | PR 1b: streaming speech, follow-up audio, short words | — | — | planned |
 | PR 3: G23 mic modes in the main chat | — | — | planned |
 

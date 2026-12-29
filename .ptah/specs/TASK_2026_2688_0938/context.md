@@ -51,4 +51,13 @@ approved G22 as "always on in the Command Center, a switch in chat".
 - Checks: `npm run verify -- --related` (5 targets) and `-t lint,typecheck` (12 targets) for
   agent-sdk, rpc-handlers, chat-state, chat-types, chat and shared passed;
   `typecheck-templates` for the webview passed.
-- Pending: the Electron visual check of the switch (both themes, narrow width).
+- Fix runs 2 and 3 (c9e6cf3f4f): a new chat records its starting provider, so the switch stays
+  off for a non-SDK chat after its first send; an unbound tab always takes the provider of the
+  new start and a failed start restores the previous value; a resume reply keeps an unsent
+  toggle. Re-review APPROVE (one non-blocking test note). Accepted, noted in the PR: a new Pi
+  tab hides the effort control until stats report `piSetEffort`, like a resumed Pi tab.
+- Visual check (Electron, both themes, wide and 380 px): the switch sits after the approval
+  chip. At 380 px its label wrapped the toolbar; b5798f63fc folds it with the other composer
+  labels (`ptah-composer-label`), and the composer keeps its height.
+- Checks on the head: `--related` and `-t lint,typecheck` for chat and chat-state passed;
+  `typecheck-templates` for the webview passed.
