@@ -2,26 +2,49 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   afterNextRender,
+  afterRenderEffect,
   computed,
   effect,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
-  ElementRef,
 } from '@angular/core';
-import type { MemoryGraphEdgeWire } from '@ptah-extension/shared';
-import { PtahAlertComponent, PtahButtonDirective } from '@ptah-extension/ui';
+import type {
+  MemoryGraphEdgeKind,
+  MemoryGraphEdgeWire,
+} from '@ptah-extension/shared';
 import {
-  nearestInDirection,
+  PtahAlertComponent,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
+import { LucideAngularModule, Maximize2, Minus, Plus } from 'lucide-angular';
+import {
+  nextInDirectionOrSubject,
+  nextInSubjectOrder,
   nextLinked,
+  orderNodesBySubject,
   type GraphDirection,
 } from './model/keyboard-nav';
-import type { GraphModel, GraphViewOptions } from './model/graph.types';
-import type { GraphRendererPort } from './renderer/graph-renderer.port';
+import type {
+  GraphModel,
+  GraphViewOptions,
+  RenderNode,
+} from './model/graph.types';
+import type {
+  GraphFocusOptions,
+  GraphRendererPort,
+} from './renderer/graph-renderer.port';
 import { GRAPH_RENDERER_FACTORY } from './renderer/graph-renderer.token';
+import { DEFAULT_EDGE_COLORS } from './graph-palette';
+import {
+  GRAPH_CANVAS_HOST_STYLE,
+  clampToPane,
+} from './memory-graph-view.helpers';
 import {
   GraphLegendComponent,
   type GraphLegendColor,
@@ -32,6 +55,15 @@ import {
   type MinimapViewport,
 } from './graph-minimap.component';
 
+/** Vertical distance (px) from the hovered node center to the tooltip top. */
+const TOOLTIP_OFFSET_Y = 18;
+/** Docked inspector width cap, as in `.graph-inspector` (GRAPH_VIEW_STYLES). */
+const INSPECTOR_WIDTH_REM = 20;
+
+function capitalizeWord(value: string): string {
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
+}
+
 @Component({
   selector: 'ptah-memory-graph-canvas',
   standalone: true,
@@ -40,7 +72,8 @@ import {
     GraphLegendComponent,
     GraphMinimapComponent,
     PtahAlertComponent,
-    PtahButtonDirective,
+    PtahIconButtonDirective,
+    LucideAngularModule,
   ],
   host: {
     role: 'application',
@@ -51,11 +84,12 @@ import {
     '(keydown)': 'onKeydown($event)',
   },
   template: `
-    <div #rendererHost class="absolute inset-0"></div>
+    <div #rendererHost class="absolute inset-0 z-0"></div>
     <p id="memory-graph-keyboard-help" class="sr-only">
-      Use arrow keys to move between memories, Enter to select, Shift Enter to
-      add, brackets for linked memories, Escape to clear, plus or minus to zoom,
-      and zero to fit. Tab moves out of the graph.
+      Use arrow keys to move between memories, N or Shift N to step through all
+      memories, Enter to select, Shift Enter to add, brackets for linked
+      memories, Escape to clear, plus or minus to zoom, and zero to fit. Tab
+      moves out of the graph.
     </p>
     <div
       data-testid="memory-graph-live"
@@ -66,78 +100,125 @@ import {
       {{ announcement() }}
     </div>
     @if (error()) {
-      <ptah-alert tone="error" live="assertive" class="absolute left-2 top-2">{{
+      <ptah-alert tone="error" live="assertive" class="absolute left-3 top-3">{{
         error()
       }}</ptah-alert>
     }
-    <div class="absolute bottom-2 left-2 flex flex-col gap-1">
-      <button
-        type="button"
-        ptahButton
-        variant="secondary"
-        size="sm"
-        aria-label="Zoom in"
-        (click)="zoom(1)"
+    @if (hoveredInfo(); as info) {
+      <div
+        #tooltip
+        data-testid="memory-graph-tooltip"
+        aria-hidden="true"
+        class="pointer-events-none absolute z-[8] max-w-xs truncate rounded-md border border-surface-border-strong bg-surface-3 px-2 py-1 text-sm text-base-content shadow-sm"
+        [style.left.px]="tooltipPosition()?.x"
+        [style.top.px]="tooltipPosition()?.y"
       >
-        +
-      </button>
-      <button
-        type="button"
-        ptahButton
-        variant="secondary"
-        size="sm"
-        aria-label="Zoom out"
-        (click)="zoom(-1)"
+        {{ info.label }}
+      </div>
+    }
+    @if (showLegend()) {
+      <div
+        class="absolute bottom-3 left-3 z-[5]"
+        [style.max-width]="legendMaxWidth()"
       >
-        −
-      </button>
-      <button
-        type="button"
-        ptahButton
-        variant="secondary"
-        size="sm"
-        aria-label="Fit graph"
-        (click)="fit()"
-      >
-        Fit
-      </button>
-    </div>
-    <div class="absolute right-2 top-2">
-      <ptah-graph-legend [colorBy]="colorMode()" [colors]="legendColors()" />
-    </div>
+        <ptah-graph-legend
+          [colorBy]="colorMode()"
+          [colors]="legendColors()"
+          [edgeColors]="edgeColors()"
+        />
+      </div>
+    }
     @if (showMinimap()) {
-      <div class="absolute bottom-2 right-2">
+      <div
+        class="absolute bottom-3 z-[5]"
+        [style.right]="inspectorOpen() ? 'calc(20rem + 4rem)' : '4rem'"
+      >
         <ptah-graph-minimap
           [positions]="minimapPositions()"
           [viewport]="minimapViewport()"
         />
       </div>
     }
+    <div
+      role="group"
+      aria-label="Zoom"
+      class="absolute bottom-3 z-[5] flex flex-col gap-1 rounded-lg border border-surface-border bg-surface-2 p-1 shadow-sm"
+      [style.right]="inspectorOpen() ? 'calc(20rem + 0.75rem)' : '0.75rem'"
+    >
+      <button
+        type="button"
+        ptahIconButton
+        variant="ghost"
+        size="sm"
+        label="Zoom in"
+        (click)="zoom(1)"
+      >
+        <lucide-angular [img]="PlusIcon" class="size-4" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        ptahIconButton
+        variant="ghost"
+        size="sm"
+        label="Zoom out"
+        (click)="zoom(-1)"
+      >
+        <lucide-angular [img]="MinusIcon" class="size-4" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        ptahIconButton
+        variant="ghost"
+        size="sm"
+        label="Fit graph"
+        (click)="fit()"
+      >
+        <lucide-angular [img]="FitIcon" class="size-4" aria-hidden="true" />
+      </button>
+    </div>
   `,
-  styles: [
-    ':host { display: block; position: relative; min-height: 20rem; outline-offset: 2px; }',
-  ],
+  styles: [GRAPH_CANVAS_HOST_STYLE],
 })
 export class MemoryGraphCanvasComponent {
-  readonly model = input.required<GraphModel>();
-  readonly selectedIds = input<readonly string[]>([]);
-  readonly highlightIds = input<ReadonlySet<string> | null>(null);
-  readonly frozen = input(false);
-  readonly showLabels = input(false);
-  readonly edges = input<readonly MemoryGraphEdgeWire[]>([]);
-  readonly showMinimap = input(true);
-  readonly colorBy = input<GraphViewOptions['colorBy']>('kind');
-  readonly nodeSelect = output<{ id: string; additive: boolean }>();
-  readonly selectionClear = output<void>();
-  readonly rendererError = output<string>();
+  public readonly model = input.required<GraphModel>();
+  public readonly selectedIds = input<readonly string[]>([]);
+  public readonly highlightIds = input<ReadonlySet<string> | null>(null);
+  public readonly frozen = input(false);
+  public readonly showLabels = input(false);
+  public readonly edges = input<readonly MemoryGraphEdgeWire[]>([]);
+  public readonly showMinimap = input(true);
+  public readonly showLegend = input(true);
+  public readonly inspectorOpen = input(false);
+  public readonly colorBy = input<GraphViewOptions['colorBy']>('kind');
+  public readonly mode = input<GraphViewOptions['mode']>('nodes');
+  public readonly edgeColors =
+    input<Readonly<Record<MemoryGraphEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
+  public readonly nodeSelect = output<{ id: string; additive: boolean }>();
+  public readonly nodeEnter = output<string>();
+  public readonly selectionClear = output<void>();
+  public readonly rendererError = output<string>();
+
+  protected readonly PlusIcon = Plus;
+  protected readonly MinusIcon = Minus;
+  protected readonly FitIcon = Maximize2;
+
   private readonly rendererFactory = inject(GRAPH_RENDERER_FACTORY);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly selfElement = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly hostElement =
     viewChild.required<ElementRef<HTMLDivElement>>('rendererHost');
+  private readonly tooltipElement =
+    viewChild<ElementRef<HTMLElement>>('tooltip');
   private readonly port = signal<GraphRendererPort | null>(null);
   private destroyed = false;
+  private layoutRunning = false;
   private readonly unsubs: Array<() => void> = [];
   private readonly focusedId = signal<string | null>(null);
+  private readonly hovered = signal<{
+    id: string;
+    x?: number;
+    y?: number;
+  } | null>(null);
   private linkedIndex = 0;
   protected readonly error = signal<string | null>(null);
   protected readonly announcement = signal('');
@@ -148,6 +229,41 @@ export class MemoryGraphCanvasComponent {
       `Memory graph, ${this.model().nodes.length} memories, ${this.model().edges.length} links`,
   );
   protected readonly colorMode = computed(() => this.colorBy());
+  protected readonly hoveredInfo = computed(() => {
+    const hover = this.hovered();
+    if (!hover) return null;
+    const node = this.model().nodes.find((item) => item.id === hover.id);
+    if (!node) return null;
+    const subject = node.wire.subject || 'Untitled memory';
+    const base = `${subject} — ${capitalizeWord(node.wire.kind)} · ${capitalizeWord(node.wire.tier)}`;
+    const group = this.activeGroupLabel(node);
+    const label = group ? `${base} · ${group}` : base;
+    // Below the node: the canvas draws the hovered node's own label to its
+    // right, so the tooltip must not cover it.
+    return {
+      label,
+      x: Math.round((hover.x ?? 12) + 12),
+      y: Math.round((hover.y ?? 0) + TOOLTIP_OFFSET_Y),
+    };
+  });
+  /** Tooltip and pane sizes, measured after the tooltip renders. */
+  private readonly tooltipBounds = signal({
+    size: { width: 0, height: 0 },
+    pane: { width: Infinity, height: Infinity },
+  });
+  protected readonly tooltipPosition = computed(() => {
+    const info = this.hoveredInfo();
+    if (!info) return null;
+    const { size, pane } = this.tooltipBounds();
+    return clampToPane(info, size, pane);
+  });
+  protected readonly legendMaxWidth = computed(() => {
+    if (this.showMinimap() && this.inspectorOpen())
+      return 'calc(100% - 35.75rem)';
+    if (this.inspectorOpen()) return 'calc(100% - 25.25rem)';
+    if (this.showMinimap()) return 'calc(100% - 15.75rem)';
+    return 'calc(100% - 5.25rem)';
+  });
   protected readonly legendColors = computed<readonly GraphLegendColor[]>(
     () => {
       const colors = new Map<string, string>();
@@ -165,13 +281,56 @@ export class MemoryGraphCanvasComponent {
       return [...colors].map(([label, color]) => ({ label, color }));
     },
   );
+  private readonly orderedNodeIds = computed(() =>
+    orderNodesBySubject(
+      this.model().nodes.map((node) => ({
+        id: node.id,
+        subject: node.wire.subject,
+      })),
+    ),
+  );
 
-  constructor() {
+  public constructor() {
     afterNextRender(() => {
       void this.mount();
     });
+    afterRenderEffect({
+      read: () => {
+        const tooltip = this.tooltipElement()?.nativeElement;
+        if (!this.hoveredInfo() || !tooltip) return;
+        const pane = this.selfElement.nativeElement;
+        const next = {
+          size: { width: tooltip.offsetWidth, height: tooltip.offsetHeight },
+          pane: { width: pane.clientWidth, height: pane.clientHeight },
+        };
+        const prev = this.tooltipBounds();
+        // Same measurement: write nothing, or every hover move renders twice.
+        if (
+          prev.size.width === next.size.width &&
+          prev.size.height === next.size.height &&
+          prev.pane.width === next.pane.width &&
+          prev.pane.height === next.pane.height
+        ) {
+          return;
+        }
+        this.tooltipBounds.set(next);
+      },
+    });
     effect(() => {
-      this.port()?.setModel(this.model());
+      const renderer = this.port();
+      const model = this.model();
+      if (!renderer) return;
+      untracked(() => renderer.setModel(model));
+    });
+    effect(() => {
+      const renderer = this.port();
+      this.model();
+      if (this.showMinimap() && renderer) {
+        untracked(() => {
+          this.refreshMinimapPositions();
+          this.refreshMinimapViewport();
+        });
+      }
     });
     effect(() => {
       const nodes = this.model().nodes;
@@ -182,16 +341,24 @@ export class MemoryGraphCanvasComponent {
       }
     });
     effect(() => {
-      this.port()?.setSelection(this.selectedIds());
+      const renderer = this.port();
+      const ids = this.selectedIds();
+      if (renderer) untracked(() => renderer.setSelection(ids));
     });
     effect(() => {
-      this.port()?.setHighlight(this.highlightIds());
+      const renderer = this.port();
+      const ids = this.highlightIds();
+      if (renderer) untracked(() => renderer.setHighlight(ids));
     });
     effect(() => {
-      this.port()?.setFrozen(this.frozen());
+      const renderer = this.port();
+      const frozen = this.frozen();
+      if (renderer) untracked(() => renderer.setFrozen(frozen));
     });
     effect(() => {
-      this.port()?.setLabelsVisible(this.showLabels());
+      const renderer = this.port();
+      const showLabels = this.showLabels();
+      if (renderer) untracked(() => renderer.setLabelsVisible(showLabels));
     });
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
@@ -205,11 +372,40 @@ export class MemoryGraphCanvasComponent {
   }
   public fit(): void {
     this.port()?.fit();
-    this.refreshMinimap();
+    this.refreshMinimapViewport();
+  }
+  /**
+   * @param inspectorOpen whether the docked inspector covers the canvas. The
+   * view passes it when it pans right after a selection, before change
+   * detection has updated the `inspectorOpen` input.
+   */
+  public panToNode(id: string, inspectorOpen = this.inspectorOpen()): void {
+    this.port()?.focus(id, this.focusOptions(inspectorOpen));
+  }
+  public focusCanvas(nodeId?: string): void {
+    this.selfElement.nativeElement.focus({ preventScroll: true });
+    if (nodeId && this.model().nodes.some((node) => node.id === nodeId)) {
+      this.focusedId.set(nodeId);
+      this.port()?.focus(nodeId, this.focusOptions());
+    }
+  }
+
+  /**
+   * Width of the docked inspector, which overlays the canvas at
+   * min(20rem, 85%) (see `.graph-inspector` in GRAPH_VIEW_STYLES).
+   */
+  private focusOptions(
+    inspectorOpen = this.inspectorOpen(),
+  ): GraphFocusOptions {
+    if (!inspectorOpen) return {};
+    const width = this.selfElement.nativeElement.clientWidth;
+    const rem =
+      parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    return { rightInset: Math.min(INSPECTOR_WIDTH_REM * rem, width * 0.85) };
   }
   protected zoom(delta: 1 | -1): void {
     this.port()?.zoom(delta);
-    this.refreshMinimap();
+    this.refreshMinimapViewport();
   }
 
   private async mount(): Promise<void> {
@@ -240,17 +436,32 @@ export class MemoryGraphCanvasComponent {
         ),
       );
       this.unsubs.push(
+        renderer.on('nodeHover', ({ id, x, y }) =>
+          this.hovered.set(id ? { id, x, y } : null),
+        ),
+      );
+      this.unsubs.push(
         renderer.on('stageClick', () => this.selectionClear.emit()),
       );
       this.unsubs.push(
-        renderer.on('viewportChange', () => this.refreshMinimap()),
+        renderer.on('viewportChange', () => {
+          if (this.layoutRunning) this.refreshMinimapPositions();
+          this.refreshMinimapViewport();
+        }),
       );
-      this.unsubs.push(renderer.on('layoutState', () => this.refreshMinimap()));
+      this.unsubs.push(
+        renderer.on('layoutState', ({ running }) => {
+          this.layoutRunning = running;
+          this.refreshMinimapPositions();
+          this.refreshMinimapViewport();
+        }),
+      );
       this.port.set(renderer);
       this.announcement.set(
         `Graph loaded, ${this.model().nodes.length} memories`,
       );
-      this.refreshMinimap();
+      this.refreshMinimapPositions();
+      this.refreshMinimapViewport();
     } catch (error) {
       renderer.destroy();
       const message = 'Memory graph could not be displayed.';
@@ -259,12 +470,19 @@ export class MemoryGraphCanvasComponent {
     }
   }
 
-  private refreshMinimap(): void {
+  private refreshMinimapPositions(): void {
     const renderer = this.port();
-    if (!renderer) return;
-    this.minimapPositions.set(
-      [...renderer.positions()].map(([id, point]) => ({ id, ...point })),
-    );
+    if (!renderer || !this.showMinimap()) return;
+    // One pass, one object per node: this runs on every layout progress event.
+    const points: MinimapPoint[] = [];
+    for (const [id, point] of renderer.positions())
+      points.push({ id, x: point.x, y: point.y });
+    this.minimapPositions.set(points);
+  }
+
+  private refreshMinimapViewport(): void {
+    const renderer = this.port();
+    if (!renderer || !this.showMinimap()) return;
     this.minimapViewport.set(renderer.viewport());
   }
 
@@ -290,20 +508,32 @@ export class MemoryGraphCanvasComponent {
         ...point,
       }));
       const origin = this.focusedId();
+      const ordered = this.orderedNodeIds();
       if (!origin) {
-        const first = this.model().nodes[0]?.id;
+        const first = ordered[0] ?? this.model().nodes[0]?.id;
         if (first) this.focusNode(first);
       } else {
-        const next = nearestInDirection(
+        const next = nextInDirectionOrSubject(
           positions,
+          ordered,
           origin,
           directions[event.key],
         );
         if (next) this.focusNode(next);
       }
+    } else if (event.key === 'n' || event.key === 'N') {
+      const next = nextInSubjectOrder(
+        this.orderedNodeIds(),
+        this.focusedId(),
+        event.shiftKey ? -1 : 1,
+      );
+      if (next) this.focusNode(next);
     } else if (event.key === 'Enter') {
       const id = this.focusedId();
-      if (id) this.nodeSelect.emit({ id, additive: event.shiftKey });
+      if (id) {
+        this.nodeSelect.emit({ id, additive: event.shiftKey });
+        if (!event.shiftKey) this.nodeEnter.emit(id);
+      }
     } else if (event.key === '[' || event.key === ']') {
       const origin = this.focusedId() ?? this.model().nodes[0]?.id;
       if (origin) {
@@ -314,8 +544,11 @@ export class MemoryGraphCanvasComponent {
         );
         if (next) this.focusNode(next, true);
       }
-    } else if (event.key === 'Escape') this.selectionClear.emit();
-    else if (event.key === '+' || event.key === '=') this.zoom(1);
+    } else if (event.key === 'Escape') {
+      if (this.selectedIds().length === 0) return;
+      this.selectionClear.emit();
+      event.stopPropagation();
+    } else if (event.key === '+' || event.key === '=') this.zoom(1);
     else if (event.key === '-') this.zoom(-1);
     else if (event.key === '0') this.fit();
     else return;
@@ -325,15 +558,25 @@ export class MemoryGraphCanvasComponent {
   private focusNode(id: string, preserveLinkedIndex = false): void {
     if (!preserveLinkedIndex && id !== this.focusedId()) this.linkedIndex = 0;
     this.focusedId.set(id);
-    this.port()?.focus(id);
+    this.port()?.focus(id, this.focusOptions());
     const node = this.model().nodes.find((item) => item.id === id);
     if (!node) return;
     const count = this.model().edges.filter(
       (edge) => edge.source === id || edge.target === id,
     ).length;
-    this.announcement.set(
-      `${node.wire.subject || 'Untitled'}, ${node.wire.kind}, ${node.wire.tier}, ${count} links`,
-    );
+    const base = `${node.wire.subject || 'Untitled'}, ${node.wire.kind}, ${node.wire.tier}, ${count} links`;
+    const group = this.activeGroupLabel(node);
+    this.announcement.set(group ? `${base}, ${group}` : base);
+  }
+
+  private activeGroupLabel(node: RenderNode): string | null {
+    if (this.colorBy() === 'session') {
+      return `Session: ${node.wire.sessionId ?? 'No session'}`;
+    }
+    if (this.colorBy() === 'cluster' || this.mode() === 'clusters') {
+      return `Cluster: ${node.cluster}`;
+    }
+    return null;
   }
 
   private errorDetail(message: string, error: unknown): string {
