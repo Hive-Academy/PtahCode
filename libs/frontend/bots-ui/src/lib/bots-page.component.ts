@@ -332,6 +332,10 @@ export class BotsPageComponent {
   private readonly query = this.route
     ? toSignal(this.route.queryParamMap)
     : null;
+  /** A link taken from the query that waits until the page is free. */
+  private readonly pendingLink = signal<{ id: string; talk: boolean } | null>(
+    null,
+  );
   protected readonly search = signal('');
   protected readonly scope = signal('all');
   protected readonly createScope = signal('');
@@ -473,7 +477,15 @@ export class BotsPageComponent {
       // The first list answer also says whether bots can run here.
       if (!botId || this.store.list() === null || this.busy()) return;
       const talk = query?.get('mode') === 'talk';
-      untracked(() => void this.openLinkedBot(botId, talk));
+      untracked(() => void this.takeLink(botId, talk));
+    });
+    effect(() => {
+      const link = this.pendingLink();
+      if (!link || this.store.list() === null || this.busy()) return;
+      untracked(() => {
+        this.pendingLink.set(null);
+        void this.openLinkedBot(link);
+      });
     });
   }
   protected reload(): void {
@@ -604,16 +616,35 @@ export class BotsPageComponent {
     }
   }
   /** Handles a deep link once: the query goes away before the bot opens. */
-  private async openLinkedBot(id: string, talk: boolean): Promise<void> {
+  private async takeLink(id: string, talk: boolean): Promise<void> {
     await this.router.navigate([], {
       relativeTo: this.route,
       queryParams: {},
       replaceUrl: true,
     });
-    if (this.destroyRef.destroyed) return;
-    await (talk && this.store.canTalk()
-      ? this.talkToBot(id)
-      : this.selectBot(id));
+    if (!this.destroyRef.destroyed) this.pendingLink.set({ id, talk });
+  }
+  private async openLinkedBot(link: {
+    id: string;
+    talk: boolean;
+  }): Promise<void> {
+    const known = () =>
+      this.store.summaries().some((bot) => bot.id === link.id);
+    if (!known()) {
+      // The bot can be newer than the list on this page.
+      await this.store.refresh();
+      if (this.destroyRef.destroyed) return;
+      if (known() || this.store.list() === null) {
+        // The page can be busy again, so wait once more; a newer link wins.
+        this.pendingLink.update((newer) => newer ?? link);
+      } else if (!this.store.listError()) {
+        this.workspaceNotice.set('The linked bot is not in this list.');
+      }
+      return;
+    }
+    await (link.talk && this.store.canTalk()
+      ? this.talkToBot(link.id)
+      : this.selectBot(link.id));
   }
   private conversationHasActiveWork(): boolean {
     return conversationHasActiveWork(

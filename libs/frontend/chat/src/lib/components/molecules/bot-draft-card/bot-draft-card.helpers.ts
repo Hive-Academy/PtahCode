@@ -428,8 +428,58 @@ export interface CardBlocker {
     | 'tools'
     | 'edit'
     | 'instructions'
-    | 'details';
+    | 'details'
+    | 'revision'
+    | 'catalog';
   readonly message: string;
+}
+
+/** The renderer gave up waiting; the host may still finish the request. */
+export function isRpcTimeout(error: string | undefined): boolean {
+  return error?.startsWith('RPC timeout') ?? false;
+}
+
+/**
+ * Host errors that make every accept fail. A tool error counts only while the
+ * reviewed definition still names that tool, so an edit can clear it.
+ */
+export function computeDiagnosticBlockers(
+  diagnostics: readonly BotDiagnostic[],
+  tools: BotDraftInput['toolRequirements'],
+  revisionConflict: boolean,
+): readonly CardBlocker[] {
+  const errors = diagnostics.filter((diag) => diag.severity === 'error');
+  const list: CardBlocker[] = [];
+  if (
+    revisionConflict ||
+    errors.some((diag) => diag.code === 'REVISION_CONFLICT')
+  ) {
+    list.push({
+      kind: 'revision',
+      message:
+        'Bot changed after this draft was made. Reject the draft and ask the agent to propose again.',
+    });
+  }
+  if (errors.some((diag) => diag.code === 'CATALOG_UNAVAILABLE')) {
+    list.push({
+      kind: 'catalog',
+      message:
+        'Ptah could not check the skills, tools and model. Select Check again.',
+    });
+  }
+  for (const diag of errors) {
+    if (diag.code !== 'TOOL_UNRESOLVED') continue;
+    const toolId = /^Tool (.+) is unavailable\.?$/s.exec(diag.message)?.[1];
+    if (!toolId) {
+      list.push({ kind: 'tools', message: reveal(diag.message) });
+    } else if (tools.allow.includes(toolId) || tools.deny.includes(toolId)) {
+      list.push({
+        kind: 'tools',
+        message: `Tool ${reveal(toolId)} is unavailable. Select Edit and remove it to continue.`,
+      });
+    }
+  }
+  return list;
 }
 
 export const EMPTY_DRAFT_INPUT: BotDraftInput = {
@@ -519,8 +569,9 @@ export function computeCardBlockers(input: {
   instructionsShownOnce: boolean;
   detailsShownOnce: boolean;
   operation: 'create' | 'update';
+  diagnosticBlockers: readonly CardBlocker[];
 }): readonly CardBlocker[] {
-  const list: CardBlocker[] = [];
+  const list: CardBlocker[] = [...input.diagnosticBlockers];
   if (input.editing) {
     list.push({
       kind: 'edit',

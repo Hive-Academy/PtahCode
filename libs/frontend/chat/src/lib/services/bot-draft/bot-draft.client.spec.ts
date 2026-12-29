@@ -165,7 +165,9 @@ describe('BotDraftClient', () => {
     };
     const result = await client.accept(params);
 
-    expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-accept', params);
+    expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-accept', params, {
+      timeout: 90_000,
+    });
     expect(result.isSuccess()).toBe(true);
     expect(client.draftFor(DRAFT_ID)()?.status).toBe('created');
     expect(client.draftFor(DRAFT_ID)()?.result).toEqual({
@@ -227,19 +229,24 @@ describe('BotDraftClient', () => {
     expect(client.draftFor(DRAFT_ID)()?.draftRevision).toBe(2);
   });
 
-  it('makes one request for a burst of pushes and ignores other messages', async () => {
+  it('shares one follow-up reload between pushes that arrive during a reload', async () => {
     let resolveGet!: (value: unknown) => void;
-    rpcMock.call.mockReturnValue(
-      new Promise((resolve) => {
-        resolveGet = resolve;
-      }),
-    );
+    rpcMock.call
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveGet = resolve;
+        }),
+      )
+      .mockResolvedValue(
+        new RpcResult(true, { draft: sampleDraft({ draftRevision: 2 }) }),
+      );
     const push = {
       type: BOT_DRAFT_CHANGED_MESSAGE,
       payload: { draftId: DRAFT_ID },
     };
 
     client.handleMessage({ type: 'other', payload: { draftId: DRAFT_ID } });
+    client.handleMessage(push);
     client.handleMessage(push);
     client.handleMessage(push);
 
@@ -249,7 +256,28 @@ describe('BotDraftClient', () => {
     });
     resolveGet(new RpcResult(true, { draft: sampleDraft() }));
     await new Promise((resolve) => setTimeout(resolve));
-    expect(client.draftFor(DRAFT_ID)()?.draftRevision).toBe(1);
+    expect(rpcMock.call).toHaveBeenCalledTimes(2);
+    expect(client.draftFor(DRAFT_ID)()?.draftRevision).toBe(2);
+
+    // The queue is empty again: a later push reloads at once.
+    client.handleMessage(push);
+    expect(rpcMock.call).toHaveBeenCalledTimes(3);
+  });
+
+  it('ignores a lower revision but takes a new status of the same revision', async () => {
+    const answer = async (overrides: Partial<BotDraftView>) => {
+      rpcMock.call.mockResolvedValueOnce(
+        new RpcResult(true, { draft: sampleDraft(overrides) }),
+      );
+      await client.get(DRAFT_ID);
+      return client.draftFor(DRAFT_ID)();
+    };
+
+    await answer({ draftRevision: 2 });
+    expect((await answer({ draftRevision: 1 }))?.draftRevision).toBe(2);
+    expect(
+      (await answer({ draftRevision: 2, status: 'expired' }))?.status,
+    ).toBe('expired');
   });
 
   it('turns on the created bot via bots:draft-enable and updates the result', async () => {

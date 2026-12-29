@@ -26,6 +26,9 @@ import {
   type WizardInstallSkillsWithConsentResponse,
 } from '@ptah-extension/shared';
 
+/** The host verifies the catalog and saves the bot, which can pass 30 s. */
+const ACCEPT_TIMEOUT_MS = 90_000;
+
 /**
  * Transport and reactive draft cache for the `bots:draft-*` RPCs and
  * the `bots:draft-changed` host push.
@@ -39,7 +42,8 @@ export class BotDraftClient implements MessageHandler {
   private readonly _drafts = signal<ReadonlyMap<string, BotDraftView>>(
     new Map(),
   );
-  private readonly reloadInFlight = new Map<string, Promise<void>>();
+  /** Drafts being reloaded; `true` means a push asked for one more reload. */
+  private readonly reloads = new Map<string, boolean>();
 
   readonly handledMessageTypes = [BOT_DRAFT_CHANGED_MESSAGE] as const;
 
@@ -89,7 +93,9 @@ export class BotDraftClient implements MessageHandler {
   async accept(
     params: BotDraftAcceptParams,
   ): Promise<RpcResult<BotDraftAcceptResult>> {
-    const result = await this.callDraftRpc('bots:draft-accept', params);
+    const result = await this.rpc.call('bots:draft-accept', params, {
+      timeout: ACCEPT_TIMEOUT_MS,
+    });
     if (result.isSuccess()) {
       this.patchDraft(params.draftId, (existing) => ({
         ...existing,
@@ -193,23 +199,28 @@ export class BotDraftClient implements MessageHandler {
     return installResult;
   }
 
-  private reloadDraft(draftId: string): Promise<void> {
-    const existing = this.reloadInFlight.get(draftId);
-    if (existing) return existing;
-    const task = this.get(draftId)
-      .then(() => undefined)
-      .catch((error: unknown) => {
+  /** Pushes that arrive during a reload share one more reload after it. */
+  private async reloadDraft(draftId: string): Promise<void> {
+    if (this.reloads.has(draftId)) {
+      this.reloads.set(draftId, true);
+      return;
+    }
+    do {
+      this.reloads.set(draftId, false);
+      try {
+        await this.get(draftId);
+      } catch (error: unknown) {
         this.logger.error('BotDraftClient', 'Draft reload failed', error);
-      })
-      .finally(() => {
-        this.reloadInFlight.delete(draftId);
-      });
-    this.reloadInFlight.set(draftId, task);
-    return task;
+      }
+    } while (this.reloads.get(draftId));
+    this.reloads.delete(draftId);
   }
 
+  /** A status change keeps the revision, so only a lower one is stale. */
   private upsertDraft(draft: BotDraftView): void {
     this._drafts.update((prev) => {
+      const cached = prev.get(draft.draftId);
+      if (cached && draft.draftRevision < cached.draftRevision) return prev;
       const next = new Map(prev);
       next.set(draft.draftId, draft);
       return next;

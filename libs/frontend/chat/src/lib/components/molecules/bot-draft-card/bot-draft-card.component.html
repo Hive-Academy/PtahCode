@@ -448,11 +448,11 @@
               />
               <span>
                 <strong
-                  >{{ shownProposed().name }} changed. Review the latest changes
-                  before saving.</strong
+                  >{{ shownProposed().name }} changed. This draft can no longer
+                  be saved.</strong
                 >
-                Someone saved it while this draft waited. Before now shows the
-                latest saved version, and Ptah cleared your confirmations.
+                Someone saved the bot while this draft waited. Reject this draft
+                and ask the agent to propose again.
               </span>
             </p>
           </div>
@@ -1508,6 +1508,17 @@
             >
               Reject
             </button>
+            @if (canRecheck()) {
+              <button
+                ptahButton
+                variant="outline"
+                size="sm"
+                [disabled]="submitting()"
+                (click)="recheckDraft()"
+              >
+                Check again
+              </button>
+            }
             @if (!editing()) {
               <button
                 ptahButton

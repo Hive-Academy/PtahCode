@@ -124,6 +124,7 @@ export class BotDraftCardComponent {
 
   private loadedDraftId: string | null = null;
   private loadedRevision: number | null = null;
+  private loadedStatus: BotDraftView['status'] | null = null;
   private nameDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private nameCheckSequence = 0;
 
@@ -299,8 +300,16 @@ export class BotDraftCardComponent {
       instructionsShownOnce: this.instructionsShownOnce(),
       detailsShownOnce: this.detailsShownOnce(),
       operation: this.operation(),
+      diagnosticBlockers: h.computeDiagnosticBlockers(
+        d.diagnostics,
+        this.workingDefinition().toolRequirements,
+        this.revisionConflict(),
+      ),
     });
   });
+  protected readonly canRecheck = computed(() =>
+    this.blockers().some((blocker) => blocker.kind === 'catalog'),
+  );
 
   protected readonly showNameBox = computed(() => {
     const state = this.nameCheckState();
@@ -337,23 +346,59 @@ export class BotDraftCardComponent {
       if (!id || id === this.loadedDraftId || !this.canAcceptOnHost()) return;
       this.loadedDraftId = id;
       this.loadedRevision = null;
+      this.loadedStatus = null;
       untracked(() => void this.fetchDraft(id));
     });
     effect(() => {
       const d = this.draft();
-      if (!d || this.loadedRevision === d.draftRevision) return;
+      if (!d) return;
+      const previousStatus = this.loadedStatus;
+      this.loadedStatus = d.status;
+      if (this.loadedRevision === d.draftRevision) {
+        if (previousStatus !== d.status)
+          untracked(() => this.onDraftStatusChanged(d));
+        return;
+      }
       const isInitial = this.loadedRevision === null;
       this.loadedRevision = d.draftRevision;
       untracked(() => this.onDraftRevisionLoaded(d, isInitial));
     });
   }
 
-  private onDraftRevisionLoaded(d: BotDraftView, isInitial: boolean): void {
+  /** A renewed draft keeps its revision, but needs the whole review again. */
+  private onDraftStatusChanged(d: BotDraftView): void {
+    if (d.status === 'created' || d.status === 'updated') {
+      this.acceptError.set(null);
+    }
+    if (d.status !== 'pending-review') return;
+    this.resetForReview();
+    this.installedSkillsOverride.set(new Set());
+    if (this.hasUserEdits()) {
+      this.triggerNameCheck(this.workingDefinition().name, true);
+    } else {
+      this.applyStoredNameCheck(d);
+    }
+  }
+
+  private resetForReview(): void {
     this.resetReview();
     this.acceptError.set(null);
     this.desktopControlBlocked.set(false);
     this.revisionConflict.set(false);
     this.actionFeedback.set(null);
+  }
+
+  private applyStoredNameCheck(d: BotDraftView): void {
+    this.nameCheckState.set(
+      d.status === 'pending-review' &&
+        h.hasDuplicateNameDiagnostic(d.diagnostics)
+        ? 'conflict'
+        : 'ok',
+    );
+  }
+
+  private onDraftRevisionLoaded(d: BotDraftView, isInitial: boolean): void {
+    this.resetForReview();
     if (
       !isInitial &&
       (this.hasUserEdits() || this.editing()) &&
@@ -372,12 +417,7 @@ export class BotDraftCardComponent {
       );
     }
     this.installedSkillsOverride.set(new Set());
-    this.nameCheckState.set(
-      d.status === 'pending-review' &&
-        h.hasDuplicateNameDiagnostic(d.diagnostics)
-        ? 'conflict'
-        : 'ok',
-    );
+    this.applyStoredNameCheck(d);
   }
 
   protected async fetchDraft(id: string): Promise<void> {
@@ -385,6 +425,20 @@ export class BotDraftCardComponent {
     const result = await this.client.get(id);
     if (!result.isSuccess()) {
       this.loadError.set(result.error ?? 'Could not load bot draft.');
+    }
+  }
+
+  /** Asks the host to run its draft checks again. */
+  protected async recheckDraft(): Promise<void> {
+    const id = this.draftId();
+    if (!id || this.submitting()) return;
+    this.submitting.set(true);
+    this.acceptError.set(null);
+    const result = await this.client.get(id);
+    this.submitting.set(false);
+    if (!result.isSuccess()) {
+      this.errorTitle.set('Check failed.');
+      this.acceptError.set(result.error ?? 'Could not check the draft.');
     }
   }
 
@@ -693,6 +747,15 @@ export class BotDraftCardComponent {
       },
     });
     const result = await this.client.accept(params);
+    if (h.isRpcTimeout(result.error)) {
+      this.errorTitle.set('Save not confirmed.');
+      this.acceptError.set(
+        'Ptah did not answer in time. The bot may still be saving. This card updates when the save ends.',
+      );
+      await this.client.get(d.draftId);
+      this.submitting.set(false);
+      return;
+    }
     this.submitting.set(false);
     if (result.isSuccess()) return;
     const code = result.errorCode;

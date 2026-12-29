@@ -244,6 +244,52 @@ describe('Bots page Talk to bot integration', () => {
       }
       expect(start).toHaveBeenCalledTimes(1);
     });
+
+    it('keeps a link that meets a busy page and opens it when the page is free', async () => {
+      const { navigate, queryParamMap } = await openWith({});
+      let finishGet!: () => void;
+      get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishGet = () =>
+              resolve(new RpcResult(false, undefined, 'Not available'));
+          }),
+      );
+      // The page gets busy while the query is being cleared.
+      navigate.mockImplementationOnce(async () => {
+        queryParamMap.next(convertToParamMap({}));
+        root
+          .querySelector<HTMLButtonElement>('ptah-bot-list-row button')
+          ?.click();
+        return true;
+      });
+      queryParamMap.next(convertToParamMap({ botId: record.id, mode: 'talk' }));
+      for (let i = 0; i < 4; i++) {
+        fixture.detectChanges();
+        await fixture.whenStable();
+      }
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
+
+      finishGet();
+      for (let i = 0; i < 4; i++) {
+        fixture.detectChanges();
+        await fixture.whenStable();
+      }
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(root.querySelector('ptah-bot-conversation-panel')).not.toBeNull();
+    });
+
+    it('reloads the list once for an unknown bot, then says that it is not there', async () => {
+      await openWith({ botId: '99999999-9999-4999-8999-999999999999' });
+      fixture.detectChanges();
+
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(get).not.toHaveBeenCalled();
+      expect(root.querySelector('p[role="status"]')?.textContent).toContain(
+        'The linked bot is not in this list.',
+      );
+    });
   });
 
   it('CR-5076076353: keeps current view and shows selection error when bots:get fails in talkToBot', async () => {

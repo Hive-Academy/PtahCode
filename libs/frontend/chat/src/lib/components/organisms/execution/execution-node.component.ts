@@ -887,8 +887,15 @@ export class ExecutionNodeComponent {
 
   /** Opens the Bots page at one bot; `talk` opens its conversation. */
   protected openBot(botId: string, talk: boolean): void {
-    void this.injector.get(SurfaceRouterService).navigateToSurface('bots', [], {
-      queryParams: talk ? { botId, mode: 'talk' } : { botId },
-    });
+    void this.injector
+      .get(SurfaceRouterService)
+      .navigateToSurface('bots', [], {
+        queryParams: talk ? { botId, mode: 'talk' } : { botId },
+      })
+      .then((result) => {
+        if (result === 'failed') {
+          this.logger.error('ExecutionNode', 'Could not open the Bots page');
+        }
+      });
   }
 }

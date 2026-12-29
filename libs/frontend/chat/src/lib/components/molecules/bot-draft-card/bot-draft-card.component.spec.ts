@@ -220,6 +220,19 @@ describe('BotDraftCardComponent', () => {
     return match;
   }
 
+  /** Shows the full instructions and the details, as the review needs. */
+  function review(fixture: ComponentFixture<BotDraftCardComponent>): void {
+    buttonByText(fixture, 'Show full text').click();
+    buttonByText(fixture, 'Details').click();
+    fixture.detectChanges();
+  }
+
+  function blockerText(
+    fixture: ComponentFixture<BotDraftCardComponent>,
+  ): string {
+    return el(fixture).querySelector('.bd-blockers')?.textContent ?? '';
+  }
+
   it('renders short default view with no "no hints" text or shield, and agent text inside marked area', async () => {
     const fixture = await mountCard();
     const root = el(fixture);
@@ -389,6 +402,7 @@ describe('BotDraftCardComponent', () => {
     expect(rpcMock.call).not.toHaveBeenCalledWith(
       'bots:draft-accept',
       expect.anything(),
+      expect.anything(),
     );
 
     buttonByText(fixture, 'Create bot').click();
@@ -404,6 +418,7 @@ describe('BotDraftCardComponent', () => {
         instructionsShown: true,
         enableAfterCreate: false,
       }),
+      { timeout: 90_000 },
     );
     expect(el(fixture).textContent).toContain('Created · off');
     expect(el(fixture).textContent).toContain('Turn on and talk');
@@ -731,8 +746,151 @@ describe('BotDraftCardComponent', () => {
     fixture.detectChanges();
 
     expect(root.textContent).toContain(
-      'Release Scribe changed. Review the latest changes before saving.',
+      'Release Scribe changed. This draft can no longer be saved.',
     );
+    expect(blockerText(fixture)).toContain(
+      'Reject the draft and ask the agent to propose again.',
+    );
+    expect(buttonByText(fixture, 'Save changes').disabled).toBe(true);
+  });
+
+  it.each([
+    ['REVISION_CONFLICT', 'Conflict.', 'ask the agent to propose again'],
+    ['CATALOG_UNAVAILABLE', 'Bot catalog is unavailable.', 'Check again'],
+    [
+      'TOOL_UNRESOLVED',
+      'Tool Grep is unavailable.',
+      'Tool Grep is unavailable',
+    ],
+  ])(
+    'blocks Create on an error-level %s and not on a warning',
+    async (code, message, expected) => {
+      let fixture = await mountCard(
+        makeDraft({ diagnostics: [{ code, message, severity: 'error' }] }),
+      );
+      review(fixture);
+      expect(blockerText(fixture)).toContain(expected);
+      expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+      TestBed.resetTestingModule();
+
+      fixture = await mountCard(
+        makeDraft({ diagnostics: [{ code, message, severity: 'warning' }] }),
+      );
+      review(fixture);
+      expect(blockerText(fixture)).toBe('');
+      expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+    },
+  );
+
+  it('clears the tool blocker when an edit removes the tool', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        diagnostics: [
+          {
+            code: 'TOOL_UNRESOLVED',
+            message: 'Tool Grep is unavailable.',
+            severity: 'error',
+          },
+        ],
+      }),
+    );
+    review(fixture);
+    buttonByText(fixture, 'Edit').click();
+    fixture.detectChanges();
+    const allow = Array.from(
+      el(fixture).querySelectorAll<HTMLTextAreaElement>('textarea'),
+    ).find((area) => area.value === 'Read\nGrep');
+    if (!allow) throw new Error('Missing allowed tools field');
+    allow.value = 'Read';
+    allow.dispatchEvent(new Event('input'));
+    buttonByText(fixture, 'Save draft edits').click();
+    fixture.detectChanges();
+
+    expect(blockerText(fixture)).not.toContain('Tool Grep');
+  });
+
+  it('checks the draft again when the catalog was unavailable', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        diagnostics: [
+          {
+            code: 'CATALOG_UNAVAILABLE',
+            message: 'Bot catalog is unavailable.',
+            severity: 'error',
+          },
+        ],
+      }),
+    );
+    review(fixture);
+    currentDraft = makeDraft();
+    buttonByText(fixture, 'Check again').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+  });
+
+  it('says that the save may still run on an accept timeout and shows the real state', async () => {
+    const fixture = await mountCard();
+    review(fixture);
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'RPC timeout: bots:draft-accept'),
+    );
+    buttonByText(fixture, 'Create bot').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(el(fixture).textContent).toContain('The bot may still be saving.');
+    expect(el(fixture).textContent).not.toContain('Create failed.');
+    expect(rpcMock.call).toHaveBeenLastCalledWith('bots:draft-get', {
+      draftId: DRAFT_ID,
+    });
+
+    // The save ends later: the push replaces the message with the result.
+    currentDraft = makeDraft({
+      status: 'created',
+      result: { botId: BOT_ID, revision: 1, enabled: false },
+    });
+    TestBed.inject(BotDraftClient).handleMessage({
+      type: 'bots:draft-changed',
+      payload: { draftId: DRAFT_ID },
+    });
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('Created · off');
+    expect(el(fixture).textContent).not.toContain('may still be saving');
+  });
+
+  it('asks for the whole review again when a renewed draft keeps its revision', async () => {
+    const fixture = await mountCard();
+    review(fixture);
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+
+    const client = TestBed.inject(BotDraftClient);
+    currentDraft = makeDraft({ status: 'expired' });
+    await client.get(DRAFT_ID);
+    fixture.detectChanges();
+
+    const renewed = makeDraft({
+      diagnostics: [
+        {
+          code: 'DUPLICATE_NAME',
+          field: 'name',
+          severity: 'error',
+          message: 'A bot with this name already exists.',
+        },
+      ],
+    });
+    rpcMock.call.mockResolvedValueOnce(new RpcResult(true, { draft: renewed }));
+    buttonByText(fixture, 'Review again').click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const blockers = blockerText(fixture);
+    expect(blockers).toContain('Name in use.');
+    expect(blockers).toContain('Instructions: click Show full text');
+    expect(blockers).toContain('Details: click Details');
+    expect(el(fixture).textContent).not.toContain('has a new version');
   });
 
   it('renders all chat-card-states: created on, updated, execution unavailable, rejected, expired + renew, superseded, create failed + retry, remote client, desktop control, and agent-edited conflict', async () => {
@@ -976,6 +1134,7 @@ describe('BotDraftCardComponent', () => {
     expect(rpcMock.call).toHaveBeenCalledWith(
       'bots:draft-accept',
       expect.objectContaining({ enableAfterCreate: true }),
+      { timeout: 90_000 },
     );
     expect(el(fixture).textContent).toContain('Created · on');
   });
