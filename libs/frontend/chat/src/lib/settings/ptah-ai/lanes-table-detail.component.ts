@@ -11,6 +11,7 @@ import {
   viewChildren,
   ViewEncapsulation,
 } from '@angular/core';
+import { VSCodeService } from '@ptah-extension/core';
 import type { CliType } from '@ptah-extension/shared';
 import {
   NativePopoverComponent,
@@ -91,6 +92,7 @@ const NATIVE_CLAMP_CHARS = 72;
   templateUrl: './lanes-table-detail.component.html',
 })
 export class LanesTableDetailComponent {
+  protected readonly vscode = inject(VSCodeService);
   protected readonly icons = {
     provider: Bot,
     account: LogIn,

@@ -60,8 +60,11 @@
           size="sm"
           type="button"
           [class]="cellClass"
-          [attr.aria-disabled]="busy() ? 'true' : null"
-          [attr.aria-label]="row().name + ': ' + row().cellLabel + '. Change'"
+          [disabled]="disabled()"
+          [attr.aria-disabled]="busy() || disabled() ? 'true' : null"
+          [attr.aria-label]="
+            row().name + ': ' + row().cellLabel + (disabled() ? '' : '. Change')
+          "
           [attr.aria-expanded]="editing()"
           [title]="row().cellLabel"
           aria-haspopup="dialog"
@@ -294,7 +297,7 @@
                   (remove)="removeKey()"
                 />
               }
-              @if (usesSystemOne()) {
+              @if (usesSystemOne() && !disabled()) {
                 <ptah-decision-model-timeout-field [disabled]="disabled()" />
               }
             </div>

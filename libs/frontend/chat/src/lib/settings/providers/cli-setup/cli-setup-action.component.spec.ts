@@ -46,7 +46,11 @@ describe('CliSetupActionComponent', () => {
         { provide: CliSetupService, useValue: service },
         {
           provide: VSCodeService,
-          useValue: { isElectron: true, config: signal({ platform: 'linux' }) },
+          useValue: {
+            isAvailableRemotely: () => true,
+            isElectron: true,
+            config: signal({ platform: 'linux' }),
+          },
         },
       ],
     });
@@ -204,7 +208,9 @@ describe('CliSetupActionComponent', () => {
     });
     const autoRecheck = jest.fn();
     fixture.componentInstance.recheck.subscribe(autoRecheck);
-    fixture.componentInstance.manualRecheck.subscribe(() => order.push('recheck'));
+    fixture.componentInstance.manualRecheck.subscribe(() =>
+      order.push('recheck'),
+    );
     button('Cancel')?.click();
     await fixture.whenStable();
     fixture.detectChanges();

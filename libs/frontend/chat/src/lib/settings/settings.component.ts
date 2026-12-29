@@ -56,6 +56,7 @@ import { restoreSetupFocus } from './restore-setup-focus';
 import {
   AppStateManager,
   AuthStateService,
+  LayoutBreakpointService,
   ProvidersSettingsStateService,
   VSCodeService,
   type PendingSettingsDrawer,
@@ -180,6 +181,9 @@ export class SettingsComponent implements OnInit {
   readonly authState = inject(AuthStateService);
   private readonly document = inject(DOCUMENT);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
+  readonly isCompact = inject(LayoutBreakpointService).isCompact;
+  /** In compact navigation, opening without a target starts at the section list. */
+  readonly compactDetail = signal(false);
   /** Set only while Settings was opened from a setup step. */
   readonly setupReturn = this.appState.settingsReturn;
   /** The pending drawer link; it stays pending in core until the drawer opens, so a remount repeats it. */
@@ -360,7 +364,8 @@ export class SettingsComponent implements OnInit {
       return;
     }
     // A missing Codex connection has its own "Connect Codex" button on the page.
-    if (link?.drawer !== 'claude-accounts' || this.accountsUnavailable()) return;
+    if (link?.drawer !== 'claude-accounts' || this.accountsUnavailable())
+      return;
     this.accountsUnavailable.set(true);
     const heading = this.element.nativeElement.querySelector('h1');
     if (heading) {
@@ -395,7 +400,10 @@ export class SettingsComponent implements OnInit {
 
   /** Ends a link that no longer applies, so a later visit does not open its drawer. */
   private endDrawerLink(): void {
-    if (this.drawerLink && this.appState.pendingSettingsTab() === this.drawerLink)
+    if (
+      this.drawerLink &&
+      this.appState.pendingSettingsTab() === this.drawerLink
+    )
       this.appState.consumePendingSettingsTab();
     this.drawerLink = null;
     this.accountsUnavailable.set(false);
@@ -514,6 +522,7 @@ export class SettingsComponent implements OnInit {
       | 'browser-profiles'
       | 'tools',
   ): void {
+    this.compactDetail.set(true);
     const next = tab === 'providers' ? 'claude-auth' : tab;
     if (next !== 'claude-auth') this.consumeRequestedDrawer();
     if (next !== this.activeSettingsTab()) {
@@ -524,6 +533,10 @@ export class SettingsComponent implements OnInit {
       this.agentsRoutingTarget.set(null);
     }
     this.activeSettingsTab.set(next);
+  }
+
+  backToSettingsList(): void {
+    this.compactDetail.set(false);
   }
 
   /**
