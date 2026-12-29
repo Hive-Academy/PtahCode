@@ -372,6 +372,9 @@ const safeReceivers: Record<string, string[]> = {
 // These private members are called from RPC callbacks. Pin the unrelated
 // operation as well as its caller so a settings write replacing it fails.
 const nonSettingCalls: Record<string, string[]> = {
+  'bots/drafts/bot-drafts-bots.adapter.ts › BotDraftsBotsAdapter.update': [
+    'this.deps.application.update',
+  ],
   'handlers/bots-rpc.handlers.ts › BotsRpcHandlers.call': ['app.update'],
   'handlers/capability-rpc.handlers.ts › CapabilityRpcHandlers.handleSetEnabled':
     ['this.resolver.set'],
@@ -477,6 +480,8 @@ const reviewed: Record<string, Review> = {
       reviewedSafe:
         'AgentModelSettings.update writes only global or workspace-prefixed agentGeneration.models (agent-model-settings.ts:39,155-172). No permission key has this suffix.',
     },
+  'bots/drafts/bot-drafts-bots.adapter.ts › BotDraftsBotsAdapter.update › update:dynamic':
+    { count: 1, nonRpcCaller: 'BotDraftsBotsAdapter.update' },
   'handlers/bots-rpc.handlers.ts › BotsRpcHandlers.call › update:dynamic': {
     count: 1,
     nonRpcCaller: 'BotsRpcHandlers.call',
