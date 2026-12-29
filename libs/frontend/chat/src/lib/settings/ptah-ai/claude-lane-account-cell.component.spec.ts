@@ -45,7 +45,9 @@ const snapshotOf = (
     lane: { scope: 'lane', selection: lane, revision: 2 },
   },
 });
-const readyView = (snapshot: ProviderAccountsSnapshot): ProviderAccountsView => ({
+const readyView = (
+  snapshot: ProviderAccountsSnapshot,
+): ProviderAccountsView => ({
   status: 'ready',
   stale: false,
   error: null,
@@ -70,7 +72,11 @@ class AccountsFake {
   readonly open = jest.fn(async (_provider: 'claude') => undefined);
   resolve: (outcome: ProviderAccountActionOutcome) => void = () => undefined;
   readonly setSelection = jest.fn(
-    (_provider: 'claude', _scope: 'main' | 'lane', _choice: ProviderAccountChoice) =>
+    (
+      _provider: 'claude',
+      _scope: 'main' | 'lane',
+      _choice: ProviderAccountChoice,
+    ) =>
       new Promise<ProviderAccountActionOutcome>((resolve) => {
         this.resolve = resolve;
       }),
@@ -95,11 +101,13 @@ describe('ClaudeLaneAccountCellComponent', () => {
     null;
   const trigger = () =>
     q<HTMLButtonElement>('[data-testid="cli-matrix-account-trigger"]');
-  const menu = () => overlay()?.querySelector<HTMLElement>('[role="menu"]') ?? null;
+  const menu = () =>
+    overlay()?.querySelector<HTMLElement>('[role="menu"]') ?? null;
   const items = () =>
     Array.from(
-      overlay()?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ??
-        [],
+      overlay()?.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitemradio"]',
+      ) ?? [],
     );
   const item = (value: string) =>
     overlay()?.querySelector<HTMLButtonElement>(
@@ -127,7 +135,13 @@ describe('ClaudeLaneAccountCellComponent', () => {
     TestBed.configureTestingModule({
       imports: [ClaudeLaneAccountCellComponent],
       providers: [
-        { provide: VSCodeService, useValue: { isElectron: options.isElectron ?? true } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: () => true,
+            isElectron: options.isElectron ?? true,
+          },
+        },
         { provide: ProviderAccountsStateService, useValue: accounts },
         { provide: ClaudeAmbientStatusService, useValue: ambient },
         { provide: SettingsSaveFeedbackService, useValue: { announce } },
@@ -186,7 +200,9 @@ describe('ClaudeLaneAccountCellComponent', () => {
         view: { status: 'loading', stale: false, error: null, snapshot: null },
       });
       expect(trigger()).toBeNull();
-      accounts.view.set(readyView(snapshotOf([account('p-3', 'not-signed-in')])));
+      accounts.view.set(
+        readyView(snapshotOf([account('p-3', 'not-signed-in')])),
+      );
       fixture.detectChanges();
       expect(trigger()).toBeNull();
       accounts.view.set(readyView(snapshotOf(TWO_SIGNED_IN)));
@@ -217,7 +233,10 @@ describe('ClaudeLaneAccountCellComponent', () => {
         ambientView: {
           status: 'ready',
           localFailure: false,
-          result: { state: 'signed-out', checkedAt: '2026-10-26T10:00:00.000Z' },
+          result: {
+            state: 'signed-out',
+            checkedAt: '2026-10-26T10:00:00.000Z',
+          },
         },
       });
       expect(trigger()?.textContent?.trim()).toMatch(
@@ -245,7 +264,9 @@ describe('ClaudeLaneAccountCellComponent', () => {
           snapshotOf(TWO_SIGNED_IN, { kind: 'named', profileId: 'p-3' }),
         ),
       });
-      expect(trigger()?.textContent?.trim()).toBe('Account p-3 (not signed in)');
+      expect(trigger()?.textContent?.trim()).toBe(
+        'Account p-3 (not signed in)',
+      );
       await openMenu();
       const stored = item('stored');
       expect(stored?.getAttribute('aria-checked')).toBe('true');
@@ -389,7 +410,10 @@ describe('ClaudeLaneAccountCellComponent', () => {
 
       accounts.resolve({
         status: 'saved',
-        snapshot: snapshotOf(TWO_SIGNED_IN, { kind: 'named', profileId: 'p-1' }),
+        snapshot: snapshotOf(TWO_SIGNED_IN, {
+          kind: 'named',
+          profileId: 'p-1',
+        }),
       });
       await settle();
       expect(announce).toHaveBeenCalledWith('Lanes use Account p-1', 'status');
@@ -404,11 +428,16 @@ describe('ClaudeLaneAccountCellComponent', () => {
       await openMenu();
       item('named:p-2')?.click();
       accounts.view.set(
-        readyView(snapshotOf(TWO_SIGNED_IN, { kind: 'named', profileId: 'p-2' })),
+        readyView(
+          snapshotOf(TWO_SIGNED_IN, { kind: 'named', profileId: 'p-2' }),
+        ),
       );
       accounts.resolve({
         status: 'saved',
-        snapshot: snapshotOf(TWO_SIGNED_IN, { kind: 'named', profileId: 'p-2' }),
+        snapshot: snapshotOf(TWO_SIGNED_IN, {
+          kind: 'named',
+          profileId: 'p-2',
+        }),
       });
       await settle();
       expect(trigger()?.textContent?.trim()).toBe('Account p-2');
@@ -419,26 +448,35 @@ describe('ClaudeLaneAccountCellComponent', () => {
         'failed with a safe sentence',
         {
           status: 'failed',
-          result: { code: 'missing-profile', summary: 'That account was removed.' },
+          result: {
+            code: 'missing-profile',
+            summary: 'That account was removed.',
+          },
         },
         'That account was removed.',
       ],
       [
         'failed with an unsafe sentence',
-        { status: 'failed', result: { code: 'missing-profile', summary: ' x' } },
+        {
+          status: 'failed',
+          result: { code: 'missing-profile', summary: ' x' },
+        },
         ACCOUNT_COPY.saveFailed,
       ],
       ['unavailable', { status: 'unavailable' }, ACCOUNT_COPY.saveFailed],
       ['unconfirmed', { status: 'unconfirmed' }, ACCOUNT_COPY.unconfirmed],
-    ])('%s: alert toast, cell keeps the stored value', async (_name, outcome, message) => {
-      setup();
-      await openMenu();
-      item('named:p-1')?.click();
-      accounts.resolve(outcome);
-      await settle();
-      expect(announce).toHaveBeenCalledWith(message, 'alert');
-      expect(trigger()?.textContent?.trim()).toBe('Existing Claude login');
-    });
+    ])(
+      '%s: alert toast, cell keeps the stored value',
+      async (_name, outcome, message) => {
+        setup();
+        await openMenu();
+        item('named:p-1')?.click();
+        accounts.resolve(outcome);
+        await settle();
+        expect(announce).toHaveBeenCalledWith(message, 'alert');
+        expect(trigger()?.textContent?.trim()).toBe('Existing Claude login');
+      },
+    );
 
     it('shows no toast when the saved snapshot names an unlisted account (D60)', async () => {
       setup();
@@ -446,7 +484,10 @@ describe('ClaudeLaneAccountCellComponent', () => {
       item('named:p-1')?.click();
       accounts.resolve({
         status: 'saved',
-        snapshot: snapshotOf(TWO_SIGNED_IN, { kind: 'named', profileId: 'gone' }),
+        snapshot: snapshotOf(TWO_SIGNED_IN, {
+          kind: 'named',
+          profileId: 'gone',
+        }),
       });
       await settle();
       expect(announce).not.toHaveBeenCalled();
@@ -462,7 +503,10 @@ describe('ClaudeLaneAccountCellComponent', () => {
       elsewhere.focus();
       accounts.resolve({
         status: 'saved',
-        snapshot: snapshotOf(TWO_SIGNED_IN, { kind: 'named', profileId: 'p-1' }),
+        snapshot: snapshotOf(TWO_SIGNED_IN, {
+          kind: 'named',
+          profileId: 'p-1',
+        }),
       });
       await settle();
       expect(document.activeElement).toBe(elsewhere);

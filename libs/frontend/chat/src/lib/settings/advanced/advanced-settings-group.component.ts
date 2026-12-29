@@ -34,6 +34,7 @@ import {
   PtahToggleDirective,
 } from '@ptah-extension/ui';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 
 const NUMBER_FORMAT = new Intl.NumberFormat('en-US');
@@ -48,6 +49,12 @@ const SETTINGS_WRITE_TIMEOUT_MS = 5_000;
 const RPC_TIMEOUT_PREFIX = 'RPC timeout';
 /** Plain digits with an optional sign and fraction, after `,` `_` and spaces are stripped. */
 const NUMBER_TEXT = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+/**
+ * The one group a paired phone can read: the host answers `settings:get` there only for
+ * `canvas.maxRunningSessions`. The capability snapshot lists methods, not keys, so it cannot say this.
+ */
+const REMOTE_READABLE_GROUP: AdvancedSettingGroupId = 'canvas';
 
 const APPLY_NOTES: Readonly<Record<AdvancedSettingApply, string>> = {
   live: 'Applies right away.',
@@ -93,6 +100,7 @@ function formatValue(
   standalone: true,
   imports: [
     NgTemplateOutlet,
+    DesktopOnlyNoticeComponent,
     LucideAngularModule,
     PtahIconButtonDirective,
     NativePopoverComponent,
@@ -146,10 +154,17 @@ function formatValue(
             [keepInViewport]="true"
             (closed)="openHelp.set(null)"
           >
-            <button trigger type="button" ptahIconButton size="xs"
+            <button
+              trigger
+              type="button"
+              ptahIconButton
+              size="xs"
               [label]="'About ' + setting.label"
               [attr.aria-label]="'About ' + setting.label"
-              (click)="openHelp.set(openHelp() === setting.key ? null : setting.key)">
+              (click)="
+                openHelp.set(openHelp() === setting.key ? null : setting.key)
+              "
+            >
               <lucide-angular [img]="InfoIcon" />
             </button>
             <p content class="max-w-xs text-sm">{{ helpText(setting) }}</p>
@@ -177,10 +192,19 @@ function formatValue(
           <!-- 'section': the shared form section of Context Management (title and description at the left, the
                group at the right); the sr-only span keeps the aria-labelledby id. -->
           <!-- Glass on with its own plane: the card owns the inset, so the form section has no block padding. -->
-          <ptah-form-section wide [heading]="group.title" [description]="group.description" [flushInGlass]="contentSurface()">
-            <span class="sr-only" [id]="idPrefix() + '-heading'">{{ group.title }}</span>
+          <ptah-form-section
+            wide
+            [heading]="group.title"
+            [description]="group.description"
+            [flushInGlass]="contentSurface()"
+          >
+            <span class="sr-only" [id]="idPrefix() + '-heading'">{{
+              group.title
+            }}</span>
             @if (group.id === 'context-budgets') {
-              <p aside class="text-xs text-base-content-muted">Agent limits apply even when compaction is off.</p>
+              <p aside class="text-xs text-base-content-muted">
+                Agent limits apply even when compaction is off.
+              </p>
             }
             <ng-container [ngTemplateOutlet]="body" />
           </ptah-form-section>
@@ -197,87 +221,106 @@ function formatValue(
         }
 
         <ng-template #body>
-        @switch (load()) {
-          @case ('loading') {
-            <p
-              role="status"
-              aria-live="polite"
-              [attr.data-testid]="idPrefix() + '-loading'"
-            >
-              Loading {{ group.title }}…
-            </p>
-          }
-          @case ('error') {
-            <div role="alert" class="space-y-1.5">
-              <p [attr.data-testid]="idPrefix() + '-load-error'">
-                The {{ group.title }} settings could not be read. Your saved
-                settings have not changed.
+          @switch (load()) {
+            @case ('loading') {
+              <p
+                role="status"
+                aria-live="polite"
+                [attr.data-testid]="idPrefix() + '-loading'"
+              >
+                Loading {{ group.title }}…
               </p>
-              <button
-                type="button"
-                ptahButton
-                (click)="reload()"
-                [attr.data-testid]="idPrefix() + '-retry'"
-              >
-                Retry {{ group.title }}
-              </button>
-            </div>
-          }
-          @default {
-            <!-- Switches first, as aligned setting rows (title and help at the left, the switch at the right). -->
-            @if (booleanSettings().length > 0) {
-              <div
-                class="flex flex-col divide-y divide-base-content/10"
-                data-testid="advanced-group-switches"
-              >
-                @for (setting of booleanSettings(); track setting.key) {
-                  <div
-                    class="min-w-0 py-[var(--ptah-gap-controls)] first:pt-[calc(var(--ptah-gap-controls)*0)]"
-                    [attr.data-testid]="
-                      'advanced-setting-' + setting.key + '-field'
-                    "
-                  >
-                    <ptah-setting-row
-                      [label]="setting.label"
-                      [controlId]="'advanced-setting-' + setting.key"
-                      [controlAlign]="rowLayout() === 'aligned' ? 'end' : 'start'"
-                      [edgePadding]="rowLayout() === 'aligned' ? 'trim' : 'all'"
+            }
+            @case ('error') {
+              <div role="alert" class="space-y-1.5">
+                <p [attr.data-testid]="idPrefix() + '-load-error'">
+                  The {{ group.title }} settings could not be read. Your saved
+                  settings have not changed.
+                </p>
+                <button
+                  type="button"
+                  ptahButton
+                  (click)="reload()"
+                  [attr.data-testid]="idPrefix() + '-retry'"
+                >
+                  Retry {{ group.title }}
+                </button>
+              </div>
+            }
+            @case ('desktop-only') {
+              <ptah-desktop-only-notice
+                text="See and change this in the desktop app."
+                [attr.data-testid]="idPrefix() + '-desktop-only'"
+              />
+            }
+            @default {
+              @if (!canChange()) {
+                <ptah-desktop-only-notice
+                  [id]="idPrefix() + '-desktop-only'"
+                  [attr.data-testid]="idPrefix() + '-desktop-only'"
+                />
+              }
+              <!-- Switches first, as aligned setting rows (title and help at the left, the switch at the right). -->
+              @if (booleanSettings().length > 0) {
+                <div
+                  class="flex flex-col divide-y divide-base-content/10"
+                  data-testid="advanced-group-switches"
+                >
+                  @for (setting of booleanSettings(); track setting.key) {
+                    <div
+                      class="min-w-0 py-[var(--ptah-gap-controls)] first:pt-[calc(var(--ptah-gap-controls)*0)]"
+                      [attr.data-testid]="
+                        'advanced-setting-' + setting.key + '-field'
+                      "
                     >
-                      @if (setting.apply === 'restart') {
-                        <span
-                          status
-                          ptahBadge
-                          tone="info"
-                          data-restart-badge
-                          aria-hidden="true"
-                          >Restart</span
-                        >
-                      }
-                      <p
-                        status
-                        [id]="'advanced-setting-' + setting.key + '-help'"
-                        class="basis-full text-xs font-normal text-base-content-muted"
-                      >
-                        {{ applyNote(setting) }}
-                        <ng-container [ngTemplateOutlet]="info"
-                          [ngTemplateOutletContext]="{ $implicit: setting }" />
-                      </p>
-                      <span
-                        meta
-                        class="text-xs text-base-content-muted"
-                        [attr.data-testid]="
-                          'advanced-setting-' + setting.key + '-state'
+                      <ptah-setting-row
+                        [label]="setting.label"
+                        [controlId]="'advanced-setting-' + setting.key"
+                        [controlAlign]="
+                          rowLayout() === 'aligned' ? 'end' : 'start'
                         "
-                        >{{
-                          booleanValue(setting) ? 'Enabled' : 'Disabled'
-                        }}</span
+                        [edgePadding]="
+                          rowLayout() === 'aligned' ? 'trim' : 'all'
+                        "
                       >
-                      <input
+                        @if (setting.apply === 'restart') {
+                          <span
+                            status
+                            ptahBadge
+                            tone="info"
+                            data-restart-badge
+                            aria-hidden="true"
+                            >Restart</span
+                          >
+                        }
+                        <p
+                          status
+                          [id]="'advanced-setting-' + setting.key + '-help'"
+                          class="basis-full text-xs font-normal text-base-content-muted"
+                        >
+                          {{ applyNote(setting) }}
+                          <ng-container
+                            [ngTemplateOutlet]="info"
+                            [ngTemplateOutletContext]="{ $implicit: setting }"
+                          />
+                        </p>
+                        <span
+                          meta
+                          class="text-xs text-base-content-muted"
+                          [attr.data-testid]="
+                            'advanced-setting-' + setting.key + '-state'
+                          "
+                          >{{
+                            booleanValue(setting) ? 'Enabled' : 'Disabled'
+                          }}</span
+                        >
+                        <input
                           type="checkbox"
                           ptahToggle
                           size="sm"
                           [id]="'advanced-setting-' + setting.key"
                           [checked]="booleanValue(setting)"
+                          [disabled]="!canChange()"
                           [ptahBusyDisabled]="busy()"
                           (change)="toggle(setting, $event)"
                           [attr.aria-invalid]="
@@ -287,84 +330,96 @@ function formatValue(
                           [attr.aria-describedby]="describedBy(setting)"
                           [attr.data-testid]="'advanced-setting-' + setting.key"
                         />
-                    </ptah-setting-row>
-                    <ng-container
-                      [ngTemplateOutlet]="messages"
-                      [ngTemplateOutletContext]="{ $implicit: setting }"
-                    />
-                  </div>
-                }
-              </div>
-            }
-            <!-- Numbers: related short fields side by side (at most three columns), floating labels, unit at the
-                 right of the box, help under the box. -->
-            @if (numberSettings().length > 0) {
-              <div
-                ptahFieldGrid
-                class="number-grid"
-                minColumn="md"
-                data-testid="advanced-group-numbers"
-              >
-                @for (setting of numberSettings(); track setting.key) {
-                  <div
-                    class="flex min-w-0 flex-col"
-                    [attr.data-testid]="
-                      'advanced-setting-' + setting.key + '-field'
-                    "
-                  >
-                    <ptah-field [label]="setting.label" [hint]="rangeHint(setting)" [info]="helpText(setting)">
-                      <input
-                        type="text"
-                        ptahInput
-                        [id]="'advanced-setting-' + setting.key"
-                        [attr.inputmode]="
-                          setting.integer ? 'numeric' : 'decimal'
-                        "
-                        class="tabular-nums"
-                        [invalid]="!!errors()[setting.key]"
-                        [value]="numberText(setting)"
-                        [placeholder]="setting.default === null ? 'Model default' : ''"
-                        [attr.aria-describedby]="describedBy(setting)"
-                        [ptahBusyDisabled]="busy()"
-                        (input)="edit(setting, $event)"
-                        (change)="commit(setting)"
-                        (blur)="blurred(setting)"
-                        [attr.data-testid]="'advanced-setting-' + setting.key"
+                      </ptah-setting-row>
+                      <ng-container
+                        [ngTemplateOutlet]="messages"
+                        [ngTemplateOutletContext]="{ $implicit: setting }"
                       />
-                      @if (setting.unit) {
-                        <span
-                          ptahFieldTrailing
-                          class="shrink-0 whitespace-nowrap pr-[var(--ptah-gap-heading)] text-xs text-base-content-muted"
-                          aria-hidden="true"
-                          >{{ setting.unit }}</span
-                        >
-                      }
-                      @if (setting.apply === 'restart') {
-                        <span
-                          ptahFieldBeforeHint
-                          ptahBadge
-                          tone="info"
-                          size="xs"
-                          data-restart-badge
-                          class="self-start"
-                          aria-hidden="true"
-                          >Restart</span
-                        >
-                      }
-                      <div ptahFieldAfterError>
-                        <p class="sr-only" [id]="'advanced-setting-' + setting.key + '-help'">{{ helpText(setting) }}</p>
-                        <ng-container
-                          [ngTemplateOutlet]="messages"
-                          [ngTemplateOutletContext]="{ $implicit: setting }"
+                    </div>
+                  }
+                </div>
+              }
+              <!-- Numbers: related short fields side by side (at most three columns), floating labels, unit at the
+                 right of the box, help under the box. -->
+              @if (numberSettings().length > 0) {
+                <div
+                  ptahFieldGrid
+                  class="number-grid"
+                  minColumn="md"
+                  data-testid="advanced-group-numbers"
+                >
+                  @for (setting of numberSettings(); track setting.key) {
+                    <div
+                      class="flex min-w-0 flex-col"
+                      [attr.data-testid]="
+                        'advanced-setting-' + setting.key + '-field'
+                      "
+                    >
+                      <ptah-field
+                        [label]="setting.label"
+                        [hint]="rangeHint(setting)"
+                        [info]="helpText(setting)"
+                      >
+                        <input
+                          type="text"
+                          ptahInput
+                          [id]="'advanced-setting-' + setting.key"
+                          [attr.inputmode]="
+                            setting.integer ? 'numeric' : 'decimal'
+                          "
+                          class="tabular-nums"
+                          [invalid]="!!errors()[setting.key]"
+                          [value]="numberText(setting)"
+                          [placeholder]="
+                            setting.default === null ? 'Model default' : ''
+                          "
+                          [attr.aria-describedby]="describedBy(setting)"
+                          [disabled]="!canChange()"
+                          [ptahBusyDisabled]="busy()"
+                          (input)="edit(setting, $event)"
+                          (change)="commit(setting)"
+                          (blur)="blurred(setting)"
+                          [attr.data-testid]="'advanced-setting-' + setting.key"
                         />
-                      </div>
-                    </ptah-field>
-                  </div>
-                }
-              </div>
+                        @if (setting.unit) {
+                          <span
+                            ptahFieldTrailing
+                            class="shrink-0 whitespace-nowrap pr-[var(--ptah-gap-heading)] text-xs text-base-content-muted"
+                            aria-hidden="true"
+                            >{{ setting.unit }}</span
+                          >
+                        }
+                        @if (setting.apply === 'restart') {
+                          <span
+                            ptahFieldBeforeHint
+                            ptahBadge
+                            tone="info"
+                            size="xs"
+                            data-restart-badge
+                            class="self-start"
+                            aria-hidden="true"
+                            >Restart</span
+                          >
+                        }
+                        <div ptahFieldAfterError>
+                          <p
+                            class="sr-only"
+                            [id]="'advanced-setting-' + setting.key + '-help'"
+                          >
+                            {{ helpText(setting) }}
+                          </p>
+                          <ng-container
+                            [ngTemplateOutlet]="messages"
+                            [ngTemplateOutletContext]="{ $implicit: setting }"
+                          />
+                        </div>
+                      </ptah-field>
+                    </div>
+                  }
+                </div>
+              }
             }
           }
-        }
         </ng-template>
         @if (headingStyle() !== 'section') {
           <ng-container [ngTemplateOutlet]="body" />
@@ -379,7 +434,19 @@ function formatValue(
     }
     /* Keep empty tracks so one- and two-field groups align with larger groups. */
     .number-grid {
-      grid-template-columns: repeat(auto-fill, minmax(min(100%, max(var(--ptah-field-grid-min-md), calc((100% - 2 * var(--ptah-gap-field)) / 3))), 1fr));
+      grid-template-columns: repeat(
+        auto-fill,
+        minmax(
+          min(
+            100%,
+            max(
+              var(--ptah-field-grid-min-md),
+              calc((100% - 2 * var(--ptah-gap-field)) / 3)
+            )
+          ),
+          1fr
+        )
+      );
     }
   `,
 })
@@ -418,7 +485,12 @@ export class AdvancedSettingsGroupComponent implements OnInit {
     () => `advanced-group-${this.groupId()}`,
   );
 
-  protected readonly load = signal<'loading' | 'error' | 'ready'>('loading');
+  protected readonly load = signal<
+    'loading' | 'error' | 'ready' | 'desktop-only'
+  >('loading');
+  protected readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('settings:set'),
+  );
   /** Read-back values by key, as stored (possibly invalid when the file was edited by hand). */
   private readonly saved = signal<Readonly<Record<string, unknown>>>({});
   /** What the user typed into a number field and has not saved yet. */
@@ -445,6 +517,10 @@ export class AdvancedSettingsGroupComponent implements OnInit {
    * (`rpcCall` starts its timeout only once the host is ready), shows the load error with Retry.
    */
   async reload(): Promise<void> {
+    if (!this.canChange() && this.groupId() !== REMOTE_READABLE_GROUP) {
+      this.load.set('desktop-only');
+      return;
+    }
     this.load.set('loading');
     const settings = this.settings();
     const reads = Promise.all(
@@ -522,6 +598,7 @@ export class AdvancedSettingsGroupComponent implements OnInit {
       `${id}-help`,
       this.errors()[setting.key] ? `${id}-error` : null,
       this.storedNotice(setting) ? `${id}-stored` : null,
+      this.canChange() ? null : `${this.idPrefix()}-desktop-only`,
     ]
       .filter((part): part is string => part !== null)
       .join(' ');
@@ -553,7 +630,7 @@ export class AdvancedSettingsGroupComponent implements OnInit {
   /** On commit (blur / Enter): a valid, changed value is written; an invalid one stays on screen with its message. */
   async commit(setting: AdvancedNumberSetting): Promise<void> {
     const text = this.drafts()[setting.key];
-    if (text === undefined || this.busy()) return;
+    if (text === undefined || this.busy() || !this.canChange()) return;
     const parsed = parseNumber(setting, text);
     this.setError(setting.key, parsed.ok ? null : parsed.error);
     if (!parsed.ok) return;
@@ -569,7 +646,8 @@ export class AdvancedSettingsGroupComponent implements OnInit {
     const next = box.checked;
     // The box keeps showing the saved value; the successful write moves it.
     box.checked = this.booleanValue(setting);
-    if (this.busy() || next === this.booleanValue(setting)) return;
+    if (this.busy() || !this.canChange() || next === this.booleanValue(setting))
+      return;
     await this.write(setting, next);
   }
 
@@ -582,7 +660,10 @@ export class AdvancedSettingsGroupComponent implements OnInit {
     value: number | boolean | null,
   ): Promise<boolean> {
     const { key, label } = setting;
-    const previous = validateAdvancedSettingValue(setting, this.saved()[key] ?? null);
+    const previous = validateAdvancedSettingValue(
+      setting,
+      this.saved()[key] ?? null,
+    );
     this.savingKey.set(key);
     this.setError(key, null);
     try {
@@ -590,10 +671,7 @@ export class AdvancedSettingsGroupComponent implements OnInit {
         label,
         write: () => this.send(setting, value),
         // An unreadable or hand-edited previous value cannot be written back.
-        undo:
-          previous.ok
-            ? () => this.send(setting, previous.value)
-            : null,
+        undo: previous.ok ? () => this.send(setting, previous.value) : null,
       });
       return result === 'saved';
     } finally {

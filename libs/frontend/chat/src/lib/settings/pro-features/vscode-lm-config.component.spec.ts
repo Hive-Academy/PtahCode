@@ -25,7 +25,9 @@ describe('VscodeLmConfigComponent', () => {
   let providersSignal: ReturnType<typeof signal<ProviderItem[]>>;
   let defaultProviderSignal: ReturnType<typeof signal<string>>;
   let loadingModelsSignal: ReturnType<typeof signal<Set<string>>>;
-  let vsCodeModelsSignal: ReturnType<typeof signal<Array<{ id: string; displayName: string }>>>;
+  let vsCodeModelsSignal: ReturnType<
+    typeof signal<Array<{ id: string; displayName: string }>>
+  >;
 
   let mockLlmState: {
     providers: typeof providersSignal;
@@ -65,7 +67,11 @@ describe('VscodeLmConfigComponent', () => {
       // Mirrors LlmProviderStateService: a successful write re-reads the provider status.
       setDefaultModel: jest.fn(async (_provider: string, model: string) => {
         providersSignal.update((list) =>
-          list.map((item) => (item.provider === 'vscode-lm' ? { ...item, defaultModel: model } : item)),
+          list.map((item) =>
+            item.provider === 'vscode-lm'
+              ? { ...item, defaultModel: model }
+              : item,
+          ),
         );
         return true;
       }),
@@ -86,7 +92,7 @@ describe('VscodeLmConfigComponent', () => {
     }
   }
 
-  async function render(): Promise<void> {
+  async function render(unavailable: readonly string[] = []): Promise<void> {
     TestBed.configureTestingModule({
       imports: [VscodeLmConfigComponent],
       providers: [
@@ -97,7 +103,12 @@ describe('VscodeLmConfigComponent', () => {
         },
         {
           provide: VSCodeService,
-          useValue: { isElectron: false, config: signal({}) },
+          useValue: {
+            isAvailableRemotely: (method: string) =>
+              !unavailable.includes(method),
+            isElectron: false,
+            config: signal({}),
+          },
         },
         SettingsSaveFeedbackService,
       ],
@@ -132,7 +143,9 @@ describe('VscodeLmConfigComponent', () => {
     it('renders provider header, badges, and capabilities with outline style (A33, A35)', async () => {
       await render();
 
-      const section = element.querySelector('ptah-form-section[aria-labelledby="vscode-lm-heading"]');
+      const section = element.querySelector(
+        'ptah-form-section[aria-labelledby="vscode-lm-heading"]',
+      );
       expect(section?.getAttribute('data-glass-surface')).toBe('content');
       expect(section).not.toBeNull();
       expect(section?.classList).not.toContain('card');
@@ -144,10 +157,14 @@ describe('VscodeLmConfigComponent', () => {
 
       // Outline badges
       const badges = Array.from(element.querySelectorAll('.badge'));
-      expect(badges.every((b) => b.classList.contains('badge-outline'))).toBe(true);
+      expect(badges.every((b) => b.classList.contains('badge-outline'))).toBe(
+        true,
+      );
 
       // Default badge absent when defaultProvider is claude
-      expect(element.querySelector('[aria-label="Default provider"]')).toBeNull();
+      expect(
+        element.querySelector('[aria-label="Default provider"]'),
+      ).toBeNull();
       expect(queryTestId('vscode-lm-set-default')).not.toBeNull();
     });
 
@@ -155,7 +172,9 @@ describe('VscodeLmConfigComponent', () => {
       defaultProviderSignal.set('vscode-lm');
       await render();
 
-      expect(element.querySelector('[aria-label="Default provider"]')).not.toBeNull();
+      expect(
+        element.querySelector('[aria-label="Default provider"]'),
+      ).not.toBeNull();
       expect(queryTestId('vscode-lm-set-default')).toBeNull();
     });
   });
@@ -291,7 +310,9 @@ describe('VscodeLmConfigComponent', () => {
       await settle();
       expect(component.selectedModel()).toBeNull();
 
-      providersSignal.update((list) => list.map((item) => ({ ...item, defaultModel: 'gpt-4o' })));
+      providersSignal.update((list) =>
+        list.map((item) => ({ ...item, defaultModel: 'gpt-4o' })),
+      );
       fixture.detectChanges();
       expect(component.currentModelId()).toBe('gpt-4o');
     });
@@ -301,10 +322,16 @@ describe('VscodeLmConfigComponent', () => {
       await render();
 
       const select = byTestId<HTMLElement>('vscode-lm-model-select');
-      fixture.debugElement.query(By.directive(PtahRichSelectComponent)).injector.get(PtahRichSelectComponent).choose({ value: 'claude-3-5-sonnet', label: 'Claude 3.5 Sonnet' });
+      fixture.debugElement
+        .query(By.directive(PtahRichSelectComponent))
+        .injector.get(PtahRichSelectComponent)
+        .choose({ value: 'claude-3-5-sonnet', label: 'Claude 3.5 Sonnet' });
       await settle();
 
-      expect(mockLlmState.setDefaultModel).toHaveBeenCalledWith('vscode-lm', 'claude-3-5-sonnet');
+      expect(mockLlmState.setDefaultModel).toHaveBeenCalledWith(
+        'vscode-lm',
+        'claude-3-5-sonnet',
+      );
 
       expect(select.textContent).toContain('GPT-4o');
       expect(component.selectedModel()).toBeNull();
@@ -316,7 +343,10 @@ describe('VscodeLmConfigComponent', () => {
       await render();
 
       const select = byTestId<HTMLElement>('vscode-lm-model-select');
-      fixture.debugElement.query(By.directive(PtahRichSelectComponent)).injector.get(PtahRichSelectComponent).choose({ value: 'claude-3-5-sonnet', label: 'Claude 3.5 Sonnet' });
+      fixture.debugElement
+        .query(By.directive(PtahRichSelectComponent))
+        .injector.get(PtahRichSelectComponent)
+        .choose({ value: 'claude-3-5-sonnet', label: 'Claude 3.5 Sonnet' });
       await settle();
 
       expect(feedback.toast()?.message).toBe('Saved VS Code language model.');
@@ -324,7 +354,9 @@ describe('VscodeLmConfigComponent', () => {
       expect(select.textContent).toContain('Claude 3.5 Sonnet');
 
       // A later successful refresh carries the saved model; a change made elsewhere then shows as well.
-      providersSignal.set([{ ...sampleVscodeProvider, defaultModel: 'gpt-4o-mini' }]);
+      providersSignal.set([
+        { ...sampleVscodeProvider, defaultModel: 'gpt-4o-mini' },
+      ]);
       fixture.detectChanges();
       expect(component.currentModelId()).toBe('gpt-4o-mini');
     });
@@ -338,7 +370,10 @@ describe('VscodeLmConfigComponent', () => {
       await feedback.undo();
       await settle();
 
-      expect(mockLlmState.setDefaultModel).toHaveBeenLastCalledWith('vscode-lm', 'gpt-4o');
+      expect(mockLlmState.setDefaultModel).toHaveBeenLastCalledWith(
+        'vscode-lm',
+        'gpt-4o',
+      );
       expect(component.currentModelId()).toBe('gpt-4o');
     });
 
@@ -349,8 +384,36 @@ describe('VscodeLmConfigComponent', () => {
       await component.onVsCodeModelSelect('claude-3-5-sonnet');
       await settle();
 
-      expect(feedback.toast()).toEqual({ tone: 'status', message: 'Saved VS Code language model.', canUndo: false });
-      expect(mockLlmState.setDefaultModel).not.toHaveBeenCalledWith('vscode-lm', '');
+      expect(feedback.toast()).toEqual({
+        tone: 'status',
+        message: 'Saved VS Code language model.',
+        canUndo: false,
+      });
+      expect(mockLlmState.setDefaultModel).not.toHaveBeenCalledWith(
+        'vscode-lm',
+        '',
+      );
     });
+  });
+
+  it('B9c: a remote client sees a notice instead of Set as Default; the model stays changeable', async () => {
+    await render(['llm:setDefaultProvider']);
+    expect(queryTestId('vscode-lm-set-default')).toBeNull();
+    expect(byTestId('vscode-lm-desktop-only').textContent?.trim()).toBe(
+      'Set the default provider in the desktop app.',
+    );
+
+    await component.onSetDefault();
+    expect(mockLlmState.setDefaultProvider).not.toHaveBeenCalled();
+    await component.onVsCodeModelSelect('claude-3-5-sonnet');
+    expect(mockLlmState.setDefaultModel).toHaveBeenCalled();
+  });
+
+  it('B9c: the desktop keeps Set as Default and shows no notice', async () => {
+    await render();
+    expect(byTestId<HTMLButtonElement>('vscode-lm-set-default').disabled).toBe(
+      false,
+    );
+    expect(element.querySelector('[data-desktop-only-notice]')).toBeNull();
   });
 });

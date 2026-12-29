@@ -367,6 +367,7 @@ describe('CliOrchestrationMatrixComponent', () => {
         {
           provide: VSCodeService,
           useValue: {
+            isAvailableRemotely: () => true,
             config: signal({ platform: 'linux' }),
             get isElectron() {
               return electron;
