@@ -104,6 +104,7 @@ async function checkRestrictedSession(
     const result = await probe(targetSessionId);
     return result === false;
   } catch (error: unknown) {
+    // degradation-audit: reported — logged as a warning, and the caller is refused.
     logger?.warn(
       '[MCP] restricted session probe failed; refusing proposal caller',
       {

@@ -28,6 +28,8 @@ export class BotDraftDesktopControlAdapter implements BotDraftDesktopControlPort
       );
       return typeof value !== 'boolean' || value;
     } catch {
+      // degradation-audit: reported — a failed read counts as active, so the
+      // user gets the DESKTOP_CONTROL_ACTIVE refusal instead of a silent pass.
       return true;
     }
   }

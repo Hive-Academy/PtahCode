@@ -63,6 +63,8 @@ function readProposedScopeKind(
     }
     return null;
   } catch {
+    // degradation-audit: reported — an unreadable stored proposal has no scope
+    // hint; the lookup then searches the user scope and the draft's workspace.
     return null;
   }
 }
