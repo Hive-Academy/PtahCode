@@ -40,6 +40,7 @@ import {
   type HarnessInstalledMcpServer,
 } from './harness-installed-mcp-servers';
 import {
+  MAX_SKILL_SLUG_LENGTH,
   SkillDraftStore,
   assertNoSkillDestinationConflict,
   canonicalizeWorkspaceRoot,
@@ -785,6 +786,12 @@ export function buildHarnessNamespace(
       if (sanitizedName.length === 0 || sanitizedName === 'unnamed') {
         throw new Error(
           'Invalid skill name: must contain at least one alphanumeric character',
+        );
+      }
+
+      if (sanitizedName.length > MAX_SKILL_SLUG_LENGTH) {
+        throw new Error(
+          'Skill name is too long (max 64 characters after normalisation).',
         );
       }
 

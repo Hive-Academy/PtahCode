@@ -138,6 +138,16 @@ export const RPC_USER_ERROR_CODES = [
   'SETUP_MODEL_INVALID',
   'ANALYSIS_LOAD_FAILED',
   'SKILLS_RECOMMEND_FAILED',
+  /** The skill draft was replaced by a newer revision or removed before accept. */
+  'SKILL_DRAFT_NOT_FOUND',
+  /** The skill draft hash or destination changed after the user reviewed it. */
+  'SKILL_DRAFT_CHANGED',
+  /** A workspace-scoped skill draft cannot be accepted in the current workspace state. */
+  'SKILL_DRAFT_WORKSPACE_MISMATCH',
+  /** Accepting the skill draft would overwrite an existing skill in either scope. */
+  'SKILL_EXISTS',
+  /** Refused writing the skill because the folder is a link, outside the plugins root, or has an invalid id. */
+  'SKILL_DESTINATION_UNSAFE',
 ] as const;
 
 export type RpcUserErrorCode = (typeof RPC_USER_ERROR_CODES)[number];

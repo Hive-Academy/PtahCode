@@ -660,23 +660,31 @@ export class SkillDraftsReviewComponent {
       });
       if (this.destroyed) return;
       if (outcome.status === 'accepted') {
-        this.successMessage.set(
-          `Accepted skill "${this.revealedName(draft)}".`,
-        );
+        this.clearReviewStateForDraft(draft.draftId);
+        if (outcome.projection && !outcome.projection.ok) {
+          const detail = outcome.projection.message?.trim();
+          this.sectionError.set(
+            detail
+              ? `Skill installed. Ptah could not copy it to every CLI yet: ${detail}`
+              : 'Skill installed. Ptah could not copy it to every CLI yet.',
+          );
+        } else {
+          this.successMessage.set(
+            `Accepted skill "${this.revealedName(draft)}".`,
+          );
+        }
         this.inventory?.notifyContentChanged();
         this.draftAccepted.emit();
         return;
       }
       if (outcome.status === 'changed' || outcome.status === 'not-found') {
         this.clearReviewStateForDraft(draft.draftId);
-        if (this.drafts().some((entry) => entry.draftId === draft.draftId)) {
-          this.setCardError(draft.draftId, outcome.message);
-        } else {
-          this.sectionError.set(outcome.message);
-        }
-        return;
       }
-      this.setCardError(draft.draftId, outcome.message);
+      if (this.drafts().some((entry) => entry.draftId === draft.draftId)) {
+        this.setCardError(draft.draftId, outcome.message);
+      } else {
+        this.sectionError.set(outcome.message);
+      }
     } finally {
       if (!this.destroyed) {
         this.setBusyAction(draft.draftId, null);

@@ -27,13 +27,47 @@ import {
   HARNESS_PLUGIN_ID_PREFIX,
   workspacePluginsDir,
   type HarnessSkillDraftScope,
+  type RpcUserErrorCode,
 } from '@ptah-extension/shared';
 
+export const MAX_SKILL_SLUG_LENGTH = 64;
 export const MAX_SKILL_DRAFT_CONTENT_BYTES = 64 * 1024;
 export const MAX_SKILL_DRAFTS_PER_SESSION = 5;
 export const MAX_SKILL_DRAFTS_TOTAL = 20;
 export const TOO_MANY_SKILL_DRAFTS_MESSAGE =
   'Too many skill drafts wait for review. Ask the user to review or discard them in Ptah Skills first.';
+
+export const SKILL_EXISTS_ERROR_MESSAGE =
+  'A skill with this name already exists. Discard this draft.';
+export const SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE =
+  'Ptah cannot write this skill: its folder is a link or lies outside the plugins folder.';
+export const SKILL_DRAFT_CHANGED_ERROR_MESSAGE =
+  'The draft changed after you opened it. Review it again.';
+export const SKILL_DRAFT_NOT_FOUND_ERROR_MESSAGE =
+  'This draft was replaced or removed. Review the current list.';
+
+export type SkillDraftErrorCode = Extract<
+  RpcUserErrorCode,
+  | 'SKILL_DRAFT_NOT_FOUND'
+  | 'SKILL_DRAFT_CHANGED'
+  | 'SKILL_DRAFT_WORKSPACE_MISMATCH'
+  | 'SKILL_EXISTS'
+  | 'SKILL_DESTINATION_UNSAFE'
+>;
+
+export class SkillDraftRefusalError extends Error {
+  readonly errorCode: SkillDraftErrorCode;
+
+  constructor(
+    message: string,
+    errorCode: SkillDraftErrorCode,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'SkillDraftRefusalError';
+    this.errorCode = errorCode;
+  }
+}
 
 const NO_WORKSPACE_USER_HINT =
   "or pass scope: 'user' to install for every workspace";
@@ -89,6 +123,7 @@ export interface ResolvedSkillDestination {
 export interface SkillDestinationConflictOptions {
   ptahHomeDir?: string;
   errorPrefix?: string;
+  throwRefusalError?: boolean;
 }
 
 export interface WriteHarnessSkillSourceResult {
@@ -105,6 +140,7 @@ export interface SkillDraftStoreLogger {
 export interface SkillDraftStoreOptions {
   draftsDir?: string;
   logger?: SkillDraftStoreLogger;
+  writeFile?: typeof writeFile;
 }
 
 const SkillDraftRecordSchema = z
@@ -263,6 +299,7 @@ export function resolveSkillDestination(input: {
   scope: HarnessSkillDraftScope;
   workspaceRoot: string | null | undefined;
   ptahHomeDir?: string;
+  throwRefusalError?: boolean;
 }): ResolvedSkillDestination {
   const pluginId = `${HARNESS_PLUGIN_ID_PREFIX}${input.skillId}`;
   const userPluginsDir = path.join(
@@ -272,6 +309,12 @@ export function resolveSkillDestination(input: {
   const workspacePluginsDirPath = workspacePluginsDir(input.workspaceRoot);
 
   if (input.scope === 'workspace' && workspacePluginsDirPath === null) {
+    if (input.throwRefusalError) {
+      throw new SkillDraftRefusalError(
+        'No workspace folder is currently open for this workspace-scoped draft.',
+        'SKILL_DRAFT_WORKSPACE_MISMATCH',
+      );
+    }
     throw new Error(
       'Cannot create a workspace-scoped skill: no workspace folder is open. ' +
         `Open a folder and retry, ${NO_WORKSPACE_USER_HINT}`,
@@ -328,6 +371,7 @@ export function assertNoSkillDestinationConflict(
     scope: input.scope,
     workspaceRoot: input.workspaceRoot,
     ptahHomeDir: options.ptahHomeDir,
+    throwRefusalError: options.throwRefusalError,
   });
 
   const prefix = options.errorPrefix ? `${options.errorPrefix} ` : '';
@@ -337,6 +381,12 @@ export function assertNoSkillDestinationConflict(
     resolved.otherSkillMdPath !== null &&
     existsSync(resolved.otherSkillMdPath)
   ) {
+    if (options.throwRefusalError) {
+      throw new SkillDraftRefusalError(
+        SKILL_EXISTS_ERROR_MESSAGE,
+        'SKILL_EXISTS',
+      );
+    }
     if (options.errorPrefix) {
       throw new Error(
         `${prefix}Skill "${input.name}" already exists in the ${otherScopeName} scope at ${resolved.otherSkillMdPath}. ` +
@@ -352,6 +402,12 @@ export function assertNoSkillDestinationConflict(
   }
 
   if (existsSync(resolved.skillMdPath)) {
+    if (options.throwRefusalError) {
+      throw new SkillDraftRefusalError(
+        SKILL_EXISTS_ERROR_MESSAGE,
+        'SKILL_EXISTS',
+      );
+    }
     if (options.errorPrefix) {
       throw new Error(
         `${prefix}Skill "${input.name}" already exists at ${resolved.skillMdPath}. Existing skills are never overwritten.`,
@@ -415,14 +471,10 @@ async function assertExistingNotSymlinkedDir(
 ): Promise<boolean> {
   try {
     const stats = await lstat(dirPath);
-    if (stats.isSymbolicLink()) {
-      throw new Error(
-        `SKILL_DRAFT_CHANGED: Refusing to write skill into symlinked folder "${dirPath}".`,
-      );
-    }
-    if (!stats.isDirectory()) {
-      throw new Error(
-        `SKILL_DRAFT_CHANGED: Expected directory at "${dirPath}", found non-directory.`,
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new SkillDraftRefusalError(
+        SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
+        'SKILL_DESTINATION_UNSAFE',
       );
     }
     return true;
@@ -466,8 +518,9 @@ async function assertSafeSkillWriteAncestors(
       }
       const dirReal = await realpath(dirPath);
       if (!isPathInside(pluginsReal, dirReal)) {
-        throw new Error(
-          `SKILL_DRAFT_CHANGED: Resolved folder "${dirReal}" is outside target plugins directory "${pluginsReal}".`,
+        throw new SkillDraftRefusalError(
+          SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
+          'SKILL_DESTINATION_UNSAFE',
         );
       }
     }
@@ -490,8 +543,9 @@ export async function writeHarnessSkillSource(
     !SKILL_SLUG_RE.test(draft.skillId) ||
     draft.pluginId !== `${HARNESS_PLUGIN_ID_PREFIX}${draft.skillId}`
   ) {
-    throw new Error(
-      `SKILL_DRAFT_CHANGED: Draft skillId "${draft.skillId}" or pluginId "${draft.pluginId}" is invalid.`,
+    throw new SkillDraftRefusalError(
+      SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
+      'SKILL_DESTINATION_UNSAFE',
     );
   }
 
@@ -509,7 +563,7 @@ export async function writeHarnessSkillSource(
     },
     {
       ptahHomeDir: options.ptahHomeDir,
-      errorPrefix: 'SKILL_EXISTS:',
+      throwRefusalError: true,
     },
   );
 
@@ -519,16 +573,18 @@ export async function writeHarnessSkillSource(
       path.resolve(resolved.skillMdPath),
     )
   ) {
-    throw new Error(
-      `SKILL_DRAFT_CHANGED: Resolved skill path "${resolved.skillMdPath}" is outside target plugins directory "${resolved.targetPluginsDir}".`,
+    throw new SkillDraftRefusalError(
+      SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
+      'SKILL_DESTINATION_UNSAFE',
     );
   }
 
   if (
     !sameCanonicalWorkspacePath(draft.destinationPath, resolved.skillMdPath)
   ) {
-    throw new Error(
-      `SKILL_DRAFT_CHANGED: Draft destination "${draft.destinationPath}" does not match expected path "${resolved.skillMdPath}".`,
+    throw new SkillDraftRefusalError(
+      SKILL_DRAFT_CHANGED_ERROR_MESSAGE,
+      'SKILL_DRAFT_CHANGED',
     );
   }
 
@@ -539,8 +595,9 @@ export async function writeHarnessSkillSource(
   const pluginsReal = await realpath(resolved.targetPluginsDir);
   const skillDirReal = await realpath(resolved.skillDir);
   if (!isPathInside(pluginsReal, skillDirReal)) {
-    throw new Error(
-      `SKILL_DRAFT_CHANGED: Resolved skill folder "${skillDirReal}" is outside target plugins directory "${pluginsReal}".`,
+    throw new SkillDraftRefusalError(
+      SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
+      'SKILL_DESTINATION_UNSAFE',
     );
   }
 
@@ -551,8 +608,9 @@ export async function writeHarnessSkillSource(
     });
   } catch (error: unknown) {
     if (isErrnoCode(error, 'EEXIST')) {
-      throw new Error(
-        `SKILL_EXISTS: Skill "${draft.name}" already exists at ${resolved.skillMdPath}. Existing skills are never overwritten.`,
+      throw new SkillDraftRefusalError(
+        SKILL_EXISTS_ERROR_MESSAGE,
+        'SKILL_EXISTS',
         { cause: error },
       );
     }
@@ -638,10 +696,12 @@ async function withDraftsDirLock<T>(
 export class SkillDraftStore {
   private readonly explicitDraftsDir?: string;
   private readonly logger?: SkillDraftStoreLogger;
+  private readonly writeFileFn: typeof writeFile;
 
   constructor(options: SkillDraftStoreOptions = {}) {
     this.explicitDraftsDir = options.draftsDir;
     this.logger = options.logger;
+    this.writeFileFn = options.writeFile ?? writeFile;
   }
 
   getDraftsDir(): string {
@@ -675,6 +735,13 @@ export class SkillDraftStore {
         input.scope === 'workspace' && input.workspaceRoot !== null
           ? await canonicalizeWorkspaceRoot(input.workspaceRoot)
           : null;
+
+      if (existsSync(input.destinationPath)) {
+        throw new SkillDraftRefusalError(
+          SKILL_EXISTS_ERROR_MESSAGE,
+          'SKILL_EXISTS',
+        );
+      }
 
       const contentHash = computeSkillDraftContentHash({
         scope: input.scope,
@@ -723,14 +790,7 @@ export class SkillDraftStore {
         throw new Error(TOO_MANY_SKILL_DRAFTS_MESSAGE);
       }
 
-      const replacedDraftIds: string[] = [];
-      for (const older of superseded) {
-        if (await this.discardUnlocked(older.draftId)) {
-          replacedDraftIds.push(older.draftId);
-        }
-      }
-
-      const draft: SkillDraftRecord = {
+      const draft = SkillDraftRecordSchema.parse({
         draftId: randomUUID(),
         skillId: input.skillId,
         name: input.name,
@@ -744,7 +804,7 @@ export class SkillDraftStore {
         proposedBy: { kind: 'agent', sessionId: input.sessionId },
         createdAt: new Date().toISOString(),
         contentHash,
-      };
+      }) as SkillDraftRecord;
 
       await mkdir(draftsDir, { recursive: true, mode: 0o700 });
 
@@ -755,7 +815,7 @@ export class SkillDraftStore {
       );
 
       try {
-        await writeFile(tempPath, JSON.stringify(draft, null, 2), {
+        await this.writeFileFn(tempPath, JSON.stringify(draft, null, 2), {
           encoding: 'utf8',
           mode: 0o600,
         });
@@ -763,6 +823,13 @@ export class SkillDraftStore {
       } catch (error: unknown) {
         await unlink(tempPath).catch(() => undefined);
         throw error;
+      }
+
+      const replacedDraftIds: string[] = [];
+      for (const older of superseded) {
+        if (await this.discardUnlocked(older.draftId)) {
+          replacedDraftIds.push(older.draftId);
+        }
       }
 
       return { draft, replacedDraftIds };
@@ -801,6 +868,28 @@ export class SkillDraftStore {
     }
     const filePath = path.join(this.getDraftsDir(), `${draftId}.json`);
     return this.readDraftFile(filePath, `${draftId}.json`);
+  }
+
+  /**
+   * Run an accept callback while holding the per-drafts-dir lock so read,
+   * verification, SKILL.md write, and draft deletion serialize with saves.
+   */
+  async acceptExclusive<T>(
+    draftId: string,
+    fn: (
+      draft: SkillDraftRecord | null,
+      discardDraft: () => Promise<boolean>,
+    ) => Promise<T>,
+  ): Promise<T> {
+    if (!SAFE_DRAFT_ID_RE.test(draftId)) {
+      return fn(null, async () => false);
+    }
+    const draftsDir = this.getDraftsDir();
+    return withDraftsDirLock(draftsDir, async () => {
+      const filePath = path.join(draftsDir, `${draftId}.json`);
+      const draft = await this.readDraftFile(filePath, `${draftId}.json`);
+      return fn(draft, () => this.discardUnlocked(draftId));
+    });
   }
 
   async discard(draftId: string): Promise<boolean> {

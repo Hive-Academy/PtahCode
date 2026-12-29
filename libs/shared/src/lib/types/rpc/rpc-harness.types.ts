@@ -328,6 +328,10 @@ export interface HarnessSkillDraftAcceptResponse {
   skillId: string;
   skillPath: string;
   scope: HarnessSkillDraftScope;
+  projection?: {
+    ok: boolean;
+    message?: string;
+  };
 }
 
 /** harness:skill-draft-discard — Discard a pending agent-proposed skill draft */

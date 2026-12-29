@@ -3,6 +3,7 @@ import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
 import {
   MESSAGE_TYPES,
   type HarnessSkillDraftView,
+  type RpcUserErrorCode,
 } from '@ptah-extension/shared';
 
 const DEFAULT_LOAD_ERROR = 'Could not load pending skill drafts.';
@@ -11,6 +12,12 @@ const DEFAULT_DISCARD_ERROR = 'Could not discard this skill draft.';
 const DRAFT_CHANGED_COPY = 'The draft changed. Review it again.';
 const DRAFT_NOT_FOUND_COPY =
   'This draft was replaced or removed. Review the current list.';
+const DRAFT_DESTINATION_UNSAFE_COPY =
+  'Ptah cannot write this skill: its folder is a link or lies outside the plugins folder.';
+const DRAFT_WORKSPACE_MISMATCH_COPY =
+  'This draft belongs to a different workspace or no workspace is open.';
+const SKILL_EXISTS_COPY =
+  'A skill with this name already exists. Discard this draft.';
 
 /** Result of accepting a pending skill draft. */
 export type SkillDraftAcceptOutcome =
@@ -19,6 +26,10 @@ export type SkillDraftAcceptOutcome =
       readonly skillId: string;
       readonly skillPath: string;
       readonly scope: 'workspace' | 'user';
+      readonly projection?: {
+        readonly ok: boolean;
+        readonly message?: string;
+      };
     }
   | { readonly status: 'changed'; readonly message: string }
   | { readonly status: 'not-found'; readonly message: string }
@@ -28,22 +39,6 @@ export type SkillDraftAcceptOutcome =
 export type SkillDraftDiscardOutcome =
   | { readonly status: 'discarded' }
   | { readonly status: 'failed'; readonly message: string };
-
-/** True when an RPC error reports that the draft changed since it was rendered. */
-export function isSkillDraftChangedError(message: string): boolean {
-  return (
-    message === 'SKILL_DRAFT_CHANGED' ||
-    message.startsWith('SKILL_DRAFT_CHANGED:')
-  );
-}
-
-/** True when an RPC error reports that the draft was replaced or removed. */
-export function isSkillDraftNotFoundError(message: string): boolean {
-  return (
-    message === 'SKILL_DRAFT_NOT_FOUND' ||
-    message.startsWith('SKILL_DRAFT_NOT_FOUND:')
-  );
-}
 
 /** True when a window message event carries a `harness:skill-drafts-changed` push. */
 export function isSkillDraftsChangedMessage(data: unknown): boolean {
@@ -169,8 +164,8 @@ export class SkillDraftsStore {
 
   /**
    * Accept the exact draft version the user reviewed (`draftId` + `contentHash`).
-   * Reloads the list on success or when `SKILL_DRAFT_CHANGED:` reports a newer
-   * revision.
+   * Reloads the list on success or when `errorCode` indicates the draft list
+   * or conflict state changed.
    */
   public async accept(
     draft: Pick<HarnessSkillDraftView, 'draftId' | 'contentHash'>,
@@ -188,7 +183,10 @@ export class SkillDraftsStore {
         contentHash: draft.contentHash,
       });
       if (!result.isSuccess()) {
-        return this.mapAcceptFailure(result.error ?? DEFAULT_ACCEPT_ERROR);
+        return this.mapAcceptFailure(
+          result.errorCode,
+          result.error ?? DEFAULT_ACCEPT_ERROR,
+        );
       }
       await this.load();
       return {
@@ -196,26 +194,42 @@ export class SkillDraftsStore {
         skillId: result.data.skillId,
         skillPath: result.data.skillPath,
         scope: result.data.scope,
+        ...(result.data.projection !== undefined
+          ? { projection: result.data.projection }
+          : {}),
       };
     } catch (error: unknown) {
-      return this.mapAcceptFailure(errorMessageOf(error, DEFAULT_ACCEPT_ERROR));
+      return this.mapAcceptFailure(
+        undefined,
+        errorMessageOf(error, DEFAULT_ACCEPT_ERROR),
+      );
     } finally {
       this.setBusy(draft.draftId, false);
     }
   }
 
   private async mapAcceptFailure(
+    errorCode: RpcUserErrorCode | undefined,
     message: string,
   ): Promise<SkillDraftAcceptOutcome> {
-    if (isSkillDraftChangedError(message)) {
-      await this.load();
-      return { status: 'changed', message: DRAFT_CHANGED_COPY };
+    switch (errorCode) {
+      case 'SKILL_DRAFT_CHANGED':
+        await this.load();
+        return { status: 'changed', message: DRAFT_CHANGED_COPY };
+      case 'SKILL_DRAFT_NOT_FOUND':
+        await this.load();
+        return { status: 'not-found', message: DRAFT_NOT_FOUND_COPY };
+      case 'SKILL_EXISTS':
+        await this.load();
+        return { status: 'failed', message: SKILL_EXISTS_COPY };
+      case 'SKILL_DESTINATION_UNSAFE':
+        return { status: 'failed', message: DRAFT_DESTINATION_UNSAFE_COPY };
+      case 'SKILL_DRAFT_WORKSPACE_MISMATCH':
+        await this.load();
+        return { status: 'failed', message: DRAFT_WORKSPACE_MISMATCH_COPY };
+      default:
+        return { status: 'failed', message };
     }
-    if (isSkillDraftNotFoundError(message)) {
-      await this.load();
-      return { status: 'not-found', message: DRAFT_NOT_FOUND_COPY };
-    }
-    return { status: 'failed', message };
   }
 
   /** Discard a pending skill draft and reload the list on success. */

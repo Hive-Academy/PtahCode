@@ -1661,6 +1661,25 @@ describe('buildHarnessNamespace — createSkill', () => {
     ).rejects.toThrow(/Invalid scope/);
     expect(fsp.writeFile).not.toHaveBeenCalled();
   });
+
+  it('caps normalized skill slugs at 64 characters', async () => {
+    existsSync.mockReturnValue(false);
+    const { deps } = makeDeps();
+
+    await expect(
+      buildHarnessNamespace(deps).createSkill('a'.repeat(65), 'd', '# Body'),
+    ).rejects.toThrow(
+      'Skill name is too long (max 64 characters after normalisation).',
+    );
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+
+    const okResult = await buildHarnessNamespace(deps).createSkill(
+      'a'.repeat(64),
+      'd',
+      '# Body',
+    );
+    expect(okResult.skillId).toBe('a'.repeat(64));
+  });
 });
 
 // ---------------------------------------------------------------------------

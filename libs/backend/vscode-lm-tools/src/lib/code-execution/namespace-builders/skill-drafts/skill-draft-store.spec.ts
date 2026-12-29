@@ -16,6 +16,10 @@ import {
   computeSkillDraftContentHash,
   MAX_SKILL_DRAFT_CONTENT_BYTES,
   renderHarnessSkillMarkdown,
+  SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
+  SKILL_DRAFT_CHANGED_ERROR_MESSAGE,
+  SKILL_EXISTS_ERROR_MESSAGE,
+  SkillDraftRefusalError,
   SkillDraftStore,
   TOO_MANY_SKILL_DRAFTS_MESSAGE,
   validateAllowedTools,
@@ -330,9 +334,13 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
         currentWorkspaceRoot: workspaceA,
         ptahHomeDir,
       }),
-    ).rejects.toThrow(/^SKILL_EXISTS:/);
+    ).rejects.toMatchObject({
+      name: 'SkillDraftRefusalError',
+      errorCode: 'SKILL_EXISTS',
+      message: SKILL_EXISTS_ERROR_MESSAGE,
+    });
 
-    // Opposite scope clash is also refused with SKILL_EXISTS:.
+    // Opposite scope clash is also refused with SKILL_EXISTS.
     const userDraft = await store.save(
       makeSaveInput({
         skillId: 'house-style',
@@ -348,7 +356,11 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
         currentWorkspaceRoot: workspaceA,
         ptahHomeDir,
       }),
-    ).rejects.toThrow(/^SKILL_EXISTS:/);
+    ).rejects.toMatchObject({
+      name: 'SkillDraftRefusalError',
+      errorCode: 'SKILL_EXISTS',
+      message: SKILL_EXISTS_ERROR_MESSAGE,
+    });
 
     expect(() =>
       assertNoSkillDestinationConflict(
@@ -430,10 +442,34 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
         currentWorkspaceRoot: workspaceA,
         ptahHomeDir,
       }),
-    ).rejects.toThrow(/^SKILL_DRAFT_CHANGED:/);
+    ).rejects.toMatchObject({
+      name: 'SkillDraftRefusalError',
+      errorCode: 'SKILL_DESTINATION_UNSAFE',
+      message: SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
+    });
+
+    const mismatchedDestDraft = await store.save(
+      makeSaveInput({ skillId: 'dest-mismatch', name: 'Dest Mismatch' }),
+    );
+    await expect(
+      writeHarnessSkillSource(
+        {
+          ...mismatchedDestDraft,
+          destinationPath: path.join(workspaceA, 'other', 'SKILL.md'),
+        },
+        {
+          currentWorkspaceRoot: workspaceA,
+          ptahHomeDir,
+        },
+      ),
+    ).rejects.toMatchObject({
+      name: 'SkillDraftRefusalError',
+      errorCode: 'SKILL_DRAFT_CHANGED',
+      message: SKILL_DRAFT_CHANGED_ERROR_MESSAGE,
+    });
   });
 
-  it('refuses to write through a symlinked plugin directory in a workspace', async () => {
+  it('refuses to write through a symlinked plugin directory in a workspace with SKILL_DESTINATION_UNSAFE', async () => {
     const outsideDir = path.join(rootDir, 'outside-target');
     mkdirSync(outsideDir, { recursive: true });
 
@@ -448,12 +484,16 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
       }),
     );
 
-    await expect(
-      writeHarnessSkillSource(draft, {
-        currentWorkspaceRoot: workspaceA,
-        ptahHomeDir,
-      }),
-    ).rejects.toThrow(/symlinked folder/i);
+    const refusal = await writeHarnessSkillSource(draft, {
+      currentWorkspaceRoot: workspaceA,
+      ptahHomeDir,
+    }).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(SkillDraftRefusalError);
+    expect(refusal).toMatchObject({
+      errorCode: 'SKILL_DESTINATION_UNSAFE',
+      message: SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
+    });
+    expect((refusal as Error).message).not.toContain(rootDir);
     expect(
       existsSync(path.join(outsideDir, 'skills', 'sym-skill', 'SKILL.md')),
     ).toBe(false);
@@ -502,5 +542,126 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
       message: TOO_MANY_SKILL_DRAFTS_MESSAGE,
     });
     expect(await store.list(workspaceA)).toHaveLength(5);
+  });
+
+  it('validates the new draft against the read-back schema before writing in saveWithReplaced', async () => {
+    const older = await store.save(makeSaveInput({ skillId: 'valid-slot' }));
+    const tooLongId = 'a'.repeat(257);
+
+    await expect(
+      store.saveWithReplaced(
+        makeSaveInput({
+          skillId: tooLongId,
+          pluginId: `ptah-harness-${tooLongId}`,
+        }),
+      ),
+    ).rejects.toThrow();
+
+    await expect(
+      store.saveWithReplaced(
+        makeSaveInput({
+          skillId: 'valid-slot',
+          pluginId: 'mismatched-plugin-id',
+        }),
+      ),
+    ).rejects.toThrow(/pluginId/);
+
+    expect(await store.get(older.draftId)).toEqual(older);
+  });
+
+  it('writes the replacement draft before removing superseded drafts so write failures keep the older draft', async () => {
+    const older = await store.save(
+      makeSaveInput({
+        skillId: 'replace-safe',
+        description: 'v1',
+        content: '# v1',
+      }),
+    );
+
+    const failingWrite = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('ENOSPC: no space left on device'));
+    const failingStore = new SkillDraftStore({
+      draftsDir,
+      logger,
+      writeFile: failingWrite,
+    });
+
+    await expect(
+      failingStore.saveWithReplaced(
+        makeSaveInput({
+          skillId: 'replace-safe',
+          description: 'v2',
+          content: '# v2',
+        }),
+      ),
+    ).rejects.toThrow(/ENOSPC/);
+
+    expect(failingWrite).toHaveBeenCalledTimes(1);
+    const listed = await store.list(workspaceA);
+    expect(listed).toEqual([older]);
+  });
+
+  it('acceptExclusive serializes accept with saveWithReplaced for the same slot', async () => {
+    const draftA = await store.save(
+      makeSaveInput({
+        skillId: 'race-slot',
+        content: '---\nname: "Race Slot"\n---\n# version A\n',
+      }),
+    );
+
+    let enteredAccept!: () => void;
+    const enteredAcceptPromise = new Promise<void>((resolve) => {
+      enteredAccept = resolve;
+    });
+    let releaseAcceptWrite!: () => void;
+    const releaseAcceptWritePromise = new Promise<void>((resolve) => {
+      releaseAcceptWrite = resolve;
+    });
+
+    let saveSettled = false;
+
+    const acceptPromise = store.acceptExclusive(
+      draftA.draftId,
+      async (draft, discardDraft) => {
+        expect(draft).toEqual(draftA);
+        if (!draft) {
+          throw new Error('Expected draft to be present');
+        }
+        enteredAccept();
+        await releaseAcceptWritePromise;
+        const written = await writeHarnessSkillSource(draft, {
+          currentWorkspaceRoot: workspaceA,
+          ptahHomeDir,
+        });
+        await discardDraft();
+        return written;
+      },
+    );
+
+    await enteredAcceptPromise;
+
+    const saveBPromise = store
+      .saveWithReplaced(
+        makeSaveInput({
+          skillId: 'race-slot',
+          content: '---\nname: "Race Slot"\n---\n# version B\n',
+        }),
+      )
+      .finally(() => {
+        saveSettled = true;
+      });
+
+    await Promise.resolve();
+    expect(saveSettled).toBe(false);
+
+    releaseAcceptWrite();
+    const written = await acceptPromise;
+    expect(readFileSync(written.skillMdPath, 'utf8')).toBe(draftA.content);
+
+    await expect(saveBPromise).rejects.toMatchObject({
+      errorCode: 'SKILL_EXISTS',
+    });
+    expect(await store.list(workspaceA)).toEqual([]);
   });
 });

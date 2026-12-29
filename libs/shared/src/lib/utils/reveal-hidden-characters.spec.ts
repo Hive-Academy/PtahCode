@@ -93,4 +93,23 @@ describe('revealHiddenCharacters', () => {
       { codePoint: 'U+06DD', count: 1 },
     ]);
   });
+
+  it('reveals non-ASCII space separators (Zs), U+2800, and lone surrogates while leaving ASCII space, \\n, and \\t intact', () => {
+    const input = 'ok \t\n\u00A0a\u2000b\u200Ac\u3000d\u2800e\uD800f\uDFFFg🚀';
+
+    const result = revealHiddenCharacters(input);
+
+    expect(result.text).toBe(
+      'ok \t\n⟦U+00A0⟧a⟦U+2000⟧b⟦U+200A⟧c⟦U+3000⟧d⟦U+2800⟧e⟦U+D800⟧f⟦U+DFFF⟧g🚀',
+    );
+    expect(result.hidden).toEqual([
+      { codePoint: 'U+00A0', count: 1 },
+      { codePoint: 'U+2000', count: 1 },
+      { codePoint: 'U+200A', count: 1 },
+      { codePoint: 'U+3000', count: 1 },
+      { codePoint: 'U+2800', count: 1 },
+      { codePoint: 'U+D800', count: 1 },
+      { codePoint: 'U+DFFF', count: 1 },
+    ]);
+  });
 });

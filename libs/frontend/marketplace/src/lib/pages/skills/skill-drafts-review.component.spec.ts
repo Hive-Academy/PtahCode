@@ -3,6 +3,7 @@ import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   MESSAGE_TYPES,
   type HarnessSkillDraftView,
+  type RpcUserErrorCode,
 } from '@ptah-extension/shared';
 import { MarketplaceInventoryStore } from '../../data/marketplace-inventory.store';
 import { SkillDraftsReviewComponent } from './skill-drafts-review.component';
@@ -12,15 +13,17 @@ function ok<T>(data: T) {
     success: true,
     data,
     error: undefined as string | undefined,
+    errorCode: undefined as RpcUserErrorCode | undefined,
     isSuccess: (): boolean => data !== undefined,
   };
 }
 
-function fail(error: string) {
+function fail(error: string, errorCode?: RpcUserErrorCode) {
   return {
     success: false,
     data: undefined,
     error,
+    errorCode,
     isSuccess: (): boolean => false,
   };
 }
@@ -413,7 +416,7 @@ describe('SkillDraftsReviewComponent', () => {
     );
     responders.set('harness:skill-draft-accept', () => {
       currentDrafts = [v2];
-      return fail('SKILL_DRAFT_CHANGED: hash mismatch');
+      return fail('unrelated raw error text', 'SKILL_DRAFT_CHANGED');
     });
 
     await mount();
@@ -434,7 +437,7 @@ describe('SkillDraftsReviewComponent', () => {
     const draft = makeDraft();
     responders.set('harness:skill-drafts-list', () => ok({ drafts: [draft] }));
     responders.set('harness:skill-draft-accept', () =>
-      fail('SKILL_EXISTS: destination already exists'),
+      fail('Disk write failed'),
     );
 
     await mount();
@@ -442,8 +445,89 @@ describe('SkillDraftsReviewComponent', () => {
     await click(must(q('[data-testid="skill-draft-accept"]')));
 
     expect(q('[data-testid="skill-draft-error"]')?.textContent).toContain(
-      'SKILL_EXISTS: destination already exists',
+      'Disk write failed',
     );
+  });
+
+  it('shows fixed copy without clearing opened state on SKILL_DESTINATION_UNSAFE', async () => {
+    const draft = makeDraft({ draftId: 'draft-unsafe' });
+    responders.set('harness:skill-drafts-list', () => ok({ drafts: [draft] }));
+    responders.set('harness:skill-draft-accept', () =>
+      fail('raw detail', 'SKILL_DESTINATION_UNSAFE'),
+    );
+
+    await mount();
+    await click(must(q('[data-testid="skill-draft-toggle-content"]')));
+    await click(must(q('[data-testid="skill-draft-accept"]')));
+
+    expect(q('[data-testid="skill-draft-error"]')?.textContent?.trim()).toBe(
+      'Ptah cannot write this skill: its folder is a link or lies outside the plugins folder.',
+    );
+    expect(q('[data-testid="skill-draft-content"]')).not.toBeNull();
+  });
+
+  it('reloads the list and shows fixed copy on SKILL_EXISTS at accept', async () => {
+    const draft = makeDraft({ draftId: 'draft-exists', conflict: 'none' });
+    let currentDrafts: HarnessSkillDraftView[] = [draft];
+    responders.set('harness:skill-drafts-list', () =>
+      ok({ drafts: currentDrafts }),
+    );
+    responders.set('harness:skill-draft-accept', () => {
+      currentDrafts = [{ ...draft, conflict: 'exists' }];
+      return fail('raw path error', 'SKILL_EXISTS');
+    });
+
+    await mount();
+    await click(must(q('[data-testid="skill-draft-toggle-content"]')));
+    await click(must(q('[data-testid="skill-draft-accept"]')));
+
+    const listCalls = calls.filter(
+      (call) => call.method === 'harness:skill-drafts-list',
+    );
+    expect(listCalls).toHaveLength(2);
+    expect(q('[data-testid="skill-draft-error"]')?.textContent?.trim()).toBe(
+      'A skill with this name already exists. Discard this draft.',
+    );
+    expect(q('[data-testid="skill-draft-conflict"]')).not.toBeNull();
+    expect(
+      must(q<HTMLButtonElement>('[data-testid="skill-draft-accept"]')).disabled,
+    ).toBe(true);
+  });
+
+  it('shows a section-level notice and refreshes inventory when accept writes SKILL.md but projection fails', async () => {
+    const draft = makeDraft({
+      draftId: 'draft-proj-fail',
+      name: 'proj-skill',
+    });
+    let currentDrafts: HarnessSkillDraftView[] = [draft];
+    responders.set('harness:skill-drafts-list', () =>
+      ok({ drafts: currentDrafts }),
+    );
+    responders.set('harness:skill-draft-accept', () => {
+      currentDrafts = [];
+      return ok({
+        skillId: 'proj-skill',
+        skillPath: '/repo/ptah/.ptah/plugins/ptah-harness-proj-skill/SKILL.md',
+        scope: 'workspace',
+        projection: {
+          ok: false,
+          message: 'claude target was not detected',
+        },
+      });
+    });
+
+    await mount();
+    await click(must(q('[data-testid="skill-draft-toggle-content"]')));
+    await click(must(q('[data-testid="skill-draft-accept"]')));
+
+    expect(
+      q('[data-testid="skill-drafts-section-error"]')?.textContent?.trim(),
+    ).toBe(
+      'Skill installed. Ptah could not copy it to every CLI yet: claude target was not detected',
+    );
+    expect(q('[data-testid="skill-draft-success"]')).toBeNull();
+    expect(q('[data-testid="skill-draft-card"]')).toBeNull();
+    expect(inventoryMock.notifyContentChanged).toHaveBeenCalledTimes(1);
   });
 
   it('disables Accept and shows conflict note when conflict !== none', async () => {
@@ -587,7 +671,7 @@ describe('SkillDraftsReviewComponent', () => {
     );
     responders.set('harness:skill-draft-accept', () => {
       currentDrafts = [];
-      return fail('SKILL_DRAFT_NOT_FOUND: draft does not exist');
+      return fail('draft does not exist', 'SKILL_DRAFT_NOT_FOUND');
     });
 
     await mount();

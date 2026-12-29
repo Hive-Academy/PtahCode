@@ -15,20 +15,25 @@ import 'reflect-metadata';
 // Jest (the same reason `web-search-rpc.handlers.spec.ts` stubs it). The
 // project-state IO module has no such cycle, so the REAL read, seed and
 // archive code runs here against the in-memory file system mock.
-jest.mock('@ptah-extension/vscode-lm-tools', () => ({
-  ...jest.requireActual(
-    '../../../../vscode-lm-tools/src/lib/project-state/project-state-io',
-  ),
-  ...jest.requireActual(
+jest.mock('@ptah-extension/vscode-lm-tools', () => {
+  const actualSkillDrafts = jest.requireActual(
     '../../../../vscode-lm-tools/src/lib/code-execution/namespace-builders/skill-drafts',
-  ),
-}));
+  ) as typeof import('@ptah-extension/vscode-lm-tools');
+  return {
+    ...jest.requireActual(
+      '../../../../vscode-lm-tools/src/lib/project-state/project-state-io',
+    ),
+    ...actualSkillDrafts,
+    writeHarnessSkillSource: jest.fn(actualSkillDrafts.writeHarnessSkillSource),
+  };
+});
 import {
   existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 
@@ -43,16 +48,18 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
   probeStackToolchain: jest.fn(),
 }));
 
+import { writeHarnessSkillSource } from '@ptah-extension/vscode-lm-tools';
 import { probeStackToolchain } from '@ptah-extension/workspace-intelligence';
 import type {
   HarnessStartNewProjectResult,
   ToolchainProbeResult,
 } from '@ptah-extension/shared';
 
-import type {
-  Logger,
-  RpcHandler,
-  SentryService,
+import {
+  RpcUserError,
+  type Logger,
+  type RpcHandler,
+  type SentryService,
 } from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
@@ -3614,21 +3621,91 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
 
           await expect(
             accept({ draftId: 'missing-id', contentHash: draft.contentHash }),
-          ).rejects.toThrow(/^SKILL_DRAFT_NOT_FOUND:/);
+          ).rejects.toMatchObject({
+            errorCode: 'SKILL_DRAFT_NOT_FOUND',
+          });
 
-          await expect(
-            accept({ draftId: draft.draftId, contentHash: '0'.repeat(64) }),
-          ).rejects.toThrow(/^SKILL_DRAFT_CHANGED:/);
+          const badHashErr = await accept({
+            draftId: draft.draftId,
+            contentHash: '0'.repeat(64),
+          }).catch((e: unknown) => e);
+          expect(badHashErr).toBeInstanceOf(RpcUserError);
+          expect(badHashErr).toMatchObject({
+            errorCode: 'SKILL_DRAFT_CHANGED',
+          });
+          expect((badHashErr as Error).message).not.toContain(wsDir);
 
-          // Existing skill on disk is refused and never overwritten.
+          // Existing skill on disk is refused with SKILL_EXISTS and never overwritten.
           mkdirSync(dirname(dest), { recursive: true });
           writeFileSync(dest, '# existing user skill', 'utf8');
 
-          await expect(
-            accept({ draftId: draft.draftId, contentHash: draft.contentHash }),
-          ).rejects.toThrow(/^SKILL_EXISTS:/);
+          const existsErr = await accept({
+            draftId: draft.draftId,
+            contentHash: draft.contentHash,
+          }).catch((e: unknown) => e);
+          expect(existsErr).toBeInstanceOf(RpcUserError);
+          expect(existsErr).toMatchObject({
+            errorCode: 'SKILL_EXISTS',
+            message:
+              'A skill with this name already exists. Discard this draft.',
+          });
+          expect((existsErr as Error).message).not.toContain(wsDir);
           expect(readFileSync(dest, 'utf8')).toBe('# existing user skill');
           expect(await store.get(draft.draftId)).not.toBeNull();
+          expect(suite.sentry.captureException).not.toHaveBeenCalled();
+        },
+      );
+    });
+
+    it('harness:skill-draft-accept refuses symlinked destination folders with SKILL_DESTINATION_UNSAFE', async () => {
+      await withTempPtahHome(
+        'ptah-rpc-accept-symlink-',
+        async ({ rootDir, wsDir, store }) => {
+          const outsideDir = join(rootDir, 'outside');
+          mkdirSync(outsideDir, { recursive: true });
+          const pluginsDir = join(wsDir, '.ptah', 'plugins');
+          mkdirSync(pluginsDir, { recursive: true });
+          symlinkSync(outsideDir, join(pluginsDir, 'ptah-harness-sym'));
+
+          const dest = join(
+            pluginsDir,
+            'ptah-harness-sym',
+            'skills',
+            'sym',
+            'SKILL.md',
+          );
+          const draft = await store.save({
+            skillId: 'sym',
+            name: 'Sym',
+            description: 'desc',
+            allowedTools: [],
+            scope: 'workspace',
+            workspaceRoot: wsDir,
+            destinationPath: dest,
+            pluginId: 'ptah-harness-sym',
+            content: '# sym',
+            sessionId: 'sess-1',
+          });
+
+          const suite = buildSuite([wsDir]);
+          suite.handlers.register();
+
+          const err = await getHandler(
+            suite.rpc,
+            'harness:skill-draft-accept',
+          )({
+            draftId: draft.draftId,
+            contentHash: draft.contentHash,
+          }).catch((e: unknown) => e);
+
+          expect(err).toBeInstanceOf(RpcUserError);
+          expect(err).toMatchObject({
+            errorCode: 'SKILL_DESTINATION_UNSAFE',
+            message:
+              'Ptah cannot write this skill: its folder is a link or lies outside the plugins folder.',
+          });
+          expect((err as Error).message).not.toContain(rootDir);
+          expect(suite.sentry.captureException).not.toHaveBeenCalled();
         },
       );
     });
@@ -3671,7 +3748,9 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
               draftId: draft.draftId,
               contentHash: draft.contentHash,
             }),
-          ).rejects.toThrow(/^SKILL_DRAFT_WORKSPACE_MISMATCH:/);
+          ).rejects.toMatchObject({
+            errorCode: 'SKILL_DRAFT_WORKSPACE_MISMATCH',
+          });
           expect(existsSync(dest)).toBe(false);
 
           const otherWsSuite = buildSuite([otherWs]);
@@ -3684,7 +3763,9 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
               draftId: draft.draftId,
               contentHash: draft.contentHash,
             }),
-          ).rejects.toThrow(/^SKILL_DRAFT_WORKSPACE_MISMATCH:/);
+          ).rejects.toMatchObject({
+            errorCode: 'SKILL_DRAFT_WORKSPACE_MISMATCH',
+          });
           expect(existsSync(dest)).toBe(false);
           expect(await store.get(draft.draftId)).not.toBeNull();
         },
@@ -3738,7 +3819,7 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
           const accept = getHandler(suite.rpc, 'harness:skill-draft-accept');
           await expect(
             accept({ draftId: draft.draftId, contentHash: listedHash }),
-          ).rejects.toThrow(/^SKILL_DRAFT_CHANGED:/);
+          ).rejects.toMatchObject({ errorCode: 'SKILL_DRAFT_CHANGED' });
           expect(existsSync(dest)).toBe(false);
 
           // Change allowedTools on disk while keeping original content and listedHash.
@@ -3749,11 +3830,11 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
           );
           await expect(
             accept({ draftId: draft.draftId, contentHash: listedHash }),
-          ).rejects.toThrow(/^SKILL_DRAFT_CHANGED:/);
+          ).rejects.toMatchObject({ errorCode: 'SKILL_DRAFT_CHANGED' });
           expect(existsSync(dest)).toBe(false);
 
           // Change destinationPath on disk while keeping original content.
-          const redirectedDest = join(wsDir, 'hijacked-SKILL.md');
+          const redirectedDest = join(wsDir, 'redirected-SKILL.md');
           writeFileSync(
             draftFile,
             JSON.stringify({ ...rawDraft, destinationPath: redirectedDest }),
@@ -3761,7 +3842,7 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
           );
           await expect(
             accept({ draftId: draft.draftId, contentHash: listedHash }),
-          ).rejects.toThrow(/^SKILL_DRAFT_CHANGED:/);
+          ).rejects.toMatchObject({ errorCode: 'SKILL_DRAFT_CHANGED' });
           expect(existsSync(dest)).toBe(false);
           expect(existsSync(redirectedDest)).toBe(false);
         },
@@ -3813,15 +3894,15 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
             draftId: firstDraft.draftId,
             contentHash: firstDraft.contentHash,
           }),
-        ).rejects.toThrow(
-          `SKILL_DRAFT_NOT_FOUND: Skill draft "${firstDraft.draftId}" was replaced by a newer draft or removed. Review the current list.`,
-        );
+        ).rejects.toMatchObject({
+          errorCode: 'SKILL_DRAFT_NOT_FOUND',
+        });
         expect(existsSync(dest)).toBe(false);
         expect(await store.get(secondDraft.draftId)).not.toBeNull();
       });
     });
 
-    it('harness:skill-draft-accept deletes the draft and broadcasts right after writing SKILL.md even if projection fails', async () => {
+    it('harness:skill-draft-accept returns success with projection { ok: false, message } when SKILL.md was written and projection fails', async () => {
       await withTempPtahHome(
         'ptah-rpc-proj-fail-',
         async ({ wsDir, store }) => {
@@ -3861,16 +3942,23 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
           );
           suite.handlers.register();
 
-          await expect(
-            getHandler(
-              suite.rpc,
-              'harness:skill-draft-accept',
-            )({
-              draftId: draft.draftId,
-              contentHash: draft.contentHash,
-            }),
-          ).rejects.toThrow(/native projection failed: projection boom/);
+          const res = await getHandler(
+            suite.rpc,
+            'harness:skill-draft-accept',
+          )({
+            draftId: draft.draftId,
+            contentHash: draft.contentHash,
+          });
 
+          expect(res).toEqual({
+            skillId,
+            skillPath: dest,
+            scope: 'workspace',
+            projection: {
+              ok: false,
+              message: 'projection boom',
+            },
+          });
           expect(existsSync(dest)).toBe(true);
           expect(readFileSync(dest, 'utf8')).toBe(skillContent);
           expect(await store.get(draft.draftId)).toBeNull();
@@ -3878,8 +3966,141 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
             'harness:skill-drafts-changed',
             { draftId: draft.draftId },
           );
+          expect(suite.sentry.captureException).not.toHaveBeenCalled();
         },
       );
+    });
+
+    it('harness:skill-draft-accept serializes with concurrent saveWithReplaced and releases lock before projection', async () => {
+      await withTempPtahHome('ptah-rpc-race-', async ({ wsDir, store }) => {
+        const { writeHarnessSkillSource: realWrite } = jest.requireActual(
+          '../../../../vscode-lm-tools/src/lib/code-execution/namespace-builders/skill-drafts',
+        ) as typeof import('@ptah-extension/vscode-lm-tools');
+        const skillId = 'race-skill';
+        const pluginId = `ptah-harness-${skillId}`;
+        const dest = join(
+          wsDir,
+          '.ptah',
+          'plugins',
+          pluginId,
+          'skills',
+          skillId,
+          'SKILL.md',
+        );
+        const draftA = await store.save({
+          skillId,
+          name: 'Race Skill',
+          description: 'v1',
+          allowedTools: [],
+          scope: 'workspace',
+          workspaceRoot: wsDir,
+          destinationPath: dest,
+          pluginId,
+          content: '# A',
+          sessionId: 'sess-1',
+        });
+
+        let enteredWrite!: () => void;
+        const enteredWritePromise = new Promise<void>((resolve) => {
+          enteredWrite = resolve;
+        });
+        let releaseWrite!: () => void;
+        const releaseWritePromise = new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+
+        const writeMock = writeHarnessSkillSource as jest.MockedFunction<
+          typeof realWrite
+        >;
+        writeMock.mockImplementationOnce(async (d, opts) => {
+          enteredWrite();
+          await releaseWritePromise;
+          return realWrite(d, opts);
+        });
+
+        const suite = buildSuite([wsDir]);
+        let saveDuringProjectionResolved = false;
+        suite.harnessPropagation.propagateWithReport.mockImplementation(
+          async () => {
+            // Lock must already be released when projection runs.
+            await store.save({
+              skillId: 'unrelated-during-projection',
+              name: 'Unrelated',
+              description: 'd',
+              allowedTools: [],
+              scope: 'workspace',
+              workspaceRoot: wsDir,
+              destinationPath: join(
+                wsDir,
+                '.ptah',
+                'plugins',
+                'ptah-harness-unrelated-during-projection',
+                'skills',
+                'unrelated-during-projection',
+                'SKILL.md',
+              ),
+              pluginId: 'ptah-harness-unrelated-during-projection',
+              content: '# u',
+              sessionId: 'sess-1',
+            });
+            saveDuringProjectionResolved = true;
+            throw new Error('no targets');
+          },
+        );
+        suite.handlers.register();
+
+        let saveBSettled = false;
+        try {
+          const acceptPromise = getHandler(
+            suite.rpc,
+            'harness:skill-draft-accept',
+          )({
+            draftId: draftA.draftId,
+            contentHash: draftA.contentHash,
+          });
+
+          await enteredWritePromise;
+
+          const saveBPromise = store
+            .saveWithReplaced({
+              skillId,
+              name: 'Race Skill',
+              description: 'v2',
+              allowedTools: [],
+              scope: 'workspace',
+              workspaceRoot: wsDir,
+              destinationPath: dest,
+              pluginId,
+              content: '# B',
+              sessionId: 'sess-1',
+            })
+            .finally(() => {
+              saveBSettled = true;
+            });
+
+          await Promise.resolve();
+          expect(saveBSettled).toBe(false);
+
+          releaseWrite();
+          const acceptRes = await acceptPromise;
+          expect(acceptRes).toMatchObject({
+            skillId,
+            skillPath: dest,
+            scope: 'workspace',
+          });
+          expect(saveDuringProjectionResolved).toBe(true);
+
+          await expect(saveBPromise).rejects.toMatchObject({
+            errorCode: 'SKILL_EXISTS',
+          });
+          expect(readFileSync(dest, 'utf8')).toBe('# A');
+          expect(
+            (await store.list(wsDir)).filter((d) => d.skillId === skillId),
+          ).toEqual([]);
+        } finally {
+          writeMock.mockImplementation(realWrite);
+        }
+      });
     });
 
     it('harness:skill-draft-accept writes SKILL.md, projects it, deletes draft, and broadcasts on success', async () => {
@@ -3976,6 +4197,7 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
             skillId,
             skillPath: dest,
             scope: 'workspace',
+            projection: { ok: true },
           });
           expect(existsSync(dest)).toBe(true);
           expect(readFileSync(dest, 'utf8')).toBe(skillContent);

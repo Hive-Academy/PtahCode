@@ -15,10 +15,11 @@ export interface RevealHiddenCharactersResult {
 }
 
 const FORMAT_CHARACTER_RE = /\p{Cf}/u;
+const SPACE_SEPARATOR_RE = /\p{Zs}/u;
 
 function isHiddenCodePoint(char: string, cp: number): boolean {
-  // Never rewrite \t (0x09) or \n (0x0A).
-  if (cp === 0x09 || cp === 0x0a) {
+  // Never rewrite \t (0x09), \n (0x0A), or ordinary ASCII space (0x20).
+  if (cp === 0x09 || cp === 0x0a || cp === 0x20) {
     return false;
   }
   // C0 controls (including \r 0x0D).
@@ -29,12 +30,17 @@ function isHiddenCodePoint(char: string, cp: number): boolean {
   if (cp >= 0x7f && cp <= 0x9f) {
     return true;
   }
+  // Lone UTF-16 surrogates (valid surrogate pairs iterate with cp >= 0x10000).
+  if (cp >= 0xd800 && cp <= 0xdfff) {
+    return true;
+  }
   if (
     cp === 0x00ad ||
     cp === 0x034f ||
     cp === 0x061c ||
     cp === 0x115f ||
     cp === 0x1160 ||
+    cp === 0x2800 ||
     cp === 0x3164 ||
     cp === 0xfeff ||
     cp === 0xffa0 ||
@@ -56,7 +62,7 @@ function isHiddenCodePoint(char: string, cp: number): boolean {
   ) {
     return true;
   }
-  return FORMAT_CHARACTER_RE.test(char);
+  return FORMAT_CHARACTER_RE.test(char) || SPACE_SEPARATOR_RE.test(char);
 }
 
 function formatCodePoint(codePoint: number): string {
