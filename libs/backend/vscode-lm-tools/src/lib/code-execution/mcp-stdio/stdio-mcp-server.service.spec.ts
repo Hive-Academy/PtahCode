@@ -23,19 +23,26 @@
  */
 
 import 'reflect-metadata';
-import { getCallerAgentId, getCallerSessionId } from '../mcp-core/mcp-request-context';
+import {
+  getCallerAgentId,
+  getCallerSessionId,
+} from '../mcp-core/mcp-request-context';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
 jest.mock('@ptah-extension/vscode-core', () => ({
+  // The real guard: a spec binds the grant state through it.
+  desktopApprovalGuard: jest.requireActual('@ptah-extension/vscode-core')
+    .desktopApprovalGuard,
+  RpcUserError: jest.requireActual('@ptah-extension/vscode-core').RpcUserError,
   TOKENS: {
     LOGGER: Symbol.for('Logger'),
     PTAH_API_BUILDER: Symbol.for('PtahAPIBuilder'),
   },
 }));
 
-import type { Logger } from '@ptah-extension/vscode-core';
+import { desktopApprovalGuard, type Logger } from '@ptah-extension/vscode-core';
 import { StdioMcpServerService } from './stdio-mcp-server.service';
 import { StdioTransport, type McpStdioNotifier } from './stdio-transport';
 import { MCP_MVP_TOOL_NAMES } from './tool-builders';
@@ -197,12 +204,20 @@ describe('StdioMcpServerService', () => {
 
     it('advertises the shared pin and attribution schema for agent_spawn', () => {
       const { svc } = makeService();
-      const response = svc.handleToolsList(makeRequest({ method: 'tools/list' }));
-      const { tools } = response.result as { tools: { name: string; inputSchema: unknown }[] };
-      expect(tools.find((tool) => tool.name === 'agent_spawn')?.inputSchema).toMatchObject({
+      const response = svc.handleToolsList(
+        makeRequest({ method: 'tools/list' }),
+      );
+      const { tools } = response.result as {
+        tools: { name: string; inputSchema: unknown }[];
+      };
+      expect(
+        tools.find((tool) => tool.name === 'agent_spawn')?.inputSchema,
+      ).toMatchObject({
         properties: {
           pinReason: { type: 'string' },
-          routingSource: { description: expect.stringContaining('host-verified routes') },
+          routingSource: {
+            description: expect.stringContaining('host-verified routes'),
+          },
         },
       });
     });
@@ -413,19 +428,33 @@ describe('StdioMcpServerService', () => {
         const caller = jest.fn();
         const { svc } = makeService({
           spawn: jest.fn(async (request) => {
-            caller(request.parentSessionId, getCallerSessionId(), getCallerAgentId());
+            caller(
+              request.parentSessionId,
+              getCallerSessionId(),
+              getCallerAgentId(),
+            );
             return {
-              agentId: 'child', cli: 'codex', status: 'running', startedAt: '2026-12-02T00:00:00Z',
+              agentId: 'child',
+              cli: 'codex',
+              status: 'running',
+              startedAt: '2026-12-02T00:00:00Z',
             } as Awaited<ReturnType<PtahAPI['agent']['spawn']>>;
           }),
         });
         try {
-          await svc.handleToolsCall(makeRequest({
-            params: { name: 'agent_spawn', arguments: { task: 'nested' } },
-          }));
-          expect(caller).toHaveBeenCalledWith('host-session-uuid', 'host-session-uuid', 'nested-agent');
+          await svc.handleToolsCall(
+            makeRequest({
+              params: { name: 'agent_spawn', arguments: { task: 'nested' } },
+            }),
+          );
+          expect(caller).toHaveBeenCalledWith(
+            'host-session-uuid',
+            'host-session-uuid',
+            'nested-agent',
+          );
         } finally {
-          if (originalAgentId === undefined) delete process.env['PTAH_MCP_HOST_AGENT_ID'];
+          if (originalAgentId === undefined)
+            delete process.env['PTAH_MCP_HOST_AGENT_ID'];
           else process.env['PTAH_MCP_HOST_AGENT_ID'] = originalAgentId;
         }
       });
@@ -543,7 +572,13 @@ describe('StdioMcpServerService', () => {
           },
         }),
       );
-      expect(api.message).toHaveBeenCalledWith('a-1', 'be brief', undefined, undefined, undefined);
+      expect(api.message).toHaveBeenCalledWith(
+        'a-1',
+        'be brief',
+        undefined,
+        undefined,
+        undefined,
+      );
       const result = resp.result as {
         structuredContent: { agentId: string; mode: string };
       };
@@ -632,7 +667,10 @@ describe('StdioMcpServerService', () => {
         agent_status: {},
         agent_read: { agentId: 'a-1' },
         agent_message: { agentId: 'a-1', message: 'go' },
-        agent_message_status: { agentId: 'a-1', messageId: '11111111-1111-4111-8111-111111111111' },
+        agent_message_status: {
+          agentId: 'a-1',
+          messageId: '11111111-1111-4111-8111-111111111111',
+        },
         agent_report: { message: 'go' },
         agent_stop: { agentId: 'a-1' },
         agent_list: {},
@@ -914,6 +952,117 @@ describe('StdioMcpServerService', () => {
       expect(result.structuredContent.ptah_code).toBe('sdk_init_failed');
     });
 
+    it('refuses session_submit while an agent controls the desktop', async () => {
+      const { svc } = makeService();
+      const handler: jest.Mocked<ISessionSubmitHandler> = {
+        dispatch: jest.fn().mockResolvedValue({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { content: [{ type: 'text', text: 'done' }] },
+        }),
+        cancel: jest.fn().mockResolvedValue(undefined),
+      };
+      svc.setSessionSubmitHandler(handler);
+      const call = () =>
+        svc.handleToolsCall(
+          makeRequest({
+            params: { name: 'session_submit', arguments: { task: 'go' } },
+          }),
+        );
+      let active = true;
+      const release = desktopApprovalGuard.bindGrantActivity(() => active);
+      try {
+        const refused = await call();
+        const result = refused.result as {
+          isError: boolean;
+          structuredContent: Record<string, unknown>;
+        };
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          tool: 'session_submit',
+          error_code: 'DESKTOP_GRANT_ACTIVE',
+        });
+        expect(handler.dispatch).not.toHaveBeenCalled();
+
+        active = false;
+        await call();
+        expect(handler.dispatch).toHaveBeenCalledTimes(1);
+      } finally {
+        release();
+      }
+    });
+
+    it('refuses a mapped refused tool during a grant before it is dispatched, naming one waiting approval', async () => {
+      const { svc, api } = makeService();
+      const waiting: string[] = [];
+      const stopListening = desktopApprovalGuard.onRefused((kind) =>
+        waiting.push(kind),
+      );
+      const release = desktopApprovalGuard.bindGrantActivity(() => true);
+      try {
+        const refused = await svc.handleToolsCall(
+          makeRequest({
+            params: { name: 'agent_spawn', arguments: { task: 'go' } },
+          }),
+        );
+        const result = refused.result as {
+          isError: boolean;
+          structuredContent: Record<string, unknown>;
+        };
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          ptah_code: 'mcp_tool_failed',
+          tool: 'agent_spawn',
+          error_code: 'DESKTOP_GRANT_ACTIVE',
+        });
+        expect(api.spawn).not.toHaveBeenCalled();
+        expect(waiting).toEqual(['approval']);
+      } finally {
+        release();
+        stopListening();
+      }
+    });
+
+    it('refuses a tool name without a guard name during a grant', async () => {
+      const { svc } = makeService();
+      const waiting: string[] = [];
+      const stopListening = desktopApprovalGuard.onRefused((kind) =>
+        waiting.push(kind),
+      );
+      let active = true;
+      const release = desktopApprovalGuard.bindGrantActivity(() => active);
+      try {
+        for (const name of ['not_a_tool', 'toString', '__proto__']) {
+          const refused = await svc.handleToolsCall(
+            makeRequest({ params: { name, arguments: {} } }),
+          );
+          const result = refused.result as {
+            isError: boolean;
+            structuredContent: Record<string, unknown>;
+          };
+          expect(result.isError).toBe(true);
+          expect(result.structuredContent).toMatchObject({
+            ptah_code: 'mcp_tool_failed',
+            tool: name,
+            error_code: 'DESKTOP_GRANT_ACTIVE',
+          });
+        }
+        expect(waiting).toEqual(['approval', 'approval', 'approval']);
+
+        active = false;
+        const unknown = await svc.handleToolsCall(
+          makeRequest({ params: { name: 'not_a_tool', arguments: {} } }),
+        );
+        expect(
+          (unknown.result as { structuredContent: Record<string, unknown> })
+            .structuredContent,
+        ).toMatchObject({ ptah_code: 'mcp_tool_not_found' });
+      } finally {
+        release();
+        stopListening();
+      }
+    });
+
     it('delegates to the registered handler when present', async () => {
       const { svc } = makeService();
       const handler: jest.Mocked<ISessionSubmitHandler> = {
@@ -1081,7 +1230,11 @@ describe('StdioMcpServerService', () => {
         makeRequest({
           params: {
             name: 'agent_spawn',
-            arguments: { task: 't', ptahCliId: 'openrouter', pinReason: 'test provider pin' },
+            arguments: {
+              task: 't',
+              ptahCliId: 'openrouter',
+              pinReason: 'test provider pin',
+            },
           },
         }),
       );
@@ -1123,7 +1276,11 @@ describe('StdioMcpServerService', () => {
         makeRequest({
           params: {
             name: 'agent_spawn',
-            arguments: { task: 'go', cli: 'codex', pinReason: 'test explicit cli pin' },
+            arguments: {
+              task: 'go',
+              cli: 'codex',
+              pinReason: 'test explicit cli pin',
+            },
           },
         }),
       );

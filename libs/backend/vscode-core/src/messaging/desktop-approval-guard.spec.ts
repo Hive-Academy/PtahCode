@@ -2,6 +2,8 @@ import { MESSAGE_TYPES, RPC_METHOD_NAMES } from '@ptah-extension/shared';
 import {
   DESKTOP_APPROVAL_GUARD_SITES,
   DESKTOP_GRANT_APPROVAL_METHODS,
+  DESKTOP_GRANT_REFUSED_TOOLS,
+  DESKTOP_GRANT_RPC_POLICY,
   DesktopApprovalGuard,
   NON_APPROVAL_METHOD_NAMES,
   PENDING_APPROVAL_METHOD_NAMES,
@@ -15,6 +17,16 @@ const RESTART_TEXT =
 const APPROVAL_NAME =
   /accept|approve|approval|confirm|consent|permission|answer|respond|install|apply|pair/i;
 
+const WAITING_KINDS = [
+  'permission',
+  'question',
+  'settings',
+  'skill-draft',
+  'bot-draft',
+  'approval',
+];
+
+/** The non-RPC lists: messages, tools and names of pending features. */
 function classes(name: string): number {
   return [
     DESKTOP_GRANT_APPROVAL_METHODS,
@@ -29,14 +41,227 @@ function activeGuard(): DesktopApprovalGuard {
   return guard;
 }
 
-describe('desktop approval guard registry', () => {
-  it('has each RPC method and message type with an approval name in exactly one list', () => {
-    const names = [
-      ...RPC_METHOD_NAMES,
-      ...Object.values<string>(MESSAGE_TYPES),
-    ].filter((name) => APPROVAL_NAME.test(name));
+function refusedNames(): string[] {
+  return Object.entries(DESKTOP_GRANT_RPC_POLICY)
+    .filter(([, rpcClass]) => rpcClass !== 'allowed')
+    .map(([name]) => name);
+}
 
-    expect(names.length).toBeGreaterThan(40);
+describe('desktop grant RPC policy', () => {
+  it('has exactly the known RPC methods as keys, each with a known class', () => {
+    expect(Object.keys(DESKTOP_GRANT_RPC_POLICY).sort()).toEqual(
+      [...RPC_METHOD_NAMES].sort(),
+    );
+    for (const rpcClass of Object.values(DESKTOP_GRANT_RPC_POLICY)) {
+      expect(['allowed', ...WAITING_KINDS]).toContain(rpcClass);
+    }
+  });
+
+  it('refuses each refused method with its kind, and nothing else', () => {
+    for (const [name, rpcClass] of Object.entries(DESKTOP_GRANT_RPC_POLICY)) {
+      expect(DESKTOP_GRANT_APPROVAL_METHODS[name]).toBe(
+        rpcClass === 'allowed' ? undefined : rpcClass,
+      );
+    }
+  });
+
+  it.each([
+    ['chat:start', 'approval'],
+    ['chat:continue', 'approval'],
+    ['chat:queued-steer', 'approval'],
+    ['agent:sendMessage', 'approval'],
+    ['bots:start', 'approval'],
+    ['bots:message', 'approval'],
+    ['command:execute', 'approval'],
+    ['cron:create', 'approval'],
+    ['cron:update', 'approval'],
+    ['cron:runNow', 'approval'],
+    ['workspace:addFolder', 'approval'],
+    ['file:saveContent', 'approval'],
+    ['machines:session.start', 'approval'],
+    ['auth:setApiKey', 'settings'],
+    ['llm:setProviderBaseUrl', 'settings'],
+    ['gateway:setToken', 'settings'],
+    ['config:model-switch', 'settings'],
+    ['outputStyle:activate', 'settings'],
+    ['memory:setTriggers', 'settings'],
+    ['ptahCli:create', 'settings'],
+    ['agent:permissionResponse', 'permission'],
+    ['plugins:resolve-config-home', 'settings'],
+    ['skillSynthesis:previewEnhancement', 'approval'],
+    ['machines:session.attach', 'approval'],
+    ['machines:session.replay', 'approval'],
+    ['ptahCli:testConnection', 'approval'],
+    ['provider:testCustomEntry', 'approval'],
+  ] as const)('classes %s as %s', (name, kind) => {
+    expect(DESKTOP_GRANT_RPC_POLICY[name]).toBe(kind);
+  });
+
+  it.each([
+    'chat:abort',
+    'agent:stop',
+    'subagent:stop',
+    'bots:stop',
+    'cron:list',
+    'cron:delete',
+    'session:list',
+    'settings:get',
+    'git:log',
+    'remoteAccess:disable',
+    'setup-status:get-status',
+    'space:navigateResult',
+    'session:childTabsCloseResult',
+    'session:handoffCloseResult',
+    'machines:readiness',
+    'machines:draft.create',
+    'machines:storage.preflight',
+    'update:check-now',
+    'auth:testConnection',
+  ] as const)('allows %s', (name) => {
+    expect(DESKTOP_GRANT_RPC_POLICY[name]).toBe('allowed');
+  });
+
+  it('refuses each refused method during a grant and allows it without one', () => {
+    const idle = new DesktopApprovalGuard();
+    idle.bindGrantActivity(() => false);
+    const unbound = new DesktopApprovalGuard();
+    const guard = activeGuard();
+    const names = refusedNames();
+    expect(names.length).toBeGreaterThan(150);
+    for (const name of names) {
+      expect(() => guard.guardRpcParams(name, { id: 'x' })).toThrow(
+        expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+      );
+      expect(() => idle.guardRpcParams(name, { id: 'x' })).not.toThrow();
+      expect(() => unbound.guardRpcParams(name, { id: 'x' })).not.toThrow();
+    }
+  });
+
+  it('passes each allowed method during a grant with its params unchanged', () => {
+    const guard = activeGuard();
+    const params = { id: 'x' };
+    for (const [name, rpcClass] of Object.entries(DESKTOP_GRANT_RPC_POLICY)) {
+      if (rpcClass !== 'allowed') continue;
+      expect(guard.guardRpcParams(name, params)).toBe(params);
+    }
+  });
+
+  it('refuses a method without a class only during a grant', () => {
+    const params = { a: 1 };
+    expect(() => activeGuard().guardRpcParams('newThing:run', params)).toThrow(
+      expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+    );
+    const idle = new DesktopApprovalGuard();
+    idle.bindGrantActivity(() => false);
+    expect(idle.guardRpcParams('newThing:run', params)).toBe(params);
+    for (const name of Object.keys(NON_APPROVAL_METHOD_NAMES)) {
+      expect(activeGuard().guardRpcParams(name, params)).toBe(params);
+    }
+  });
+
+  it('passes plugins:resolve-config-home only for the dismiss action', () => {
+    const method = 'plugins:resolve-config-home';
+    const guard = activeGuard();
+    const dismiss = { action: 'dismiss', folder: '/repo/a' };
+    expect(guard.guardRpcParams(method, dismiss)).toBe(dismiss);
+    const inherited = Object.create({ action: 'dismiss' }) as object;
+    for (const params of [
+      { action: 'adopt', folder: '/repo/a' },
+      { action: 'Dismiss', folder: '/repo/a' },
+      { action: ['dismiss'], folder: '/repo/a' },
+      { folder: '/repo/a' },
+      inherited,
+      {},
+      undefined,
+    ]) {
+      expect(() => guard.guardRpcParams(method, params)).toThrow(
+        expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+      );
+    }
+    const idle = new DesktopApprovalGuard();
+    idle.bindGrantActivity(() => false);
+    const adopt = { action: 'adopt', folder: '/repo/a' };
+    expect(idle.guardRpcParams(method, adopt)).toBe(adopt);
+  });
+
+  it('passes diagnostics:go-vet-consent-set only when it revokes the consent', () => {
+    const method = 'diagnostics:go-vet-consent-set';
+    const guard = activeGuard();
+    const off = { enabled: false, workspaceRoot: '/repo', source: 'cli' };
+    expect(guard.guardRpcParams(method, off)).toBe(off);
+    for (const params of [
+      {
+        enabled: true,
+        workspaceRoot: '/repo',
+        confirmToken: 't',
+        source: 'settings-ui',
+      },
+      { enabled: 'false', workspaceRoot: '/repo', source: 'cli' },
+      { workspaceRoot: '/repo', source: 'cli' },
+      Object.create({ enabled: false }) as object,
+    ]) {
+      expect(() => guard.guardRpcParams(method, params)).toThrow(
+        expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+      );
+    }
+  });
+
+  it('passes github:answerGitAccess only for the not-now answer', () => {
+    const method = 'github:answerGitAccess';
+    const guard = activeGuard();
+    const notNow = { operationId: 'op-1', answer: 'not-now' };
+    expect(guard.guardRpcParams(method, notNow)).toBe(notNow);
+    for (const params of [
+      { operationId: 'op-1', answer: 'allow' },
+      { operationId: 'op-1', answer: 'Not-Now' },
+      { operationId: 'op-1', answer: ['not-now'] },
+      { operationId: 'op-1', action: 'not-now' },
+      { operationId: 'op-1' },
+      Object.create({ answer: 'not-now' }) as object,
+      undefined,
+    ]) {
+      expect(() => guard.guardRpcParams(method, params)).toThrow(
+        expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+      );
+    }
+  });
+
+  it('passes gateway:blockBinding only with a blocking status', () => {
+    const method = 'gateway:blockBinding';
+    const guard = activeGuard();
+    for (const status of ['rejected', 'revoked']) {
+      const params = { bindingId: 'b1', status };
+      expect(guard.guardRpcParams(method, params)).toBe(params);
+    }
+    for (const params of [
+      { bindingId: 'b1', status: 'approved' },
+      { bindingId: 'b1', status: 'pending' },
+      { bindingId: 'b1' },
+      Object.create({ status: 'rejected' }) as object,
+    ]) {
+      expect(() => guard.guardRpcParams(method, params)).toThrow(
+        expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+      );
+    }
+  });
+
+  it('passes cron:toggle only when it turns the job off', () => {
+    const guard = activeGuard();
+    const off = { id: 'j1', enabled: false };
+    expect(guard.guardRpcParams('cron:toggle', off)).toBe(off);
+    expect(() =>
+      guard.guardRpcParams('cron:toggle', { id: 'j1', enabled: true }),
+    ).toThrow(expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }));
+  });
+});
+
+describe('desktop approval guard registry', () => {
+  it('has each message type with an approval name in exactly one list', () => {
+    const names = Object.values<string>(MESSAGE_TYPES).filter((name) =>
+      APPROVAL_NAME.test(name),
+    );
+
+    expect(names.length).toBeGreaterThan(5);
     expect([...new Set(names)].filter((name) => classes(name) !== 1)).toEqual(
       [],
     );
@@ -51,6 +276,15 @@ describe('desktop approval guard registry', () => {
     expect(new Set(all).size).toBe(all.length);
     for (const reason of Object.values(NON_APPROVAL_METHOD_NAMES)) {
       expect(reason.trim().length).toBeGreaterThan(5);
+    }
+  });
+
+  it('lists no RPC method outside the policy record', () => {
+    for (const name of [
+      ...Object.keys(PENDING_APPROVAL_METHOD_NAMES),
+      ...Object.keys(NON_APPROVAL_METHOD_NAMES),
+    ]) {
+      expect(Object.hasOwn(DESKTOP_GRANT_RPC_POLICY, name)).toBe(false);
     }
   });
 
@@ -71,6 +305,30 @@ describe('desktop approval guard registry', () => {
       expect(NON_APPROVAL_METHOD_NAMES[name]).toBeDefined();
     }
   });
+
+  it.each([
+    'ptah_cron_create',
+    'ptah_cron_update',
+    'ptah_cron_run_now',
+    'ptah_agent_spawn',
+    'ptah_agent_message',
+    'ptah_session_start',
+    'ptah_session_send',
+    'ptah_session_handoff',
+    'ptah_git_worktree_add',
+  ])('refuses the %s tool during a grant only', (tool) => {
+    expect(() => activeGuard().assert(tool, {})).toThrow(
+      expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+    );
+    expect(() => new DesktopApprovalGuard().assert(tool, {})).not.toThrow();
+  });
+
+  it.each(['ptah_cron_list', 'ptah_cron_delete', 'ptah_agent_stop'])(
+    'never refuses the %s tool',
+    (tool) => {
+      expect(() => activeGuard().assert(tool, {})).not.toThrow();
+    },
+  );
 });
 
 describe('DesktopApprovalGuard', () => {
@@ -93,22 +351,86 @@ describe('DesktopApprovalGuard', () => {
     }
   });
 
-  it.each(['bots:set-enabled', 'desktopControl:setEnabled'])(
-    'refuses %s only when the parameter turns it on',
-    (method) => {
-      const guard = activeGuard();
-      expect(() => guard.assert(method, { enabled: false })).not.toThrow();
-      for (const params of [
-        { enabled: true },
-        {},
-        undefined,
-        { enabled: 'false' },
-        { enabled: 0 },
-      ]) {
-        expect(() => guard.assert(method, params)).toThrow();
-      }
-    },
-  );
+  it.each([
+    'bots:set-enabled',
+    'desktopControl:setEnabled',
+    'cron:toggle',
+    'ptah_cron_toggle',
+  ])('refuses %s only when the parameter turns it on', (method) => {
+    const guard = activeGuard();
+    expect(() => guard.assert(method, { enabled: false })).not.toThrow();
+    for (const params of [
+      { enabled: true },
+      {},
+      undefined,
+      { enabled: 'false' },
+      { enabled: 0 },
+    ]) {
+      expect(() => guard.assert(method, params)).toThrow();
+    }
+  });
+
+  it('refuses a message retry during a grant and passes a cancel', () => {
+    const guard = activeGuard();
+    const tool = 'ptah_agent_message_control';
+    expect(() =>
+      guard.assert(tool, { agentId: 'a', messageId: 'm', action: 'cancel' }),
+    ).not.toThrow();
+    for (const params of [
+      { agentId: 'a', messageId: 'm', action: 'retry' },
+      { action: 'Cancel' },
+      { action: ['cancel'] },
+      {},
+      undefined,
+    ]) {
+      expect(() => guard.assert(tool, params)).toThrow(
+        expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+      );
+    }
+    expect(() =>
+      new DesktopApprovalGuard().assert(tool, { action: 'retry' }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    'ptah_task_close_out',
+    'ptah_task_cleanup_completed',
+    'ptah_code_reindex',
+    'ptah_git_worktree_remove',
+  ])('refuses the tool %s during a grant only', (tool) => {
+    expect(DESKTOP_GRANT_REFUSED_TOOLS).toHaveProperty(tool, 'approval');
+    expect(() => activeGuard().assert(tool, {})).toThrow(
+      expect.objectContaining({ errorCode: 'DESKTOP_GRANT_ACTIVE' }),
+    );
+    expect(() => new DesktopApprovalGuard().assert(tool, {})).not.toThrow();
+  });
+
+  it('keeps every refused tool in the approval list with its kind', () => {
+    for (const [tool, kind] of Object.entries(DESKTOP_GRANT_REFUSED_TOOLS)) {
+      expect(DESKTOP_GRANT_APPROVAL_METHODS[tool]).toBe(kind);
+      expect(Object.hasOwn(DESKTOP_GRANT_RPC_POLICY, tool)).toBe(false);
+    }
+  });
+
+  it('fails closed for a name without a class only during a grant', () => {
+    const waiting: string[] = [];
+    const guard = activeGuard();
+    guard.onRefused((kind) => waiting.push(kind));
+    expect(() => guard.assertClassified(false)).toThrow(
+      expect.objectContaining({
+        errorCode: 'DESKTOP_GRANT_ACTIVE',
+        message: GRANT_TEXT,
+      }),
+    );
+    expect(waiting).toEqual(['approval']);
+    expect(() => guard.assertClassified(true)).not.toThrow();
+    const idle = new DesktopApprovalGuard();
+    idle.bindGrantActivity(() => false);
+    expect(() => idle.assertClassified(false)).not.toThrow();
+    expect(() =>
+      new DesktopApprovalGuard().assertClassified(false),
+    ).not.toThrow();
+  });
 
   it('allows each name when no grant is active', () => {
     const guard = new DesktopApprovalGuard();

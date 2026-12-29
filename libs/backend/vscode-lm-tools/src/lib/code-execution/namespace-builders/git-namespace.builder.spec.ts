@@ -17,6 +17,8 @@
  *   - missing workspace root rejection
  */
 
+// The real guard of `@ptah-extension/vscode-core` loads tsyringe.
+import 'reflect-metadata';
 import { EventEmitter } from 'events';
 import { createHash } from 'crypto';
 import * as path from 'path';
@@ -30,6 +32,9 @@ jest.mock('cross-spawn', () => jest.fn());
 jest.mock('@ptah-extension/vscode-core', () => {
   const crossSpawn = require('cross-spawn');
   return {
+    // The real guard: a spec binds the grant state through it.
+    desktopApprovalGuard: jest.requireActual('@ptah-extension/vscode-core')
+      .desktopApprovalGuard,
     addManagedWorktree: jest.fn(),
     removeManagedWorktree: jest.fn(),
     assertSafeRef: jest.fn(),
@@ -102,6 +107,7 @@ const crossSpawnMock = require('cross-spawn') as jest.Mock;
 
 import {
   addManagedWorktree,
+  desktopApprovalGuard,
   removeManagedWorktree,
 } from '@ptah-extension/vscode-core';
 import {
@@ -640,5 +646,28 @@ describe('buildGitNamespace — worktreeRemove', () => {
       makeDeps({ onWorktreeChanged: cb }),
     ).worktreeRemove({ path: 'D:/ws-b' });
     expect(out.success).toBe(true);
+  });
+});
+
+describe('buildGitNamespace — while an agent controls the desktop', () => {
+  it('refuses worktreeAdd during a grant and adds one without a grant', async () => {
+    let active = true;
+    const release = desktopApprovalGuard.bindGrantActivity(() => active);
+    try {
+      const namespace = buildGitNamespace(makeDeps());
+      const refused = await namespace.worktreeAdd({ branch: 'feature/x' });
+      expect(refused).toEqual({
+        success: false,
+        error: expect.stringContaining('An agent controls the desktop'),
+      });
+      expect(addManagedWorktree).not.toHaveBeenCalled();
+
+      active = false;
+      const added = await namespace.worktreeAdd({ branch: 'feature/x' });
+      expect(added.success).toBe(true);
+      expect(addManagedWorktree).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
   });
 });

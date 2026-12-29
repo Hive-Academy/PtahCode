@@ -1,3 +1,6 @@
+// The builder imports `@ptah-extension/vscode-core`, whose barrel loads tsyringe.
+import 'reflect-metadata';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import type {
   ISessionHandoff,
   ISessionSpawner,
@@ -304,5 +307,60 @@ describe('buildSessionNamespace', () => {
     it('takeHeldCompletions returns nothing', () => {
       expect(absent().takeHeldCompletions()).toEqual([]);
     });
+  });
+});
+
+describe('buildSessionNamespace — while an agent controls the desktop', () => {
+  let active: boolean;
+  let release: () => void;
+  const refused = expect.objectContaining({
+    errorCode: 'DESKTOP_GRANT_ACTIVE',
+  });
+  const handoffInput = { handoffPath: '/repo/HANDOFF.md', prompt: 'p' };
+
+  beforeEach(() => {
+    active = true;
+    release = desktopApprovalGuard.bindGrantActivity(() => active);
+  });
+  afterEach(() => release());
+
+  it('refuses start, send and handoff before the services run', async () => {
+    const h = harness();
+    await expect(h.session.start({ task: 't', branch: 'b' })).rejects.toEqual(
+      refused,
+    );
+    await expect(
+      h.session.send({ childSessionId: 'c-1', message: 'm' }),
+    ).rejects.toEqual(refused);
+    await expect(h.session.handoff(handoffInput)).rejects.toEqual(refused);
+    expect(h.spawner.start).not.toHaveBeenCalled();
+    expect(h.spawner.send).not.toHaveBeenCalled();
+    expect(h.handoff.handoff).not.toHaveBeenCalled();
+  });
+
+  it('still reads, stops, closes and acknowledges during a grant', async () => {
+    const h = harness();
+    await h.session.status();
+    await h.session.read('c-1', 8);
+    await h.session.stop('c-1');
+    await h.session.close('c-1');
+    await h.session.acknowledge({
+      predecessorSessionId: 'old',
+      handoffPath: '/repo/HANDOFF.md',
+    });
+    expect(h.spawner.stop).toHaveBeenCalled();
+    expect(h.spawner.close).toHaveBeenCalled();
+    expect(h.handoff.acknowledge).toHaveBeenCalled();
+  });
+
+  it('starts, sends and hands off when no grant is active', async () => {
+    active = false;
+    const h = harness();
+    await h.session.start({ task: 't', branch: 'b' });
+    await h.session.send({ childSessionId: 'c-1', message: 'm' });
+    await h.session.handoff(handoffInput);
+    expect(h.spawner.start).toHaveBeenCalledTimes(1);
+    expect(h.spawner.send).toHaveBeenCalledTimes(1);
+    expect(h.handoff.handoff).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,6 +2,8 @@
 import { buildUnavailableNamespace } from '../unavailable-namespace';
 import 'reflect-metadata';
 
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
+
 import {
   CronJobValidationError,
   CronSchedulerError,
@@ -767,6 +769,63 @@ describe('buildCronNamespace', () => {
       });
       expect(service.previewNextFire).not.toHaveBeenCalled();
       expect(service.nextFire).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('while an agent controls the desktop', () => {
+    let active: boolean;
+    let release: () => void;
+    const refused = expect.objectContaining({
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+      message: expect.stringContaining('An agent controls the desktop'),
+    });
+
+    beforeEach(() => {
+      active = true;
+      release = desktopApprovalGuard.bindGrantActivity(() => active);
+      service.get.mockReturnValue(makeJob());
+    });
+    afterEach(() => release());
+
+    it('refuses create, update, enable and runNow before the service runs', async () => {
+      await expect(cron.create(CREATE_ARGS)).rejects.toEqual(refused);
+      await expect(cron.update({ id: 'job-1', prompt: 'x' })).rejects.toEqual(
+        refused,
+      );
+      await expect(cron.toggle({ id: 'job-1', enabled: true })).rejects.toEqual(
+        refused,
+      );
+      await expect(cron.runNow({ id: 'job-1' })).rejects.toEqual(refused);
+
+      expect(service.create).not.toHaveBeenCalled();
+      expect(service.update).not.toHaveBeenCalled();
+      expect(service.toggle).not.toHaveBeenCalled();
+      expect(service.runNow).not.toHaveBeenCalled();
+    });
+
+    it('still turns a job off, deletes it and reads', async () => {
+      service.toggle.mockReturnValue(makeJob({ enabled: false }));
+      service.delete.mockReturnValue(true);
+      service.list.mockReturnValue([makeJob()]);
+
+      await expect(
+        cron.toggle({ id: 'job-1', enabled: false }),
+      ).resolves.toMatchObject({ status: 'ok' });
+      await expect(cron.delete({ id: 'job-1' })).resolves.toMatchObject({
+        status: 'ok',
+      });
+      await expect(cron.list()).resolves.toMatchObject({ status: 'ok' });
+      expect(service.toggle).toHaveBeenCalledWith('job-1', false);
+    });
+
+    it('creates as before when no grant is active', async () => {
+      active = false;
+      service.create.mockReturnValue(makeJob());
+
+      await expect(cron.create(CREATE_ARGS)).resolves.toMatchObject({
+        status: 'ok',
+      });
+      expect(service.create).toHaveBeenCalledTimes(1);
     });
   });
 });

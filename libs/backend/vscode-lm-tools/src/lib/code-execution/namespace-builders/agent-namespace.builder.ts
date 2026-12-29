@@ -16,6 +16,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import { resolveWorkspaceSkillPath } from '@ptah-extension/platform-core';
 import {
   parsePhaseDispatch,
@@ -1441,9 +1442,14 @@ export function buildAgentNamespace(
     },
     resumeRecord: async (sessionId: string, cli?: SpawnAgentRequest['cli']) =>
       agentProcessManager.resumeRecord(sessionId, cli),
-    spawn: (request, force?: boolean) =>
-      executeNamespaceSpawn(request, undefined, force),
+    // Same guard as the `ptah_agent_spawn` tool: no new agent starts while an
+    // agent holds the desktop.
+    spawn: async (request, force?: boolean) => {
+      desktopApprovalGuard.assert('ptah_agent_spawn', request);
+      return executeNamespaceSpawn(request, undefined, force);
+    },
     beginSpawn: (request) => {
+      desktopApprovalGuard.assert('ptah_agent_spawn', request);
       AgentSpawnEnvironment.rejectPiAuthorityFields(request);
       const {
         accountSelection: _accountSelection,
@@ -1476,6 +1482,7 @@ export function buildAgentNamespace(
     },
     executeSpawn: async (ticket, request, force?: boolean) => {
       try {
+        desktopApprovalGuard.assert('ptah_agent_spawn', request);
         return AgentSpawnEnvironment.withSpawnAdmission(ticket, () =>
           executeNamespaceSpawn(request, ticket, force),
         );
@@ -1508,6 +1515,7 @@ export function buildAgentNamespace(
       allowPartialTurnLoss,
       idempotencyKey,
     ) => {
+      desktopApprovalGuard.assert('ptah_agent_message', { agentId });
       if (!AgentId.validate(agentId))
         throw new AgentMessageError('not_found', 'Agent not found.');
       if (AgentSpawnEnvironment.piCall) {
@@ -1584,6 +1592,9 @@ export function buildAgentNamespace(
         : coordinator.getReceipt(AgentId.from(agentId), messageId);
     },
     control: async (agentId, messageId, action, confirmDuplicateRisk) => {
+      // A retry sends the message again and is refused while an agent holds
+      // the desktop; a cancel passes.
+      desktopApprovalGuard.assert('ptah_agent_message_control', { action });
       if (!AgentId.validate(agentId))
         throw new AgentMessageError('not_found', 'Agent not found.');
       if (AgentSpawnEnvironment.piCall) {

@@ -14,6 +14,7 @@
  */
 // The builder imports `@ptah-extension/lane-routing`, whose index loads tsyringe.
 import 'reflect-metadata';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -4211,5 +4212,87 @@ describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)',
         message: 'unknown lane kimi',
       },
     });
+  });
+});
+
+describe('buildAgentNamespace — while an agent controls the desktop', () => {
+  const LANE = '11111111-2222-4333-8444-555555555555';
+  const MESSAGE = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+  const refused = expect.objectContaining({
+    errorCode: 'DESKTOP_GRANT_ACTIVE',
+  });
+  let active: boolean;
+  let release: () => void;
+
+  function withCoordinator() {
+    const coordinator = {
+      send: jest.fn().mockResolvedValue({ mode: 'queue-next-turn' }),
+      getReceipt: jest.fn(),
+      retry: jest
+        .fn()
+        .mockResolvedValue({ mode: 'queue-next-turn', messageId: MESSAGE }),
+      cancel: jest.fn().mockResolvedValue({ id: MESSAGE, state: 'cancelled' }),
+      acknowledge: jest.fn(),
+    };
+    const { deps, mocks } = makeDeps();
+    const ns = buildAgentNamespace({
+      ...deps,
+      getMessageCoordinator: () => coordinator,
+    });
+    return { ns, coordinator, mocks };
+  }
+  const callerBinding = {
+    kind: 'session',
+    sessionId: 'tab-1',
+    capability: 'privileged',
+  } as const;
+  const asParent = <T>(run: () => Promise<T>): Promise<T> =>
+    runWithMcpRequestContext({ callerSessionId: 'tab-1', callerBinding }, run);
+
+  beforeEach(() => {
+    active = true;
+    release = desktopApprovalGuard.bindGrantActivity(() => active);
+  });
+  afterEach(() => release());
+
+  it('refuses spawn, beginSpawn and executeSpawn before a lane starts', async () => {
+    const { ns, mocks } = withCoordinator();
+    await expect(ns.spawn({ task: 'work' })).rejects.toEqual(refused);
+    expect(() => ns.beginSpawn({ task: 'work' })).toThrow(refused);
+    const ticket = {} as Parameters<typeof ns.executeSpawn>[0];
+    await expect(ns.executeSpawn(ticket, { task: 'work' })).rejects.toEqual(
+      refused,
+    );
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+    expect(mocks.processManager.beginSpawn).not.toHaveBeenCalled();
+    expect(mocks.processManager.failSpawn).toHaveBeenCalledWith(
+      ticket,
+      refused,
+    );
+  });
+
+  it('refuses a message and a retry, and still cancels', async () => {
+    const { ns, coordinator } = withCoordinator();
+    await asParent(async () => {
+      await expect(ns.message(LANE, 'go', 'queue')).rejects.toEqual(refused);
+      await expect(ns.control(LANE, MESSAGE, 'retry', true)).rejects.toEqual(
+        refused,
+      );
+      await ns.control(LANE, MESSAGE, 'cancel');
+    });
+    expect(coordinator.send).not.toHaveBeenCalled();
+    expect(coordinator.retry).not.toHaveBeenCalled();
+    expect(coordinator.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends and retries when no grant is active', async () => {
+    active = false;
+    const { ns, coordinator } = withCoordinator();
+    await asParent(async () => {
+      await ns.message(LANE, 'go', 'queue');
+      await ns.control(LANE, MESSAGE, 'retry', true);
+    });
+    expect(coordinator.send).toHaveBeenCalledTimes(1);
+    expect(coordinator.retry).toHaveBeenCalledTimes(1);
   });
 });

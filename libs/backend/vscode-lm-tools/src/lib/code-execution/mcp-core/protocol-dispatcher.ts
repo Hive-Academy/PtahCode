@@ -43,6 +43,7 @@ import type {
   WebviewManager,
 } from '@ptah-extension/vscode-core';
 import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
+import { isClassifiedDesktopGrantTool } from './desktop-grant-tool-policy';
 import {
   compactCoverage,
   type CompactCoverage,
@@ -1214,16 +1215,19 @@ async function dispatchToolsCall(
   }
 
   const { name, arguments: args } = params;
-  // `approval_prompt` answers in its own format, see the end of this function.
-  if (name !== APPROVAL_PROMPT_TOOL_NAME) {
-    try {
+  try {
+    // `approval_prompt` answers in its own format, see the end of this function.
+    if (name !== APPROVAL_PROMPT_TOOL_NAME) {
       desktopApprovalGuard.assert(name, args);
-    } catch (error: unknown) {
-      return toolErrorResponse(
-        request,
-        error instanceof Error ? error.message : 'Desktop control is active.',
-      );
     }
+    // During a grant a tool without a class is refused. Gateway tools have
+    // none: they are relayed from other servers.
+    desktopApprovalGuard.assertClassified(isClassifiedDesktopGrantTool(name));
+  } catch (error: unknown) {
+    return toolErrorResponse(
+      request,
+      error instanceof Error ? error.message : 'Desktop control is active.',
+    );
   }
   if (name === 'ptah_agent_spawn' || name === 'ptah_session_start') {
     const refusal = childPhasePolicyRefusal(

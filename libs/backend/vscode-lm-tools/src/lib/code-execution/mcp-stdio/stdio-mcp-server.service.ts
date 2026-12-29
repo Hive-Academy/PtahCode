@@ -25,9 +25,16 @@
 import { injectable, inject } from 'tsyringe';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { CLI_AGENT_RUNTIME_TOKENS, derivePrincipal, type ExternalCompletionOutbox } from '@ptah-extension/cli-agent-runtime';
+import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  derivePrincipal,
+  type ExternalCompletionOutbox,
+} from '@ptah-extension/cli-agent-runtime';
 import type { ExternalOwnerKey } from '@ptah-extension/shared';
-import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 import { prepareCompletion } from '../mcp-core/completion-delivery';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
@@ -39,13 +46,21 @@ import type {
 import type { IMcpServer } from '../mcp-core/types/mcp-transport.types';
 import type { PtahAPI } from '../types';
 import { PtahAPIBuilder } from '../ptah-api-builder.service';
-import { AgentToolDispatcher } from './agent-tool.dispatcher';
+import {
+  AgentToolDispatcher,
+  desktopGrantRefusal,
+} from './agent-tool.dispatcher';
 import { killRunningChecks } from '../mcp-core/run-check.tool';
 import type {
   ISessionSubmitHandler,
   SessionSubmitCancellation,
 } from './session-submit.port';
-import { buildMcpMvpTools, MCP_MVP_TOOL_NAMES } from './tool-builders';
+import {
+  buildMcpMvpTools,
+  MCP_MVP_TOOL_NAMES,
+  type McpMvpToolName,
+} from './tool-builders';
+import { DESKTOP_GRANT_STDIO_TOOL_GUARD_NAMES } from '../mcp-core/desktop-grant-tool-policy';
 
 /**
  * MCP protocol version advertised to external hosts. Matches the version
@@ -113,20 +128,34 @@ export class StdioMcpServerService {
     private readonly logger: Logger,
     @inject(TOKENS.PTAH_API_BUILDER)
     private readonly apiBuilder: PtahAPIBuilder,
-    @inject(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_OUTBOX, { isOptional: true })
+    @inject(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_OUTBOX, {
+      isOptional: true,
+    })
     private readonly completionOutbox?: ExternalCompletionOutbox,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
-    private readonly workspaceProvider?: Pick<IWorkspaceProvider, 'getWorkspaceFolders'>,
+    private readonly workspaceProvider?: Pick<
+      IWorkspaceProvider,
+      'getWorkspaceFolders'
+    >,
   ) {}
 
   /** The wire writer MUST call exactly one of success or failure per prepared response,
    * and MUST call dispose on stream end. Without this, a claim lease expires and
    * the completion is offered again. */
-  prepareToolResponse(response: MCPResponse): { response: MCPResponse; success(): void; failure(): void } {
+  prepareToolResponse(response: MCPResponse): {
+    response: MCPResponse;
+    success(): void;
+    failure(): void;
+  } {
     if (this.disposed || this.wasCancelledByPeer(response)) {
       return { response, success: () => undefined, failure: () => undefined };
     }
-    return prepareCompletion(response, 'tools/call', this.owner, this.completionOutbox);
+    return prepareCompletion(
+      response,
+      'tools/call',
+      this.owner,
+      this.completionOutbox,
+    );
   }
 
   /**
@@ -192,7 +221,13 @@ export class StdioMcpServerService {
    * when the session-submit handler has not yet been registered.
    */
   async handleToolsCall(request: MCPRequest): Promise<MCPResponse> {
-    const parsedParams = z.object({ name: z.unknown().optional(), arguments: z.unknown().optional() }).passthrough().safeParse(request.params);
+    const parsedParams = z
+      .object({
+        name: z.unknown().optional(),
+        arguments: z.unknown().optional(),
+      })
+      .passthrough()
+      .safeParse(request.params);
     const params = parsedParams.success ? parsedParams.data : undefined;
     const name = params?.name;
     if (typeof name !== 'string' || name.length === 0) {
@@ -207,6 +242,21 @@ export class StdioMcpServerService {
         },
       };
     }
+
+    const args = params?.arguments;
+    // One desktop grant check for every call, by the in-process name of the
+    // tool. A name without one is refused during a grant (fail closed). A
+    // refused call returns here, so the dispatcher's own checks never run
+    // for it and the waiting approval is named once.
+    const refusal = desktopGrantRefusal(
+      request,
+      name,
+      Object.hasOwn(DESKTOP_GRANT_STDIO_TOOL_GUARD_NAMES, name)
+        ? DESKTOP_GRANT_STDIO_TOOL_GUARD_NAMES[name as McpMvpToolName]
+        : undefined,
+      args,
+    );
+    if (refusal) return refusal;
 
     const known = (MCP_MVP_TOOL_NAMES as readonly string[]).includes(name);
     if (!known) {
@@ -225,8 +275,6 @@ export class StdioMcpServerService {
         },
       };
     }
-
-    const args = params?.arguments;
 
     if (name === 'session_submit') {
       if (this.sessionSubmitHandler === null) {
@@ -316,11 +364,16 @@ export class StdioMcpServerService {
           externalOwner: this.owner,
           signal: controller.signal,
         },
-        () => dispatcher.dispatch(
-          name,
-          { ...request, _externalOwner: this.owner, _abortSignal: controller.signal },
-          args,
-        ),
+        () =>
+          dispatcher.dispatch(
+            name,
+            {
+              ...request,
+              _externalOwner: this.owner,
+              _abortSignal: controller.signal,
+            },
+            args,
+          ),
       );
     } finally {
       if (this.inFlightCalls.get(request.id) === controller) {
@@ -511,7 +564,9 @@ export class StdioMcpServerService {
           typeof this.apiBuilder.outcomeReportDependencies === 'function'
             ? this.apiBuilder.outcomeReportDependencies()
             : undefined,
-        this.workspaceProvider ? () => this.workspaceProvider?.getWorkspaceFolders() ?? [] : undefined,
+        this.workspaceProvider
+          ? () => this.workspaceProvider?.getWorkspaceFolders() ?? []
+          : undefined,
       );
     }
     return this.agentDispatcher;
@@ -565,5 +620,9 @@ export function createStdioMcpServer(deps: {
   apiBuilder: PtahAPIBuilder;
   completionOutbox?: ExternalCompletionOutbox;
 }): StdioMcpServerService {
-  return new StdioMcpServerService(deps.logger, deps.apiBuilder, deps.completionOutbox);
+  return new StdioMcpServerService(
+    deps.logger,
+    deps.apiBuilder,
+    deps.completionOutbox,
+  );
 }

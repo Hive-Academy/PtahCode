@@ -21,6 +21,7 @@
  */
 
 import { z } from 'zod';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import type {
   IKnowledgeAgent,
   BuildCorpusParams,
@@ -79,14 +80,11 @@ const CorpusFilterSchema = z
  */
 export type CorpusBuildResult = { corpus: CorpusRef } | { error: string };
 export type CorpusListResult =
-  | { corpora: readonly CorpusListEntry[] }
-  | { error: string };
+  { corpora: readonly CorpusListEntry[] } | { error: string };
 export type CorpusRebuildResultEnvelope =
-  | { added: number; removed: number }
-  | { error: string };
+  { added: number; removed: number } | { error: string };
 export type CorpusPrimeResultEnvelope =
-  | { sessionId: string }
-  | { error: string };
+  { sessionId: string } | { error: string };
 
 export interface CorpusNamespace {
   build(name: string, filter?: unknown): Promise<CorpusBuildResult>;
@@ -198,6 +196,10 @@ export function buildCorpusNamespace(
         };
       }
       try {
+        // Priming opens an agent session, so it is refused while an agent
+        // holds the desktop, as the `corpus:prime` RPC is. The refusal comes
+        // back as `error`.
+        desktopApprovalGuard.assert('corpus:prime', { name: parsedName.data });
         const { sessionId } = await agent.primeCorpus(parsedName.data);
         return { sessionId };
       } catch (err: unknown) {

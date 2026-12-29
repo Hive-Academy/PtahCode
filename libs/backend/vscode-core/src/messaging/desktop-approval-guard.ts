@@ -7,88 +7,94 @@
  *
  * The lists are here, in the lowest library that has `RpcUserError` and that
  * the RPC handlers, the agent SDK, the MCP server and the Electron app import.
+ * Each RPC method has its class in `DESKTOP_GRANT_RPC_POLICY`, a record that
+ * the compiler holds to the full `RpcMethodName` union.
  */
 
-import { MESSAGE_TYPES, type RpcMethodName } from '@ptah-extension/shared';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import {
+  DESKTOP_GRANT_RPC_POLICY,
+  type DesktopControlWaitingApproval,
+} from './desktop-grant-rpc-policy';
 import { RpcUserError } from './rpc-types';
 
-/**
- * Kind of the approval that waits because a grant is active. The same union
- * as `DesktopWaitingApprovalKind` of `@ptah-extension/desktop-control-contracts`,
- * which this library cannot import.
- */
-export type DesktopControlWaitingApproval =
-  | 'permission'
-  | 'question'
-  | 'settings'
-  | 'skill-draft'
-  | 'bot-draft'
-  | 'approval';
+export type {
+  DesktopControlWaitingApproval,
+  DesktopGrantRpcClass,
+} from './desktop-grant-rpc-policy';
+export { DESKTOP_GRANT_RPC_POLICY } from './desktop-grant-rpc-policy';
 
-/** RPC methods that approve something or give an agent more power. */
-const APPROVAL_RPC_METHODS = {
-  'agent:permissionResponse': 'permission',
-  'machines:permission.respond': 'permission',
-  'settings:set': 'settings',
-  'settings:import': 'settings',
-  'config:model-set': 'settings',
-  'config:autopilot-toggle': 'settings',
-  'agent:setConfig': 'settings',
-  'capabilities:setEnabled': 'settings',
-  'mcpDirectory:setStdioApproval': 'settings',
-  'mcpDirectory:makeGlobal': 'settings',
-  'browserProfile:save': 'settings',
-  'harness:apply': 'approval',
-  'harness:create-skill': 'approval',
-  'harness:repairBlocked': 'approval',
-  'mcpDirectory:install': 'approval',
-  'plugins:install-external': 'approval',
-  'plugins:add-marketplace': 'approval',
-  'skillsSh:install': 'approval',
-  'wizard:install-skills-with-consent': 'approval',
-  'skillSynthesis:applyProposal': 'approval',
-  'agent:installCli': 'approval',
-  'github:installCli': 'approval',
-  'machines:tunnel.install': 'approval',
-  'machines:profile.apply': 'approval',
-  'machines:pair': 'approval',
-  'machines:pairViaSsh': 'approval',
-  'machines:hostKey.confirm': 'approval',
-  'gateway:approveBinding': 'approval',
-  'gateway:blockBinding': 'approval',
-  'gateway:setAllowList': 'approval',
-  'gateway:attachSession': 'approval',
-  'remoteAccess:enable': 'approval',
-  'remoteAccess:createPairingCode': 'approval',
-  'remoteAccess:resumePairing': 'approval',
-  'remoteAccess:confirmManualMappingTarget': 'approval',
-  'bots:create': 'approval',
-  'bots:update': 'approval',
-  'bots:set-enabled': 'approval',
-  'github:answerGitAccess': 'approval',
-  'browserProfile:confirmPending': 'approval',
-  'diagnostics:go-vet-consent-set': 'approval',
-  'auth:setCodexActiveAccountConsent': 'approval',
-  'indexing:acknowledgeDisclosure': 'approval',
-} as const satisfies Partial<
-  Record<RpcMethodName, DesktopControlWaitingApproval>
->;
+/** RPC methods that the policy refuses during a grant, by kind. */
+const REFUSED_RPC_METHODS: Readonly<
+  Record<string, DesktopControlWaitingApproval>
+> = Object.freeze(
+  Object.fromEntries(
+    Object.entries(DESKTOP_GRANT_RPC_POLICY).filter(
+      (entry): entry is [string, DesktopControlWaitingApproval] =>
+        entry[1] !== 'allowed',
+    ),
+  ),
+);
 
-/** Fire-and-forget renderer messages and MCP tools that approve something. */
-const APPROVAL_MESSAGES_AND_TOOLS = {
+/** Fire-and-forget renderer messages that answer an approval. */
+const APPROVAL_MESSAGES = {
   [MESSAGE_TYPES.SDK_PERMISSION_RESPONSE]: 'permission',
   [MESSAGE_TYPES.MCP_PERMISSION_RESPONSE]: 'permission',
   [MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_RESPONSE]: 'permission',
   [MESSAGE_TYPES.ASK_USER_QUESTION_RESPONSE]: 'question',
+} as const satisfies Record<string, DesktopControlWaitingApproval>;
+
+/**
+ * MCP tools that approve something or give an agent more power. This is the
+ * one list of refused tool names: the MCP dispatcher checks each tool call
+ * by its name, and `DESKTOP_GRANT_TOOL_POLICY` of `vscode-lm-tools` takes its
+ * refused entries from here and marks every other tool `allowed`. A path of
+ * `execute_code` that does the same names its tool, and the call bridge
+ * checks that name.
+ */
+export const DESKTOP_GRANT_REFUSED_TOOLS = Object.freeze({
   approval_prompt: 'permission',
   ptah_harness_install_mcp_server: 'approval',
   ptah_harness_create_skill: 'approval',
   ptah_harness_propose_config: 'approval',
-} as const satisfies Record<string, DesktopControlWaitingApproval>;
+  // A scheduled job runs an agent prompt later, with nobody watching.
+  ptah_cron_create: 'approval',
+  ptah_cron_update: 'approval',
+  ptah_cron_toggle: 'approval',
+  ptah_cron_run_now: 'approval',
+  // They start or message another agent.
+  ptah_agent_spawn: 'approval',
+  ptah_agent_message: 'approval',
+  ptah_session_start: 'approval',
+  ptah_session_send: 'approval',
+  // It starts a new session that continues the work of the caller.
+  ptah_session_handoff: 'approval',
+  // `retry` sends a message to an agent again. `cancel` passes, see
+  // PASSING_ACTIONS below.
+  ptah_agent_message_control: 'approval',
+  // It adds a folder that agents can work in.
+  ptah_git_worktree_add: 'approval',
+  // It deletes a worktree folder and its branch, as `git:removeWorktree`.
+  ptah_git_worktree_remove: 'approval',
+  // Close-out starts background LLM runs: memory curation and learning.
+  ptah_task_close_out: 'approval',
+  // It removes the worktree and the branch of a finished task.
+  ptah_task_cleanup_completed: 'approval',
+  // It starts background indexing work, as `indexing:start`.
+  ptah_code_reindex: 'approval',
+} as const satisfies Record<string, DesktopControlWaitingApproval>);
+
+/** Refused tool names. */
+export type DesktopGrantRefusedToolName =
+  keyof typeof DESKTOP_GRANT_REFUSED_TOOLS;
 
 export const DESKTOP_GRANT_APPROVAL_METHODS: Readonly<
   Record<string, DesktopControlWaitingApproval>
-> = Object.freeze({ ...APPROVAL_RPC_METHODS, ...APPROVAL_MESSAGES_AND_TOOLS });
+> = Object.freeze({
+  ...REFUSED_RPC_METHODS,
+  ...APPROVAL_MESSAGES,
+  ...DESKTOP_GRANT_REFUSED_TOOLS,
+});
 
 /**
  * Approval names of features that are not on `main` yet. The guard refuses
@@ -104,7 +110,10 @@ export const PENDING_APPROVAL_METHOD_NAMES: Readonly<
   'desktopControl:grant': 'approval',
 });
 
-/** Names that look like an approval, or are close to one, and are not. */
+/**
+ * Names outside `RpcMethodName` that look like an approval, or are close to
+ * one, and are not. Each RPC method has its class in the policy record.
+ */
 export const NON_APPROVAL_METHOD_NAMES: Readonly<Record<string, string>> =
   Object.freeze({
     [MESSAGE_TYPES.SDK_PERMISSION_CLOSE]:
@@ -120,29 +129,6 @@ export const NON_APPROVAL_METHOD_NAMES: Readonly<Record<string, string>> =
       'Ends a handoff. Agent input is blocked for the whole handoff.',
     'desktopControl:cancelHandoff':
       'Ends a handoff. Agent input is blocked for the whole handoff.',
-    'wizard:preview-skills-for-consent':
-      'Read only: lists what a later consent covers.',
-    'wizard:cancel-skill-install': 'Stops an installation.',
-    'plugins:uninstall-external': 'Removes a plugin.',
-    'agent:cancelCliInstall': 'Stops an installation.',
-    'agent:getCliInstallState': 'Read only.',
-    'agent:pendingPermissions': 'Read only.',
-    'agent:e2eSeedPermission':
-      'Test seam: it opens a request and answers none.',
-    'skillsSh:listInstalled': 'Read only.',
-    'skillsSh:uninstall': 'Removes a skill.',
-    'mcpDirectory:uninstall': 'Removes a server.',
-    'mcpDirectory:listInstalled': 'Read only.',
-    'git:applyHunks':
-      'Applies a diff of the working tree. It approves nothing.',
-    'git:stashApply': 'Restores a stash. It approves nothing.',
-    'harness:get-install-migration-notice': 'Read only.',
-    'harness:dismiss-install-migration-notice': 'Hides a notice.',
-    'review:respondToFinding': 'Writes a review reply. It approves nothing.',
-    'diagnostics:go-vet-consent-get': 'Read only.',
-    'tasks:hygieneApply': 'Repairs task records. It approves nothing.',
-    'remoteAccess:cancelPairingCode': 'Ends a pairing code.',
-    'github:cancelInstall': 'Stops an installation.',
     [MESSAGE_TYPES.PERMISSION_REQUEST]: 'Host to renderer: opens a card.',
     [MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED]:
       'Host to renderer: closes a card.',
@@ -162,7 +148,68 @@ export const NON_APPROVAL_METHOD_NAMES: Readonly<Record<string, string>> =
 const ENABLE_ONLY_METHODS: ReadonlySet<string> = new Set([
   'bots:set-enabled',
   'desktopControl:setEnabled',
+  'cron:toggle',
+  'ptah_cron_toggle',
+  // `enabled: false` revokes the go vet consent of the workspace.
+  'diagnostics:go-vet-consent-set',
 ]);
+
+/** The field of the params that decides, and the values that pass. */
+interface PassingAction {
+  readonly field: string;
+  readonly values: ReadonlySet<string>;
+}
+
+/**
+ * Methods and tools where one string field decides. Only an own property
+ * with a listed value passes; any other value, or no field, is refused.
+ */
+const PASSING_ACTIONS: Readonly<Record<string, PassingAction>> = Object.freeze({
+  // `cancel` only lowers the risk. `retry` sends the message again.
+  ptah_agent_message_control: {
+    field: 'action',
+    values: new Set(['cancel']),
+  },
+  // `dismiss` only hides the saved settings of a folder. `adopt` copies
+  // them to the repository and applies them.
+  'plugins:resolve-config-home': {
+    field: 'action',
+    values: new Set(['dismiss']),
+  },
+  // `not-now` declines the git access. `allow` gives it.
+  'github:answerGitAccess': {
+    field: 'answer',
+    values: new Set(['not-now']),
+  },
+  // Both values block the binding. The handler passes any other `status`
+  // to the binding store, which can also approve the binding.
+  'gateway:blockBinding': {
+    field: 'status',
+    values: new Set(['rejected', 'revoked']),
+  },
+});
+
+function actionPasses(method: string, params: unknown): boolean {
+  if (!Object.hasOwn(PASSING_ACTIONS, method) || !isRecord(params)) {
+    return false;
+  }
+  const { field, values } = PASSING_ACTIONS[method];
+  if (!Object.hasOwn(params, field)) return false;
+  const value = params[field];
+  return typeof value === 'string' && values.has(value);
+}
+
+/**
+ * True for an RPC method that has a class: a key of the policy record, a
+ * name of a pending feature, or a listed name outside `RpcMethodName`.
+ */
+function isClassifiedRpcMethod(method: string): boolean {
+  return (
+    Object.hasOwn(DESKTOP_GRANT_RPC_POLICY, method) ||
+    Object.hasOwn(PENDING_APPROVAL_METHOD_NAMES, method) ||
+    Object.hasOwn(NON_APPROVAL_METHOD_NAMES, method)
+  );
+}
 
 /** The places that must call the guard before a grant is possible. */
 export const DESKTOP_APPROVAL_GUARD_SITES = [
@@ -395,14 +442,30 @@ export class DesktopApprovalGuard {
   }
 
   /**
-   * Guards the params of an RPC call. Throws for a refused call. During a
-   * grant a plain deny is returned rebuilt to its minimal shape; any other
-   * call returns `params` unchanged.
+   * Fails closed for a name without a class: during a grant it throws the
+   * same refusal as `assert`. The caller decides what has a class (an RPC
+   * method here, a tool or an `execute_code` path in `vscode-lm-tools`).
+   *
+   * @throws RpcUserError with code `DESKTOP_GRANT_ACTIVE`
+   */
+  assertClassified(classified: boolean): void {
+    if (classified || !this.isGrantActive()) return;
+    this.noteWaiting('approval');
+    throw new RpcUserError(this.refusalText(), 'DESKTOP_GRANT_ACTIVE');
+  }
+
+  /**
+   * Guards the params of an RPC call. Throws for a refused call, and during
+   * a grant for a method without a class. During a grant a plain deny is
+   * returned rebuilt to its minimal shape; any other call returns `params`
+   * unchanged.
    *
    * @throws RpcUserError with code `DESKTOP_GRANT_ACTIVE`
    */
   guardRpcParams(method: string, params: unknown): unknown {
     this.assert(method, params);
+    // `registerMethod` takes any name. A method without a class fails closed.
+    this.assertClassified(isClassifiedRpcMethod(method));
     if (!onlyDenies(method, params) || !this.isGrantActive()) return params;
     const deny = denyOf(method, params, this.refusalText());
     if (!deny) {
@@ -448,6 +511,7 @@ export class DesktopApprovalGuard {
       lookUp(PENDING_APPROVAL_METHOD_NAMES, method);
     if (kind === undefined) return undefined;
     if (ENABLE_ONLY_METHODS.has(method) && turnsOff(params)) return undefined;
+    if (actionPasses(method, params)) return undefined;
     if (onlyDenies(method, params)) return undefined;
     if (!this.isGrantActive()) return undefined;
     return kind;
