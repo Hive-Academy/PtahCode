@@ -1,7 +1,9 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
+  afterEveryRender,
   computed,
   inject,
   input,
@@ -47,6 +49,12 @@ import type {
   TaskStatusChange,
 } from './task-card.component';
 import { TaskWorktreeBadgesComponent } from './task-worktree-badges.component';
+import {
+  closeDisconnectedTaskActionMenu,
+  closeOwnedTaskActionMenu,
+  isTaskActionMenuOpen,
+  toggleTaskActionMenu,
+} from './task-action-menu';
 import type {
   TaskAgentTarget,
   TaskStartRequest,
@@ -183,11 +191,11 @@ let nextListInstanceId = 0;
                reading must not leave the screen because the group under it is
                long — that is the whole reason the list groups at all. -->
           <header
-            class="surface-1 sticky top-0 z-30 flex min-h-10 items-center gap-2 border-b border-surface-border px-4 py-1"
+            class="surface-1 sticky top-0 z-30 flex min-h-10 items-center gap-2 border-b border-surface-border px-4 py-1 compact:px-3 compact:py-0"
           >
             <button
               type="button"
-              class="flex items-center gap-1.5 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+              class="flex items-center gap-1.5 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11 compact:min-w-11"
               [attr.aria-expanded]="!group.collapsed"
               [attr.data-testid]="'task-list-group-' + group.status"
               [title]="
@@ -263,11 +271,18 @@ let nextListInstanceId = 0;
                        filled surface for one a bulk write would touch. They
                        are independent, so a row can carry both without
                        either being ambiguous, and the checkbox states the
-                       second one redundantly (WCAG 1.4.1). -->
+                       second one redundantly (WCAG 1.4.1).
+
+                       On a phone the row re-flows with CSS only: the title
+                       takes the first line, the checkbox, id, status and
+                       actions the second, the metadata the last. The after:
+                       pseudo-element is the forced break between the second
+                       and the last line, and relative keeps the visually
+                       hidden metadata inside its own row. -->
                   <div
                     role="listitem"
                     data-testid="task-row"
-                    class="flex items-start gap-3 border-l-2 border-l-transparent bg-surface-1 px-4 py-3 transition-colors hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content"
+                    class="flex items-start gap-3 border-l-2 border-l-transparent bg-surface-1 px-4 py-3 transition-colors hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content compact:relative compact:flex-wrap compact:items-center compact:gap-x-2 compact:gap-y-0 compact:px-3 compact:py-2 compact:after:order-4 compact:after:basis-full compact:after:content-['']"
                     [class.border-l-primary]="task.id === selectedTaskId()"
                     [class.bg-surface-3]="
                       task.id === selectedTaskId() || selection().has(task.id)
@@ -283,14 +298,17 @@ let nextListInstanceId = 0;
                          on the control a user hits repeatedly while building
                          a selection. Disabled while its own write is in
                          flight, so the board cannot show an unchecked row
-                         for a task being written right now. -->
+                         for a task being written right now. On a phone the
+                         before: pseudo-element grows the box's own hit area
+                         to 44x44, so a near miss does not open the task. -->
                     <span
-                      class="mt-px flex h-6 w-6 shrink-0 items-center justify-center"
+                      class="mt-px flex h-6 w-6 shrink-0 items-center justify-center compact:order-2 compact:-ml-3 compact:mt-0 compact:h-11 compact:w-11"
                     >
                       <input
                         type="checkbox"
                         ptahCheckbox
                         size="xs"
+                        class="compact:relative compact:before:absolute compact:before:-inset-[15px] compact:before:content-['']"
                         data-testid="task-row-select"
                         [attr.tabindex]="rovingTabIndex(task.id)"
                         [checked]="selection().has(task.id)"
@@ -304,22 +322,37 @@ let nextListInstanceId = 0;
                     <!-- min-w-0 is load-bearing: without it the flex child
                          grows to fit its longest text and the row's title
                          stops truncating and pushes the actions off-pane. -->
-                    <div class="min-w-0 flex-1" data-testid="task-row-main">
+                    <div
+                      class="min-w-0 flex-1 compact:contents"
+                      data-testid="task-row-main"
+                    >
                       <!-- Line 1: id, title, live state -->
-                      <div class="flex min-w-0 items-center gap-2">
+                      <div
+                        class="flex min-w-0 items-center gap-2 compact:contents"
+                      >
                         <span
-                          class="shrink-0 font-mono text-[10px] text-base-content-muted"
+                          class="shrink-0 font-mono text-[10px] text-base-content-muted compact:order-2 compact:whitespace-nowrap"
                           >{{ task.id }}</span
                         >
                         <span
-                          class="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug"
+                          class="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug compact:order-1 compact:line-clamp-2 compact:basis-full compact:whitespace-normal compact:break-words"
                           data-testid="task-row-title"
                           [title]="task.title"
                           >{{ task.title }}</span
                         >
+                        <!-- Phone only: the group header that states the
+                             status can be a screen away from the row. -->
+                        <span
+                          class="hidden compact:order-2 compact:inline-flex"
+                          data-testid="task-row-status"
+                        >
+                          <span ptahBadge size="xs" [tone]="group.badgeTone">{{
+                            group.label
+                          }}</span>
+                        </span>
                         @if (pending().has(task.id)) {
                           <span
-                            class="loading loading-spinner loading-xs shrink-0"
+                            class="loading loading-spinner loading-xs shrink-0 compact:order-5"
                             data-testid="task-row-pending"
                             role="status"
                             [attr.aria-label]="'Updating ' + task.id"
@@ -327,7 +360,7 @@ let nextListInstanceId = 0;
                         }
                         @if (!task.frontmatterValid) {
                           <span
-                            class="shrink-0 text-warning"
+                            class="shrink-0 text-warning compact:order-5"
                             title="Frontmatter has validation warnings"
                             [attr.aria-label]="
                               task.validationIssues.length +
@@ -349,7 +382,7 @@ let nextListInstanceId = 0;
                             tone="neutral"
                             size="xs"
                             appearance="outline"
-                            class="shrink-0 gap-0.5 text-base-content"
+                            class="shrink-0 gap-0.5 text-base-content compact:order-5"
                             [attr.data-testid]="'task-row-outcome-' + outcome"
                             [title]="outcomeTitle(task, outcome)"
                             [attr.aria-label]="outcomeTitle(task, outcome)"
@@ -375,10 +408,12 @@ let nextListInstanceId = 0;
                       <!-- Line 2: the description, two lines at most. Dropped
                            in the rail, where the row is navigation beside the
                            task being read rather than the thing being
-                           scanned. -->
+                           scanned. On a phone the description, estimate,
+                           labels, dependencies and executor are hidden from
+                           view only (sr-only): the task detail shows each. -->
                       @if (!compact() && task.description) {
                         <p
-                          class="mt-0.5 line-clamp-2 text-xs leading-snug text-base-content-muted"
+                          class="mt-0.5 line-clamp-2 text-xs leading-snug text-base-content-muted compact:sr-only"
                           data-testid="task-row-description"
                           [title]="task.description"
                         >
@@ -390,7 +425,7 @@ let nextListInstanceId = 0;
                            row responsive: at a narrow width the chips go onto
                            a second line rather than disappearing. -->
                       <div
-                        class="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-base-content-muted"
+                        class="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-base-content-muted compact:order-6 compact:mt-0 compact:min-w-0 compact:flex-1"
                         data-testid="task-row-meta"
                       >
                         <span
@@ -414,7 +449,7 @@ let nextListInstanceId = 0;
                                   ? 'soft'
                                   : 'outline'
                               "
-                              class="font-mono"
+                              class="font-mono compact:sr-only"
                               [title]="estimateTitle(estimate)"
                               data-testid="task-row-estimate"
                               >{{ estimate }}</span
@@ -423,7 +458,7 @@ let nextListInstanceId = 0;
 
                           @for (label of visibleLabels(task); track label) {
                             <span
-                              class="badge badge-xs max-w-[8rem] truncate border font-normal"
+                              class="badge badge-xs max-w-[8rem] truncate border font-normal compact:sr-only"
                               [class]="chipClass(label)"
                               [title]="'Label: ' + label"
                               >{{ label }}</span
@@ -434,7 +469,7 @@ let nextListInstanceId = 0;
                               ptahBadge
                               tone="neutral"
                               size="xs"
-                              class="font-normal tabular-nums"
+                              class="font-normal tabular-nums compact:sr-only"
                               [title]="hiddenLabelsTitle(task)"
                               [attr.aria-label]="hiddenLabelsTitle(task)"
                               data-testid="task-row-labels-overflow"
@@ -444,7 +479,7 @@ let nextListInstanceId = 0;
 
                           @if (task.dependsOn.length > 0) {
                             <span
-                              class="inline-flex items-center gap-1"
+                              class="inline-flex items-center gap-1 compact:sr-only"
                               [title]="
                                 'Depends on: ' + task.dependsOn.join(', ')
                               "
@@ -461,7 +496,7 @@ let nextListInstanceId = 0;
 
                           @if (task.executor; as executor) {
                             <span
-                              class="inline-flex min-w-0 max-w-[10rem] items-center gap-1"
+                              class="inline-flex min-w-0 max-w-[10rem] items-center gap-1 compact:sr-only"
                               [title]="'Executor: ' + executor"
                               data-testid="task-row-executor"
                             >
@@ -498,7 +533,7 @@ let nextListInstanceId = 0;
                           @if (rollup(task); as counts) {
                             <button
                               type="button"
-                              class="inline-flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                              class="inline-flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
                               [attr.tabindex]="rovingTabIndex(task.id)"
                               [title]="rollupActionTitle(task, counts)"
                               data-testid="task-row-rollup"
@@ -547,7 +582,7 @@ let nextListInstanceId = 0;
                       @if (group.startable && isSibling(task)) {
                         <p
                           [id]="siblingStartReasonId(task.id)"
-                          class="mt-1 text-[10px] leading-tight text-base-content-muted"
+                          class="mt-1 text-[10px] leading-tight text-base-content-muted compact:order-7 compact:basis-full"
                           data-testid="task-row-start-disabled-reason"
                         >
                           {{ startDisabledReason }}
@@ -559,7 +594,7 @@ let nextListInstanceId = 0;
                          path in this lib — neither the detail panel nor the
                          bulk bar can start a task. -->
                     <div
-                      class="flex shrink-0 items-center gap-0.5"
+                      class="flex shrink-0 items-center gap-0.5 compact:order-7 compact:ml-auto"
                       data-testid="task-row-actions"
                     >
                       @if (group.startable) {
@@ -597,19 +632,18 @@ let nextListInstanceId = 0;
                             class="h-3 w-3"
                             aria-hidden="true"
                           />
-                          @if (!compact()) {
-                            Start
-                          }
+                          <span class="compact:hidden">Start</span>
                         </button>
                       }
-                      <div class="dropdown dropdown-end">
+                      <div class="task-action-menu relative">
                         <button
                           type="button"
                           ptahIconButton
                           label="Task actions"
                           size="xs"
                           [attr.tabindex]="rovingTabIndex(task.id)"
-                          (click)="$event.stopPropagation()"
+                          [attr.aria-expanded]="menuOpen(group.status, task.id)"
+                          (click)="toggleMenu(group.status, task.id, $event)"
                         >
                           <lucide-angular
                             [img]="MoreVerticalIcon"
@@ -618,7 +652,10 @@ let nextListInstanceId = 0;
                         </button>
                         <ul
                           [attr.tabindex]="rovingTabIndex(task.id)"
-                          class="dropdown-content menu menu-xs z-40 w-52 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
+                          [style.display]="
+                            menuOpen(group.status, task.id) ? 'flex' : 'none'
+                          "
+                          class="menu menu-xs absolute right-0 top-full z-40 w-52 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)] compact:w-64 compact:max-h-[50dvh] compact:flex-nowrap compact:overflow-y-auto compact:[&_button]:min-h-11 compact:[&_button]:content-center compact:[&_summary]:min-h-11 compact:[&_summary]:content-center"
                         >
                           @if (group.startable) {
                             <li [class.disabled]="isSibling(task)">
@@ -638,8 +675,7 @@ let nextListInstanceId = 0;
                                     : 'Run implementation in an isolated git worktree — the agent delegates file-editing work to worktree-isolated subagents, keeping changes off the main working tree until reviewed'
                                 "
                                 (click)="
-                                  $event.stopPropagation();
-                                  onStart(task, true)
+                                  $event.stopPropagation(); onStart(task, true)
                                 "
                               >
                                 Start isolated
@@ -668,7 +704,9 @@ let nextListInstanceId = 0;
                                   >
                                     Assign to agent…
                                   </summary>
-                                  <ul class="w-60 bg-surface-2">
+                                  <ul
+                                    class="w-60 bg-surface-2 compact:w-auto compact:whitespace-normal"
+                                  >
                                     @if (orchestratorAgents().length > 0) {
                                       <li
                                         class="menu-title px-2 py-1 text-[10px]"
@@ -795,7 +833,7 @@ let nextListInstanceId = 0;
                    select-all — and only the second is worth the DOM. -->
               @if (group.windowed > 0) {
                 <div
-                  class="flex items-center gap-2 border-b border-surface-border px-4 py-2"
+                  class="flex items-center gap-2 border-b border-surface-border px-4 py-2 compact:flex-wrap compact:px-3"
                   [attr.data-testid]="'task-list-more-' + group.status"
                 >
                   <span class="text-[11px] text-base-content-muted">
@@ -860,6 +898,9 @@ export class TaskListComponent {
    * beside the task being read rather than the list being scanned. The
    * description and secondary metadata are dropped to keep the 380px rail
    * focused on navigation.
+   *
+   * Not the phone layout: that one follows the viewport through the
+   * `compact:` CSS variant and needs no input.
    */
   public readonly compact = input(false);
   public readonly agentTargets = input<readonly TaskAgentTarget[]>([]);
@@ -879,6 +920,12 @@ export class TaskListComponent {
   public readonly createInStatus = output<TaskStatus>();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly destroyRef = inject(DestroyRef);
+
+  public constructor() {
+    this.destroyRef.onDestroy(() => closeOwnedTaskActionMenu(this));
+    afterEveryRender(() => closeDisconnectedTaskActionMenu(this));
+  }
 
   /** Statuses the user has folded away. Collapsed is a VIEW state, never a filter. */
   private readonly _collapsed = signal<ReadonlySet<TaskStatus>>(new Set());
@@ -897,6 +944,18 @@ export class TaskListComponent {
    */
   private readonly _limits = signal<ReadonlyMap<TaskStatus, number>>(new Map());
   private readonly _focusedTaskId = signal<string | null>(null);
+
+  protected menuOpen(status: TaskStatus, taskId: string): boolean {
+    return isTaskActionMenuOpen(this, `${status}:${taskId}`);
+  }
+
+  protected toggleMenu(
+    status: TaskStatus,
+    taskId: string,
+    event: MouseEvent,
+  ): void {
+    toggleTaskActionMenu(this, `${status}:${taskId}`, event);
+  }
 
   private readonly listInstanceId = nextListInstanceId++;
   protected readonly siblingTaskStartReason = siblingTaskStartReason;
@@ -1174,6 +1233,7 @@ export class TaskListComponent {
   }
 
   protected onStatusPick(task: TaskSpecSummary, status: TaskStatus): void {
+    closeOwnedTaskActionMenu(this);
     if (status === task.status) return;
     this.statusChange.emit({ taskId: task.id, status });
   }
@@ -1183,6 +1243,7 @@ export class TaskListComponent {
     isolate: boolean,
     targetAgent?: TaskAgentTarget,
   ): void {
+    closeOwnedTaskActionMenu(this);
     if (this.isSibling(task)) return;
     this.startTask.emit({ taskId: task.id, isolate, targetAgent });
   }

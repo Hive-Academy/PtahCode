@@ -92,6 +92,16 @@ export interface InternalQueryConfig {
    */
   lane?: string;
 
+  /**
+   * The caller already asked the background-work governor itself, outside any
+   * queue slot it holds, so the concurrency gate must not hold this call a second
+   * time for the governor (a governed call may wait up to the deferral ceiling,
+   * and the caller would hold its slot during that wait). Default off. It only
+   * skips the governor admission term: the global and per-lane ceilings, the
+   * background cap, the queue timeout and the shutdown rejection still apply.
+   */
+  governorAdmitted?: boolean;
+
   auth?: OneShotAuthOverride;
   /** Recheck ambient auth after the query slot and SDK startup are ready. */
   assertAmbientProviderCurrent?: () => void;

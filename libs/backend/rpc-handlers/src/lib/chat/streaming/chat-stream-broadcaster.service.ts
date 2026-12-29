@@ -43,6 +43,7 @@
  * anything: turn boundaries and errors log their own totals regardless.
  */
 
+import { randomUUID } from 'node:crypto';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -64,8 +65,9 @@ import type {
   SessionId,
   FlatStreamEventUnion,
   BackgroundAgentStartedEvent,
+  TurnStateEvent,
 } from '@ptah-extension/shared';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { isTerminalTurnPhase, MESSAGE_TYPES } from '@ptah-extension/shared';
 
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatPtahCliService } from '../ptah-cli/chat-ptah-cli.service';
@@ -97,6 +99,38 @@ export interface WebviewManager {
  */
 export const DEBUG_LOG_EVERY_N_EVENTS = 100;
 
+/** One `turn_state` event as a stream loop published it, before visibility routing. */
+export interface TurnStateObservation {
+  readonly tabId: string;
+  readonly sessionId: string | undefined;
+  readonly event: TurnStateEvent;
+}
+
+/** While active, no loop of this session sends anything to this tab. */
+interface TabDetachment {
+  readonly tabId: string;
+  readonly sessionId: string;
+  active: boolean;
+}
+
+/** What {@link ChatStreamBroadcaster.detachTab} returns; call one of the two. */
+export interface DetachedTab {
+  /** The tab stays with the session: its loops send to the tab again. */
+  reattach(): void;
+  /** The session ended: only a loop that starts later is attached again. */
+  ended(): void;
+}
+
+/** One stream loop. */
+interface StreamRun {
+  sessionId: string;
+  readonly tabId: string;
+  stopped: boolean;
+  detachment?: TabDetachment;
+}
+
+export type TurnStateListener = (observation: TurnStateObservation) => void;
+
 @injectable()
 export class ChatStreamBroadcaster {
   constructor(
@@ -121,15 +155,61 @@ export class ChatStreamBroadcaster {
     private readonly handoffTurnFlush: HandoffTurnFlushHook | null = null,
   ) {}
 
-  private readonly streamingSessionIds = new Map<string, object>();
-  private readonly streamRunsByTab = new Map<string, { sessionId: string; stopped: boolean }>();
-  private readonly streamEnds = new Map<string, {
-    readonly tabId: string;
-    readonly endedAt: number;
-    readonly clean: boolean;
-    stopped: boolean;
-    tabRebound?: boolean;
+  private readonly streamingSessionIds = new Map<string, StreamRun>();
+  private readonly activeTileStreamBySession = new Map<string, StreamRun>();
+  private readonly streamRunsByTab = new Map<string, StreamRun>();
+  private readonly tabDetachments = new Set<TabDetachment>();
+  private readonly streamEnds = new Map<
+    string,
+    {
+      readonly tabId: string;
+      readonly endedAt: number;
+      readonly clean: boolean;
+      stopped: boolean;
+      tabRebound?: boolean;
+    }
+  >();
+  // One wrapper object per registration, so registering the same function
+  // twice yields two independent disposers.
+  private readonly turnStateListeners = new Set<{
+    readonly listener: TurnStateListener;
   }>();
+
+  /**
+   * Observe every `turn_state` event any stream loop publishes, including the
+   * synthetic idle this loop forces at its end (P2-D28). Listeners run before
+   * the delivery coordinator's visibility routing, so they also see the
+   * non-terminal and `retirementOnly` events it drops for hidden tabs. A
+   * throwing listener is logged and never interrupts the stream. The returned
+   * disposer removes this one registration; calling it again does nothing.
+   */
+  onTurnState(listener: TurnStateListener): () => void {
+    const entry = { listener };
+    this.turnStateListeners.add(entry);
+    return () => {
+      this.turnStateListeners.delete(entry);
+    };
+  }
+
+  private notifyTurnState(
+    tabId: string,
+    sessionId: string | undefined,
+    event: TurnStateEvent,
+  ): void {
+    if (this.turnStateListeners.size === 0) return;
+    const observation: TurnStateObservation = { tabId, sessionId, event };
+    // Snapshot: a listener may dispose itself or register another mid-call.
+    for (const { listener } of [...this.turnStateListeners]) {
+      try {
+        listener(observation);
+      } catch (error: unknown) {
+        this.logger.error(
+          '[RPC] Turn state listener failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
+  }
 
   getStreamEnd(sessionId: string) {
     return this.streamEnds.get(sessionId);
@@ -137,7 +217,8 @@ export class ChatStreamBroadcaster {
 
   invalidateStreamEndsForTab(tabId: string, boundSessionId: string): void {
     for (const [sessionId, end] of this.streamEnds) {
-      if (end.tabId === tabId && sessionId !== boundSessionId) end.tabRebound = true;
+      if (end.tabId === tabId && sessionId !== boundSessionId)
+        end.tabRebound = true;
     }
   }
 
@@ -164,6 +245,32 @@ export class ChatStreamBroadcaster {
     if (run?.sessionId === sessionId) run.stopped = true;
     const end = this.streamEnds.get(sessionId);
     if (end?.tabId === tabId) end.stopped = true;
+  }
+
+  /**
+   * The tab continues with another session (provider carry-over) and this one
+   * is about to end. Its loops then send nothing more to the tab: a late idle
+   * state, completion or error would settle the new chat's turn. Call it
+   * before the new session starts: that start can abort this one, and it
+   * replaces the loop registered under the tab id. A loop this session starts
+   * later is covered too, because a native runtime opens one for each turn.
+   */
+  detachTab(tabId: string, sessionId: string): DetachedTab {
+    const detachment: TabDetachment = { tabId, sessionId, active: true };
+    this.tabDetachments.add(detachment);
+    for (const run of this.streamingSessionIds.values()) {
+      if (run.tabId === tabId && run.sessionId === sessionId)
+        run.detachment = detachment;
+    }
+    return {
+      reattach: () => {
+        detachment.active = false;
+        this.tabDetachments.delete(detachment);
+      },
+      ended: () => {
+        this.tabDetachments.delete(detachment);
+      },
+    };
   }
 
   /**
@@ -213,12 +320,26 @@ export class ChatStreamBroadcaster {
     // fresh session; the events carry the real SDK UUID once known, and the
     // registry's alias (`rekey`) covers the gap either way (TASK_2026_360).
     let turnSessionId: string = sessionId;
-    const run = { sessionId: turnSessionId, stopped: false };
-    this.streamRunsByTab.set(tabId, run);
+    const run: StreamRun = {
+      sessionId: turnSessionId,
+      tabId,
+      stopped: false,
+      detachment: [...this.tabDetachments].find(
+        (entry) => entry.tabId === tabId && entry.sessionId === sessionId,
+      ),
+    };
+    const isDetached = (): boolean => run.detachment?.active === true;
+    // A detached loop never takes the tab from the loop of its new session.
+    if (!isDetached() || !this.streamRunsByTab.has(tabId))
+      this.streamRunsByTab.set(tabId, run);
     for (const [id, end] of this.streamEnds) {
       if (id === sessionId || end.tabId === tabId) this.streamEnds.delete(id);
     }
     this.streamingSessionIds.set(sessionId, run);
+    this.activeTileStreamBySession.set(turnSessionId, run);
+    let isAntigravityGeneratingStream = false;
+    let hasOutstandingTiles = false;
+    let streamTurnRevision = this.turnState.get(turnSessionId)?.revision ?? 0;
     // Identity of the record this loop is the consumer OF, captured before the
     // first event. The finally block compares against it so teardown can only
     // ever hit the record streamed here.
@@ -237,8 +358,14 @@ export class ChatStreamBroadcaster {
     const publish = (
       event: FlatStreamEventUnion,
       eventSessionId: string | undefined,
-    ): void | Promise<void> =>
-      this.deliveryCoordinator
+    ): void | Promise<void> => {
+      if (isDetached()) return;
+      // Ahead of the coordinator: its visibility routing drops non-terminal
+      // and retirement-only turn states of hidden tabs.
+      if (event.eventType === 'turn_state') {
+        this.notifyTurnState(tabId, eventSessionId, event);
+      }
+      return this.deliveryCoordinator
         ? this.deliveryCoordinator.publish(
             tabId,
             eventSessionId,
@@ -254,6 +381,7 @@ export class ChatStreamBroadcaster {
               ...(surfaceMode ? { surfaceMode: true } : {}),
             },
           });
+    };
     const flush = (): Promise<void> =>
       this.deliveryCoordinator
         ? this.deliveryCoordinator.flushBeforeTerminal(tabId)
@@ -262,13 +390,18 @@ export class ChatStreamBroadcaster {
       this.deliveryCoordinator
         ? this.deliveryCoordinator.settle()
         : (batch?.settle() ?? Promise.resolve());
-    const publishTerminal = (type: string, payload: unknown): Promise<void> =>
-      this.deliveryCoordinator
+    const publishTerminal = async (
+      type: string,
+      payload: unknown,
+    ): Promise<void> => {
+      if (isDetached()) return;
+      await (this.deliveryCoordinator
         ? this.deliveryCoordinator.publishTerminal(tabId, type, payload)
-        : this.webviewManager.broadcastMessage(type, payload);
+        : this.webviewManager.broadcastMessage(type, payload));
+    };
     const notifyHandoffFlushed = (): void => {
       const hook = this.handoffTurnFlush;
-      if (!hook) return;
+      if (!hook || isDetached()) return;
       try {
         hook.onCallerTurnFlushed({
           tabId,
@@ -284,15 +417,93 @@ export class ChatStreamBroadcaster {
     const pushTurnState = (
       state: ReturnType<SessionTurnStateRegistry['forceIdle']>,
     ): void => {
+      streamTurnRevision = Math.max(streamTurnRevision, state.revision);
       void publish(toTurnStateEvent(turnSessionId, state), turnSessionId);
+    };
+    const isStreamCurrentOwner = (): boolean => {
+      if (this.streamingSessionIds.get(sessionId) !== run) return false;
+      if (this.activeTileStreamBySession.get(turnSessionId) !== run)
+        return false;
+      if (recordReplaced) return false;
+      if (recordToken !== null) {
+        const currentToken = this.sdkAdapter.getSessionToken(sessionId);
+        if (currentToken !== null && currentToken !== recordToken) return false;
+      }
+      const currentState = this.turnState.get(turnSessionId);
+      if (
+        currentState?.phase === 'generating' &&
+        currentState.revision > streamTurnRevision
+      ) {
+        return false;
+      }
+      return true;
+    };
+    // A newer loop of the same session owns its turn state. A provider
+    // session keeps one token for all its turns, so the token cannot show
+    // this. A loop that failed before its first event knows no provider yet,
+    // so the check does not depend on the provider. The tab id key of a
+    // detached loop names the tab's new chat, so only the key of its own
+    // session counts.
+    const isSupersededByNewerLoop = (): boolean =>
+      (!isDetached() &&
+        this.streamingSessionIds.has(sessionId) &&
+        this.streamingSessionIds.get(sessionId) !== run) ||
+      (this.activeTileStreamBySession.has(turnSessionId) &&
+        this.activeTileStreamBySession.get(turnSessionId) !== run);
+    // Only an Antigravity stream can overlap the next turn of its session.
+    // Every other stream ends its own turn, unless a newer loop owns it.
+    const mayForceIdle = (): boolean =>
+      !isSupersededByNewerLoop() &&
+      (!isAntigravityGeneratingStream || isStreamCurrentOwner());
+    const clearOutstandingAntigravityTiles = (): boolean => {
+      if (!hasOutstandingTiles || !isStreamCurrentOwner()) return false;
+      hasOutstandingTiles = false;
+      void publish(
+        {
+          id: randomUUID(),
+          eventType: 'background_tasks_snapshot',
+          timestamp: Date.now(),
+          sessionId: turnSessionId,
+          source: 'stream',
+          messageId: `bg-tasks-${turnSessionId}`,
+          tasks: [],
+        },
+        turnSessionId,
+      );
+      return true;
     };
     try {
       for await (const event of stream) {
         eventCount++;
         if (event.sessionId && event.sessionId !== turnSessionId) {
+          if (this.activeTileStreamBySession.get(turnSessionId) === run) {
+            this.activeTileStreamBySession.delete(turnSessionId);
+          }
           turnSessionId = event.sessionId;
           run.sessionId = turnSessionId;
-          if (this.streamRunsByTab.get(tabId) === run) this.streamEnds.delete(turnSessionId);
+          this.activeTileStreamBySession.set(turnSessionId, run);
+          if (streamTurnRevision === 0) {
+            streamTurnRevision =
+              this.turnState.get(turnSessionId)?.revision ?? 0;
+          }
+          if (this.streamRunsByTab.get(tabId) === run)
+            this.streamEnds.delete(turnSessionId);
+        }
+        if (event.eventType === 'turn_state') {
+          streamTurnRevision = Math.max(streamTurnRevision, event.revision);
+          if (event.generatingTasks !== undefined) {
+            isAntigravityGeneratingStream = true;
+            hasOutstandingTiles = event.generatingTasks.length > 0;
+          } else if (isTerminalTurnPhase(event.phase)) {
+            hasOutstandingTiles = false;
+          }
+        } else if (
+          event.eventType === 'background_tasks_snapshot' &&
+          (isAntigravityGeneratingStream ||
+            this.turnState.get(turnSessionId)?.generatingTasks !== undefined)
+        ) {
+          isAntigravityGeneratingStream = true;
+          hasOutstandingTiles = event.tasks.length > 0;
         }
         if (eventCount % DEBUG_LOG_EVERY_N_EVENTS === 0) {
           this.logger.debug(
@@ -317,6 +528,13 @@ export class ChatStreamBroadcaster {
           const workspacePath = this.ptahCli.getWorkspacePath(tabId);
           const ptahCliAgentId = this.ptahCli.getAgentId(tabId);
           const sessionName = this.ptahCli.getSessionName(tabId);
+          // Record the resolved SDK id before the metadata write: a failed
+          // write must not leave the tab without its session, or every
+          // continue on it would be refused (recheck C).
+          this.ptahCli.setSdkSessionId(tabId, event.sessionId);
+          if (ptahCliAgentId) {
+            this.ptahCli.setSdkSessionId(ptahCliAgentId, event.sessionId);
+          }
           try {
             if (!workspacePath) {
               this.logger.warn(
@@ -334,10 +552,6 @@ export class ChatStreamBroadcaster {
                 '[RPC] Ptah CLI session name unavailable — child metadata was not replaced',
                 { tabId, sessionId: event.sessionId },
               );
-            }
-            this.ptahCli.setSdkSessionId(tabId, event.sessionId);
-            if (ptahCliAgentId) {
-              this.ptahCli.setSdkSessionId(ptahCliAgentId, event.sessionId);
             }
           } catch (err: unknown) {
             this.logger.warn(
@@ -407,21 +621,22 @@ export class ChatStreamBroadcaster {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
       const lowerMessage = errorMessage.toLowerCase();
-      const providerFailure = error instanceof ProviderTurnEndError ? error : null;
-      const isUserAbort = !providerFailure && (
-        lowerMessage.includes('abort') ||
-        lowerMessage.includes('cancelled') ||
-        lowerMessage.includes('canceled')
-      );
-      endCause = providerFailure?.endCause ?? (
-        lowerMessage.includes('compaction did not finish')
+      const providerFailure =
+        error instanceof ProviderTurnEndError ? error : null;
+      const isUserAbort =
+        !providerFailure &&
+        (lowerMessage.includes('abort') ||
+          lowerMessage.includes('cancelled') ||
+          lowerMessage.includes('canceled'));
+      endCause =
+        providerFailure?.endCause ??
+        (lowerMessage.includes('compaction did not finish')
           ? 'compaction-abort'
           : lowerMessage.includes('no stream activity')
             ? 'no-activity-timeout'
             : isUserAbort
               ? 'internal-abort'
-              : 'provider-error'
-      );
+              : 'provider-error');
 
       if (isUserAbort) {
         this.logger.info(
@@ -440,7 +655,11 @@ export class ChatStreamBroadcaster {
       }
       // The turn is over whatever happened; tell the UI IN the chunk stream so
       // the idle state lands after the chunks and before CHAT_ERROR.
-      if (this.turnState.get(turnSessionId)?.phase !== 'failed')
+      clearOutstandingAntigravityTiles();
+      if (
+        this.turnState.get(turnSessionId)?.phase !== 'failed' &&
+        mayForceIdle()
+      )
         pushTurnState(
           this.turnState.forceIdle(
             turnSessionId,
@@ -460,7 +679,10 @@ export class ChatStreamBroadcaster {
         // Token-owned streams use the single atomic teardown in finally.
         // Preserve cleanup for adapters that do not expose a token. The SDK
         // adapter has no record to end when neither token lookup finds one.
-        if (recordToken === null && this.sdkAdapter.getSessionToken(sessionId) === null) {
+        if (
+          recordToken === null &&
+          this.sdkAdapter.getSessionToken(sessionId) === null
+        ) {
           try {
             await this.sdkAdapter.endSession(sessionId, endCause);
           } catch (cleanupErr) {
@@ -477,11 +699,12 @@ export class ChatStreamBroadcaster {
         await publishTerminal(MESSAGE_TYPES.CHAT_ERROR, {
           tabId,
           sessionId,
-          error: providerFailure || !isZeroEventFailure
-            ? errorMessage
-            : isFailedStart
-              ? `The session could not start: ${errorMessage}`
-              : 'Session could not be resumed. The conversation data may be corrupted. Please start a new session.',
+          error:
+            providerFailure || !isZeroEventFailure
+              ? errorMessage
+              : isFailedStart
+                ? `The session could not start: ${errorMessage}`
+                : 'Session could not be resumed. The conversation data may be corrupted. Please start a new session.',
           ...(surfaceMode ? { surfaceMode: true } : {}),
         });
       }
@@ -489,15 +712,28 @@ export class ChatStreamBroadcaster {
       const endedAt = Date.now();
       // A loop that exits mid-turn (clean end with no `result`) leaves the UI
       // believing the agent still generates. Settle it before teardown.
-      if (this.turnState.get(turnSessionId)?.phase === 'generating') {
+      const clearedTiles = clearOutstandingAntigravityTiles();
+      const forcedIdle =
+        this.turnState.get(turnSessionId)?.phase === 'generating' &&
+        mayForceIdle();
+      if (forcedIdle) {
         pushTurnState(this.turnState.forceIdle(turnSessionId));
+      }
+      if (clearedTiles || forcedIdle) {
         await flush();
       }
       // Release the timer and let any size-triggered flush that is still in
       // flight land before teardown ends the session underneath it.
       batch?.dispose();
       await settle();
-      if (this.streamingSessionIds.get(sessionId) === run) this.streamingSessionIds.delete(sessionId);
+      if (this.streamingSessionIds.get(sessionId) === run)
+        this.streamingSessionIds.delete(sessionId);
+      if (this.activeTileStreamBySession.get(turnSessionId) === run) {
+        this.activeTileStreamBySession.delete(turnSessionId);
+      }
+      if (this.activeTileStreamBySession.get(sessionId) === run) {
+        this.activeTileStreamBySession.delete(sessionId);
+      }
       this.ptahCli.deleteSession(sessionId as string);
       this.ptahCli.deleteSession(tabId);
       // This loop is the session's ONLY consumer, so its exit — for any
@@ -546,7 +782,12 @@ export class ChatStreamBroadcaster {
             // registration (`randomUUID`), so a value that is present and
             // different is a genuine replacement, and `null` is an id nobody
             // holds.
-            const currentToken = this.sdkAdapter.getSessionToken(sessionId);
+            //
+            // A detached loop can be keyed by the tab id, which names the new
+            // chat now, so it asks for its own session.
+            const currentToken = this.sdkAdapter.getSessionToken(
+              isDetached() ? (turnSessionId as SessionId) : sessionId,
+            );
             recordReplaced =
               currentToken !== null && currentToken !== recordToken;
             sessionConfirmedEnded = currentToken === null;
@@ -566,17 +807,24 @@ export class ChatStreamBroadcaster {
           );
         }
       }
+      // Asked here, after the last wait of the teardown: the next turn can
+      // start during it, and the token check above must not undo the answer.
+      if (isSupersededByNewerLoop()) recordReplaced = true;
       // The turn state dies with the session — but not when a newer record
       // under the same id is already streaming its own (slash follow-up race).
+      const stopped = run.stopped || isDetached();
       if (this.streamRunsByTab.get(tabId) === run) {
         this.streamRunsByTab.delete(tabId);
-        if (!recordReplaced && this.sdkAdapter.getSessionToken(sessionId) === null) {
+        if (
+          !recordReplaced &&
+          this.sdkAdapter.getSessionToken(sessionId) === null
+        ) {
           this.streamEnds.delete(turnSessionId);
           this.streamEnds.set(turnSessionId, {
             tabId,
             endedAt,
-            clean: streamExitedNormally && endedByThisLoop && !run.stopped,
-            stopped: run.stopped,
+            clean: streamExitedNormally && endedByThisLoop && !stopped,
+            stopped,
           });
           if (this.streamEnds.size > 128) {
             const oldest = this.streamEnds.keys().next();
@@ -586,13 +834,15 @@ export class ChatStreamBroadcaster {
       }
       if (!recordReplaced) {
         this.turnState.clear(turnSessionId);
-        this.turnState.clear(sessionId);
+        // The tab id of a detached loop names the new chat's state.
+        if (!isDetached()) this.turnState.clear(sessionId);
         if (sessionConfirmedEnded) {
           try {
             await this.webviewManager.broadcastMessage(
               MESSAGE_TYPES.CHAT_SESSION_ENDED,
               {
-                tabId,
+                // The tab id would mark the tab's new chat as idle.
+                ...(isDetached() ? {} : { tabId }),
                 sessionId: turnSessionId,
               },
             );

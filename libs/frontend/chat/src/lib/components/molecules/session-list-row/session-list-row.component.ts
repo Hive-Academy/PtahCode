@@ -34,7 +34,9 @@ import { ProviderAccountsStateService } from '@ptah-extension/core';
 import { NgClass } from '@angular/common';
 import { PtahInputDirective } from '@ptah-extension/ui';
 import { LucideAngularModule, Pencil, Tag, Trash2 } from 'lucide-angular';
+import type { SessionVoice } from '@ptah-extension/chat-state';
 import type { WorkflowKind } from '@ptah-extension/chat-types';
+import { SessionVoiceMarkComponent } from '@ptah-extension/chat-ui';
 import {
   isClaudeConnectionProviderId,
   type ChatSessionSummary,
@@ -137,6 +139,7 @@ export const SESSION_LIST_ROW_STYLES = `
     WorkflowBadgeComponent,
     SessionLivePhaseIndicatorComponent,
     SessionOrganizationChipsComponent,
+    SessionVoiceMarkComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -151,7 +154,10 @@ export const SESSION_LIST_ROW_STYLES = `
   styles: SESSION_LIST_ROW_STYLES,
   template: `
     @if (editing()) {
-      <div class="session-row-edit bg-surface-2 rounded-md" data-testid="session-row-edit">
+      <div
+        class="session-row-edit bg-surface-2 rounded-md"
+        data-testid="session-row-edit"
+      >
         <div
           class="flex items-center gap-2 min-h-[52px] py-1.5 pr-2.5"
           [ngClass]="organizationAvailable() ? 'pl-[34px]' : 'pl-2.5'"
@@ -159,7 +165,10 @@ export const SESSION_LIST_ROW_STYLES = `
           <input
             #renameInput
             type="text"
-            ptahInput size="xs" tone="compact" class="flex-1 min-w-0 text-[13px]"
+            ptahInput
+            size="xs"
+            tone="compact"
+            class="flex-1 min-w-0 text-[13px]"
             [attr.maxlength]="nameMaxLength"
             aria-label="Edit session name"
             [attr.aria-describedby]="renameDescribedBy()"
@@ -221,6 +230,9 @@ export const SESSION_LIST_ROW_STYLES = `
             >
               {{ displayName() }}
             </span>
+            @if (voice(); as mark) {
+              <ptah-session-voice-mark [voice]="mark" />
+            }
             <ptah-workflow-badge class="shrink-0" [workflow]="workflow()" />
           </span>
           <span
@@ -332,6 +344,8 @@ export class SessionListRowComponent {
   readonly isCurrent = input(false);
   /** The session is open in some tab. */
   readonly isOpenInTab = input(false);
+  /** Set only while the tab of this session owns live voice. */
+  readonly voice = input<SessionVoice | null>(null);
   readonly workflow = input<WorkflowKind | null | undefined>(null);
   /** The row shows the inline rename field. */
   readonly editing = input(false);
@@ -399,7 +413,8 @@ export class SessionListRowComponent {
     if (!profileId) {
       // Both direct Claude connections (`anthropic` API key, `claude-cli`
       // login) run on the ambient Claude account.
-      return providerId === undefined || isClaudeConnectionProviderId(providerId)
+      return providerId === undefined ||
+        isClaudeConnectionProviderId(providerId)
         ? 'Default'
         : null;
     }

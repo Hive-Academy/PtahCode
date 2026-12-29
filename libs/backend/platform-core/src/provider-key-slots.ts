@@ -35,6 +35,7 @@ export const NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES = {
   mcpOAuthToken: 'mcp.oauth.',
   /** Ptah CLI agent keys, read only by the CLI agent runtime. */
   ptahCliAgentKey: 'ptahCli.',
+  embeddingProviderKey: 'embedding.',
 } as const;
 
 /** Exact slot ids of connector secrets that hold no SDK auth credential. */
@@ -72,4 +73,23 @@ export function authProviderIdOfSecretKey(secretKey: string): string | null {
     !DOT_FREE_NON_AUTH_IDS.has(slotId)
     ? slotId
     : null;
+}
+
+/** Host-only. endpointId is Space.endpointId, the SHA-256 of the validated
+ * canonical endpoint including its path. Native origins are fixed by main. */
+export function embeddingProviderKeySlot(
+  providerId: string,
+  endpointId?: string,
+): string {
+  const prefix = NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES.embeddingProviderKey;
+  switch (providerId) {
+    case 'voyage':
+    case 'cohere':
+    case 'jina':
+      return prefix + providerId;
+    case 'openai-compat':
+      if (typeof endpointId === 'string' && /^[a-f0-9]{64}$/.test(endpointId))
+        return prefix + providerId + '.' + endpointId;
+  }
+  throw new RangeError('Invalid embedding credential destination');
 }

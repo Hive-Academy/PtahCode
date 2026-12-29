@@ -38,11 +38,12 @@ export const TIER2_QUERY_MAX_CHARS = 512;
 /**
  * Wall-clock budget for all of one pass's tier-2 queries. Tier 2 runs inside a
  * pass that already spends its extract windows (24-37 s each when measured,
- * TASK_2026_374) and one resolve call on the one-at-a-time curator queue, and a
- * pass queued behind it waits at most 180 s (`CURATOR_QUEUE_WAIT_CEILING_MS`).
- * 20 s keeps tier 2 a small, fixed share of that ceiling while leaving ten warm
- * queries (each well under a second: one local embed, a KNN, two SQL reads and
- * a rerank) far more time than they need.
+ * TASK_2026_374) and one resolve call on the one-at-a-time curator queue, where
+ * a user pass waits at most 180 s for its first turn
+ * (`CURATOR_QUEUE_CEILING_MS.user`) and a longer pass gives the slot to a waiting
+ * one between windows. 20 s keeps tier 2 a small, fixed share of that time
+ * while leaving ten warm queries (each well under a second: one local embed,
+ * a KNN, two SQL reads and a rerank) far more time than they need.
  */
 export const TIER2_PASS_BUDGET_MS = 20_000;
 /**

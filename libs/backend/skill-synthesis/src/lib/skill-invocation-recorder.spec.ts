@@ -20,7 +20,9 @@ interface StoreHarness {
 
 function makeStore(): StoreHarness {
   const record = jest.fn();
-  const store = Object.create(SkillInvocationEventStore.prototype) as SkillInvocationEventStore;
+  const store = Object.create(
+    SkillInvocationEventStore.prototype,
+  ) as SkillInvocationEventStore;
   store.recordSkillEvent = record;
   return {
     record,
@@ -116,27 +118,32 @@ describe('SkillInvocationRecorder', () => {
       ['tool-use', true],
       ['subagent', false],
       ['slash-command', false],
-    ] as const)('records %s with isError=%s and no grade', (source, isError) => {
-      const { store, record } = makeStore();
-      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+    ] as const)(
+      'records %s with isError=%s and no grade',
+      (source, isError) => {
+        const { store, record } = makeStore();
+        const recorder = new SkillInvocationRecorder(makeLogger(), store);
 
-      recorder.recordSkillEvent(input({ source, isError }));
+        recorder.recordSkillEvent(input({ source, isError }));
 
-      expect(record).toHaveBeenCalledWith(
-        expect.objectContaining({ source, succeeded: null, isError }),
-      );
-    });
+        expect(record).toHaveBeenCalledWith(
+          expect.objectContaining({ source, succeeded: null, isError }),
+        );
+      },
+    );
 
     it('maps the recorder API fields onto the store insert shape', () => {
       const { store, record } = makeStore();
       const recorder = new SkillInvocationRecorder(makeLogger(), store);
-      recorder.recordSkillEvent(input({
-        slug: 'caveman',
-        sessionId: 's9',
-        contextId: 'fp-9',
-        source: 'slash-command',
-        invokedAt: 4242,
-      }));
+      recorder.recordSkillEvent(
+        input({
+          slug: 'caveman',
+          sessionId: 's9',
+          contextId: 'fp-9',
+          source: 'slash-command',
+          invokedAt: 4242,
+        }),
+      );
       expect(record).toHaveBeenCalledWith({
         skillSlug: 'caveman',
         sessionId: 's9',
@@ -245,6 +252,79 @@ describe('SkillInvocationRecorder', () => {
       recorder.recordSkillEvent(input({ sessionId: '' }));
 
       expect(record).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('duplicate suppression never discards a distinct call or a retry', () => {
+    it('keeps two distinct tool calls that share one time bucket', () => {
+      const { store, record } = makeStore();
+      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+
+      // Same slug, same session, same 2s bucket, but two DIFFERENT tool calls.
+      // The bucket key alone merged them into one event (TASK_2026_2569 E).
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 1000 }),
+      );
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-2', invokedAt: 1200 }),
+      );
+
+      expect(record).toHaveBeenCalledTimes(2);
+    });
+
+    it('still suppresses a repeat of the same tool call', () => {
+      const { store, record } = makeStore();
+      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 1000 }),
+      );
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 9000 }),
+      );
+
+      expect(record).toHaveBeenCalledTimes(1);
+    });
+
+    it('keys a subagent run by its run id, with or without a toolUseId', () => {
+      const { store, record } = makeStore();
+      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+
+      // One run, reported twice: once with a toolUseId and once without. The
+      // run id must win both times, so the run is counted once. Without that
+      // order, the two reports would take different keys and record twice.
+      recorder.recordSkillEvent(
+        input({
+          source: 'subagent',
+          runId: 'subagent:a',
+          toolUseId: 'call-1',
+          invokedAt: 1000,
+        }),
+      );
+      recorder.recordSkillEvent(
+        input({ source: 'subagent', runId: 'subagent:a', invokedAt: 9000 }),
+      );
+
+      expect(record).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets a retry through after the insert threw', () => {
+      const { store, record } = makeStore();
+      record.mockImplementationOnce(() => {
+        throw new Error('db locked');
+      });
+      const recorder = new SkillInvocationRecorder(makeLogger(), store);
+
+      // The key was remembered BEFORE the insert, so the failed call kept its
+      // own retry out of the store for good (TASK_2026_2569 E).
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 1000 }),
+      );
+      recorder.recordSkillEvent(
+        input({ toolUseId: 'call-1', invokedAt: 1100 }),
+      );
+
+      expect(record).toHaveBeenCalledTimes(2);
     });
   });
 

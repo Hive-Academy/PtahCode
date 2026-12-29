@@ -52,7 +52,10 @@ import {
   type CliBootstrapOptions,
   type CliBootstrapResult,
 } from '@ptah-extension/cli-engine';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type IMcpCallerCredentials,
+} from '@ptah-extension/platform-core';
 import {
   TOKENS,
   startCodeExecutionMcp,
@@ -116,12 +119,32 @@ export interface BootCodeExecutionHostOptions {
   readonly workspace: string;
   readonly beforeEngineBoot?: BeforeEngineBootHook;
   readonly afterContainerReady?: AfterContainerReadyHook;
+  /**
+   * Other absolute roots a bench client calls tools on. The host mints one
+   * `workspace`-kind credential per root, because the gate binds a token to
+   * one root and compares the URL segment to it exactly. A root does not have
+   * to exist yet: the gate compares strings and never reads the directory.
+   */
+  readonly extraWorkspaceRoots?: readonly string[];
 }
 
 /** A booted host. Its MCP server is listening on `port`. */
 export interface BenchHostHandle {
   readonly port: number;
   readonly workspaceRoot: string;
+  /**
+   * Caller credential for the bench client, bound to `workspaceRoot` with
+   * privileged capability. The server refuses an untokened request with HTTP
+   * 401 (TASK_2026_2498), so the client cannot reach a tool without it.
+   */
+  readonly mcpToken: string;
+  /**
+   * One credential per workspace root the host serves, keyed by the root
+   * string exactly as the client must write it in the URL. Always holds
+   * `workspaceRoot` (the same value as {@link mcpToken}) plus every entry of
+   * `extraWorkspaceRoots`.
+   */
+  readonly mcpTokens: Readonly<Record<string, string>>;
   readonly isolation: IsolatedPaths;
   readonly container: BenchHostContainer;
   /**
@@ -180,6 +203,13 @@ export interface IsolationProbe {
 }
 
 export const ENGINE_DRAIN_TIMEOUT_MS = 10_000;
+
+/**
+ * Lifetime of the bench client's credential. Longer than any bench run, so a
+ * long suite never loses it in the middle. The token lives in memory and dies
+ * with the host process.
+ */
+export const BENCH_MCP_TTL_MS = 12 * 60 * 60 * 1000;
 
 /**
  * Comma-separated {@link BenchBisectFlag}s. A diagnostic for this bench host
@@ -463,9 +493,33 @@ export async function bootCodeExecutionHost(
         );
       }
 
+      // The client posts to `/workspace/{root}`, so each binding is `workspace`
+      // with that exact root: `bindingMatchesUrl` compares the two. Privileged,
+      // because the bench measures every tool class, not only the read class.
+      // One token per root, because a binding carries a single root.
+      const mcpTokens = await runStep('mcp-start', async () => {
+        const credentials = container.resolve<IMcpCallerCredentials>(
+          PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
+        );
+        const subject = `mcp-bench:${process.pid}`;
+        const roots = [workspaceRoot, ...(options.extraWorkspaceRoots ?? [])];
+        const issued: Record<string, string> = {};
+        for (const root of roots) {
+          if (issued[root] !== undefined) continue;
+          issued[root] = await credentials.issue(
+            { kind: 'workspace', workspaceRoot: root, capability: 'privileged' },
+            subject,
+            BENCH_MCP_TTL_MS,
+          );
+        }
+        return issued;
+      });
+
       announce({
         port,
         workspaceRoot,
+        mcpToken: mcpTokens[workspaceRoot],
+        mcpTokens,
         isolation,
         container,
         stop: () => {

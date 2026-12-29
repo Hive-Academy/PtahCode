@@ -472,6 +472,51 @@ export class AgentSessionAdoptionService {
   }
 
   /**
+   * Remove a failed start from the startup list. The backend publishes the
+   * removal, which drops the row; this only reports a refusal.
+   */
+  async dismissFailedStart(row: AgentSessionStartupRow): Promise<void> {
+    const scope = this.startupScope();
+    const id = row.childSessionId;
+    if (!scope.root || !this.isCurrentScope(scope) ||
+        this.startupEntries().get(id)?.row?.state.kind !== 'failed' ||
+        this.cancelling().has(id)) return;
+
+    this.cancelling.update((pending) => new Set(pending).add(id));
+    this.cancelNotice.set('');
+    try {
+      const result = await this.rpc.call('chat:dismiss-failed-start', {
+        workspaceRoot: scope.root,
+        childSessionId: id,
+      });
+      if (!this.isCurrentScope(scope)) return;
+      switch (result.success ? result.data?.kind : undefined) {
+        case 'dismissed':
+          this.cancelNotice.set(`Dismissed failed start for ${row.label}.`);
+          break;
+        case 'not-dismissable':
+          this.cancelNotice.set(`${row.label} is still in use and cannot be dismissed yet.`);
+          break;
+        default:
+          this.cancelNotice.set(`Could not dismiss the failed start for ${row.label}.`);
+      }
+    } catch (error: unknown) {
+      console.warn('[AgentSessionAdoption] failed start dismissal failed:', error);
+      if (this.isCurrentScope(scope)) {
+        this.cancelNotice.set(`Could not dismiss the failed start for ${row.label}.`);
+      }
+    } finally {
+      if (this.isCurrentScope(scope)) {
+        this.cancelling.update((pending) => {
+          const next = new Set(pending);
+          next.delete(id);
+          return next;
+        });
+      }
+    }
+  }
+
+  /**
    * Adopt one child tab. Used by the `agentSession:opened` push (`live`) and
    * by {@link adoptLiveChildren} (`late`). A child already settled on this
    * page is skipped. Never throws: an adoption fault must not break the

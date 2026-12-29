@@ -124,7 +124,8 @@ describe('injectSessionStatsSource cache projection', () => {
     const stats = source();
     mainSnapshot.set({ tokenCount: 42 } as SessionStatsEntry);
     expect(stats.inputs()?.cache).toBeNull();
-    mainSnapshot.set({ tokenCount: 42, cache: { ...cache, expiresAt: 'bad' } } as SessionStatsEntry);
+    // Simulate a malformed cache timestamp arriving over the wire.
+    mainSnapshot.set({ tokenCount: 42, cache: { ...cache, expiresAt: 'bad' } } as unknown as SessionStatsEntry);
     expect(stats.inputs()?.cache).toBeNull();
     expect(stats.inputs()?.snapshot?.tokenCount).toBe(42);
     available.set(false);
@@ -225,6 +226,16 @@ describe('injectSessionStatsSource plan limits across a session switch', () => {
     expect(planTileIds(stats)).toEqual(['plan-status:b']);
   });
 
+  it('shows the main provider and every other account before the session has an id', () => {
+    sessionId.set(null);
+    limitsSnapshot.set({ generatedAt: 1_000, owners: [ownerA, ownerCodex], sessionOwners: {} });
+    const stats = TestBed.runInInjectionContext(() => injectSessionStatsSource({
+      tab: () => null, sessionId, available: () => true, budget: () => null,
+    }));
+    expect(planTileIds(stats)).toEqual(['plan:a:five_hour']);
+    expect(stats.inputs()?.limits?.providerLimits.map((row) => row.id)).toEqual(['provider:owner:c']);
+  });
+
   it('does not borrow an owner the snapshot no longer lists', () => {
     const stats = TestBed.runInInjectionContext(() => injectSessionStatsSource({
       tab: () => null, sessionId, available: () => true, budget: () => null,
@@ -274,6 +285,13 @@ describe('unresolvedSessionOwnerKey', () => {
     expect(unresolvedSessionOwnerKey('a', listed, 'z-ai')).toBeNull();
   });
 
+  it('prefers a configured account over a retired one listed first', () => {
+    const retired = { ...owner('old', 'anthropic'), configured: false };
+    expect(unresolvedSessionOwnerKey(null, [retired, ...listed], 'anthropic')).toBe('a');
+    expect(unresolvedSessionOwnerKey('old', [retired, ...listed], 'anthropic')).toBe('a');
+    expect(unresolvedSessionOwnerKey(null, [retired], 'anthropic')).toBe('old');
+  });
+
   it('keeps the last listed owner while the main provider is unknown', () => {
     expect(unresolvedSessionOwnerKey('a', listed, undefined)).toBe('a');
     expect(unresolvedSessionOwnerKey('a', listed, null)).toBe('a');
@@ -289,6 +307,12 @@ describe('lane usage mapping', () => {
       { type: 'info', content: '', usage: { inputTokens: 20, outputTokens: 7921, costUsd: 1.1586 } },
     ],
   } as MonitoredAgent;
+
+  it('labels restored Codex API runs with the product name and retains the lane id', () => {
+    expect(toStatsLimitLaneRun({ ...agent, cli: 'codex-api' })).toMatchObject({
+      cli: 'codex-api', cliLabel: 'Codex', cliLabelSource: 'product',
+    });
+  });
 
   it('uses the lane card segment fallback, marks it partial, and leaves session totals separate', () => {
     const run = toStatsLimitLaneRun(agent);

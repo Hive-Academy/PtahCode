@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "rootDir": "../.." },
+  "include": ["./**/*.ts", "../export-learning-set.ts", "../export-learning-set.spec.ts"]
+}

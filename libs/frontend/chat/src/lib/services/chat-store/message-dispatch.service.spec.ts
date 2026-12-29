@@ -23,14 +23,20 @@ import { provideSurfaceActiveTesting } from '@ptah-extension/core/testing';
 import { TestBed } from '@angular/core/testing';
 import { computed, signal } from '@angular/core';
 import { AuthStateService } from '@ptah-extension/core';
-import { SessionId, type FlatStreamEventUnion } from '@ptah-extension/shared';
+import {
+  SessionId,
+  type FlatStreamEventUnion,
+  type InlineImageAttachment,
+} from '@ptah-extension/shared';
 import { createEmptyStreamingState } from '@ptah-extension/chat-types';
+import { ActionBannerService } from '../action-banner.service';
 import { MessageDispatchService } from './message-dispatch.service';
 import { isTabBusyGenerating } from './tab-busy';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { MessageSenderService } from '../message-sender.service';
 import { FollowUpQueueService } from './follow-up-queue.service';
 import { ComposerRestoreService } from '../composer-restore.service';
+import { imageForSend } from '../composer-attachments.service';
 import {
   AgentMonitorStore,
   MessageFinalizationService,
@@ -222,6 +228,28 @@ describe('MessageDispatchService', () => {
     const raw = tabs[0].messages.map((m) => m.rawContent);
     expect(raw).toEqual([text]);
   });
+
+  it.each([true, undefined])(
+    'shows a refusal that keeps the draft as a notice, with no bubble (full text: %s)',
+    async (errorIsFullText) => {
+      const banner = TestBed.inject(ActionBannerService);
+      sendMock.mockResolvedValue({
+        success: false,
+        error: 'Agents still run.',
+        keepDraft: true,
+        errorIsFullText,
+      });
+      await service.sendOrQueueMessage('/compact');
+      await service.sendOrQueueMessage('/compact');
+      expect(setMessagesMock).not.toHaveBeenCalled();
+      expect(banner.banner()).toEqual({
+        kind: 'info',
+        message: 'Agents still run.',
+        tabId: 'tab-1',
+      });
+      banner.clear();
+    },
+  );
 
   it('keeps the delivery prefix for any other send failure', async () => {
     sendMock.mockResolvedValue({
@@ -415,6 +443,49 @@ describe('MessageDispatchService', () => {
         await expect(fourth).resolves.toEqual({ success: false, cancelled: true });
         await third;
         expect(enqueueMock).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('keeps the upload ref of a remote image returned to the composer after a session replacement', async () => {
+      jest.useFakeTimers();
+      try {
+        const restore = TestBed.inject(ComposerRestoreService);
+        let refuse!: (outcome: unknown) => void;
+        sendMock.mockImplementationOnce(
+          () => new Promise((resolve) => { refuse = resolve; }),
+        );
+        const first = service.sendOrQueueMessage('first', { tabId: 'tab-1' });
+        // The wire shape `imageForSend` emits for an uploaded image.
+        const uploaded = { uploadId: 'upl-1' } as unknown as InlineImageAttachment;
+        const second = service.sendOrQueueMessage('second', {
+          tabId: 'tab-1',
+          images: [uploaded, { data: 'AAAA', mediaType: 'image/png' }],
+        });
+        await Promise.resolve();
+        tabs = [makeTab({ claudeSessionId: 'sess-2' })];
+        refuse({ success: false, turnInFlight: true });
+        await first;
+        await expect(second).resolves.toEqual({
+          success: false,
+          cancelled: true,
+          draftAlreadyRestored: true,
+        });
+        jest.runOnlyPendingTimers();
+
+        const images = restore.pendingAttachmentsFor('tab-1')?.images ?? [];
+        expect(
+          images.map((i) => [i.uploadId, i.data, i.mediaType, i.dataUrl]),
+        ).toEqual([
+          ['upl-1', '', '', ''],
+          [undefined, 'AAAA', 'image/png', 'data:image/png;base64,AAAA'],
+        ]);
+        // Resending the restored chips yields a valid ref and inline bytes.
+        expect(images.map((i) => imageForSend(i))).toEqual([
+          { uploadId: 'upl-1' },
+          { data: 'AAAA', mediaType: 'image/png' },
+        ]);
       } finally {
         jest.useRealTimers();
       }

@@ -1,8 +1,25 @@
 export * from './logging.service';
-export { ClockService, injectClock, CLOCK_COARSE_MS, type ClockGranularity } from './clock.service';
-export { WallClockService, injectWallClock, WALL_CLOCK_COARSE_MS, type WallClockCadence } from './wall-clock.service';
+export {
+  ClockService,
+  injectClock,
+  CLOCK_COARSE_MS,
+  type ClockGranularity,
+} from './clock.service';
+export {
+  WallClockService,
+  injectWallClock,
+  WALL_CLOCK_COARSE_MS,
+  type WallClockCadence,
+} from './wall-clock.service';
 export * from './attention.types';
-export { NotificationService, attentionRequestKey, attentionConditionKey, ATTENTION_RECENT_LIMIT, ATTENTION_SOUND_BURST_MS, ATTENTION_SOUND_COOLDOWN_MS } from './notification.service';
+export {
+  NotificationService,
+  attentionRequestKey,
+  attentionConditionKey,
+  ATTENTION_RECENT_LIMIT,
+  ATTENTION_SOUND_BURST_MS,
+  ATTENTION_SOUND_COOLDOWN_MS,
+} from './notification.service';
 export {
   VSCodeService,
   provideVSCodeService,
@@ -45,7 +62,10 @@ export {
 } from './claude-rpc.service';
 export { rpcCall, getRpcClient, type RpcCallResult } from './rpc-call.util';
 export { PtahCliStateService } from './ptah-cli-state.service';
-export { ElectronLayoutService } from './electron-layout.service';
+export {
+  ElectronLayoutService,
+  type FolderActivation,
+} from './electron-layout.service';
 export type { WorkspaceFolder } from './electron-layout-persisted-state';
 export {
   AgentDiscoveryFacade,

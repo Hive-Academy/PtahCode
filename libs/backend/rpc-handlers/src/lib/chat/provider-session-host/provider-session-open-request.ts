@@ -14,28 +14,31 @@ import { createHash } from 'node:crypto';
 import {
   PTAH_MCP_PORT,
   ProviderSessionChatAdapterError,
-  type ProviderSessionChatPrepared,
 } from '@ptah-extension/agent-sdk';
 import type { CliDetectionService } from '@ptah-extension/cli-agent-runtime';
 import { ptahMcpSessionUrl } from '@ptah-extension/codex-runtime';
 import type {
+  PiChatRuntimePort,
   ProviderApprovalSink,
   ProviderMcpAttachment,
 } from '@ptah-extension/provider-session-contracts';
-import type {
-  PermissionLevel,
-  ProviderSessionProfileId,
-  SessionId,
+import {
+  hasConsistentPiSessionPair,
+  type PermissionLevel,
+  type ProviderSessionProfileId,
+  type SessionId,
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   ProviderSessionPoolOpenContext,
   ProviderSessionPoolRequest,
 } from './provider-session-pool';
+import type { ProviderSessionOpenOptions } from './provider-session-start-options';
 import { PTAH_NATIVE_TOOL_POLICY } from '../ptah-native-tool-policy';
 
 export interface ProviderSessionOpenRequestDeps {
   /** Each profile id is also the CLI type its binary is detected under. */
+  readonly piRuntime?: Pick<PiChatRuntimePort, 'generation' | 'selection'>;
   readonly cliDetection: Pick<CliDetectionService, 'getDetection'>;
   readSavedPermissionLevel(workspacePath: string): PermissionLevel;
   /** Whether the Ptah MCP server is running now (read at each open). */
@@ -82,9 +85,10 @@ export function providerSessionPtahMcpHint(
   const names = toolPrefix
     ? `its tools (named \`${toolPrefix}<tool>\`, for example \`${toolPrefix}ptah_workspace_analyze\`)`
     : 'its ptah_* tools';
-  const hint = toolProfile === 'coding'
-    ? `Ptah's MCP server is attached. Its available tools appear as ${names}.\n\n${PTAH_NATIVE_TOOL_POLICY}`
-    : `Ptah's MCP server is attached. Prefer ${names} listed for this session over native tools for supported operations.`;
+  const hint =
+    toolProfile === 'coding'
+      ? `Ptah's MCP server is attached. Its available tools appear as ${names}.\n\n${PTAH_NATIVE_TOOL_POLICY}`
+      : `Ptah's MCP server is attached. Prefer ${names} listed for this session over native tools for supported operations.`;
   // Ptah keeps no persistent `ptah` entry in agy's shared config any more
   // (TASK_2026_2297), so the session's attachment is the only Ptah server
   // the agent lists. The hint names it so the model finds its tools.
@@ -96,7 +100,7 @@ export interface ProviderSessionOpenInput {
   readonly sessionId: SessionId;
   readonly providerId: string;
   readonly profile: ProviderSessionProfileId;
-  /** Workspace of the session: the credential binding and the process cwd. */
+  /** Workspace identity for provider settings and the pool. Pi can open in a separate cwd. */
   readonly workspacePath: string;
   /** Stored native id; the pool attaches with `resume` or `load`. */
   readonly nativeSessionId?: string;
@@ -110,7 +114,7 @@ export interface ProviderSessionOpenInput {
    * next send adopts the history process without a reopen; else Ptah MCP
    * whenever the server runs, no user servers, no instructions.
    */
-  readonly open?: NonNullable<ProviderSessionChatPrepared['open']>;
+  readonly open?: ProviderSessionOpenOptions;
 }
 
 export interface ProviderSessionOpenRequests {
@@ -125,6 +129,112 @@ export interface ProviderSessionOpenRequests {
 
 /** The Ptah MCP header name the ACP runtime forwards to the agent. */
 const PTAH_MCP_AUTHORIZATION_HEADER = 'Authorization';
+
+export function piRequestedModel(model?: string) {
+  return model === 'default' ? undefined : model;
+}
+
+function piPoolRequest(
+  input: ProviderSessionOpenInput,
+  deps: ProviderSessionOpenRequestDeps,
+  approvals: ProviderApprovalSink,
+): Extract<ProviderSessionPoolRequest, { profile: 'pi' }> {
+  const runtime = deps.piRuntime;
+  const generation = runtime?.generation();
+  if (!runtime || generation === undefined)
+    throw new ProviderSessionChatAdapterError('unavailable', 'pi-runtime');
+  // Chat start sends 'default' when no model is selected. Pi then uses its own selection.
+  const requested = piRequestedModel(input.model);
+  const cwd = input.open?.piCwd ?? input.workspacePath;
+  const binding = {
+    runId: input.sessionId,
+    workspacePath: cwd,
+    ...(input.open?.workspaceAlias
+      ? { workspaceAlias: input.open.workspaceAlias }
+      : {}),
+    model: requested,
+    nativeSessionId: input.nativeSessionId,
+  };
+  const selected = runtime.selection(binding);
+  if (!selected?.model.trim() || (requested && requested !== selected.model))
+    throw new ProviderSessionChatAdapterError('unavailable', 'pi-source');
+  const { model, source } = selected;
+  if (
+    !['anthropic', 'unsloth-local'].includes(source.sourceId) ||
+    !source.connectionId.trim() ||
+    (source.sourceId === 'anthropic' && source.connectionId !== 'anthropic') ||
+    !Number.isSafeInteger(source.keyRevision) ||
+    source.keyRevision < 0 ||
+    !Number.isSafeInteger(source.consentRevision) ||
+    source.consentRevision < 0
+  )
+    throw new ProviderSessionChatAdapterError('unavailable', 'pi-source');
+  const snapshot = {
+    sourceId: source.sourceId,
+    connectionId: source.connectionId,
+    keyRevision: source.keyRevision,
+    consentRevision: source.consentRevision,
+  };
+  const toolProfile = input.open?.piToolProfile ?? 'disabled';
+  const instructions = input.open?.instructions;
+  const openOptionsKey = createHash('sha256')
+    .update(
+      JSON.stringify([
+        generation,
+        input.workspacePath,
+        cwd,
+        snapshot,
+        model,
+        toolProfile,
+        input.open?.piPolicyFingerprint,
+        instructions,
+      ]),
+    )
+    .digest('hex');
+  return {
+    profile: 'pi',
+    providerId: 'ptah-pi',
+    workspaceRoot: input.workspacePath,
+    nativeSessionId: input.nativeSessionId,
+    openOptionsKey,
+    assertCurrent() {
+      if (runtime.generation() !== generation)
+        throw new ProviderSessionChatAdapterError('unavailable', 'pi-runtime');
+      const current = runtime.selection(binding);
+      if (
+        current?.model !== model ||
+        current.source.sourceId !== snapshot.sourceId ||
+        current.source.connectionId !== snapshot.connectionId ||
+        current.source.keyRevision !== snapshot.keyRevision ||
+        current.source.consentRevision !== snapshot.consentRevision
+      )
+        throw new ProviderSessionChatAdapterError(
+          'unavailable',
+          'pi-source-changed',
+        );
+    },
+    build: ({ attach }) => ({
+      profile: 'pi',
+      consumer: 'chat',
+      ...(binding.workspaceAlias
+        ? { workspaceAlias: binding.workspaceAlias }
+        : {}),
+      model,
+      source: snapshot,
+      toolProfile,
+      instructions,
+      attach,
+      runId: input.sessionId,
+      approvals,
+      policy: {
+        cwd,
+        permission:
+          input.permission ??
+          deps.readSavedPermissionLevel(input.workspacePath),
+      },
+    }),
+  };
+}
 
 export function createProviderSessionOpenRequests(
   deps: ProviderSessionOpenRequestDeps,
@@ -216,7 +326,10 @@ export function createProviderSessionOpenRequests(
    * not kept as text. A history read keys with the owning chat's options,
    * or as Ptah MCP only when no chat owns the session.
    */
-  const openOptionsKey = (input: ProviderSessionOpenInput, keyRevision?: number): string =>
+  const openOptionsKey = (
+    input: ProviderSessionOpenInput,
+    keyRevision?: number,
+  ): string =>
     createHash('sha256')
       .update(
         JSON.stringify({
@@ -267,19 +380,30 @@ export function createProviderSessionOpenRequests(
 
   return {
     request(requested) {
+      const profile = requested.profile;
+      if (!hasConsistentPiSessionPair(requested.providerId, profile))
+        throw new ProviderSessionChatAdapterError(
+          'unavailable',
+          'provider-profile-mismatch',
+        );
       const input = withChatOpen(requested);
       const approvals = relay(input.sessionId);
+      if (profile === 'pi') return piPoolRequest(input, deps, approvals);
       const api = input.providerId === 'gemini-api';
       const agy = input.profile === 'antigravity';
       if (agy !== (api || input.providerId === 'antigravity-cli'))
         throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
       const keyRevision = api ? deps.keyRevision?.('gemini-api') : undefined;
       const assertCurrent = (): void => {
-        if (api && (keyRevision === undefined || deps.keyRevision?.('gemini-api') !== keyRevision))
+        if (
+          api &&
+          (keyRevision === undefined ||
+            deps.keyRevision?.('gemini-api') !== keyRevision)
+        )
           throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
       };
       return {
-        profile: input.profile,
+        profile,
         workspaceRoot: input.workspacePath,
         ...(input.nativeSessionId
           ? { nativeSessionId: input.nativeSessionId }
@@ -293,7 +417,7 @@ export function createProviderSessionOpenRequests(
         ...(api ? { keyRevision, assertCurrent } : {}),
         openOptionsKey: openOptionsKey(input, keyRevision),
         build: async (context) => {
-          const detection = await deps.cliDetection.getDetection(input.profile);
+          const detection = await deps.cliDetection.getDetection(profile);
           if (!detection?.installed || !detection.path)
             throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
           const attachments = mcp(input, context);
@@ -306,18 +430,24 @@ export function createProviderSessionOpenRequests(
           if (api) {
             assertCurrent();
             try {
-              const env = keyRevision === undefined ? undefined :
-                await deps.apiKeyEnv?.('gemini-api', keyRevision);
+              const env =
+                keyRevision === undefined
+                  ? undefined
+                  : await deps.apiKeyEnv?.('gemini-api', keyRevision);
               const key = env?.['GEMINI_API_KEY']?.trim();
               if (key) apiKeyEnv = { GEMINI_API_KEY: key };
             } catch {
               // Store exceptions may contain the credential. Fail closed below.
             }
-            if (!apiKeyEnv) throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+            if (!apiKeyEnv)
+              throw new ProviderSessionChatAdapterError(
+                'unavailable',
+                'acquire',
+              );
             assertCurrent();
           }
           return {
-            profile: input.profile,
+            profile,
             binaryPath: detection.path,
             policy: {
               permission:
@@ -333,7 +463,13 @@ export function createProviderSessionOpenRequests(
             ...(context.attach ? { attach: context.attach } : {}),
             approvals,
             baseEnv,
-            ...(agy ? { credentialKind: api ? 'api-key' as const : 'cli-sign-in' as const } : {}),
+            ...(agy
+              ? {
+                  credentialKind: api
+                    ? ('api-key' as const)
+                    : ('cli-sign-in' as const),
+                }
+              : {}),
             ...(apiKeyEnv ? { apiKeyEnv } : {}),
             consumer: 'chat',
             runId: input.sessionId,

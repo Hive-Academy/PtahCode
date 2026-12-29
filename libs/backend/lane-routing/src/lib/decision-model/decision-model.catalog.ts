@@ -31,6 +31,7 @@
  * `@ptah-extension/shared` (`rpc-decision-model-catalog.types.ts`).
  */
 import {
+  GEMINI_DECISION_MODEL,
   loggableErrorName,
   toCloudId,
   type DecisionModelCatalogFilter,
@@ -178,6 +179,13 @@ export class DecisionModelCatalog {
   async list(
     source: DecisionModelCatalogSource,
   ): Promise<DecisionModelCatalogResult> {
+    if (source === 'gemini-decision') {
+      return {
+        models: [GEMINI_DECISION_MODEL],
+        filter: 'applied',
+        undetermined: 0,
+      };
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {

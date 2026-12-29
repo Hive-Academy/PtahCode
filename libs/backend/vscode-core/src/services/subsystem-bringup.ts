@@ -120,7 +120,7 @@ export async function registerCodeExecutionMcpForSubagents(
     // trace at all here (TASK_2026_332).
     if (registration && registration.registered === false) {
       logger.warn(
-        '[SubsystemBringUp] MCP started but .mcp.json entry was not written',
+        '[SubsystemBringUp] MCP started but the subagent MCP config entries were not written',
         { reason: registration.reason },
       );
     }

@@ -13,9 +13,15 @@ import {
   SlidersHorizontal,
   LucideAngularModule,
 } from 'lucide-angular';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  ClaudeRpcService,
+  MAX_COMMAND_SEND_WAIT_MS,
+  MIN_COMMAND_SEND_WAIT_MS,
+} from '@ptah-extension/core';
 import {
   PtahAlertComponent,
+  PtahBadgeDirective,
   PtahIconButtonDirective,
   PtahFormSectionComponent,
   PtahSettingRowComponent,
@@ -30,6 +36,7 @@ import type {
   VoiceProviderConfigDto,
 } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
+import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import {
   VoiceDetailsDrawerComponent,
   type VoiceDirection,
@@ -91,8 +98,9 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
   selector: 'ptah-voice-config',
   standalone: true,
   imports: [LucideAngularModule, VoiceDetailsDrawerComponent, VoiceElevenlabsSummaryComponent,
-    PtahAlertComponent, PtahIconButtonDirective, PtahFormSectionComponent, PtahSettingRowComponent,
-    PtahStatusComponent, PtahRichSelectComponent, PtahSelectIconDirective, SettingsSectionStateComponent],
+    PtahAlertComponent, PtahBadgeDirective, PtahIconButtonDirective, PtahFormSectionComponent, PtahSettingRowComponent,
+    PtahStatusComponent, PtahRichSelectComponent, PtahSelectIconDirective, SettingsSectionStateComponent,
+    SettingsBusyDisabledDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   // The Voice card and the ElevenLabs summary card are siblings: raise the card with focus (an
   // open provider select panel), so the summary card cannot cover the panel.
@@ -151,6 +159,20 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
             }
           </div>
         }
+        @if (handsFreeWaitSeconds(); as waitS) {
+          <ptah-setting-row label="Wait before sending" density="compact"
+            hint="Ptah sends your message after this much silence."
+            controlId="hands-free-wait">
+            <input id="hands-free-wait" type="range" [min]="handsFreeWaitMinS" [max]="handsFreeWaitMaxS"
+              [value]="waitS" [ptahBusyDisabled]="saving()" (change)="onHandsFreeWaitChange($event)"
+              class="hands-free-wait range range-xs range-primary min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+              [attr.aria-label]="'Wait before sending: ' + waitS + ' seconds'"
+              data-testid="settings-hands-free-wait" />
+            <span ptahBadge appearance="outline" count class="text-base-content" aria-hidden="true"
+              >{{ waitS }} s</span
+            >
+          </ptah-setting-row>
+        }
       </ptah-form-section>
     </section>
     @if (config(); as cfg) {
@@ -173,6 +195,8 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
     ptah-voice-elevenlabs-summary { display: block; margin-top: var(--ptah-gap-group); }
     /* Width only: the select needs its own grid display to place the chevron on the trigger. */
     .voice-provider { width: 14rem; max-width: 100%; }
+    /* Without a width, the track fills the control column and pushes the badge onto its own line. */
+    .hands-free-wait { width: 16rem; max-width: 100%; }
     /* The icon template only carries the option test hooks; it must not take icon space. */
     :host ::ng-deep .voice-provider .ptah-select__icon { display: none; }
     .voice-row-status { display: contents; }
@@ -182,9 +206,24 @@ const SAVE_PROVIDER_FAILED: Record<VoiceDirection, string> = {
 export class VoiceConfigComponent implements OnInit {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
+  private readonly appState = inject(AppStateManager, { optional: true });
 
   private readonly summary = inject(SearchVoiceSummaryStore, { optional: true });
   readonly SlidersIcon = SlidersHorizontal;
+
+  /** Range bounds for the hands-free wait slider, in whole seconds. */
+  readonly handsFreeWaitMinS = Math.ceil(MIN_COMMAND_SEND_WAIT_MS / 1000);
+  readonly handsFreeWaitMaxS = Math.floor(MAX_COMMAND_SEND_WAIT_MS / 1000);
+  /**
+   * The real total silence before Command Center sends a hands-free message, in whole
+   * seconds; `null` when no app state is available to read or write it. This is the
+   * literal value `AppStateManager` persists, not a sum of internal parts, so it always
+   * matches what the user actually experiences.
+   */
+  readonly handsFreeWaitSeconds = computed(() => {
+    const sendWaitMs = this.appState?.commandCenterSendWaitMs();
+    return sendWaitMs === undefined ? null : Math.round(sendWaitMs / 1000);
+  });
 
   /** Save triggers are disabled while any settings write is in flight (D3). */
   readonly saving = this.feedback.saving;
@@ -266,6 +305,35 @@ export class VoiceConfigComponent implements OnInit {
   async ngOnInit(): Promise<void> {
     await this.reloadAll();
     this.isLoading.set(false);
+  }
+
+  /** Saves the hands-free wait on release. The slider is set back to the saved value after. */
+  async onHandsFreeWaitChange(event: Event): Promise<void> {
+    const slider = event.target as HTMLInputElement;
+    const value = slider.valueAsNumber * 1000;
+    const previous = this.appState?.commandCenterSendWaitMs();
+    if (previous !== undefined && value !== previous) {
+      this.errorMessage.set(null);
+      await this.feedback.saveGeneric({
+        label: 'wait before sending',
+        write: () => this.writeSendWaitMs(value, previous),
+        undo: () => this.writeSendWaitMs(previous, value),
+      });
+    }
+    slider.value = String(this.handsFreeWaitSeconds() ?? slider.valueAsNumber);
+  }
+
+  /** Shows `next` while it saves; puts `fallback` back when the write fails (D15). */
+  private async writeSendWaitMs(
+    next: number,
+    fallback: number,
+  ): Promise<WriteResult> {
+    const ok = this.appState?.setCommandCenterSendWaitMs(next) ?? false;
+    if (!ok) {
+      this.appState?.setCommandCenterSendWaitMs(fallback);
+      return { ok: false, message: 'Could not save the wait before sending.' };
+    }
+    return { ok: true };
   }
 
   /** Provider availability depends on the stored key, so a panel save re-reads both. */

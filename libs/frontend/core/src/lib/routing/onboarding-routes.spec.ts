@@ -4,11 +4,34 @@ import {
   onboardingGenerationBinding,
   onboardingHarnessTarget,
   onboardingReadyTarget,
-  parseOnboardingReadyArea,
   parseOnboardingReadyOpen,
+  resolveReadyLink,
 } from './onboarding-routes';
 
 describe('onboarding routes', () => {
+  describe('resolveReadyLink', () => {
+    const accounts = { destination: 'settings', tab: 'providers', drawer: 'claude-accounts' };
+    const providers = { destination: 'settings', tab: 'providers' };
+    const cli = { destination: 'cli' };
+    it.each([
+      [{}, cli],
+      [{ area: 'unknown' }, cli],
+      [{ open: 'unknown' }, cli],
+      [{ area: 'cli' }, cli],
+      [{ area: 'cli', open: 'claude-accounts' }, cli],
+      [{ open: 'claude-accounts', area: 'cli' }, cli],
+      [{ area: 'providers' }, providers],
+      [{ area: 'providers', open: 'unknown' }, providers],
+      [{ open: 'claude-accounts' }, accounts],
+      [{ area: 'unknown', open: 'claude-accounts' }, accounts],
+      [{ area: 'providers', open: 'claude-accounts' }, accounts],
+      [{ open: 'claude-accounts', area: 'providers' }, accounts],
+      [{ area: ['providers'], open: ['claude-accounts'] }, cli],
+    ] as const)('resolves %j', (query, expected) => {
+      expect(resolveReadyLink(query)).toEqual(expected);
+    });
+  });
+
   describe('isOnboardingIdentityValue', () => {
     it.each([
       ['a plain id', 'tab-1'],
@@ -146,21 +169,6 @@ describe('onboarding routes', () => {
         subPath: ['ready', 'settings'],
         queryParams: { open: 'claude-accounts' },
       });
-    });
-  });
-
-  describe('parseOnboardingReadyArea', () => {
-    it.each(['providers', 'cli'] as const)('reads %s', (area) => {
-      expect(parseOnboardingReadyArea(area)).toBe(area);
-    });
-
-    it.each([
-      ['an unknown area', 'billing'],
-      ['undefined', undefined],
-      ['an array', ['cli']],
-      ['a number', 1],
-    ])('reads %s as providers', (_label, value) => {
-      expect(parseOnboardingReadyArea(value)).toBe('providers');
     });
   });
 

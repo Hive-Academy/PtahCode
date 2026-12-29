@@ -22,9 +22,18 @@ import {
   type LanePoolState,
   type LaneStateContext,
   type RoutingBypassEvent,
+  type SpawnRoutingPolicy,
 } from '@ptah-extension/shared';
 import {
+  DEFAULT_SPAWN_ROUTING_POLICY,
+  gatePinAttestationKey,
   LANE_ROUTING_TOKENS,
+  RouteDecideArgsSchema,
+  withIgnoredLanePins,
+  type UserLaneIdentity,
+  type UserLanePinRegistry,
+  type RouteLaneSelector,
+  selectLimitWindow,
   type RouteLimitEvidence,
   type RouteCandidateSource,
   type RouteDecideArgs,
@@ -35,7 +44,12 @@ import {
   type RoutingBypassRecorderPort,
 } from '@ptah-extension/lane-routing';
 import type { AgentNamespace } from '../types';
-import { spawnLaneInRows, type SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
+import {
+  bindSpawnRouteToAgent,
+  spawnLaneInRows,
+  type SpawnRouteReader,
+} from '../mcp-core/spawn-route-resolver';
+import { GatePinPolicyRefusal } from '../mcp-core/gate-pin-policy-refusal';
 import { effectiveLaneState, type AgentLimit } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
@@ -61,6 +75,7 @@ export interface RouteServiceLocator {
 }
 
 export interface RouteNamespace extends Partial<SpawnRouteReader> {
+  markPrimaryDispatched?: RouteDecideService['markPrimaryDispatched'];
   recordBypass?(event: RoutingBypassEvent): void;
   /** Counts an audit event the dispatcher could not build (R2-8). */
   noteBypassDropped?(): void;
@@ -79,6 +94,8 @@ export interface RouteNamespaceDependencies {
     isNamedAccountParent?(): Promise<boolean>;
   };
   readonly hasIDECapabilities: boolean;
+  readonly isUserPinRecordingActive?: () => boolean;
+  readonly readUserLaneInventory?: () => readonly UserLaneIdentity[];
   readonly readSpawnRoutingPolicy?: SpawnRouteReader['readSpawnRoutingPolicy'];
   /** Read on every call. Absent or unregistered → F9, and no agent I/O. */
   readonly container: RouteServiceLocator | undefined;
@@ -110,37 +127,32 @@ function limitKey(row: Pick<CliDetectionResult, 'cli' | 'ptahCliId'>): string {
   return row.cli;
 }
 
-/**
- * The usage window `lanes[].window` reports (R9.2, A6): of the lane's
- * applicable windows, the one with the highest used percent; a window that
- * reports only a reset time is used when none reports a percent. Absent when
- * the usage source reports neither; never estimated.
- */
 type RouteLimitWindow = NonNullable<RouteLimitEvidence['window']>;
 type RecentLimitInputs = NonNullable<
   Awaited<ReturnType<NonNullable<RouteCandidateSource['recentLimitInputs']>>>
 > extends ReadonlyMap<string, infer V> ? V : never;
 
-export function laneLimitWindow(entry: Pick<AgentLimit, 'state'>): RouteLimitWindow | undefined {
-  let best: RouteLimitWindow | undefined;
-  for (const { window } of entry.state.windows) {
-    const percent = usedPercent(window.used);
+export function laneLimitWindow(
+  entry: Pick<AgentLimit, 'state'>,
+  now: number,
+  burnRatePenalty = true,
+): RouteLimitWindow | undefined {
+  const windows: RouteLimitWindow[] = [];
+  for (const { state, window } of entry.state.windows) {
+    if (window.disabled || state === 'estimate-only') continue;
+    const active = state === 'ok' || state === 'near-limit' || state === 'limit-reached' || state === 'not-confirmed';
+    const percent = active || state === 'aged' ? usedPercent(window.used) : undefined;
     const usedPct = percent === undefined ? null : Math.max(0, percent);
-    const resetsAt = window.resetsAt ?? null;
+    const resetsAt = state === 'reset-usage-unknown' && (window.resetsAt ?? 0) <= now ? null : window.resetsAt ?? null;
     if (usedPct === null && resetsAt === null) continue;
-    const better = best === undefined ||
-      (usedPct !== null && (best.usedPct === null || usedPct > best.usedPct));
-    if (better) {
-      best = {
-        name: window.label,
-        usedPct,
-        resetsAt,
-        kind: window.kind,
-        ...(window.durationMins === undefined ? {} : { durationMins: window.durationMins }),
-      };
-    }
+    // Facts and pool scoring recompute burn from kind or duration. Aged usage is display-only.
+    windows.push({
+      name: window.label, usedPct, resetsAt,
+      ...(state !== 'aged' && { kind: window.kind }),
+      ...(active && window.durationMins !== undefined && { durationMins: window.durationMins }),
+    });
   }
-  return best;
+  return selectLimitWindow(windows, now, burnRatePenalty);
 }
 
 /** Last-7-day API-key spend in USD (display only), or undefined when not known. */
@@ -179,9 +191,11 @@ export function buildRouteCandidateSource(
     // Local evidence on, like `ptah_agent_list`: a lane that list shows AT
     // LIMIT from a recent usage-limit failure (error-derived) must read the
     // same state here, or spawn and roster ranking offer it (issue #1734, O1).
+    const { burnRatePenalty, ...readOptions } = options ?? {};
     const listed = await agent.limits?.(rows, {
-      ...options,
+      ...readOptions,
       allowCliFallback: true,
+      background: true,
       includeLocalEvidence: true,
     });
     if (listed === undefined) return null;
@@ -195,19 +209,20 @@ export function buildRouteCandidateSource(
             owner,
             snapshot,
             context,
-            pools: modelPoolKeys(owner.providerId).map((key) => ({
-              key,
-              label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
-              // Local evidence counts per pool: an error-derived at-limit on this
-              // pool must reach the router (issue #1734 review finding 2).
-              state: effectiveLaneState(
-                { ...entry, state: poolState(owner, snapshot, key, context) },
-                checkedAt,
-              ),
-            })),
+            pools: modelPoolKeys(owner.providerId).map((key) => {
+              const scoped = { ...entry, state: poolState(owner, snapshot, key, context) };
+              const window = laneLimitWindow(scoped, checkedAt, burnRatePenalty);
+              return {
+                key,
+                label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
+                // Include local error-derived blocks for this pool.
+                state: effectiveLaneState(scoped, checkedAt),
+                ...(window === undefined ? {} : { window }),
+              };
+            }),
           }
         : undefined;
-      const window = laneLimitWindow(entry);
+      const window = laneLimitWindow(entry, checkedAt, burnRatePenalty);
       const billing = laneBillingMode(entry.snapshot);
       const recentSpendUsd = recentSpendOf(entry.snapshot);
       map.set(limitKey(entry.row), {
@@ -232,6 +247,7 @@ export function buildRouteCandidateSource(
     const listed = await agent.limits?.(rows, {
       ...options,
       allowCliFallback: true,
+      background: true,
       includeLocalEvidence: true,
       // Health reads its own lookback: ask for the longer of the two.
       recentWindowMs: Math.max(windowMs, DEFAULT_LANE_HEALTH_POLICY.lookbackMs),
@@ -320,14 +336,111 @@ export function buildRouteNamespace(
       ? null
       : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
   }, deps.childSession);
-  return {
-    // Code Mode and the MCP tool share this boundary: pre-flight shows decoded
-    // proposals, never the option label (R18.1).
+  const recordingActive = deps.isUserPinRecordingActive?.() === true;
+  const readInventory = () => deps.readUserLaneInventory?.() ?? [];
+  const verifyUserPin = (
+    callerSessionId: string | undefined,
+    selector: RouteLaneSelector,
+    inventory: readonly UserLaneIdentity[],
+  ): 'named' | 'not-named' => {
+    const token = LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY;
+    if (!callerSessionId || !deps.container?.isRegistered(token, true)) return 'not-named';
+    const id = 'cli' in selector ? selector.cli : selector.ptahCliId;
+    const matches = inventory.filter((lane) => lane.id === id);
+    const [lane] = matches;
+    if (matches.length !== 1 || !lane || lane.cli !== ('cli' in selector ? selector.cli : undefined)) {
+      return 'not-named';
+    }
+    return deps.container.resolve<UserLanePinRegistry>(token).verify([callerSessionId], lane, inventory);
+  };
+  const routeNamespace: RouteNamespace = {
+    ...(recordingActive && {
+      verifyUserPin: (callerSessionId: string | undefined, selector: RouteLaneSelector) =>
+        verifyUserPin(callerSessionId, selector, readInventory()),
+    }),
+    // Code Mode and the MCP tool share this boundary: validate strict args,
+    // enforce gate pin policy once, strip pinReason before storage/model calls,
+    // discard caller proof fields, and decode pre-flight proposals (R18.1, PR4 A1).
     decide: async (args, context) => {
-      const result = await service().decide(args, candidateSource(), context);
-      return result.stage === 'pre-flight' ? toPreflightWire(result) : result;
+      const parsed = RouteDecideArgsSchema.safeParse(args);
+      if (!parsed.success) {
+        const issues = parsed.error.issues
+          .map((issue) => `${issue.path.length > 0 ? issue.path.map(String).join('.') : '(root)'}: ${issue.message}`)
+          .join('; ');
+        throw new Error(`Invalid route decide arguments: ${issues}`);
+      }
+      const safeContext = context
+        ? {
+            ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+            ...(context.deadlineAtMs !== undefined ? { deadlineAtMs: context.deadlineAtMs } : {}),
+          }
+        : undefined;
+      let forwardedArgs: RouteDecideArgs = parsed.data;
+      let validatedGatePins: Set<string> | undefined;
+      const ignoredPins = new Map<string, string>();
+      if (parsed.data.stage === 'gate-0.1' && parsed.data.pins && parsed.data.pins.length > 0) {
+        let policy: SpawnRoutingPolicy = DEFAULT_SPAWN_ROUTING_POLICY;
+        try {
+          const read = deps.readSpawnRoutingPolicy?.();
+          if (read === 'off' || read === 'advise' || read === 'enforce') policy = read;
+        } catch {
+          policy = DEFAULT_SPAWN_ROUTING_POLICY;
+        }
+        // The schema has checked duplicate phases on the original pin list.
+        const inventory = policy === 'enforce' && recordingActive ? readInventory() : undefined;
+        const pins = parsed.data.pins.flatMap((pin) => {
+          if (!inventory) return [pin];
+          const { executor } = pin;
+          const exact = inventory.find((lane) => lane.id === executor);
+          if (!exact && (executor === 'child-session' || executor.startsWith('subagent:'))) return [pin];
+          // A generic Ptah CLI selector can identify a lane only when unique.
+          // Forward its verified ID so a later candidate read cannot change the target.
+          const candidates = !exact && executor === 'ptah-cli' ? inventory.filter((lane) => !lane.cli) : [];
+          const lane = exact ?? (candidates.length === 1 ? candidates[0] : undefined);
+          if (lane) {
+            const selector = lane.cli ? { cli: lane.cli } : { ptahCliId: lane.id };
+            if (verifyUserPin(safeContext?.sessionKey, selector, inventory) === 'named') {
+              return [{ ...pin, executor: lane.id }];
+            }
+          }
+          ignoredPins.set(pin.phaseId, lane?.id ?? executor);
+          return [];
+        });
+        for (const pin of pins) {
+          if (policy === 'enforce' && pin.pinReason === undefined) {
+            throw new GatePinPolicyRefusal(
+              `Gate pin for phase "${pin.phaseId}" (${pin.executor}) requires a pinReason under enforce policy.`,
+            );
+          }
+          if (pin.pinReason !== undefined) {
+            validatedGatePins ??= new Set<string>();
+            validatedGatePins.add(gatePinAttestationKey(pin.phaseId, pin.executor));
+          }
+        }
+        forwardedArgs = {
+          ...parsed.data,
+          pins: pins.map(({ pinReason: _reason, ...pin }) => pin),
+        };
+      }
+      const result = await service().decide(
+        forwardedArgs,
+        candidateSource(),
+        validatedGatePins !== undefined
+          ? { ...safeContext, validatedGatePins }
+          : safeContext,
+      );
+      if (result.stage === 'pre-flight') return toPreflightWire(result);
+      return ignoredPins.size ? withIgnoredLanePins(result, ignoredPins) : result;
     },
     readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy,
+    get fallbackAllowed(): RouteNamespace['fallbackAllowed'] {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.fallbackAllowed?.bind(resolved);
+    },
+    get markPrimaryDispatched(): RouteNamespace['markPrimaryDispatched'] {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.markPrimaryDispatched?.bind(resolved);
+    },
     get recordBypass(): RouteNamespace['recordBypass'] {
       const token = LANE_ROUTING_TOKENS.ROUTING_BYPASS_RECORDER;
       if (!deps.container?.isRegistered(token, true)) return undefined;
@@ -373,5 +486,17 @@ export function buildRouteNamespace(
       const resolved = resolveRouteDecideService(deps.container);
       return resolved?.spawnFacts?.bind(resolved);
     },
+    get sessionPhaseContext(): SpawnRouteReader['sessionPhaseContext'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.sessionPhaseContext?.bind(resolved);
+    },
+    get routeOwnership(): SpawnRouteReader['routeOwnership'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.routeOwnership?.bind(resolved);
+    },
   };
+  if (deps.agent && typeof deps.agent === 'object') {
+    bindSpawnRouteToAgent(deps.agent, routeNamespace);
+  }
+  return routeNamespace;
 }

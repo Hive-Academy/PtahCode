@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2448_a59a
-status: in_review
+status: done
 type: BUGFIX
 title: Stop sessions claiming a worktree from read-only Bash commands
 depends_on: []

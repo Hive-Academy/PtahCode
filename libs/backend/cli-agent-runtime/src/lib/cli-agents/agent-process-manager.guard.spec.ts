@@ -272,6 +272,23 @@ describe('AgentProcessManager lane tool-call counter', () => {
 });
 
 describe('AgentProcessManager blocked lane models', () => {
+  it('returns the launched model alongside the default exclusion for MCP resume', async () => {
+    const { manager } = makeHarness();
+    const lane = makeLane();
+    const model = 'gemini-4-hydrogen-high';
+    const routeFacts = {
+      routeId: 'r', phaseId: 'review', laneId: 'antigravity', source: 'ranking',
+      model: 'lane-default', belowFloorModel: 'gemini-4-hydrogen-low', effort: 'high',
+      decisionModel: null, proposalConfidence: null,
+    } as const;
+    await manager.spawnFromSdkHandle(lane.handle, {
+      task: 'review', cli: 'antigravity', workingDirectory: ROOT, expectsMcp: false, model, routeFacts,
+    });
+    lane.finish(0);
+    await settle();
+    expect(manager.resumeRecord('thread-guard-test')).toMatchObject({ model, routeFacts });
+  });
+
   it('refuses a blocked model before runSdk and starts nothing', async () => {
     const { manager } = makeHarness();
     const runSdk = jest.fn();
