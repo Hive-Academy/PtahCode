@@ -1,3 +1,4 @@
+import { VSCodeService } from '@ptah-extension/core';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CliLaneDefaultCellComponent } from './cli-lane-default-cell.component';
@@ -6,7 +7,13 @@ import {
   type CliAdapterManifest,
 } from '@ptah-extension/shared';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { ChangeDetectorRef, Component, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectorRef,
+  Component,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { ProvidersSettingsStateService } from '@ptah-extension/core';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { By } from '@angular/platform-browser';
@@ -35,7 +42,8 @@ class StubModelEffortPopoverComponent {
 @Component({
   selector: 'ptah-lanes-redetect-button',
   standalone: true,
-  template: '<button type="button" [attr.data-testid]="testId()">Re-detect CLIs</button>',
+  template:
+    '<button type="button" [attr.data-testid]="testId()">Re-detect CLIs</button>',
 })
 class StubRedetectButtonComponent {
   readonly testId = input('policy-redetect');
@@ -200,7 +208,9 @@ describe('LanesTableComponent', () => {
       await fixture.whenStable();
       fixture.detectChanges();
       expect(reset).not.toHaveBeenCalled();
-      const dialog = document.querySelector<HTMLElement>('.cdk-dialog-container');
+      const dialog = document.querySelector<HTMLElement>(
+        '.cdk-dialog-container',
+      );
       expect(dialog).not.toBeNull();
       expect(dialog?.textContent).toContain('Confirm full access');
       const button = Array.from(dialog?.querySelectorAll('button') ?? []).find(
@@ -215,6 +225,54 @@ describe('LanesTableComponent', () => {
       else expect(reset).not.toHaveBeenCalled();
     },
   );
+
+  it('disables remote instance edits while preserving system controls and readable details', async () => {
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: {
+        isAvailableRemotely: (method: string) =>
+          ![
+            'ptahCli:create',
+            'ptahCli:update',
+            'ptahCli:delete',
+            'agent:openCliSignIn',
+            'agent:installCli',
+          ].includes(method),
+        isRemoteClient: true,
+      },
+    });
+    const { fixture, host } = await mount([
+      instance('a'),
+      system('codex'),
+      keylessCursor(),
+    ]);
+    const toggled = jest.fn();
+    const removed = jest.fn();
+    fixture.componentInstance.toggled.subscribe(toggled);
+    fixture.componentInstance.delete.subscribe(removed);
+    const control = host.querySelector<HTMLInputElement>(
+      '[data-testid="cli-matrix-toggle-a"]',
+    )!;
+    expect(control.disabled).toBe(true);
+    control.dispatchEvent(new Event('change'));
+    expect(toggled).not.toHaveBeenCalled();
+    expect(
+      host.querySelector<HTMLInputElement>('[aria-label="Codex enabled"]')
+        ?.disabled,
+    ).toBe(false);
+    expect(q(host, '[data-testid="lanes-sign-in"]')).toBeNull();
+    expand(fixture, host, 'cli-matrix-row-a');
+    for (const action of ['edit', 'delete', 'tiers']) {
+      const button = host.querySelector<HTMLButtonElement>(
+        `[data-testid="cli-matrix-${action}-a"]`,
+      )!;
+      expect(button.disabled).toBe(true);
+      button.click();
+    }
+    expect(host.textContent).toContain('Local');
+    expect(removed).not.toHaveBeenCalled();
+    expand(fixture, host, 'cli-provider-card-cursor');
+    expect(q(host, '[data-popover-kind="credentials"]')).toBeNull();
+  });
 
   it('resets a non-yolo built-in default immediately from details', async () => {
     const row = system('codex', { manifest: defaultManifest });
@@ -568,21 +626,39 @@ describe('LanesTableComponent', () => {
     const del = jest.fn();
     fixture.componentInstance.edit.subscribe(edit);
     fixture.componentInstance.delete.subscribe(del);
-    const trigger = q(host, '[aria-label="More actions for Lane a"]') as HTMLButtonElement;
+    const trigger = q(
+      host,
+      '[aria-label="More actions for Lane a"]',
+    ) as HTMLButtonElement;
     trigger.click();
     fixture.detectChanges();
     const items = Array.from(
       host.querySelectorAll('ptah-table-row-actions [role="menuitem"]'),
     ).map((item) => item.textContent?.trim());
     expect(items).toEqual(['Test']);
-    expect(q(host, 'ptah-table-row-actions [data-testid="cli-matrix-edit-a"]')).toBeNull();
+    expect(
+      q(host, 'ptah-table-row-actions [data-testid="cli-matrix-edit-a"]'),
+    ).toBeNull();
     trigger.click();
     fixture.detectChanges();
     expand(fixture, host, 'cli-matrix-row-a');
-    const footer = q(host, '#lane-detail-a [data-testid="lane-detail-footer"]')!;
-    expect(footer.querySelector('[data-testid="cli-matrix-tiers-a"]')).not.toBeNull();
-    (footer.querySelector('[data-testid="cli-matrix-edit-a"]') as HTMLButtonElement).click();
-    (footer.querySelector('[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
+    const footer = q(
+      host,
+      '#lane-detail-a [data-testid="lane-detail-footer"]',
+    )!;
+    expect(
+      footer.querySelector('[data-testid="cli-matrix-tiers-a"]'),
+    ).not.toBeNull();
+    (
+      footer.querySelector(
+        '[data-testid="cli-matrix-edit-a"]',
+      ) as HTMLButtonElement
+    ).click();
+    (
+      footer.querySelector(
+        '[data-testid="cli-matrix-delete-a"]',
+      ) as HTMLButtonElement
+    ).click();
     fixture.detectChanges();
     expect(q(host, 'ptah-inline-confirm')).not.toBeNull();
     (q(host, 'ptah-inline-confirm button') as HTMLButtonElement).click();
@@ -593,7 +669,9 @@ describe('LanesTableComponent', () => {
 
   it('keeps Test and Sign in in the kebab of a row that needs a key', async () => {
     const { fixture, host } = await mount([keylessCursor()]);
-    (q(host, '[aria-label="More actions for Cursor"]') as HTMLButtonElement).click();
+    (
+      q(host, '[aria-label="More actions for Cursor"]') as HTMLButtonElement
+    ).click();
     fixture.detectChanges();
     expect(
       Array.from(
@@ -608,13 +686,19 @@ describe('LanesTableComponent', () => {
     const deleted = jest.fn();
     fixture.componentInstance.delete.subscribe(deleted);
     expand(fixture, host, 'cli-matrix-row-a');
-    const remove = q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement;
+    const remove = q(
+      host,
+      '[data-testid="cli-matrix-delete-a"]',
+    ) as HTMLButtonElement;
     remove.focus();
     remove.click();
     fixture.detectChanges();
     // One confirmation group only, next to the footer Delete; its own Cancel has focus.
     expect(host.querySelectorAll('ptah-inline-confirm')).toHaveLength(1);
-    const footer = q(host, '#lane-detail-a [data-testid="lane-detail-footer"]')!;
+    const footer = q(
+      host,
+      '#lane-detail-a [data-testid="lane-detail-footer"]',
+    )!;
     const cancel = footer.querySelector(
       '[data-testid="lanes-delete-cancel-a"]',
     ) as HTMLButtonElement;
@@ -632,15 +716,23 @@ describe('LanesTableComponent', () => {
   it('returns focus to the footer Delete after Cancel when the click landed on its icon (PR review A)', async () => {
     const { fixture, host } = await mount([instance('a')]);
     expand(fixture, host, 'cli-matrix-row-a');
-    const remove = q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement;
+    const remove = q(
+      host,
+      '[data-testid="cli-matrix-delete-a"]',
+    ) as HTMLButtonElement;
     // The event target is the SVG icon (not an HTMLElement); the handler is bound on the button.
     const icon =
       remove.querySelector('svg') ??
-      remove.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+      remove.appendChild(
+        document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+      );
     expect(icon).not.toBeInstanceOf(HTMLElement);
     icon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     fixture.detectChanges();
-    const cancel = q(host, '[data-testid="lanes-delete-cancel-a"]') as HTMLButtonElement;
+    const cancel = q(
+      host,
+      '[data-testid="lanes-delete-cancel-a"]',
+    ) as HTMLButtonElement;
     expect(cancel).not.toBeNull();
     cancel.click();
     fixture.detectChanges();
@@ -652,7 +744,9 @@ describe('LanesTableComponent', () => {
   it('drops the pending Delete confirmation when its detail closes', async () => {
     const { fixture, host } = await mount([instance('a')]);
     expand(fixture, host, 'cli-matrix-row-a');
-    (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
+    (
+      q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement
+    ).click();
     fixture.detectChanges();
     expect(host.querySelectorAll('ptah-inline-confirm')).toHaveLength(1);
     expand(fixture, host, 'cli-matrix-row-a');
@@ -664,7 +758,9 @@ describe('LanesTableComponent', () => {
   it('keeps focus on the expander that opened another detail while Delete was pending (N1)', async () => {
     const { fixture, host } = await mount([instance('a'), instance('b')]);
     expand(fixture, host, 'cli-matrix-row-a');
-    (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
+    (
+      q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement
+    ).click();
     fixture.detectChanges();
     await fixture.whenStable();
     const expanderB = q(
@@ -693,9 +789,14 @@ describe('LanesTableComponent', () => {
         );
     });
     fixture.componentInstance.delete.subscribe(deleted);
-    const original = q(host, '[aria-label="More actions for Lane a"]') as HTMLButtonElement;
+    const original = q(
+      host,
+      '[aria-label="More actions for Lane a"]',
+    ) as HTMLButtonElement;
     expand(fixture, host, 'cli-matrix-row-a');
-    (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
+    (
+      q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement
+    ).click();
     fixture.detectChanges();
     (q(host, 'ptah-inline-confirm button') as HTMLButtonElement).click();
     fixture.detectChanges();
@@ -715,7 +816,9 @@ describe('LanesTableComponent', () => {
     const rows = [instance('a'), instance('b')];
     const { fixture, host } = await mount(rows);
     expand(fixture, host, 'cli-matrix-row-a');
-    (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
+    (
+      q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement
+    ).click();
     fixture.detectChanges();
     (q(host, 'ptah-inline-confirm button') as HTMLButtonElement).click();
     fixture.detectChanges();
@@ -742,7 +845,9 @@ describe('LanesTableComponent', () => {
       );
     });
     expand(fixture, host, 'cli-matrix-row-a');
-    (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
+    (
+      q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement
+    ).click();
     fixture.detectChanges();
     (q(host, 'ptah-inline-confirm button') as HTMLButtonElement).click();
     fixture.detectChanges();
@@ -763,7 +868,9 @@ describe('LanesTableComponent', () => {
       ]);
       const ids = (group: string) =>
         Array.from(
-          host.querySelectorAll(`tbody[data-lanes-group="${group}"] > tr[data-lane-kind]`),
+          host.querySelectorAll(
+            `tbody[data-lanes-group="${group}"] > tr[data-lane-kind]`,
+          ),
         ).map((row) => row.getAttribute('data-testid'));
       expect(ids('cli')).toEqual([
         'cli-provider-card-codex',
@@ -771,14 +878,23 @@ describe('LanesTableComponent', () => {
         'cli-provider-card-cursor',
       ]);
       expect(ids('ptah')).toEqual(['cli-matrix-row-a', 'cli-matrix-row-b']);
-      expect(q(host, '[data-testid="lanes-group-cli-count"]')?.textContent).toBe('3');
-      expect(q(host, '[data-testid="lanes-group-ptah-count"]')?.textContent).toBe('2');
+      expect(
+        q(host, '[data-testid="lanes-group-cli-count"]')?.textContent,
+      ).toBe('3');
+      expect(
+        q(host, '[data-testid="lanes-group-ptah-count"]')?.textContent,
+      ).toBe('2');
       const number = (testId: string) =>
         q(host, `[data-testid="${testId}"] td`)?.textContent?.trim();
       expect(number('cli-matrix-row-a')).toBe('2');
       expect(number('cli-provider-card-copilot')).toBe('3');
       expect(number('cli-provider-card-cursor')).toBe('—');
-      expect(q(host, '[data-testid="lanes-group-cli"] [data-testid="policy-redetect"]')).not.toBeNull();
+      expect(
+        q(
+          host,
+          '[data-testid="lanes-group-cli"] [data-testid="policy-redetect"]',
+        ),
+      ).not.toBeNull();
     });
 
     it('separates the groups with padding on the second header, not a spacer row (decisions 17, 26)', async () => {
@@ -786,36 +902,67 @@ describe('LanesTableComponent', () => {
       const second = q(host, '[data-testid="lanes-group-ptah"]')!;
       expect(second.classList.contains('lanes-group-second')).toBe(true);
       expect(q(host, '[data-testid="lanes-group-gap"]')).toBeNull();
-      const css = readFileSync(join(__dirname, 'lanes-table.component.css'), 'utf8');
-      expect(css).toMatch(/\.lanes-group-second > th \{[^}]*padding-top: 1\.75rem/);
-      const tbodies = Array.from(host.querySelectorAll('tbody[data-lanes-group]'));
-      expect(tbodies.map((body) => body.getAttribute('data-lanes-group'))).toEqual(['cli', 'ptah']);
+      const css = readFileSync(
+        join(__dirname, 'lanes-table.component.css'),
+        'utf8',
+      );
+      expect(css).toMatch(
+        /\.lanes-group-second > th \{[^}]*padding-top: 1\.75rem/,
+      );
+      const tbodies = Array.from(
+        host.querySelectorAll('tbody[data-lanes-group]'),
+      );
+      expect(
+        tbodies.map((body) => body.getAttribute('data-lanes-group')),
+      ).toEqual(['cli', 'ptah']);
     });
 
     it('shows one flat list without group headers in Reorder mode', async () => {
-      const { host } = await mount([system('codex'), instance('a'), system('copilot')], true);
+      const { host } = await mount(
+        [system('codex'), instance('a'), system('copilot')],
+        true,
+      );
       expect(q(host, '[data-testid="lanes-group-cli"]')).toBeNull();
       expect(q(host, '[data-testid="lanes-group-ptah"]')).toBeNull();
       expect(
-        Array.from(host.querySelectorAll('tbody[data-lanes-group="flat"] > tr[data-lane-kind]')).map(
-          (row) => row.getAttribute('data-testid'),
-        ),
-      ).toEqual(['cli-provider-card-codex', 'cli-matrix-row-a', 'cli-provider-card-copilot']);
+        Array.from(
+          host.querySelectorAll(
+            'tbody[data-lanes-group="flat"] > tr[data-lane-kind]',
+          ),
+        ).map((row) => row.getAttribute('data-testid')),
+      ).toEqual([
+        'cli-provider-card-codex',
+        'cli-matrix-row-a',
+        'cli-provider-card-copilot',
+      ]);
     });
 
     it('has exactly one Add: the group header with instances, the empty group row without (P-60)', async () => {
       const { fixture, host } = await mount([system('codex'), instance('a')]);
       const add = jest.fn();
       fixture.componentInstance.addRequested.subscribe(add);
-      expect(host.querySelectorAll('[data-testid="cli-matrix-add"]')).toHaveLength(1);
-      (q(host, '[data-testid="lanes-group-ptah"] [data-testid="cli-matrix-add"]') as HTMLButtonElement).click();
+      expect(
+        host.querySelectorAll('[data-testid="cli-matrix-add"]'),
+      ).toHaveLength(1);
+      (
+        q(
+          host,
+          '[data-testid="lanes-group-ptah"] [data-testid="cli-matrix-add"]',
+        ) as HTMLButtonElement
+      ).click();
       expect(add).toHaveBeenLastCalledWith('header');
       fixture.componentRef.setInput('rows', [system('codex')]);
       fixture.detectChanges();
-      expect(host.querySelectorAll('[data-testid="cli-matrix-add"]')).toHaveLength(1);
+      expect(
+        host.querySelectorAll('[data-testid="cli-matrix-add"]'),
+      ).toHaveLength(1);
       const empty = q(host, '[data-testid="cli-matrix-no-instances"]')!;
       expect(empty.textContent).toContain('No Ptah CLI instance yet.');
-      (empty.querySelector('[data-testid="cli-matrix-add"]') as HTMLButtonElement).click();
+      (
+        empty.querySelector(
+          '[data-testid="cli-matrix-add"]',
+        ) as HTMLButtonElement
+      ).click();
       expect(add).toHaveBeenLastCalledWith('empty');
     });
 
@@ -831,7 +978,10 @@ describe('LanesTableComponent', () => {
         saved: { permission: 'ask', network: 'deny' },
       });
       fixture.detectChanges();
-      const defaults = q(host, '[data-testid="lanes-group-ptah"] [data-testid="lanes-ptah-defaults"]')!;
+      const defaults = q(
+        host,
+        '[data-testid="lanes-group-ptah"] [data-testid="lanes-ptah-defaults"]',
+      )!;
       const cell = fixture.debugElement
         .queryAll(By.directive(CliLaneDefaultCellComponent))
         .map((item) => item.componentInstance as CliLaneDefaultCellComponent)
@@ -843,7 +993,10 @@ describe('LanesTableComponent', () => {
       expect(action?.textContent?.trim()).toBe('Defaults');
       expect(defaults.querySelector('[role="combobox"]')).toBeNull();
       cell.selected.emit({ permission: 'plan', network: 'deny' });
-      expect(selected).toHaveBeenCalledWith({ permission: 'plan', network: 'deny' });
+      expect(selected).toHaveBeenCalledWith({
+        permission: 'plan',
+        network: 'deny',
+      });
       action?.click();
       fixture.detectChanges();
       await fixture.whenStable();
@@ -885,10 +1038,16 @@ describe('LanesTableComponent', () => {
           host.querySelectorAll('[data-testid="lanes-instance-header"] dt'),
           (label) => label.textContent?.trim(),
         ),
-      ).toEqual(['Name', 'Provider', 'Model / Effort', 'Permission', 'Network']);
-      expect(header().querySelectorAll('[data-testid="cli-matrix-add"]')).toHaveLength(
-        1,
-      );
+      ).toEqual([
+        'Name',
+        'Provider',
+        'Model / Effort',
+        'Permission',
+        'Network',
+      ]);
+      expect(
+        header().querySelectorAll('[data-testid="cli-matrix-add"]'),
+      ).toHaveLength(1);
       expect(header().querySelector('[role="combobox"]')).toBeNull();
       expect(
         q(host, '[data-testid="lanes-inherited-network"]')?.textContent,
@@ -902,12 +1061,18 @@ describe('LanesTableComponent', () => {
         saved: { permission: 'ask', network: 'allow' },
       });
       fixture.detectChanges();
-      const permission = q(host, '[data-testid="cli-matrix-row-a"] [data-testid="lanes-inherited-permission"]');
+      const permission = q(
+        host,
+        '[data-testid="cli-matrix-row-a"] [data-testid="lanes-inherited-permission"]',
+      );
       expect(permission?.textContent).toContain('Ask before edits');
       expect(permission?.textContent).toContain('(default)');
       expect(permission?.querySelector('lucide-angular')).not.toBeNull();
       expect(
-        q(host, '[data-testid="cli-matrix-row-a"] [data-testid="lanes-inherited-network"]')?.textContent,
+        q(
+          host,
+          '[data-testid="cli-matrix-row-a"] [data-testid="lanes-inherited-network"]',
+        )?.textContent,
       ).toContain('Allowed');
     });
   });
@@ -929,7 +1094,10 @@ describe('LanesTableComponent', () => {
     };
 
     it('suppresses a focus tooltip during the order button focus return', async () => {
-      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      const { fixture, host } = await mount(
+        [instance('a'), instance('b')],
+        true,
+      );
       const button = btn(host, 'down', 'a');
       const focused = jest.fn();
       button.addEventListener('focus', focused);
@@ -975,15 +1143,22 @@ describe('LanesTableComponent', () => {
     });
 
     it('emits reordered up and down with the whole order and marks the ends aria-disabled', async () => {
-      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      const { fixture, host } = await mount(
+        [instance('a'), instance('b')],
+        true,
+      );
       const reordered = jest.fn();
       fixture.componentInstance.reordered.subscribe(reordered);
       expect(btn(host, 'up', 'a').getAttribute('aria-disabled')).toBe('true');
       expect(btn(host, 'down', 'a').getAttribute('aria-disabled')).toBeNull();
       expect(btn(host, 'up', 'b').getAttribute('aria-disabled')).toBeNull();
       expect(btn(host, 'down', 'b').getAttribute('aria-disabled')).toBe('true');
-      expect(btn(host, 'up', 'a').getAttribute('aria-label')).toBe('Move Lane a up');
-      expect(btn(host, 'down', 'b').getAttribute('aria-label')).toBe('Move Lane b down');
+      expect(btn(host, 'up', 'a').getAttribute('aria-label')).toBe(
+        'Move Lane a up',
+      );
+      expect(btn(host, 'down', 'b').getAttribute('aria-label')).toBe(
+        'Move Lane b down',
+      );
       btn(host, 'up', 'a').click();
       btn(host, 'down', 'b').click();
       expect(reordered).not.toHaveBeenCalled();
@@ -1027,13 +1202,14 @@ describe('LanesTableComponent', () => {
         movedId: 'a',
         direction: 'down',
       });
-      expect(
-        q(host, '[data-testid="policy-order-drop-indicator"]'),
-      ).toBeNull();
+      expect(q(host, '[data-testid="policy-order-drop-indicator"]')).toBeNull();
     });
 
     it('keeps focus on the same button of the moved row and announces its position', async () => {
-      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      const { fixture, host } = await mount(
+        [instance('a'), instance('b')],
+        true,
+      );
       fixture.componentInstance.reordered.subscribe(() => {
         // The host settles before the new rows render (finding 5): focus waits for the render.
         fixture.componentInstance.orderSettled({
@@ -1055,7 +1231,10 @@ describe('LanesTableComponent', () => {
     });
 
     it('restores focus with no move announcement when the save fails', async () => {
-      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      const { fixture, host } = await mount(
+        [instance('a'), instance('b')],
+        true,
+      );
       fixture.componentInstance.reordered.subscribe(() =>
         fixture.componentInstance.orderSettled({
           id: 'a',
@@ -1074,7 +1253,10 @@ describe('LanesTableComponent', () => {
     });
 
     it('requests no move while the saved order is not verified', async () => {
-      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      const { fixture, host } = await mount(
+        [instance('a'), instance('b')],
+        true,
+      );
       fixture.componentRef.setInput('canReorder', false);
       fixture.detectChanges();
       const reordered = jest.fn();
@@ -1093,7 +1275,9 @@ describe('LanesTableComponent', () => {
       expect(btn(host, 'down', 'a').getAttribute('aria-disabled')).toBeNull();
       const copilot = q(host, '[data-testid="cli-provider-card-copilot"]')!;
       expect(copilot.querySelector('td')?.textContent?.trim()).toBe('—');
-      expect(copilot.querySelector('[data-order-up], [data-order-down]')).toBeNull();
+      expect(
+        copilot.querySelector('[data-order-up], [data-order-down]'),
+      ).toBeNull();
       expect(copilot.querySelector('[draggable]')).toBeNull();
     });
 
@@ -1147,7 +1331,9 @@ describe('LanesTableComponent', () => {
         { ...instance('b'), order: 7 },
       ]);
       expect(host.querySelector('[data-order-up]')).toBeNull();
-      expect(host.querySelector('[data-testid^="policy-order-grip-"]')).toBeNull();
+      expect(
+        host.querySelector('[data-testid^="policy-order-grip-"]'),
+      ).toBeNull();
       const cells = (id: string) =>
         q(host, `[data-testid="cli-matrix-row-${id}"] td`)?.textContent?.trim();
       expect(cells('a')).toBe('1');
@@ -1174,26 +1360,44 @@ describe('LanesTableComponent', () => {
         ],
       });
       const cursor = keylessCursor();
-      const { fixture, host } = await mount([{ ...system('codex'), order: 1 }, cursor], true);
+      const { fixture, host } = await mount(
+        [{ ...system('codex'), order: 1 }, cursor],
+        true,
+      );
       const row = q(host, '[data-testid="cli-provider-card-cursor"]');
       expect(row?.getAttribute('data-state')).toBe('muted');
       expect(row?.querySelector('td')?.textContent?.trim()).toBe('—');
       expect(row?.querySelector('[data-order-up]')).toBeNull();
-      expect((q(host, '[aria-label="Cursor enabled"]') as HTMLInputElement).disabled).toBe(true);
+      expect(
+        (q(host, '[aria-label="Cursor enabled"]') as HTMLInputElement).disabled,
+      ).toBe(true);
       fixture.componentRef.setInput('orderMode', false);
       fixture.detectChanges();
       const signIn = jest.fn();
       fixture.componentInstance.signIn.subscribe(signIn);
-      (q(host, '[data-testid="cli-provider-card-cursor"] [data-testid="lanes-sign-in"]') as HTMLButtonElement).click();
+      (
+        q(
+          host,
+          '[data-testid="cli-provider-card-cursor"] [data-testid="lanes-sign-in"]',
+        ) as HTMLButtonElement
+      ).click();
       fixture.detectChanges();
       expect(signIn).toHaveBeenCalledWith(cursor);
       const detail = q(host, '#lane-detail-cursor')!;
-      expect(detail.querySelector('[data-popover-kind="credentials"]')?.getAttribute('aria-expanded')).toBe('true');
-      expect(detail.querySelector('[data-popover-kind="install"]')).not.toBeNull();
+      expect(
+        detail
+          .querySelector('[data-popover-kind="credentials"]')
+          ?.getAttribute('aria-expanded'),
+      ).toBe('true');
+      expect(
+        detail.querySelector('[data-popover-kind="install"]'),
+      ).not.toBeNull();
       // No status-cell Install guide for any row.
-      expect(Array.from(host.querySelectorAll('[data-lane-status] button')).some(
-        (button) => button.textContent?.trim() === 'Install guide',
-      )).toBe(false);
+      expect(
+        Array.from(host.querySelectorAll('[data-lane-status] button')).some(
+          (button) => button.textContent?.trim() === 'Install guide',
+        ),
+      ).toBe(false);
     });
 
     it('emits Re-detect from the keyless Cursor install guide in its detail (U-5, U-6)', async () => {
@@ -1201,12 +1405,19 @@ describe('LanesTableComponent', () => {
       const redetect = jest.fn();
       fixture.componentInstance.redetect.subscribe(redetect);
       expand(fixture, host, 'cli-provider-card-cursor');
-      (q(host, '#lane-detail-cursor [data-popover-kind="install"]') as HTMLButtonElement).click();
+      (
+        q(
+          host,
+          '#lane-detail-cursor [data-popover-kind="install"]',
+        ) as HTMLButtonElement
+      ).click();
       fixture.detectChanges();
       await fixture.whenStable();
       fixture.detectChanges();
       Array.from(
-        document.querySelectorAll<HTMLButtonElement>('.cdk-overlay-pane button'),
+        document.querySelectorAll<HTMLButtonElement>(
+          '.cdk-overlay-pane button',
+        ),
       )
         .find((button) => button.textContent?.trim() === 'Re-detect')
         ?.click();

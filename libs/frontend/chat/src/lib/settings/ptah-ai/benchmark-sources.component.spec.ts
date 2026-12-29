@@ -3,6 +3,7 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import {
   ClaudeRpcService,
   ProvidersSettingsStateService,
+  VSCodeService,
 } from '@ptah-extension/core';
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import {
@@ -492,5 +493,36 @@ describe('BenchmarkSourcesComponent', () => {
       'settings:get',
       'settings:get',
     ]);
+  });
+
+  it('shows one notice on a paired phone, with no read, no import and no error', async () => {
+    fixture?.destroy();
+    call.mockClear();
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'settings:set');
+    fixture = TestBed.createComponent(BenchmarkSourcesComponent);
+    await settle();
+
+    expect(call).not.toHaveBeenCalled();
+    expect(
+      root().querySelectorAll('[data-testid="benchmark-sources-desktop-only"]'),
+    ).toHaveLength(1);
+    expect(root().querySelector('#benchmark-import')).toBeNull();
+    // The picker stays in the DOM for the source rows; it is hidden and nothing opens it here.
+    expect(
+      root().querySelector<HTMLInputElement>('input[type=file]')?.hidden,
+    ).toBe(true);
+    expect(root().textContent).not.toContain('Import JSON');
+    expect(root().textContent).not.toContain('Retry');
+    expect(root().querySelector('ptah-alert[tone="error"]')).toBeNull();
+  });
+
+  it('shows no notice on the desktop', async () => {
+    await settle();
+    expect(
+      root().querySelector('[data-testid="benchmark-sources-desktop-only"]'),
+    ).toBeNull();
+    expect(root().textContent).toContain('Import JSON');
   });
 });

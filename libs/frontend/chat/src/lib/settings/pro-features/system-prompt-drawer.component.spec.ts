@@ -1,7 +1,11 @@
 import { OverlayContainer } from '@angular/cdk/overlay';
 import { Component, Input, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  VSCodeService,
+  WorkspaceScopeService,
+} from '@ptah-extension/core';
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import { Download, FileText, RotateCw, Sparkles } from 'lucide-angular';
 import { MarkdownBlockComponent } from '@ptah-extension/markdown';
@@ -79,10 +83,16 @@ describe('SystemPromptDrawerComponent', () => {
         return statusError ? rpcError(statusError) : rpcSuccess(status);
       }
       if (method === 'enhancedPrompts:getPromptContent') {
-        return rpcSuccess({ content: '# Project Instructions\n\nFollow these rules.' });
+        return rpcSuccess({
+          content: '# Project Instructions\n\nFollow these rules.',
+        });
       }
       if (method === 'enhancedPrompts:regenerate') {
-        return rpcSuccess({ success: true, enabled: true, hasGeneratedPrompt: true });
+        return rpcSuccess({
+          success: true,
+          enabled: true,
+          hasGeneratedPrompt: true,
+        });
       }
       if (method === 'enhancedPrompts:download') {
         return rpcSuccess({ success: true, filePath: '/path/to/prompt.md' });
@@ -118,16 +128,24 @@ describe('SystemPromptDrawerComponent', () => {
   describe('initial render and metadata (A14)', () => {
     it('loads status and renders generated-at timestamp and detected stack', async () => {
       await render();
-      expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', { workspacePath: '.' });
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', {
+        workspacePath: '.',
+      });
 
-      const title = element.querySelector('[data-testid="system-prompt-drawer-title"]');
+      const title = element.querySelector(
+        '[data-testid="system-prompt-drawer-title"]',
+      );
       expect(title?.textContent?.trim()).toBe('System prompt');
 
-      const generatedAt = element.querySelector('[data-testid="system-prompt-generated-at"]');
+      const generatedAt = element.querySelector(
+        '[data-testid="system-prompt-generated-at"]',
+      );
       expect(generatedAt).not.toBeNull();
       expect(generatedAt?.textContent).toContain('Generated:');
 
-      const stack = element.querySelector('[data-testid="system-prompt-detected-stack"]');
+      const stack = element.querySelector(
+        '[data-testid="system-prompt-detected-stack"]',
+      );
       expect(stack).not.toBeNull();
       expect(stack?.textContent).toContain('Angular, NestJS');
       expect(stack?.textContent).toContain('TypeScript');
@@ -137,16 +155,21 @@ describe('SystemPromptDrawerComponent', () => {
     it('renders error alert when status loading fails', async () => {
       await render(defaultStatus, 'Failed to read config');
 
-      const error = element.querySelector('[data-testid="system-prompt-drawer-error"]');
+      const error = element.querySelector(
+        '[data-testid="system-prompt-drawer-error"]',
+      );
       expect(error).not.toBeNull();
-      expect(error?.textContent).toContain('Could not load the system prompt status.');
+      expect(error?.textContent).toContain(
+        'Could not load the system prompt status.',
+      );
       expect(error?.textContent).not.toContain('Failed to read config');
     });
   });
 
   describe('copy and icons (F24, F41)', () => {
     const drawer = (): SystemPromptDrawerComponent =>
-      fixture.debugElement.children[0]?.componentInstance as SystemPromptDrawerComponent;
+      fixture.debugElement.children[0]
+        ?.componentInstance as SystemPromptDrawerComponent;
 
     it('shows "Loading system prompt…" as the subtitle while the status loads', async () => {
       await render();
@@ -154,15 +177,22 @@ describe('SystemPromptDrawerComponent', () => {
       fixture.detectChanges();
 
       expect(drawer().subtitle()).toBe('Loading system prompt…');
-      expect(element.querySelector('[data-testid="system-prompt-drawer-loading"]')?.textContent?.trim()).toBe(
-        'Loading system prompt status…',
-      );
+      expect(
+        element
+          .querySelector('[data-testid="system-prompt-drawer-loading"]')
+          ?.textContent?.trim(),
+      ).toBe('Loading system prompt status…');
     });
 
     it('has no wrongly decoded character in the rendered drawer', async () => {
-      await render({ ...defaultStatus, regenerationStartedAt: new Date().toISOString() });
+      await render({
+        ...defaultStatus,
+        regenerationStartedAt: new Date().toISOString(),
+      });
 
-      expect(element.querySelector('[data-testid="regenerate-may-be-running"]')).not.toBeNull();
+      expect(
+        element.querySelector('[data-testid="regenerate-may-be-running"]'),
+      ).not.toBeNull();
       expect(element.textContent).not.toMatch(/\u00e2\u20ac/);
     });
 
@@ -184,7 +214,9 @@ describe('SystemPromptDrawerComponent', () => {
         cacheValid: false,
       });
 
-      const emptyState = element.querySelector('[data-testid="system-prompt-empty-state"]');
+      const emptyState = element.querySelector(
+        '[data-testid="system-prompt-empty-state"]',
+      );
       expect(emptyState).not.toBeNull();
       expect(emptyState?.textContent).toContain(
         'Run Setup to analyze your project, review skills, and prepare project guidance.',
@@ -217,17 +249,23 @@ describe('SystemPromptDrawerComponent', () => {
       await fixture.whenStable();
       fixture.detectChanges();
 
-      expect(call).toHaveBeenCalledWith('enhancedPrompts:getPromptContent', { workspacePath: '.' });
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:getPromptContent', {
+        workspacePath: '.',
+      });
       expect(toggleBtn?.textContent).toContain('Hide Generated Prompt');
 
-      const markdownBlock = element.querySelector('[data-testid="system-prompt-markdown-preview"]');
+      const markdownBlock = element.querySelector(
+        '[data-testid="system-prompt-markdown-preview"]',
+      );
       expect(markdownBlock).not.toBeNull();
       expect(markdownBlock?.textContent).toContain('Project Instructions');
 
       // Click to collapse preview
       toggleBtn?.click();
       fixture.detectChanges();
-      expect(element.querySelector('[data-testid="system-prompt-markdown-preview"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="system-prompt-markdown-preview"]'),
+      ).toBeNull();
       expect(toggleBtn?.textContent).toContain('View Generated Prompt');
     });
 
@@ -237,7 +275,9 @@ describe('SystemPromptDrawerComponent', () => {
       const preview = () =>
         element.querySelector('[data-testid="system-prompt-markdown-preview"]');
       const toggle = () =>
-        element.querySelector<HTMLButtonElement>('[data-testid="system-prompt-preview-toggle"]');
+        element.querySelector<HTMLButtonElement>(
+          '[data-testid="system-prompt-preview-toggle"]',
+        );
       const refresh = async () => {
         fixture.detectChanges();
         await fixture.whenStable();
@@ -252,11 +292,14 @@ describe('SystemPromptDrawerComponent', () => {
       const pendingRead = new Promise<typeof staleContent>((resolve) => {
         finishRead = resolve;
       });
-      call.mockImplementation(async (method: string, params: { workspacePath: string }) => {
-        if (method === 'enhancedPrompts:getStatus') return rpcSuccess(defaultStatus);
-        if (params.workspacePath === '/ws/b') return pendingRead;
-        return rpcSuccess({ content: `Prompt for ${params.workspacePath}` });
-      });
+      call.mockImplementation(
+        async (method: string, params: { workspacePath: string }) => {
+          if (method === 'enhancedPrompts:getStatus')
+            return rpcSuccess(defaultStatus);
+          if (params.workspacePath === '/ws/b') return pendingRead;
+          return rpcSuccess({ content: `Prompt for ${params.workspacePath}` });
+        },
+      );
 
       await switchTo('/ws/a');
       toggle()?.click();
@@ -267,7 +310,9 @@ describe('SystemPromptDrawerComponent', () => {
       expect(preview()).toBeNull();
       expect(toggle()?.textContent).toContain('View Generated Prompt');
       toggle()?.click();
-      expect(call).toHaveBeenCalledWith('enhancedPrompts:getPromptContent', { workspacePath: '/ws/b' });
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:getPromptContent', {
+        workspacePath: '/ws/b',
+      });
 
       await switchTo('/ws/c');
       finishRead(staleContent);
@@ -288,7 +333,8 @@ describe('SystemPromptDrawerComponent', () => {
       await render();
 
       call.mockImplementation(async (method: string) => {
-        if (method === 'enhancedPrompts:getStatus') return rpcSuccess(defaultStatus);
+        if (method === 'enhancedPrompts:getStatus')
+          return rpcSuccess(defaultStatus);
         if (method === 'enhancedPrompts:getPromptContent') {
           return rpcError('Disk error reading prompt file');
         }
@@ -303,9 +349,13 @@ describe('SystemPromptDrawerComponent', () => {
       await fixture.whenStable();
       fixture.detectChanges();
 
-      const error = element.querySelector('[data-testid="system-prompt-drawer-error"]');
+      const error = element.querySelector(
+        '[data-testid="system-prompt-drawer-error"]',
+      );
       expect(error).not.toBeNull();
-      expect(error?.textContent).toContain('Could not load the prompt preview.');
+      expect(error?.textContent).toContain(
+        'Could not load the prompt preview.',
+      );
       expect(error?.textContent).not.toContain('Disk error');
     });
   });
@@ -321,7 +371,9 @@ describe('SystemPromptDrawerComponent', () => {
       fixture.detectChanges();
 
       // Inline confirm block opens, RPC not yet called
-      const confirmBlock = element.querySelector('[data-testid="regenerate-confirm"]');
+      const confirmBlock = element.querySelector(
+        '[data-testid="regenerate-confirm"]',
+      );
       expect(confirmBlock).not.toBeNull();
       expect(call).not.toHaveBeenCalledWith(
         'enhancedPrompts:regenerate',
@@ -335,27 +387,41 @@ describe('SystemPromptDrawerComponent', () => {
       );
       cancelBtn?.click();
       fixture.detectChanges();
-      expect(element.querySelector('[data-testid="regenerate-confirm"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="regenerate-confirm"]'),
+      ).toBeNull();
     });
 
     it('re-reads status and shows a fixed error when generation fails', async () => {
       await render();
 
       call.mockImplementation(async (method: string) => {
-        if (method === 'enhancedPrompts:getStatus') return rpcSuccess(defaultStatus);
+        if (method === 'enhancedPrompts:getStatus')
+          return rpcSuccess(defaultStatus);
         if (method === 'enhancedPrompts:regenerate') {
-          return rpcSuccess({ success: false, error: 'Generation failed: no workspace.' });
+          return rpcSuccess({
+            success: false,
+            error: 'Generation failed: no workspace.',
+          });
         }
         return rpcSuccess(undefined);
       });
 
       // Open confirm
-      element.querySelector<HTMLButtonElement>('[data-testid="system-prompt-regenerate-button"]')?.click();
+      element
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="system-prompt-regenerate-button"]',
+        )
+        ?.click();
       fixture.detectChanges();
 
       // Confirm
       call.mockClear();
-      element.querySelector<HTMLButtonElement>('[data-testid="regenerate-confirm-button"]')?.click();
+      element
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="regenerate-confirm-button"]',
+        )
+        ?.click();
       fixture.detectChanges();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       await fixture.whenStable();
@@ -366,28 +432,52 @@ describe('SystemPromptDrawerComponent', () => {
         { workspacePath: '.', force: true },
         { timeout: 120000 },
       );
-      expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', { workspacePath: '.' });
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', {
+        workspacePath: '.',
+      });
       expect(host.changedCalled).toBe(false);
 
-      expect(announce).toHaveBeenCalledWith('Could not regenerate the system prompt.', 'alert');
-      expect(element.querySelector('[data-testid="system-prompt-drawer-error"]')).toBeNull();
+      expect(announce).toHaveBeenCalledWith(
+        'Could not regenerate the system prompt.',
+        'alert',
+      );
+      expect(
+        element.querySelector('[data-testid="system-prompt-drawer-error"]'),
+      ).toBeNull();
     });
 
     it('re-reads status and emits changed on successful regeneration', async () => {
       await render();
 
       call.mockImplementation(async (method: string) => {
-        if (method === 'enhancedPrompts:getStatus') return rpcSuccess({ ...defaultStatus, generatedAt: '2026-10-02T09:00:00.000Z' });
-        if (method === 'enhancedPrompts:regenerate') return rpcSuccess({ success: true, enabled: true, hasGeneratedPrompt: true });
+        if (method === 'enhancedPrompts:getStatus')
+          return rpcSuccess({
+            ...defaultStatus,
+            generatedAt: '2026-10-02T09:00:00.000Z',
+          });
+        if (method === 'enhancedPrompts:regenerate')
+          return rpcSuccess({
+            success: true,
+            enabled: true,
+            hasGeneratedPrompt: true,
+          });
         return rpcSuccess(undefined);
       });
 
       // Open confirm and click confirm
-      element.querySelector<HTMLButtonElement>('[data-testid="system-prompt-regenerate-button"]')?.click();
+      element
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="system-prompt-regenerate-button"]',
+        )
+        ?.click();
       fixture.detectChanges();
 
       call.mockClear();
-      element.querySelector<HTMLButtonElement>('[data-testid="regenerate-confirm-button"]')?.click();
+      element
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="regenerate-confirm-button"]',
+        )
+        ?.click();
       fixture.detectChanges();
       // Regeneration also awaits a status refresh before emitting changed.
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -399,9 +489,13 @@ describe('SystemPromptDrawerComponent', () => {
         { workspacePath: '.', force: true },
         { timeout: 120000 },
       );
-      expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', { workspacePath: '.' });
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', {
+        workspacePath: '.',
+      });
       expect(host.changedCalled).toBe(true);
-      expect(element.querySelector('[data-testid="system-prompt-drawer-error"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="system-prompt-drawer-error"]'),
+      ).toBeNull();
     });
   });
 
@@ -410,9 +504,13 @@ describe('SystemPromptDrawerComponent', () => {
       await render();
 
       call.mockImplementation(async (method: string) => {
-        if (method === 'enhancedPrompts:getStatus') return rpcSuccess(defaultStatus);
+        if (method === 'enhancedPrompts:getStatus')
+          return rpcSuccess(defaultStatus);
         if (method === 'enhancedPrompts:download') {
-          return rpcSuccess({ success: false, error: 'Save cancelled by user' });
+          return rpcSuccess({
+            success: false,
+            error: 'Save cancelled by user',
+          });
         }
         return rpcSuccess(undefined);
       });
@@ -425,7 +523,9 @@ describe('SystemPromptDrawerComponent', () => {
       await fixture.whenStable();
       fixture.detectChanges();
 
-      expect(element.querySelector('[data-testid="system-prompt-drawer-error"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="system-prompt-drawer-error"]'),
+      ).toBeNull();
       expect(announce).not.toHaveBeenCalled();
     });
 
@@ -433,9 +533,13 @@ describe('SystemPromptDrawerComponent', () => {
       await render();
 
       call.mockImplementation(async (method: string) => {
-        if (method === 'enhancedPrompts:getStatus') return rpcSuccess(defaultStatus);
+        if (method === 'enhancedPrompts:getStatus')
+          return rpcSuccess(defaultStatus);
         if (method === 'enhancedPrompts:download') {
-          return rpcSuccess({ success: false, error: 'EACCES: permission denied' });
+          return rpcSuccess({
+            success: false,
+            error: 'EACCES: permission denied',
+          });
         }
         return rpcSuccess(undefined);
       });
@@ -448,42 +552,65 @@ describe('SystemPromptDrawerComponent', () => {
       await fixture.whenStable();
       fixture.detectChanges();
 
-      expect(announce).toHaveBeenCalledWith('Could not download the system prompt.', 'alert');
+      expect(announce).toHaveBeenCalledWith(
+        'Could not download the system prompt.',
+        'alert',
+      );
       expect(announce).toHaveBeenCalledTimes(1);
-      expect(element.querySelector('[data-testid="system-prompt-drawer-error"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="system-prompt-drawer-error"]'),
+      ).toBeNull();
     });
 
     it('surfaces alert with fixed error when download RPC fails (F1)', async () => {
       await render();
 
       call.mockImplementation(async (method: string) => {
-        if (method === 'enhancedPrompts:getStatus') return rpcSuccess(defaultStatus);
+        if (method === 'enhancedPrompts:getStatus')
+          return rpcSuccess(defaultStatus);
         if (method === 'enhancedPrompts:download') {
           return rpcError('Permission denied');
         }
         return rpcSuccess(undefined);
       });
 
-      element.querySelector<HTMLButtonElement>('[data-testid="system-prompt-download-button"]')?.click();
+      element
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="system-prompt-download-button"]',
+        )
+        ?.click();
       fixture.detectChanges();
       await fixture.whenStable();
       fixture.detectChanges();
 
-      expect(announce).toHaveBeenCalledWith('Could not download the system prompt.', 'alert');
+      expect(announce).toHaveBeenCalledWith(
+        'Could not download the system prompt.',
+        'alert',
+      );
       expect(announce).toHaveBeenCalledTimes(1);
-      expect(element.querySelector('[data-testid="system-prompt-drawer-error"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="system-prompt-drawer-error"]'),
+      ).toBeNull();
     });
 
     it('succeeds cleanly when download returns {success:true}', async () => {
       await render();
 
-      element.querySelector<HTMLButtonElement>('[data-testid="system-prompt-download-button"]')?.click();
+      element
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="system-prompt-download-button"]',
+        )
+        ?.click();
       fixture.detectChanges();
       await fixture.whenStable();
       fixture.detectChanges();
 
-      expect(call).toHaveBeenCalledWith('enhancedPrompts:download', { workspacePath: '.' });
-      expect(element.querySelector('[data-testid="system-prompt-drawer-error"]')).toBeNull();
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:download', {
+        workspacePath: '.',
+      });
+      expect(
+        element.querySelector('[data-testid="system-prompt-drawer-error"]'),
+      ).toBeNull();
       expect(announce).not.toHaveBeenCalledWith(expect.anything(), 'alert');
     });
 
@@ -491,11 +618,17 @@ describe('SystemPromptDrawerComponent', () => {
       await render();
       TestBed.inject(WorkspaceScopeService).switchTo('/ws/project-a');
 
-      element.querySelector<HTMLButtonElement>('[data-testid="system-prompt-download-button"]')?.click();
+      element
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="system-prompt-download-button"]',
+        )
+        ?.click();
       fixture.detectChanges();
       await fixture.whenStable();
 
-      expect(call).toHaveBeenCalledWith('enhancedPrompts:download', { workspacePath: '/ws/project-a' });
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:download', {
+        workspacePath: '/ws/project-a',
+      });
     });
   });
 
@@ -517,7 +650,8 @@ describe('SystemPromptDrawerComponent', () => {
     it('uses RotateCw for Regenerate and Download icon for Download', async () => {
       await render();
 
-      const drawer = fixture.debugElement.children[0]?.componentInstance as SystemPromptDrawerComponent;
+      const drawer = fixture.debugElement.children[0]
+        ?.componentInstance as SystemPromptDrawerComponent;
       expect(drawer.RotateCwIcon).toBe(RotateCw);
       expect(drawer.DownloadIcon).toBe(Download);
 
@@ -534,8 +668,10 @@ describe('SystemPromptDrawerComponent', () => {
 
   describe('Gate V 50 fixes', () => {
     const drawer = (): SystemPromptDrawerComponent =>
-      fixture.debugElement.children[0]?.componentInstance as SystemPromptDrawerComponent;
-    const by = (testId: string): HTMLElement | null => element.querySelector(`[data-testid="${testId}"]`);
+      fixture.debugElement.children[0]
+        ?.componentInstance as SystemPromptDrawerComponent;
+    const by = (testId: string): HTMLElement | null =>
+      element.querySelector(`[data-testid="${testId}"]`);
 
     async function settle(): Promise<void> {
       fixture.detectChanges();
@@ -547,14 +683,26 @@ describe('SystemPromptDrawerComponent', () => {
 
     it('reads the status once when the drawer is created open (Minor 13)', async () => {
       await render();
-      expect(call.mock.calls.filter(([method]) => method === 'enhancedPrompts:getStatus')).toHaveLength(1);
+      expect(
+        call.mock.calls.filter(
+          ([method]) => method === 'enhancedPrompts:getStatus',
+        ),
+      ).toHaveLength(1);
     });
 
     it('a host-reported status error is a load failure with Retry, never the wizard empty state (Moderate 9)', async () => {
-      await render({ enabled: false, hasGeneratedPrompt: false, error: 'host detail: EPERM' } as EnhancedPromptsGetStatusResponse);
+      await render({
+        enabled: false,
+        hasGeneratedPrompt: false,
+        error: 'host detail: EPERM',
+      } as EnhancedPromptsGetStatusResponse);
 
-      expect(by('system-prompt-drawer-error')?.textContent).toContain('Could not load the system prompt status.');
-      expect(by('system-prompt-drawer-error')?.textContent).not.toContain('EPERM');
+      expect(by('system-prompt-drawer-error')?.textContent).toContain(
+        'Could not load the system prompt status.',
+      );
+      expect(by('system-prompt-drawer-error')?.textContent).not.toContain(
+        'EPERM',
+      );
       expect(by('system-prompt-empty-state')).toBeNull();
 
       const workspacePath = '/ws/retry';
@@ -587,7 +735,10 @@ describe('SystemPromptDrawerComponent', () => {
       await render();
       by('system-prompt-download-button')?.click();
       await settle();
-      expect(announce).toHaveBeenCalledWith('Saved to the chosen file.', 'status');
+      expect(announce).toHaveBeenCalledWith(
+        'Saved to the chosen file.',
+        'status',
+      );
       expect(by('system-prompt-download-saved')).toBeNull();
     });
 
@@ -600,12 +751,16 @@ describe('SystemPromptDrawerComponent', () => {
           fixture.detectChanges();
           expect(document.activeElement).toBe(by('regenerate-cancel-button'));
 
-          document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          document.activeElement?.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
           await settle();
 
           expect(by('regenerate-confirm')).toBeNull();
           expect(host.closedCalled).toBe(false);
-          expect(document.activeElement).toBe(by('system-prompt-regenerate-button'));
+          expect(document.activeElement).toBe(
+            by('system-prompt-regenerate-button'),
+          );
         } finally {
           element.remove();
         }
@@ -614,10 +769,19 @@ describe('SystemPromptDrawerComponent', () => {
 
     describe('host regeneration status', () => {
       const startedAt = '2026-10-02T08:00:00.000Z';
-      const running: EnhancedPromptsGetStatusResponse = { ...defaultStatus, regenerationStartedAt: startedAt };
-      const newer: EnhancedPromptsGetStatusResponse = { ...defaultStatus, generatedAt: '2026-10-02T09:00:00.000Z', regenerationStartedAt: null };
+      const running: EnhancedPromptsGetStatusResponse = {
+        ...defaultStatus,
+        regenerationStartedAt: startedAt,
+      };
+      const newer: EnhancedPromptsGetStatusResponse = {
+        ...defaultStatus,
+        generatedAt: '2026-10-02T09:00:00.000Z',
+        regenerationStartedAt: null,
+      };
 
-      beforeEach(() => jest.useFakeTimers({ now: Date.parse(startedAt) + 2_000 }));
+      beforeEach(() =>
+        jest.useFakeTimers({ now: Date.parse(startedAt) + 2_000 }),
+      );
       afterEach(() => jest.useRealTimers());
 
       async function flush(): Promise<void> {
@@ -628,8 +792,14 @@ describe('SystemPromptDrawerComponent', () => {
 
       it('blocks Regenerate on a fresh mount and shows host elapsed time', async () => {
         await render(running);
-        expect(by('regenerate-may-be-running')?.textContent).toContain('2 s elapsed');
-        expect(isDisabledControl(by('system-prompt-regenerate-button') as HTMLButtonElement)).toBe(true);
+        expect(by('regenerate-may-be-running')?.textContent).toContain(
+          '2 s elapsed',
+        );
+        expect(
+          isDisabledControl(
+            by('system-prompt-regenerate-button') as HTMLButtonElement,
+          ),
+        ).toBe(true);
         call.mockClear();
         drawer().requestRegenerate();
         await drawer().confirmRegenerate();
@@ -642,7 +812,9 @@ describe('SystemPromptDrawerComponent', () => {
         call.mockClear();
         jest.advanceTimersByTime(30_000);
         await flush();
-        expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', { workspacePath: '.' });
+        expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', {
+          workspacePath: '.',
+        });
         expect(by('regenerate-may-be-running')).toBeNull();
         expect(host.changedCalled).toBe(true);
       });
@@ -652,14 +824,19 @@ describe('SystemPromptDrawerComponent', () => {
         const generatedAt = by('system-prompt-generated-at');
         expect(generatedAt).not.toBeNull();
         let releaseStatus = () => undefined;
-        call.mockImplementation(() => new Promise((resolve) => {
-          releaseStatus = () => resolve(rpcSuccess(running));
-        }));
+        call.mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              releaseStatus = () => resolve(rpcSuccess(running));
+            }),
+        );
 
         jest.advanceTimersByTime(30_000);
         fixture.detectChanges();
 
-        expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', { workspacePath: '.' });
+        expect(call).toHaveBeenCalledWith('enhancedPrompts:getStatus', {
+          workspacePath: '.',
+        });
         expect(drawer().isLoading()).toBe(false);
         expect(by('system-prompt-generated-at')).toBe(generatedAt);
         expect(by('system-prompt-drawer-loading')).toBeNull();
@@ -670,23 +847,34 @@ describe('SystemPromptDrawerComponent', () => {
 
       it('announces failure when the coarse refresh clears the flag without a new prompt', async () => {
         await render(running);
-        call.mockImplementation(async () => rpcSuccess({ ...defaultStatus, regenerationStartedAt: null }));
+        call.mockImplementation(async () =>
+          rpcSuccess({ ...defaultStatus, regenerationStartedAt: null }),
+        );
         jest.advanceTimersByTime(30_000);
         await flush();
-        expect(announce).toHaveBeenCalledWith('Could not regenerate the system prompt.', 'alert');
+        expect(announce).toHaveBeenCalledWith(
+          'Could not regenerate the system prompt.',
+          'alert',
+        );
         expect(by('regenerate-may-be-running')).toBeNull();
       });
 
       it('lets an older host without the field regenerate', async () => {
         await render(defaultStatus);
         expect(by('regenerate-may-be-running')).toBeNull();
-        expect(isDisabledControl(by('system-prompt-regenerate-button') as HTMLButtonElement)).toBe(false);
+        expect(
+          isDisabledControl(
+            by('system-prompt-regenerate-button') as HTMLButtonElement,
+          ),
+        ).toBe(false);
       });
 
       it('keeps the block after an RPC error when the host reports a run', async () => {
         await render();
         call.mockImplementation(async (method: string) =>
-          method === 'enhancedPrompts:regenerate' ? rpcError('timeout') : rpcSuccess(running),
+          method === 'enhancedPrompts:regenerate'
+            ? rpcError('timeout')
+            : rpcSuccess(running),
         );
         drawer().requestRegenerate();
         await drawer().confirmRegenerate();
@@ -696,5 +884,36 @@ describe('SystemPromptDrawerComponent', () => {
       });
     });
   });
-});
 
+  describe('remote client (B9c)', () => {
+    const find = (id: string) =>
+      element.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+    it('shows a notice instead of Download and keeps preview and Regenerate', async () => {
+      jest
+        .spyOn(VSCodeService.prototype, 'isAvailableRemotely')
+        .mockImplementation((method) => method !== 'enhancedPrompts:download');
+      await render();
+
+      expect(find('system-prompt-download-button')).toBeNull();
+      expect(find('system-prompt-desktop-only')?.textContent?.trim()).toBe(
+        'Download this prompt in the desktop app.',
+      );
+      expect(isDisabledControl(find('system-prompt-regenerate-button'))).toBe(
+        false,
+      );
+      expect(isDisabledControl(find('system-prompt-preview-toggle'))).toBe(
+        false,
+      );
+      jest.restoreAllMocks();
+    });
+
+    it('the desktop keeps Download and shows no notice', async () => {
+      await render();
+      expect(isDisabledControl(find('system-prompt-download-button'))).toBe(
+        false,
+      );
+      expect(element.querySelector('[data-desktop-only-notice]')).toBeNull();
+    });
+  });
+});

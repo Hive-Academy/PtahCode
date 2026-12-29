@@ -2,6 +2,7 @@ import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import {
   ClaudeRpcService,
+  VSCodeService,
   ProvidersSettingsStateService,
 } from '@ptah-extension/core';
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
@@ -94,6 +95,26 @@ describe('CodexSandboxSettingComponent', () => {
     fixture?.destroy();
   });
 
+  it('allows a remote reduction but blocks full access and its Undo', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    await create();
+    await pick('read-only');
+    expect(setConfigCalls().map(([, params]) => params)).toEqual([
+      { codexSandboxMode: 'read-only' },
+    ]);
+    expect(feedback.toast()?.canUndo).toBe(false);
+    await pick('danger-full-access');
+    fixture.componentInstance['select']('danger-full-access');
+    fixture.componentInstance['confirmFullAccess']();
+    await fixture.componentInstance['write']('danger-full-access');
+    expect(setConfigCalls()).toHaveLength(1);
+    expect(radio('danger-full-access').getAttribute('aria-disabled')).toBe(
+      'true',
+    );
+  });
+
   it('loads the effective mode (full access by default) with the scope, precedence and warning notes', async () => {
     await create();
     expect(DEFAULT_CODEX_SANDBOX_MODE).toBe('danger-full-access');
@@ -130,8 +151,12 @@ describe('CodexSandboxSettingComponent', () => {
     expect(byTestId('codex-sandbox-windows-note')?.textContent?.trim()).toBe(
       CODEX_WINDOWS_WORKSPACE_WRITE_NOTE,
     );
-    const noNetworkHelp = host().querySelector('#codex-sandbox-workspace-write-no-network-help')?.textContent ?? '';
-    expect(noNetworkHelp).toContain('on Windows, network blocking is incomplete');
+    const noNetworkHelp =
+      host().querySelector('#codex-sandbox-workspace-write-no-network-help')
+        ?.textContent ?? '';
+    expect(noNetworkHelp).toContain(
+      'on Windows, network blocking is incomplete',
+    );
     expect(noNetworkHelp).not.toContain('It cannot use the network');
     expect(byTestId('codex-sandbox-confirm')).toBeNull();
   });
@@ -141,20 +166,36 @@ describe('CodexSandboxSettingComponent', () => {
     const section = byTestId('codex-sandbox-setting');
     expect(section?.getAttribute('data-glass-surface')).toBe('content');
     const formSection = section?.querySelector('ptah-form-section[wide]');
-    expect(formSection?.querySelector('h3')?.textContent?.trim()).toBe('Codex sandbox');
-    expect(formSection?.querySelector('[data-testid="form-section-icon"]')).not.toBeNull();
+    expect(formSection?.querySelector('h3')?.textContent?.trim()).toBe(
+      'Codex sandbox',
+    );
+    expect(
+      formSection?.querySelector('[data-testid="form-section-icon"]'),
+    ).not.toBeNull();
     // The region keeps its name: aria-labelledby still resolves to "Codex sandbox".
     const labelId = section?.getAttribute('aria-labelledby');
     expect(labelId).toBe('codex-sandbox-heading');
     expect(host().querySelectorAll('#codex-sandbox-heading').length).toBe(1);
-    expect(host().querySelector('#codex-sandbox-heading')?.textContent?.trim()).toBe('Codex sandbox');
+    expect(
+      host().querySelector('#codex-sandbox-heading')?.textContent?.trim(),
+    ).toBe('Codex sandbox');
     // The radios still name the scope note in aria-describedby, and it is the first visible body element.
     const scope = host().querySelector('#codex-sandbox-scope');
     expect(scope).toBe(byTestId('codex-sandbox-scope'));
-    expect(byTestId('codex-sandbox-choices')?.getAttribute('aria-describedby')).toContain('codex-sandbox-scope');
-    const fields = formSection?.querySelector('[data-testid="form-section-fields"]');
-    expect(Array.from(fields?.children ?? []).find((child) => !child.classList.contains('sr-only'))).toBe(scope);
-    expect(formSection?.querySelector('[data-testid="form-section-description"]')).toBeNull();
+    expect(
+      byTestId('codex-sandbox-choices')?.getAttribute('aria-describedby'),
+    ).toContain('codex-sandbox-scope');
+    const fields = formSection?.querySelector(
+      '[data-testid="form-section-fields"]',
+    );
+    expect(
+      Array.from(fields?.children ?? []).find(
+        (child) => !child.classList.contains('sr-only'),
+      ),
+    ).toBe(scope);
+    expect(
+      formSection?.querySelector('[data-testid="form-section-description"]'),
+    ).toBeNull();
   });
 
   it('shows Retry when the read fails, then loads again', async () => {
@@ -292,7 +333,9 @@ describe('CodexSandboxSettingComponent', () => {
     });
     await pick('read-only');
     expect(checkedMode()).toBeUndefined();
-    expect(byTestId('codex-sandbox-effective')?.textContent?.trim()).toBe('Effective policy unknown.');
+    expect(byTestId('codex-sandbox-effective')?.textContent?.trim()).toBe(
+      'Effective policy unknown.',
+    );
     expect(feedback.toast()).toEqual({
       tone: 'alert',
       message: 'Could not confirm whether Codex sandbox mode was saved.',
@@ -308,10 +351,13 @@ describe('CodexSandboxSettingComponent', () => {
       if (method === 'agent:getConfig') {
         return failRead
           ? rpcError('host offline')
-          : rpcSuccess({ codexSandboxMode: effective } as AgentOrchestrationConfig);
+          : rpcSuccess({
+              codexSandboxMode: effective,
+            } as AgentOrchestrationConfig);
       }
       if (method === 'agent:setConfig') {
-        effective = (params as { codexSandboxMode: CodexSandboxMode }).codexSandboxMode;
+        effective = (params as { codexSandboxMode: CodexSandboxMode })
+          .codexSandboxMode;
         return rpcSuccess({ success: true });
       }
       return rpcError('unexpected');
@@ -319,14 +365,20 @@ describe('CodexSandboxSettingComponent', () => {
 
     await pick('workspace-write-network');
     expect(checkedMode()).toBeUndefined();
-    expect(byTestId('codex-sandbox-effective')?.textContent?.trim()).toBe('Effective policy unknown.');
-    expect(feedback.toast()?.message).toBe('Could not confirm whether Codex sandbox mode was saved.');
+    expect(byTestId('codex-sandbox-effective')?.textContent?.trim()).toBe(
+      'Effective policy unknown.',
+    );
+    expect(feedback.toast()?.message).toBe(
+      'Could not confirm whether Codex sandbox mode was saved.',
+    );
 
     failRead = false;
     byTestId<HTMLButtonElement>('codex-sandbox-reload')?.click();
     await settle();
     expect(checkedMode()).toBe('workspace-write-network');
-    expect(byTestId('codex-sandbox-effective')?.textContent?.trim()).toBe('In effect: Workspace write with network');
+    expect(byTestId('codex-sandbox-effective')?.textContent?.trim()).toBe(
+      'In effect: Workspace write with network',
+    );
   });
 
   it('shows the mode the host reports when an acknowledged write does not take effect', async () => {
