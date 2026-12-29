@@ -1,7 +1,10 @@
 import { Clipboard } from '@angular/cdk/clipboard';
 import { Component, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { ClaudeRpcService, type ProviderAccountActionKind } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  type ProviderAccountActionKind,
+} from '@ptah-extension/core';
 import type {
   ProviderAccountOperation,
   ProviderAccountSignInFallback,
@@ -10,7 +13,10 @@ import type {
 } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { ACCOUNT_COPY } from './account-presentation';
-import { AccountDetailViewComponent, type AccountRenameRequest } from './account-detail-view.component';
+import {
+  AccountDetailViewComponent,
+  type AccountRenameRequest,
+} from './account-detail-view.component';
 
 const account = (
   state: ProviderAccountState = 'signed-in',
@@ -27,8 +33,14 @@ const account = (
 });
 
 const OTHER = account('signed-in', { profileId: 'p-team', label: 'Team plan' });
-const SIGN_IN_OP = { kind: 'sign-in', operationId: 'op-1' } as unknown as ProviderAccountOperation;
-const SCRIPT = { platform: 'posix', script: 'claude login --profile work' } as ProviderAccountSignInFallback;
+const SIGN_IN_OP = {
+  kind: 'sign-in',
+  operationId: 'op-1',
+} as unknown as ProviderAccountOperation;
+const SCRIPT = {
+  platform: 'posix',
+  script: 'claude login --profile work',
+} as ProviderAccountSignInFallback;
 
 @Component({
   standalone: true,
@@ -74,12 +86,15 @@ describe('AccountDetailViewComponent (flat panel)', () => {
     (el().querySelector(`[data-testid="${id}"]`) ??
       document.querySelector(`[data-testid="${id}"]`)) as T | null;
   const btn = (id: string) => q<HTMLButtonElement>(id) as HTMLButtonElement;
-  const nameInput = () => q<HTMLInputElement>('account-detail-rename-input') as HTMLInputElement;
+  const nameInput = () =>
+    q<HTMLInputElement>('account-detail-rename-input') as HTMLInputElement;
   const text = () => el().textContent?.replace(/\s+/g, ' ') ?? '';
   const render = () => fixture.detectChanges();
   /** Pattern hooks of `ptah-editable-section` (the Details section). */
   const part = (hook: string) =>
-    el().querySelector<HTMLButtonElement>(`[data-testid="account-detail-details"] [data-ptah-editable-${hook}]`);
+    el().querySelector<HTMLButtonElement>(
+      `[data-testid="account-detail-details"] [data-ptah-editable-${hook}]`,
+    );
   const editButton = () => part('edit') as HTMLButtonElement;
   const saveButton = () => part('save') as HTMLButtonElement;
   const openEdit = () => {
@@ -107,7 +122,9 @@ describe('AccountDetailViewComponent (flat panel)', () => {
 
   beforeAll(() => {
     // jsdom has no <dialog> modal API.
-    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+    HTMLDialogElement.prototype.showModal ??= function (
+      this: HTMLDialogElement,
+    ) {
       this.setAttribute('open', '');
     };
     HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
@@ -144,37 +161,57 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       expect(heading.getAttribute('tabindex')).toBe('-1');
       expect(heading.getAttribute('title')).toBe('Work');
       expect(document.activeElement).toBe(heading);
-      expect(q('account-detail-state')?.textContent?.trim()).toBe('Not signed in');
-      expect(q('account-detail-state')?.querySelector('.rounded-full.bg-state-idle')).not.toBeNull();
+      expect(q('account-detail-state')?.textContent?.trim()).toBe(
+        'Not signed in',
+      );
+      expect(
+        q('account-detail-state')?.querySelector('.rounded-full.bg-state-idle'),
+      ).not.toBeNull();
       // Layout spacing comes from the pattern tokens, not raw spacing utilities.
-      expect(q('account-detail')?.className).toContain('gap-[var(--ptah-gap-group)]');
-      expect(q('account-detail')?.className).not.toMatch(/(^|\s)(space-[xy]|gap|p[xytrbl]?|m[xytrbl]?)-\d/);
+      expect(q('account-detail')?.className).toContain(
+        'gap-[var(--ptah-gap-group)]',
+      );
+      expect(q('account-detail')?.className).not.toMatch(
+        /(^|\s)(space-[xy]|gap|p[xytrbl]?|m[xytrbl]?)-\d/,
+      );
     });
 
     it('emits back from "← Accounts"', () => {
       render();
-      expect(btn('account-detail-back').textContent?.replace(/\s+/g, ' ').trim()).toBe('← Accounts');
+      expect(
+        btn('account-detail-back').textContent?.replace(/\s+/g, ' ').trim(),
+      ).toBe('← Accounts');
       btn('account-detail-back').click();
       expect(host.events).toEqual(['back']);
     });
 
     it('shows "Waiting for Claude window" with a spinner while sign-in is pending', () => {
       setAccount(account('pending'));
-      expect(q('account-detail-state')?.textContent?.trim()).toBe('Waiting for Claude window');
-      expect(q('account-detail-state')?.querySelector('.loading-spinner')).not.toBeNull();
+      expect(q('account-detail-state')?.textContent?.trim()).toBe(
+        'Waiting for Claude window',
+      );
+      expect(
+        q('account-detail-state')?.querySelector('.loading-spinner'),
+      ).not.toBeNull();
     });
 
     it('points to the terminal while a pending sign-in opened no window (a fallback script was sent)', () => {
       host.operation.set(SIGN_IN_OP);
       host.fallback.set(SCRIPT);
       setAccount(account('pending'));
-      expect(q('account-detail-state')?.textContent?.trim()).toBe('Waiting for sign-in: use terminal');
-      expect(q('account-detail-state')?.querySelector('.loading-spinner')).not.toBeNull();
+      expect(q('account-detail-state')?.textContent?.trim()).toBe(
+        'Waiting for sign-in: use terminal',
+      );
+      expect(
+        q('account-detail-state')?.querySelector('.loading-spinner'),
+      ).not.toBeNull();
     });
 
     it('marks failed and disconnected with the attention bar', () => {
       setAccount(account('failed'));
-      expect(q('account-detail-state')?.textContent?.trim()).toBe('Sign-in failed');
+      expect(q('account-detail-state')?.textContent?.trim()).toBe(
+        'Sign-in failed',
+      );
       expect(el().querySelector('.border-l-state-err')).not.toBeNull();
       setAccount(account('signed-in'));
       expect(el().querySelector('.border-l-state-err')).toBeNull();
@@ -193,20 +230,42 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       const badge = q('account-detail-resume-unavailable') as HTMLElement;
       expect(badge.textContent).toContain('Cannot resume');
       expect(badge.getAttribute('title')).toBe(ACCOUNT_COPY.resumeUnavailable);
-      expect(badge.querySelector('.sr-only')?.textContent).toBe(ACCOUNT_COPY.resumeUnavailable);
+      expect(badge.querySelector('.sr-only')?.textContent).toBe(
+        ACCOUNT_COPY.resumeUnavailable,
+      );
     });
 
     it('is one flat panel: no tabs, live line, helper sentences, profile id or "Set as default"', () => {
-      for (const state of ['signed-in', 'pending', 'failed', 'not-signed-in'] as const) {
+      for (const state of [
+        'signed-in',
+        'pending',
+        'failed',
+        'not-signed-in',
+      ] as const) {
         setAccount(account(state));
-        for (const id of ['tablist', 'live', 'access-copy', 'no-runs', 'held', 'refusal', 'copy-status', 'overview-state', 'remove-copy', 'pending']) {
+        for (const id of [
+          'tablist',
+          'live',
+          'access-copy',
+          'no-runs',
+          'held',
+          'refusal',
+          'copy-status',
+          'overview-state',
+          'remove-copy',
+          'pending',
+        ]) {
           expect(q(`account-detail-${id}`)).toBeNull();
         }
         // The only live region is the (empty) dirty status of the sign-in action bar from ptah-form-actions.
         expect(
-          el().querySelectorAll('[role="tab"], [role="tabpanel"], [aria-live]:not([data-ptah-form-actions-status])'),
+          el().querySelectorAll(
+            '[role="tab"], [role="tabpanel"], [aria-live]:not([data-ptah-form-actions-status])',
+          ),
         ).toHaveLength(0);
-        expect(text()).not.toMatch(/p-work-7c2a|verified|Set as default|Credentials|No runs are bound|Only you see|Waiting for you/);
+        expect(text()).not.toMatch(
+          /p-work-7c2a|verified|Set as default|Credentials|No runs are bound|Only you see|Waiting for you/,
+        );
       }
     });
   });
@@ -217,9 +276,14 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       expect(btn('account-detail-sign-in').textContent?.trim()).toBe('Sign in');
       btn('account-detail-sign-in').click();
       btn('account-detail-check-status').click();
-      expect(host.events).toEqual(['sign-in:p-work-7c2a', 'check-status:p-work-7c2a']);
+      expect(host.events).toEqual([
+        'sign-in:p-work-7c2a',
+        'check-status:p-work-7c2a',
+      ]);
       setAccount(account('failed'));
-      expect(btn('account-detail-sign-in').textContent?.trim()).toBe('Try again');
+      expect(btn('account-detail-sign-in').textContent?.trim()).toBe(
+        'Try again',
+      );
     });
 
     it('signed in: Sign out; pending: Cancel sign-in', () => {
@@ -228,14 +292,21 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       btn('account-detail-sign-out').click();
       setAccount(account('pending'));
       btn('account-detail-cancel-sign-in').click();
-      expect(host.events).toEqual(['sign-out:p-work-7c2a', 'cancel-sign-in:p-work-7c2a']);
+      expect(host.events).toEqual([
+        'sign-out:p-work-7c2a',
+        'cancel-sign-in:p-work-7c2a',
+      ]);
     });
 
     it('busy: every action is aria-disabled, stays focusable and emits nothing', () => {
       setAccount(account('signed-in'));
       host.busy.set('sign-out');
       render();
-      for (const id of ['account-detail-sign-out', 'account-detail-check-status', 'account-detail-remove']) {
+      for (const id of [
+        'account-detail-sign-out',
+        'account-detail-check-status',
+        'account-detail-remove',
+      ]) {
         const control = btn(id);
         expect(control.getAttribute('aria-disabled')).toBe('true');
         expect(control.disabled).toBe(false);
@@ -270,7 +341,9 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       expect(pre.getAttribute('tabindex')).toBe('0');
       expect(pre.getAttribute('aria-label')).toBe('Sign-in script');
       expect(pre.textContent).toBe(SCRIPT.script);
-      expect(btn('account-detail-copy-script').getAttribute('aria-label')).toBe('Copy script');
+      expect(btn('account-detail-copy-script').getAttribute('aria-label')).toBe(
+        'Copy script',
+      );
       toggle.click();
       render();
       expect(q('account-detail-fallback')).toBeNull();
@@ -278,7 +351,10 @@ describe('AccountDetailViewComponent (flat panel)', () => {
 
     it('is hidden without a sign-in operation or once the account is not pending', () => {
       host.account.set(account('pending'));
-      host.operation.set({ kind: 'sign-out', operationId: 'op-2' } as unknown as ProviderAccountOperation);
+      host.operation.set({
+        kind: 'sign-out',
+        operationId: 'op-2',
+      } as unknown as ProviderAccountOperation);
       host.fallback.set(SCRIPT);
       render();
       expect(q('account-detail-terminal-toggle')).toBeNull();
@@ -296,7 +372,10 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       expect(announce).toHaveBeenLastCalledWith(ACCOUNT_COPY.copied, 'status');
       copy.mockReturnValue(false);
       btn('account-detail-copy-script').click();
-      expect(announce).toHaveBeenLastCalledWith(ACCOUNT_COPY.copyFailed, 'alert');
+      expect(announce).toHaveBeenLastCalledWith(
+        ACCOUNT_COPY.copyFailed,
+        'alert',
+      );
     });
   });
 
@@ -322,7 +401,11 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       render();
       const outer = jest.fn();
       document.addEventListener('keydown', outer);
-      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
       nameInput().dispatchEvent(escape);
       document.removeEventListener('keydown', outer);
       expect(escape.defaultPrevented).toBe(true);
@@ -333,8 +416,12 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       render();
       expect(nameInput()).toBeNull();
       const facts = q('account-detail-facts') as HTMLElement;
-      expect(facts.querySelector('dl')?.getAttribute('aria-label')).toBe('Account details');
-      const rows = Array.from(facts.querySelectorAll('[data-ptah-description-row]')).map((row) => [
+      expect(facts.querySelector('dl')?.getAttribute('aria-label')).toBe(
+        'Account details',
+      );
+      const rows = Array.from(
+        facts.querySelectorAll('[data-ptah-description-row]'),
+      ).map((row) => [
         row.querySelector('dt')?.textContent?.trim(),
         row.querySelector('dd')?.textContent?.trim(),
       ]);
@@ -347,7 +434,11 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       editButton().click();
       render();
       expect(nameInput().value).toBe('Work');
-      expect(el().querySelector('label[for="account-detail-name"]')?.textContent?.trim()).toBe('Name');
+      expect(
+        el()
+          .querySelector('label[for="account-detail-name"]')
+          ?.textContent?.trim(),
+      ).toBe('Name');
       expect(document.activeElement).toBe(nameInput());
     });
 
@@ -367,7 +458,9 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       openEdit();
       type(' work ');
       saveButton().click();
-      expect(host.renames).toEqual([{ profileId: 'p-work-7c2a', label: 'work' }]);
+      expect(host.renames).toEqual([
+        { profileId: 'p-work-7c2a', label: 'work' },
+      ]);
       expect(announce).not.toHaveBeenCalled();
     });
 
@@ -388,8 +481,15 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       type('Personal');
       host.busy.set('rename');
       render();
-      expect(saveButton().getAttribute('aria-busy') ?? saveButton().getAttribute('aria-disabled')).toBe('true');
-      expect(el().querySelector('[data-ptah-editable-form]')?.getAttribute('aria-busy')).toBe('true');
+      expect(
+        saveButton().getAttribute('aria-busy') ??
+          saveButton().getAttribute('aria-disabled'),
+      ).toBe('true');
+      expect(
+        el()
+          .querySelector('[data-ptah-editable-form]')
+          ?.getAttribute('aria-busy'),
+      ).toBe('true');
       saveButton().click();
       expect(host.renames).toEqual([]);
     });
@@ -400,7 +500,7 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       setAccount(account('signed-in', { label: 'Personal', revision: 2 }));
       render();
       expect(nameInput()).toBeNull();
-      expect(q('account-detail-heading')?.textContent).toBe('Personal');
+      expect(q('account-detail-heading')?.textContent?.trim()).toBe('Personal');
       expect(q('account-detail-facts')?.textContent).toContain('Personal');
       editButton().click();
       render();
@@ -416,8 +516,15 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       type('Personal');
       part('cancel')?.click();
       render();
-      expect(document.querySelector('[data-ptah-editable-confirm-body]')?.textContent).toContain('Details');
-      (document.querySelector('[data-ptah-editable-discard]') as HTMLButtonElement).click();
+      expect(
+        document.querySelector('[data-ptah-editable-confirm-body]')
+          ?.textContent,
+      ).toContain('Details');
+      (
+        document.querySelector(
+          '[data-ptah-editable-discard]',
+        ) as HTMLButtonElement
+      ).click();
       render();
       expect(nameInput()).toBeNull();
       expect(host.renames).toEqual([]);
@@ -430,11 +537,15 @@ describe('AccountDetailViewComponent (flat panel)', () => {
     it('holds Edit while pending, with the lock icon and the reason as title', () => {
       setAccount(account('pending'));
       expect(editButton().getAttribute('aria-disabled')).toBe('true');
-      expect(editButton().getAttribute('title')).toBe(ACCOUNT_COPY.signInLocked);
+      expect(editButton().getAttribute('title')).toBe(
+        ACCOUNT_COPY.signInLocked,
+      );
       editButton().click();
       render();
       expect(nameInput()).toBeNull();
-      expect(q('account-detail-locked')?.getAttribute('title')).toBe(ACCOUNT_COPY.signInLocked);
+      expect(q('account-detail-locked')?.getAttribute('title')).toBe(
+        ACCOUNT_COPY.signInLocked,
+      );
     });
 
     it('a sign-in that starts during edit makes Name readonly and Remove aria-disabled, both described by the sr-only lock reason', () => {
@@ -449,11 +560,15 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       expect(remove.disabled).toBe(false);
       const reasonId = remove.getAttribute('aria-describedby') as string;
       expect(reasonId).toBeTruthy();
-      expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(reasonId);
+      expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(
+        reasonId,
+      );
       const reason = el().querySelector(`#${reasonId}`) as HTMLElement;
       expect(reason.classList.contains('sr-only')).toBe(true);
       expect(reason.textContent).toBe(ACCOUNT_COPY.signInLocked);
-      expect(q('account-detail-locked')?.getAttribute('title')).toBe(ACCOUNT_COPY.signInLocked);
+      expect(q('account-detail-locked')?.getAttribute('title')).toBe(
+        ACCOUNT_COPY.signInLocked,
+      );
       remove.click();
       render();
       expect(document.querySelector('.cdk-dialog-container')).toBeNull();
@@ -464,8 +579,12 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       setAccount(account('pending'));
       setAccount(account('signed-in'));
       expect(nameInput().readOnly).toBe(false);
-      expect(nameInput().getAttribute('aria-describedby') ?? '').not.toContain('account-detail-lock-reason');
-      expect(btn('account-detail-remove').getAttribute('aria-disabled')).toBeNull();
+      expect(nameInput().getAttribute('aria-describedby') ?? '').not.toContain(
+        'account-detail-lock-reason',
+      );
+      expect(
+        btn('account-detail-remove').getAttribute('aria-disabled'),
+      ).toBeNull();
       expect(q('account-detail-locked')).toBeNull();
     });
   });
@@ -481,14 +600,22 @@ describe('AccountDetailViewComponent (flat panel)', () => {
     it('opens "Remove {name}?" with Cancel focused; Cancel returns focus to Remove account', () => {
       const dialog = openDialog();
       expect(dialog).not.toBeNull();
-      expect(dialog.getAttribute('aria-labelledby')).toBe('account-detail-remove-title');
-      expect(document.querySelector('#account-detail-remove-title')?.textContent).toBe('Remove Work?');
+      expect(dialog.getAttribute('aria-labelledby')).toBe(
+        'account-detail-remove-title',
+      );
+      expect(
+        document
+          .querySelector('#account-detail-remove-title')
+          ?.textContent?.trim(),
+      ).toBe('Remove Work?');
       // The body states the host remove behavior: tombstone, cleared selections, runs kept, files kept.
       const body = q('account-detail-remove-body')?.textContent?.trim();
       expect(body).toContain('Ptah forgets this account.');
       expect(body).toContain('go back to the Existing Claude login');
       expect(body).toContain('Runs that are running now are not stopped.');
-      expect(body).toContain('sign-in data of this account stays on this computer');
+      expect(body).toContain(
+        'sign-in data of this account stays on this computer',
+      );
       expect(document.activeElement).toBe(btn('account-detail-remove-cancel'));
       btn('account-detail-remove-cancel').click();
       render();
@@ -499,7 +626,10 @@ describe('AccountDetailViewComponent (flat panel)', () => {
 
     it('Escape closes only the dialog and returns focus to Remove account', () => {
       const dialog = openDialog();
-      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+      });
       const outer = jest.fn();
       el().addEventListener('keydown', outer);
       dialog.dispatchEvent(escape);
@@ -545,25 +675,29 @@ describe('AccountDetailViewComponent (flat panel)', () => {
       render();
     };
 
-    it.each(['signed-in', 'failed'] as const)('focus on Cancel sign-in moves to the heading (%s)', (state) => {
-      setAccount(account('pending'));
-      btn('account-detail-cancel-sign-in').focus();
-      endSignIn(state);
-      expect(q('account-detail-cancel-sign-in')).toBeNull();
-      expect(document.activeElement).toBe(q('account-detail-heading'));
-    });
-
-    it.each(['account-detail-terminal-toggle', 'account-detail-fallback-script', 'account-detail-copy-script'])(
-      'focus on the fallback control %s moves to the heading',
-      (id) => {
-        openTerminal();
-        q(id)?.focus();
-        expect(document.activeElement).toBe(q(id));
-        endSignIn('signed-in');
-        expect(q(id)).toBeNull();
+    it.each(['signed-in', 'failed'] as const)(
+      'focus on Cancel sign-in moves to the heading (%s)',
+      (state) => {
+        setAccount(account('pending'));
+        btn('account-detail-cancel-sign-in').focus();
+        endSignIn(state);
+        expect(q('account-detail-cancel-sign-in')).toBeNull();
         expect(document.activeElement).toBe(q('account-detail-heading'));
       },
     );
+
+    it.each([
+      'account-detail-terminal-toggle',
+      'account-detail-fallback-script',
+      'account-detail-copy-script',
+    ])('focus on the fallback control %s moves to the heading', (id) => {
+      openTerminal();
+      q(id)?.focus();
+      expect(document.activeElement).toBe(q(id));
+      endSignIn('signed-in');
+      expect(q(id)).toBeNull();
+      expect(document.activeElement).toBe(q('account-detail-heading'));
+    });
 
     it('focus outside the pending controls stays where it is', () => {
       setAccount(account('pending'));

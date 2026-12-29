@@ -2,19 +2,45 @@ import { Component, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
-  ProvidersSettingsStateService, type ProvidersCliModels, type ProvidersSettingsCommit, type ProvidersSettingsSection,
+  VSCodeService,
+  ProvidersSettingsStateService,
+  type ProvidersCliModels,
+  type ProvidersSettingsCommit,
+  type ProvidersSettingsSection,
 } from '@ptah-extension/core';
 import { ProviderModelSearchFieldComponent } from '@ptah-extension/ui';
-import type { ProviderGetModelTiersResult, PtahCliListModelsResult } from '@ptah-extension/shared';
+import type {
+  ProviderGetModelTiersResult,
+  PtahCliListModelsResult,
+} from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
-import { CliTierMappingModalComponent, type CliTierMappingTarget } from './cli-tier-mapping-modal.component';
+import {
+  CliTierMappingModalComponent,
+  type CliTierMappingTarget,
+} from './cli-tier-mapping-modal.component';
 import { CliInstanceModelsLoader } from './cli-instance-models-loader.service';
 import { isDisabledControl } from '../feedback/busy-disabled.testing';
 
-const ready = <T,>(data: T): ProvidersSettingsSection<T> => ({ status: 'ready', data, error: null });
-const idle: ProvidersSettingsCommit = { status: 'idle', saved: [], unsaved: [], unconfirmed: [], refreshFailed: false, message: null };
+const ready = <T>(data: T): ProvidersSettingsSection<T> => ({
+  status: 'ready',
+  data,
+  error: null,
+});
+const idle: ProvidersSettingsCommit = {
+  status: 'idle',
+  saved: [],
+  unsaved: [],
+  unconfirmed: [],
+  refreshFailed: false,
+  message: null,
+};
 const CONTEXT = { scopeKey: 'workspace', activePath: '/ws' };
-const GLM: CliTierMappingTarget = { id: 'glm-1', name: 'Glm', providerId: 'ollama-cloud', providerName: 'Ollama Cloud' };
+const GLM: CliTierMappingTarget = {
+  id: 'glm-1',
+  name: 'Glm',
+  providerId: 'ollama-cloud',
+  providerName: 'Ollama Cloud',
+};
 const CATALOGUE: PtahCliListModelsResult = {
   models: [
     { id: 'glm-5.3', name: 'GLM 5.3', description: '', contextLength: 1 },
@@ -26,27 +52,47 @@ const CATALOGUE: PtahCliListModelsResult = {
 class StateStub {
   readonly commit = signal<ProvidersSettingsCommit>(idle);
   readonly cliModels = signal<ProvidersSettingsSection<ProvidersCliModels>>(
-    ready({ 'glm-1': { selectedModel: '', tierMappings: { sonnet: 'glm-5.3', haiku: 'glm-old' } } }));
-  readonly tiers = signal<ProvidersSettingsSection<ProviderGetModelTiersResult>>({ status: 'unloaded', data: null, error: null });
+    ready({
+      'glm-1': {
+        selectedModel: '',
+        tierMappings: { sonnet: 'glm-5.3', haiku: 'glm-old' },
+      },
+    }),
+  );
+  readonly tiers = signal<
+    ProvidersSettingsSection<ProviderGetModelTiersResult>
+  >({ status: 'unloaded', data: null, error: null });
   readonly reviewContext = jest.fn(() => CONTEXT);
   readonly refreshTiers = jest.fn(async (_params: unknown) => {
     this.tiers.set(ready({ sonnet: 'kimi-k2.5', opus: null, haiku: null }));
   });
-  readonly setCliInstanceTiers = jest.fn(async (_id: string, tiers: Record<string, string>, _context: unknown) => {
-    this.cliModels.set(ready({ 'glm-1': { selectedModel: '', tierMappings: { ...tiers } } }));
-    this.commit.set({ ...idle, status: 'saved' });
-    return true;
-  });
+  readonly setCliInstanceTiers = jest.fn(
+    async (_id: string, tiers: Record<string, string>, _context: unknown) => {
+      this.cliModels.set(
+        ready({ 'glm-1': { selectedModel: '', tierMappings: { ...tiers } } }),
+      );
+      this.commit.set({ ...idle, status: 'saved' });
+      return true;
+    },
+  );
   readonly clearCliTest = jest.fn((_id: string) => undefined);
   readonly refreshCliModels = jest.fn(async () => {
-    this.cliModels.set(ready({ 'glm-1': { selectedModel: '', tierMappings: { sonnet: 'glm-5.3' } } }));
+    this.cliModels.set(
+      ready({
+        'glm-1': { selectedModel: '', tierMappings: { sonnet: 'glm-5.3' } },
+      }),
+    );
   });
 }
 
 @Component({
   standalone: true,
   imports: [CliTierMappingModalComponent],
-  template: `<ptah-cli-tier-mapping-modal [open]="target() !== null" [target]="target()" (closed)="target.set(null); closed = closed + 1" />`,
+  template: `<ptah-cli-tier-mapping-modal
+    [open]="target() !== null"
+    [target]="target()"
+    (closed)="target.set(null); closed = closed + 1"
+  />`,
 })
 class Host {
   readonly target = signal<CliTierMappingTarget | null>(GLM);
@@ -62,18 +108,38 @@ describe('CliTierMappingModalComponent', () => {
     (document.querySelector('.cdk-dialog-container') as HTMLElement | null) ??
     (fixture.nativeElement as HTMLElement);
   const dialog = () => document.querySelector('.cdk-dialog-container');
-  const q = <T extends HTMLElement = HTMLElement>(id: string) => el().querySelector(`[data-testid="${id}"]`) as T | null;
-  const field = (tier: string) => fixture.debugElement.queryAll(By.directive(ProviderModelSearchFieldComponent))
-    .find((node) => node.nativeElement.getAttribute('data-testid') === `cli-tier-picker-${tier}`)?.componentInstance as ProviderModelSearchFieldComponent | undefined;
-  async function flush() { for (let i = 0; i < 8; i += 1) await Promise.resolve(); fixture.detectChanges(); }
+  const q = <T extends HTMLElement = HTMLElement>(id: string) =>
+    el().querySelector(`[data-testid="${id}"]`) as T | null;
+  const field = (tier: string) =>
+    fixture.debugElement
+      .queryAll(By.directive(ProviderModelSearchFieldComponent))
+      .find(
+        (node) =>
+          node.nativeElement.getAttribute('data-testid') ===
+          `cli-tier-picker-${tier}`,
+      )?.componentInstance as ProviderModelSearchFieldComponent | undefined;
+  async function flush() {
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    fixture.detectChanges();
+  }
 
   beforeAll(() => {
-    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
-    HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.removeAttribute('open'); };
+    HTMLDialogElement.prototype.showModal ??= function (
+      this: HTMLDialogElement,
+    ) {
+      this.setAttribute('open', '');
+    };
+    HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+      this.removeAttribute('open');
+    };
   });
 
   beforeEach(async () => {
-    Object.defineProperty(Element.prototype, 'scrollIntoView', { writable: true, configurable: true, value: jest.fn() });
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      writable: true,
+      configurable: true,
+      value: jest.fn(),
+    });
     state = new StateStub();
     loader = { listModels: jest.fn(async () => CATALOGUE) };
     TestBed.configureTestingModule({
@@ -89,11 +155,31 @@ describe('CliTierMappingModalComponent', () => {
     fixture.detectChanges();
     await flush();
   });
-  afterEach(() => { feedback.dismiss(); TestBed.resetTestingModule(); });
+  afterEach(() => {
+    feedback.dismiss();
+    TestBed.resetTestingModule();
+  });
 
-  it('is the titled tier dialog: one compact searchable field per tier over the instance provider\'s catalogue', () => {
+  it('suppresses a remote mapping error and Retry without refreshing settings', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+      .mockReturnValue(true);
+    state.cliModels.set({ status: 'error', data: null, error: 'Unavailable' });
+    fixture.detectChanges();
+    expect(q('cli-tier-mapping-error')).toBeNull();
+    expect(q('cli-tier-mapping-retry')).toBeNull();
+    const modal = fixture.debugElement.query(
+      By.directive(CliTierMappingModalComponent),
+    ).componentInstance as CliTierMappingModalComponent;
+    await modal['retryMappings']();
+    expect(state.refreshCliModels).not.toHaveBeenCalled();
+  });
+
+  it("is the titled tier dialog: one compact searchable field per tier over the instance provider's catalogue", () => {
     expect(dialog()).not.toBeNull();
-    expect(q('cli-tier-mapping-modal')?.textContent).toContain('Glm Tier Model Mapping');
+    expect(q('cli-tier-mapping-modal')?.textContent).toContain(
+      'Glm Tier Model Mapping',
+    );
     // The instance id (its own key), never the provider id (a global key slot nothing writes).
     expect(loader.listModels).toHaveBeenCalledWith('glm-1');
     expect(loader.listModels).not.toHaveBeenCalledWith('ollama-cloud');
@@ -103,27 +189,44 @@ describe('CliTierMappingModalComponent', () => {
     }
     expect(field('sonnet')?.selectedId()).toBe('glm-5.3');
     expect(field('opus')?.selectedId()).toBe('');
-    expect(field('opus')?.options().map((option) => option.id)).toEqual(['glm-5.3', 'glm-4.7']);
+    expect(
+      field('opus')
+        ?.options()
+        .map((option) => option.id),
+    ).toEqual(['glm-5.3', 'glm-4.7']);
     // A nameless catalogue entry shows its id; an own id the catalogue lacks stays listed.
     expect(field('opus')?.options()[1].name).toBe('glm-4.7');
-    expect(field('haiku')?.options()[0]).toEqual({ id: 'glm-old', name: 'saved, not in the current list', supportsToolUse: null });
+    expect(field('haiku')?.options()[0]).toEqual({
+      id: 'glm-old',
+      name: 'saved, not in the current list',
+      supportsToolUse: null,
+    });
   });
 
   it('shows the saved model id in the closed tier field, also when the catalogue lacks it (Batch 32b)', () => {
     const closedValue = (tier: string) =>
-      q(`cli-tier-picker-${tier}`)?.querySelector<HTMLInputElement>('[data-testid="provider-model-picker-search"]')?.value;
+      q(`cli-tier-picker-${tier}`)?.querySelector<HTMLInputElement>(
+        '[data-testid="provider-model-picker-search"]',
+      )?.value;
     expect(closedValue('sonnet')).toBe('glm-5.3');
     expect(closedValue('haiku')).toBe('glm-old');
     expect(closedValue('opus')).toBe('Inherited: provider default');
   });
 
   it('names what each tier inherits from the provider-level cliAgent tier (D5)', () => {
-    expect(state.refreshTiers).toHaveBeenCalledWith({ providerId: 'ollama-cloud', scope: 'cliAgent' });
+    expect(state.refreshTiers).toHaveBeenCalledWith({
+      providerId: 'ollama-cloud',
+      scope: 'cliAgent',
+    });
     expect(field('sonnet')?.defaultLabel()).toBe('Inherited: kimi-k2.5');
     expect(field('opus')?.defaultLabel()).toBe('Inherited: provider default');
     expect(field('opus')?.placeholder()).toBe('Inherited: provider default');
-    expect(q('cli-tier-source-sonnet')?.textContent).toContain('This instance: glm-5.3. Inherited otherwise: kimi-k2.5.');
-    expect(q('cli-tier-source-opus')?.textContent?.trim()).toBe('Inherited: provider default.');
+    expect(q('cli-tier-source-sonnet')?.textContent).toContain(
+      'This instance: glm-5.3. Inherited otherwise: kimi-k2.5.',
+    );
+    expect(q('cli-tier-source-opus')?.textContent?.trim()).toBe(
+      'Inherited: provider default.',
+    );
     expect(q('cli-tier-inherit-sonnet')).not.toBeNull();
     expect(q('cli-tier-inherit-opus')).toBeNull();
   });
@@ -131,22 +234,42 @@ describe('CliTierMappingModalComponent', () => {
   it('saves a pick with the full object, and Undo writes the previous full object', async () => {
     field('opus')?.modelSelected.emit('glm-4.7');
     await flush();
-    expect(state.setCliInstanceTiers).toHaveBeenCalledWith('glm-1', { sonnet: 'glm-5.3', haiku: 'glm-old', opus: 'glm-4.7' }, CONTEXT);
-    expect(feedback.toast()).toEqual({ tone: 'status', message: 'Saved Glm Opus tier to All Ptah apps.', canUndo: true });
+    expect(state.setCliInstanceTiers).toHaveBeenCalledWith(
+      'glm-1',
+      { sonnet: 'glm-5.3', haiku: 'glm-old', opus: 'glm-4.7' },
+      CONTEXT,
+    );
+    expect(feedback.toast()).toEqual({
+      tone: 'status',
+      message: 'Saved Glm Opus tier to All Ptah apps.',
+      canUndo: true,
+    });
     await feedback.undo();
-    expect(state.setCliInstanceTiers).toHaveBeenLastCalledWith('glm-1', { sonnet: 'glm-5.3', haiku: 'glm-old' }, CONTEXT);
+    expect(state.setCliInstanceTiers).toHaveBeenLastCalledWith(
+      'glm-1',
+      { sonnet: 'glm-5.3', haiku: 'glm-old' },
+      CONTEXT,
+    );
   });
 
   it('"Use inherited" and the inherited row both send the object without that tier; an unchanged pick writes nothing', async () => {
     q<HTMLButtonElement>('cli-tier-inherit-haiku')?.click();
     await flush();
-    expect(state.setCliInstanceTiers).toHaveBeenLastCalledWith('glm-1', { sonnet: 'glm-5.3' }, CONTEXT);
+    expect(state.setCliInstanceTiers).toHaveBeenLastCalledWith(
+      'glm-1',
+      { sonnet: 'glm-5.3' },
+      CONTEXT,
+    );
     field('sonnet')?.modelSelected.emit('glm-5.3');
     await flush();
     expect(state.setCliInstanceTiers).toHaveBeenCalledTimes(1);
     field('sonnet')?.modelSelected.emit('');
     await flush();
-    expect(state.setCliInstanceTiers).toHaveBeenLastCalledWith('glm-1', {}, CONTEXT);
+    expect(state.setCliInstanceTiers).toHaveBeenLastCalledWith(
+      'glm-1',
+      {},
+      CONTEXT,
+    );
   });
 
   it('takes an unlisted model ID through "Enter a model ID…"', async () => {
@@ -154,21 +277,31 @@ describe('CliTierMappingModalComponent', () => {
     fixture.detectChanges();
     expect(field('opus')).toBeUndefined();
     const input = q<HTMLInputElement>('cli-tier-manual-opus');
-    expect(isDisabledControl(q<HTMLButtonElement>('cli-tier-manual-apply-opus'))).toBe(true);
+    expect(
+      isDisabledControl(q<HTMLButtonElement>('cli-tier-manual-apply-opus')),
+    ).toBe(true);
     if (!input) throw new Error('no manual field');
     input.value = 'vendor/glm-x';
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     q<HTMLButtonElement>('cli-tier-manual-apply-opus')?.click();
     await flush();
-    expect(state.setCliInstanceTiers).toHaveBeenCalledWith('glm-1', { sonnet: 'glm-5.3', haiku: 'glm-old', opus: 'vendor/glm-x' }, CONTEXT);
+    expect(state.setCliInstanceTiers).toHaveBeenCalledWith(
+      'glm-1',
+      { sonnet: 'glm-5.3', haiku: 'glm-old', opus: 'vendor/glm-x' },
+      CONTEXT,
+    );
     expect(q('cli-tier-manual-opus')).toBeNull();
     expect(field('opus')?.selectedId()).toBe('vendor/glm-x');
   });
 
   it('keeps the model-ID field open after a failed save, and never reports "Saved" (D15)', async () => {
     state.setCliInstanceTiers.mockImplementationOnce(async () => {
-      state.commit.set({ ...idle, status: 'failed', unsaved: ['ptahCliAgents.glm-1.tierMappings'] });
+      state.commit.set({
+        ...idle,
+        status: 'failed',
+        unsaved: ['ptahCliAgents.glm-1.tierMappings'],
+      });
       return true;
     });
     field('opus')?.modelSelected.emit('__manual__');
@@ -186,14 +319,21 @@ describe('CliTierMappingModalComponent', () => {
   });
 
   it('offers Retry when the catalogue fails, and still accepts a model ID', async () => {
-    loader.listModels.mockResolvedValueOnce({ models: [], source: 'unavailable', failureReason: 'network', error: 'unreachable' });
+    loader.listModels.mockResolvedValueOnce({
+      models: [],
+      source: 'unavailable',
+      failureReason: 'network',
+      error: 'unreachable',
+    });
     fixture.componentInstance.target.set(null);
     fixture.detectChanges();
     fixture.componentInstance.target.set(GLM);
     fixture.detectChanges();
     await flush();
     expect(q('cli-tier-models-error')?.getAttribute('role')).toBe('alert');
-    q<HTMLButtonElement>('cli-tier-models-error')?.querySelector('button')?.click();
+    q<HTMLButtonElement>('cli-tier-models-error')
+      ?.querySelector('button')
+      ?.click();
     await flush();
     expect(loader.listModels).toHaveBeenCalledTimes(3);
     expect(q('cli-tier-models-error')).toBeNull();
@@ -201,7 +341,13 @@ describe('CliTierMappingModalComponent', () => {
 
   it('discloses a saved (persisted) list with a status row whose Retry reloads; a live list shows none (S2)', async () => {
     expect(q('cli-tier-models-notice')).toBeNull();
-    loader.listModels.mockResolvedValueOnce({ ...CATALOGUE, source: 'persisted', failureReason: 'network', savedAt: 1, notice: 'Showing the list saved on 1 Nov.' });
+    loader.listModels.mockResolvedValueOnce({
+      ...CATALOGUE,
+      source: 'persisted',
+      failureReason: 'network',
+      savedAt: 1,
+      notice: 'Showing the list saved on 1 Nov.',
+    });
     fixture.componentInstance.target.set(null);
     fixture.detectChanges();
     fixture.componentInstance.target.set(GLM);
@@ -212,7 +358,11 @@ describe('CliTierMappingModalComponent', () => {
     expect(notice?.textContent).toContain('Showing the list saved on 1 Nov.');
     expect(notice?.classList).toContain('text-warning');
     expect(q('cli-tier-models-error')).toBeNull();
-    expect(field('sonnet')?.options().map((o) => o.id)).toContain('glm-4.7');
+    expect(
+      field('sonnet')
+        ?.options()
+        .map((o) => o.id),
+    ).toContain('glm-4.7');
     q<HTMLButtonElement>('cli-tier-models-notice-retry')?.click();
     await flush();
     expect(loader.listModels).toHaveBeenCalledTimes(3);
@@ -220,9 +370,15 @@ describe('CliTierMappingModalComponent', () => {
   });
 
   it('waits for the instance mapping before offering fields, and says when the inherited tiers could not be read', () => {
-    state.tiers.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
+    state.tiers.set({
+      status: 'error',
+      data: null,
+      error: 'Could not load this section. Retry.',
+    });
     fixture.detectChanges();
-    expect(q('cli-tier-source-opus')?.textContent?.trim()).toBe('Inherited: not loaded.');
+    expect(q('cli-tier-source-opus')?.textContent?.trim()).toBe(
+      'Inherited: not loaded.',
+    );
     state.cliModels.set({ status: 'loading', data: null, error: null });
     fixture.detectChanges();
     expect(q('cli-tier-mapping-loading')).not.toBeNull();
@@ -230,11 +386,17 @@ describe('CliTierMappingModalComponent', () => {
   });
 
   it('M5: a failed mapping read shows a fixed error with Retry (never an endless loading line)', async () => {
-    state.cliModels.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
+    state.cliModels.set({
+      status: 'error',
+      data: null,
+      error: 'Could not load this section. Retry.',
+    });
     fixture.detectChanges();
     expect(q('cli-tier-mapping-loading')).toBeNull();
     expect(q('cli-tier-mapping-error')?.getAttribute('role')).toBe('alert');
-    expect(q('cli-tier-mapping-error')?.textContent).toContain("This instance's tier mapping could not be loaded.");
+    expect(q('cli-tier-mapping-error')?.textContent).toContain(
+      "This instance's tier mapping could not be loaded.",
+    );
     q<HTMLButtonElement>('cli-tier-mapping-retry')?.click();
     await flush();
     expect(state.refreshCliModels).toHaveBeenCalledTimes(1);
@@ -272,15 +434,21 @@ describe('CliTierMappingModalComponent', () => {
       input.value = bad;
       input.dispatchEvent(new Event('input'));
       fixture.detectChanges();
-      expect(isDisabledControl(q<HTMLButtonElement>('cli-tier-manual-apply-opus'))).toBe(true);
-      expect(q('cli-tier-manual-error')?.textContent?.trim()).toBe('Enter a model ID without spaces, up to 200 characters.');
+      expect(
+        isDisabledControl(q<HTMLButtonElement>('cli-tier-manual-apply-opus')),
+      ).toBe(true);
+      expect(q('cli-tier-manual-error')?.textContent?.trim()).toBe(
+        'Enter a model ID without spaces, up to 200 characters.',
+      );
       expect(input.getAttribute('aria-invalid')).toBe('true');
     }
     input.value = '  vendor/glm-x  ';
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(q('cli-tier-manual-error')).toBeNull();
-    expect(isDisabledControl(q<HTMLButtonElement>('cli-tier-manual-apply-opus'))).toBe(false);
+    expect(
+      isDisabledControl(q<HTMLButtonElement>('cli-tier-manual-apply-opus')),
+    ).toBe(false);
   });
 
   it('M8: every tier write (and its Undo) drops the last Test result of the instance', async () => {
@@ -292,8 +460,11 @@ describe('CliTierMappingModalComponent', () => {
   });
 
   it('decision 2: the tier fields do not open their list on focus (one Esc leaves the modal)', () => {
-    for (const tier of ['sonnet', 'opus', 'haiku']) expect(field(tier)?.openOnFocus()).toBe(false);
-    const search = q('cli-tier-picker-sonnet')?.querySelector<HTMLInputElement>('[data-testid="provider-model-picker-search"]');
+    for (const tier of ['sonnet', 'opus', 'haiku'])
+      expect(field(tier)?.openOnFocus()).toBe(false);
+    const search = q('cli-tier-picker-sonnet')?.querySelector<HTMLInputElement>(
+      '[data-testid="provider-model-picker-search"]',
+    );
     search?.dispatchEvent(new Event('focus'));
     fixture.detectChanges();
     expect(search?.getAttribute('aria-expanded')).toBe('false');
@@ -306,8 +477,11 @@ describe('CliTierMappingModalComponent', () => {
   });
 
   it('uses the modal shell: fixed header and footer, the tiers in the one scroll body, no negative-margin chrome (B3.1)', () => {
-    const part = (name: string) => el().querySelector<HTMLElement>(`[data-ptah-modal-part="${name}"]`);
-    expect(el().querySelector('.modal-box')?.className).toContain('max-h-[var(--ptah-modal-max-h)]');
+    const part = (name: string) =>
+      el().querySelector<HTMLElement>(`[data-ptah-modal-part="${name}"]`);
+    expect(el().querySelector('.modal-box')?.className).toContain(
+      'max-h-[var(--ptah-modal-max-h)]',
+    );
     expect(part('header')?.contains(q('cli-tier-mapping-modal'))).toBe(true);
     expect(part('header')?.classList.contains('shrink-0')).toBe(true);
     const icon = q('cli-tier-mapping-title-icon');

@@ -70,7 +70,10 @@ describe('CliSetupGuideComponent', () => {
         { provide: CliSetupService, useValue: service },
         {
           provide: VSCodeService,
-          useValue: { config: signal({ platform: 'darwin' }) },
+          useValue: {
+            isAvailableRemotely: () => true,
+            config: signal({ platform: 'darwin' }),
+          },
         },
       ],
     });
@@ -104,7 +107,10 @@ describe('CliSetupGuideComponent', () => {
       imports: [CliSetupGuideComponent],
       providers: [
         { provide: CliSetupService, useValue: service },
-        { provide: VSCodeService, useValue: { config: signal({}) } },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true, config: signal({}) },
+        },
       ],
     });
     render('kimi-cli', 'missing');

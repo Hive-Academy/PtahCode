@@ -42,6 +42,7 @@ import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
       >
         <ng-content select="[controls]" />
         <button
+          class="compact:!min-h-11 compact:!min-w-11"
           type="button"
           ptahButton
           variant="outline"
