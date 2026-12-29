@@ -38,22 +38,34 @@ export function liveOpenings(
   return blocks.length ? { messageId, blocks } : null;
 }
 
-/** The text a message wrote at root level, in block order. */
-function writtenText(events: MessageEvents): string {
-  const text = new Map<number, string>();
-  for (const event of events) {
-    if (event.parentToolUseId || event.eventType !== 'text_delta') continue;
-    // A complete or replayed block replaces the streamed deltas of that block.
-    const replaces = event.source === 'complete' || event.source === 'history';
-    text.set(
-      event.blockIndex,
-      (replaces ? '' : (text.get(event.blockIndex) ?? '')) + event.delta,
-    );
-  }
+/** Applies one event to a per-blockIndex root text map. Returns true when root text changed. */
+export function applyRootTextEvent(
+  text: Map<number, string>,
+  event: MessageEvents[number],
+): boolean {
+  if (event.parentToolUseId || event.eventType !== 'text_delta') return false;
+  // A complete or replayed block replaces the streamed deltas of that block.
+  const replaces = event.source === 'complete' || event.source === 'history';
+  text.set(
+    event.blockIndex,
+    (replaces ? '' : (text.get(event.blockIndex) ?? '')) + event.delta,
+  );
+  return true;
+}
+
+/** Joins root text segments in ascending `blockIndex` order. */
+export function joinRootTextBlocks(text: ReadonlyMap<number, string>): string {
   return [...text.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, content]) => content)
     .join('\n\n');
+}
+
+/** The text a message wrote at root level, in block order. */
+function writtenText(events: MessageEvents): string {
+  const text = new Map<number, string>();
+  for (const event of events) applyRootTextEvent(text, event);
+  return joinRootTextBlocks(text);
 }
 
 /**
@@ -72,7 +84,10 @@ function startedBlocks(events: MessageEvents): number {
 }
 
 /** True when a user message began after `messageId`: what follows is a new turn. */
-function userMessageFollows(state: StreamingState, messageId: string): boolean {
+export function userMessageFollows(
+  state: StreamingState,
+  messageId: string,
+): boolean {
   const ids = state.messageEventIds ?? [];
   const at = ids.indexOf(messageId);
   // Its message is gone from a state that tracks the current one: a new turn.
