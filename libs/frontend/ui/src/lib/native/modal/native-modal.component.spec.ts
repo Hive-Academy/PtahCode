@@ -1,10 +1,26 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Dialog } from '@angular/cdk/dialog';
-import { CdkConnectedOverlay, FlexibleConnectedPositionStrategy } from '@angular/cdk/overlay';
-import { ChangeDetectionStrategy, Component, signal, TemplateRef, viewChild } from '@angular/core';
+import {
+  CdkConnectedOverlay,
+  FlexibleConnectedPositionStrategy,
+} from '@angular/cdk/overlay';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  signal,
+  TemplateRef,
+  viewChild,
+} from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { PtahRichSelectComponent } from '../../form-controls/rich-select/rich-select.component';
-import { NativeModalComponent, NativeModalLayout, NativeModalSize, openPtahDialog } from './native-modal.component';
+import {
+  NativeModalComponent,
+  NativeModalLayout,
+  NativeModalSize,
+  openPtahDialog,
+} from './native-modal.component';
 
 /** Bare template host, so the shared dialog factory can be exercised on its own. */
 @Component({
@@ -19,7 +35,9 @@ class TemplateHostComponent {
   imports: [NativeModalComponent, PtahRichSelectComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <button id="modal-opener" type="button" (click)="open.set(true)">Open</button>
+    <button id="modal-opener" type="button" (click)="open.set(true)">
+      Open
+    </button>
     <ptah-native-modal
       [isOpen]="open()"
       [ariaLabel]="label()"
@@ -55,11 +73,20 @@ class HostComponent {
 describe('NativeModalComponent', () => {
   let fixture: ComponentFixture<HostComponent>;
   let host: HostComponent;
-  const dialog = (): HTMLElement | null => document.querySelector('.cdk-dialog-container');
-  const box = (): HTMLElement => dialog()?.querySelector('.modal-box') as HTMLElement;
-  const backdrop = (): HTMLElement => document.querySelector('.cdk-overlay-backdrop') as HTMLElement;
+  const dialog = (): HTMLElement | null =>
+    document.querySelector('.cdk-dialog-container');
+  const box = (): HTMLElement =>
+    dialog()?.querySelector('.modal-box') as HTMLElement;
+  const backdrop = (): HTMLElement =>
+    document.querySelector('.cdk-overlay-backdrop') as HTMLElement;
   const escape = (target: Element): void => {
-    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
   };
 
   beforeEach(() => {
@@ -79,11 +106,18 @@ describe('NativeModalComponent', () => {
     await render();
   }
 
-  async function openSelect(): Promise<{ trigger: HTMLButtonElement; search: HTMLInputElement }> {
-    const trigger = box().querySelector<HTMLButtonElement>('.ptah-select__trigger') as HTMLButtonElement;
+  async function openSelect(): Promise<{
+    trigger: HTMLButtonElement;
+    search: HTMLInputElement;
+  }> {
+    const trigger = box().querySelector<HTMLButtonElement>(
+      '.ptah-select__trigger',
+    ) as HTMLButtonElement;
     trigger.click();
     await render();
-    const search = document.querySelector<HTMLInputElement>('.cdk-overlay-pane .ptah-select__search') as HTMLInputElement;
+    const search = document.querySelector<HTMLInputElement>(
+      '.cdk-overlay-pane .ptah-select__search',
+    ) as HTMLInputElement;
     return { trigger, search };
   }
 
@@ -102,7 +136,9 @@ describe('NativeModalComponent', () => {
     // its own synchronous apply can have aligned the wrapper. Without it the CDK
     // leaves `flex-start`/`stretch` until `afterNextRender`, which paints the
     // dialog top-left and stretched for one frame.
-    const wrapper = document.querySelector<HTMLElement>('.cdk-global-overlay-wrapper');
+    const wrapper = document.querySelector<HTMLElement>(
+      '.cdk-global-overlay-wrapper',
+    );
     expect(wrapper?.style.justifyContent).toBe('center');
     expect(wrapper?.style.alignItems).toBe('center');
     ref.close();
@@ -123,11 +159,94 @@ describe('NativeModalComponent', () => {
     expect(dialog()).not.toBeNull();
   });
 
+  it.each(['md', 'lg', 'xl'] as const)(
+    'renders %s as a full compact screen with a scrolling body',
+    async (size) => {
+      host.size.set(size);
+      await openModal();
+      // jsdom does not evaluate media queries. Activate the component's actual
+      // compact CSS rules, rather than restating declarations in the test.
+      const compact = document.createElement('style');
+      // jest-preset-angular strips styles. Load the actual component stylesheet
+      // into CSSOM; only media activation is emulated, no style values are mocked.
+      const source = readFileSync(
+        join(__dirname, 'native-modal.component.ts'),
+        'utf8',
+      );
+      const stylesheet = document.createElement('style');
+      stylesheet.textContent = source.match(/styles: `([\s\S]*?)`/)?.[1] ?? '';
+      document.head.append(stylesheet);
+      const expanded = getComputedStyle(box());
+      expect(expanded.width).not.toBe('100vw');
+      expect(expanded.height).not.toBe('100dvh');
+      const rules = Array.from(document.styleSheets)
+        .flatMap((sheet) => Array.from(sheet.cssRules))
+        .filter(
+          (rule): rule is CSSMediaRule =>
+            rule.type === CSSRule.MEDIA_RULE &&
+            rule.cssText.includes('ptah-modal-compact-full'),
+        );
+      expect(rules).toHaveLength(1);
+      expect(rules[0].conditionText).toContain('max-width: 639.98px');
+      expect(rules[0].conditionText).toContain('max-width: 1023.98px');
+      compact.textContent = Array.from(rules[0].cssRules)
+        .map((rule) => rule.cssText)
+        .join('\n');
+      document.head.append(compact);
+      try {
+        const panel = getComputedStyle(box());
+        expect(panel.width).toBe('100vw');
+        expect(panel.height).toBe('100dvh');
+        expect(panel.maxHeight).toBe('100dvh');
+        expect(panel.maxWidth).toBe('none');
+        expect(panel.borderRadius).toBe('0');
+        expect(panel.overflow).toBe('hidden');
+        expect(panel.display).toBe('flex');
+        expect(panel.flexDirection).toBe('column');
+        const header = box().querySelector<HTMLElement>(
+          '[data-ptah-modal-part="header"]',
+        )!;
+        const body = box().querySelector<HTMLElement>(
+          '[data-ptah-modal-part="body"]',
+        )!;
+        const footer = box().querySelector<HTMLElement>(
+          '[data-ptah-modal-part="footer"]',
+        )!;
+        expect(Array.from(box().children)).toEqual([header, body, footer]);
+        const tall = document.createElement('div');
+        tall.style.height = '1200px';
+        const lastControl = document.createElement('button');
+        lastControl.type = 'button';
+        lastControl.textContent = 'Last body action';
+        body.append(tall, lastControl);
+        lastControl.focus();
+        expect(document.activeElement).toBe(lastControl);
+        expect(body.contains(lastControl)).toBe(true);
+        const bodyStyle = getComputedStyle(body);
+        expect(bodyStyle.overflowY).toBe('auto');
+        expect(bodyStyle.minHeight).toBe('0');
+        expect(bodyStyle.flexGrow).toBe('1');
+        for (const part of [header, footer]) {
+          expect(getComputedStyle(part).flexShrink).toBe('0');
+        }
+        host.size.set('sm');
+        await render();
+        expect(getComputedStyle(box()).width).not.toBe('100vw');
+        expect(getComputedStyle(box()).height).not.toBe('100dvh');
+      } finally {
+        compact.remove();
+        stylesheet.remove();
+      }
+    },
+  );
+
   it('skips a hidden control when choosing initial focus', async () => {
     host.withHiddenControl.set(true);
     await openModal();
     expect(box().querySelector('button[hidden]')).not.toBeNull();
-    expect(document.activeElement).toBe(box().querySelector('.ptah-select__trigger'));
+    expect(document.activeElement).toBe(
+      box().querySelector('.ptah-select__trigger'),
+    );
   });
 
   it('names the dialog through the projected heading', async () => {
@@ -135,7 +254,9 @@ describe('NativeModalComponent', () => {
     host.labelledBy.set('modal-title');
     await openModal();
     expect(dialog()?.getAttribute('aria-labelledby')).toBe('modal-title');
-    expect(dialog()?.querySelector('#modal-title')?.textContent).toBe('Choose a provider');
+    expect(dialog()?.querySelector('#modal-title')?.textContent).toBe(
+      'Choose a provider',
+    );
   });
 
   it('updates the accessible name while the dialog is open', async () => {
@@ -158,13 +279,19 @@ describe('NativeModalComponent', () => {
 
   it('projects the plain slots and applies each width preset', async () => {
     await openModal();
-    for (const [size, widthClass] of [['sm', 'max-w-sm'], ['md', 'max-w-lg'], ['lg', 'max-w-2xl']] as const) {
+    for (const [size, widthClass] of [
+      ['sm', 'max-w-sm'],
+      ['md', 'max-w-lg'],
+      ['lg', 'max-w-2xl'],
+    ] as const) {
       host.size.set(size);
       await render();
       expect(box().classList).toContain(widthClass);
     }
     for (const part of ['header', 'body', 'footer']) {
-      expect(box().querySelector(`[data-ptah-modal-part="${part}"]`)?.classList).toContain('ptah-modal-part');
+      expect(
+        box().querySelector(`[data-ptah-modal-part="${part}"]`)?.classList,
+      ).toContain('ptah-modal-part');
     }
     expect(box().querySelector('#modal-title')).not.toBeNull();
     expect(box().querySelector('ptah-select')).not.toBeNull();
@@ -176,19 +303,29 @@ describe('NativeModalComponent', () => {
     host.size.set('lg');
     await openModal();
     expect(box().style.getPropertyValue('--ptah-modal-size')).toBe('42rem');
-    expect(box().querySelector('[data-ptah-modal-part="header"]')?.classList).toContain('shrink-0');
-    expect(box().querySelector('[data-ptah-modal-part="body"]')?.classList).toContain('overflow-y-auto');
-    expect(box().querySelector('[data-ptah-modal-part="footer"]')?.classList).toContain('shrink-0');
+    expect(
+      box().querySelector('[data-ptah-modal-part="header"]')?.classList,
+    ).toContain('shrink-0');
+    expect(
+      box().querySelector('[data-ptah-modal-part="body"]')?.classList,
+    ).toContain('overflow-y-auto');
+    expect(
+      box().querySelector('[data-ptah-modal-part="footer"]')?.classList,
+    ).toContain('shrink-0');
   });
 
   function trapAnchors(): HTMLElement[] {
-    return Array.from(document.querySelectorAll<HTMLElement>('.cdk-focus-trap-anchor'));
+    return Array.from(
+      document.querySelectorAll<HTMLElement>('.cdk-focus-trap-anchor'),
+    );
   }
 
   function tabOrder(): HTMLElement[] {
-    return Array.from(document.querySelectorAll<HTMLElement>(
-      'button, input, textarea, select, a[href], [tabindex]',
-    )).filter((el) => el.tabIndex >= 0 && !el.hasAttribute('disabled'));
+    return Array.from(
+      document.querySelectorAll<HTMLElement>(
+        'button, input, textarea, select, a[href], [tabindex]',
+      ),
+    ).filter((el) => el.tabIndex >= 0 && !el.hasAttribute('disabled'));
   }
 
   /** The browser's Tab lands on the next tab stop. The trap's anchors then wrap. */
@@ -209,7 +346,9 @@ describe('NativeModalComponent', () => {
 
   /** Tab from the portaled search. The select closes and restores its trigger. */
   async function tabFromSearch(shift: boolean): Promise<KeyboardEvent> {
-    const search = document.querySelector<HTMLInputElement>('.cdk-overlay-pane .ptah-select__search');
+    const search = document.querySelector<HTMLInputElement>(
+      '.cdk-overlay-pane .ptah-select__search',
+    );
     expect(search).not.toBeNull();
     search?.focus();
     const event = new KeyboardEvent('keydown', {
@@ -224,15 +363,21 @@ describe('NativeModalComponent', () => {
   }
 
   it('wraps Tab and Shift+Tab inside the dialog while the child is closed', async () => {
-    const rects = jest.spyOn(Element.prototype, 'getClientRects').mockReturnValue({
-      length: 1,
-      item: () => null,
-    } as unknown as DOMRectList);
+    const rects = jest
+      .spyOn(Element.prototype, 'getClientRects')
+      .mockReturnValue({
+        length: 1,
+        item: () => null,
+      } as unknown as DOMRectList);
     try {
       await openModal();
       const [start, end] = trapAnchors();
-      const trigger = box().querySelector('.ptah-select__trigger') as HTMLButtonElement;
-      const footer = document.getElementById('modal-footer') as HTMLButtonElement;
+      const trigger = box().querySelector(
+        '.ptah-select__trigger',
+      ) as HTMLButtonElement;
+      const footer = document.getElementById(
+        'modal-footer',
+      ) as HTMLButtonElement;
       expect(start).toBeTruthy();
       expect(end).toBeTruthy();
 
@@ -249,16 +394,27 @@ describe('NativeModalComponent', () => {
   });
 
   it('consumes Tab at the panel boundaries and wraps focus itself', async () => {
-    const rects = jest.spyOn(Element.prototype, 'getClientRects').mockReturnValue({
-      length: 1,
-      item: () => null,
-    } as unknown as DOMRectList);
+    const rects = jest
+      .spyOn(Element.prototype, 'getClientRects')
+      .mockReturnValue({
+        length: 1,
+        item: () => null,
+      } as unknown as DOMRectList);
     try {
       await openModal();
-      const trigger = box().querySelector('.ptah-select__trigger') as HTMLButtonElement;
-      const footer = document.getElementById('modal-footer') as HTMLButtonElement;
+      const trigger = box().querySelector(
+        '.ptah-select__trigger',
+      ) as HTMLButtonElement;
+      const footer = document.getElementById(
+        'modal-footer',
+      ) as HTMLButtonElement;
       const tab = (shiftKey: boolean): KeyboardEvent =>
-        new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+        new KeyboardEvent('keydown', {
+          key: 'Tab',
+          shiftKey,
+          bubbles: true,
+          cancelable: true,
+        });
 
       footer.focus();
       const forward = tab(false);
@@ -272,9 +428,14 @@ describe('NativeModalComponent', () => {
       expect(backward.defaultPrevented).toBe(true);
       expect(document.activeElement).toBe(footer);
 
-      for (const [control, shiftKey] of [[footer, false], [trigger, true]] as const) {
+      for (const [control, shiftKey] of [
+        [footer, false],
+        [trigger, true],
+      ] as const) {
         control.focus();
-        control.addEventListener('keydown', (event) => event.preventDefault(), { once: true });
+        control.addEventListener('keydown', (event) => event.preventDefault(), {
+          once: true,
+        });
         control.dispatchEvent(tab(shiftKey));
         expect(document.activeElement).toBe(control);
       }
@@ -284,15 +445,21 @@ describe('NativeModalComponent', () => {
   });
 
   it('moves Tab across the open child back to its trigger, and the first Escape does the same', async () => {
-    const rects = jest.spyOn(Element.prototype, 'getClientRects').mockReturnValue({
-      length: 1,
-      item: () => null,
-    } as unknown as DOMRectList);
+    const rects = jest
+      .spyOn(Element.prototype, 'getClientRects')
+      .mockReturnValue({
+        length: 1,
+        item: () => null,
+      } as unknown as DOMRectList);
     try {
-      const opener = document.getElementById('modal-opener') as HTMLButtonElement;
+      const opener = document.getElementById(
+        'modal-opener',
+      ) as HTMLButtonElement;
       opener.focus();
       await openModal();
-      const footer = document.getElementById('modal-footer') as HTMLButtonElement;
+      const footer = document.getElementById(
+        'modal-footer',
+      ) as HTMLButtonElement;
       const opened = await openSelect();
       expect(document.activeElement).toBe(opened.search);
       expect(box().contains(opened.search)).toBe(false);
@@ -352,7 +519,9 @@ describe('NativeModalComponent', () => {
     opener.focus();
     host.layout.set('shell');
     await openModal();
-    expect(dialog()?.previousElementSibling?.classList).toContain('cdk-focus-trap-anchor');
+    expect(dialog()?.previousElementSibling?.classList).toContain(
+      'cdk-focus-trap-anchor',
+    );
     const { trigger, search } = await openSelect();
     expect(search).not.toBeNull();
     expect(box().contains(search)).toBe(false);
@@ -386,9 +555,12 @@ describe('NativeModalComponent', () => {
     host.layout.set('shell');
     await openModal();
     const select = box().querySelector('ptah-select') as HTMLElement;
-    jest.spyOn(select, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 20, 240, 32));
+    jest
+      .spyOn(select, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(12, 20, 240, 32));
     await openSelect();
-    const connected = fixture.debugElement.queryAllNodes(By.directive(CdkConnectedOverlay))[0]
+    const connected = fixture.debugElement
+      .queryAllNodes(By.directive(CdkConnectedOverlay))[0]
       .injector.get(CdkConnectedOverlay);
     expect(connected.overlayRef.overlayElement.style.width).toBe('240px');
     const update = jest.spyOn(connected.overlayRef, 'updatePosition');
@@ -402,33 +574,49 @@ describe('NativeModalComponent', () => {
     [192, 8, 'bottom'],
     [8, 260, 'top'],
     [192, 260, 'top'],
-  ] as const)('chooses a usable placement for a searchable select at (%i, %i)', async (x, y, originY) => {
-    const width = jest.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(320);
-    const height = jest.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(300);
-    try {
-      await openModal();
-      const select = box().querySelector('ptah-select') as HTMLElement;
-      jest.spyOn(select, 'getBoundingClientRect').mockReturnValue(new DOMRect(x, y, 120, 32));
-      const { search } = await openSelect();
-      const connected = fixture.debugElement.queryAllNodes(By.directive(CdkConnectedOverlay))[0]
-        .injector.get(CdkConnectedOverlay);
-      const overlayRef = connected.overlayRef;
-      const strategy = overlayRef.getConfig().positionStrategy as FlexibleConnectedPositionStrategy;
-      const placement = jest.fn();
-      strategy.positionChanges.subscribe(placement);
-      jest.spyOn(overlayRef.overlayElement, 'getBoundingClientRect')
-        .mockReturnValue(new DOMRect(0, 0, 120, 190));
-      overlayRef.updatePosition();
-      expect(placement).toHaveBeenLastCalledWith(expect.objectContaining({
-        connectionPair: expect.objectContaining({ originY }),
-      }));
-      expect(overlayRef.getConfig().maxWidth).toBe('calc(100vw - var(--ptah-space-4))');
-      expect(document.activeElement).toBe(search);
-    } finally {
-      width.mockRestore();
-      height.mockRestore();
-    }
-  });
+  ] as const)(
+    'chooses a usable placement for a searchable select at (%i, %i)',
+    async (x, y, originY) => {
+      const width = jest
+        .spyOn(document.documentElement, 'clientWidth', 'get')
+        .mockReturnValue(320);
+      const height = jest
+        .spyOn(document.documentElement, 'clientHeight', 'get')
+        .mockReturnValue(300);
+      try {
+        await openModal();
+        const select = box().querySelector('ptah-select') as HTMLElement;
+        jest
+          .spyOn(select, 'getBoundingClientRect')
+          .mockReturnValue(new DOMRect(x, y, 120, 32));
+        const { search } = await openSelect();
+        const connected = fixture.debugElement
+          .queryAllNodes(By.directive(CdkConnectedOverlay))[0]
+          .injector.get(CdkConnectedOverlay);
+        const overlayRef = connected.overlayRef;
+        const strategy = overlayRef.getConfig()
+          .positionStrategy as FlexibleConnectedPositionStrategy;
+        const placement = jest.fn();
+        strategy.positionChanges.subscribe(placement);
+        jest
+          .spyOn(overlayRef.overlayElement, 'getBoundingClientRect')
+          .mockReturnValue(new DOMRect(0, 0, 120, 190));
+        overlayRef.updatePosition();
+        expect(placement).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            connectionPair: expect.objectContaining({ originY }),
+          }),
+        );
+        expect(overlayRef.getConfig().maxWidth).toBe(
+          'calc(100vw - var(--ptah-space-4))',
+        );
+        expect(document.activeElement).toBe(search);
+      } finally {
+        width.mockRestore();
+        height.mockRestore();
+      }
+    },
+  );
 
   it('detaches the select on a programmatic parent close and can reopen it', async () => {
     await openModal();
@@ -445,6 +633,8 @@ describe('NativeModalComponent', () => {
     await openSelect();
     fixture.destroy();
     expect(document.querySelectorAll('.cdk-overlay-pane')).toHaveLength(0);
-    expect(document.documentElement.classList).not.toContain('cdk-global-scrollblock');
+    expect(document.documentElement.classList).not.toContain(
+      'cdk-global-scrollblock',
+    );
   });
 });

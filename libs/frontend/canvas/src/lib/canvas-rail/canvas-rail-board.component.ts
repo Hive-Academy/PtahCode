@@ -521,12 +521,13 @@ export class CanvasRailBoardComponent {
     optional: true,
   });
   private readonly appState = inject(AppStateManager, { optional: true });
-  // Keep the rail inline wherever the shell has no drawer opener.
+  // Below 1024 px (compact and medium) the rail lives in the navigation drawer.
+  // Keep it inline wherever the shell has no drawer opener.
   readonly usesDrawerRail = computed(
     () =>
       this.isElectron &&
       !!this.navDrawer &&
-      (this.breakpoints?.isCompact() ?? false),
+      (this.breakpoints?.isBelowExpanded() ?? false),
   );
   readonly isExpanded = computed(() => !this.usesDrawerRail());
 
