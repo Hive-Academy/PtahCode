@@ -3,10 +3,11 @@
  *
  * In PR 1, delegation, memory/corpus, `execute_code`, and cron/trigger write
  * tools are unconditionally denied for bot sessions at every permission level
- * (including `yolo`), over SDK allow rules, and for subagents. Matching is by
- * literal tool name (plus `Task`/`Agent` equivalence and `mcp__ptah__` prefix
- * normalization), never by `claude-builtin-catalog` membership (`Bash` is not
- * in that catalog).
+ * (including `yolo`), over SDK allow rules, and for subagents. Ptah desktop
+ * control tools are denied the same way. Matching is by literal tool name
+ * (plus `Task`/`Agent` equivalence and `mcp__ptah__` prefix normalization), and
+ * by the `ptah_desktop_` name prefix for desktop tools, never by
+ * `claude-builtin-catalog` membership (`Bash` is not in that catalog).
  */
 import {
   hasPtahMcpToolPrefix,
@@ -28,12 +29,40 @@ export const BOT_HOST_DENIED_BUILTIN_TOOLS = [
 ] as const;
 
 /**
+ * Bare name prefixes of Ptah MCP tools denied for bot sessions. A desktop
+ * control tool added later is denied by {@link isBotHostDeniedTool} before it
+ * is listed in {@link BOT_HOST_DENIED_DESKTOP_TOOL_BASE_NAMES}.
+ */
+export const BOT_HOST_DENIED_MCP_BASE_NAME_PREFIXES = [
+  'ptah_desktop_',
+] as const;
+
+/**
+ * Ptah desktop control tools, listed by full name because the SDK
+ * `disallowedTools` list is literal. Must cover every name in
+ * `DESKTOP_TOOL_NAMES` of `@ptah-extension/vscode-lm-tools`; the spec
+ * `bot-host-denied-desktop-tools.spec.ts` in that project checks this.
+ */
+export const BOT_HOST_DENIED_DESKTOP_TOOL_BASE_NAMES = [
+  'ptah_desktop_capabilities',
+  'ptah_desktop_list_monitors',
+  'ptah_desktop_capture_screen',
+  'ptah_desktop_capture_region',
+  'ptah_desktop_move_pointer',
+  'ptah_desktop_click',
+  'ptah_desktop_scroll',
+  'ptah_desktop_drag',
+  'ptah_desktop_press_keys',
+  'ptah_desktop_type_text',
+] as const;
+
+/**
  * Bare MCP tool names unconditionally denied for bot sessions in PR 1:
  * `execute_code`, memory/corpus tools, delegation/lane/child-session control
  * and cross-session inspection tools (`ptah_agent_spawn`, `ptah_agent_message*`,
  * `ptah_agent_stop`, `ptah_agent_status`, `ptah_agent_read`,
  * `ptah_session_start/send/stop/close/clear_finished/handoff*`, stdio
- * equivalents), and cron writes.
+ * equivalents), cron writes, and desktop control tools.
  */
 export const BOT_HOST_DENIED_MCP_BASE_NAMES = [
   'execute_code',
@@ -62,6 +91,7 @@ export const BOT_HOST_DENIED_MCP_BASE_NAMES = [
   'agent_status',
   'agent_read',
   'session_submit',
+  ...BOT_HOST_DENIED_DESKTOP_TOOL_BASE_NAMES,
 ] as const;
 
 /**
@@ -84,16 +114,27 @@ const HOST_DENIED_FULL_SET: ReadonlySet<string> = new Set(
   BOT_HOST_DENIED_TOOLS,
 );
 
+function hasHostDeniedMcpBasePrefix(baseName: string): boolean {
+  return BOT_HOST_DENIED_MCP_BASE_NAME_PREFIXES.some((prefix) =>
+    baseName.startsWith(prefix),
+  );
+}
+
 /**
  * True when `toolName` is unconditionally host-denied for bot sessions (accepts
  * full SDK names like `mcp__ptah__execute_code`, built-ins like `CronCreate`,
- * and bare Ptah MCP names like `execute_code`; rejects third-party
+ * and bare Ptah MCP names like `execute_code`; any `ptah_desktop_*` or
+ * `mcp__ptah__ptah_desktop_*` name is denied by prefix; rejects third-party
  * `mcp__other__*` names).
  */
 export function isBotHostDeniedTool(toolName: string): boolean {
   if (HOST_DENIED_BUILTIN_SET.has(toolName)) return true;
   if (HOST_DENIED_FULL_SET.has(toolName)) return true;
-  return HOST_DENIED_MCP_BASE_SET.has(toolName);
+  if (HOST_DENIED_MCP_BASE_SET.has(toolName)) return true;
+  if (hasPtahMcpToolPrefix(toolName)) {
+    return hasHostDeniedMcpBasePrefix(stripPtahMcpToolPrefix(toolName));
+  }
+  return !toolName.includes('__') && hasHostDeniedMcpBasePrefix(toolName);
 }
 
 function isTaskAgentAlias(a: string, b: string): boolean {
