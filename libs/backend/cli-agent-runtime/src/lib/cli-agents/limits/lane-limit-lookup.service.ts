@@ -438,6 +438,7 @@ export class LaneLimitLookupService {
         }
         if (stored.profileId !== null) return { namedAccount: true };
       } catch {
+        // degradation-audit: optional-capability - an unreadable selection store leaves the owner unknown, so no limit is shown for that lane.
         return {};
       }
     }
