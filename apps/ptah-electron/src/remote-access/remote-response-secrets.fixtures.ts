@@ -1290,6 +1290,7 @@ function tasks(h: SweepHarness) {
     null,
   );
 }
+const hygieneRowId = `repair:${taskId}`;
 function hygiene(h: SweepHarness) {
   const outcome = (value: unknown) => respond({ ok: true, value });
   h.register(handlers.TasksHygieneRpcHandlers, broadcaster, workspace, {
@@ -1298,6 +1299,8 @@ function hygiene(h: SweepHarness) {
     undo: outcome(batch),
     diff: outcome(hygieneFiles),
     restore: outcome(taskRef),
+    // The remote apply check accepts only rows that the held plan knows.
+    successorsFor: () => new Map([[hygieneRowId, []]]),
   });
 }
 const tab = { ...session, tabId: id };
@@ -1443,7 +1446,11 @@ function styles(h: SweepHarness) {
   h.register(
     handlers.OutputStyleRpcHandlers,
     {
-      discover: respond({ styles: [style], invalid: [] }),
+      discover: respond({
+        styles: [style],
+        invalid: [],
+        active: { ...style, missing: false },
+      }),
       resolveWorkspaceRoot: () => root,
     },
     {
@@ -2502,7 +2509,7 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'tasks:hygieneApply': drive(
       hygiene,
       { result: batch },
-      { planId: id, rowIds: [id] },
+      { planId: id, rowIds: [hygieneRowId] },
     ),
     'tasks:hygieneUndo': drive(hygiene, batch, batch),
     'tasks:hygieneDiff': drive(hygiene, hygieneFiles, batch),
