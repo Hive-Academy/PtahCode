@@ -472,7 +472,7 @@ type ClearedChildTab =
 export type SessionChildClearResult =
   | {
       readonly ok: true;
-      /** Ids removed from the registry, in start order. */
+      /** Ids cleared from the registry, in start order; see `close` for quiet notes. */
       readonly cleared: readonly string[];
       readonly tabs?: readonly ClearedChildTab[];
       readonly skipped: readonly {
@@ -518,7 +518,10 @@ export type SessionChildCloseResult =
       readonly label: string;
       /** True when the child was already terminal before this close call. */
       readonly alreadyFinished: boolean;
-      /** True when the child was removed from the parent's child registry. */
+      /**
+       * True when the child was cleared from the parent's child registry. An
+       * undelivered quiet note stays collectable with `takeHeldCompletions`.
+       */
       readonly cleared: boolean;
       readonly tab: SessionChildCloseTabOutcome;
     }

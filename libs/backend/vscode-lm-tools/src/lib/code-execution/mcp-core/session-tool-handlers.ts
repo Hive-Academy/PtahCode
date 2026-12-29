@@ -326,7 +326,7 @@ function formatChild(child: SessionChildSnapshot): string {
   if (child.heldCompletion) {
     const held = child.heldCompletion;
     lines.push(
-      `  held completion: turn ${held.turn}, ${held.verdict}, since ${held.heldSince}`,
+      `  ${held.quiet ? 'quiet completion note' : 'held completion'}: turn ${held.turn}, ${held.verdict}, since ${held.heldSince}`,
     );
   }
   if (child.lastRefusedReport) {

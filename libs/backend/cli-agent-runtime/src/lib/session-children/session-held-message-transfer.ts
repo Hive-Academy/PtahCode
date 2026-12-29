@@ -1,4 +1,10 @@
-import type { IAgentAdapter, SessionId } from '@ptah-extension/shared';
+import {
+  parseLaneEnvelope,
+  type HeldPeerMessage,
+  type IAgentAdapter,
+  type SessionId,
+} from '@ptah-extension/shared';
+import { noticesOfBatchHook } from '../cli-agents/parent-delivery/parent-notice-gate';
 
 /** One held message that could not be replayed to the successor. */
 export interface UndeliveredHeldMessage {
@@ -26,6 +32,25 @@ function previewOf(
   return extras.length > 0 ? `${text} [${extras.join(', ')}]` : text;
 }
 
+/** A joined batch is queued with the text of its first notice; name them all. */
+function previewOfHeld(message: HeldPeerMessage): string {
+  const notices = message.renderAtDelivery
+    ? noticesOfBatchHook(message.renderAtDelivery)
+    : undefined;
+  if (notices && notices.length > 1) {
+    const parts = notices.map(
+      ({ label, text }) =>
+        `${label}: ${previewOf(parseLaneEnvelope(text)?.body ?? text, 0, 0)}`,
+    );
+    return `${notices.length} notices: ${parts.join('; ')}`;
+  }
+  return previewOf(
+    message.content,
+    message.files?.length ?? 0,
+    message.images?.length ?? 0,
+  );
+}
+
 /**
  * Claim only after the successor prompt is accepted, then replay in FIFO order.
  * A failed replay does not stop later messages; every failure is returned.
@@ -48,14 +73,7 @@ export async function transferHeldPeerMessages(
       });
       // degradation-audit: reported - a failed replay is logged and returned to the caller for the parent.
     } catch (error: unknown) {
-      undelivered.push({
-        index: index + 1,
-        preview: previewOf(
-          message.content,
-          message.files?.length ?? 0,
-          message.images?.length ?? 0,
-        ),
-      });
+      undelivered.push({ index: index + 1, preview: previewOfHeld(message) });
       log(
         `held peer message ${index + 1}/${held.length} from ${predecessorId} to ${successorId} not delivered: ${error instanceof Error ? error.message : String(error)}`,
       );

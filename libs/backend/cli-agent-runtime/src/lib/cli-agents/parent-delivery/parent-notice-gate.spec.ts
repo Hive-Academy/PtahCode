@@ -24,6 +24,10 @@ const ORIGIN_B: AIMessageOrigin = {
   name: 'session · Child B',
 };
 
+function report(body: string): string {
+  return `<agent-report agent-id="c1" agent="Child A" cli="codex">\n${body}\n</agent-report>`;
+}
+
 function notice(overrides: Partial<GateNotice> = {}): GateNotice {
   return {
     text: '<agent-report agent-id="c1" agent="Child A" cli="codex">\nHello\n</agent-report>',
@@ -159,11 +163,15 @@ describe('ParentNoticeGate', () => {
     const gate = new ParentNoticeGate();
     const { adapter, flushNextTurn } = createFakeAdapter();
 
-    await gate.send(adapter, PARENT_ID, notice({ id: 'd-1', text: 'One' }));
     await gate.send(
       adapter,
       PARENT_ID,
-      notice({ id: 'd-2', text: 'Two', label: 'Child B' }),
+      notice({ id: 'd-1', text: report('One') }),
+    );
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-2', text: report('Two'), label: 'Child B' }),
     );
     expect(adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
 
@@ -171,21 +179,33 @@ describe('ParentNoticeGate', () => {
     expect(firstDelivered).toContain('One');
     expect(firstDelivered).toContain('Two');
 
-    await gate.send(adapter, PARENT_ID, notice({ id: 'd-3', text: 'Three' }));
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-3', text: report('Three') }),
+    );
     expect(adapter.sendMessageToSession).toHaveBeenCalledTimes(2);
-    expect(flushNextTurn()).toBe('Three');
+    expect(flushNextTurn()).toBe(report('Three'));
   });
 
   it('discards a dead batch (isTurnQueued false) and re-sends as a new head', async () => {
     const gate = new ParentNoticeGate();
     const { adapter, queue } = createFakeAdapter();
 
-    await gate.send(adapter, PARENT_ID, notice({ id: 'd-1', text: 'Head' }));
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-1', text: report('Head') }),
+    );
     queue.length = 0;
 
-    await gate.send(adapter, PARENT_ID, notice({ id: 'd-2', text: 'Next' }));
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-2', text: report('Next') }),
+    );
     expect(adapter.sendMessageToSession).toHaveBeenCalledTimes(2);
-    expect(adapter.sendMessageToSession.mock.calls[1][1]).toBe('Next');
+    expect(adapter.sendMessageToSession.mock.calls[1][1]).toBe(report('Next'));
   });
 
   it('re-sends joined in-flight items when the head send returns without queuing or rendering', async () => {
@@ -202,18 +222,20 @@ describe('ParentNoticeGate', () => {
     const p1 = gate.send(
       adapter,
       PARENT_ID,
-      notice({ id: 'd-1', text: 'Head' }),
+      notice({ id: 'd-1', text: report('Head') }),
     );
     const p2 = gate.send(
       adapter,
       PARENT_ID,
-      notice({ id: 'd-2', text: 'Joined', label: 'Child B' }),
+      notice({ id: 'd-2', text: report('Joined'), label: 'Child B' }),
     );
     resolveHead();
 
     await Promise.all([p1, p2]);
     expect(adapter.sendMessageToSession).toHaveBeenCalledTimes(2);
-    expect(adapter.sendMessageToSession.mock.calls[1][1]).toBe('Joined');
+    expect(adapter.sendMessageToSession.mock.calls[1][1]).toBe(
+      report('Joined'),
+    );
   });
 
   it('truncates a dead batch to the head item before re-sending so the old hook renders head only', async () => {
@@ -234,12 +256,12 @@ describe('ParentNoticeGate', () => {
     const p1 = gate.send(
       adapter,
       PARENT_ID,
-      notice({ id: 'd-1', text: 'Head' }),
+      notice({ id: 'd-1', text: report('Head') }),
     );
     const p2 = gate.send(
       adapter,
       PARENT_ID,
-      notice({ id: 'd-2', text: 'Joined', label: 'Child B' }),
+      notice({ id: 'd-2', text: report('Joined'), label: 'Child B' }),
     );
     const oldHook = adapter.sendMessageToSession.mock.calls[0][2]
       ?.renderAtDelivery as (() => string | undefined) | undefined;
@@ -250,8 +272,8 @@ describe('ParentNoticeGate', () => {
 
     expect(adapter.sendMessageToSession).toHaveBeenCalledTimes(2);
     expect(queue).toHaveLength(1);
-    expect(flushNextTurn()).toBe('Joined');
-    expect(oldHook?.()).toBe('Head');
+    expect(flushNextTurn()).toBe(report('Joined'));
+    expect(oldHook?.()).toBe(report('Head'));
   });
 
   it('rejects only joined callers when dead-batch re-send fails while head resolves', async () => {
@@ -270,17 +292,17 @@ describe('ParentNoticeGate', () => {
     const p1 = gate.send(
       adapter,
       PARENT_ID,
-      notice({ id: 'd-1', text: 'Head' }),
+      notice({ id: 'd-1', text: report('Head') }),
     );
     const p2 = gate.send(
       adapter,
       PARENT_ID,
-      notice({ id: 'd-2', text: 'Joined A', label: 'Child B' }),
+      notice({ id: 'd-2', text: report('Joined A'), label: 'Child B' }),
     );
     const p3 = gate.send(
       adapter,
       PARENT_ID,
-      notice({ id: 'd-3', text: 'Joined B', label: 'Child C' }),
+      notice({ id: 'd-3', text: report('Joined B'), label: 'Child C' }),
     );
     resolveHead();
 
@@ -303,21 +325,26 @@ describe('ParentNoticeGate', () => {
       plainAdapter,
       PARENT_ID,
       notice({
-        text: 'A',
+        text: report('A'),
         clientMessageId: 'cm-1',
         render,
         resolveContent,
       }),
     );
-    await gate.send(plainAdapter, PARENT_ID, notice({ text: 'B' }));
+    await gate.send(plainAdapter, PARENT_ID, notice({ text: report('B') }));
 
     expect(sendMessageToSession).toHaveBeenCalledTimes(2);
-    expect(sendMessageToSession).toHaveBeenNthCalledWith(1, PARENT_ID, 'A', {
-      origin: ORIGIN_A,
-      clientMessageId: 'cm-1',
-      resolveContent,
-      renderAtDelivery: render,
-    });
+    expect(sendMessageToSession).toHaveBeenNthCalledWith(
+      1,
+      PARENT_ID,
+      report('A'),
+      {
+        origin: ORIGIN_A,
+        clientMessageId: 'cm-1',
+        resolveContent,
+        renderAtDelivery: render,
+      },
+    );
   });
 
   it('falls back per item when a renderer throws without hiding other items', async () => {
@@ -329,7 +356,7 @@ describe('ParentNoticeGate', () => {
       PARENT_ID,
       notice({
         id: 'd-1',
-        text: 'Fallback 1',
+        text: report('Fallback 1'),
         render: () => {
           throw new Error('boom');
         },
@@ -341,7 +368,7 @@ describe('ParentNoticeGate', () => {
       notice({
         id: 'd-2',
         label: 'Child B',
-        text: 'Raw 2',
+        text: report('Raw 2'),
         render: () => 'Rendered 2',
       }),
     );
@@ -354,25 +381,208 @@ describe('ParentNoticeGate', () => {
   it('closes a batch when size reaches 200,000 characters so the next notice opens a new batch', async () => {
     const gate = new ParentNoticeGate();
     const { adapter, flushNextTurn } = createFakeAdapter();
-    const big = 'x'.repeat(JOINED_NOTICE_MAX_CHARS);
+    const big = report('x'.repeat(JOINED_NOTICE_MAX_CHARS));
 
     await gate.send(adapter, PARENT_ID, notice({ id: 'd-1', text: big }));
-    await gate.send(adapter, PARENT_ID, notice({ id: 'd-2', text: 'Next' }));
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-2', text: report('Next') }),
+    );
 
     expect(adapter.sendMessageToSession).toHaveBeenCalledTimes(2);
     expect(flushNextTurn()).toBe(big);
-    expect(flushNextTurn()).toBe('Next');
+    expect(flushNextTurn()).toBe(report('Next'));
+  });
+
+  it('sends a plain-text notice as its own turn, so the joined reports around it stay readable', async () => {
+    const gate = new ParentNoticeGate();
+    const { adapter, flushNextTurn } = createFakeAdapter();
+    const plain = 'Ptah paused this lane: no activity for 20 minutes.';
+
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-1', text: report('One') }),
+    );
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-2', text: report('Two') }),
+    );
+    await gate.send(adapter, PARENT_ID, notice({ id: 'p-1', text: plain }));
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-3', text: report('Three') }),
+    );
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-4', text: report('Four') }),
+    );
+
+    expect(adapter.sendMessageToSession).toHaveBeenCalledTimes(3);
+    expect(
+      parseJoinedLaneNotices(flushNextTurn() ?? '')?.map((part) => part.body),
+    ).toEqual(['One', 'Two']);
+    expect(flushNextTurn()).toBe(plain);
+    expect(
+      parseJoinedLaneNotices(flushNextTurn() ?? '')?.map((part) => part.body),
+    ).toEqual(['Three', 'Four']);
+  });
+
+  it('keeps a plain-text notice out of a batch whose head is still being sent', async () => {
+    const gate = new ParentNoticeGate();
+    const { adapter, flushNextTurn } = createFakeAdapter();
+    const plain = 'Ptah asked this lane to hand off.';
+
+    await Promise.all([
+      gate.send(adapter, PARENT_ID, notice({ id: 'd-1', text: report('One') })),
+      gate.send(adapter, PARENT_ID, notice({ id: 'p-1', text: plain })),
+      gate.send(adapter, PARENT_ID, notice({ id: 'd-2', text: report('Two') })),
+    ]);
+
+    expect(adapter.sendMessageToSession).toHaveBeenCalledTimes(3);
+    expect(flushNextTurn()).toBe(report('One'));
+    expect(flushNextTurn()).toBe(plain);
+    expect(flushNextTurn()).toBe(report('Two'));
+  });
+
+  it.each(['queued', 'dropped', 'rejected'] as const)(
+    'settles the notices joined before a plain-text notice when the head is %s',
+    async (outcome) => {
+      const gate = new ParentNoticeGate();
+      const { adapter, queue, flushNextTurn } = createFakeAdapter();
+      const plain = 'Ptah asked this lane to hand off.';
+      let finishHead!: () => void;
+      adapter.sendMessageToSession.mockImplementationOnce(
+        (_id: unknown, content: string, opts?: AIMessageOptions) => {
+          if (outcome === 'queued') queue.push({ content, options: opts });
+          return new Promise<void>((resolve, reject) => {
+            finishHead = () =>
+              outcome === 'rejected'
+                ? reject(new Error('send failed'))
+                : resolve();
+          });
+        },
+      );
+
+      const sends = Promise.allSettled([
+        gate.send(
+          adapter,
+          PARENT_ID,
+          notice({ id: 'd-1', text: report('One') }),
+        ),
+        gate.send(
+          adapter,
+          PARENT_ID,
+          notice({ id: 'd-2', text: report('Two') }),
+        ),
+        gate.send(adapter, PARENT_ID, notice({ id: 'p-1', text: plain })),
+      ]);
+      expect(gate.hasOpenBatch(PARENT_ID)).toBe(false);
+      finishHead();
+
+      const failed = outcome === 'rejected' ? 'rejected' : 'fulfilled';
+      expect((await sends).map((result) => result.status)).toEqual([
+        failed,
+        failed,
+        'fulfilled',
+      ]);
+      const turns = [flushNextTurn(), flushNextTurn(), flushNextTurn()];
+      if (outcome === 'queued') {
+        expect(
+          parseJoinedLaneNotices(turns[0] ?? '')?.map((part) => part.body),
+        ).toEqual(['One', 'Two']);
+        expect(turns.slice(1)).toEqual([plain, undefined]);
+      } else if (outcome === 'dropped') {
+        expect(turns).toEqual([plain, report('Two'), undefined]);
+      } else {
+        expect(turns).toEqual([plain, undefined, undefined]);
+      }
+    },
+  );
+
+  it.each([
+    [
+      'an SDK subagent message',
+      '<agent-message from="a1">\nHi\n</agent-message>',
+    ],
+    [
+      'a cross-session message',
+      '<cross-session-message from="s1">\nHi\n</cross-session-message>',
+    ],
+    ['a report below a blank line', `\n${report('Hi')}`],
+    [
+      'a report that quotes a part boundary',
+      report(`${report('Quoted')}\n\n--- Notice 2 of 2: x ---\n${report('Q')}`),
+    ],
+  ])('sends %s as its own turn', async (_name, text) => {
+    const gate = new ParentNoticeGate();
+    const { adapter, flushNextTurn } = createFakeAdapter();
+
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-1', text: report('One') }),
+    );
+    await gate.send(adapter, PARENT_ID, notice({ id: 'd-2', text }));
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-3', text: report('Three') }),
+    );
+
+    expect(flushNextTurn()).toBe(report('One'));
+    expect(flushNextTurn()).toBe(text);
+    expect(flushNextTurn()).toBe(report('Three'));
+  });
+
+  it('gives a carried note to the next report, not to a plain-text notice', async () => {
+    const gate = new ParentNoticeGate();
+    const { adapter, flushNextTurn } = createFakeAdapter();
+    const takeQuietCarried = jest
+      .fn()
+      .mockReturnValueOnce([
+        { childSessionId: 'c2', childLabel: 'Child B', text: 'Still working.' },
+      ])
+      .mockReturnValue([]);
+    gate.setCarrySource({ takeQuietCarried });
+    const plain = 'Ptah paused this lane.';
+
+    await gate.send(adapter, PARENT_ID, notice({ id: 'p-1', text: plain }));
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-1', text: report('One') }),
+    );
+
+    expect(flushNextTurn()).toBe(plain);
+    const joined = flushNextTurn() ?? '';
+    expect(joined).toContain('Still working.');
+    expect(parseJoinedLaneNotices(joined)?.map((part) => part.body)).toEqual([
+      'One',
+    ]);
   });
 
   it('dedupes notices with the same id inside an open batch', async () => {
     const gate = new ParentNoticeGate();
     const { adapter, flushNextTurn } = createFakeAdapter();
 
-    await gate.send(adapter, PARENT_ID, notice({ id: 'dup-1', text: 'First' }));
-    await gate.send(adapter, PARENT_ID, notice({ id: 'dup-1', text: 'First' }));
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'dup-1', text: report('First') }),
+    );
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'dup-1', text: report('First') }),
+    );
 
     expect(adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
-    expect(flushNextTurn()).toBe('First');
+    expect(flushNextTurn()).toBe(report('First'));
   });
 
   it('uses joined format with a carried-note section at render time and isolates malformed items', async () => {
@@ -416,8 +626,12 @@ describe('ParentNoticeGate', () => {
     expect(parseJoinedLaneNotices(first)).toHaveLength(1);
     expect(takeQuietCarried).toHaveBeenCalledWith(PARENT_ID);
 
-    await gate.send(adapter, PARENT_ID, notice({ id: 'd-2', text: 'Next' }));
-    expect(flushNextTurn()).toBe('Next');
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-2', text: report('Next') }),
+    );
+    expect(flushNextTurn()).toBe(report('Next'));
   });
 
   it('parses two notices plus a carried-note section cleanly', async () => {
@@ -528,7 +742,11 @@ describe('ParentNoticeGate', () => {
     );
 
     await expect(
-      gate.send(adapter, PARENT_ID, notice({ id: 'd-fail', text: 'Trigger' })),
+      gate.send(
+        adapter,
+        PARENT_ID,
+        notice({ id: 'd-fail', text: report('Trigger') }),
+      ),
     ).rejects.toThrow('send rejected after render');
 
     expect(restoreQuietCarried).toHaveBeenCalledTimes(1);
@@ -539,7 +757,7 @@ describe('ParentNoticeGate', () => {
     await gate.send(
       adapter,
       PARENT_ID,
-      notice({ id: 'd-ok', text: 'Retry notice' }),
+      notice({ id: 'd-ok', text: report('Retry notice') }),
     );
     const delivered = flushNextTurn() ?? '';
     expect(delivered).toContain(
@@ -576,7 +794,11 @@ describe('ParentNoticeGate', () => {
 
     // Ensure `if (batch.rendered)` isn't taken before `isTurnQueued` runs;
     // hook was invoked inside `isTurnQueued` so `!queued` branch sees consumedCarry.
-    await gate.send(adapter, PARENT_ID, notice({ id: 'd-dead', text: 'Head' }));
+    await gate.send(
+      adapter,
+      PARENT_ID,
+      notice({ id: 'd-dead', text: report('Head') }),
+    );
 
     expect(restoreQuietCarried).toHaveBeenCalledTimes(1);
     expect(restoreQuietCarried).toHaveBeenCalledWith(PARENT_ID, carried);

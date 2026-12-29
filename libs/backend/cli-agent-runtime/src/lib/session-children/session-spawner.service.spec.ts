@@ -4766,21 +4766,6 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
         'Restored meanwhile',
       );
     });
-
-    it('refuses to close a child whose note was not handed over', async () => {
-      const h = makeHarness();
-      const child = await h.startChild();
-      h.registry.update(child.childSessionId, { quietCarry: 'Unread note' });
-      expect(
-        await h.spawner.close({
-          callerSessionId: PARENT,
-          childSessionId: child.childSessionId,
-        }),
-      ).toMatchObject({ ok: false, reason: 'held-completion' });
-      expect(h.registry.get(child.childSessionId)?.quietCarry).toBe(
-        'Unread note',
-      );
-    });
   });
 
   it('re-stores quiet carried notes via restoreQuietCarried so a failed render batch does not drop them', async () => {
@@ -7145,36 +7130,23 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
     });
   });
 
-  it('skips a finished child with an orphan quietCarry note until takeQuietCarried consumes it', async () => {
+  it('clears a finished child with a quiet note and hands the note over once', async () => {
     const h = makeHarness();
     const child = await h.startChild({ label: 'quiet-orphan' });
-    await h.spawner.stop({
-      callerSessionId: PARENT,
-      childSessionId: child.childSessionId,
-    });
-    h.registry.update(child.childSessionId, {
-      quietCarry: 'Orphan carry note',
-    });
+    const { childSessionId } = child;
+    await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    h.registry.update(childSessionId, { quietCarry: 'Orphan carry note' });
 
     expect(h.spawner.clearFinished({ callerSessionId: PARENT })).toEqual({
       ok: true,
-      cleared: [],
-      skipped: [
-        { childSessionId: child.childSessionId, reason: 'held-completion' },
-      ],
-    });
-    expect(h.spawner.takeQuietCarried(PARENT)).toEqual([
-      {
-        childSessionId: child.childSessionId,
-        childLabel: 'quiet-orphan',
-        text: 'Orphan carry note',
-      },
-    ]);
-    expect(h.spawner.clearFinished({ callerSessionId: PARENT })).toEqual({
-      ok: true,
-      cleared: [child.childSessionId],
+      cleared: [childSessionId],
       skipped: [],
     });
+    const handed = h.spawner.takeHeldCompletions(PARENT);
+    expect(handed).toHaveLength(1);
+    expect(handed[0].text).toContain('Orphan carry note');
+    expect(h.registry.get(childSessionId)).toBeUndefined();
+    expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([]);
   });
 });
 

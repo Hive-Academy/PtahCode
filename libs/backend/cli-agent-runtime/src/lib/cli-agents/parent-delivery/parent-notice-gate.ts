@@ -4,6 +4,7 @@ import {
   JOINED_NOTICE_HEADER_PREFIX,
   joinedNoticeHeader,
   joinedNoticePartHeader,
+  parseJoinedLaneNotices,
   type AIMessageOrigin,
   type IAgentAdapter,
   type SessionId,
@@ -65,6 +66,39 @@ interface OpenBatch {
   headPromise: Promise<void>;
 }
 
+/** Notices of each batch by its delivery hook, readable without rendering it. */
+const noticesByHook = new WeakMap<OpenBatch['hook'], readonly GateNotice[]>();
+
+/**
+ * The notices behind the delivery hook of a queued batch turn, or `undefined`
+ * for a hook that is not from this gate. Consumes no carried note.
+ */
+export function noticesOfBatchHook(
+  hook: () => string | undefined,
+): readonly Pick<GateNotice, 'label' | 'text'>[] | undefined {
+  return noticesByHook.get(hook);
+}
+
+function joinNotices(
+  parts: readonly { readonly label: string; readonly text: string }[],
+): string {
+  return `${joinedNoticeHeader(parts.length)}\n\n${parts
+    .map(
+      ({ label, text }, index) =>
+        `${joinedNoticePartHeader(index + 1, parts.length, label)}\n${text}`,
+    )
+    .join('\n\n')}`;
+}
+
+/**
+ * Whether the reader of a joined batch accepts this notice as a first, middle
+ * or last part. One part that it refuses makes the whole batch unreadable.
+ */
+function isJoinable({ label, text }: GateNotice): boolean {
+  const part = { label, text };
+  return parseJoinedLaneNotices(joinNotices([part, part])) !== null;
+}
+
 /**
  * Coalesces concurrent or busy-parent peer notices into a single queued turn
  * when the target session's adapter supports `renderAtDelivery` batching.
@@ -114,21 +148,30 @@ export class ParentNoticeGate {
     }
 
     const key = adapter.peerNoticeKey?.(target) ?? parentSessionId;
+    // A notice that cannot be a part of a joined batch, such as plain text (a
+    // budget or inactivity notice), is a turn of its own. No later notice joins
+    // a batch that is ahead of it.
+    const joinable = isJoinable(notice);
     const existing = this.batches.get(key);
     if (existing) {
       if (existing.state === 'sending') {
-        return this.appendToBatch(existing, notice);
-      }
-      if (existing.state === 'queued') {
+        if (joinable) return this.appendToBatch(existing, notice);
+        // The head send in flight still settles the callers that joined.
+        this.closeBatch(existing);
+      } else if (existing.state === 'queued') {
         const alive =
           adapter.isSessionActive(target) &&
           adapter.isTurnQueued?.(target, existing.hook) === true;
-        if (alive) {
+        if (alive && joinable) {
           return this.appendToBatch(existing, notice);
         }
-        this.restoreConsumedCarry(existing, parentSessionId);
+        if (!alive) this.restoreConsumedCarry(existing, parentSessionId);
         this.closeBatch(existing);
       }
+    }
+    if (!joinable) {
+      await this.sendDirect(adapter, target, notice);
+      return;
     }
 
     return this.openBatch(adapter, target, parentSessionId, key, notice);
@@ -196,6 +239,7 @@ export class ParentNoticeGate {
       },
       headPromise,
     };
+    noticesByHook.set(batch.hook, batch.items);
 
     if (batch.approxChars < JOINED_NOTICE_MAX_CHARS) {
       this.batches.set(key, batch);
@@ -338,12 +382,12 @@ export class ParentNoticeGate {
     const useJoined = batch.items.length > 1 || carriedLines.length > 0;
     const base = !useJoined
       ? this.renderItem(batch.items[0])
-      : `${joinedNoticeHeader(batch.items.length)}\n\n${batch.items
-          .map((item, idx) => {
-            const text = this.renderItem(item);
-            return `${joinedNoticePartHeader(idx + 1, batch.items.length, item.label)}\n${text}`;
-          })
-          .join('\n\n')}`;
+      : joinNotices(
+          batch.items.map((item) => ({
+            label: item.label,
+            text: this.renderItem(item),
+          })),
+        );
     if (carriedLines.length === 0) return base;
     return `${base}\n\n${JOINED_CARRIED_SECTION_HEADER}\n${carriedLines.join('\n')}`;
   }

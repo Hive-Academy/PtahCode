@@ -56,7 +56,11 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import type { IChildChatSessionHost } from './child-chat-session-host.port';
-import { SessionChildRegistry } from './session-child.registry';
+import {
+  hasUndeliveredQuietNote,
+  hasUndeliveredWakingCompletion,
+  SessionChildRegistry,
+} from './session-child.registry';
 import { bindAdoptedChildOwner } from './bind-adopted-child-owner';
 import type {
   ISessionSpawner,
@@ -1330,7 +1334,9 @@ export class SessionHandoffService
         .childrenOf(ownerIds)
         .filter(
           (child) =>
-            !child.terminalStatus || child.heldCompletion || child.quietCarry,
+            !child.terminalStatus ||
+            hasUndeliveredWakingCompletion(child) ||
+            hasUndeliveredQuietNote(child),
         )
         .map((child) => child.childSessionId),
     ];

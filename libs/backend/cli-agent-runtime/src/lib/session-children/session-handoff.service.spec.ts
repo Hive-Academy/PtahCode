@@ -12,7 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import type { IStateStorage, LiveChatSessionResolver } from '@ptah-extension/platform-core';
+import type {
+  IStateStorage,
+  LiveChatSessionResolver,
+} from '@ptah-extension/platform-core';
 import {
   SESSION_HANDOFF_START_FAILED_DETAIL,
   SESSION_HANDOFF_START_TIMEOUT_DETAIL,
@@ -83,7 +86,10 @@ function makeHarness(storage?: IStateStorage) {
     },
   );
   const records = new Map<string, FakeRecord>();
-  const readLiveWork = jest.fn<readonly string[] | undefined, [options?: { includeWakeups?: boolean }]>(() => []);
+  const readLiveWork = jest.fn<
+    readonly string[] | undefined,
+    [options?: { includeWakeups?: boolean }]
+  >(() => []);
   const addRecord = (record: FakeRecord) => {
     const live = Object.assign(record, {
       token: `query-${records.size}`,
@@ -104,14 +110,18 @@ function makeHarness(storage?: IStateStorage) {
     permissionLevel: 'yolo',
     currentModel: 'claude-sonnet-4-5',
   });
-  const endSession = jest.fn<Promise<void>, [string, string]>(async () => undefined);
+  const endSession = jest.fn<Promise<void>, [string, string]>(
+    async () => undefined,
+  );
   const lifecycle = {
     find: jest.fn((id: string) => records.get(id)),
     endSession,
-    endSessionIfTokenMatches: jest.fn(async (id: string, _token: string, cause: string) => {
-      await endSession(id, cause);
-      return true;
-    }),
+    endSessionIfTokenMatches: jest.fn(
+      async (id: string, _token: string, cause: string) => {
+        await endSession(id, cause);
+        return true;
+      },
+    ),
   };
   const turnState = { forceIdle: jest.fn() };
   const stopLogger = { error: jest.fn(), warn: jest.fn(), info: jest.fn() };
@@ -177,7 +187,10 @@ function makeHarness(storage?: IStateStorage) {
     get: jest.fn((id: string | undefined) => links.get(id)),
   };
   const agents = {
-    listTrackedAgents: jest.fn<Array<{ agentId: string; status: string; parentSessionId: string }>, []>(() => []),
+    listTrackedAgents: jest.fn<
+      Array<{ agentId: string; status: string; parentSessionId: string }>,
+      []
+    >(() => []),
     adoptLanes: jest.fn(
       (_from: readonly string[], _to: string): string[] => [],
     ),
@@ -297,7 +310,11 @@ function makeHarness(storage?: IStateStorage) {
     notifyResolved,
     notifyEnded: (sessionId: string) =>
       endListeners.forEach((cb) => cb({ sessionId })),
-    notifyEndedWith: (sessionId: string, cause: string, zeroOutwardEvents?: boolean) =>
+    notifyEndedWith: (
+      sessionId: string,
+      cause: string,
+      zeroOutwardEvents?: boolean,
+    ) =>
       endListeners.forEach((cb) =>
         cb({ sessionId, cause, zeroOutwardEvents } as { sessionId: string }),
       ),
@@ -412,8 +429,9 @@ function addLink(
 describe('SessionHandoffService', () => {
   it('returns unavailable when identity cannot be resolved', async () => {
     const h = makeHarness();
-    await expect(h.service.status({ tabId: CALLER, sessionId: '', workspaceRoot: root }))
-      .resolves.toEqual({ state: 'unavailable', successorSessionId: null });
+    await expect(
+      h.service.status({ tabId: CALLER, sessionId: '', workspaceRoot: root }),
+    ).resolves.toEqual({ state: 'unavailable', successorSessionId: null });
   });
   it('returns read-only status and hides mismatched identities', async () => {
     const h = makeHarness();
@@ -428,33 +446,47 @@ describe('SessionHandoffService', () => {
     });
     const query = { tabId: CALLER, sessionId: CALLER_SDK, workspaceRoot: root };
     await expect(h.service.status(query)).resolves.toEqual({
-      state: 'closePending', successorSessionId: 'sdk-successor',
+      state: 'closePending',
+      successorSessionId: 'sdk-successor',
     });
-    await expect(h.service.status({ ...query, sessionId: 'wrong' }))
-      .resolves.toEqual({ state: 'absent', successorSessionId: null });
+    await expect(
+      h.service.status({ ...query, sessionId: 'wrong' }),
+    ).resolves.toEqual({ state: 'absent', successorSessionId: null });
   });
 
   it('does not report absence for a known in-flight handoff with no persisted record', async () => {
     const h = makeHarness();
     h.service['inFlight'].set(CALLER, CALLER_NEW_TAB);
     h.service['inFlightSdkIds'].set(CALLER, CALLER_SDK);
-    await expect(h.service.status({ tabId: CALLER, sessionId: CALLER_SDK, workspaceRoot: root }))
-      .resolves.toEqual({ state: 'unavailable', successorSessionId: null });
+    await expect(
+      h.service.status({
+        tabId: CALLER,
+        sessionId: CALLER_SDK,
+        workspaceRoot: root,
+      }),
+    ).resolves.toEqual({ state: 'unavailable', successorSessionId: null });
   });
 
   it('logs a storage read failure and returns unavailable', async () => {
     const failure = new Error('storage read failed');
     const storage: IStateStorage = {
-      get: () => { throw failure; },
+      get: () => {
+        throw failure;
+      },
       update: jest.fn(async () => undefined),
       keys: () => [],
     };
     const h = makeHarness(storage);
-    await expect(h.service.status({
-      tabId: CALLER, sessionId: CALLER_SDK, workspaceRoot: root,
-    })).resolves.toEqual({ state: 'unavailable', successorSessionId: null });
+    await expect(
+      h.service.status({
+        tabId: CALLER,
+        sessionId: CALLER_SDK,
+        workspaceRoot: root,
+      }),
+    ).resolves.toEqual({ state: 'unavailable', successorSessionId: null });
     expect(h.stopLogger.error).toHaveBeenCalledWith(
-      expect.stringContaining('handoff status lookup failed'), failure,
+      expect.stringContaining('handoff status lookup failed'),
+      failure,
     );
     expect(storage.update).not.toHaveBeenCalled();
   });
@@ -595,7 +627,9 @@ describe('SessionHandoffService', () => {
       const closeSession = jest.fn().mockResolvedValue(undefined);
       const scope = h.containerWith(h.host);
       scope.register(
-        runtime === 'codex-app-server' ? SDK_TOKENS.CODEX_CHAT_ADAPTER : SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER,
+        runtime === 'codex-app-server'
+          ? SDK_TOKENS.CODEX_CHAT_ADAPTER
+          : SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER,
         { useValue: { closeSession } },
       );
       h.host.startHandoffSession.mockImplementationOnce(async (input) => {
@@ -605,18 +639,29 @@ describe('SessionHandoffService', () => {
       const service = h.build({
         container: scope,
         liveChatSessions: {
-          resolve: (id) => id === CALLER || id === CALLER_SDK
-            ? {
-                kind: 'resolved',
-                session: { runtime, sessionId: CALLER_SDK, tabId: CALLER, workspaceRoot: root, cwd: root },
-              }
-            : { kind: 'unresolved' },
+          resolve: (id) =>
+            id === CALLER || id === CALLER_SDK
+              ? {
+                  kind: 'resolved',
+                  session: {
+                    runtime,
+                    sessionId: CALLER_SDK,
+                    tabId: CALLER,
+                    workspaceRoot: root,
+                    cwd: root,
+                  },
+                }
+              : { kind: 'unresolved' },
         },
       });
       const started = await service.handoff(h.request());
       if (!started.ok) throw new Error('handoff should start');
       expect(h.host.startHandoffSession).toHaveBeenCalledWith(
-        expect.objectContaining({ expectedRuntime: runtime, workspaceRoot: root, cwd: root }),
+        expect.objectContaining({
+          expectedRuntime: runtime,
+          workspaceRoot: root,
+          cwd: root,
+        }),
       );
       service.onCallerTurnFlushed({ tabId: CALLER, sessionId: CALLER_SDK });
       expect(closeSession).not.toHaveBeenCalled();
@@ -625,9 +670,17 @@ describe('SessionHandoffService', () => {
         predecessorSessionId: CALLER,
         handoffPath,
       };
-      expect((await service.acknowledge({ ...acknowledgement, callerSessionId: CALLER_SDK })).status)
-        .toBe('refused');
-      expect((await service.acknowledge(acknowledgement)).status).toBe('closed');
+      expect(
+        (
+          await service.acknowledge({
+            ...acknowledgement,
+            callerSessionId: CALLER_SDK,
+          })
+        ).status,
+      ).toBe('refused');
+      expect((await service.acknowledge(acknowledgement)).status).toBe(
+        'closed',
+      );
       expect(closeSession).toHaveBeenCalledWith(CALLER_SDK);
       expect(h.lifecycle.endSession).not.toHaveBeenCalled();
     },
@@ -823,12 +876,16 @@ describe('SessionHandoffService', () => {
 
   it('retries a top-level successor one time after a watchdog stop (TASK_2026_2288 C)', async () => {
     const h = makeHarness();
-    const recoverAfterWatchdogStop = jest.fn(async () => ({ recovered: true as const }));
+    const recoverAfterWatchdogStop = jest.fn(async () => ({
+      recovered: true as const,
+    }));
     Object.assign(h.host, { recoverAfterWatchdogStop });
     const result = await h.service.handoff(h.request());
     if (!result.ok) throw new Error('handoff did not start');
     // The successor record exists once the start settled.
-    await expect(h.ackStore.findBySuccessor(result.tabId)).resolves.toBeDefined();
+    await expect(
+      h.ackStore.findBySuccessor(result.tabId),
+    ).resolves.toBeDefined();
 
     jest.useFakeTimers();
     try {
@@ -975,7 +1032,9 @@ describe('SessionHandoffService', () => {
           detail: 'no live child',
         }),
       };
-      await expect(h.build({ spawner }).handoff(h.request())).resolves.toMatchObject({
+      await expect(
+        h.build({ spawner }).handoff(h.request()),
+      ).resolves.toMatchObject({
         ok: false,
       });
       expect(h.host.startHandoffSession).not.toHaveBeenCalled();
@@ -1025,7 +1084,9 @@ describe('SessionHandoffService', () => {
           handoffPath,
         }),
       ).resolves.toMatchObject({ status: 'already-closed' });
-      expect(spawner.retireAcknowledgedPredecessor).toHaveBeenCalledWith(CALLER);
+      expect(spawner.retireAcknowledgedPredecessor).toHaveBeenCalledWith(
+        CALLER,
+      );
       expect(h.lifecycle.endSession).not.toHaveBeenCalled();
     });
     it('lets a successor retry while its late-start record is being written', async () => {
@@ -1680,6 +1741,9 @@ describe('SessionHandoffService', () => {
         },
       });
       h.links.markEnded('child-held', 'ended', 'done');
+      addLink(h.links, 'child-quiet');
+      h.links.update('child-quiet', { quietCarry: 'Late note' });
+      h.links.markEnded('child-quiet', 'ended', 'done');
       addLink(h.links, 'child-ended');
       h.links.markEnded('child-ended', 'ended', 'done');
       addLink(h.links, 'child-of-other', { parentSessionId: OTHER_PARENT });
@@ -1691,12 +1755,14 @@ describe('SessionHandoffService', () => {
         'child-by-tab',
         'child-by-sdk',
         'child-held',
+        'child-quiet',
         'child-ended',
       ]);
       for (const id of [
         'child-by-tab',
         'child-by-sdk',
         'child-held',
+        'child-quiet',
         'child-ended',
       ]) {
         const child = h.links.get(id);
@@ -1704,13 +1770,21 @@ describe('SessionHandoffService', () => {
         // The new session has no SDK id yet: readers follow its tab.
         expect(child && 'parentSdkSessionId' in child).toBe(false);
       }
+      // The successor collects the quiet note with its next tool call or notice.
+      expect(h.links.get('child-quiet')?.quietCarry).toBe('Late note');
       expect(h.links.get('child-of-other')?.parentSessionId).toBe(OTHER_PARENT);
       expect(
         h.links.childrenOf([CALLER, CALLER_SDK]).map((c) => c.childSessionId),
       ).toEqual([]);
       expect(
         h.links.childrenOf([result.tabId]).map((c) => c.childSessionId),
-      ).toEqual(['child-by-tab', 'child-by-sdk', 'child-held', 'child-ended']);
+      ).toEqual([
+        'child-by-tab',
+        'child-by-sdk',
+        'child-held',
+        'child-quiet',
+        'child-ended',
+      ]);
     });
 
     it('binds the successor SDK spelling to adopted children when it resolves', async () => {
@@ -1787,7 +1861,10 @@ describe('SessionHandoffService', () => {
     const SUCCESSOR_SDK = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
     const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-    async function acknowledgeAfterFlush(h: ReturnType<typeof makeHarness>, successorId: string) {
+    async function acknowledgeAfterFlush(
+      h: ReturnType<typeof makeHarness>,
+      successorId: string,
+    ) {
       h.service.onCallerTurnFlushed({ tabId: CALLER, sessionId: CALLER_SDK });
       return h.service.acknowledge({
         callerSessionId: successorId,
@@ -1803,7 +1880,8 @@ describe('SessionHandoffService', () => {
       const caller = h.records.get(CALLER);
       if (!caller) throw new Error('expected caller record');
       const record = Object.assign(caller, {
-        nativeTurnActive: true, abortController: new AbortController(),
+        nativeTurnActive: true,
+        abortController: new AbortController(),
       });
       const waiting = new Promise<string>((resolve) => {
         h.output.appendLine.mockImplementation((line) => {
@@ -1822,7 +1900,8 @@ describe('SessionHandoffService', () => {
         record.nativeTurnActive = false;
         record.abortController.signal.dispatchEvent(new Event('abort'));
         await expect(pending).resolves.toMatchObject({
-          status: 'retryable-failure', reason: expect.stringContaining('live-work'),
+          status: 'retryable-failure',
+          reason: expect.stringContaining('live-work'),
         });
         expect(h.lifecycle.endSessionIfTokenMatches).not.toHaveBeenCalled();
       } finally {
@@ -1832,40 +1911,63 @@ describe('SessionHandoffService', () => {
 
     it('admits the handoff and retires a predecessor with only a scheduled wake-up', async () => {
       const h = makeHarness();
-      h.readLiveWork.mockImplementation(options => options?.includeWakeups === false ? [] : ['wake-id']);
+      h.readLiveWork.mockImplementation((options) =>
+        options?.includeWakeups === false ? [] : ['wake-id'],
+      );
       const result = await h.service.handoff(h.request());
       if (!result.ok) throw new Error('wake-up should allow handoff');
-      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'closed' });
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({
+        status: 'closed',
+      });
     });
 
     it.each([
-      { work: ['sdk-agent-1'], detail: '1 subagents/tasks are still running (sdk-agent-1)' },
-      { work: undefined, detail: 'could not check whether subagents or tasks are still running' },
-    ])('refuses and can retry when admission work is $work', async ({ work, detail }) => {
-      const h = makeHarness();
-      h.readLiveWork.mockReturnValue(work);
-      const refused = await h.service.handoff(h.request());
-      expect(refused).toEqual({
-        ok: false,
-        refusal: 'live-work',
-        detail: expect.stringContaining(detail),
-      });
-      expect(refused).toMatchObject({ detail: expect.stringContaining(
-        'call ptah_session_handoff again. Nothing was closed.',
-      ) });
-      expect(h.host.startHandoffSession).not.toHaveBeenCalled();
-      expect(h.lifecycle.endSession).not.toHaveBeenCalled();
-      expect(h.closer.close).not.toHaveBeenCalled();
-      expect(await h.ackStore.findByPredecessor(CALLER)).toBeUndefined();
-      h.readLiveWork.mockReturnValue([]);
-      expect(await h.service.handoff(h.request())).toMatchObject({ ok: true });
-    });
+      {
+        work: ['sdk-agent-1'],
+        detail: '1 subagents/tasks are still running (sdk-agent-1)',
+      },
+      {
+        work: undefined,
+        detail: 'could not check whether subagents or tasks are still running',
+      },
+    ])(
+      'refuses and can retry when admission work is $work',
+      async ({ work, detail }) => {
+        const h = makeHarness();
+        h.readLiveWork.mockReturnValue(work);
+        const refused = await h.service.handoff(h.request());
+        expect(refused).toEqual({
+          ok: false,
+          refusal: 'live-work',
+          detail: expect.stringContaining(detail),
+        });
+        expect(refused).toMatchObject({
+          detail: expect.stringContaining(
+            'call ptah_session_handoff again. Nothing was closed.',
+          ),
+        });
+        expect(h.host.startHandoffSession).not.toHaveBeenCalled();
+        expect(h.lifecycle.endSession).not.toHaveBeenCalled();
+        expect(h.closer.close).not.toHaveBeenCalled();
+        expect(await h.ackStore.findByPredecessor(CALLER)).toBeUndefined();
+        h.readLiveWork.mockReturnValue([]);
+        expect(await h.service.handoff(h.request())).toMatchObject({
+          ok: true,
+        });
+      },
+    );
 
     it('retries adoption and waits for an unadopted lane to settle', async () => {
       const h = makeHarness();
-      const lane = { agentId: 'lane-live', status: 'starting', parentSessionId: CALLER_SDK };
+      const lane = {
+        agentId: 'lane-live',
+        status: 'starting',
+        parentSessionId: CALLER_SDK,
+      };
       h.agents.listTrackedAgents.mockReturnValue([lane]);
-      h.agents.adoptLanes.mockImplementation(() => { throw new Error('adoption failed'); });
+      h.agents.adoptLanes.mockImplementation(() => {
+        throw new Error('adoption failed');
+      });
       const result = await h.service.handoff(h.request());
       if (!result.ok) throw new Error('handoff should start');
       expect(result.adoptedLanes).toEqual([]);
@@ -1877,7 +1979,9 @@ describe('SessionHandoffService', () => {
       expect(h.lifecycle.endSession).not.toHaveBeenCalled();
       expect(h.closer.close).not.toHaveBeenCalled();
       lane.status = 'completed';
-      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'closed' });
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({
+        status: 'closed',
+      });
       expect(h.lifecycle.endSession).toHaveBeenCalledTimes(1);
     });
 
@@ -1890,10 +1994,15 @@ describe('SessionHandoffService', () => {
         h.readLiveWork.mockReturnValue(['late-sdk-task']);
       });
       expect(await h.service.handoff(h.request())).toMatchObject({
-        ok: false, refusal: 'live-work', detail: expect.stringContaining('late-sdk-task'),
+        ok: false,
+        refusal: 'live-work',
+        detail: expect.stringContaining('late-sdk-task'),
       });
       expect(h.host.startHandoffSession).not.toHaveBeenCalled();
-      expect(h.agents.settleLaneAdoption).toHaveBeenCalledWith(['provisional-lane'], 'reverted');
+      expect(h.agents.settleLaneAdoption).toHaveBeenCalledWith(
+        ['provisional-lane'],
+        'reverted',
+      );
       expect(await h.ackStore.findByPredecessor(CALLER)).toBeUndefined();
     });
 
@@ -1904,20 +2013,35 @@ describe('SessionHandoffService', () => {
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
       try {
         h.readLiveWork.mockReturnValue(['sdk-shell-1']);
-        expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'retryable-failure' });
-        expect(await h.service.status({ tabId: CALLER, sessionId: CALLER_SDK, workspaceRoot: root }))
-          .toMatchObject({ state: 'closePending', retirementDeferred: 'live-work', retirementWorkCount: 1 });
-        expect(h.lines).toContainEqual(expect.stringContaining(JSON.stringify({
-          event: 'retirement-deferred',
-          origin: 'handoff-ack',
-          sessionId: CALLER_SDK,
-          disposition: 'live-work',
-          predecessorTabId: CALLER,
-          predecessorSessionId: CALLER_SDK,
-          successorTabId: result.tabId,
-          reason: 'live-work',
-          workIds: ['sdk-shell-1'],
-        })));
+        expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({
+          status: 'retryable-failure',
+        });
+        expect(
+          await h.service.status({
+            tabId: CALLER,
+            sessionId: CALLER_SDK,
+            workspaceRoot: root,
+          }),
+        ).toMatchObject({
+          state: 'closePending',
+          retirementDeferred: 'live-work',
+          retirementWorkCount: 1,
+        });
+        expect(h.lines).toContainEqual(
+          expect.stringContaining(
+            JSON.stringify({
+              event: 'retirement-deferred',
+              origin: 'handoff-ack',
+              sessionId: CALLER_SDK,
+              disposition: 'live-work',
+              predecessorTabId: CALLER,
+              predecessorSessionId: CALLER_SDK,
+              successorTabId: result.tabId,
+              reason: 'live-work',
+              workIds: ['sdk-shell-1'],
+            }),
+          ),
+        );
         expect(h.lifecycle.endSession).not.toHaveBeenCalled();
         expect(h.closer.close).not.toHaveBeenCalled();
         const closed = new Promise<void>((resolveClose) => {
@@ -1931,7 +2055,9 @@ describe('SessionHandoffService', () => {
         await closed;
         expect(h.lifecycle.endSession).toHaveBeenCalledTimes(1);
         expect(h.closer.close).toHaveBeenCalledTimes(1);
-        expect(h.lines).toContainEqual(expect.stringContaining('"event":"retired"'));
+        expect(h.lines).toContainEqual(
+          expect.stringContaining('"event":"retired"'),
+        );
       } finally {
         jest.useRealTimers();
       }
@@ -1941,7 +2067,9 @@ describe('SessionHandoffService', () => {
       const h = makeHarness();
       const result = await h.service.handoff(h.request());
       if (!result.ok) throw new Error('handoff should start');
-      h.readLiveWork.mockImplementation(() => { throw new Error('unreadable'); });
+      h.readLiveWork.mockImplementation(() => {
+        throw new Error('unreadable');
+      });
       expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({
         status: 'retryable-failure',
         reason: expect.stringContaining('work-state-unknown'),
@@ -1950,7 +2078,9 @@ describe('SessionHandoffService', () => {
       if (!caller) throw new Error('caller should still be registered');
       h.addRecord({ ...caller });
       h.readLiveWork.mockReturnValue([]);
-      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'retryable-failure' });
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({
+        status: 'retryable-failure',
+      });
       expect(h.lifecycle.endSession).not.toHaveBeenCalled();
       expect(h.closer.close).not.toHaveBeenCalled();
     });
@@ -1959,14 +2089,23 @@ describe('SessionHandoffService', () => {
       const h = makeHarness();
       const result = await h.service.handoff(h.request());
       if (!result.ok) throw new Error('handoff should start');
-      const lane = { agentId: 'late-lane', status: 'starting', parentSessionId: CALLER };
+      const lane = {
+        agentId: 'late-lane',
+        status: 'starting',
+        parentSessionId: CALLER,
+      };
       h.agents.listTrackedAgents.mockReturnValue([lane]);
       h.agents.adoptLanes.mockImplementation((_from, successor) => {
         lane.parentSessionId = successor;
         return [lane.agentId];
       });
-      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'closed' });
-      expect(h.agents.settleLaneAdoption).toHaveBeenLastCalledWith(['late-lane'], 'kept');
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({
+        status: 'closed',
+      });
+      expect(h.agents.settleLaneAdoption).toHaveBeenLastCalledWith(
+        ['late-lane'],
+        'kept',
+      );
       expect(lane.parentSessionId).toBe(result.tabId);
       expect(h.lifecycle.endSession).toHaveBeenCalledTimes(1);
     });

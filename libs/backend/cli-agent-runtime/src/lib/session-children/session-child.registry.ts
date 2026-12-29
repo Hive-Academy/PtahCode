@@ -65,16 +65,41 @@ export interface SessionChildRecord extends Omit<
   /**
    * Text of quiet completions that the parent did not get yet. Like a held
    * completion it is undelivered: `takeHeldCompletions` or the next notice
-   * batch hands it over, and the child is not closed or cleared before that.
-   * Kept off the public snapshot.
+   * batch hands it over. Kept off the public snapshot.
    */
   readonly quietCarry?: string;
+  /**
+   * The child was closed or cleared while a quiet note was undelivered. The
+   * record stays only to carry that note (also to a handoff successor);
+   * `takeHeldCompletions` removes it. Kept off the public snapshot.
+   */
+  readonly clearWhenCollected?: true;
   /**
    * The SDK id was inferred from the worktree path, not from the child's own
    * session-id event. Report attribution does not trust it. Kept off the
    * public snapshot.
    */
   readonly sdkSessionIdInferred?: boolean;
+}
+
+type UndeliveredState = Pick<
+  SessionChildRecord,
+  'heldCompletion' | 'quietCarry'
+>;
+
+/**
+ * A completion that had to wake the parent and did not reach it. It counts as
+ * open work and refuses a close; a quiet note does neither.
+ */
+export function hasUndeliveredWakingCompletion(
+  child: Pick<UndeliveredState, 'heldCompletion'>,
+): boolean {
+  return !!child.heldCompletion && !child.heldCompletion.quiet;
+}
+
+/** A quiet note that the parent did not get yet. It must not be lost. */
+export function hasUndeliveredQuietNote(child: UndeliveredState): boolean {
+  return !!child.heldCompletion?.quiet || !!child.quietCarry;
 }
 
 /** Fields a caller may change. Identity, link and end state are not among them. */

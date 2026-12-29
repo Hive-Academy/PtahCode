@@ -163,6 +163,8 @@ import {
   type ChildWorktree,
 } from './child-worktree.provisioner';
 import {
+  hasUndeliveredQuietNote,
+  hasUndeliveredWakingCompletion,
   SessionChildRegistry,
   type SessionChildAttachRefusal,
   type SessionChildHeldCompletion,
@@ -3024,8 +3026,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         });
         continue;
       }
-      // An undelivered completion goes to the parent first (review M1).
-      if (child.heldCompletion || child.quietCarry) {
+      // An undelivered completion goes to the parent first (review M1). A quiet
+      // note does not wait: `clearEndedChild` keeps it for the next collection.
+      if (hasUndeliveredWakingCompletion(child)) {
         skipped.push({
           childSessionId: child.childSessionId,
           reason: 'held-completion',
@@ -3040,20 +3043,30 @@ export class SessionSpawnerService implements ISessionSpawner {
       (a, b) => (startOrder.get(a) ?? 0) - (startOrder.get(b) ?? 0),
     );
     const cleared: string[] = [];
-    let clearedStartup = false;
     for (const childSessionId of orderedToClear) {
-      const durable = this.startupRecords.has(childSessionId);
-      if (this.registry.removeEnded(childSessionId)) {
-        cleared.push(childSessionId);
-        clearedStartup ||= durable;
-      }
+      if (this.clearEndedChild(childSessionId)) cleared.push(childSessionId);
     }
-    if (clearedStartup)
-      this.startStore?.saveAfterClear([...this.startupRecords.values()]);
     this.log(
       `cleared ${cleared.length} finished child session(s) for ${caller} (skipped ${skipped.length})`,
     );
     return { ok: true, cleared, skipped };
+  }
+
+  /**
+   * Remove an ended child. A child with an undelivered quiet note counts as
+   * cleared too, but its record stays until the parent collected the note.
+   */
+  private clearEndedChild(childSessionId: string): boolean {
+    const child = this.registry.get(childSessionId);
+    if (child?.terminalStatus && hasUndeliveredQuietNote(child)) {
+      this.registry.update(childSessionId, { clearWhenCollected: true });
+      return true;
+    }
+    const durable = this.startupRecords.has(childSessionId);
+    const removed = this.registry.removeEnded(childSessionId);
+    if (removed && durable)
+      this.startStore?.saveAfterClear([...this.startupRecords.values()]);
+    return removed;
   }
 
   async clearFinishedAndCloseTabs(
@@ -3189,14 +3202,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.releaseResources(childSessionId);
         this.releaseBudget(childSessionId);
       },
-      removeEndedChild: (childSessionId) => {
-        const durable = this.startupRecords.has(childSessionId);
-        const removed = this.registry.removeEnded(childSessionId);
-        if (removed && durable) {
-          this.startStore?.saveAfterClear([...this.startupRecords.values()]);
-        }
-        return removed;
-      },
+      removeEndedChild: (childSessionId) =>
+        this.clearEndedChild(childSessionId),
       closeTabs: (targets) => this.closeClearedTabs(targets),
       watchTurnEnd: (childSessionId, sdkSessionId, onQuiet) => {
         const record = this.findRoot(childSessionId, sdkSessionId ?? undefined);
@@ -3266,7 +3273,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     const envelopes: SessionChildCompletionEnvelope[] = [];
     for (const child of this.registry.childrenOf(this.ownerIds(caller))) {
       const held = child.heldCompletion;
-      if (!held && !child.quietCarry) continue;
+      if (!held && !child.quietCarry) {
+        if (child.clearWhenCollected)
+          this.clearEndedChild(child.childSessionId);
+        continue;
+      }
       // A held envelope is built once, at signal time. The child may have
       // stopped since then; read that from the live record now, at hand-off
       // time, the same way `deliverSettle`'s `endState` closure does.
@@ -3298,6 +3309,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         `held completion of ${child.childSessionId} (turn ${envelope.turn}) handed to ${caller}` +
           (stopped ? ' (marked stale: child already stopped)' : ''),
       );
+      if (child.clearWhenCollected) this.clearEndedChild(child.childSessionId);
     }
     return envelopes;
   }
@@ -5318,6 +5330,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     delete snapshot['endCause'];
     delete snapshot['heldCompletion'];
     delete snapshot['quietCarry'];
+    delete snapshot['clearWhenCollected'];
     delete snapshot['sdkSessionIdInferred'];
     delete snapshot['phaseKind'];
     delete snapshot['phaseDisallowedTools'];

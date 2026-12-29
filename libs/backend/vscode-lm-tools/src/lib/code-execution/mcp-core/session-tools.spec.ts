@@ -1421,6 +1421,34 @@ describe('handleSessionToolCall', () => {
   });
 
   describe('held completions', () => {
+    it('names an uncollected quiet note as such in the status', async () => {
+      const heldCompletion = {
+        turn: 2,
+        verdict: 'delivered' as const,
+        heldSince: '2026-10-01T12:00:00.000Z',
+      };
+      const statusOf = async (child: SessionChildSnapshot) =>
+        (
+          await call(
+            'ptah_session_status',
+            {},
+            fakeSession({
+              status: jest
+                .fn()
+                .mockResolvedValue({ ok: true, children: [child] }),
+            }),
+          )
+        ).text;
+      expect(await statusOf({ ...CHILD, heldCompletion })).toContain(
+        '  held completion: turn 2',
+      );
+      expect(
+        await statusOf({
+          ...CHILD,
+          heldCompletion: { ...heldCompletion, quiet: true },
+        }),
+      ).toContain('  quiet completion note: turn 2');
+    });
     it('appends the held block to every tool, once', async () => {
       const args: Record<SessionToolName, unknown> = {
         ptah_session_start: { task: 't', branch: 'b' },
