@@ -1,10 +1,114 @@
-import { scanSpokenDirectives } from '@ptah-extension/shared';
+import {
+  isInsideFence,
+  scanSpokenDirectives,
+  type SpokenDirectiveMatch,
+} from '@ptah-extension/shared';
 
 export type SpokenTextKind = 'reply' | 'status';
 
+/** Text before a marker on its line that still lets it start the line. */
+const LINE_START_INDENT = /^[ ]{0,3}$/;
+const BACKTICK_RUN = /`+/g;
+const BLANK_LINE = /\n[ \t]*\r?\n/;
+
 /**
- * First `<!-- spoken -->` directive outside any fenced code block, or — only
- * when every directive in the text is fenced — the first fenced one. A decoy
+ * Inline code spans (start, end-exclusive) of `text` outside its fenced code
+ * blocks. A run of N backticks opens a span that the next run of exactly N
+ * closes, within one paragraph; a run with no partner is a literal.
+ */
+function inlineCodeSpans(text: string): Array<readonly [number, number]> {
+  if (!text.includes('`')) return [];
+  const runs = [...text.matchAll(BACKTICK_RUN)].filter(
+    (run) => !isInsideFence(text, run.index, run.index + run[0].length),
+  );
+  const spans: Array<readonly [number, number]> = [];
+  for (let i = 0; i < runs.length; i++) {
+    const open = runs[i];
+    const openEnd = open.index + open[0].length;
+    const close = runs.findIndex(
+      (run, j) =>
+        j > i &&
+        run[0].length === open[0].length &&
+        !BLANK_LINE.test(text.slice(openEnd, run.index)),
+    );
+    if (close < 0) continue;
+    spans.push([open.index, runs[close].index + runs[close][0].length]);
+    i = close;
+  }
+  return spans;
+}
+
+/**
+ * The authored `<!-- spoken: ... -->` blocks of a reply, in order: the one
+ * rule for what counts as a spoken block (TASK_2026_2687_edc7 follow-up). A
+ * marker is authored when its `<!--` starts a line at top level, after at most
+ * three spaces, or directly follows the closer of another authored block on
+ * that line with only spaces between. A marker inside a fenced code block, an
+ * inline code span or a blockquote (`> ` before it), or written after prose on
+ * its line, is a quote of the format, never a block. A quoted opener is
+ * masked and the text scanned again, so a quote with no closer of its own
+ * cannot swallow the authored block after it. With `allowUnboundedTail`, an
+ * authored opener still open at the end of a streamed reply is returned as an
+ * incomplete match; callers that speak a block keep only complete ones.
+ */
+export function authoredSpokenDirectives(
+  text: string,
+  { allowUnboundedTail }: { allowUnboundedTail: boolean },
+): SpokenDirectiveMatch[] {
+  if (!text.includes('<!--')) return [];
+  const spans = inlineCodeSpans(text);
+  let scanned = text;
+  for (;;) {
+    const matches = scanSpokenDirectives(scanned, { allowUnboundedTail });
+    const authored: SpokenDirectiveMatch[] = [];
+    let lastEnd = -1;
+    let quoted: SpokenDirectiveMatch | undefined;
+    for (const match of matches) {
+      if (match.fenced) continue;
+      const lineStart = text.lastIndexOf('\n', match.start - 1) + 1;
+      const atLineStart = LINE_START_INDENT.test(
+        text.slice(lineStart, match.start),
+      );
+      const chained =
+        lastEnd >= 0 && /^[ \t]*$/.test(text.slice(lastEnd, match.start));
+      const inCode = spans.some(
+        ([start, end]) => match.start >= start && match.start < end,
+      );
+      if ((atLineStart || chained) && !inCode) {
+        authored.push(match);
+        lastEnd = match.complete ? match.end : -1;
+      } else {
+        quoted = match;
+        break;
+      }
+    }
+    if (!quoted) return authored;
+    // Same length, so every offset still points into `text`.
+    scanned = `${scanned.slice(0, quoted.start)} ${scanned.slice(quoted.start + 1)}`;
+  }
+}
+
+/**
+ * The complete authored blocks of `text`, or, only when every spoken marker in
+ * it sits inside a fenced code block, its first complete fenced one when
+ * `fencedFallback` is set (the same blocks `stripSpokenBlock` hides).
+ */
+function selectSpokenDirectives(
+  text: string,
+  fencedFallback: boolean,
+): SpokenDirectiveMatch[] {
+  const authored = authoredSpokenDirectives(text, {
+    allowUnboundedTail: false,
+  }).filter((match) => match.complete);
+  if (authored.length || !fencedFallback) return authored;
+  const all = scanSpokenDirectives(text, { allowUnboundedTail: false });
+  if (all.some((match) => !match.fenced)) return [];
+  return all.filter((match) => match.complete).slice(0, 1);
+}
+
+/**
+ * First authored `<!-- spoken -->` block (see {@link authoredSpokenDirectives}),
+ * or — only when every directive in the text is fenced — the first fenced one. A decoy
  * directive inside a fence never wins over a real one outside it, but a
  * directive that is the only occurrence is still found even if fenced. An
  * opener inside a fence can never reach past the fence and consume the
@@ -16,16 +120,7 @@ export type SpokenTextKind = 'reply' | 'status';
  * example text in a fence can never reach TTS.
  */
 function firstSpokenComment(text: string): string | null {
-  let fallback: string | null = null;
-  for (const match of scanSpokenDirectives(text, {
-    allowUnboundedTail: false,
-  })) {
-    if (!match.complete) continue;
-    const captured = match.content.trim();
-    if (!match.fenced) return captured;
-    fallback ??= captured;
-  }
-  return fallback;
+  return selectSpokenDirectives(text, true)[0]?.content.trim() ?? null;
 }
 const SENTENCE_END = /[.!?؟۔…](?=\s|$)/gu;
 const HEADING = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/u;
@@ -286,24 +381,18 @@ export function toSpokenText(
  * Every authored `<!-- spoken -->` block of a reply, in order, each cleaned
  * like a single spoken reply (no code, paths or secrets). A reply that needs
  * tools carries an opening block before its first tool call and a closing
- * block with the result. Fenced decoys are ignored when a real block exists;
- * `fencedFallback: false` ignores them always, so a live stream never speaks a
- * quoted example. An unclosed block is never a block.
+ * block with the result. Only authored blocks count
+ * ({@link authoredSpokenDirectives}): a marker quoted in inline code, a
+ * blockquote or prose is never one. A fenced example is used only when it is
+ * the sole marker of the reply; `fencedFallback: false` ignores it always, so
+ * a live stream never speaks a quoted example. An unclosed block is never a
+ * block.
  */
 export function spokenBlocks(
   text: string,
   { fencedFallback = true }: { fencedFallback?: boolean } = {},
 ): string[] {
-  const complete = scanSpokenDirectives(text, {
-    allowUnboundedTail: false,
-  }).filter((match) => match.complete);
-  const unfenced = complete.filter((match) => !match.fenced);
-  const chosen = unfenced.length
-    ? unfenced
-    : fencedFallback
-      ? complete.slice(0, 1)
-      : [];
-  return chosen
+  return selectSpokenDirectives(text, fencedFallback)
     .map((match) => sanitize(removeNonProse(match.content.trim())))
     .filter((block) => block.length > 0);
 }

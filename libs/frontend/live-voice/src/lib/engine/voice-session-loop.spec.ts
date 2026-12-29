@@ -4732,7 +4732,27 @@ describe('VoiceSessionLoop', () => {
       await h.loop.start();
       const token = armUserTurn(h);
       h.loop.onTurnBoundary(
-        '<!-- spoken: Opening. --> x <!-- spoken: Result. -->',
+        '<!-- spoken: Opening. -->\nx\n<!-- spoken: Result. -->',
+        token,
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['Result.']);
+    });
+
+    it('never lets a quoted marker after the result replace it when nothing was heard early', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.onTurnBoundary(
+        [
+          '<!-- spoken: Opening. -->',
+          'x',
+          '<!-- spoken: Result. -->',
+          'Write `<!-- spoken: Inline. -->` or quote it:',
+          '> <!-- spoken: Quoted. -->',
+          'The format is <!-- spoken: Prose. --> here.',
+        ].join('\n'),
         token,
       );
       await flush();
@@ -4867,7 +4887,7 @@ describe('VoiceSessionLoop', () => {
       expect(h.loop['playback'].hasPending).toBe(false);
       h.loop.toggleOutputMute();
       h.loop.onTurnBoundary(
-        '<!-- spoken: I will check. --> x <!-- spoken: Done. -->',
+        '<!-- spoken: I will check. -->\nx\n<!-- spoken: Done. -->',
         token,
         true,
         ['I will check.'],
@@ -4897,7 +4917,7 @@ describe('VoiceSessionLoop', () => {
       const token = armUserTurn(h);
       h.loop.speakOpening('First.', token);
       h.loop.onTurnBoundary(
-        '<!-- spoken: First. --> x <!-- spoken: Second. -->',
+        '<!-- spoken: First. -->\nx\n<!-- spoken: Second. -->',
         token,
         true,
         ['First.'],
@@ -4931,7 +4951,7 @@ describe('VoiceSessionLoop', () => {
       await flush();
       h.loop.interruptSpeech();
       h.loop.onTurnBoundary(
-        '<!-- spoken: I will check. --> x <!-- spoken: Done. -->',
+        '<!-- spoken: I will check. -->\nx\n<!-- spoken: Done. -->',
         token,
         true,
         ['I will check.'],

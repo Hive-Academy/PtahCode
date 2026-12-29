@@ -1,6 +1,5 @@
 import type { StreamingState } from '@ptah-extension/chat-types';
-import { scanSpokenDirectives } from '@ptah-extension/shared';
-import { spokenBlocks } from '../engine/spoken-text';
+import { authoredSpokenDirectives, spokenBlocks } from '../engine/spoken-text';
 
 type MessageEvents = NonNullable<
   ReturnType<StreamingState['eventsByMessage']['get']>
@@ -17,8 +16,9 @@ export interface LiveOpenings {
  * first tool call, once that call has started. The work has begun, so the user
  * can hear what it is. A reply without tools gives none: it is spoken at the
  * turn end as before. A block still open (no closing marker) never counts, and
- * neither does a quoted example inside a code fence. Text of sub-agents is not
- * part of the reply.
+ * neither does a marker quoted in a code fence, inline code, a blockquote or
+ * prose ({@link authoredSpokenDirectives}). Text of sub-agents is not part of
+ * the reply.
  */
 export function liveOpenings(
   state: StreamingState | null | undefined,
@@ -62,10 +62,10 @@ function writtenText(events: MessageEvents): string {
  */
 function startedBlocks(events: MessageEvents): number {
   const written = writtenText(events);
-  // A marker that is open at the tail counts, one quoted in a code fence does not.
-  const open = scanSpokenDirectives(written, { allowUnboundedTail: true }).some(
-    (match) => !match.complete && !match.fenced,
-  )
+  // An authored marker open at the tail counts; a quoted one does not.
+  const open = authoredSpokenDirectives(written, {
+    allowUnboundedTail: true,
+  }).some((match) => !match.complete)
     ? 1
     : 0;
   return spokenBlocks(written, { fencedFallback: false }).length + open;
