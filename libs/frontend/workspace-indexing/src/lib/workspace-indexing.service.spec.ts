@@ -786,4 +786,113 @@ describe('WorkspaceIndexingService — running state, action messages, failed pu
     expect(service.progress()).toBeNull();
     expect(service.uiState().kind).toBe('indexed');
   });
+
+  it('drops the live progress of the previous workspace when another root loads', async () => {
+    routeRpc(baseStatus({ state: 'indexed' }));
+    await service.loadStatus('/ws-a');
+    service.handleMessage({
+      type: 'indexing:progress',
+      payload: progress({ percent: 40 }),
+    });
+    expect(service.uiState().kind).toBe('indexing');
+
+    await service.loadStatus('/ws-b');
+
+    expect(service.progress()).toBeNull();
+    expect(service.uiState().kind).toBe('indexed');
+  });
+
+  it('keeps the live progress when the same root loads again', async () => {
+    routeRpc(baseStatus({ state: 'indexed' }));
+    await service.loadStatus('/ws-a');
+    service.handleMessage({
+      type: 'indexing:progress',
+      payload: progress({ percent: 40 }),
+    });
+
+    await service.loadStatus('/ws-a/');
+
+    expect(service.progress()?.percent).toBe(40);
+    expect(service.uiState().kind).toBe('indexing');
+  });
+
+  describe('superseded status reads', () => {
+    /** Status reads stay pending until the test settles them by root. */
+    let settle: Map<string, (status: IndexingStatusWire) => void>;
+
+    beforeEach(() => {
+      settle = new Map();
+      rpcCall.mockImplementation(
+        (method: string, params: { workspaceRoot: string }) => {
+          if (method === 'indexing:getStatus') {
+            return new Promise((resolve) => {
+              settle.set(params.workspaceRoot, (status) =>
+                resolve(makeRpcResult(true, { status })),
+              );
+            });
+          }
+          return Promise.resolve(
+            makeRpcResult(true, { accepted: true, state: 'indexing' }),
+          );
+        },
+      );
+    });
+
+    it('a slow read of the previous workspace does not overwrite the newer one', async () => {
+      const readA = service.loadStatus('/ws-a');
+      const readB = service.loadStatus('/ws-b');
+
+      settle.get('/ws-b')?.(baseStatus({ state: 'indexed' }));
+      await expect(readB).resolves.toBe(true);
+      settle.get('/ws-a')?.(baseStatus({ state: 'paused' }));
+
+      await expect(readA).resolves.toBe(false);
+      expect(service.status()?.state).toBe('indexed');
+    });
+
+    it('a read that answers after the workspace closed writes nothing', async () => {
+      const read = service.loadStatus('/ws-a');
+      service.setWorkspaceAvailability(false);
+      settle.get('/ws-a')?.(baseStatus({ state: 'indexed' }));
+
+      await expect(read).resolves.toBe(false);
+      expect(service.status()).toBeNull();
+    });
+
+    it('a superseded read after a start is not reported as a failed status read', async () => {
+      const start = service.start('/ws-a');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const readB = service.loadStatus('/ws-b');
+      settle.get('/ws-a')?.(baseStatus({ state: 'indexing' }));
+      await start;
+      settle.get('/ws-b')?.(baseStatus({ state: 'indexed' }));
+      await readB;
+
+      expect(service.actionMessage()).toBeNull();
+    });
+
+    it('a superseded read after a failed push does not report the failure on the newer workspace', async () => {
+      const first = service.loadStatus('/ws-a');
+      settle.get('/ws-a')?.(baseStatus({ state: 'indexing' }));
+      await first;
+      service.handleMessage({
+        type: 'indexing:failed',
+        payload: {
+          workspaceRoot: '/ws-a',
+          workspaceFingerprint: 'fp',
+          failedAt: 5,
+          elapsedMs: 4,
+          origin: 'manual',
+        },
+      });
+      const readB = service.loadStatus('/ws-b');
+      settle.get('/ws-a')?.(baseStatus({ state: 'error' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      settle.get('/ws-b')?.(baseStatus({ state: 'indexed' }));
+      await readB;
+
+      expect(service.actionMessage()).toBeNull();
+      expect(service.uiState().kind).toBe('indexed');
+    });
+  });
 });

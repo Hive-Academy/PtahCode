@@ -83,6 +83,8 @@ export class MemoryStateService {
   private readonly _loadingMore = signal<boolean>(false);
   private readonly _total = signal<number>(0);
   private readonly _error = signal<string | null>(null);
+  /** Kept apart from `_error` so a stats load cannot clear a list or action error. */
+  private readonly _statsError = signal<string | null>(null);
   private readonly _rebuilding = signal<boolean>(false);
   private readonly _rebuildResult = signal<MemoryRebuildOutcome | null>(null);
   private readonly _rebuildError = signal<string | null>(null);
@@ -126,7 +128,8 @@ export class MemoryStateService {
       this._query().trim().length === 0 &&
       this._entries().length < this._total(),
   );
-  public readonly error = this._error.asReadonly();
+  /** List, search or action error; the stats error shows only without one. */
+  public readonly error = computed(() => this._error() ?? this._statsError());
   /** Purge status. It is here so that it stays when the Health view closes. */
   private readonly _purge = signal<MemoryPurgeStatus>({
     running: false,
@@ -143,7 +146,7 @@ export class MemoryStateService {
   public readonly rebuildResult = this._rebuildResult.asReadonly();
   /**
    * Fixed failure sentence of the last rebuild (or `null`). Kept apart from
-   * `error()`, which list and stats loads clear and rewrite.
+   * `error()`, which list loads and row actions clear and rewrite.
    */
   public readonly rebuildError = this._rebuildError.asReadonly();
   public readonly symbolQuery = this._symbolQuery.asReadonly();
@@ -255,7 +258,7 @@ export class MemoryStateService {
     const seq = ++this.entriesReqSeq;
     this._loadingMore.set(false);
     this._loading.set(true);
-    this._error.set(null);
+    this.clearErrors();
     const tier = this._tierFilter();
     const { workspaceRoot } = scoped;
     const context = JSON.stringify([workspaceRoot ?? null, tier]);
@@ -287,6 +290,12 @@ export class MemoryStateService {
     }
   }
 
+  /** A new list request or row action starts with no visible error. */
+  private clearErrors(): void {
+    this._error.set(null);
+    this._statsError.set(null);
+  }
+
   /** No scope can be resolved: drop the rows and each pending request. */
   private clearEntries(error: string): void {
     ++this.entriesReqSeq;
@@ -309,7 +318,7 @@ export class MemoryStateService {
     const seq = ++this.entriesReqSeq;
     const offset = this._entries().length;
     this._loadingMore.set(true);
-    this._error.set(null);
+    this.clearErrors();
     try {
       const tier = this._tierFilter();
       const { workspaceRoot } = scoped;
@@ -359,7 +368,7 @@ export class MemoryStateService {
     const seq = ++this.entriesReqSeq;
     this._loadingMore.set(false);
     this._loading.set(true);
-    this._error.set(null);
+    this.clearErrors();
     try {
       const result = await this.rpcService.search(
         trimmed,
@@ -381,7 +390,7 @@ export class MemoryStateService {
   }
 
   public async pin(id: string): Promise<boolean> {
-    this._error.set(null);
+    this.clearErrors();
     try {
       const res = await this.rpcService.pin(id);
       if (res.success) {
@@ -400,7 +409,7 @@ export class MemoryStateService {
   }
 
   public async unpin(id: string): Promise<boolean> {
-    this._error.set(null);
+    this.clearErrors();
     try {
       const res = await this.rpcService.unpin(id);
       if (res.success) {
@@ -419,7 +428,7 @@ export class MemoryStateService {
   }
 
   public async forget(id: string): Promise<boolean> {
-    this._error.set(null);
+    this.clearErrors();
     try {
       const res = await this.rpcService.forget(id);
       // The rows can be another result set by now: change the total only
@@ -465,7 +474,7 @@ export class MemoryStateService {
       this._stats.set(null);
       this._statsStatus.set('error');
       this.statsContext = null;
-      this._error.set(scoped.error);
+      this._statsError.set(scoped.error);
       return;
     }
     const seq = ++this.statsReqSeq;
@@ -476,7 +485,7 @@ export class MemoryStateService {
       this.statsContext = context;
     }
     this._statsStatus.set('loading');
-    this._error.set(null);
+    this._statsError.set(null);
     try {
       // `scope` must go with it: in `'all'` mode `scopedRoot` is null, and null
       // on its own means "global/unscoped rows only" to the backend, not "every
@@ -487,13 +496,13 @@ export class MemoryStateService {
       this._statsStatus.set('loaded');
       this.statsContext = context;
     } catch (err) {
-      // degradation-audit: reported - shown to the user through _error; stale
+      // degradation-audit: reported - shown to the user through _statsError; stale
       // counts are cleared and statsStatus is set to 'error'. A stale response is dropped.
       if (seq !== this.statsReqSeq) return;
       this._stats.set(null);
       this._statsStatus.set('error');
       this.statsContext = null;
-      this._error.set(failureMessage('stats', err));
+      this._statsError.set(failureMessage('stats', err));
     }
   }
 
@@ -520,6 +529,9 @@ export class MemoryStateService {
   public async loadSymbols(): Promise<void> {
     const scoped = this.resolveScopedWorkspaceRoot();
     if (!scoped.ok) {
+      // Drop the pending request; its `finally` no longer clears the flag.
+      ++this.symbolsReqSeq;
+      this._symbolLoading.set(false);
       this._symbolItems.set([]);
       this._symbolTotal.set(0);
       this._symbolError.set(scoped.error);

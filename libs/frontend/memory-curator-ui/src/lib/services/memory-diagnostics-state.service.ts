@@ -92,6 +92,10 @@ export class MemoryDiagnosticsStateService {
   private readonly _storage = signal<MemoryStorageHealthDto | null>(null);
   private readonly _loading = signal<boolean>(false);
   private readonly _error = signal<string | null>(null);
+  /** Only a failed load of the snapshot. `error` also holds action failures. */
+  private readonly _loadError = signal<string | null>(null);
+  /** Counts every `refresh()`; only the newest one may write its answer. */
+  private refreshSeq = 0;
   private readonly _lastManualRun = signal<ManualRunResult | null>(null);
   private readonly _curatorRunning = signal<boolean>(false);
 
@@ -102,6 +106,7 @@ export class MemoryDiagnosticsStateService {
   public readonly storage = this._storage.asReadonly();
   public readonly loading = this._loading.asReadonly();
   public readonly error = this._error.asReadonly();
+  public readonly loadError = this._loadError.asReadonly();
   /** Last manual run result; `refresh()` and the poll never clear it. */
   public readonly lastManualRun = this._lastManualRun.asReadonly();
   /**
@@ -208,11 +213,16 @@ export class MemoryDiagnosticsStateService {
   }
 
   public async refresh(): Promise<void> {
+    const seq = ++this.refreshSeq;
+    const isNewest = (): boolean => seq === this.refreshSeq;
     this._loading.set(true);
     this._error.set(null);
     try {
       const workspaceRoot = this.appState.workspaceInfo()?.path ?? null;
       const snapshot = await this.rpc.diagnostics(workspaceRoot);
+      // A reply that is not the newest (an older workspace or an older poll)
+      // must not overwrite the newer state, nor its loading and error flags.
+      if (!isNewest()) return;
       // A snapshot that lacks a required part is a failed read. The tab loads
       // it before the Health view exists, and the accordion would throw while
       // rendering a half-filled one.
@@ -228,10 +238,16 @@ export class MemoryDiagnosticsStateService {
       this._recentEvents.set(snapshot.recentEvents);
       this._dbHealth.set(snapshot.dbHealth);
       this._storage.set(snapshot.storage);
+      this._loadError.set(null);
     } catch {
-      this._error.set(DIAGNOSTICS_LOAD_FAILED_MESSAGE);
+      // degradation-audit: reported - both signals carry the fixed load
+      // message; a superseded refresh writes nothing.
+      if (isNewest()) {
+        this._error.set(DIAGNOSTICS_LOAD_FAILED_MESSAGE);
+        this._loadError.set(DIAGNOSTICS_LOAD_FAILED_MESSAGE);
+      }
     } finally {
-      this._loading.set(false);
+      if (isNewest()) this._loading.set(false);
     }
   }
 

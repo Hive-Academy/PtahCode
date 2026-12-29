@@ -312,6 +312,31 @@ describe('MemoryStateService — scopeFilter', () => {
       workspaceSignal.set({ path: 'D:/ws', name: 'ws', type: 'workspace' });
     }
   });
+
+  it('loadStats() keeps a list error that it does not own, whether stats succeed or fail', async () => {
+    listMock.mockRejectedValueOnce(new Error('list failed'));
+    await service.refresh();
+    expect(service.error()).toBe(memoryFailureMessage('list'));
+
+    await service.loadStats();
+    expect(service.statsStatus()).toBe('loaded');
+    expect(service.error()).toBe(memoryFailureMessage('list'));
+
+    statsMock.mockRejectedValueOnce(new Error('stats failed'));
+    await service.loadStats();
+    expect(service.statsStatus()).toBe('error');
+    expect(service.error()).toBe(memoryFailureMessage('list'));
+  });
+
+  it('loadStats() clears its own error when a later stats read succeeds', async () => {
+    statsMock.mockRejectedValueOnce(new Error('stats failed'));
+    await service.loadStats();
+    expect(service.error()).toBe(memoryFailureMessage('stats'));
+
+    await service.loadStats();
+    expect(service.statsStatus()).toBe('loaded');
+    expect(service.error()).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -602,6 +627,7 @@ describe('MemoryStateService — loadSymbols', () => {
   });
 
   beforeEach(() => {
+    workspaceSignal.set({ path: 'D:/ws', name: 'ws', type: 'workspace' });
     searchSymbolsMock = jest.fn().mockResolvedValue({
       items: [
         {
@@ -674,6 +700,37 @@ describe('MemoryStateService — loadSymbols', () => {
     expect(searchSymbolsMock.mock.calls[0][0].scope).toBe('all');
     expect(service.symbolError()).toBeNull();
   });
+
+  it.each(['resolves', 'rejects'] as const)(
+    'drops an in-flight reply that %s after the workspace closed',
+    async (outcome) => {
+      let settle: () => void = () => undefined;
+      searchSymbolsMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () =>
+              outcome === 'resolves'
+                ? resolve({ items: [{ id: 'stale' }], total: 1 })
+                : reject(new Error('late failure'));
+          }),
+      );
+      const slow = service.loadSymbols();
+      expect(service.symbolLoading()).toBe(true);
+
+      workspaceSignal.set(null);
+      await service.loadSymbols();
+      const noScopeError = service.symbolError();
+      expect(noScopeError).toContain('No workspace is open');
+      expect(service.symbolLoading()).toBe(false);
+
+      settle();
+      await slow;
+      expect(service.symbolItems()).toEqual([]);
+      expect(service.symbolTotal()).toBe(0);
+      expect(service.symbolError()).toBe(noScopeError);
+      expect(service.symbolLoading()).toBe(false);
+    },
+  );
 });
 
 describe('MemoryStateService — rebuildIndex', () => {
