@@ -27,6 +27,7 @@ const UPLOAD_STORE_TS = join(
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
 const OWNER_KEY = 'ptah.remote.pageOwner.v1';
+const OWNER_RELOAD_KEY = 'ptah.remote.pageOwnerReload.v1';
 const STATE_KEY = 'ptah.remote.webviewState.v1';
 const TOKEN =
   'ptr1.ABCDEFGHJKMN.dummy-token-secret-value-for-tests-only-0000000';
@@ -1576,6 +1577,185 @@ describe('upload helper (RT-06, PLAN 11)', () => {
   });
 });
 
+describe('owner claim lifecycle table', () => {
+  function leavePage(): void {
+    document.dispatchEvent(new Event('freeze'));
+    for (const cleanup of bridgeCleanups) cleanup();
+    bridgeCleanups = [];
+  }
+
+  it.each([false, true])(
+    'reload while host down preserves predecessor; newer owner=%s',
+    async (newerOwner) => {
+      load();
+      authOk();
+      const previous = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
+      leavePage();
+      jest.advanceTimersByTime(30_000);
+      const env = load();
+      env.fetch.mockRejectedValue(new Error('offline'));
+      lastSocket().serverClose(1006);
+      await flush();
+      if (newerOwner) {
+        localStorage.setItem(
+          OWNER_KEY,
+          JSON.stringify({ id: 'newer', at: Date.now() }),
+        );
+      }
+      jest.advanceTimersByTime(1000);
+      expect(FakeSocket.instances).toHaveLength(newerOwner ? 2 : 3);
+      if (newerOwner) {
+        expect(overlayTitle()).toBe('Opened on another tab or device');
+        expect(visibleAction()?.textContent).toBe('Retry');
+      } else {
+        expect(overlayTitle()).not.toBe('Opened on another tab or device');
+        authOk();
+        expect(
+          JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null').id,
+        ).not.toBe(previous.id);
+      }
+    },
+  );
+
+  it('idle owner for 11 minutes prevents a frozen second tab taking over', () => {
+    load();
+    authOk();
+    const firstTitle = document.getElementById('ptah-ro-title');
+    document.dispatchEvent(new Event('freeze'));
+    load();
+    authOk();
+    const owner = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
+    jest.advanceTimersByTime(660_000);
+    document.dispatchEvent(new Event('resume'));
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(firstTitle?.textContent).toBe('Opened on another tab or device');
+    const refreshed = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
+    expect(refreshed.id).toBe(owner.id);
+    expect(Date.now() - refreshed.at).toBeLessThan(60_000);
+  });
+
+  it.each([1009, 4400])(
+    'automatic reload %s refuses a newer owner and consumes its marker',
+    (code) => {
+      const env = load();
+      authOk();
+      lastSocket().serverClose(code);
+      localStorage.setItem(
+        OWNER_KEY,
+        JSON.stringify({ id: 'newer', at: Date.now() }),
+      );
+      jest.advanceTimersByTime(2000);
+      expect(env.location.reload).toHaveBeenCalledTimes(1);
+      leavePage();
+      load();
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(overlayTitle()).toBe('Opened on another tab or device');
+      expect(visibleAction()?.textContent).toBe('Retry');
+      leavePage();
+      load(); // The marker is one-shot: a new intentional load can take over.
+      expect(FakeSocket.instances).toHaveLength(2);
+    },
+  );
+
+  it('automatic reload with its own predecessor retries while the host is down', async () => {
+    const env = load();
+    authOk();
+    lastSocket().serverClose(1009);
+    jest.advanceTimersByTime(2000);
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+    leavePage();
+    const next = load();
+    next.fetch.mockRejectedValue(new Error('offline'));
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(3);
+    authOk();
+    expect(overlayOpen()).toBe(false);
+  });
+
+  it('closed owner permits Retry now or automatic reconnect on wake after expiry', () => {
+    load();
+    authOk();
+    document.dispatchEvent(new Event('freeze'));
+    localStorage.setItem(
+      OWNER_KEY,
+      JSON.stringify({ id: 'closed-page', at: Date.now() }),
+    );
+    document.dispatchEvent(new Event('resume'));
+    expect(visibleAction()?.textContent).toBe('Retry');
+    jest.advanceTimersByTime(600_001);
+    window.dispatchEvent(new Event('focus'));
+    expect(FakeSocket.instances).toHaveLength(2);
+    authOk();
+    lastSocket().serverClose(4411);
+    for (let i = 0; i < 3; i += 1) {
+      jest.advanceTimersByTime(60_000);
+      window.dispatchEvent(new Event('focus'));
+    }
+    expect(FakeSocket.instances).toHaveLength(2);
+    visibleAction()?.click();
+    expect(FakeSocket.instances).toHaveLength(3);
+    authOk();
+    expect(overlayOpen()).toBe(false);
+  });
+
+  it.each([false, true])(
+    'write-only storage failure requires neutral Retry after freeze; prior claim=%s',
+    (priorClaim) => {
+      if (priorClaim) {
+        localStorage.setItem(
+          OWNER_KEY,
+          JSON.stringify({ id: 'previous-load', at: Date.now() }),
+        );
+      }
+      const setItem = Storage.prototype.setItem;
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+        this: Storage,
+        key,
+        value,
+      ) {
+        if (key === OWNER_KEY)
+          throw new DOMException('full', 'QuotaExceededError');
+        setItem.call(this, key, value);
+      });
+      load();
+      authOk();
+      document.dispatchEvent(new Event('freeze'));
+      document.dispatchEvent(new Event('resume'));
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(overlayTitle()).toBe('Cannot open the live connection to Ptah');
+      visibleAction()?.click();
+      expect(FakeSocket.instances).toHaveLength(2);
+    },
+  );
+
+  it('a claim-only stop uses neutral Retry when ownership becomes unreadable', () => {
+    load();
+    authOk();
+    document.dispatchEvent(new Event('freeze'));
+    localStorage.setItem(
+      OWNER_KEY,
+      JSON.stringify({ id: 'other-page', at: Date.now() }),
+    );
+    document.dispatchEvent(new Event('resume'));
+    expect(overlayTitle()).toBe('Opened on another tab or device');
+    const getItem = Storage.prototype.getItem;
+    jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
+      this: Storage,
+      key,
+    ) {
+      if (key === OWNER_KEY) throw new DOMException('blocked', 'SecurityError');
+      return getItem.call(this, key);
+    });
+    document.dispatchEvent(new Event('resume'));
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(overlayTitle()).toBe('Cannot open the live connection to Ptah');
+    visibleAction()?.click();
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+});
+
 describe('wake probe (A1)', () => {
   const sentPings = (socket = lastSocket()) =>
     socket.sent
@@ -1668,10 +1848,9 @@ describe('wake probe (A1)', () => {
     const owner = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
     jest.advanceTimersByTime(600_001);
     lastSocket().receive({ type: 'activity' });
-    expect(JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null')).toEqual({
-      id: owner.id,
-      at: Date.now(),
-    });
+    const refreshed = JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
+    expect(refreshed.id).toBe(owner.id);
+    expect(Date.now() - refreshed.at).toBeLessThan(60_000);
   });
 
   it.each(['stale', 'malformed', 'missing-id', 'future'])(
@@ -1724,6 +1903,7 @@ describe('wake probe (A1)', () => {
       document.dispatchEvent(new Event('resume'));
       expect(FakeSocket.instances).toHaveLength(freeze ? 1 : 2);
       if (freeze) {
+        expect(overlayTitle()).toBe('Cannot open the live connection to Ptah');
         expect(visibleAction()?.textContent).toBe('Retry');
         visibleAction()?.click();
         expect(FakeSocket.instances).toHaveLength(2);
@@ -1768,6 +1948,7 @@ describe('wake probe (A1)', () => {
         OWNER_KEY,
         JSON.stringify({ id: 'foreign', at: Date.now() }),
       );
+      sessionStorage.setItem(OWNER_RELOAD_KEY, 'previous-page');
       if (route === 'close') lastSocket().serverClose(4401, 'revoked');
       else {
         env.fetch.mockImplementation(() =>
@@ -1778,6 +1959,7 @@ describe('wake probe (A1)', () => {
       }
       expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
       expect(localStorage.getItem(OWNER_KEY)).toBeNull();
+      expect(sessionStorage.getItem(OWNER_RELOAD_KEY)).toBeNull();
     },
   );
 

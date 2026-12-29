@@ -55,6 +55,7 @@
     state: 'ptah.remote.webviewState.v1',
   };
   const PAGE_OWNER_KEY = 'ptah.remote.pageOwner.v1';
+  const PAGE_OWNER_RELOAD_KEY = 'ptah.remote.pageOwnerReload.v1';
   const PROTOCOL_VERSION = 1;
   const FRAME_TYPES = {
     auth: 'auth',
@@ -188,11 +189,18 @@
   }
 
   function deleteToken() {
+    clearOwnerRefreshTimer();
+    predecessorPageOwnerId = null;
     try {
       window.localStorage.removeItem(STORAGE_KEYS.token);
       window.localStorage.removeItem(PAGE_OWNER_KEY);
     } catch {
       // Storage became unavailable: nothing to delete.
+    }
+    try {
+      window.sessionStorage.removeItem(PAGE_OWNER_RELOAD_KEY);
+    } catch {
+      // The reload marker is best effort, just like the origin-local claim.
     }
   }
 
@@ -404,6 +412,9 @@
   let ownerStorageUnavailable = false;
   let suspended = false;
   let ownerRefreshedAt = -Infinity;
+  let ownerRefreshTimer = null;
+  // Accepted only until this intentional attempt (or reload) authenticates.
+  let predecessorPageOwnerId = null;
   let countdownTimer = null;
   /** The ten-minute outage deadline across attempts (design 6.2, O4). */
   let outageTimer = null;
@@ -466,6 +477,13 @@
     }
   }
 
+  function clearOwnerRefreshTimer() {
+    if (ownerRefreshTimer !== null) {
+      clearInterval(ownerRefreshTimer);
+      ownerRefreshTimer = null;
+    }
+  }
+
   function refreshPageOwner(pong) {
     if (!authed || stopped || !socket || socket.readyState !== 1) return;
     if (!pong && Date.now() - ownerRefreshedAt < 60_000) return;
@@ -474,12 +492,15 @@
 
   function mayReconnectAutomatically() {
     const owner = readPageOwner();
-    if (
-      (owner.id && owner.id !== pageOwnerId) ||
-      (suspended && (!owner.ok || ownerStorageUnavailable))
-    ) {
-      stop('opened-elsewhere');
-      stoppedByOwner = !!owner.id;
+    const foreignOwner =
+      owner.id &&
+      owner.id !== pageOwnerId &&
+      owner.id !== predecessorPageOwnerId;
+    const ownershipUncertain =
+      suspended && (!owner.ok || ownerStorageUnavailable);
+    if (foreignOwner || ownershipUncertain) {
+      stop(ownershipUncertain ? 'cannot-open-live' : 'opened-elsewhere');
+      stoppedByOwner = !ownershipUncertain && !!foreignOwner;
       return false;
     }
     return true;
@@ -502,6 +523,7 @@
   }
 
   function goToPair(reason) {
+    clearOwnerRefreshTimer();
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
@@ -516,7 +538,17 @@
     window.location.replace(target);
   }
 
-  function reloadPage() {
+  function reloadPage(automatic) {
+    clearOwnerRefreshTimer();
+    if (automatic) {
+      try {
+        // A reload continues this page; it is not permission to displace a newer tab.
+        window.sessionStorage.setItem(PAGE_OWNER_RELOAD_KEY, pageOwnerId);
+      } catch {
+        stop('cannot-open-live');
+        return;
+      }
+    }
     if (reloadTimer !== null) {
       clearTimeout(reloadTimer);
       reloadTimer = null;
@@ -731,6 +763,10 @@
   function onAuthOk(frame) {
     authed = true;
     writePageOwner();
+    predecessorPageOwnerId = null;
+    clearOwnerRefreshTimer();
+    // Host protocol pings are invisible to JS; idle live owners still renew.
+    ownerRefreshTimer = setInterval(refreshPageOwner, 60_000);
     suspended = false;
     supportsPing =
       Array.isArray(frame.features) &&
@@ -739,7 +775,7 @@
     clearTimers();
     resetRetryState();
     if (modulesStarted && moduleLoadFailed) {
-      reloadPage();
+      reloadPage(true);
       return;
     }
     hideOverlay();
@@ -789,7 +825,9 @@
 
   function connect(intentional) {
     if (stopped) return;
-    if (!intentional && !mayReconnectAutomatically()) return;
+    if (intentional) predecessorPageOwnerId = readPageOwner().id;
+    else if (!mayReconnectAutomatically()) return;
+    clearOwnerRefreshTimer();
     const token = readToken();
     if (!token) {
       goToPair(null);
@@ -864,6 +902,7 @@
   }
 
   function onClose(code, reason, token, wasAuthed) {
+    clearOwnerRefreshTimer();
     authed = false;
     supportsPing = false;
     clearProbeState();
@@ -880,7 +919,7 @@
           !readTabFlag(RELOAD_FLAGS.protocol) &&
           setTabFlag(RELOAD_FLAGS.protocol)
         ) {
-          reloadPage();
+          reloadPage(true);
         } else {
           stop('protocol-error');
         }
@@ -894,7 +933,7 @@
           showOverlay('message-too-large', null, 'Reloading...', true);
           reloadTimer = setTimeout(function () {
             reloadTimer = null;
-            reloadPage();
+            reloadPage(true);
           }, TOO_BIG_RELOAD_DELAY_MS);
         } else {
           stop('message-too-large');
@@ -932,6 +971,7 @@
   }
 
   function stop(stateId) {
+    clearOwnerRefreshTimer();
     stopped = true;
     stoppedByOwner = false;
     stoppedByOutage = false;
@@ -980,6 +1020,7 @@
     clearProbeState();
     cancelSessionCheck();
     const ws = socket;
+    clearOwnerRefreshTimer();
     socket = null;
     authed = false;
     supportsPing = false;
@@ -1202,8 +1243,11 @@
       const owner = readPageOwner();
       // Only an expired/absent claim can release this local stop. A server 4411
       // and uncertain storage after suspension still require explicit Retry.
-      if (!owner.ok || owner.id || (suspended && ownerStorageUnavailable))
+      if (!owner.ok || (suspended && ownerStorageUnavailable)) {
+        stop('cannot-open-live');
         return;
+      }
+      if (owner.id) return;
       stopped = false;
       stoppedByOwner = false;
     }
@@ -1320,6 +1364,7 @@
     const now = Date.now();
     const inCooldown = now < fastReconnectCooldownUntil;
     lastProbe = null;
+    clearOwnerRefreshTimer();
     socket = null;
     authed = false;
     supportsPing = false;
@@ -1423,6 +1468,7 @@
     clearTimers(true);
     clearOutageTimer();
     const ws = socket;
+    clearOwnerRefreshTimer();
     socket = null;
     authed = false;
     supportsPing = false;
@@ -1623,7 +1669,20 @@
     window.addEventListener('online', onWake);
     window.addEventListener('focus', onWake);
     showOverlay('connecting');
-    connect(true);
+    let predecessor;
+    try {
+      predecessor = window.sessionStorage.getItem(PAGE_OWNER_RELOAD_KEY);
+      window.sessionStorage.removeItem(PAGE_OWNER_RELOAD_KEY);
+    } catch {
+      stop('cannot-open-live');
+      return;
+    }
+    if (predecessor !== null) {
+      predecessorPageOwnerId = predecessor;
+      connect();
+    } else {
+      connect(true);
+    }
   }
 
   if (document.body) {
