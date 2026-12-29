@@ -1,5 +1,4 @@
 import {
-  isInsideFence,
   scanSpokenDirectives,
   type SpokenDirectiveMatch,
 } from '@ptah-extension/shared';
@@ -9,32 +8,132 @@ export type SpokenTextKind = 'reply' | 'status';
 /** Text before a marker on its line that still lets it start the line. */
 const LINE_START_INDENT = /^[ ]{0,3}$/;
 const BACKTICK_RUN = /`+/g;
-const BLANK_LINE = /\n[ \t]*\r?\n/;
+/** A line that ends the paragraph before it: blank, or an HTML comment. */
+const PARAGRAPH_BREAK = /^(?:[ \t]*\r?$|[ ]{0,3}<!--)/;
+// Same container prefix and fence line as `fenceSpans` in
+// libs/shared/src/lib/utils/markdown-fence.ts, which the shared package does
+// not export (only `isInsideFence`, which scans the whole text per call).
+const CONTAINER_PREFIX = /^(?:[ ]{0,3}>[ \t]?)*/;
+const FENCE_LINE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
+
+type Span = readonly [number, number];
+
+/**
+ * One pass over the lines of `text`: its fenced code blocks (start,
+ * end-exclusive), by the same rules as the shared `fenceSpans`, and the start
+ * of every line that ends a paragraph, fence edges included.
+ */
+function blockStructure(text: string): {
+  fences: Span[];
+  breaks: number[];
+} {
+  const fences: Span[] = [];
+  const breaks: number[] = [];
+  let open: {
+    char: string;
+    length: number;
+    start: number;
+    prefix: string;
+  } | null = null;
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const lineEnd = offset + line.length;
+    const raw = line.endsWith('\r') ? line.slice(0, -1) : line;
+    const prefix = CONTAINER_PREFIX.exec(raw)?.[0] ?? '';
+    const match = FENCE_LINE.exec(raw.slice(prefix.length));
+    if (open) {
+      if (
+        match &&
+        prefix === open.prefix &&
+        match[1][0] === open.char &&
+        match[1].length >= open.length &&
+        match[2] === ''
+      ) {
+        fences.push([open.start, lineEnd]);
+        breaks.push(lineEnd);
+        open = null;
+      }
+    } else if (match && !(match[1][0] === '`' && match[2].includes('`'))) {
+      open = {
+        char: match[1][0],
+        length: match[1].length,
+        start: offset,
+        prefix,
+      };
+      breaks.push(offset);
+    } else if (PARAGRAPH_BREAK.test(raw)) {
+      breaks.push(offset);
+    }
+    offset = lineEnd + 1;
+  }
+  if (open) fences.push([open.start, text.length]);
+  return { fences, breaks };
+}
+
+/** True when `at` falls in one of the sorted, disjoint `spans`. */
+function inSpans(spans: readonly Span[], at: number): boolean {
+  let low = 0;
+  let high = spans.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const [start, end] = spans[mid];
+    if (at < start) high = mid - 1;
+    else if (at >= end) low = mid + 1;
+    else return true;
+  }
+  return false;
+}
 
 /**
  * Inline code spans (start, end-exclusive) of `text` outside its fenced code
- * blocks. A run of N backticks opens a span that the next run of exactly N
- * closes, within one paragraph; a run with no partner is a literal.
+ * blocks, in order. A run of N backticks opens a span that the next run of
+ * exactly N closes within one paragraph; a run with no partner is a literal.
+ * A paragraph ends at a blank line, a fence edge and a line that starts with
+ * `<!--`, so a stray backtick never pairs with one inside a spoken block on a
+ * later line. Linear in the length of `text`.
  */
-function inlineCodeSpans(text: string): Array<readonly [number, number]> {
+function inlineCodeSpans(text: string): Span[] {
   if (!text.includes('`')) return [];
-  const runs = [...text.matchAll(BACKTICK_RUN)].filter(
-    (run) => !isInsideFence(text, run.index, run.index + run[0].length),
-  );
-  const spans: Array<readonly [number, number]> = [];
-  for (let i = 0; i < runs.length; i++) {
-    const open = runs[i];
-    const openEnd = open.index + open[0].length;
-    const close = runs.findIndex(
-      (run, j) =>
-        j > i &&
-        run[0].length === open[0].length &&
-        !BLANK_LINE.test(text.slice(openEnd, run.index)),
-    );
-    if (close < 0) continue;
-    spans.push([open.index, runs[close].index + runs[close][0].length]);
-    i = close;
+  const { fences, breaks } = blockStructure(text);
+  // Runs of one paragraph, grouped by run length so each open finds its
+  // partner without rescanning the runs between them.
+  const spans: Span[] = [];
+  let paragraph: Array<{ start: number; end: number }> = [];
+  const closeParagraph = (): void => {
+    const byLength = new Map<number, number[]>();
+    paragraph.forEach((run, index) => {
+      const length = run.end - run.start;
+      const list = byLength.get(length);
+      if (list) list.push(index);
+      else byLength.set(length, [index]);
+    });
+    const cursor = new Map<number, number>();
+    for (let i = 0; i < paragraph.length; i++) {
+      const length = paragraph[i].end - paragraph[i].start;
+      const list = byLength.get(length) ?? [];
+      let next = cursor.get(length) ?? 0;
+      while (next < list.length && list[next] <= i) next++;
+      cursor.set(length, next);
+      if (next >= list.length) continue;
+      const close = list[next];
+      spans.push([paragraph[i].start, paragraph[close].end]);
+      i = close;
+    }
+    paragraph = [];
+  };
+  let nextBreak = 0;
+  for (const run of text.matchAll(BACKTICK_RUN)) {
+    const start = run.index;
+    if (inSpans(fences, start)) continue;
+    let crossed = false;
+    while (nextBreak < breaks.length && breaks[nextBreak] <= start) {
+      nextBreak++;
+      crossed = true;
+    }
+    if (crossed) closeParagraph();
+    paragraph.push({ start, end: start + run[0].length });
   }
+  closeParagraph();
   return spans;
 }
 
@@ -71,9 +170,7 @@ export function authoredSpokenDirectives(
       );
       const chained =
         lastEnd >= 0 && /^[ \t]*$/.test(text.slice(lastEnd, match.start));
-      const inCode = spans.some(
-        ([start, end]) => match.start >= start && match.start < end,
-      );
+      const inCode = inSpans(spans, match.start);
       if ((atLineStart || chained) && !inCode) {
         authored.push(match);
         lastEnd = match.complete ? match.end : -1;

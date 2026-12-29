@@ -491,10 +491,15 @@ describe('authored spoken blocks only (a quoted marker is never a block)', () =>
     expect(toSpokenText(reply)).toBe('The real answer.');
   });
 
-  it('ignores a marker inside an inline code span that crosses a line', () => {
+  it('never lets an inline code span cross a line that starts with a comment', () => {
+    // A line-start HTML comment ends the paragraph in Markdown, so the
+    // backtick before it is a literal and the block on that line is authored.
     expect(
-      spokenBlocks('See `the\n<!-- spoken: Quoted. -->` format.\n\nDone.'),
-    ).toEqual([]);
+      spokenBlocks('See `the\n<!-- spoken: Spoken. -->` format.\n\nDone.'),
+    ).toEqual(['Spoken.']);
+    expect(spokenBlocks('See `the\nformat <!-- spoken: Quoted. -->`.')).toEqual(
+      [],
+    );
   });
 
   it('accepts an indented block and blocks chained on one line', () => {
@@ -522,5 +527,45 @@ describe('authored spoken blocks only (a quoted marker is never a block)', () =>
         allowUnboundedTail: true,
       }),
     ).toEqual([]);
+  });
+});
+
+describe('authored spoken blocks in a long code-heavy reply', () => {
+  it('finds the closing block of a 150 KB reply with many inline code spans quickly', () => {
+    const lines: string[] = [];
+    for (let i = 0; lines.join('\n').length < 150_000; i++) {
+      lines.push(
+        `Step ${i}: call \`run(${i})\` then check \`result.ok\` and move on.`,
+      );
+      if (i % 40 === 0) lines.push('```ts', `const step = ${i};`, '```');
+      if (i % 100 === 0) lines.push('Press the ` key to continue.');
+    }
+    const reply = `${lines.join('\n')}\n\n<!-- spoken: All checks passed. -->`;
+    expect(reply.length).toBeGreaterThan(150_000);
+    const started = performance.now();
+    const blocks = spokenBlocks(reply);
+    const elapsed = performance.now() - started;
+    console.info(
+      `authored blocks of ${reply.length} chars: ${elapsed.toFixed(1)} ms`,
+    );
+    expect(blocks).toEqual(['All checks passed.']);
+    // Loose so a slow runner passes; the quadratic version took seconds.
+    expect(elapsed).toBeLessThan(200);
+  });
+});
+
+describe('a stray backtick before an authored block', () => {
+  it('never pairs with a backtick inside the block on the next line', () => {
+    const reply = 'Press the ` key.\n<!-- spoken: Run `npm test`. -->';
+    expect(spokenBlocks(reply)).toEqual(['Run.']);
+    expect(replyExcerpt(reply)).toBe('Run.');
+  });
+
+  it('still treats a comment inside a code span on one line as a quote', () => {
+    const reply = 'Press the `<!-- spoken: Run tests. -->` key.\n\nDone.';
+    expect(spokenBlocks(reply)).toEqual([]);
+    expect(
+      spokenBlocks('Intro.\n<!-- spoken: Real. --> `<!-- spoken: Quoted. -->`'),
+    ).toEqual(['Real.']);
   });
 });
