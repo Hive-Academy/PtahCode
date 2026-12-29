@@ -742,6 +742,11 @@ export {
   type SurfaceRequestKind,
   type SurfaceRoute,
   type SurfaceRouteOptions,
+  VISUAL_REPORTS_FORM_TABLE,
+  VISUAL_REPORTS_TEXT,
+  VISUAL_REPORTS_TEXT_CODEX,
+  visualReportsActive,
+  type VisualReportsGateSession,
 } from './lib/prompt-harness';
 export { PluginLoaderService } from './lib/helpers';
 export {

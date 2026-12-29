@@ -186,7 +186,10 @@ function makeHarness(opts: { busy?: boolean } = {}) {
         .fn()
         .mockResolvedValue(undefined),
     } as never,
-    { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
+    {
+      resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
+    } as never,
     new SessionMcpStatusRegistry(),
     { register: () => () => undefined } as never,
     { register: () => () => undefined } as never,

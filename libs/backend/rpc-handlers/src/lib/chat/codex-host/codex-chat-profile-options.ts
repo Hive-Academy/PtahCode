@@ -13,6 +13,9 @@ const supportedKeys = [
   'effort',
   'systemPrompt',
   'ptahUiFence',
+  // The "Visual reports" switch, gated with the hint (codex-chat-host-ports.ts).
+  'answerAudience',
+  'visualReports',
   'enhancedPromptsContent',
   'outputStyleBody',
   'files',

@@ -40,3 +40,18 @@ export const OUTPUT_STYLE_SELECTED_NAME_DEF = defineSetting({
   default: '',
   sinceVersion: 1,
 });
+
+/**
+ * The "Visual reports" switch (TASK_2026_2652). Global on purpose: it is a
+ * preference for how answers look, so one value applies in every workspace.
+ * The "never both" check still reads the per-workspace style selection above.
+ * Default `false`: a missing or corrupt value adds no switch text.
+ */
+export const OUTPUT_STYLE_VISUAL_REPORTS_DEF = defineSetting({
+  key: 'outputStyle.visualReports',
+  scope: 'global',
+  sensitivity: 'plain',
+  schema: z.boolean(),
+  default: false,
+  sinceVersion: 2,
+});

@@ -11,6 +11,8 @@ import {
   CodexChatAdapterError,
   PTAH_MCP_PORT,
   PTAH_UI_HINT_CODEX,
+  VISUAL_REPORTS_TEXT_CODEX,
+  visualReportsActive,
 } from '@ptah-extension/agent-sdk';
 import type {
   CodexChatAdapterPorts,
@@ -80,15 +82,26 @@ export interface CodexChatHostPortsDeps
   usageRefForHome?(home: string): Promise<string | undefined>;
   /** A billing read alone cannot authorize a native dispatch. */
   readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome' | 'admit'>;
-  readonly nativeKeys?: Pick<NativeApiKeyAccess, 'revision' | 'forCodexApiLaunch' | 'isLaunchCredentialCurrent'>;
-  readonly selectionSnapshot?: Pick<CodexSelectionSnapshotPort, 'selectForOpen'>;
+  readonly nativeKeys?: Pick<
+    NativeApiKeyAccess,
+    'revision' | 'forCodexApiLaunch' | 'isLaunchCredentialCurrent'
+  >;
+  readonly selectionSnapshot?: Pick<
+    CodexSelectionSnapshotPort,
+    'selectForOpen'
+  >;
   /**
    * Names the owner an API-key home bills, so its usage reaches the spend
    * ledger (issue #1583). Absent: API-key usage is recorded without an owner,
    * which the ledger ignores, as before.
    */
   readonly codexOwner?: Pick<ProviderOwnerResolver, 'ownerForCodexHome'> &
-    Partial<Pick<ProviderOwnerResolver, 'ownerForCodexApiHome' | 'codexApiSpendOwnerKey'>>;
+    Partial<
+      Pick<
+        ProviderOwnerResolver,
+        'ownerForCodexApiHome' | 'codexApiSpendOwnerKey'
+      >
+    >;
   broadcaster: Pick<ChatStreamBroadcaster, 'streamEventsToWebview'>;
   tabId(sessionId: SessionId): string;
   mcpCredentials?: IMcpCallerCredentials;
@@ -243,9 +256,14 @@ export async function resolveBillingMode(
 ): Promise<'api-key' | 'subscription' | 'unknown'> {
   try {
     if (context?.identity?.providerId === 'codex-api') {
-      if (context.identity.normalizedHome !== home || context.identity.apiTransport !== 'env-key')
+      if (
+        context.identity.normalizedHome !== home ||
+        context.identity.apiTransport !== 'env-key'
+      )
         return 'unknown';
-      return await context.readBillingMode?.() === 'api-key' ? 'api-key' : 'unknown';
+      return (await context.readBillingMode?.()) === 'api-key'
+        ? 'api-key'
+        : 'unknown';
     }
     if (context?.readBillingMode) return await context.readBillingMode();
     return (await auth?.forHome(home).getBillingMode()) ?? 'unknown';
@@ -269,13 +287,20 @@ export function resolveCodexBillingOwner(
   billingMode: 'api-key' | 'subscription' | 'unknown',
   owners: CodexChatHostPortsDeps['codexOwner'],
   logger: Pick<CodexChatHostPortsDeps['logger'], 'warn'>,
-): { owner?: ReturnType<ProviderOwnerResolver['ownerForCodexHome']>; ownerKey?: string } {
+): {
+  owner?: ReturnType<ProviderOwnerResolver['ownerForCodexHome']>;
+  ownerKey?: string;
+} {
   if (!owners) return {};
   try {
     if (providerId === 'openai-codex' && billingMode === 'subscription')
       return { owner: owners.ownerForCodexHome(home) };
-    if (providerId === 'codex-api' && billingMode === 'api-key' &&
-        owners.ownerForCodexApiHome && owners.codexApiSpendOwnerKey) {
+    if (
+      providerId === 'codex-api' &&
+      billingMode === 'api-key' &&
+      owners.ownerForCodexApiHome &&
+      owners.codexApiSpendOwnerKey
+    ) {
       return {
         owner: owners.ownerForCodexApiHome(home),
         ownerKey: owners.codexApiSpendOwnerKey(home),
@@ -283,15 +308,21 @@ export function resolveCodexBillingOwner(
     }
   } catch {
     // degradation-audit: reported - keep usage unattributed on resolver failure.
-    logger.warn('[CodexChatHostPorts] Codex owner unresolved. Usage is unattributed.');
+    logger.warn(
+      '[CodexChatHostPorts] Codex owner unresolved. Usage is unattributed.',
+    );
   }
   return {};
 }
 
 function refuseProviderResume(): never {
-  throw Object.assign(new CodexChatAdapterError('identity-mismatch', 'identity'), {
-    message: 'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
-  });
+  throw Object.assign(
+    new CodexChatAdapterError('identity-mismatch', 'identity'),
+    {
+      message:
+        'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
+    },
+  );
 }
 
 async function prepareApiChat(
@@ -301,28 +332,39 @@ async function prepareApiChat(
   overrides: ReadonlyMap<string, CodexHttpMcpServer>,
 ) {
   const { nativeKeys, selectionSnapshot } = deps;
-  if (!nativeKeys || !selectionSnapshot) throw new CodexChatAdapterError('unavailable', 'billing');
+  if (!nativeKeys || !selectionSnapshot)
+    throw new CodexChatAdapterError('unavailable', 'billing');
   const selection = await selectionSnapshot.selectForOpen();
-  await assertCodexApiExecutableSupported(selection.selected, selection.bundledFallback);
+  await assertCodexApiExecutableSupported(
+    selection.selected,
+    selection.bundledFallback,
+  );
   const discovery = await readCodexUserMcpServerNames(cwd, {
-    codexHome: normalizedHome, includePtah: true,
+    codexHome: normalizedHome,
+    includePtah: true,
   });
   if (
     !discovery.complete ||
-    discovery.names.some(name => name === 'ptah' || overrides.has(name))
+    discovery.names.some((name) => name === 'ptah' || overrides.has(name))
   )
     throw new CodexChatAdapterError('unavailable', 'MCP isolation');
   try {
     const revision = nativeKeys.revision('codex-api');
-    const apiCredential = revision === undefined ? undefined : await nativeKeys.forCodexApiLaunch(revision);
+    const apiCredential =
+      revision === undefined
+        ? undefined
+        : await nativeKeys.forCodexApiLaunch(revision);
     if (apiCredential && apiCredential.revision === revision) {
       return {
         apiLaunch: { selection, apiCredential },
         disabledUserMcpServers: Object.freeze([...discovery.names]),
         admitChatDispatch: async (home: string, connection: string) =>
-          home === normalizedHome && connection === 'codex-api' &&
+          home === normalizedHome &&
+          connection === 'codex-api' &&
           // degradation-audit: reported - a failed currency check is reported as revoked, which fails closed.
-          nativeKeys.isLaunchCredentialCurrent(apiCredential).catch(() => false),
+          nativeKeys
+            .isLaunchCredentialCurrent(apiCredential)
+            .catch(() => false),
       };
     }
   } catch {
@@ -360,10 +402,18 @@ export function createCodexChatHostPorts(
     callbacks: (id, turn) => deps.callbacks(id, turn),
     async resolveBilling(context, home, signal) {
       const billingMode = await resolveBillingMode(
-        home, deps.billingAuth, deps.logger, context, signal,
+        home,
+        deps.billingAuth,
+        deps.logger,
+        context,
+        signal,
       );
       const attribution = resolveCodexBillingOwner(
-        home, context.identity.providerId, billingMode, deps.codexOwner, deps.logger,
+        home,
+        context.identity.providerId,
+        billingMode,
+        deps.codexOwner,
+        deps.logger,
       );
       return { billingMode, ...attribution };
     },
@@ -434,8 +484,10 @@ export function createCodexChatHostPorts(
       let identity;
       if (resume && sessionId) {
         const cli = resume.providerId === 'codex-api' ? 'codex-api' : 'codex';
-        if (!isCodexConnectionId(resume.providerId) ||
-            resume.apiTransport !== (cli === 'codex-api' ? 'env-key' : undefined))
+        if (
+          !isCodexConnectionId(resume.providerId) ||
+          resume.apiTransport !== (cli === 'codex-api' ? 'env-key' : undefined)
+        )
           refuseProviderResume();
         const restored = resolveNativeSessionProvider({
           cli,
@@ -448,7 +500,11 @@ export function createCodexChatHostPorts(
             codex: { normalizedHome: resume.normalizedHome },
           },
         });
-        if (!restored.ok || restored.cli !== cli || restored.identity.providerId !== resume.providerId)
+        if (
+          !restored.ok ||
+          restored.cli !== cli ||
+          restored.identity.providerId !== resume.providerId
+        )
           refuseProviderResume();
         identity = restored.identity;
       }
@@ -459,7 +515,8 @@ export function createCodexChatHostPorts(
       if (execution.runtime !== 'codex-app-server')
         throw new Error('Native provider required');
       const { seed, cwd, workspacePath } = execution;
-      if (resume && resume.providerId !== seed.providerId) refuseProviderResume();
+      if (resume && resume.providerId !== seed.providerId)
+        refuseProviderResume();
       const mcpServers = new Map<string, CodexHttpMcpServer>();
       // Keep the host's session-scoped Ptah entry ahead of user overrides.
       const ptahSessionUrl =
@@ -655,7 +712,16 @@ export function createCodexChatHostPorts(
           config.ptahUiFence === true &&
           (config.mcpToolProfile ?? 'coding') === 'coding'
         ) {
-          developerPrompt = [developerPrompt, PTAH_UI_HINT_CODEX]
+          // The switch text rides with the hint, inside the same condition.
+          const visualReports = visualReportsActive(
+            { ptahUiHint: true, answerAudience: config.answerAudience },
+            config.visualReports,
+          );
+          developerPrompt = [
+            developerPrompt,
+            PTAH_UI_HINT_CODEX,
+            visualReports ? VISUAL_REPORTS_TEXT_CODEX : undefined,
+          ]
             .filter((part) => part !== undefined)
             .join('\n\n');
         }
@@ -686,17 +752,22 @@ export function createCodexChatHostPorts(
               ))
         )
           throw new Error('Native resume identity mismatch');
-        const api = providerId === 'codex-api'
-          ? await prepareApiChat(deps, normalizedHome, cwd, mcpServers)
-          : undefined;
+        const api =
+          providerId === 'codex-api'
+            ? await prepareApiChat(deps, normalizedHome, cwd, mcpServers)
+            : undefined;
         const profile = Object.freeze({
           ...validated,
           ...(api && { disabledUserMcpServers: api.disabledUserMcpServers }),
-          admitChatDispatch: api?.admitChatDispatch ?? ((home: string, connection: string) =>
-            deps.billingAuth && home === normalizedHome && connection === 'openai-codex' &&
+          admitChatDispatch:
+            api?.admitChatDispatch ??
+            ((home: string, connection: string) =>
+              deps.billingAuth &&
+              home === normalizedHome &&
+              connection === 'openai-codex' &&
               providerId === connection
-              ? deps.billingAuth.admit(normalizedHome, connection)
-              : Promise.resolve(false)),
+                ? deps.billingAuth.admit(normalizedHome, connection)
+                : Promise.resolve(false)),
         });
         const catalogSubject = ptahCredentialSubject;
         const awaitPtahCatalog =
@@ -704,7 +775,8 @@ export function createCodexChatHostPorts(
           ptahSessionUrl &&
           mcpServers.get('ptah')?.authReference ===
             CODEX_CHAT_PTAH_AUTH_REFERENCE &&
-          deps.catalogProbe && catalogSubject
+          deps.catalogProbe &&
+          catalogSubject
             ? async (signal: AbortSignal): Promise<boolean> => {
                 const evidence = await deps.catalogProbe?.waitForSessionCatalog(
                   {
@@ -717,12 +789,15 @@ export function createCodexChatHostPorts(
                   CODEX_CHAT_CATALOG_TIMEOUT_MS,
                   signal,
                 );
-                return evidence?.credentialSubject === catalogSubject &&
-                  evidence?.catalogRequestedAt !== undefined;
+                return (
+                  evidence?.credentialSubject === catalogSubject &&
+                  evidence?.catalogRequestedAt !== undefined
+                );
               }
             : undefined;
-        let usageRef =
-          api ? undefined : 'usageRef' in execution && typeof execution.usageRef === 'string'
+        let usageRef = api
+          ? undefined
+          : 'usageRef' in execution && typeof execution.usageRef === 'string'
             ? execution.usageRef
             : deps.usageRefFor?.(input, sessionId);
         if (!api && usageRef === undefined && deps.usageRefForHome) {

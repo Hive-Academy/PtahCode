@@ -3179,9 +3179,18 @@ export class ChatSessionService {
           // Spreads to at most one field — `outputStyleName` for the flag tier or
           // `outputStyleBody` for the user-tier-file-on-localhost fallback, never
           // both (R3 / Req 5.3).
+          // A main chat reads the style selection ONCE, in the scope the style
+          // activation uses, and feeds that value to both the style and the
+          // visual reports gate, so they never disagree (TASK_2026_2652).
+          const visualReports = input.mainChat
+            ? this.outputStyleActivation.resolveVisualReports()
+            : undefined;
           const outputStyle =
             await this.outputStyleActivation.resolveSessionFields({
               workspaceRoot: workspaceId,
+              ...(visualReports
+                ? { selectedStyleName: visualReports.selectedStyleName }
+                : {}),
             });
           // Read after the last await before prepare(), so the model and the
           // provider profile see the same provider.
@@ -3226,6 +3235,11 @@ export class ChatSessionService {
               : {}),
             ...(input.ptahUiFence !== undefined
               ? { ptahUiFence: input.ptahUiFence }
+              : {}),
+            // Only a main chat answers the user. Every other start stays
+            // `agent` by leaving both fields absent (fail closed, TASK_2026_2652).
+            ...(visualReports
+              ? { answerAudience: 'user' as const, visualReports }
               : {}),
             ...(input.botId ? { botId: input.botId } : {}),
           };
@@ -5798,7 +5812,7 @@ export class ChatSessionService {
       // over from the original start: the provider or the style may have
       // changed since, and Req 5.6 forbids caching the decision across sessions.
       // Named resumes bound this preparation by the handler-entry deadline (D76).
-      const { config, execution, knownSessionChild } =
+      const { config, execution, knownSessionChild, mainChat } =
         await this.withinNamedAdmissionDeadline(
           named,
           params.admissionDeadline,
@@ -5806,18 +5820,33 @@ export class ChatSessionService {
             const metadata = await this.sessionMetadataStore.get(sessionId);
             const providerWorkspace =
               pi && metadata ? metadata.workspaceId : workspacePath;
+            const knownSessionChild =
+              !!this.sessionChildren?.get(sessionId) ||
+              metadata?.isChildSession === true;
+            // A bot session has its own instructions: it is never a main chat,
+            // so the visual reports switch cannot change them.
+            const mainChat =
+              !params.botId &&
+              !knownSessionChild &&
+              !params.surfaceMode &&
+              params.mcpToolProfile !== 'apps';
+            // As the start path: one selection read feeds both the style and
+            // the visual reports gate.
+            const visualReports = mainChat
+              ? this.outputStyleActivation.resolveVisualReports()
+              : undefined;
             const outputStyle =
               await this.outputStyleActivation.resolveSessionFields({
                 workspaceRoot: providerWorkspace,
+                ...(visualReports
+                  ? { selectedStyleName: visualReports.selectedStyleName }
+                  : {}),
               });
             // The stored mode survives recovery, rewind and restart, which
             // re-send no questionCards. An explicit `cards` wins for this turn: a
             // client without the project page must get the question cards.
             const questionCards =
               params.questionCards ?? sessionQuestionCards(metadata);
-            const knownSessionChild =
-              !!this.sessionChildren?.get(sessionId) ||
-              metadata?.isChildSession === true;
             const identity = this.runtimeProfile
               ? storedChatRuntimeIdentity(
                   sessionId,
@@ -5859,6 +5888,10 @@ export class ChatSessionService {
               ...(params.ptahUiFence !== undefined
                 ? { ptahUiFence: params.ptahUiFence }
                 : {}),
+              // As the start path: only a main chat answers the user.
+              ...(visualReports
+                ? { answerAudience: 'user' as const, visualReports }
+                : {}),
             };
             const execution = this.runtimeProfile
               ? await this.runtimeProfile.prepare(
@@ -5872,7 +5905,7 @@ export class ChatSessionService {
                   currentModel,
                   modelIsStored,
                 );
-            return { config, execution, knownSessionChild };
+            return { config, execution, knownSessionChild, mainChat };
           },
         );
       this.assertPreparationProvider(
@@ -5900,11 +5933,6 @@ export class ChatSessionService {
           },
         };
       }
-      const mainChat =
-        !params.botId &&
-        !knownSessionChild &&
-        !params.surfaceMode &&
-        params.mcpToolProfile !== 'apps';
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
         ...(params.botId ? { botId: params.botId } : {}),

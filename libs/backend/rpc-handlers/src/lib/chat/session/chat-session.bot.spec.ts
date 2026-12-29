@@ -208,6 +208,14 @@ function makeHarness(
   }) as ChatStreamBroadcaster;
   const driverLock = createFakeDriverLockCoordinator();
 
+  // The switch is ON here: a bot session still must not read or carry it.
+  const outputStyleActivation = {
+    resolveSessionFields: jest.fn().mockResolvedValue({}),
+    resolveVisualReports: jest.fn(() => ({
+      enabled: true,
+      selectedStyleName: null,
+    })),
+  };
   const service = new ChatSessionService(
     logger as never,
     { broadcastMessage: jest.fn().mockResolvedValue(undefined) } as never,
@@ -280,7 +288,7 @@ function makeHarness(
         model: 'claude-sonnet-4-5',
       }),
     } as never,
-    { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
+    outputStyleActivation as never,
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
@@ -317,6 +325,7 @@ function makeHarness(
     callOrder,
     startChatSession,
     resumeSession,
+    outputStyleActivation,
     sendMessageToSession,
     setSessionPermissionLevel,
     setSessionModel,
@@ -380,6 +389,11 @@ describe('ChatSessionService — bot start & continue', () => {
         runtime: 'claude-sdk',
       }),
     );
+    // The visual reports switch never reaches a bot session.
+    const startConfig = h.startChatSession.mock.calls[0]?.[0];
+    expect(startConfig).not.toHaveProperty('answerAudience');
+    expect(startConfig).not.toHaveProperty('visualReports');
+    expect(h.outputStyleActivation.resolveVisualReports).not.toHaveBeenCalled();
 
     h.emitSessionIdResolved({ tabId: TAB_ID, realSessionId: SESSION_ID });
     expect(h.association.rekey).toHaveBeenCalledWith(TAB_ID, SESSION_ID);
@@ -572,6 +586,12 @@ describe('ChatSessionService — bot start & continue', () => {
     );
     const passedResumeConfig = hInactive.resumeSession.mock.calls[0]?.[1];
     expect(passedResumeConfig?.continuationRedelivery).toBeUndefined();
+    // The visual reports switch never reaches a resumed bot session.
+    expect(passedResumeConfig).not.toHaveProperty('answerAudience');
+    expect(passedResumeConfig).not.toHaveProperty('visualReports');
+    expect(
+      hInactive.outputStyleActivation.resolveVisualReports,
+    ).not.toHaveBeenCalled();
   });
 
   it('maps TURN_IN_FLIGHT and mismatched provenance on continueBotSession', async () => {

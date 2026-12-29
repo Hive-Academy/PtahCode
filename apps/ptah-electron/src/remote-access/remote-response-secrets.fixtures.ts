@@ -1436,7 +1436,13 @@ function styles(h: SweepHarness) {
     },
     { resolve: () => decision },
     {},
-    { get: read, set: respond(undefined) },
+    // The global half serves the "Visual reports" switch (TASK_2026_2652).
+    {
+      get: read,
+      set: respond(undefined),
+      readGlobal: () => true,
+      writeGlobal: respond(undefined),
+    },
     scopeResolver,
   );
 }
@@ -2598,6 +2604,11 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
     'outputStyle:get': drive(styles, { style }, style),
     'outputStyle:activate': drive(styles, success, { name: null }),
     'outputStyle:diagnose': drive(styles, { decision }),
+    'outputStyle:setVisualReports': drive(
+      styles,
+      { success: true, enabled: true },
+      { enabled: true },
+    ),
     'outputStyle:save': drive(styles, success, {
       ...writable,
       description: 'Test',

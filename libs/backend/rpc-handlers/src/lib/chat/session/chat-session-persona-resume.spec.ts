@@ -50,6 +50,7 @@ function service() {
     },
     outputStyleActivation: {
       resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
     },
     resolveWorkflowsDisabled: jest.fn().mockReturnValue(false),
     // Ambient host (no account service): the gate reads local metadata only,
@@ -154,18 +155,21 @@ describe('inactive SDK persona resume', () => {
   it.each([
     ['with the flag', 'page' as const],
     ['without the flag', undefined],
-  ])('passes questionCards to the resumed session %s', async (_label, questionCards) => {
-    const { subject, resumeSession } = service();
-    await subject['autoResumeIfInactive'](sessionId, tabId, 'continue', {
-      sessionId,
-      tabId,
-      workspacePath,
-      ...(questionCards ? { questionCards } : {}),
-    });
-    const config = resumeSession.mock.calls[0][1];
-    if (questionCards) expect(config.questionCards).toBe('page');
-    else expect(config).not.toHaveProperty('questionCards');
-  });
+  ])(
+    'passes questionCards to the resumed session %s',
+    async (_label, questionCards) => {
+      const { subject, resumeSession } = service();
+      await subject['autoResumeIfInactive'](sessionId, tabId, 'continue', {
+        sessionId,
+        tabId,
+        workspacePath,
+        ...(questionCards ? { questionCards } : {}),
+      });
+      const config = resumeSession.mock.calls[0][1];
+      if (questionCards) expect(config.questionCards).toBe('page');
+      else expect(config).not.toHaveProperty('questionCards');
+    },
+  );
 
   it('forwards questionCards from an activating chat:resume', async () => {
     const { subject } = service();

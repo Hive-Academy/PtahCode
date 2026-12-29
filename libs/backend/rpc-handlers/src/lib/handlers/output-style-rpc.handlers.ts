@@ -11,6 +11,7 @@
  *   - outputStyle:save      — upsert; renaming the active style rebinds it here
  *   - outputStyle:delete    — remove a file; deleting the active style clears it
  *   - outputStyle:diagnose  — re-resolve the decision, never read from a cache
+ *   - outputStyle:setVisualReports — persist the global "Visual reports" switch
  *
  * ## This class owns exactly two things
  *
@@ -59,6 +60,8 @@ import {
   OUTPUT_STYLE_TOKENS,
   normalizeOutputStyleSelection,
   readOutputStyleSelection,
+  readVisualReportsEnabled,
+  writeVisualReportsEnabled,
   resolveProviderBaseUrl,
   writeOutputStyleSelection,
   type ClaudeSettingsWriter,
@@ -95,6 +98,8 @@ import type {
   OutputStyleDeleteResult,
   OutputStyleDiagnoseParams,
   OutputStyleDiagnoseResult,
+  OutputStyleSetVisualReportsParams,
+  OutputStyleSetVisualReportsResult,
   OutputStyleParityOutcome,
   OutputStyleParityRequest,
 } from '@ptah-extension/shared';
@@ -105,6 +110,7 @@ import {
   OutputStyleSaveParamsSchema,
   OutputStyleDeleteParamsSchema,
   OutputStyleDiagnoseParamsSchema,
+  OutputStyleSetVisualReportsParamsSchema,
 } from './output-style-rpc.schema';
 
 @injectable()
@@ -117,6 +123,7 @@ export class OutputStyleRpcHandlers {
     'outputStyle:save',
     'outputStyle:delete',
     'outputStyle:diagnose',
+    'outputStyle:setVisualReports',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -151,7 +158,9 @@ export class OutputStyleRpcHandlers {
      * unit harness) reads as "not localhost", which is the safe default — the
      * flag tier is the primary mechanism and injection is the narrow fallback.
      */
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, { isOptional: true })
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, {
+      isOptional: true,
+    })
     private readonly activeAuthView?: ActiveAuthEnvView,
   ) {}
 
@@ -162,6 +171,7 @@ export class OutputStyleRpcHandlers {
     this.registerSave();
     this.registerDelete();
     this.registerDiagnose();
+    this.registerSetVisualReports();
   }
 
   /** `outputStyle:list` — every tier, plus the files that failed to parse. */
@@ -172,10 +182,16 @@ export class OutputStyleRpcHandlers {
     >('outputStyle:list', async (params) => {
       const parsed = this.parse(OutputStyleListParamsSchema, params);
       try {
-        return await this.discovery.discover({
+        const listed = await this.discovery.discover({
           workspaceRoot: parsed.workspaceRoot,
           activeName: this.readSelectedName(),
         });
+        return {
+          ...listed,
+          visualReports: {
+            enabled: readVisualReportsEnabled(this.selectionContext),
+          },
+        };
       } catch (error: unknown) {
         throw this.sanitize(
           error,
@@ -519,6 +535,42 @@ export class OutputStyleRpcHandlers {
           'outputStyle:diagnose',
           'Failed to diagnose the output-style configuration.',
         );
+      }
+    });
+  }
+
+  /**
+   * `outputStyle:setVisualReports` — the global "Visual reports" switch
+   * (TASK_2026_2652). It applies to the next main chat start or resume.
+   *
+   * A write failure is an operation result, not a rejection, so the UI can
+   * roll back its optimistic toggle to the stored value it gets here.
+   */
+  private registerSetVisualReports(): void {
+    this.rpcHandler.registerMethod<
+      OutputStyleSetVisualReportsParams,
+      OutputStyleSetVisualReportsResult
+    >('outputStyle:setVisualReports', async (params) => {
+      const parsed = this.parse(
+        OutputStyleSetVisualReportsParamsSchema,
+        params,
+      );
+      try {
+        await writeVisualReportsEnabled(this.selectionContext, parsed.enabled);
+        return { success: true, enabled: parsed.enabled };
+      } catch (error: unknown) {
+        // degradation-audit: reported - `sanitize` logs the failure at error;
+        // the client gets a generic message and the stored value to roll back to.
+        const sanitized = this.sanitize(
+          error,
+          'outputStyle:setVisualReports',
+          'Failed to save the Visual reports setting.',
+        );
+        return {
+          success: false,
+          enabled: readVisualReportsEnabled(this.selectionContext),
+          error: { code: 'WRITE_FAILED', message: sanitized.message },
+        };
       }
     });
   }

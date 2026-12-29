@@ -415,6 +415,24 @@ export class ChatSlashCommandRouterService {
         // An explicit `cards` wins: that client cannot show the project page.
         const questionCards =
           params.questionCards ?? sessionQuestionCards(metadata);
+        const knownSessionChild =
+          !!this.sessionChildren?.get(sessionId) ||
+          metadata?.isChildSession === true;
+        const mainChat =
+          !knownSessionChild &&
+          !params.surfaceMode &&
+          params.mcpToolProfile !== 'apps';
+        // As a main chat start or resume: only a main chat answers the user,
+        // on every resume below. The selection is read ONCE, in the scope the
+        // relaunch's style activation uses, and feeds both the style and the
+        // visual reports gate. Without the activation service both stay absent.
+        const visualReports =
+          mainChat && this.outputStyleActivation
+            ? this.outputStyleActivation.resolveVisualReports(workspacePath)
+            : undefined;
+        const answerFields = visualReports
+          ? { answerAudience: 'user' as const, visualReports }
+          : {};
         const identity = this.runtimeProfile
           ? storedChatRuntimeIdentity(sessionId, metadata, workspacePath ?? '')
           : undefined;
@@ -437,6 +455,7 @@ export class ChatSlashCommandRouterService {
           ...(params.ptahUiFence !== undefined
             ? { ptahUiFence: params.ptahUiFence }
             : {}),
+          ...answerFields,
           ...(params.systemPrompt ? { systemPrompt: params.systemPrompt } : {}),
         };
         const execution = this.runtimeProfile
@@ -573,13 +592,6 @@ export class ChatSlashCommandRouterService {
           await this.runtimeControls.compact(sessionId);
           return { success: true, sessionId, settled: true };
         }
-        const knownSessionChild =
-          !!this.sessionChildren?.get(sessionId) ||
-          metadata?.isChildSession === true;
-        const mainChat =
-          !knownSessionChild &&
-          !params.surfaceMode &&
-          params.mcpToolProfile !== 'apps';
         const useEnhancedPreset =
           execution.runtime === 'claude-sdk' &&
           mainChat &&
@@ -588,6 +600,9 @@ export class ChatSlashCommandRouterService {
           ? await this.outputStyleActivation?.resolveSessionFields({
               workspaceRoot: workspacePath,
               selectionWorkspacePath: workspacePath,
+              ...(visualReports
+                ? { selectedStyleName: visualReports.selectedStyleName }
+                : {}),
             })
           : undefined;
         const stream = await this.sdkAdapter.executeSlashCommand(
@@ -619,6 +634,7 @@ export class ChatSlashCommandRouterService {
               ...(params.ptahUiFence !== undefined
                 ? { ptahUiFence: params.ptahUiFence }
                 : {}),
+              ...answerFields,
               ...(params.systemPrompt
                 ? { systemPrompt: params.systemPrompt }
                 : {}),

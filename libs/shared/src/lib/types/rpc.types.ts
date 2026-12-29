@@ -1014,6 +1014,8 @@ import type {
   OutputStyleDeleteResult,
   OutputStyleDiagnoseParams,
   OutputStyleDiagnoseResult,
+  OutputStyleSetVisualReportsParams,
+  OutputStyleSetVisualReportsResult,
 } from './rpc/rpc-output-style.types';
 import type {
   PeerSessionListParams,
@@ -3250,6 +3252,10 @@ export interface RpcMethodRegistry
     params: OutputStyleDiagnoseParams;
     result: OutputStyleDiagnoseResult;
   };
+  'outputStyle:setVisualReports': {
+    params: OutputStyleSetVisualReportsParams;
+    result: OutputStyleSetVisualReportsResult;
+  };
   'peerSession:list': {
     params: PeerSessionListParams;
     result: PeerSessionListResult;
@@ -4566,6 +4572,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'outputStyle:save': true,
   'outputStyle:delete': true,
   'outputStyle:diagnose': true,
+  'outputStyle:setVisualReports': true,
 
   'peerSession:list': true,
   'peerSession:send': true,
