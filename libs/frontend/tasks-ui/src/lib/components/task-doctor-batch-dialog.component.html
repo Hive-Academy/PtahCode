@@ -271,7 +271,14 @@
                             <span>{{ change }}</span>
                           }
                         </p>
-                        @if (row.proposedText !== null) {
+                        @if (row.contentHidden) {
+                          <p
+                            class="text-xs text-base-content-muted"
+                            data-testid="tasks-doctor-row-hidden"
+                          >
+                            {{ contentHiddenText }}
+                          </p>
+                        } @else if (row.proposedText !== null) {
                           <details class="group">
                             <summary
                               class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded text-xs text-base-content-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
@@ -535,9 +542,18 @@
                   <p class="font-mono text-xs font-semibold">
                     {{ file.path }}
                   </p>
-                  <pre
-                    class="mb-2 whitespace-pre-wrap break-words font-mono text-[11px]"
-                    >{{ file.patch }}</pre>
+                  @if (file.contentHidden) {
+                    <p
+                      class="mb-2 text-xs text-base-content-muted"
+                      data-testid="tasks-doctor-diff-hidden"
+                    >
+                      {{ contentHiddenText }}
+                    </p>
+                  } @else {
+                    <pre
+                      class="mb-2 whitespace-pre-wrap break-words font-mono text-[11px]"
+                      >{{ file.patch }}</pre>
+                  }
                 }
                 @if (diff.truncated) {
                   <p class="text-xs text-base-content-muted">

@@ -54,6 +54,12 @@ import {
 const DIALOG_FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), [href], summary, [tabindex]:not([tabindex="-1"])';
 
+/**
+ * Shown in place of a preview or patch that the host withheld from a remote
+ * device. Same sentence as the host's refusal (`REMOTE_FILE_REFUSAL_MESSAGE`).
+ */
+const CONTENT_HIDDEN_TEXT = 'This file is not available on a remote device.';
+
 /** The row kinds the "Fix task files" group holds. */
 const FIX_KINDS: ReadonlySet<DoctorBatchRowKind> = new Set(['repair', 'adopt']);
 
@@ -68,7 +74,10 @@ export interface DoctorBatchGroup {
 
 const RETIREMENT_GROUP_SPECS: ReadonlyArray<{
   readonly key: Exclude<DoctorBatchGroupKey, 'fix'>;
-  readonly kind: Extract<DoctorBatchRowKind, 'merged' | 'superseded' | 'artifacts'>;
+  readonly kind: Extract<
+    DoctorBatchRowKind,
+    'merged' | 'superseded' | 'artifacts'
+  >;
   readonly title: string;
   readonly hint: string;
 }> = [
@@ -96,7 +105,9 @@ const RETIREMENT_GROUP_SPECS: ReadonlyArray<{
  * Exhaustive plain-text summary for every {@link DoctorBatchEvidence} variant.
  * Checked with a `never` default so widening the union fails typecheck here.
  */
-export function formatDoctorBatchEvidence(evidence: DoctorBatchEvidence): string {
+export function formatDoctorBatchEvidence(
+  evidence: DoctorBatchEvidence,
+): string {
   switch (evidence.kind) {
     case 'carrier-defects': {
       const defects = evidence.defects.map((d) => DEFECT_LABELS[d] ?? d);
@@ -243,6 +254,7 @@ export class TaskDoctorBatchDialogComponent {
   /** Navigate to a replacing task named in a `superseded` evidence line. */
   public readonly openTask = output<string>();
 
+  protected readonly contentHiddenText = CONTENT_HIDDEN_TEXT;
   protected readonly phase = computed(() => this.state().phase);
   /** Reference-stable across progress pushes (the store keeps the object). */
   protected readonly plan = computed(() => this.state().plan);
@@ -301,10 +313,16 @@ export class TaskDoctorBatchDialogComponent {
       ),
   );
 
-  private readonly selectedRows = computed(() => this.allRows().filter(row => this.selected().has(row.id)));
-  private readonly successors = computed(() => retirementSuccessors(this.selectedRows()));
+  private readonly selectedRows = computed(() =>
+    this.allRows().filter((row) => this.selected().has(row.id)),
+  );
+  private readonly successors = computed(() =>
+    retirementSuccessors(this.selectedRows()),
+  );
   private readonly resolvedRows = computed(() =>
-    this.selectedRows().filter(row => this.successors().get(row.taskId) !== null),
+    this.selectedRows().filter(
+      (row) => this.successors().get(row.taskId) !== null,
+    ),
   );
 
   protected readonly previewChanges = computed(() => {
@@ -312,13 +330,23 @@ export class TaskDoctorBatchDialogComponent {
     const changes = new Map<string, string[]>();
     const successors = this.successors();
     for (const row of selected) {
-      const direct = row.evidence.kind === 'superseded' ? row.evidence.supersededBy : row.supersededBy;
+      const direct =
+        row.evidence.kind === 'superseded'
+          ? row.evidence.supersededBy
+          : row.supersededBy;
       if (!direct) continue;
       const effective = successors.get(row.taskId);
       if (effective === direct) continue;
-      changes.set(row.id, effective
-        ? row.changes.map(change => change === `+ superseded_by: ${direct}` ? `+ superseded_by: ${effective}` : change)
-        : ['Deferred: no surviving successor in this selection']);
+      changes.set(
+        row.id,
+        effective
+          ? row.changes.map((change) =>
+              change === `+ superseded_by: ${direct}`
+                ? `+ superseded_by: ${effective}`
+                : change,
+            )
+          : ['Deferred: no surviving successor in this selection'],
+      );
     }
     return changes;
   });
@@ -336,14 +364,14 @@ export class TaskDoctorBatchDialogComponent {
     },
   );
 
-  protected readonly changeCount = computed(() => this.closeOutBreakdown().applicableCount);
+  protected readonly changeCount = computed(
+    () => this.closeOutBreakdown().applicableCount,
+  );
 
   /** Selected rows that move a task into `done` or `cancelled` in this batch (X1). */
   protected readonly terminalCount = computed(() => {
     const breakdown = this.closeOutBreakdown();
-    return (
-      breakdown.terminalRowIds.length - breakdown.deferredRunRowIds.length
-    );
+    return breakdown.terminalRowIds.length - breakdown.deferredRunRowIds.length;
   });
 
   /** Selected terminal rows whose task-end journals `retired` (0 close-out runs). */
@@ -532,7 +560,7 @@ export class TaskDoctorBatchDialogComponent {
 
   protected apply(): void {
     if (this.changeCount() === 0) return;
-    const ids = this.resolvedRows().map(row => row.id);
+    const ids = this.resolvedRows().map((row) => row.id);
     if (ids.length > 0) this.applied.emit(ids);
   }
 
