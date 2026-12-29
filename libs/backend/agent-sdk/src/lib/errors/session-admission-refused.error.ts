@@ -13,19 +13,24 @@
  */
 import { SdkError } from './sdk.error';
 
+export type SessionAdmissionRefusedReason =
+  'busy' | 'session-ended' | 'bot-run-required';
+
 export class SessionAdmissionRefusedError extends SdkError {
   /** Why the message was not admitted. */
-  readonly reason: 'busy' | 'session-ended';
+  readonly reason: SessionAdmissionRefusedReason;
 
   constructor(
-    reason: 'busy' | 'session-ended',
+    reason: SessionAdmissionRefusedReason,
     sessionId: string,
     options?: ErrorOptions,
   ) {
     super(
       reason === 'busy'
         ? `Session ${sessionId} is busy: a turn is in flight or a message is already queued.`
-        : `Session ${sessionId} has ended.`,
+        : reason === 'bot-run-required'
+          ? `Bot session ${sessionId} requires an active admitted bot run id.`
+          : `Session ${sessionId} has ended.`,
       options,
     );
     this.name = 'SessionAdmissionRefusedError';

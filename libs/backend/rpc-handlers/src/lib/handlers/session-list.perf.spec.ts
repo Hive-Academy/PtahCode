@@ -34,7 +34,9 @@ jest.mock('fs/promises', () => ({
 
 // The handler injects one runtime token; the runtime barrel is not loaded.
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
-  CLI_AGENT_RUNTIME_TOKENS: { PARENT_SESSION_PURGE: Symbol.for('ParentSessionPurge') },
+  CLI_AGENT_RUNTIME_TOKENS: {
+    PARENT_SESSION_PURGE: Symbol.for('ParentSessionPurge'),
+  },
 }));
 
 import {
@@ -322,6 +324,15 @@ describe('session:list AC1 performance (real SQLite store)', () => {
       null,
       organization,
       taskIndex as never,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      undefined,
+      undefined,
+      { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
     );
     handlers.register();
   });
