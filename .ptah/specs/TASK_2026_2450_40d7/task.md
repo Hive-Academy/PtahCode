@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2450_40d7
-status: in_review
+status: done
 type: FEATURE
 title: Add closeTabs option to ptah_session_clear_finished
 depends_on: []

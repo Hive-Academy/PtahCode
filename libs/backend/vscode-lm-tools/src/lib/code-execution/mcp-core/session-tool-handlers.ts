@@ -19,7 +19,11 @@
  * no reply or log line here interpolates an argument value.
  */
 import type { z } from 'zod';
-import { formatQueuedChild, formatStartingChild, queuedStartText } from './session-queued-format';
+import {
+  formatQueuedChild,
+  formatStartingChild,
+  queuedStartText,
+} from './session-queued-format';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   EFFORT_LEVELS,
@@ -45,6 +49,7 @@ import {
 import {
   SESSION_HANDOFF_UNAVAILABLE_MESSAGE,
   type SessionClearFinishedOutcome,
+  type SessionCloseOutcome,
   type SessionNamespace,
   type SessionReadOutcome,
   type SessionStatusOutcome,
@@ -52,6 +57,7 @@ import {
 } from '../namespace-builders/session-namespace.builder';
 import {
   SessionClearFinishedArgsSchema,
+  SessionCloseArgsSchema,
   SessionHandoffArgsSchema,
   SessionReadArgsSchema,
   SessionSendArgsSchema,
@@ -61,6 +67,7 @@ import {
 } from './session-tool-args.schema';
 import {
   SESSION_CLEAR_FINISHED_TOOL_NAME,
+  SESSION_CLOSE_TOOL_NAME,
   SESSION_HANDOFF_TOOL_NAME,
   SESSION_READ_TOOL_NAME,
   SESSION_SEND_TOOL_NAME,
@@ -91,6 +98,7 @@ const REQUIRED_KEYS: Readonly<Record<SessionToolName, string>> = {
   [SESSION_STATUS_TOOL_NAME]: 'No argument is required.',
   [SESSION_READ_TOOL_NAME]: 'Required: "sessionId".',
   [SESSION_STOP_TOOL_NAME]: 'Required: "sessionId".',
+  [SESSION_CLOSE_TOOL_NAME]: 'Required: "sessionId".',
   [SESSION_CLEAR_FINISHED_TOOL_NAME]: 'No argument is required.',
   [SESSION_HANDOFF_TOOL_NAME]:
     'Required: "handoffPath" (absolute) and a non-empty "prompt".',
@@ -257,8 +265,7 @@ function formatChild(child: SessionChildSnapshot): string {
       'Verify the worktree and branch before retrying.',
     );
   }
-  if (child.status === 'queued')
-    return formatQueuedChild(child);
+  if (child.status === 'queued') return formatQueuedChild(child);
   if (child.status === 'starting') return formatStartingChild(child);
   const successor = child.outcome?.successorId ?? child.succeededBy;
   const lines = [
@@ -274,9 +281,14 @@ function formatChild(child: SessionChildSnapshot): string {
     lines.push(`  outcome: ${formatOutcome(outcomeOf(child))}`);
   }
   if (child.startup?.kind === 'failed') {
-    lines.push(`  start outcome (${child.startup.refusal}): ${child.startup.detail}`);
-    if (child.startup.rollback?.length) lines.push(formatRollback(child.startup.rollback));
-    lines.push('  Review the start error and any remaining resources before retrying.');
+    lines.push(
+      `  start outcome (${child.startup.refusal}): ${child.startup.detail}`,
+    );
+    if (child.startup.rollback?.length)
+      lines.push(formatRollback(child.startup.rollback));
+    lines.push(
+      '  Review the start error and any remaining resources before retrying.',
+    );
   }
   if (child.undeliveredHeldMessages?.length) {
     lines.push(
@@ -348,7 +360,8 @@ export function sessionStartReply(
 ): SessionToolReply {
   if (result.ok) {
     const child = result.child;
-    if (child.status === 'queued') return { isError: false, text: queuedStartText(child) };
+    if (child.status === 'queued')
+      return { isError: false, text: queuedStartText(child) };
     if (result.alreadyExists) {
       return {
         isError: false,
@@ -372,7 +385,8 @@ export function sessionStartReply(
       ),
     };
   }
-  const head = `${SESSION_START_TOOL_NAME} refused (${result.refusal}): ${result.detail}` +
+  const head =
+    `${SESSION_START_TOOL_NAME} refused (${result.refusal}): ${result.detail}` +
     (result.childSessionId ? ` (sessionId ${result.childSessionId})` : '');
   if (result.reconciliationRequired) {
     const { branch, worktreePath, baseSha } = result.reconciliationRequired;
@@ -528,7 +542,8 @@ export function sessionStopReply(
   }
   const child = outcome.child;
   if (child.endReason?.startsWith('cancelled before start')) {
-    const rollback = child.startup?.kind === 'failed' ? child.startup.rollback : undefined;
+    const rollback =
+      child.startup?.kind === 'failed' ? child.startup.rollback : undefined;
     return {
       isError: false,
       text: joinBlocks(
@@ -537,7 +552,9 @@ export function sessionStopReply(
           : `Session ${child.childSessionId} cancelled before start.`,
         rollback?.length
           ? formatRollback(rollback)
-          : outcome.alreadyEnded ? '' : 'No worktree or tab was created.',
+          : outcome.alreadyEnded
+            ? ''
+            : 'No worktree or tab was created.',
       ),
     };
   }
@@ -591,9 +608,50 @@ const TAB_SKIP_WORDS: Readonly<Record<ChildTabCloseSkipReason, string>> = {
   'session-mismatch': 'the tab belongs to another session',
   'other-status': 'the tab is not ready to close',
   'close-rejected': 'the renderer declined to close the tab',
+  'safe-to-close': 'the tab passed the safety check',
   'close-error': 'the tab could not be closed',
   'invalid-request': 'the close request was invalid',
 };
+
+export function sessionCloseReply(
+  outcome: SessionCloseOutcome,
+): SessionToolReply {
+  if (!outcome.ok) {
+    return {
+      isError: false,
+      text: `${SESSION_CLOSE_TOOL_NAME} refused (${outcome.reason}): ${outcome.detail}`,
+    };
+  }
+  const stateNote = outcome.alreadyFinished
+    ? 'was already finished; cleared from the session list'
+    : 'ended and cleared from the session list';
+  let tabLine: string;
+  switch (outcome.tab.outcome) {
+    case 'closed':
+      tabLine = 'Tab closed.';
+      break;
+    case 'deferred':
+      tabLine = 'Tab close scheduled for when the ending turn finishes.';
+      break;
+    case 'not-open':
+      tabLine = 'Tab was not open.';
+      break;
+    case 'unavailable':
+      tabLine = 'Could not confirm tab closure (renderer unavailable).';
+      break;
+    case 'skipped':
+      tabLine = `Tab stayed open (${outcome.tab.reason}: ${TAB_SKIP_WORDS[outcome.tab.reason]}).`;
+      break;
+  }
+  return {
+    isError: false,
+    text: joinBlocks(
+      `Closed "${outcome.label}" (${outcome.childSessionId}): ${stateNote}.`,
+      tabLine,
+      'Transcript, worktree and branch remain.',
+    ),
+  };
+}
 
 export function sessionClearFinishedReply(
   outcome: SessionClearFinishedOutcome,
@@ -623,11 +681,15 @@ export function sessionClearFinishedReply(
   const unavailable: string[] = [];
   for (const tab of outcome.tabs ?? []) {
     if (tab.outcome === 'skipped') {
-      kept.push(`${tab.childSessionId} (${tab.reason}: ${TAB_SKIP_WORDS[tab.reason]})`);
+      kept.push(
+        `${tab.childSessionId} (${tab.reason}: ${TAB_SKIP_WORDS[tab.reason]})`,
+      );
     } else if (tab.outcome === 'not-open') {
       absent.push(tab.childSessionId);
     } else {
-      (tab.outcome === 'closed' ? closed : unavailable).push(tab.childSessionId);
+      (tab.outcome === 'closed' ? closed : unavailable).push(
+        tab.childSessionId,
+      );
     }
   }
   return {
@@ -635,9 +697,13 @@ export function sessionClearFinishedReply(
     text: joinBlocks(
       clearedLine,
       skippedLine,
-      closed.length ? `Closed ${closed.length} tab(s): ${closed.join(', ')}.` : '',
+      closed.length
+        ? `Closed ${closed.length} tab(s): ${closed.join(', ')}.`
+        : '',
       kept.length ? `Kept ${kept.length} tab(s) open: ${kept.join(', ')}.` : '',
-      absent.length ? `${absent.length} tab(s) were not open: ${absent.join(', ')}.` : '',
+      absent.length
+        ? `${absent.length} tab(s) were not open: ${absent.join(', ')}.`
+        : '',
       unavailable.length
         ? `Could not confirm ${unavailable.length} tab(s) (they may still be open): ${unavailable.join(', ')}.`
         : '',
@@ -804,6 +870,14 @@ async function runTool(
         ),
       };
     }
+    case SESSION_CLOSE_TOOL_NAME: {
+      const parsed = SessionCloseArgsSchema.safeParse(input);
+      if (!parsed.success) return invalid(name, parsed.error);
+      return {
+        kind: 'reply',
+        reply: sessionCloseReply(await session.close(parsed.data.sessionId)),
+      };
+    }
     case SESSION_CLEAR_FINISHED_TOOL_NAME: {
       const parsed = SessionClearFinishedArgsSchema.safeParse(input);
       if (!parsed.success) return invalid(name, parsed.error);
@@ -811,7 +885,9 @@ async function runTool(
         kind: 'reply',
         reply: sessionClearFinishedReply(
           parsed.data.closeTabs
-            ? await session.clearFinished(parsed.data.sessionIds, { closeTabs: true })
+            ? await session.clearFinished(parsed.data.sessionIds, {
+                closeTabs: true,
+              })
             : await session.clearFinished(parsed.data.sessionIds),
         ),
       };

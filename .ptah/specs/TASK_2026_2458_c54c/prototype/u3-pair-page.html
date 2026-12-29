@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>U3 /pair page - states</title>
+<link rel="stylesheet" href="proto.css">
+<script src="proto.js" defer></script>
+</head>
+<body>
+<div class="proto-bar">
+  <h1>U3 /pair page (phone browser). No inline script, style or event attribute. Forms have no action, method post, and no field names (inert without script). Open #F6 (any state ID) for the isolated 360 px / 200% zoom view.</h1>
+  <button id="theme-toggle" type="button">Toggle dark / light</button>
+</div>
+<noscript><p class="banner warn">Pairing needs JavaScript. Turn it on for this address.</p></noscript>
+<div class="proto-wrap">
+<div class="proto-cell" id="F1">
+<h2><b>F1 Form, no reason - R-P1-16</b></h2>
+<main class="phone page" aria-labelledby="f1-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f1-h1">Pair this device</h1>
+  <form class="stack form16" id="f1-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f1-code">Pairing code</label>
+      <input class="input lg code-input" id="f1-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f1-code-hint" autofocus>
+      <span class="hint" id="f1-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f1-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f1-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f1-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+<p class="proto-note">Submit is simulated: the code field clears at dispatch, F2 shows, then F6. No request.</p>
+</div>
+<div class="proto-cell" id="F2">
+<h2><b>F2 Submitting - R-P1-16</b></h2>
+<main class="phone page" aria-labelledby="f2-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f2-h1">Pair this device</h1>
+  <form class="stack form16" id="f2-form" method="post" novalidate data-proto-pair>
+    <div class="field">
+      <label class="label lbl" for="f2-code">Pairing code</label>
+      <input class="input lg code-input" id="f2-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f2-code-hint" disabled>
+      <span class="hint" id="f2-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f2-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f2-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f2-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="Pixel 8" disabled>
+    </div>
+    <button class="btn lg primary" type="submit" disabled><span class="spin" aria-hidden="true"></span> Checking...</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status>Checking the code</p>
+  </form>
+</main>
+<p class="proto-note">The code field is already empty: pair.js clears it before the fetch.</p>
+</div>
+<div class="proto-cell" id="F3">
+<h2><b>F3 Reason expired - ?reason=expired</b></h2>
+<main class="phone page" aria-labelledby="f3-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f3-h1">Pair this device</h1>
+  <p class="banner warn" id="f3-banner" role="status">Session expired. Pair this device again.</p>
+  <form class="stack form16" id="f3-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f3-code">Pairing code</label>
+      <input class="input lg code-input" id="f3-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f3-code-hint">
+      <span class="hint" id="f3-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f3-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f3-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f3-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+</div>
+<div class="proto-cell" id="F4">
+<h2><b>F4 Reason revoked - ?reason=revoked</b></h2>
+<main class="phone page" aria-labelledby="f4-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f4-h1">Pair this device</h1>
+  <p class="banner warn" id="f4-banner" role="status">Signed out from the desktop.</p>
+  <form class="stack form16" id="f4-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f4-code">Pairing code</label>
+      <input class="input lg code-input" id="f4-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f4-code-hint">
+      <span class="hint" id="f4-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f4-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f4-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f4-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+</div>
+<div class="proto-cell" id="F5">
+<h2><b>F5 Not paired - ?reason=invalid, auth-required, or unknown</b></h2>
+<main class="phone page" aria-labelledby="f5-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f5-h1">Pair this device</h1>
+  <p class="banner info" id="f5-banner" role="status">This device is not paired.</p>
+  <form class="stack form16" id="f5-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f5-code">Pairing code</label>
+      <input class="input lg code-input" id="f5-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f5-code-hint">
+      <span class="hint" id="f5-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f5-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f5-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f5-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+<p class="proto-note">Never echoes the query value.</p>
+</div>
+<div class="proto-cell" id="F16">
+<h2><b>F16 Sign-in timed out - ?reason=auth-timeout (token kept)</b></h2>
+<main class="phone page" aria-labelledby="f16-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f16-h1">Pair this device</h1>
+  <p class="banner info" id="f16-banner" role="status">Ptah took too long to sign in this device. Try opening Ptah again.</p>
+  <a class="btn lg secondary" href="#F16" id="f16-open">Open Ptah</a>
+  <form class="stack form16" id="f16-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f16-code">Pairing code</label>
+      <input class="input lg code-input" id="f16-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f16-code-hint">
+      <span class="hint" id="f16-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f16-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f16-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f16-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+<p class="proto-note">The real "Open Ptah" link goes to /. The form stays for a new pairing.</p>
+</div>
+<div class="proto-cell" id="F6">
+<h2><b>F6 Code not accepted - 401 (proposed number)</b></h2>
+<main class="phone page" aria-labelledby="f6-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f6-h1">Pair this device</h1>
+  <form class="stack form16" id="f6-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f6-code">Pairing code</label>
+      <input class="input lg code-input" id="f6-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f6-code-hint f6-code-err" aria-invalid="true">
+      <span class="hint" id="f6-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f6-code-err" role="alert" data-outcome-msg>Code not accepted. Ask for a new code on the desktop.</p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f6-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f6-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+<p class="proto-note">Uniform for wrong, expired, used and locked codes. Focus on the empty code field.</p>
+</div>
+<div class="proto-cell" id="F7">
+<h2><b>F7 Pairing paused - 429 (proposed number)</b></h2>
+<main class="phone page" aria-labelledby="f7-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f7-h1">Pair this device</h1>
+  <p class="banner warn" id="f7-banner" role="alert" tabindex="-1">Pairing is paused. Try again later.</p>
+  <form class="stack form16" id="f7-form" method="post" novalidate data-proto-pair data-outcome-text="Pairing is paused. Try again later.">
+    <div class="field">
+      <label class="label lbl" for="f7-code">Pairing code</label>
+      <input class="input lg code-input" id="f7-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f7-code-hint">
+      <span class="hint" id="f7-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f7-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f7-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f7-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+<p class="proto-note">Focus on the banner.</p>
+</div>
+<div class="proto-cell" id="F8">
+<h2><b>F8 Storage blocked on load - no request</b></h2>
+<main class="phone page" aria-labelledby="f8-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f8-h1">Pair this device</h1>
+  <p class="banner err" id="f8-banner" role="alert" tabindex="-1">This browser blocks site storage. Allow it for this address to pair.</p>
+  <form class="stack form16" id="f8-form" method="post" novalidate data-proto-pair>
+    <div class="field">
+      <label class="label lbl" for="f8-code">Pairing code</label>
+      <input class="input lg code-input" id="f8-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f8-code-hint" disabled>
+      <span class="hint" id="f8-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f8-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f8-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f8-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="" disabled>
+    </div>
+    <button class="btn lg primary" type="submit" disabled>Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+</div>
+<div class="proto-cell" id="F9">
+<h2><b>F9 Not saved on the desktop - 503</b></h2>
+<main class="phone page" aria-labelledby="f9-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f9-h1">Pair this device</h1>
+  <form class="stack form16" id="f9-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f9-code">Pairing code</label>
+      <input class="input lg code-input" id="f9-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f9-code-hint f9-code-err" aria-invalid="true">
+      <span class="hint" id="f9-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f9-code-err" role="alert" data-outcome-msg>Pairing failed. Ask for a new code.</p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f9-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f9-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+<p class="proto-note">The consumed code is not shown.</p>
+</div>
+<div class="proto-cell" id="F10">
+<h2><b>F10 Cannot reach the desktop - network error, timeout, 502, 504</b></h2>
+<main class="phone page" aria-labelledby="f10-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f10-h1">Pair this device</h1>
+  <form class="stack form16" id="f10-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f10-code">Pairing code</label>
+      <input class="input lg code-input" id="f10-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f10-code-hint f10-code-err" aria-invalid="true">
+      <span class="hint" id="f10-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f10-code-err" role="alert" data-outcome-msg>Cannot reach Ptah on the desktop. Check your connection and try again.</p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f10-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f10-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+</div>
+<div class="proto-cell" id="F13">
+<h2><b>F13 Address not allowed - 403 (no try counted)</b></h2>
+<main class="phone page" aria-labelledby="f13-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f13-h1">Pair this device</h1>
+  <p class="banner err" id="f13-banner" role="alert" tabindex="-1">This address is not allowed by the desktop. Open Ptah with the address shown in Settings on your computer.</p>
+  <form class="stack form16" id="f13-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f13-code">Pairing code</label>
+      <input class="input lg code-input" id="f13-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f13-code-hint">
+      <span class="hint" id="f13-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f13-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f13-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f13-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+</div>
+<div class="proto-cell" id="F14">
+<h2><b>F14 Could not send - 413, 415, other status</b></h2>
+<main class="phone page" aria-labelledby="f14-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f14-h1">Pair this device</h1>
+  <form class="stack form16" id="f14-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f14-code">Pairing code</label>
+      <input class="input lg code-input" id="f14-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f14-code-hint f14-code-err" aria-invalid="true">
+      <span class="hint" id="f14-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f14-code-err" role="alert" data-outcome-msg>Could not send pairing details. Reload and try again.</p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f14-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f14-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+</div>
+<div class="proto-cell" id="F15">
+<h2><b>F15 Storage write failed after 200</b></h2>
+<main class="phone page" aria-labelledby="f15-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f15-h1">Pair this device</h1>
+  <p class="banner err" id="f15-banner" role="alert" tabindex="-1">This browser did not save the sign-in. Allow site storage for this address, then ask for a new code.</p>
+  <form class="stack form16" id="f15-form" method="post" novalidate data-proto-pair data-outcome-text="Code not accepted. Ask for a new code on the desktop.">
+    <div class="field">
+      <label class="label lbl" for="f15-code">Pairing code</label>
+      <input class="input lg code-input" id="f15-code" data-code type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" enterkeyhint="go" placeholder="XXXX-XXXX" aria-describedby="f15-code-hint">
+      <span class="hint" id="f15-code-hint">Open Ptah on your computer, go to Settings, Advanced, Remote access, then choose Pair a device.</span>
+      <p class="field-error" id="f15-code-err" role="alert" data-outcome-msg hidden></p>
+    </div>
+    <div class="field">
+      <label class="label lbl" for="f15-label">Device name <span class="muted">(optional)</span></label>
+      <input class="input lg" id="f15-label" type="text" autocomplete="off" enterkeyhint="done" maxlength="40" placeholder="My phone" value="">
+    </div>
+    <button class="btn lg primary" type="submit">Pair this device</button>
+    <p class="sr-only" role="status" aria-live="polite" data-busy-status></p>
+  </form>
+</main>
+<p class="proto-note">No F12 and no navigation before the write succeeds.</p>
+</div>
+<div class="proto-cell" id="F12">
+<h2><b>F12 Success - 200 and the token saved</b></h2>
+<main class="phone page" aria-labelledby="f12-h1">
+  <div class="brand">Ptah</div>
+  <h1 id="f12-h1">Paired</h1>
+  <p class="banner info" id="f12-banner" role="status">This device is paired. Opening Ptah...</p>
+  <div class="inline"><span class="spin" aria-hidden="true"></span><span class="muted">Opening Ptah</span></div>
+</main>
+<p class="proto-note">The token is never shown, put in a URL, or logged.</p>
+</div>
+</div>
+</body>
+</html>

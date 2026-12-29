@@ -28,7 +28,11 @@ export default {
   // `@ptah-extension/tool-output-reducers` loads its Markdown reducer, which
   // imports the ESM-only `marked`; ts-jest transpiles it to CommonJS for the
   // specs, the same way that lib's own jest.config.ts does.
-  transformIgnorePatterns: ['node_modules/(?!marked/)'],
+  // `chrome-launcher` and its imports are ESM too; the real-Chrome spec loads
+  // them, every other spec mocks `chrome-launcher`.
+  transformIgnorePatterns: [
+    'node_modules/(?!(marked|chrome-launcher|lighthouse-logger|is-wsl|is-docker|is-inside-container|escape-string-regexp|wsl-utils|define-lazy-prop)/)',
+  ],
   coverageDirectory: '../../../coverage/libs/backend/vscode-lm-tools',
   coverageThreshold: {
     global: {

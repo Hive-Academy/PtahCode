@@ -1,6 +1,5 @@
 import { routeSurfaceRequest } from '@ptah-extension/agent-sdk';
 import {
-  REMINDER_PHASES,
   type ChosenEntry,
   type PreflightResult,
   type RankReminderInput,
@@ -78,21 +77,39 @@ function answerText(answer: ReminderLabel): string {
 
 export function formatRoutingReminder(labels: ReminderLabels, route: RouteRef | null): string {
   const heading = `Routing: taskType=${answerText(labels.taskType)}; depth=${answerText(labels.depth)}.`;
-  if (!route) return `${heading} No roster available.`;
-  const phases = REMINDER_PHASES.map(([id, kind]) => {
-    const lane = route.phases.find((phase) => phase.phaseId === id)?.laneLabel;
-    return `${id} ${kind}=${lane?.slice(0, 32) ?? 'unavailable'}`;
-  });
-  const mandatory = `${heading} Use this roster directly: pass route {routeId:"${route.routeId}", phaseId} to ptah_agent_spawn. Roster: ${phases.join('; ')}.`;
-  const kept: string[] = [];
-  let reminder = mandatory;
-  for (const lane of route.lanes) {
-    kept.push(lane.slice(0, 32));
-    const remaining = route.lanes.length - kept.length;
-    const tail = remaining ? ` +${remaining} more` : '';
-    const candidate = `${mandatory} Lanes: ${kept.join(', ')}${tail}.`;
-    if (candidate.length > ROUTING_REMINDER_MAX_LENGTH) break;
-    reminder = candidate;
+  if (!route || route.phases.length === 0) {
+    return `${heading} Call ptah_route_decide with real phases before spawning lanes.`;
+  }
+  const intro = `${heading} Use this roster directly: pass route {routeId:"${route.routeId}", phaseId} to ptah_agent_spawn.`;
+  const omitTail = (remaining: number) =>
+    remaining > 0 ? ` +${remaining} more (call ptah_route_decide for omitted phases)` : '';
+  const keptPhases: string[] = [];
+  let rosterText = ` Roster:${omitTail(route.phases.length)}.`;
+  for (const [index, phase] of route.phases.entries()) {
+    const entry = `${phase.phaseId} ${phase.kind}=${phase.laneLabel ?? 'unavailable'}`;
+    const nextKept = [...keptPhases, entry];
+    const remaining = route.phases.length - index - 1;
+    const candidateRoster = ` Roster: ${nextKept.join('; ')}${omitTail(remaining)}.`;
+    if (`${intro}${candidateRoster}`.length > ROUTING_REMINDER_MAX_LENGTH) break;
+    keptPhases.push(entry);
+    rosterText = candidateRoster;
+  }
+  let reminder = `${intro}${rosterText}`;
+  if (keptPhases.length === route.phases.length && route.lanes.length > 0) {
+    const keptLanes: string[] = [];
+    for (const lane of route.lanes) {
+      const nextLanes = [...keptLanes, lane];
+      const remaining = route.lanes.length - nextLanes.length;
+      const tail = remaining ? ` +${remaining} more` : '';
+      const candidate = `${reminder} Lanes: ${nextLanes.join(', ')}${tail}.`;
+      if (candidate.length > ROUTING_REMINDER_MAX_LENGTH) break;
+      keptLanes.push(lane);
+    }
+    if (keptLanes.length > 0) {
+      const remaining = route.lanes.length - keptLanes.length;
+      const tail = remaining ? ` +${remaining} more` : '';
+      reminder = `${reminder} Lanes: ${keptLanes.join(', ')}${tail}.`;
+    }
   }
   return reminder;
 }

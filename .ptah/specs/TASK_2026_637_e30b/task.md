@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_637_e30b
-status: backlog
+status: in_progress
 type: FEATURE
 title: >-
   Thoth UI epic: Overview tab, quarantine list and restore, retention fault notice, locale

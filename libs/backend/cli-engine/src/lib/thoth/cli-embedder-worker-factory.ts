@@ -11,10 +11,12 @@
  * both hosts. The `EmbedderWorkerClient` owns respawn / idle-teardown /
  * crash-loop; this factory owns Worker construction + init config.
  */
-import type {
-  IEmbedderWorkerProcess,
-  IEmbedderWorkerProcessFactory,
-  EmbedderWorkerInitMessage,
+import { availableParallelism } from 'node:os';
+import {
+  embedderThreadBudget,
+  type IEmbedderWorkerProcess,
+  type IEmbedderWorkerProcessFactory,
+  type EmbedderWorkerInitMessage,
 } from '@ptah-extension/memory-curator';
 import { CliWorkerThreadProcess } from './cli-worker-thread-process';
 
@@ -30,6 +32,8 @@ export class CliEmbedderWorkerFactory implements IEmbedderWorkerProcessFactory {
     const worker = CliWorkerThreadProcess.fork(this.workerPath);
     const init: EmbedderWorkerInitMessage = {
       type: 'init',
+      intraOpThreads: embedderThreadBudget(availableParallelism()),
+      lowerProcessPriority: false,
       modelCacheDir: this.modelCacheDir,
     };
     worker.postMessage(init);

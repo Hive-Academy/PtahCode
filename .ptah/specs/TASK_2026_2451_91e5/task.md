@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2451_91e5
-status: in_review
+status: done
 type: FEATURE
 title: Restyle plan-limit items and TASK section as transparent block-shadow cards
 depends_on: []
@@ -14,8 +14,6 @@ estimate: L
 labels:
   - ui
   - plan-limits
-relates_to:
-  - TASK_2026_596_0a19
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

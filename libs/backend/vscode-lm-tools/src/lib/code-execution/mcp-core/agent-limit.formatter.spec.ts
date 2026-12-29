@@ -1110,6 +1110,27 @@ describe('recent usage-limit evidence (TASK_2026_2405, U6/U7, F1)', () => {
     expect(formatLimitColumn(exact, NOW)).toBe(blockedColumn(block!));
   });
 
+  it('does not refuse a lane for a full window with paid overage, and does for one without', () => {
+    const weekly = (overageAllowed?: boolean): PlanLimitWindow => ({
+      key: 'weekly',
+      kind: 'weekly',
+      label: 'Weekly',
+      durationMins: 10_080,
+      used: { kind: 'percent', percent: 100 },
+      usedSource: 'provider-api',
+      usedObservedAt: NOW,
+      resetsAt: NOW + DAY,
+      resetSource: 'provider-api',
+      observedAt: NOW,
+      ...(overageAllowed && { overageAllowed: true }),
+    });
+    const withOverage = lane(cliRow('grok'), snapshot({ windows: [weekly(true)] }));
+    const withoutOverage = lane(cliRow('grok'), snapshot({ windows: [weekly()] }));
+
+    expect(laneBlock(withOverage, NOW)).toBeUndefined();
+    expect(laneBlock(withoutOverage, NOW)).toBeDefined();
+  });
+
   it('leaves the lane untouched when the evidence is not a recent failure or is unavailable', () => {
     const plain = lane(
       cliRow('grok'),

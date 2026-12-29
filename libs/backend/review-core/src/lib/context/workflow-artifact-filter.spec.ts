@@ -11,7 +11,11 @@ describe('workflow artifact filter', () => {
     it.each([
       ['.ptah/specs/TASK_1/task.md', '.ptah/specs/**', true],
       ['.ptah/specs/TASK_1/reports/deep/report.md', '.ptah/specs/**', true],
-      ['.ptah/analysis/ptahcode/03-quality-audit.md', '.ptah/analysis/**', true],
+      [
+        '.ptah/analysis/ptahcode/03-quality-audit.md',
+        '.ptah/analysis/**',
+        true,
+      ],
       ['.ptah/specs.md', '.ptah/specs/**', false],
       ['.ptah/specs-other/a.md', '.ptah/specs/**', false],
       ['libs/backend/a.ts', '.ptah/specs/**', false],
@@ -41,24 +45,48 @@ describe('workflow artifact filter', () => {
 
   describe('partitioning', () => {
     it('splits workflow artifacts from reviewable paths', () => {
-      expect(partitionWorkflowArtifactPaths(
-        ['.ptah/specs/TASK_1/task.md', 'libs/backend/a.ts', '.ptah/analysis/x.md'],
-        ['.ptah/specs/**', '.ptah/analysis/**'],
-      )).toEqual({
+      expect(
+        partitionWorkflowArtifactPaths(
+          [
+            '.ptah/specs/TASK_1/task.md',
+            'libs/backend/a.ts',
+            '.ptah/analysis/x.md',
+          ],
+          ['.ptah/specs/**', '.ptah/analysis/**'],
+        ),
+      ).toEqual({
         keptPaths: ['libs/backend/a.ts'],
         excludedPaths: ['.ptah/specs/TASK_1/task.md', '.ptah/analysis/x.md'],
       });
     });
 
     it('excludes nothing when the configured list is empty', () => {
-      expect(partitionWorkflowArtifactPaths(['.ptah/specs/TASK_1/task.md'], []))
-        .toEqual({ keptPaths: ['.ptah/specs/TASK_1/task.md'], excludedPaths: [] });
+      expect(
+        partitionWorkflowArtifactPaths(['.ptah/specs/TASK_1/task.md'], []),
+      ).toEqual({
+        keptPaths: ['.ptah/specs/TASK_1/task.md'],
+        excludedPaths: [],
+      });
+    });
+
+    it('bounds broad patterns to workflow directories', () => {
+      const matches = createPathGlobMatcher(['**']);
+      for (const path of [
+        'libs/backend/a.ts',
+        'README.md',
+        '.ptah/config.json',
+        '.ptah/specs-other/a.md',
+        '.ptah/specs/../../libs/a.ts',
+      ])
+        expect(matches(path)).toBe(false);
+      expect(matches('.ptah/specs/task/a.md')).toBe(true);
+      expect(matches('.ptah/analysis/a.md')).toBe(true);
     });
 
     it('compiles one matcher for a list', () => {
       const matches = createPathGlobMatcher(['.ptah/specs/**', 'docs/*.md']);
       expect(matches('.ptah/specs/a/b.md')).toBe(true);
-      expect(matches('docs/a.md')).toBe(true);
+      expect(matches('docs/a.md')).toBe(false);
       expect(matches('docs/a/b.md')).toBe(false);
       expect(createPathGlobMatcher([])('.ptah/specs/a.md')).toBe(false);
     });
@@ -82,11 +110,34 @@ describe('workflow artifact filter', () => {
     ].join('\n');
 
     it('drops a whole excluded section and keeps the others', () => {
-      const filtered = filterDiffByExcludedPaths(patch, new Set(['.ptah/specs/TASK_1/task.md']));
+      const filtered = filterDiffByExcludedPaths(
+        patch,
+        new Set(['.ptah/specs/TASK_1/task.md']),
+      );
       expect(filtered).not.toContain('.ptah/specs');
       expect(filtered).not.toContain('new notes');
-      expect(filtered).toContain('diff --git a/libs/backend/a.ts b/libs/backend/a.ts');
+      expect(filtered).toContain(
+        'diff --git a/libs/backend/a.ts b/libs/backend/a.ts',
+      );
       expect(filtered).toContain('+export const a = 1;');
+    });
+
+    it('retains unknown sections after an excluded section', () => {
+      const unknown = 'diff --git "a/src/a.ts" "b/src/a.ts"\n+code';
+      expect(
+        filterDiffByExcludedPaths(
+          patch + '\n' + unknown,
+          new Set(['.ptah/specs/TASK_1/task.md']),
+        ),
+      ).toContain(unknown);
+    });
+
+    it('retains source renamed into an excluded directory', () => {
+      const rename =
+        'diff --git a/src/a.ts b/.ptah/specs/a.ts\nrename from src/a.ts';
+      expect(
+        filterDiffByExcludedPaths(rename, new Set(['.ptah/specs/a.ts'])),
+      ).toBe(rename);
     });
 
     it('returns the patch unchanged when nothing is excluded', () => {

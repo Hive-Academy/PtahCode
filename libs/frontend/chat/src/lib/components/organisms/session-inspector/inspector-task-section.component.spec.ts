@@ -1881,20 +1881,12 @@ describe('InspectorTaskSectionComponent', () => {
       );
     });
 
-    it('overrides the base shadows through 380px, including keyboard focus (revision-2 specificity)', () => {
+    it('frames the task card with a border and no shadow, and marks focus on the border', () => {
       const css = componentStyleText();
-      const container = css.search(/@container\s*\(max-width:\s*380px\)/);
-      expect(container).toBeGreaterThan(0);
-      const base = css.slice(0, container);
-      expect(base).toMatch(/\.task-block-card\s*\{[^}]*box-shadow:\s*var\(--elev-block-shadow\)/);
-      expect(base).toMatch(
-        /\.task-block-card:has\(:focus-visible\)\s*\{[^}]*box-shadow:\s*var\(--elev-block-shadow-strong\)/,
-      );
+      expect(css).not.toContain('--elev-block-shadow');
+      expect(css).toMatch(/\.task-block-card\s*\{[^}]*border:[^}]*var\(--elev-block-ink\)/);
       expect(css).toMatch(
-        /@container\s*\(max-width:\s*380px\)\s*\{\s*\.task-block-card\s*\{[^}]*box-shadow:\s*var\(--elev-block-shadow-sm\)/,
-      );
-      expect(css).toMatch(
-        /@container\s*\(max-width:\s*380px\)\s*\{[^{}]*\{[^}]*\}[^{}]*\.task-block-card:has\(:focus-visible\)\s*\{[^}]*box-shadow:\s*var\(--elev-block-shadow-strong-sm\)/,
+        /\.task-block-card:has\(:focus-visible\)\s*\{[^}]*border-color:\s*var\(--elev-block-ink-strong\)/,
       );
     });
 
@@ -1902,7 +1894,7 @@ describe('InspectorTaskSectionComponent', () => {
       mount(readyState());
       const css = componentStyleText();
       expect(css).toMatch(
-        /@container\s*\(max-width:\s*380px\)[\s\S]*?\.task-stat(?:\[[^\]]+\])?\s*\+\s*\.task-stat(?:\[[^\]]+\])?:nth-child\(odd\)\s*\{[^}]*border-inline-start:\s*0/,
+        /@container\s*\(max-width:\s*319px\)[\s\S]*?\.task-stat(?:\[[^\]]+\])?\s*\+\s*\.task-stat(?:\[[^\]]+\])?:nth-child\(odd\)\s*\{[^}]*border-inline-start:\s*0/,
       );
     });
 

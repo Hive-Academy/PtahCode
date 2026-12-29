@@ -3,7 +3,7 @@ version: 2
 kind: review
 input: ['Task requirements and changed code', 'Implementation report and relevant repository rules']
 deliverable: ['Code review report named by task tracking reference']
-verdict: ['APPROVED', 'REVISE']
+verdict: ['APPROVED', 'REVISE', 'REJECTED']
 acceptanceStep: ['See ../SKILL.md orchestrator acceptance step', 'Recheck each finding after revision', 'Send verdict and unresolved issues to orchestrator acceptance']
 requiredCapabilities: ['Logic and failure review', 'Style and architecture review', 'Evidence-based severity assessment']
 machineCapabilities: []
@@ -28,11 +28,20 @@ Apply engineering hygiene in context: follow repository instructions; avoid spec
 
 Write the code review report at the path in task tracking. Include scope and evidence, five logic answers, five style answers, failure modes, blocking/serious/minor findings with `file:line`, impact and concrete correction, data flow, requirements fulfillment, edge cases, pattern compliance, maintenance debt and verdict. Separate verified facts from inference. Give a score only when the review protocol requests one, with evidence for its severity band. A clean review names inspected scope, checks and remaining uncertainty.
 
-Use the bands blocking, serious and minor. The verdict is REVISE while a blocking finding remains. In a re-review, mark each earlier finding fixed, open or disputed, and list new findings apart.
+Use the bands blocking, serious and minor. The verdict is REVISE while a blocking finding remains and the work is salvageable by listed corrections. Use REJECTED only when the change cannot be fixed by revision (wrong approach, out of scope, or unsalvageable). In a re-review, mark each earlier finding fixed, open or disputed, and list new findings apart.
 
 ## Return value
 
-Return `WROTE: <absolute report path> — APPROVED|REVISE` and the count of blocking findings.
+The task brief names the run id of the lane under review as `Reviewed-Run: <runId>`; copy it verbatim, never invent or guess it. If the brief gave no run id, say so in the report and skip both lines below; do not fabricate one.
+
+End the report file, and your reply, with these two lines exactly, matched case-insensitively:
+
+```
+Reviewed-Run: <runId from the brief>
+Verdict: <one of APPROVED, REVISE or REJECTED>
+```
+
+Return `WROTE: <absolute report path>`, then the two lines above, then the count of blocking findings.
 
 ## Refusals
 

@@ -31,7 +31,10 @@ const glob = z
   );
 
 /** Workflow documents that ship with a PR but are not review input; see `workflowArtifactExcludes`. */
-export const DEFAULT_WORKFLOW_ARTIFACT_EXCLUDES = ['.ptah/specs/**', '.ptah/analysis/**'];
+export const DEFAULT_WORKFLOW_ARTIFACT_EXCLUDES = [
+  '.ptah/specs/**',
+  '.ptah/analysis/**',
+];
 
 export const RepoReviewConfigV1Schema = z
   .object({
@@ -39,10 +42,14 @@ export const RepoReviewConfigV1Schema = z
     include: z.array(glob).max(100).default(['**/*']),
     exclude: z.array(glob).max(100).default([]),
     /**
-     * Repository-relative globs kept out of the diff, the changed-path list and the lens prompt.
+     * Globs within .ptah/specs and .ptah/analysis kept out of review input.
+     * Patterns never exclude paths outside those two directories.
      * Defaults on; an empty list reviews workflow artifacts like any other file.
      */
-    workflowArtifactExcludes: z.array(glob).max(100).default(() => [...DEFAULT_WORKFLOW_ARTIFACT_EXCLUDES]),
+    workflowArtifactExcludes: z
+      .array(glob)
+      .max(100)
+      .default(() => [...DEFAULT_WORKFLOW_ARTIFACT_EXCLUDES]),
     pathInstructions: z
       .array(
         z
@@ -113,6 +120,7 @@ export const OperatorSettingsSchema = z
         'Duplicate maintainer login',
       ),
     maxConcurrentPrs: MaxConcurrentPrsSchema.optional(),
+    mentionReviewsEnabled: z.boolean().optional(),
     pollMinutes: z.number().int().min(1).max(1440),
     globalPublicationPaused: z.boolean(),
     laneCapPerPr: z.number().int().min(1).max(6).default(6),

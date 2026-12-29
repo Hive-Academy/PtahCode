@@ -26,7 +26,9 @@ function setup(workerMs: number, blockMs: number) {
       t += blockMs;
       return 'DEST_PATH_SENTINEL';
     },
-    rotate: async () => undefined,
+    rotate: async () => {
+      t += 25;
+    },
   } as IBackupService & { lastWorkerDurationMs: number };
   const logger = createMockLogger();
   const runner = new SqliteMigrationRunner(
@@ -70,9 +72,24 @@ describe('SqliteMigrationRunner timing logs', () => {
     expect(c['mainWaitExcessMs']).toBe(
       Math.round((mainWaitMs - 1200) * 100) / 100,
     );
-    expect(typeof ctx(logger, 'rotation finished')['durationMs']).toBe(
-      'number',
-    );
+  });
+
+  it('times rotation separately after the last migration', async () => {
+    const { runner, logger } = setup(1200, 30_000);
+    await runner.applyAll(MIGRATIONS);
+    const events = logger.entries
+      .map((entry) => entry.message)
+      .filter((message) =>
+        /migration applied$|rotation (started|finished)$/.test(message),
+      );
+    expect(events).toEqual([
+      expect.stringMatching(/migration applied$/),
+      expect.stringMatching(/migration applied$/),
+      expect.stringMatching(/rotation started$/),
+      expect.stringMatching(/rotation finished$/),
+    ]);
+    // The test clock advances one extra millisecond on each read.
+    expect(ctx(logger, 'rotation finished')['durationMs']).toBe(26);
   });
 
   it('logs each applied migration with version and duration', async () => {

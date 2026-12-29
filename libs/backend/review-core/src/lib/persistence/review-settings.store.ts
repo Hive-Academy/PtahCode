@@ -45,6 +45,9 @@ export const LiveGateRecordSchema = z
 export type LiveGateRecord = z.infer<typeof LiveGateRecordSchema>;
 
 const settingsRow = z.object({ settings_json: z.string() });
+const mentionRepoRow = z.object({ repo_id: z.string() });
+const normalizedRepoId = (repo: RepoIdentity): string =>
+  `${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}`;
 const repoRow = z.object({
   owner: z.string(),
   name: z.string(),
@@ -90,7 +93,7 @@ export class ReviewSettingsStore implements IReviewSettingsStore {
       // Disable every repository removed from settings. Preserve its identity,
       // history, and config_hash for re-enabling.
       const kept = settings.repositories.map(
-        (repo) => `${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}`,
+        normalizedRepoId,
       );
       this.sqlite.db
         .prepare(
@@ -99,7 +102,7 @@ export class ReviewSettingsStore implements IReviewSettingsStore {
         )
         .run(now, JSON.stringify(kept));
       for (const repo of settings.repositories) {
-        const id = `${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}`;
+        const id = normalizedRepoId(repo);
         this.sqlite.db
           .prepare(
             `INSERT INTO review_repositories
@@ -118,8 +121,32 @@ export class ReviewSettingsStore implements IReviewSettingsStore {
             now,
           );
       }
+      this.syncMentionActivation(settings);
     })();
     return settings;
+  }
+
+  private syncMentionActivation(settings: OperatorSettings): void {
+    const db = this.sqlite.db;
+    const previouslyActive = new Set(db.prepare(
+      'SELECT repo_id FROM review_repositories WHERE mention_enabled_at IS NOT NULL',
+    ).all().map((row) => mentionRepoRow.parse(row).repo_id));
+    const nextActive = new Set(settings.mentionReviewsEnabled === true
+      ? settings.repositories.filter((repo) => repo.enabled).map(normalizedRepoId)
+      : []);
+    const floor = Math.floor(Date.now() / 1000) * 1000 + 1000;
+    const setFloor = db.prepare('UPDATE review_repositories SET mention_enabled_at = ? WHERE repo_id = ?');
+    const clearCursors = db.prepare('DELETE FROM review_mention_cursors WHERE repo_id = ?');
+    for (const id of previouslyActive) {
+      if (nextActive.has(id)) continue;
+      setFloor.run(null, id);
+      clearCursors.run(id);
+    }
+    for (const id of nextActive) {
+      if (previouslyActive.has(id)) continue;
+      setFloor.run(floor, id);
+      clearCursors.run(id);
+    }
   }
 
   async listRepositories(): Promise<RepositorySettings[]> {

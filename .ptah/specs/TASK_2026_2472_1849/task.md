@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2472_1849
-status: in_progress
+status: done
 type: BUGFIX
 title: Fix plan-limit reset rounding and dark meter-track contrast
 depends_on: []

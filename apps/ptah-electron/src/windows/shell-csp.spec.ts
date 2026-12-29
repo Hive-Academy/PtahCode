@@ -182,7 +182,7 @@ describe('effective Electron shell CSP', () => {
       'worker-src': ["'self'", 'blob:'],
       'object-src': ["'none'"],
       'base-uri': ["'self'"],
-      'frame-src': ['ptah-artifact:', 'blob:'],
+      'frame-src': ['ptah-artifact:', 'ptah-space:', 'blob:'],
       'form-action': ["'none'"],
     });
   });

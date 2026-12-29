@@ -36,10 +36,15 @@ export function pathMatchesGlob(path: string, glob: string): boolean {
   return pathGlobToRegExp(glob).test(path);
 }
 
-/** Compiles the globs once for a run; returns false for an empty list. */
-export function createPathGlobMatcher(globs: readonly string[]): (path: string) => boolean {
+/** Compiles globs once, bounded to the two workflow directories; an empty list opts out. */
+export function createPathGlobMatcher(
+  globs: readonly string[],
+): (path: string) => boolean {
   const matchers = globs.map(pathGlobToRegExp);
-  return (path) => matchers.some((matcher) => matcher.test(path));
+  return (path) =>
+    /^(?:\.ptah\/specs|\.ptah\/analysis)\/.+/.test(path) &&
+    !path.split('/').some((segment) => segment === '..' || segment === '.') &&
+    matchers.some((matcher) => matcher.test(path));
 }
 
 export interface WorkflowArtifactPartition {
@@ -66,13 +71,22 @@ export function partitionWorkflowArtifactPaths(
  * (`diff --git a/... b/...`) are the only lines that start with `diff --git `; content
  * lines carry a ` `, `+` or `-` prefix.
  */
-export function filterDiffByExcludedPaths(patch: string, excludedPaths: ReadonlySet<string>): string {
+export function filterDiffByExcludedPaths(
+  patch: string,
+  excludedPaths: ReadonlySet<string>,
+): string {
   if (excludedPaths.size === 0 || patch === '') return patch;
   const kept: string[] = [];
   let keep = true;
   for (const line of patch.split('\n')) {
-    const header = /^diff --git a\/.+? b\/(.+)$/.exec(line);
-    if (header) keep = !excludedPaths.has(header[1]);
+    if (line.startsWith('diff --git ')) {
+      const header = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      // Retain unknown headers and renames from reviewable source into an excluded directory.
+      keep =
+        !header ||
+        !excludedPaths.has(header[1]) ||
+        !excludedPaths.has(header[2]);
+    }
     if (keep) kept.push(line);
   }
   return kept.join('\n');

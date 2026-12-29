@@ -1,0 +1,54 @@
+{
+  "name": "@ptah-extension/knowledge-contracts",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "libs/backend/knowledge-contracts/src",
+  "tags": ["scope:extension", "type:core"],
+  "targets": {
+    "typecheck-spec": {},
+    "build": {
+      "executor": "@nx/esbuild:esbuild",
+      "outputs": ["{options.outputPath}"],
+      "options": {
+        "outputPath": "dist/libs/backend/knowledge-contracts",
+        "main": "libs/backend/knowledge-contracts/src/index.ts",
+        "tsConfig": "libs/backend/knowledge-contracts/tsconfig.lib.json",
+        "assets": [],
+        "format": ["cjs"],
+        "external": ["tsyringe"]
+      }
+    },
+    "test": {
+      "options": {
+        "passWithNoTests": true
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc --noEmit --project libs/backend/knowledge-contracts/tsconfig.lib.json"
+      }
+    },
+    "lint": {
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/.eslintrc.json",
+        "{workspaceRoot}/.eslintignore",
+        "{workspaceRoot}/eslint.config.mjs",
+        "{workspaceRoot}/eslint.angular.config.mjs",
+        "{workspaceRoot}/eslint.spec-change-detection.mjs",
+        "{workspaceRoot}/tools/eslint-rules/**/*",
+        {
+          "externalDependencies": ["eslint"]
+        }
+      ],
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "cwd": "libs/backend/knowledge-contracts",
+        "command": "eslint ."
+      }
+    }
+  }
+}

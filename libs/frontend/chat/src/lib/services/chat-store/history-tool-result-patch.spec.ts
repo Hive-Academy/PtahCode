@@ -41,6 +41,19 @@ describe('patchHistoryToolResult', () => {
     expect(patchHistoryToolResult(once, result)).toBe(once);
   });
 
+  it('bounds successive late outputs and preserves ordinary full text', () => {
+    const initial = [message('one', node('tool', 'toolu_1'))];
+    const large = 'x'.repeat(52000);
+    const once = patchHistoryToolResult(initial, { ...result, output: large });
+    const twice = patchHistoryToolResult(once, { ...result, output: 'next' + large + 'end' });
+    expect(twice[0].streamingState?.toolOutput).toMatch(/^next[\s\S]*characters dropped[\s\S]*end$/);
+    expect(twice[0].streamingState?.toolOutput).not.toContain(large);
+    const output = 'review'.repeat(3000);
+    const final = patchHistoryToolResult(twice, { ...result, output });
+    expect(final[0].streamingState?.toolOutput).toBe(output);
+    expect(final[0].streamingState?.retention).toBeUndefined();
+  });
+
   it('updates output and clears an old permission flag when the real result changes', () => {
     const old = { ...node('tool', 'toolu_1'), status: 'complete' as const,
       toolOutput: 'synthetic', isError: false, isPermissionRequest: true };

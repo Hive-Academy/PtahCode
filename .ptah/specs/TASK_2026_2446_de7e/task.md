@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2446_de7e
-status: in_review
+status: done
 type: BUGFIX
 title: Start close-out for merged tasks created by child sessions
 depends_on: []
