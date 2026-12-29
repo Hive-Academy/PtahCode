@@ -11,6 +11,7 @@ import {
   formatToolUtc,
   formatUsed,
   usedPercent,
+  type ProviderAccountSelection,
   type ClassifiedWindow,
   type CliDetectionResult,
   type LaneLimitState,
@@ -29,7 +30,9 @@ import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
  * when a caller opts in. The spawn gate never opts in, so it never sees one.
  */
 export type AgentLimit = AgentLimitWithEvidence;
-export type AgentLimitTarget = Pick<CliDetectionResult, 'cli' | 'ptahCliId'>;
+export type AgentLimitTarget = Pick<CliDetectionResult, 'cli' | 'ptahCliId'> & {
+  readonly accountSelection?: ProviderAccountSelection;
+};
 
 /** Stable lane key: two Ptah CLI agents differ by `ptahCliId`. */
 export function targetRowKey(target: AgentLimitTarget): string {
@@ -51,11 +54,20 @@ export function findAgentLimit(
 export function spawnRequestTarget(request: {
   readonly cli?: CliDetectionResult['cli'];
   readonly ptahCliId?: string;
+  readonly accountSelection?: ProviderAccountSelection;
 }): AgentLimitTarget | undefined {
   if (request.ptahCliId) {
     return { cli: 'ptah-cli', ptahCliId: request.ptahCliId };
   }
-  return request.cli ? { cli: request.cli } : undefined;
+  return request.cli
+    ? {
+        cli: request.cli,
+        ...(request.cli === 'claude' &&
+          request.accountSelection && {
+            accountSelection: request.accountSelection,
+          }),
+      }
+    : undefined;
 }
 
 /** Design §2.2 reason labels for a window that blocks confirmed room. */
@@ -66,7 +78,6 @@ const WINDOW_STATE_REASON: Readonly<Record<PlanWindowBlockingState, string>> = {
   aged: 'aged value',
   'not-confirmed': 'last reset unknown',
 };
-
 
 export function reasonText(reason: LaneStateReason): string {
   switch (reason.kind) {
@@ -117,7 +128,9 @@ export function resetPhrase(resetsAt: number | undefined, now: number): string {
 }
 
 /** Active, non-estimated owner-level evidence that put the lane at its limit. */
-export function ownerLimitEvidence(limit: AgentLimit): OwnerLimitEvidence | undefined {
+export function ownerLimitEvidence(
+  limit: AgentLimit,
+): OwnerLimitEvidence | undefined {
   for (const reason of limit.state.reasons) {
     if (reason.kind === 'owner-limit') return reason.evidence;
   }
@@ -217,7 +230,8 @@ function evidenceVerdict(
   if (!evidence || 'unavailable' in evidence) return undefined;
   const verdict =
     'poolKey' in limit.state
-      ? (evidence.pools?.[(limit.state as LanePoolState).poolKey] ?? evidence.lane)
+      ? (evidence.pools?.[(limit.state as LanePoolState).poolKey] ??
+        evidence.lane)
       : evidence.lane;
   // Re-read at `now`: a known reset may have passed since the evidence was
   // derived (PR #1680 review).
@@ -304,7 +318,8 @@ export function laneHealthBlock(
   if (!evidence || 'unavailable' in evidence) return undefined;
   const health = deriveLaneHealth({ outcomes: evidence.recentOutcomes, now });
   if (health.state !== 'unhealthy') return undefined;
-  const cause = health.cause === undefined ? 'failures' : HEALTH_CAUSE_WORDS[health.cause];
+  const cause =
+    health.cause === undefined ? 'failures' : HEALTH_CAUSE_WORDS[health.cause];
   return {
     kind: 'health',
     ...(health.until === undefined ? {} : { resetsAt: health.until }),
@@ -374,7 +389,10 @@ export function unknownCause(limit: AgentLimit): string {
       : 'reader failed';
   }
   // A signed-out CLI reports no usage source, but the lane still needs its sign-in cause.
-  if (snapshot?.status === 'no-usage-source' && snapshot.statusReason === 'cli-not-signed-in')
+  if (
+    snapshot?.status === 'no-usage-source' &&
+    snapshot.statusReason === 'cli-not-signed-in'
+  )
     return UNAVAILABLE_REASON_CAUSE['cli-not-signed-in'] ?? 'sign in required';
   const statusCause = snapshot && UNKNOWN_STATUS_CAUSE[snapshot.status];
   if (statusCause) return statusCause;

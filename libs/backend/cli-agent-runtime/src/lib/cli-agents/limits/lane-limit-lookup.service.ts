@@ -43,12 +43,25 @@ import {
   type LaneStateResult,
   type PlanLimitOwnerSnapshot,
   type QuotaOwnerRef,
+  type ProviderAccountSelection,
 } from '@ptah-extension/shared';
-import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
+import type {
+  ClaudeAccountSelectionReader,
+  ClaudeAccountNamedRoute,
+} from '@ptah-extension/auth-providers-tokens';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
+import { AgentSpawnEnvironment } from '../agent-spawn-environment.service';
+import { worktreeMainRoot } from '../git-main-checkout-root';
 import { laneAccountFields } from '../lane-resume-gate';
-import { copilotLaneOwner, type LaneOwnerResolver } from './lane-owner.resolver';
-import { NO_USAGE_SOURCE, planOwnerRead, snapshotWithoutRead } from './plan-owner-read';
+import {
+  copilotLaneOwner,
+  type LaneOwnerResolver,
+} from './lane-owner.resolver';
+import {
+  NO_USAGE_SOURCE,
+  planOwnerRead,
+  snapshotWithoutRead,
+} from './plan-owner-read';
 
 /**
  * The route fingerprint a lane's owner is remembered under: `undefined` for
@@ -100,6 +113,7 @@ export interface LaneLimitLookupRow {
    * keys the remembered owner; with neither, the lane is ambient.
    */
   readonly claudeRoute?: ClaudeAccountNamedRoute;
+  readonly accountSelection?: ProviderAccountSelection;
 }
 
 export interface LaneLimitLookupOptions {
@@ -162,7 +176,11 @@ type LaneOutcome =
   | { readonly kind: 'read'; readonly read: LaneRead }
   | { readonly kind: 'missed'; readonly failure: LaneLookupFailure };
 
-const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi']);
+const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set([
+  'copilot',
+  'cursor',
+  'pi',
+]);
 
 const TIMED_OUT: LaneOutcome = { kind: 'missed', failure: 'timed-out' };
 const CANCELLED: LaneOutcome = { kind: 'missed', failure: 'failed' };
@@ -177,6 +195,15 @@ export class LaneLimitLookupService {
     private readonly snapshots: LaneLimitSnapshots,
     @inject(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER)
     private readonly ledger: LaneLimitLedger,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ACCOUNT_SELECTION_READER, {
+      isOptional: true,
+    })
+    private readonly accountSelections?: ClaudeAccountSelectionReader,
+    @inject(AgentSpawnEnvironment, { isOptional: true })
+    private readonly spawnEnvironment?: Pick<
+      AgentSpawnEnvironment,
+      'workspaceRoot'
+    >,
   ) {}
 
   /** One result per row, in row order. Never rejects. */
@@ -227,7 +254,9 @@ export class LaneLimitLookupService {
         this.readLane(row, controller.signal, {
           allowCliFallback: options.allowCliFallback === true,
           ...(options.refresh !== undefined && { refresh: options.refresh }),
-          ...(options.background !== undefined && { background: options.background }),
+          ...(options.background !== undefined && {
+            background: options.background,
+          }),
         }),
         deadline,
         cancelled,
@@ -248,26 +277,46 @@ export class LaneLimitLookupService {
     try {
       const noUsageSource = NO_USAGE_SOURCE_CLIS.has(row.cli);
       if (row.cli === 'codex' || row.cli === 'codex-api') {
-        const connection = row.nativeConnectionId ?? row.providerId ?? row.quotaOwner?.providerId;
-        if (row.cli === 'codex-api' || row.providerId === 'codex-api' || connection === 'codex-api') {
+        const connection =
+          row.nativeConnectionId ??
+          row.providerId ??
+          row.quotaOwner?.providerId;
+        if (
+          row.cli === 'codex-api' ||
+          row.providerId === 'codex-api' ||
+          connection === 'codex-api'
+        ) {
           // Preserve a recorded home even when the current host uses another home.
-          const owner = row.quotaOwner?.providerId === 'codex-api'
-            ? row.quotaOwner
-            : await this.owners.resolveOwnerForLane(row.cli, row.model, 'codex-api');
+          const owner =
+            row.quotaOwner?.providerId === 'codex-api'
+              ? row.quotaOwner
+              : await this.owners.resolveOwnerForLane(
+                  row.cli,
+                  row.model,
+                  'codex-api',
+                );
           return { kind: 'read', read: { owner } };
         }
-        if (row.quotaOwner?.providerId === 'codex-api') return { kind: 'read', read: {} };
+        if (row.quotaOwner?.providerId === 'codex-api')
+          return { kind: 'read', read: {} };
       }
       if (row.nativeConnectionId === 'gemini-api') {
         const owner = await this.owners.resolveOwnerForLane(
-          row.cli, row.model, row.nativeConnectionId, row.quotaOwner,
+          row.cli,
+          row.model,
+          row.nativeConnectionId,
+          row.quotaOwner,
         );
         return { kind: 'read', read: { owner } };
       }
       const owner = row.quotaOwner ?? (await this.ownerOf(row));
       // The ambient Copilot placeholder represents no verified account.
-      const sharedCopilotOwner = row.cli === 'copilot' && owner?.key === copilotLaneOwner().key;
-      if (sharedCopilotOwner || (!owner && (noUsageSource || row.cli === 'grok'))) {
+      const sharedCopilotOwner =
+        row.cli === 'copilot' && owner?.key === copilotLaneOwner().key;
+      if (
+        sharedCopilotOwner ||
+        (!owner && (noUsageSource || row.cli === 'grok'))
+      ) {
         const synthetic: QuotaOwnerRef = {
           key: `${row.cli}#unknown:no-usage-source`,
           providerId: row.cli,
@@ -280,7 +329,11 @@ export class LaneLimitLookupService {
           kind: 'read',
           read: {
             owner: synthetic,
-            snapshot: snapshotWithoutRead(synthetic, NO_USAGE_SOURCE, this.ledger),
+            snapshot: snapshotWithoutRead(
+              synthetic,
+              NO_USAGE_SOURCE,
+              this.ledger,
+            ),
           },
         };
       }
@@ -295,7 +348,10 @@ export class LaneLimitLookupService {
       if (!plan) return { kind: 'read', read: { owner } };
       const snapshot =
         plan.kind === 'read'
-          ? await this.snapshots.getOwnerSnapshot(plan.target, { signal, ...readOptions })
+          ? await this.snapshots.getOwnerSnapshot(plan.target, {
+              signal,
+              ...readOptions,
+            })
           : snapshotWithoutRead(owner, plan, this.ledger);
       return { kind: 'read', read: { owner, snapshot } };
     } catch (error: unknown) {
@@ -322,12 +378,53 @@ export class LaneLimitLookupService {
   private async ownerOf(
     row: LaneLimitLookupRow,
   ): Promise<QuotaOwnerRef | undefined> {
+    if (row.cli === 'claude') {
+      const fingerprint =
+        row.claudeRoute?.routeFingerprint ?? laneRouteFingerprint(row);
+      if (fingerprint === null) return undefined;
+      if (fingerprint !== undefined) {
+        return this.owners.lastLaneOwner({
+          cli: row.cli,
+          accountRouteFingerprint: fingerprint,
+        });
+      }
+      const explicit = row.accountSelection;
+      if (explicit?.kind === 'named') return undefined;
+      if (
+        (!explicit || explicit.kind === 'omitted') &&
+        this.accountSelections
+      ) {
+        // Missing context or unreadable storage cannot prove an ambient route.
+        if (!this.spawnEnvironment) return undefined;
+        try {
+          const root = this.spawnEnvironment.workspaceRoot();
+          let stored = await this.accountSelections.readStoredSelection(
+            root,
+            'lane',
+          );
+          if (stored.revision === -1) {
+            const mainRoot = worktreeMainRoot(root);
+            if (mainRoot !== null && mainRoot !== root) {
+              stored = await this.accountSelections.readStoredSelection(
+                mainRoot,
+                'lane',
+              );
+            }
+          }
+          if (stored.profileId !== null) return undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      return this.owners.resolveOwnerForLane(row.cli, row.model);
+    }
     let resolved: QuotaOwnerRef | undefined;
     if (row.cli !== 'ptah-cli') {
       resolved = await this.owners.resolveOwnerForLane(row.cli, row.model);
       if (
         !NO_USAGE_SOURCE_CLIS.has(row.cli) &&
-        row.cli !== 'grok' && row.cli !== 'kimi'
+        row.cli !== 'grok' &&
+        row.cli !== 'kimi'
       ) {
         return resolved;
       }
@@ -340,13 +437,15 @@ export class LaneLimitLookupService {
     const fingerprint =
       row.claudeRoute?.routeFingerprint ?? laneRouteFingerprint(row);
     if (fingerprint === null) return resolved;
-    return this.owners.lastLaneOwner({
-      cli: row.cli,
-      ...(row.cli === 'ptah-cli' && { ptahCliId: row.ptahCliId }),
-      ...(fingerprint !== undefined && {
-        accountRouteFingerprint: fingerprint,
-      }),
-    }) ?? resolved;
+    return (
+      this.owners.lastLaneOwner({
+        cli: row.cli,
+        ...(row.cli === 'ptah-cli' && { ptahCliId: row.ptahCliId }),
+        ...(fingerprint !== undefined && {
+          accountRouteFingerprint: fingerprint,
+        }),
+      }) ?? resolved
+    );
   }
 
   private toResult<R extends LaneLimitLookupRow>(
@@ -372,26 +471,33 @@ export class LaneLimitLookupService {
     }
     const { owner, snapshot } = outcome.read;
     const providerId = snapshot?.owner.providerId;
-    const modelScope = providerId !== undefined &&
-      (modelPoolKeyForScope(providerId, row.model) ?? modelPoolKeyForModel(providerId, row.model))
-      ? row.model
-      : row.modelScope;
-    const scopedSnapshot = snapshot && row.cli === 'antigravity'
-      ? {
-          ...snapshot,
-          windows: snapshot.windows.filter((window) =>
-            !window.group ||
-            normalizeModelPoolWindow(snapshot.owner.providerId, window).modelScope !== undefined,
-          ),
-        }
-      : snapshot;
+    const modelScope =
+      providerId !== undefined &&
+      (modelPoolKeyForScope(providerId, row.model) ??
+        modelPoolKeyForModel(providerId, row.model))
+        ? row.model
+        : row.modelScope;
+    const scopedSnapshot =
+      snapshot && row.cli === 'antigravity'
+        ? {
+            ...snapshot,
+            windows: snapshot.windows.filter(
+              (window) =>
+                !window.group ||
+                normalizeModelPoolWindow(snapshot.owner.providerId, window)
+                  .modelScope !== undefined,
+            ),
+          }
+        : snapshot;
     return {
       row,
       lookup: owner ? 'ok' : 'no-owner',
       ...(owner && { owner }),
       ...(snapshot && { snapshot }),
       state: classifyLaneState(
-        scopedSnapshot ? applicableLimits(scopedSnapshot, modelScope) : undefined,
+        scopedSnapshot
+          ? applicableLimits(scopedSnapshot, modelScope)
+          : undefined,
         ctx,
       ),
     };

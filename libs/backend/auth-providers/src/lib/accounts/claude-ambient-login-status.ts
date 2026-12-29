@@ -1,6 +1,12 @@
-import { certifiedEnvDigest, isCertifiedClaudeEnvKey } from '@ptah-extension/agent-sdk';
+import {
+  certifiedEnvDigest,
+  isCertifiedClaudeEnvKey,
+} from '@ptah-extension/agent-sdk';
 import type { ProviderAmbientClaudeStatus } from '@ptah-extension/shared';
-import type { ClaudeAccountCommand, ClaudeChildCloseReceipt } from './claude-account-command';
+import type {
+  ClaudeAccountCommand,
+  ClaudeChildCloseReceipt,
+} from './claude-account-command';
 import type { ClaudeExecutableProbeResult } from './claude-route-certifier';
 
 /** A completed attempt younger than this answers a read without `refresh`. */
@@ -11,7 +17,10 @@ export const AMBIENT_STATUS_BUDGET_MS = 20_000;
 export const AMBIENT_READ_DEADLINE_MS = 25_000;
 
 /** The two Claude directory keys the ambient login may be selected by. */
-const AMBIENT_DIRECTORY_KEYS = ['CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR'] as const;
+const AMBIENT_DIRECTORY_KEYS = [
+  'CLAUDE_CONFIG_DIR',
+  'CLAUDE_SECURESTORAGE_CONFIG_DIR',
+] as const;
 const LINE_BREAK = /[\r\n]/;
 
 /** Host facts the reader reads; injected so specs use a fake env and clock. */
@@ -30,7 +39,10 @@ export interface ClaudeAmbientStatusLogger {
   warn(message: string): void;
 }
 
-export type ClaudeAmbientStatusCommands = Pick<ClaudeAccountCommand, 'certifyExecutable' | 'ambientStatus'>;
+export type ClaudeAmbientStatusCommands = Pick<
+  ClaudeAccountCommand,
+  'certifyExecutable' | 'ambientStatus'
+>;
 
 /**
  * Child env of the ambient probe: the certified allowlist plus the two Claude
@@ -38,28 +50,41 @@ export type ClaudeAmbientStatusCommands = Pick<ClaudeAccountCommand, 'certifyExe
  * copied (an API key is not "the Claude login"). A value with a line break is
  * skipped, so the digest lines stay unambiguous.
  */
-export function ambientProbeEnv(hostEnv: Readonly<Record<string, string | undefined>>): Readonly<Record<string, string>> {
+export function ambientProbeEnv(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+): Readonly<Record<string, string>> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(hostEnv)) {
-    if (value === undefined || LINE_BREAK.test(value) || !isCertifiedClaudeEnvKey(key)) continue;
+    if (
+      value === undefined ||
+      LINE_BREAK.test(value) ||
+      !isCertifiedClaudeEnvKey(key)
+    )
+      continue;
     env[key] = value;
   }
   for (const key of AMBIENT_DIRECTORY_KEYS) {
     const value = hostEnv[key];
-    if (value !== undefined && value.trim() !== '' && !LINE_BREAK.test(value)) env[key] = value;
+    if (value !== undefined && value.trim() !== '' && !LINE_BREAK.test(value))
+      env[key] = value;
   }
   return Object.freeze(env);
 }
 
 /** Answered when no attempt for the current key completed; carries no timestamp. */
 const UNKNOWN_TIMEOUT: ProviderAmbientClaudeStatus = Object.freeze({
-  state: 'unknown', reason: 'timeout', checkedAt: null,
+  state: 'unknown',
+  reason: 'timeout',
+  checkedAt: null,
 });
 
 type AmbientOutcome =
   | { readonly state: 'connected'; readonly identityReference: string | null }
   | { readonly state: 'signed-out' }
-  | { readonly state: 'unknown'; readonly reason: 'cli-missing' | 'timeout' | 'unreadable' };
+  | {
+      readonly state: 'unknown';
+      readonly reason: 'cli-missing' | 'timeout' | 'unreadable';
+    };
 
 /** One pending `read()` caller: answered exactly once, by its attempt or by its deadline. */
 class Caller {
@@ -111,9 +136,13 @@ interface ProbeResult {
   readonly identityReference: string | null;
 }
 
-function certifyFailure(code: Extract<ClaudeExecutableProbeResult, { ok: false }>['code']): AmbientOutcome {
-  if (code === 'unsupported-store') return { state: 'unknown', reason: 'cli-missing' };
-  if (code === 'timeout' || code === 'cancelled') return { state: 'unknown', reason: 'timeout' };
+function certifyFailure(
+  code: Extract<ClaudeExecutableProbeResult, { ok: false }>['code'],
+): AmbientOutcome {
+  if (code === 'unsupported-store')
+    return { state: 'unknown', reason: 'cli-missing' };
+  if (code === 'timeout' || code === 'cancelled')
+    return { state: 'unknown', reason: 'timeout' };
   return { state: 'unknown', reason: 'unreadable' };
 }
 
@@ -130,7 +159,10 @@ export class ClaudeAmbientLoginStatusReader {
   private active: Attempt | null = null;
   private followUp: Set<Caller> | null = null;
   private readonly retained = new Set<ClaudeChildCloseReceipt>();
-  private readonly unsubscribers = new Map<ClaudeChildCloseReceipt, () => void>();
+  private readonly unsubscribers = new Map<
+    ClaudeChildCloseReceipt,
+    () => void
+  >();
   /** Only the current key's completed attempt is kept. */
   private readonly lastAttempt = new Map<string, CompletedAttempt>();
   private generation = 0;
@@ -142,19 +174,35 @@ export class ClaudeAmbientLoginStatusReader {
     private readonly logger: ClaudeAmbientStatusLogger,
   ) {}
 
-  read(options: { readonly refresh?: boolean } = {}): Promise<ProviderAmbientClaudeStatus> {
+  read(
+    options: { readonly refresh?: boolean } = {},
+  ): Promise<ProviderAmbientClaudeStatus> {
     const key = this.currentKey();
     if (this.disposed) return Promise.resolve(this.blocked(key));
     const last = this.lastAttempt.get(key);
-    if (!options.refresh && last && this.host.now() - last.completedAt < AMBIENT_STATUS_FRESH_MS) {
+    if (
+      !options.refresh &&
+      last &&
+      this.host.now() - last.completedAt < AMBIENT_STATUS_FRESH_MS
+    ) {
       return Promise.resolve(last.status);
     }
-    return new Promise(resolve => {
+    return new Promise((resolve) => {
       const caller = new Caller(resolve, () => {
-        this.logger.warn('[auth-providers] Ambient Claude status read reached its deadline.');
-        if (options.refresh && last?.status.state === 'connected' && this.lastAttempt.get(key) === last) {
+        this.logger.warn(
+          '[auth-providers] Ambient Claude status read reached its deadline.',
+        );
+        if (
+          options.refresh &&
+          last?.status.state === 'connected' &&
+          this.lastAttempt.get(key) === last
+        ) {
           // An unverified read keeps no positive identity.
-          this.lastAttempt.set(key, { ...last, status: UNKNOWN_TIMEOUT, identityReference: null });
+          this.lastAttempt.set(key, {
+            ...last,
+            status: UNKNOWN_TIMEOUT,
+            identityReference: null,
+          });
         }
       });
       this.enqueue(key, options.refresh === true, caller);
@@ -168,7 +216,8 @@ export class ClaudeAmbientLoginStatusReader {
    * RPC, and callers hash it through their owner resolver.
    */
   async accountIdentity(): Promise<string | null> {
-    await this.read();
+    const status = await this.read();
+    if (status.state !== 'connected') return null;
     const key = this.keyOf(ambientProbeEnv(this.host.env()));
     return this.lastAttempt.get(key)?.identityReference ?? null;
   }
@@ -184,7 +233,7 @@ export class ClaudeAmbientLoginStatusReader {
     const queued = this.followUp;
     this.followUp = null;
     const blocked = this.blocked(this.currentKey());
-    queued?.forEach(caller => caller.answer(blocked));
+    queued?.forEach((caller) => caller.answer(blocked));
     for (const receipt of this.retained) receipt.dispose();
     for (const unsubscribe of this.unsubscribers.values()) unsubscribe();
     this.retained.clear();
@@ -218,46 +267,68 @@ export class ClaudeAmbientLoginStatusReader {
     if (this.hasUnclosedReceipt()) {
       const last = this.lastAttempt.get(key);
       const blocked: ProviderAmbientClaudeStatus = Object.freeze({
-        state: 'unknown', reason: 'timeout', checkedAt: last?.status.checkedAt ?? null,
+        state: 'unknown',
+        reason: 'timeout',
+        checkedAt: last?.status.checkedAt ?? null,
       });
       if (last?.status.state === 'connected') {
-        this.lastAttempt.set(key, { ...last, status: blocked, identityReference: null });
+        this.lastAttempt.set(key, {
+          ...last,
+          status: blocked,
+          identityReference: null,
+        });
       }
-      callers.forEach(caller => caller.answer(blocked));
+      callers.forEach((caller) => caller.answer(blocked));
       return;
     }
     const attempt: Attempt = {
-      key, env, generation: ++this.generation, controller: new AbortController(), callers, obsolete: false,
+      key,
+      env,
+      generation: ++this.generation,
+      controller: new AbortController(),
+      callers,
+      obsolete: false,
     };
     this.active = attempt;
-    void this.probe(attempt).then(result => this.finish(attempt, result));
+    void this.probe(attempt).then((result) => this.finish(attempt, result));
   }
 
   private async probe(attempt: Attempt): Promise<ProbeResult> {
     const { signal } = attempt.controller;
-    const budget = setTimeout(() => attempt.controller.abort(), AMBIENT_STATUS_BUDGET_MS);
+    const budget = setTimeout(
+      () => attempt.controller.abort(),
+      AMBIENT_STATUS_BUDGET_MS,
+    );
     let outcome: AmbientOutcome;
     try {
       outcome = await this.attempt(attempt.env, signal);
       if (!attempt.obsolete && outcome.state === 'unknown') {
         if (outcome.reason === 'unreadable') {
-          this.logger.warn('[auth-providers] Ambient Claude status probe returned unreadable evidence.');
+          this.logger.warn(
+            '[auth-providers] Ambient Claude status probe returned unreadable evidence.',
+          );
         } else if (outcome.reason === 'timeout') {
-          this.logger.warn('[auth-providers] Ambient Claude status probe reached its deadline.');
+          this.logger.warn(
+            '[auth-providers] Ambient Claude status probe reached its deadline.',
+          );
         }
       }
     } catch {
       // degradation-audit: reported - an unexpected failure inside a started attempt is answered as unreadable and logged with fixed text.
-      this.logger.warn('[auth-providers] Ambient Claude status attempt failed unexpectedly.');
+      this.logger.warn(
+        '[auth-providers] Ambient Claude status attempt failed unexpectedly.',
+      );
       outcome = { state: 'unknown', reason: 'unreadable' };
     } finally {
       clearTimeout(budget);
     }
     // The attempt completed (success or failure): only now is a timestamp taken.
     const checkedAt = new Date(this.host.now()).toISOString();
-    const status = Object.freeze(outcome.state === 'unknown'
-      ? { state: outcome.state, reason: outcome.reason, checkedAt }
-      : { state: outcome.state, checkedAt });
+    const status = Object.freeze(
+      outcome.state === 'unknown'
+        ? { state: outcome.state, reason: outcome.reason, checkedAt }
+        : { state: outcome.state, checkedAt },
+    );
     return {
       status,
       identityReference:
@@ -265,19 +336,31 @@ export class ClaudeAmbientLoginStatusReader {
     };
   }
 
-  private async attempt(env: Readonly<Record<string, string>>, signal: AbortSignal): Promise<AmbientOutcome> {
+  private async attempt(
+    env: Readonly<Record<string, string>>,
+    signal: AbortSignal,
+  ): Promise<AmbientOutcome> {
     const certified = await this.commands.certifyExecutable(signal);
     if (!certified.ok) {
       this.retain(certified.closeReceipt);
       return certifyFailure(certified.code);
     }
     if (signal.aborted) return { state: 'unknown', reason: 'timeout' };
-    const probe = await this.commands.ambientStatus({ executable: certified.executable, env, signal });
+    const probe = await this.commands.ambientStatus({
+      executable: certified.executable,
+      env,
+      signal,
+    });
     this.retain(probe.closeReceipt);
-    if (probe.timedOut || signal.aborted) return { state: 'unknown', reason: 'timeout' };
-    if (probe.status === null) return { state: 'unknown', reason: 'unreadable' };
+    if (probe.timedOut || signal.aborted)
+      return { state: 'unknown', reason: 'timeout' };
+    if (probe.status === null)
+      return { state: 'unknown', reason: 'unreadable' };
     return probe.status.loggedIn
-      ? { state: 'connected', identityReference: probe.status.identityReference }
+      ? {
+          state: 'connected',
+          identityReference: probe.status.identityReference,
+        }
       : { state: 'signed-out' };
   }
 
@@ -285,27 +368,30 @@ export class ClaudeAmbientLoginStatusReader {
     if (this.active === attempt) this.active = null;
     const queued = this.followUp;
     this.followUp = null;
-    const current = !this.disposed && !attempt.obsolete && attempt.key === this.currentKey()
-      && attempt.generation === this.generation;
+    const current =
+      !this.disposed &&
+      !attempt.obsolete &&
+      attempt.key === this.currentKey() &&
+      attempt.generation === this.generation;
     if (current) {
       this.lastAttempt.clear();
       this.lastAttempt.set(attempt.key, {
         ...result,
         completedAt: this.host.now(),
       });
-      attempt.callers.forEach(caller => caller.answer(result.status));
+      attempt.callers.forEach((caller) => caller.answer(result.status));
       if (queued) this.start(queued);
       return;
     }
     if (this.disposed) {
       const blocked = this.blocked(attempt.key);
-      attempt.callers.forEach(caller => caller.answer(blocked));
-      queued?.forEach(caller => caller.answer(blocked));
+      attempt.callers.forEach((caller) => caller.answer(blocked));
+      queued?.forEach((caller) => caller.answer(blocked));
       return;
     }
     // Obsolete: its result is dropped; its callers get the current key's attempt.
     const next = queued ?? new Set<Caller>();
-    attempt.callers.forEach(caller => next.add(caller));
+    attempt.callers.forEach((caller) => next.add(caller));
     this.start(next);
   }
 
@@ -342,6 +428,7 @@ export class ClaudeAmbientLoginStatusReader {
       this.unsubscribers.get(receipt)?.();
       this.unsubscribers.delete(receipt);
     });
-    if (this.retained.has(receipt)) this.unsubscribers.set(receipt, unsubscribe);
+    if (this.retained.has(receipt))
+      this.unsubscribers.set(receipt, unsubscribe);
   }
 }

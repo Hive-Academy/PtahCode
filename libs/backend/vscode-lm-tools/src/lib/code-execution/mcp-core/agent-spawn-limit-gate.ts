@@ -64,11 +64,17 @@ const CLEAR: SpawnGateVerdict = { kind: 'clear' };
  * pool keeps its pool key, so the evidence verdict reads that pool and a
  * failure in a sibling pool never blocks it.
  */
-function scopedToModel(found: AgentLimit, model: string, now: number): AgentLimit {
+function scopedToModel(
+  found: AgentLimit,
+  model: string,
+  now: number,
+): AgentLimit {
   const { owner, snapshot } = found;
   if (!owner || !snapshot) return found;
   const state = classifyOwnerModelLimits(owner, snapshot, model, {
-    now, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS,
+    now,
+    nearLimitPercent: NEAR_LIMIT_PERCENT,
+    freshnessMs: FRESHNESS_MS,
   });
   const poolKey = modelPoolKeyForModel(owner.providerId, model);
   const pooled: LanePoolState | undefined =
@@ -92,9 +98,10 @@ export function spawnGateVerdict(
   }
   const found = findAgentLimit(limits, target);
   if (!found || !found.row.installed || found.row.disabled) return CLEAR;
-  const limit = model && found.owner && found.snapshot
-    ? scopedToModel(found, model, now)
-    : found;
+  const limit =
+    model && found.owner && found.snapshot
+      ? scopedToModel(found, model, now)
+      : found;
   // An unhealthy lane (item 3) is refused like a limit block; the same
   // `force` override applies. It needs local evidence on the lookup.
   const block = laneBlock(limit, now) ?? laneHealthBlock(limit, now);
@@ -237,17 +244,28 @@ export function formatSpawnRefusal(
   const owner = limit.owner;
   const laneId = limit.row.ptahCliId ?? limit.row.cli;
   // Health is lane-wide: another model on the same lane is refused too.
-  if (block.kind === 'health' || laneHealthBlock(limit, now) !== undefined || !owner || alternative?.laneId !== laneId || !alternative.model) {
+  if (
+    block.kind === 'health' ||
+    laneHealthBlock(limit, now) !== undefined ||
+    !owner ||
+    alternative?.laneId !== laneId ||
+    !alternative.model
+  ) {
     return `${refusal}\n\n${alternatives}`;
   }
   const blockedPool = modelPoolKeyForModel(owner.providerId, model);
   const siblingPool = modelPoolKeyForModel(owner.providerId, alternative.model);
-  const sibling = blockedPool && siblingPool && blockedPool !== siblingPool &&
+  const sibling =
+    blockedPool &&
+    siblingPool &&
+    blockedPool !== siblingPool &&
     classifyOwnerModelLimits(owner, limit.snapshot, alternative.model, {
-      now, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS,
+      now,
+      nearLimitPercent: NEAR_LIMIT_PERCENT,
+      freshnessMs: FRESHNESS_MS,
     }).state === 'confirmed-room'
-    ? `Retry this lane with "model": ${JSON.stringify(alternative.model)}.\n\n`
-    : '';
+      ? `Retry this lane with "model": ${JSON.stringify(alternative.model)}.\n\n`
+      : '';
   return `${refusal}\n\n${sibling}${alternatives}`;
 }
 
@@ -260,10 +278,18 @@ export function rowsWithSpawnModel(
   target: AgentLimitTarget,
   model: string | undefined,
 ): readonly CliDetectionResult[] {
-  if (model === undefined) return rows;
+  if (model === undefined && target.accountSelection === undefined) return rows;
   const key = targetRowKey(target);
   const withModel = rows.map((row) =>
-    targetRowKey(row) === key ? { ...row, model } : row,
+    targetRowKey(row) === key
+      ? {
+          ...row,
+          ...(model !== undefined && { model }),
+          ...(target.accountSelection && {
+            accountSelection: target.accountSelection,
+          }),
+        }
+      : row,
   );
   return withModel;
 }

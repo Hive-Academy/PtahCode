@@ -7,6 +7,7 @@
  * a Ptah CLI lane without an owner rule reads the owner its last run carried.
  */
 import 'reflect-metadata';
+import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
@@ -1064,4 +1065,119 @@ describe('LaneLimitLookupService on named Claude accounts', () => {
     expect(result.lookup).toBe('no-owner');
     expect(result.owner).toBeUndefined();
   });
+});
+
+describe('Claude effective account selection', () => {
+  function harness(profileId: string | null = null) {
+    const h = createHarness(async (target) => snapshot(target.ownerRef));
+    h.ledger.snapshotFor.mockReturnValue({
+      owner: CLAUDE_RUN,
+      windows: [],
+      ownerEvidence: [{ observedAt: Date.now(), source: 'error-derived' }],
+    });
+    const selections = {
+      readStoredSelection: jest.fn(async () => ({ profileId })),
+    };
+    const service = new LaneLimitLookupService(
+      createMockLogger() as unknown as Logger,
+      h.rules,
+      h.snapshots,
+      h.ledger,
+      selections,
+      { workspaceRoot: () => '.' },
+    );
+    return { ...h, service, selections };
+  }
+
+  it('does not block an explicit named selection on ambient exhaustion', async () => {
+    const h = harness();
+    const [ambient] = await h.service.lookup([{ cli: 'claude' }]);
+    expect(ambient.state.state).toBe('at-limit');
+    h.rules.resolveOwnerForLane.mockClear();
+    h.selections.readStoredSelection.mockClear();
+    const [named] = await h.service.lookup([
+      {
+        cli: 'claude',
+        accountSelection: { kind: 'named', profileId: 'profile-a' },
+      },
+    ]);
+    expect(named.lookup).toBe('no-owner');
+    expect(named.state.state).not.toBe('at-limit');
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+    expect(h.selections.readStoredSelection).not.toHaveBeenCalled();
+  });
+
+  it('uses the stored named selection when a review or tool spawn omits it', async () => {
+    const h = harness('profile-a');
+    const [result] = await h.service.lookup([{ cli: 'claude' }]);
+    expect(result.lookup).toBe('no-owner');
+    expect(h.selections.readStoredSelection).toHaveBeenCalledWith('.', 'lane');
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+  });
+
+  it('does not borrow ambient ownership when stored selection is unreadable', async () => {
+    const h = harness();
+    h.selections.readStoredSelection.mockRejectedValue(
+      new Error('unavailable'),
+    );
+    const [result] = await h.service.lookup([{ cli: 'claude' }]);
+    expect(result.lookup).toBe('no-owner');
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+  });
+
+  it('lets explicit ambient selection override a stored named profile', async () => {
+    const h = harness('profile-a');
+    const [result] = await h.service.lookup([
+      {
+        cli: 'claude',
+        accountSelection: { kind: 'ambient' },
+      },
+    ]);
+    expect(result.state.state).toBe('at-limit');
+    expect(h.selections.readStoredSelection).not.toHaveBeenCalled();
+  });
+
+  it.each(['binding', 'corrupt', 'route'] as const)(
+    'never borrows the ambient owner for a Claude row with a %s',
+    async (kind) => {
+      const h = harness();
+      const fingerprint = 'a'.repeat(64);
+      const route = {
+        routeFingerprint: fingerprint,
+      } as ClaudeAccountNamedRoute;
+      const row = {
+        cli: 'claude' as const,
+        ...(kind === 'binding' && {
+          accountBindingId: 'run12345',
+          accountBinding: {
+            version: 1,
+            provider: 'claude',
+            profileId: 'account123',
+            runId: 'run12345',
+            routeRevision: 0,
+            authEpoch: 0,
+            routeFingerprint: fingerprint,
+            identity: { kind: 'known', ownerKey: 'b'.repeat(64) },
+          },
+        }),
+        ...(kind === 'corrupt' && { accountBinding: {} }),
+        ...(kind === 'route' && { claudeRoute: route }),
+      };
+      const [missing] = await h.service.lookup([row]);
+      expect(missing.lookup).toBe('no-owner');
+      expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+      if (kind === 'corrupt') {
+        expect(h.rules.lastLaneOwner).not.toHaveBeenCalled();
+      } else {
+        const namedOwner = owner('anthropic', 'account', 'bbbb');
+        h.rules.lastLaneOwner.mockReturnValue(namedOwner);
+        const [known] = await h.service.lookup([row]);
+        expect(known.owner).toEqual(namedOwner);
+        expect(h.rules.lastLaneOwner).toHaveBeenLastCalledWith({
+          cli: 'claude',
+          accountRouteFingerprint: fingerprint,
+        });
+      }
+    },
+  );
 });

@@ -318,6 +318,7 @@ async function runClaudeLane(
   world: World,
   account: ClaudeAccountInfo,
   errorText: string,
+  overageCompletion = false,
 ): Promise<{ agentId: string; owner: QuotaOwnerRef }> {
   let finish!: (code: number) => void;
   const done = new Promise<number>((resolve) => {
@@ -355,11 +356,25 @@ async function runClaudeLane(
   await settle();
   const owner = world.manager.findAgentInfo(agentId)?.quotaOwner;
   if (!owner) throw new Error('expected the Claude lane owner to be recorded');
-  segment?.({ type: 'error', content: errorText });
+  if (overageCompletion) {
+    world.ledger.recordOwnerEvidence(owner, {
+      observedAt: Date.now(),
+      source: 'error-derived',
+    });
+    lane.onSignal({
+      kind: 'success',
+      billing: 'overage',
+      turnScopes: [],
+      observedAt: Date.now(),
+    });
+    await settle();
+  } else {
+    segment?.({ type: 'error', content: errorText });
+  }
   const exited = new Promise<void>((resolve) => {
     world.manager.events.once('agent:exited', () => resolve());
   });
-  finish(1);
+  finish(overageCompletion ? 0 : 1);
   await exited;
   await settle();
   return { agentId, owner };
@@ -378,6 +393,23 @@ describe('Owner lifecycle (F55 backend legs, G2 per-turn account, G3 restart)', 
     // Stops the host-run heartbeat a running reference armed.
     await world.store.flushForShutdown();
   });
+
+  it(
+    'preserves unknown-reset exhaustion after a Claude overage completion',
+    async () => {
+      const { agentId, owner } = await runClaudeLane(
+        world,
+        ACCOUNT_A,
+        '',
+        true,
+      );
+      expect(world.manager.findAgentInfo(agentId)?.status).toBe('completed');
+      const evidence = world.ledger.snapshotFor(owner.key)?.ownerEvidence;
+      expect(evidence).toHaveLength(1);
+      expect(evidence?.[0]).not.toHaveProperty('resetsAt');
+    },
+    EXIT_TEST_TIMEOUT_MS,
+  );
 
   it.each([
     { code: 1, mode: 'output', limited: true },
