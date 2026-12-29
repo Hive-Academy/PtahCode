@@ -25,8 +25,8 @@ export interface GraphGrouping {
 }
 
 /** Bubble radius in graph units: a bubble of one memory is as large as a normal node. */
-const BUBBLE_BASE_SIZE = 10;
-const BUBBLE_MAX_SIZE = 46;
+const BUBBLE_BASE_SIZE = 4;
+const BUBBLE_MAX_SIZE = 22;
 
 function layoutKeyOf(grouping: GraphGrouping | null): string {
   if (!grouping) return 'none';

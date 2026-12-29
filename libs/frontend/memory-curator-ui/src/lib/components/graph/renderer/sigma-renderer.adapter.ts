@@ -71,6 +71,14 @@ const LAYOUT_DURATION_MS = 4000;
 const CAMERA_ANIMATION_MS = 300;
 /** Margin (px) inside the visible canvas that a revealed node must keep. */
 const REVEAL_MARGIN_PX = 48;
+/**
+ * Bubbles are drawn far larger than the distance the layout puts between them
+ * (the screen scales their size, not the layout), so the layout pushes them
+ * apart harder and the fit leaves more room around the outer ones.
+ */
+const BUBBLE_SCALING_FACTOR = 5;
+const FIT_PADDING = 1.25;
+const BUBBLE_FIT_PADDING = 1.8;
 
 class SigmaRenderer implements GraphRendererPort {
   private readonly graph = new Graph({ multi: true });
@@ -94,6 +102,8 @@ class SigmaRenderer implements GraphRendererPort {
   private reducedMotion = false;
   private destroyed = false;
   private hasModel = false;
+  /** The model has bubbles: a bubble is far larger than its distance to the next one. */
+  private hasBubbles = false;
   private layoutKey: string | null = null;
   private container: HTMLElement | null = null;
   /** Exists only while the model has groups. */
@@ -262,6 +272,7 @@ class SigmaRenderer implements GraphRendererPort {
     const incomingEdges = new Set(model.edges.map((edge) => edge.id));
     const reseed = this.hasModel && model.layoutKey !== this.layoutKey;
     this.layoutKey = model.layoutKey;
+    this.hasBubbles = model.nodes.some((node) => node.bubble !== undefined);
     if (reseed) {
       // A restarted worker can still deliver a step from the old positions,
       // which would undo the seeds, so the next layout gets a new worker.
@@ -433,6 +444,21 @@ class SigmaRenderer implements GraphRendererPort {
       this.startLayout();
   }
 
+  /**
+   * Bubbles differ in size by a lot and the plain layout ignores size, so they would pile up.
+   * With `adjustSizes` the layout keeps two nodes apart by their sizes.
+   */
+  private layoutSettings(): ReturnType<typeof forceAtlas2.inferSettings> {
+    const settings = forceAtlas2.inferSettings(this.graph);
+    return this.hasBubbles
+      ? {
+          ...settings,
+          adjustSizes: true,
+          scalingRatio: (settings.scalingRatio ?? 1) * BUBBLE_SCALING_FACTOR,
+        }
+      : settings;
+  }
+
   private startLayout(): void {
     this.stopLayout();
     this.cachedPositions = null;
@@ -443,7 +469,7 @@ class SigmaRenderer implements GraphRendererPort {
       this.emit('layoutState', { running: true });
       forceAtlas2.assign(this.graph, {
         iterations: 80,
-        settings: forceAtlas2.inferSettings(this.graph),
+        settings: this.layoutSettings(),
       });
       this.cachedPositions = null;
       this.emit('layoutState', { running: false });
@@ -454,7 +480,7 @@ class SigmaRenderer implements GraphRendererPort {
       return;
     }
     this.layout ??= new FA2Layout(this.graph, {
-      settings: forceAtlas2.inferSettings(this.graph),
+      settings: this.layoutSettings(),
     });
     this.layout.start();
     this.emit('layoutState', { running: true });
@@ -509,7 +535,7 @@ class SigmaRenderer implements GraphRendererPort {
         0.15,
         Math.max(...xs) - Math.min(...xs),
         Math.max(...ys) - Math.min(...ys),
-      ) * 1.25;
+      ) * (this.hasBubbles ? BUBBLE_FIT_PADDING : FIT_PADDING);
     this.moveCamera({ x, y, ratio }, animate);
   }
 
