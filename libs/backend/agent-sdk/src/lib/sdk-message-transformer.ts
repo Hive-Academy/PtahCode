@@ -595,23 +595,34 @@ export class SdkMessageTransformer implements TransformerState {
         );
       }
 
-      this.logger.warn(
-        '[SdkMessageTransformer] Unknown message type',
-        sdkMessage,
-      );
+      const rawMsg = sdkMessage as {
+        type?: unknown;
+        subtype?: unknown;
+        uuid?: unknown;
+      };
+      const safeType =
+        typeof rawMsg?.type === 'string' &&
+        /^[a-z0-9_]{1,32}$/.test(rawMsg.type)
+          ? rawMsg.type
+          : 'invalid';
+      this.logger.warn('[SdkMessageTransformer] Unknown message type', {
+        errorCode: 'UNKNOWN_SDK_MESSAGE',
+        type: safeType,
+        hasSubtype: typeof rawMsg?.subtype === 'string',
+        hasUuid: typeof rawMsg?.uuid === 'string',
+      });
       return [];
     } catch (error) {
-      const errorObj =
-        error instanceof Error ? error : new Error(String(error));
-      this.logger.error(
-        '[SdkMessageTransformer] Transformation failed',
-        errorObj,
-      );
+      this.logger.error('[SdkMessageTransformer] Transformation failed', {
+        errorCode: 'TRANSFORM_FAILED',
+        isErrorInstance: error instanceof Error,
+      });
       return [];
     }
   }
 
   clearStreamingState(): void {
+    this.streamEventTransformer.clearState();
     this.currentMessageIdByContext.clear();
     this.synthesizedMessageContexts.clear();
     this.currentModelByContext.clear();

@@ -24,6 +24,7 @@ import {
   type AskUserQuestionRequest,
   attentionRequestKey,
   formatBudgetCeilingDeny,
+  redactDesktopToolInput,
 } from '@ptah-extension/shared';
 import {
   CanUseTool,
@@ -103,6 +104,13 @@ import type {
 
 /** Tools of Ptah's own MCP server, allowed for unattended sessions (R1). */
 const PTAH_MCP_TOOL_PREFIX = 'mcp__ptah__';
+
+function isDesktopControlTool(toolName: string): boolean {
+  const base = toolName.startsWith(PTAH_MCP_TOOL_PREFIX)
+    ? toolName.slice(PTAH_MCP_TOOL_PREFIX.length)
+    : toolName;
+  return base.startsWith('ptah_desktop_');
+}
 
 /**
  * Tools that stay callable while a session is paused: read-only tools, task coordination
@@ -707,7 +715,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     }
     let toolArgs: string;
     try {
-      toolArgs = JSON.stringify(payload.toolInput);
+      toolArgs = JSON.stringify(
+        redactDesktopToolInput(payload.toolName, payload.toolInput),
+      );
     } catch {
       toolArgs = '[unable to serialize tool input]';
     }
@@ -1224,12 +1234,14 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       // A bot run never stores a rule, so it never reads one either.
-      const storedRule = activeBotPolicy
-        ? undefined
-        : this.ruleStore.getRule(
-            toolName,
-            this.permissionRuleScope(resolveSessionId(), tabId),
-          );
+      // Desktop control tools never use a stored rule.
+      const storedRule =
+        activeBotPolicy || isDesktopControlTool(toolName)
+          ? null
+          : this.ruleStore.getRule(
+              toolName,
+              this.permissionRuleScope(resolveSessionId(), tabId),
+            );
       if (storedRule && storedRule.action === 'allow') {
         this.logger.debug(
           `[SdkPermissionHandler] Auto-approved via "Always Allow" rule: ${toolName}`,
@@ -1730,7 +1742,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
 
     const requestId = generateRequestId();
 
-    const sanitizedInput = sanitizeToolInput(input);
+    const sanitizedInput = sanitizeToolInput(input, toolName);
 
     // Route and deny window come from one classification — see
     // `classifyPermissionRoute`. Lane and unowned routes have finite deadlines;
@@ -1802,14 +1814,17 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       timeoutAt,
       sessionId,
       canAlwaysAllow:
-        !hostOnly && Boolean(sessionId) && toolName !== 'ExitPlanMode',
+        !hostOnly &&
+        Boolean(sessionId) &&
+        toolName !== 'ExitPlanMode' &&
+        !isDesktopControlTool(toolName),
       tabId,
       childLabel,
     };
 
     this.pendingRequestContext.set(requestId, {
       toolName,
-      toolInput: input,
+      toolInput: sanitizedInput,
       sessionId,
       tabId,
       toolUseID: toolUseId,
@@ -2013,9 +2028,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       requestContext &&
       ruleScope &&
       !neverAutoApproveTools.includes(requestContext.toolName) &&
-      // A cron write tool never gets a stored rule: "Always Allow" allows
-      // this one call only, and no pending sibling request is resolved.
-      !isCronMutatingTool(requestContext.toolName)
+      // A cron write tool or desktop control tool never gets a stored rule:
+      // "Always Allow" allows this one call only, and no pending sibling
+      // request is resolved.
+      !isCronMutatingTool(requestContext.toolName) &&
+      !isDesktopControlTool(requestContext.toolName)
     ) {
       const rule: PermissionRule = {
         id: uuidv4(),

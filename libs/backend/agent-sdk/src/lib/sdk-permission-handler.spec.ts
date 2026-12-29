@@ -1558,7 +1558,11 @@ describe('SdkPermissionHandler - cleanupPendingPermissions keying', () => {
         .createCallback(asSessionId(uuid), undefined, asTabId(TAB_ID))(
           'Bash',
           { command: 'ls' },
-          { signal: new AbortController().signal, toolUseID: uuid, requestId: uuid },
+          {
+            signal: new AbortController().signal,
+            toolUseID: uuid,
+            requestId: uuid,
+          },
         )
         .then(() => settled.push(uuid));
     ask(OLD_UUID);
@@ -1569,7 +1573,9 @@ describe('SdkPermissionHandler - cleanupPendingPermissions keying', () => {
     handler.cleanupPendingPermissions(OLD_UUID, { keepPlanMode: true });
     await settle();
     expect(settled).toEqual([OLD_UUID]);
-    expect(sent.some((m) => m.type === MESSAGE_TYPES.PLAN_MODE_CHANGED)).toBe(false);
+    expect(sent.some((m) => m.type === MESSAGE_TYPES.PLAN_MODE_CHANGED)).toBe(
+      false,
+    );
     handler.cleanupPendingPermissions(TAB_ID);
   });
 
@@ -3774,5 +3780,157 @@ describe('SdkPermissionHandler - askPiPlan', () => {
     );
     expect(deliveryResult).toMatchObject({ behavior: 'deny' });
     expect(notifyAll).not.toHaveBeenCalled();
+  });
+
+  it('sets canAlwaysAllow false for ptah_desktop_* tools, never stores a reusable rule, and keeps raw input only in the execution result', async () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    const sessionId = asSessionId('11111111-2222-4333-8444-555555555555');
+    const tabId = asTabId('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    if (!sessionId || !tabId) throw new Error('Invalid fixture');
+    const { handler, sent, logger } = makeHandler();
+    const callback = handler.createCallback(
+      sessionId,
+      undefined,
+      tabId,
+      () => 'ask',
+    );
+
+    const ac1 = new AbortController();
+    const firstPromise = callback(
+      'mcp__ptah__ptah_desktop_type_text',
+      { text: sentinel },
+      { signal: ac1.signal, toolUseID: 'tu-d1', requestId: 'req-d1' },
+    );
+    await flushMicrotasks();
+
+    const firstReq = sent.find(
+      (m) =>
+        m.type === MESSAGE_TYPES.PERMISSION_REQUEST &&
+        m.payload['toolUseId'] === 'tu-d1',
+    );
+    expect(firstReq?.payload).toMatchObject({
+      canAlwaysAllow: false,
+      toolInput: { text: '[redacted]' },
+    });
+    expect(
+      JSON.stringify(
+        (
+          handler as unknown as {
+            pendingRequestContext: Map<string, unknown>;
+          }
+        ).pendingRequestContext.get(String(firstReq?.payload['id'])),
+      ),
+    ).not.toContain(sentinel);
+
+    handler.handleResponse(String(firstReq?.payload['id']), {
+      id: String(firstReq?.payload['id']),
+      decision: 'always_allow',
+    });
+    await expect(firstPromise).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { text: sentinel },
+    });
+    expect(handler.getPermissionRules()).toHaveLength(0);
+
+    // Distinct call must still prompt (not auto-allowed by the prior always_allow).
+    const ac2 = new AbortController();
+    const secondPromise = callback(
+      'mcp__ptah__ptah_desktop_type_text',
+      { text: 'SECOND-SECRET' },
+      { signal: ac2.signal, toolUseID: 'tu-d2', requestId: 'req-d2' },
+    );
+    await flushMicrotasks();
+    const secondReq = sent.find(
+      (m) =>
+        m.type === MESSAGE_TYPES.PERMISSION_REQUEST &&
+        m.payload['toolUseId'] === 'tu-d2',
+    );
+    expect(secondReq?.payload).toMatchObject({ canAlwaysAllow: false });
+    ac2.abort();
+    await secondPromise;
+
+    // Non-secret desktop tool (ptah_desktop_click) also forbids always-allow.
+    const ac3 = new AbortController();
+    const clickPromise = callback(
+      'ptah_desktop_click',
+      { button: 'left', clickCount: 1 },
+      { signal: ac3.signal, toolUseID: 'tu-d3', requestId: 'req-d3' },
+    );
+    await flushMicrotasks();
+    const clickReq = sent.find(
+      (m) =>
+        m.type === MESSAGE_TYPES.PERMISSION_REQUEST &&
+        m.payload['toolUseId'] === 'tu-d3',
+    );
+    expect(clickReq?.payload).toMatchObject({ canAlwaysAllow: false });
+    ac3.abort();
+    await clickPromise;
+
+    expect(
+      JSON.stringify([
+        logger.debug.mock.calls,
+        logger.info.mock.calls,
+        logger.warn.mock.calls,
+        logger.error.mock.calls,
+      ]),
+    ).not.toContain(sentinel);
+  });
+
+  it('N7: masks scalar and array inputs for desktop secret tools in the emitted permission payload', async () => {
+    const sentinel = 'SECRET42';
+    const sessionId = asSessionId('11111111-1111-4111-8111-111111111111');
+    const tabId = asTabId('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    if (!sessionId || !tabId) throw new Error('Invalid fixture');
+    const { handler, sent } = makeHandler();
+    const callback = handler.createCallback(
+      sessionId,
+      undefined,
+      tabId,
+      () => 'ask',
+    );
+
+    const acScalar = new AbortController();
+    const pScalar = callback(
+      'ptah_desktop_type_text',
+      sentinel as unknown as Record<string, unknown>,
+      {
+        signal: acScalar.signal,
+        toolUseID: 'tu-scalar',
+        requestId: 'req-scalar',
+      },
+    );
+    await flushMicrotasks();
+    const scalarReq = sent.find(
+      (m) =>
+        m.type === MESSAGE_TYPES.PERMISSION_REQUEST &&
+        m.payload['toolUseId'] === 'tu-scalar',
+    );
+    expect(scalarReq?.payload).toMatchObject({
+      toolInput: { text: '[redacted]' },
+      canAlwaysAllow: false,
+    });
+    expect(JSON.stringify(scalarReq?.payload)).not.toContain(sentinel);
+    acScalar.abort();
+    await pScalar;
+
+    const acArray = new AbortController();
+    const pArray = callback(
+      'ptah_desktop_press_keys',
+      [sentinel] as unknown as Record<string, unknown>,
+      { signal: acArray.signal, toolUseID: 'tu-array', requestId: 'req-array' },
+    );
+    await flushMicrotasks();
+    const arrayReq = sent.find(
+      (m) =>
+        m.type === MESSAGE_TYPES.PERMISSION_REQUEST &&
+        m.payload['toolUseId'] === 'tu-array',
+    );
+    expect(arrayReq?.payload).toMatchObject({
+      toolInput: { keys: '[redacted]' },
+      canAlwaysAllow: false,
+    });
+    expect(JSON.stringify(arrayReq?.payload)).not.toContain(sentinel);
+    acArray.abort();
+    await pArray;
   });
 });

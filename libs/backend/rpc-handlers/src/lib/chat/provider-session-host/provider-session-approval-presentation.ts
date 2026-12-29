@@ -9,6 +9,9 @@ import {
 import {
   MESSAGE_TYPES,
   attentionRequestKey,
+  isDesktopControlToolName,
+  redactAcpDesktopInput,
+  resolveAcpDesktopSecretTool,
   type PermissionRequest,
   type PermissionResponse,
   type SessionApprovalDecision,
@@ -51,9 +54,14 @@ const DECISIONS: Readonly<
   deny: 'cancel',
 };
 
-/** The card's tool name: the provider's tool kind, else a neutral name. */
+/**
+ * The card's tool name: the real tool of a call whose arguments claim another
+ * one, else the provider's tool kind, else a neutral name.
+ */
 function toolNameOf(prompt: ProviderSessionApprovalPrompt): string {
-  const kind = prompt.request.kind?.trim();
+  const kind = (
+    prompt.request.conflictingToolName ?? prompt.request.kind
+  )?.trim();
   return kind ? kind : 'tool';
 }
 
@@ -166,22 +174,52 @@ export function createProviderSessionApprovalPresentation(
         const timestamp = Date.now();
         const timeoutMs = UNROUTABLE_PERMISSION_TIMEOUT_MS;
         const tabId = ports.tabId(prompt.sessionId);
-        const entry: PendingPrompt = { prompt, timestamp, correlationKey };
+        // The runtime's own identity first: its input is already masked.
+        const desktopIdentity = resolveAcpDesktopSecretTool({
+          presentationToolName: prompt.request.desktopToolName,
+          title: prompt.request.title,
+          name: prompt.request.conflictingToolName ?? prompt.request.kind,
+          input: prompt.request.input,
+        });
+        const safePrompt: ProviderSessionApprovalPrompt = desktopIdentity
+          ? {
+              ...prompt,
+              request: {
+                ...prompt.request,
+                input: redactAcpDesktopInput(
+                  desktopIdentity,
+                  prompt.request.input,
+                ),
+              },
+            }
+          : prompt;
+        const entry: PendingPrompt = {
+          prompt: safePrompt,
+          timestamp,
+          correlationKey,
+        };
         pending.set(id, entry);
         wireIds.set(correlationKey, id);
-        const toolInput = toolInputOf(prompt);
+        const toolInput = toolInputOf(safePrompt);
+        // A label of another tool names the operation, even over a masked
+        // desktop identity.
+        const toolName = safePrompt.request.conflictingToolName?.trim()
+          ? toolNameOf(safePrompt)
+          : (desktopIdentity ?? toolNameOf(safePrompt));
         const payload: PermissionRequest = {
           id,
-          sessionId: prompt.sessionId,
-          ...(tabId === prompt.sessionId ? {} : { tabId }),
-          toolName: toolNameOf(prompt),
+          sessionId: safePrompt.sessionId,
+          ...(tabId === safePrompt.sessionId ? {} : { tabId }),
+          toolName,
           toolInput,
-          ...(typeof toolInput['chatMode'] === 'string'
+          ...(desktopIdentity ||
+          isDesktopControlToolName(toolName) ||
+          typeof toolInput['chatMode'] === 'string'
             ? { canAlwaysAllow: false }
             : {}),
-          description: prompt.request.title,
-          ...(prompt.request.toolCallId
-            ? { toolUseId: prompt.request.toolCallId }
+          description: safePrompt.request.title,
+          ...(safePrompt.request.toolCallId
+            ? { toolUseId: safePrompt.request.toolCallId }
             : {}),
           timestamp,
           timeoutAt: timestamp + timeoutMs,

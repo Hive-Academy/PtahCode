@@ -8,6 +8,7 @@ export * from './lib/engine/submit-window';
 export * from './lib/engine/speech-send';
 export * from './lib/engine/transcript-noise';
 export * from './lib/engine/tts-playback-queue';
+export * from './lib/engine/turn-end';
 export * from './lib/engine/vad';
 export * from './lib/engine/voice-session-loop';
 export * from './lib/engine/voice-surface.port';
