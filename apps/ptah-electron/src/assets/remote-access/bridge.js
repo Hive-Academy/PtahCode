@@ -54,6 +54,7 @@
     token: 'ptah.remote.deviceToken.v1',
     state: 'ptah.remote.webviewState.v1',
   };
+  const PAGE_OWNER_KEY = 'ptah.remote.pageOwner.v1';
   const PROTOCOL_VERSION = 1;
   const FRAME_TYPES = {
     auth: 'auth',
@@ -189,6 +190,7 @@
   function deleteToken() {
     try {
       window.localStorage.removeItem(STORAGE_KEYS.token);
+      window.localStorage.removeItem(PAGE_OWNER_KEY);
     } catch {
       // Storage became unavailable: nothing to delete.
     }
@@ -388,6 +390,7 @@
   let moduleLoadFailed = false;
   let mainLoaded = false;
   let stopped = false;
+  let stoppedByOwner = false;
   let attempt = 0;
   let failedUpgradesWithSession = 0;
   let outageStartedAt = null;
@@ -395,6 +398,12 @@
   let wakeWindowDeadline = null;
   let wakeAttemptUsed = false;
   let retryTimer = null;
+  let retryDueAt = null;
+  let reloadTimer = null;
+  const pageOwnerId = createPageOwnerId();
+  let ownerStorageUnavailable = false;
+  let suspended = false;
+  let ownerRefreshedAt = -Infinity;
   let countdownTimer = null;
   /** The ten-minute outage deadline across attempts (design 6.2, O4). */
   let outageTimer = null;
@@ -411,6 +420,70 @@
   let fastReconnectCooldownUntil = -Infinity;
   const pendingCalls = new Set();
   const pushQueue = [];
+
+  function createPageOwnerId() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, function (byte) {
+      return byte.toString(16).padStart(2, '0');
+    }).join('');
+  }
+
+  // This origin-local claim coordinates automatic reconnects; it is never sent.
+  function readPageOwner(includeExpired) {
+    const result = readStorage(PAGE_OWNER_KEY);
+    if (!result.ok) return { ok: false, id: null };
+    try {
+      const record = JSON.parse(result.value);
+      const now = Date.now();
+      if (
+        record &&
+        typeof record.id === 'string' &&
+        record.id.length > 0 &&
+        Number.isFinite(record.at) &&
+        record.at <= now &&
+        (includeExpired || now - record.at <= OUTAGE_LIMIT_MS)
+      ) {
+        return { ok: true, id: record.id };
+      }
+    } catch {
+      // Missing, malformed, expired and future claims count as gone.
+    }
+    return { ok: true, id: null };
+  }
+
+  function writePageOwner() {
+    try {
+      const now = Date.now();
+      window.localStorage.setItem(
+        PAGE_OWNER_KEY,
+        JSON.stringify({ id: pageOwnerId, at: now }),
+      );
+      ownerRefreshedAt = now;
+      ownerStorageUnavailable = false;
+    } catch {
+      ownerStorageUnavailable = true;
+    }
+  }
+
+  function refreshPageOwner(pong) {
+    if (!authed || stopped || !socket || socket.readyState !== 1) return;
+    if (!pong && Date.now() - ownerRefreshedAt < 60_000) return;
+    if (readPageOwner(true).id === pageOwnerId) writePageOwner();
+  }
+
+  function mayReconnectAutomatically() {
+    const owner = readPageOwner();
+    if (
+      (owner.id && owner.id !== pageOwnerId) ||
+      (suspended && (!owner.ok || ownerStorageUnavailable))
+    ) {
+      stop('opened-elsewhere');
+      stoppedByOwner = !!owner.id;
+      return false;
+    }
+    return true;
+  }
 
   function readModuleList(el) {
     if (!el) return [];
@@ -444,6 +517,10 @@
   }
 
   function reloadPage() {
+    if (reloadTimer !== null) {
+      clearTimeout(reloadTimer);
+      reloadTimer = null;
+    }
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
@@ -463,7 +540,8 @@
     }
   }
 
-  function clearTimers() {
+  function clearTimers(preserveRetryDueAt) {
+    if (!preserveRetryDueAt) retryDueAt = null;
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
       retryTimer = null;
@@ -576,6 +654,7 @@
       }
       return;
     }
+    refreshPageOwner(false);
     if (frame.type === FRAME_TYPES.pong) {
       onPongFrame(frame);
       return;
@@ -651,6 +730,8 @@
 
   function onAuthOk(frame) {
     authed = true;
+    writePageOwner();
+    suspended = false;
     supportsPing =
       Array.isArray(frame.features) &&
       frame.features.indexOf(REMOTE_PING.feature) !== -1;
@@ -706,8 +787,9 @@
 
   // ------------------------------------------------------------ connection
 
-  function connect() {
+  function connect(intentional) {
     if (stopped) return;
+    if (!intentional && !mayReconnectAutomatically()) return;
     const token = readToken();
     if (!token) {
       goToPair(null);
@@ -759,7 +841,7 @@
   function onUnauthorized(reason, attemptedToken) {
     const current = readToken();
     if (current && current !== attemptedToken) {
-      retryNow();
+      retryNow(false);
       return;
     }
     const known = UNAUTHORIZED_REASONS.indexOf(reason) !== -1;
@@ -810,7 +892,10 @@
         ) {
           stopped = true;
           showOverlay('message-too-large', null, 'Reloading...', true);
-          retryTimer = setTimeout(reloadPage, TOO_BIG_RELOAD_DELAY_MS);
+          reloadTimer = setTimeout(function () {
+            reloadTimer = null;
+            reloadPage();
+          }, TOO_BIG_RELOAD_DELAY_MS);
         } else {
           stop('message-too-large');
         }
@@ -848,6 +933,7 @@
 
   function stop(stateId) {
     stopped = true;
+    stoppedByOwner = false;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
     supportsPing = false;
@@ -918,6 +1004,7 @@
   }
 
   function resetRetryState() {
+    stoppedByOwner = false;
     attempt = 0;
     failedUpgradesWithSession = 0;
     outageStartedAt = null;
@@ -1044,24 +1131,32 @@
       Math.round(base * (0.75 + Math.random() * 0.5)),
     );
     attempt += 1;
+    armRetry(Date.now() + delay);
+  }
+
+  function armRetry(fireAt) {
     clearTimers();
-    const fireAt = Date.now() + delay;
+    retryDueAt = fireAt;
     showOverlay('reconnecting', null, nextTryText(fireAt));
     countdownTimer = setInterval(function () {
       setMeta(nextTryText(fireAt));
     }, 1000);
-    retryTimer = setTimeout(function () {
-      retryTimer = null;
-      if (countdownTimer !== null) {
-        clearInterval(countdownTimer);
-        countdownTimer = null;
-      }
-      if (noteOutage()) {
-        expireOutage();
-        return;
-      }
-      connect();
-    }, delay);
+    retryTimer = setTimeout(
+      function () {
+        retryTimer = null;
+        retryDueAt = null;
+        if (countdownTimer !== null) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+        if (noteOutage()) {
+          expireOutage();
+          return;
+        }
+        connect();
+      },
+      Math.max(0, fireAt - Date.now()),
+    );
   }
 
   function nextTryText(fireAt) {
@@ -1069,7 +1164,7 @@
     return 'Next try in ' + seconds + ' s';
   }
 
-  function retryNow() {
+  function retryNow(intentional) {
     stopped = false;
     supportsPing = false;
     clearProbeState();
@@ -1078,7 +1173,7 @@
     clearTimers();
     resetRetryState();
     showOverlay('reconnecting');
-    connect();
+    connect(intentional);
   }
 
   function hasActiveSocket() {
@@ -1103,11 +1198,14 @@
   /** Reconnect promptly when the tab returns to foreground or the network comes back. */
   function reconnectNow() {
     if (!started || hasActiveSocket()) return;
-    if (
-      Date.now() < fastReconnectCooldownUntil &&
-      (retryTimer !== null || cancelSessionCheckFn !== null)
-    ) {
-      return;
+    if (stopped && stoppedByOwner) {
+      const owner = readPageOwner();
+      // Only an expired/absent claim can release this local stop. A server 4411
+      // and uncertain storage after suspension still require explicit Retry.
+      if (!owner.ok || owner.id || (suspended && ownerStorageUnavailable))
+        return;
+      stopped = false;
+      stoppedByOwner = false;
     }
     const deadlinePassed =
       outageStartedAt !== null &&
@@ -1134,9 +1232,16 @@
       }
       startWakeWindow();
     }
+    ensureOutageTimer();
+    if (Date.now() < fastReconnectCooldownUntil) {
+      if (retryDueAt !== null && retryDueAt > Date.now()) {
+        if (retryTimer === null) armRetry(retryDueAt);
+        return;
+      }
+      if (cancelSessionCheckFn !== null) return;
+    }
     cancelSessionCheck();
     clearTimers();
-    ensureOutageTimer();
     showOverlay('reconnecting');
     connect();
   }
@@ -1185,6 +1290,7 @@
     const now = Date.now();
     lastRttMs = Math.max(0, now - lastProbe.sentAt);
     lastPongAt = now;
+    refreshPageOwner(true);
     lastProbe = null;
     if (deferredProbeTimer !== null) {
       clearDeferredProbe();
@@ -1308,12 +1414,13 @@
 
   function onFreeze() {
     if (!started) return;
+    suspended = true;
     clearProbeState();
     lastRttMs = null;
     lastPongAt = -Infinity;
     lastWakeAt = -Infinity;
     cancelSessionCheck();
-    clearTimers();
+    clearTimers(true);
     clearOutageTimer();
     const ws = socket;
     socket = null;
@@ -1378,7 +1485,7 @@
     button.addEventListener('click', function () {
       if (!currentState) return;
       const action = STATES[currentState.id].action;
-      if (action === 'retry') retryNow();
+      if (action === 'retry') retryNow(true);
       else if (action === 'reload') reloadPage();
     });
 
@@ -1516,7 +1623,7 @@
     window.addEventListener('online', onWake);
     window.addEventListener('focus', onWake);
     showOverlay('connecting');
-    connect();
+    connect(true);
   }
 
   if (document.body) {
