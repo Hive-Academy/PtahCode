@@ -59,6 +59,7 @@ import {
 import { injectAppScopeName, saveTargetLabels } from './app-scope-label';
 import { capPopoverHeight } from './popover-height-cap';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { connectionKind } from './connection-drawer/connection-kind';
 import {
   ACCOUNT_COPY,
@@ -88,6 +89,7 @@ const LABEL = 'block text-xs font-semibold text-base-content-muted';
   selector: 'ptah-main-agent-reassign-popover',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     PtahFieldComponent,
     PtahButtonDirective,
     PtahIconButtonDirective,
@@ -111,7 +113,9 @@ export class MainAgentReassignPopoverComponent {
   private readonly loader = inject(PROVIDER_MODELS_LOADER);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly popover = viewChild(NativePopoverComponent);
-  private readonly panel = computed(() => this.popover()?.panel()?.nativeElement);
+  private readonly panel = computed(
+    () => this.popover()?.panel()?.nativeElement,
+  );
   private readonly injector = inject(Injector);
   private readonly changeDetector = inject(ChangeDetectorRef);
 
@@ -172,6 +176,13 @@ export class MainAgentReassignPopoverComponent {
   protected readonly maxHeight = signal<number | null>(null);
   // Account (P6 MP). Electron only, like the Providers page (D34): elsewhere the services are never injected.
   private readonly accountsAvailable = inject(VSCodeService).isElectron;
+  private readonly vscode = inject(VSCodeService);
+  /** The provider and its account are one choice here: a paired phone may change neither. */
+  protected readonly canChangeProvider = computed(
+    () =>
+      this.vscode.isAvailableRemotely('auth:saveSettings') &&
+      this.vscode.isAvailableRemotely('provider:setAccountSelection'),
+  );
   private readonly accounts = this.accountsAvailable
     ? inject(ProviderAccountsStateService)
     : null;
@@ -186,7 +197,9 @@ export class MainAgentReassignPopoverComponent {
   private context: ProvidersEditContext | null = null;
   private session = 0;
   private catalogueRequest = 0;
-  protected readonly driverId = computed(() => mainAgentDriverId(this.state.route().data));
+  protected readonly driverId = computed(() =>
+    mainAgentDriverId(this.state.route().data),
+  );
   protected readonly providers = computed(() =>
     mainAgentProviderOptions(
       this.state.connections().data ?? [],
@@ -223,8 +236,11 @@ export class MainAgentReassignPopoverComponent {
   protected readonly rescopeOffer = computed(() => {
     const target = this.target();
     return target &&
+      this.canChangeProvider() &&
       this.driverId() &&
-      this.providers().some((option) => option.id === this.driverId() && option.eligible) &&
+      this.providers().some(
+        (option) => option.id === this.driverId() && option.eligible,
+      ) &&
       !this.providerChoice() &&
       !this.rescope() &&
       this.providerSource() !== target &&
@@ -243,7 +259,9 @@ export class MainAgentReassignPopoverComponent {
       target === 'workspace'
         ? 'ends running chat sessions in this workspace.'
         : 'ends running chat sessions in every workspace.';
-    const notice = option?.deferred ? ' Gemini checks the key when a session opens.' : '';
+    const notice = option?.deferred
+      ? ' Gemini checks the key when a session opens.'
+      : '';
     const copy = changing
       ? `New main-agent requests use ${name}. Changing the provider ${ends}`
       : `New main-agent requests keep using ${name}. Saving the provider ${ends}`;
@@ -252,7 +270,10 @@ export class MainAgentReassignPopoverComponent {
       name,
       uncheckable: option?.uncheckable ?? false,
       scope: target ? this.scopeLabels[target] : null,
-      writable: !!option?.eligible && target !== null && this.providerTargets().includes(target),
+      writable:
+        !!option?.eligible &&
+        target !== null &&
+        this.providerTargets().includes(target),
       copy: option?.eligible
         ? copy + notice
         : 'This connection needs attention. Cancel the change and check the connection.',
@@ -493,8 +514,13 @@ export class MainAgentReassignPopoverComponent {
     }
   }
   protected onProvider(id: string): void {
-    if (id && id !== this.driverId() &&
-        !this.providers().some((option) => option.id === id && option.eligible)) return;
+    if (!this.canChangeProvider()) return;
+    if (
+      id &&
+      id !== this.driverId() &&
+      !this.providers().some((option) => option.id === id && option.eligible)
+    )
+      return;
     if (id !== this.providerId()) {
       this.modelDraft.set(!id || id === this.driverId() ? null : '');
       this.manual.set(false);
@@ -514,10 +540,9 @@ export class MainAgentReassignPopoverComponent {
     const pending = this.pendingProvider();
     if (!pending || !pending.writable || this.busy()) return;
     this.providerConfirmed.set(true);
-    afterNextRender(
-      () => this.saveButton()?.focus(),
-      { injector: this.injector },
-    );
+    afterNextRender(() => this.saveButton()?.focus(), {
+      injector: this.injector,
+    });
   }
   protected resetProvider(): void {
     if (
@@ -530,9 +555,7 @@ export class MainAgentReassignPopoverComponent {
     this.providerChoice.set(null);
     this.rescope.set(false);
     this.providerConfirmed.set(false);
-    this.panel()
-      ?.querySelector<HTMLElement>('#main-agent-provider')
-      ?.focus();
+    this.panel()?.querySelector<HTMLElement>('#main-agent-provider')?.focus();
   }
   protected onModel(value: string): void {
     if (value === MANUAL) {
@@ -548,7 +571,9 @@ export class MainAgentReassignPopoverComponent {
       );
       return;
     }
-    this.modelDraft.set(value || (this.providerId() === this.driverId() ? null : ''));
+    this.modelDraft.set(
+      value || (this.providerId() === this.driverId() ? null : ''),
+    );
   }
   protected applyManual(): void {
     const model = this.manualDraft().trim();
@@ -572,6 +597,7 @@ export class MainAgentReassignPopoverComponent {
     if (
       !model ||
       this.busy() ||
+      !this.canChangeProvider() ||
       !this.enabledOption(value) ||
       accountChoiceOf(value) === null
     ) {
@@ -836,9 +862,11 @@ export class MainAgentReassignPopoverComponent {
     this.accountSelect()?.value.set(value);
   }
   private saveButton(): HTMLButtonElement | null {
-    return this.panel()?.querySelector<HTMLButtonElement>(
-      '[data-testid="main-agent-save"]',
-    ) ?? null;
+    return (
+      this.panel()?.querySelector<HTMLButtonElement>(
+        '[data-testid="main-agent-save"]',
+      ) ?? null
+    );
   }
   private captureAccountIntent(): AccountIntent | null {
     const value = this.accountDraft();

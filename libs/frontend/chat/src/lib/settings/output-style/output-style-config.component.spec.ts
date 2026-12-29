@@ -19,7 +19,10 @@ import {
 } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { ProvidersSettingsStateService, VSCodeService } from '@ptah-extension/core';
+import {
+  ProvidersSettingsStateService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import type {
   ActiveOutputStyleState,
   InvalidOutputStyle,
@@ -31,7 +34,10 @@ import { AdvancedOverviewStore } from '../advanced/advanced-overview.store';
 import { OutputStyleConfigComponent } from './output-style-config.component';
 import { OutputStyleEditorComponent } from './output-style-editor.component';
 import { OutputStyleListComponent } from './output-style-list.component';
-import { OutputStyleStore, type OutputStyleFailedOperation } from './output-style.store';
+import {
+  OutputStyleStore,
+  type OutputStyleFailedOperation,
+} from './output-style.store';
 
 @Component({
   selector: 'ptah-output-style-editor',
@@ -88,7 +94,11 @@ describe('OutputStyleConfigComponent', () => {
     activate = jest.fn().mockResolvedValue(true);
     dismissError = jest.fn();
     copyToProjectTier = jest.fn().mockResolvedValue(null);
-    const active = signal<ActiveOutputStyleState | null>({ name: null, tier: null, missing: false });
+    const active = signal<ActiveOutputStyleState | null>({
+      name: null,
+      tier: null,
+      missing: false,
+    });
 
     TestBed.configureTestingModule({
       imports: [OutputStyleConfigComponent],
@@ -117,8 +127,14 @@ describe('OutputStyleConfigComponent', () => {
             dismissParityOutcome: jest.fn(),
           },
         },
-        { provide: ProvidersSettingsStateService, useValue: { commit: signal({ status: 'idle' }) } },
-        { provide: VSCodeService, useValue: { isElectron: true } },
+        {
+          provide: ProvidersSettingsStateService,
+          useValue: { commit: signal({ status: 'idle' }) },
+        },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true, isElectron: true },
+        },
         SettingsSaveFeedbackService,
         AdvancedOverviewStore,
       ],
@@ -145,14 +161,21 @@ describe('OutputStyleConfigComponent', () => {
 
   it('marks the Output Style section as a glass reading plane', () => {
     expect(
-      (fixture.nativeElement as HTMLElement).querySelector('[data-testid="output-style-card"]')?.getAttribute('data-glass-surface'),
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="output-style-card"]')
+        ?.getAttribute('data-glass-surface'),
     ).toBe('content');
   });
 
   it('reports the active style and count, and clears while loading or after a load error', () => {
     const overview = TestBed.inject(AdvancedOverviewStore);
-    const segment = () => overview.segments().find(item => item.id === 'output-style');
-    expect(segment()).toMatchObject({ value: 'default', meta: '2 styles', tone: 'ok' });
+    const segment = () =>
+      overview.segments().find((item) => item.id === 'output-style');
+    expect(segment()).toMatchObject({
+      value: 'default',
+      meta: '2 styles',
+      tone: 'ok',
+    });
     component.store.active.set({ name: 'Terse', tier: 'user', missing: false });
     fixture.detectChanges();
     expect(segment()).toMatchObject({ value: 'Terse', tone: 'ok' });
@@ -172,19 +195,30 @@ describe('OutputStyleConfigComponent', () => {
         return true;
       });
 
-      await component.onActivate({ name: 'Terse', parity: { enabled: true, tier: 'project' } });
+      await component.onActivate({
+        name: 'Terse',
+        parity: { enabled: true, tier: 'project' },
+      });
 
       expect(feedback.toast()).toEqual({
         tone: 'alert',
-        message: 'Your style is active in Ptah, but the settings file for the command line could not be updated.',
+        message:
+          'Your style is active in Ptah, but the settings file for the command line could not be updated.',
         canUndo: false,
       });
     });
 
     it('a selection whose parity write succeeded toasts "Saved" without Undo', async () => {
-      await component.onActivate({ name: 'Terse', parity: { enabled: true, tier: 'project' } });
+      await component.onActivate({
+        name: 'Terse',
+        parity: { enabled: true, tier: 'project' },
+      });
 
-      expect(feedback.toast()).toEqual({ tone: 'status', message: 'Saved output style.', canUndo: false });
+      expect(feedback.toast()).toEqual({
+        tone: 'status',
+        message: 'Saved output style.',
+        canUndo: false,
+      });
     });
 
     it('names the parity file the host wrote in the toast (E2)', async () => {
@@ -193,7 +227,10 @@ describe('OutputStyleConfigComponent', () => {
         return true;
       });
 
-      await component.onActivate({ name: 'Terse', parity: { enabled: true, tier: 'local' } });
+      await component.onActivate({
+        name: 'Terse',
+        parity: { enabled: true, tier: 'local' },
+      });
 
       expect(feedback.toast()).toEqual({
         tone: 'status',
@@ -203,22 +240,32 @@ describe('OutputStyleConfigComponent', () => {
     });
 
     it('tells the list the parity tier only after the activation succeeded (N3)', async () => {
-      const list = fixture.debugElement.query(By.directive(OutputStyleListComponent))
-        .componentInstance as OutputStyleListComponent;
+      const list = fixture.debugElement.query(
+        By.directive(OutputStyleListComponent),
+      ).componentInstance as OutputStyleListComponent;
       const parityActivated = jest.spyOn(list, 'parityActivated');
 
       activate.mockResolvedValueOnce(false);
-      await component.onActivate({ name: 'Terse', parity: { enabled: true, tier: 'local' } });
+      await component.onActivate({
+        name: 'Terse',
+        parity: { enabled: true, tier: 'local' },
+      });
       activate.mockRejectedValueOnce(new Error('transport'));
-      await component.onActivate({ name: 'Terse', parity: { enabled: true, tier: 'local' } });
+      await component.onActivate({
+        name: 'Terse',
+        parity: { enabled: true, tier: 'local' },
+      });
       expect(parityActivated).not.toHaveBeenCalled();
 
-      await component.onActivate({ name: 'Terse', parity: { enabled: true, tier: 'local' } });
+      await component.onActivate({
+        name: 'Terse',
+        parity: { enabled: true, tier: 'local' },
+      });
       expect(parityActivated).toHaveBeenCalledWith('local');
     });
   });
 
-  it('passes the list\'s copy request through with its overwrite flag (item 16)', async () => {
+  it("passes the list's copy request through with its overwrite flag (item 16)", async () => {
     await component.onCopyToProject({ name: 'Terse', overwrite: false });
     await component.onCopyToProject({ name: 'Terse', overwrite: true });
 
@@ -232,17 +279,28 @@ describe('OutputStyleConfigComponent', () => {
     it('a failed delete', async () => {
       remove.mockResolvedValueOnce(false);
       await component.onRemove({ name: 'Terse', tier: 'user' });
-      expect(feedback.toast()).toEqual({ tone: 'alert', message: 'Could not delete the output style.', canUndo: false });
+      expect(feedback.toast()).toEqual({
+        tone: 'alert',
+        message: 'Could not delete the output style.',
+        canUndo: false,
+      });
     });
 
     it('a style that could not be opened for editing', async () => {
       await component.onEdit({ name: 'Terse', tier: 'user' });
-      expect(feedback.toast()).toEqual({ tone: 'alert', message: 'Could not open that output style.', canUndo: false });
+      expect(feedback.toast()).toEqual({
+        tone: 'alert',
+        message: 'Could not open that output style.',
+        canUndo: false,
+      });
       expect(component.view()).toBe('list');
     });
 
     it('a failed copy to the project', async () => {
-      copyToProjectTier.mockResolvedValueOnce({ code: 'WRITE_FAILED', message: 'x' });
+      copyToProjectTier.mockResolvedValueOnce({
+        code: 'WRITE_FAILED',
+        message: 'x',
+      });
       await component.onCopyToProject({ name: 'Terse', overwrite: false });
       expect(feedback.toast()).toEqual({
         tone: 'alert',
@@ -267,7 +325,7 @@ describe('OutputStyleConfigComponent', () => {
       expect(component.view()).toBe('list');
     });
 
-    it('after a save, focuses the saved style\'s Edit button (Moderate 7)', async () => {
+    it("after a save, focuses the saved style's Edit button (Moderate 7)", async () => {
       component.onCreate();
       fixture.detectChanges();
 
@@ -282,9 +340,15 @@ describe('OutputStyleConfigComponent', () => {
     });
 
     it('"New style" opens the editor for a new draft; it is off while a save runs (A-19)', () => {
-      const newStyle = fixture.nativeElement.querySelector('[data-testid="output-style-new-button"]') as HTMLButtonElement;
-      expect(newStyle.closest('[data-testid="form-section-aside"]')).not.toBeNull();
-      expect(newStyle.getAttribute('aria-label')).toBe('Create new output style');
+      const newStyle = fixture.nativeElement.querySelector(
+        '[data-testid="output-style-new-button"]',
+      ) as HTMLButtonElement;
+      expect(
+        newStyle.closest('[data-testid="form-section-aside"]'),
+      ).not.toBeNull();
+      expect(newStyle.getAttribute('aria-label')).toBe(
+        'Create new output style',
+      );
       expect(newStyle.textContent?.trim()).toBe('New style');
 
       newStyle.click();
@@ -294,7 +358,10 @@ describe('OutputStyleConfigComponent', () => {
       expect(component.repair()).toBeNull();
 
       component.showList();
-      (TestBed.inject(OutputStyleStore).saving as unknown as WritableSignal<boolean>).set(true);
+      (
+        TestBed.inject(OutputStyleStore)
+          .saving as unknown as WritableSignal<boolean>
+      ).set(true);
       fixture.detectChanges();
       expect(newStyle.disabled).toBe(true);
       newStyle.click();
@@ -302,16 +369,21 @@ describe('OutputStyleConfigComponent', () => {
     });
 
     it('labels the card with the form-section heading and shows the section icon (F7, F20)', () => {
-      const card = fixture.nativeElement.querySelector('[data-testid="output-style-card"]') as HTMLElement;
+      const card = fixture.nativeElement.querySelector(
+        '[data-testid="output-style-card"]',
+      ) as HTMLElement;
       const heading = card.querySelector('h2') as HTMLElement;
       expect(heading.textContent?.trim()).toBe('Output style');
       expect(card.getAttribute('aria-labelledby')).toBe(heading.id);
       expect(card.id).toBe('advanced-output-style');
       expect(card.querySelectorAll('h2')).toHaveLength(1);
-      expect(card.querySelector('[data-testid="form-section-icon"]')).not.toBeNull();
-      expect(card.querySelector('[data-testid="form-section-description"]')?.textContent).toContain(
-        'One style is active at a time.',
-      );
+      expect(
+        card.querySelector('[data-testid="form-section-icon"]'),
+      ).not.toBeNull();
+      expect(
+        card.querySelector('[data-testid="form-section-description"]')
+          ?.textContent,
+      ).toContain('One style is active at a time.');
     });
 
     it('after a save with no editable row of that name, focuses "New style"', async () => {
@@ -322,7 +394,9 @@ describe('OutputStyleConfigComponent', () => {
       fixture.detectChanges();
       await fixture.whenStable();
 
-      expect(document.activeElement?.getAttribute('data-testid')).toBe('output-style-new-button');
+      expect(document.activeElement?.getAttribute('data-testid')).toBe(
+        'output-style-new-button',
+      );
     });
   });
 });

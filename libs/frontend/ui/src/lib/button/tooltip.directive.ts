@@ -1,6 +1,14 @@
 import { Overlay, OverlayRef } from '@angular/cdk/overlay';
 import { ComponentPortal } from '@angular/cdk/portal';
-import { ComponentRef, DestroyRef, Directive, effect, ElementRef, inject, input } from '@angular/core';
+import {
+  ComponentRef,
+  DestroyRef,
+  Directive,
+  effect,
+  ElementRef,
+  inject,
+  input,
+} from '@angular/core';
 import { positionOverlayBeforeFirstPaint } from '../overlays/shared/overlay-first-paint';
 import { PtahTooltipPanelComponent } from './tooltip-panel.component';
 
@@ -18,6 +26,8 @@ let nextTooltipId = 0;
     '[attr.data-ptah-tooltip]': "ptahTooltip().trim() ? '' : null",
     '(pointerenter)': 'onPointerEnter($event)',
     '(pointerleave)': 'onPointerLeave()',
+    '(pointerdown)': 'onActivate()',
+    '(click)': 'onActivate()',
     '(focus)': 'onFocus()',
     '(blur)': 'onBlur()',
   },
@@ -27,7 +37,8 @@ export class PtahTooltipDirective {
   readonly ptahTooltip = input.required<string>();
   /** Use for controls whose focus is restored programmatically after a dialog closes. */
   readonly tooltipOnFocus = input(true);
-  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+  private readonly host =
+    inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly overlay = inject(Overlay);
   private readonly id = `ptah-tooltip-${++nextTooltipId}`;
   private overlayRef?: OverlayRef;
@@ -53,7 +64,8 @@ export class PtahTooltipDirective {
     if (event.pointerType === 'touch') return;
     this.pointerOverHost = true;
     this.clearTimer();
-    if (!this.overlayRef) this.timer = setTimeout(() => this.show(false), SHOW_DELAY_MS);
+    if (!this.overlayRef)
+      this.timer = setTimeout(() => this.show(false), SHOW_DELAY_MS);
   }
 
   protected onPointerLeave(): void {
@@ -61,20 +73,31 @@ export class PtahTooltipDirective {
     if (!this.openedByFocus && !this.pointerOverPanel) this.scheduleHide();
   }
 
+  protected onActivate(): void {
+    // Activating the control (e.g. opening a drawer or menu) must cancel any pending
+    // hover timer so a delayed tooltip cannot open on top of the new overlay and eat Escape.
+    this.pointerOverHost = false;
+    this.hide();
+  }
+
   protected onFocus(): void {
     if (this.tooltipOnFocus() && this.isFocusVisible()) this.show(true);
   }
 
   private isFocusVisible(): boolean {
-    try { return this.host.matches(':focus-visible'); }
-    catch { return this.host === document.activeElement; }
+    try {
+      return this.host.matches(':focus-visible');
+    } catch {
+      return this.host === document.activeElement;
+    }
   }
 
   protected onBlur(): void {
     if (!this.openedByFocus) return;
     // WCAG 1.4.13: keep the tooltip while the pointer is over the host or the
     // panel. The pointer-leave schedule closes it later.
-    if (this.pointerOverHost || this.pointerOverPanel) this.openedByFocus = false;
+    if (this.pointerOverHost || this.pointerOverPanel)
+      this.openedByFocus = false;
     else this.hide();
   }
 
@@ -82,13 +105,29 @@ export class PtahTooltipDirective {
     this.clearTimer();
     const value = this.ptahTooltip().trim();
     if (!value) return;
-    if (this.overlayRef) { if (fromFocus) this.openedByFocus = true; return; }
+    if (this.overlayRef) {
+      if (fromFocus) this.openedByFocus = true;
+      return;
+    }
     this.openedByFocus = fromFocus;
-    const position = this.overlay.position().flexibleConnectedTo(this.host)
+    const position = this.overlay
+      .position()
+      .flexibleConnectedTo(this.host)
       .withPositions([
-        { originX: 'center', originY: 'top', overlayX: 'center', overlayY: 'bottom' },
-        { originX: 'center', originY: 'bottom', overlayX: 'center', overlayY: 'top' },
-      ]).withPopoverLocation('inline');
+        {
+          originX: 'center',
+          originY: 'top',
+          overlayX: 'center',
+          overlayY: 'bottom',
+        },
+        {
+          originX: 'center',
+          originY: 'bottom',
+          overlayX: 'center',
+          overlayY: 'top',
+        },
+      ])
+      .withPopoverLocation('inline');
     const ref = this.overlay.create({
       positionStrategy: position,
       scrollStrategy: this.overlay.scrollStrategies.reposition(),
@@ -126,7 +165,8 @@ export class PtahTooltipDirective {
   };
   private readonly scheduleHide = (): void => {
     this.clearTimer();
-    if (!this.openedByFocus) this.timer = setTimeout(() => this.hide(), LEAVE_GRACE_MS);
+    if (!this.openedByFocus)
+      this.timer = setTimeout(() => this.hide(), LEAVE_GRACE_MS);
   };
 
   /**
@@ -142,16 +182,28 @@ export class PtahTooltipDirective {
 
   private syncDescription(value: string): void {
     this.removeDescription();
-    const name = (this.host.getAttribute('aria-label') || this.host.textContent || '').trim();
+    const name = (
+      this.host.getAttribute('aria-label') ||
+      this.host.textContent ||
+      ''
+    ).trim();
     if (name === value) return;
-    const tokens = this.host.getAttribute('aria-describedby')?.split(/\s+/).filter(Boolean) ?? [];
+    const tokens =
+      this.host
+        .getAttribute('aria-describedby')
+        ?.split(/\s+/)
+        .filter(Boolean) ?? [];
     this.host.setAttribute('aria-describedby', [...tokens, this.id].join(' '));
   }
 
   private removeDescription(): void {
-    const tokens = this.host.getAttribute('aria-describedby')?.split(/\s+/)
-      .filter((token) => token && token !== this.id) ?? [];
-    if (tokens.length) this.host.setAttribute('aria-describedby', tokens.join(' '));
+    const tokens =
+      this.host
+        .getAttribute('aria-describedby')
+        ?.split(/\s+/)
+        .filter((token) => token && token !== this.id) ?? [];
+    if (tokens.length)
+      this.host.setAttribute('aria-describedby', tokens.join(' '));
     else this.host.removeAttribute('aria-describedby');
   }
 
