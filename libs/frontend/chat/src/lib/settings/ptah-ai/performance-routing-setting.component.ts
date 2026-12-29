@@ -1,11 +1,16 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   inject,
   signal,
   type OnInit,
 } from '@angular/core';
-import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  LoggingService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   PtahAlertComponent,
   PtahButtonDirective,
@@ -45,9 +50,15 @@ const TOAST_LABEL = 'performance routing';
           compactSplit
           label="Use measured performance"
           hint="Use recent outcomes to rank lane, model and effort choices."
-          [controlId]="value !== 'loading' && value !== 'error' ? 'performance-routing-toggle' : null"
+          [controlId]="
+            value !== 'loading' && value !== 'error' && value !== 'desktop-only'
+              ? 'performance-routing-toggle'
+              : null
+          "
         >
-          @if (value !== 'loading' && value !== 'error') {
+          @if (
+            value !== 'loading' && value !== 'error' && value !== 'desktop-only'
+          ) {
             <input
               id="performance-routing-toggle"
               type="checkbox"
@@ -85,13 +96,24 @@ export class PerformanceRoutingSettingComponent implements OnInit {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly logger = inject(LoggingService);
   protected readonly feedback = inject(SettingsSaveFeedbackService);
-  protected readonly stored = signal<boolean | 'loading' | 'error'>('loading');
+  private readonly vscode = inject(VSCodeService);
+  /** A paired phone can neither read nor write this setting; the page says so once, above the rows. */
+  private readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('settings:set'),
+  );
+  protected readonly stored = signal<
+    boolean | 'loading' | 'error' | 'desktop-only'
+  >('loading');
 
   ngOnInit(): void {
     void this.reload();
   }
 
   protected async reload(): Promise<void> {
+    if (!this.canChange()) {
+      this.stored.set('desktop-only');
+      return;
+    }
     this.stored.set('loading');
     this.stored.set(await this.readStored());
   }
@@ -146,7 +168,8 @@ export class PerformanceRoutingSettingComponent implements OnInit {
         { key: SETTING_KEY },
         RPC_OPTIONS,
       );
-      if (!response.isSuccess() || response.data.success !== true) return 'error';
+      if (!response.isSuccess() || response.data.success !== true)
+        return 'error';
       const value = response.data.value;
       if (value === undefined || value === null) return true;
       return typeof value === 'boolean' ? value : 'error';
