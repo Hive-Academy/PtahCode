@@ -668,8 +668,12 @@ export class BotsPageComponent {
         generation === this.workspaceGeneration
       ) {
         // Active work stays reachable: a disabled bot offers Talk (and so
-        // Stop) only while the store holds its conversation.
-        if (!this.conversationHasActiveWork()) {
+        // Stop) only while the store holds its conversation. A send in flight
+        // keeps the store too, so that its reply still applies.
+        if (
+          !this.conversationHasActiveWork() &&
+          !this.conversationStore.busy()
+        ) {
           this.conversationStore.clear();
         }
         this.detailMode.set('edit');

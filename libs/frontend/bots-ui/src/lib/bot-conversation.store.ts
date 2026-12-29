@@ -640,6 +640,14 @@ export class BotConversationStore {
     ) {
       return false;
     }
+    if (!result.isSuccess() && result.errorCode === 'BOT_NOT_FOUND') {
+      // The bot was deleted: nothing to poll or to show. An error that a
+      // failed send recorded stays visible.
+      const error = this._error();
+      this.clear();
+      this._error.set(error);
+      return false;
+    }
     if (result.isSuccess() && result.data.conversation !== null) {
       this._conversation.set(result.data.conversation);
     }

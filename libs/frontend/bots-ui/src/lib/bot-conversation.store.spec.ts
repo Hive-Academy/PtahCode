@@ -3069,6 +3069,73 @@ describe('BotConversationStore', () => {
     });
   });
 
+  describe('deleted bot while a conversation is held', () => {
+    it('keeps the error of a failed send when the status then reports BOT_NOT_FOUND', async () => {
+      const active = makeRun({ state: 'running', endedAt: null });
+      const workingConv = makeConversation({
+        phase: 'working',
+        activeRun: active,
+      });
+      start.mockResolvedValueOnce(
+        new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+      );
+      status.mockResolvedValueOnce(
+        new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+      );
+      await store.open(BOT_ID, WORKSPACE);
+
+      message.mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'gone', 'BOT_POLICY_UNAVAILABLE'),
+      );
+      status.mockResolvedValue(
+        new RpcResult<BotsStatusResult>(
+          false,
+          undefined,
+          'missing',
+          'BOT_NOT_FOUND',
+        ),
+      );
+      await store.send('Follow-up', 'queue');
+
+      expect(store.error()?.code).toBe('BOT_POLICY_UNAVAILABLE');
+      expect(store.conversation()).toBeNull();
+    });
+
+    it('drops the held conversation and stops polling when status reports BOT_NOT_FOUND', async () => {
+      const active = makeRun({ state: 'running', endedAt: null });
+      const workingConv = makeConversation({
+        phase: 'working',
+        activeRun: active,
+      });
+      start.mockResolvedValueOnce(
+        new RpcResult<BotsStartResult>(true, { conversation: workingConv }),
+      );
+      status.mockResolvedValueOnce(
+        new RpcResult<BotsStatusResult>(true, { conversation: workingConv }),
+      );
+      await store.open(BOT_ID, WORKSPACE);
+      expect(store.conversation()).not.toBeNull();
+
+      // The bot is deleted after its run ended and before the next poll.
+      status.mockResolvedValue(
+        new RpcResult<BotsStatusResult>(
+          false,
+          undefined,
+          'missing',
+          'BOT_NOT_FOUND',
+        ),
+      );
+      await store.refresh();
+
+      expect(store.conversation()).toBeNull();
+      expect(store.botId()).toBeNull();
+      status.mockClear();
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(status).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
   describe('fetchTranscriptBound cursor pagination', () => {
     function makeContiguousRunsDesc(count: number, startSeq = 1): BotRun[] {
       const list: BotRun[] = [];

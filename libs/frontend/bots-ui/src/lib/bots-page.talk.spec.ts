@@ -643,4 +643,91 @@ describe('Bots page Talk to bot integration', () => {
       expect(editorTalk()).toBeNull();
     });
   });
+
+  describe('Back during a pending send', () => {
+    it('keeps the conversation so the reply of the pending send still applies', async () => {
+      fixture = TestBed.createComponent(BotsPageComponent);
+      root = fixture.nativeElement;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      root
+        .querySelector<HTMLButtonElement>('[data-testid="row-talk-to-bot"]')
+        ?.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const activeRun = {
+        id: '00000000-0000-4000-8000-000000000201',
+        sequence: 1,
+        kind: 'message' as const,
+        source: 'ui' as const,
+        state: 'running' as const,
+        prompt: 'Pending send',
+        botName: record.name,
+        revision: record.revision,
+        config: null,
+        steersRunId: null,
+        sessionId: 'sdk-1',
+        error: null,
+        queuedAt: 1000,
+        startedAt: 1001,
+        endedAt: null,
+      };
+      const workingConv = {
+        id: '00000000-0000-4000-8000-000000000010',
+        botId: record.id,
+        botName: record.name,
+        workspaceRoot: '/work',
+        phase: 'working' as const,
+        currentRevision: record.revision,
+        activeRun,
+        queued: [],
+        activeLink: null,
+        rolloverPrompt: null,
+        lastRolloverFailure: null,
+      };
+
+      const textarea = root.querySelector<HTMLTextAreaElement>('textarea');
+      if (!textarea) throw new Error('Missing textarea');
+      textarea.value = 'Pending send';
+      textarea.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      let resolveMessage!: (value: unknown) => void;
+      message.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveMessage = resolve;
+        }),
+      );
+      root
+        .querySelector<HTMLButtonElement>('[data-testid="bot-send-btn"]')
+        ?.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const back = Array.from(root.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Back to bots'),
+      );
+      if (!back) throw new Error('Missing Back button');
+      back.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(root.querySelector('ptah-bot-conversation-panel')).toBeNull();
+      const convStore = fixture.debugElement.injector.get(BotConversationStore);
+      expect(convStore.botId()).toBe(record.id);
+
+      status.mockResolvedValue(
+        new RpcResult(true, { conversation: workingConv }),
+      );
+      resolveMessage(
+        new RpcResult(true, { run: activeRun, conversation: workingConv }),
+      );
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(convStore.conversation()?.phase).toBe('working');
+    });
+  });
 });
