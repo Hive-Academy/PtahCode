@@ -68,6 +68,13 @@
       class="grid min-h-16 grid-cols-1 gap-2 overflow-y-auto px-3 py-2"
       data-testid="main-agent-popover-body"
     >
+      @if (!canChangeProvider()) {
+        <ptah-desktop-only-notice
+          id="main-agent-desktop-only"
+          text="Change the provider or account in the desktop app. You can change the model and effort here."
+          data-testid="main-agent-desktop-only"
+        />
+      }
       <div class="grid gap-1">
         <label for="main-agent-provider" [class]="label"
           >Provider connection</label
@@ -77,7 +84,7 @@
           label="Provider connection"
           class="w-full"
           data-focus="main-agent"
-          [disabled]="busy()"
+          [disabled]="busy() || !canChangeProvider()"
           [options]="providerSelectOptions()"
           [value]="providerId()"
           placeholder="Choose a provider…"
@@ -163,7 +170,7 @@
                focusable (value changes blocked), so it can take focus back after a refused write (P6-A3). -->
       @if (accountField(); as account) {
         <div class="grid gap-1" data-testid="main-agent-account-field">
-          @if (account.stored.kind === 'signed-out') {
+          @if (account.stored.kind === 'signed-out' && canChangeProvider()) {
             <div class="flex items-center justify-between gap-2">
               <label for="main-agent-account" [class]="label">Account</label>
               <button
@@ -187,6 +194,7 @@
             class="w-full"
             [title]="accountText()"
             [invalid]="accountRemoved()"
+            [disabled]="!canChangeProvider()"
             [attr.aria-describedby]="
               accountRemoved() ? 'main-agent-account-removed' : null
             "

@@ -62,6 +62,12 @@
           used for this check only and is not saved.
         </p>
       }
+      @if (!canPersist()) {
+        <ptah-desktop-only-notice
+          text="Saving changes requires the desktop app."
+          data-testid="advanced-desktop-only"
+        />
+      }
       <!-- The check's state gates Save endpoint, so it stays here; its result is also the page toast. -->
       <p
         role="status"
@@ -81,7 +87,7 @@
           (click)="check()"
           data-testid="advanced-check"
         >
-          {{ probeState() === 'checking' ? 'Checking…' : 'Check endpoint' }}
+          {{ checkLabel() }}
         </button>
         <button
           type="button"
@@ -115,7 +121,9 @@
           type="button"
           ptahButton
           [busy]="busy()"
-          [disabled]="helpUrlDraft() === null || !!helpUrlError()"
+          [disabled]="
+            !canPersist() || helpUrlDraft() === null || !!helpUrlError()
+          "
           (click)="saveHelpUrl()"
           data-testid="advanced-save-help"
         >
@@ -179,7 +187,7 @@
         type="button"
         ptahButton
         [busy]="busy()"
-        [disabled]="!pricingDirty() || !pricing().ok"
+        [disabled]="!canPersist() || !pricingDirty() || !pricing().ok"
         (click)="savePricing()"
         data-testid="advanced-save-pricing"
       >
@@ -215,7 +223,7 @@
         <button
           type="button"
           class="btn btn-outline btn-sm border-error text-base-content"
-          [disabled]="busy() || isDriver()"
+          [disabled]="!canPersist() || busy() || isDriver()"
           (click)="confirmingDelete.set(true)"
           data-testid="advanced-delete"
         >
@@ -238,7 +246,7 @@
           <button
             type="button"
             class="btn btn-outline btn-sm border-error text-base-content"
-            [ptahBusyDisabled]="busy() || isDriver()"
+            [ptahBusyDisabled]="!canPersist() || busy() || isDriver()"
             (click)="deleteConnection()"
             data-testid="advanced-delete-confirm-button"
           >

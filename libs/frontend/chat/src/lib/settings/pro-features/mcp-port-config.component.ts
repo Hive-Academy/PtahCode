@@ -33,10 +33,11 @@ import {
 import { AdvancedOverviewStore } from '../advanced/advanced-overview.store';
 import { FormsModule } from '@angular/forms';
 import { LucideAngularModule, Plug, AlertCircle, Info } from 'lucide-angular';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import type { McpExternalCallerAccess } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import {
   PtahBadgeDirective,
   PtahButtonDirective,
@@ -68,6 +69,7 @@ export const COULD_NOT_LOAD_MCP_CONFIG =
   standalone: true,
   imports: [
     SettingsBusyDisabledDirective,
+    DesktopOnlyNoticeComponent,
     LucideAngularModule,
     FormsModule,
     PtahBadgeDirective,
@@ -104,6 +106,12 @@ export const COULD_NOT_LOAD_MCP_CONFIG =
         } @else if (loadState() === 'failed') {
           <ptah-status aside status="failed" label="Could not load" />
         }
+        @if (!canChange()) {
+          <ptah-desktop-only-notice
+            id="mcp-desktop-only"
+            data-testid="mcp-desktop-only"
+          />
+        }
         @if (loadState() === 'failed') {
           <ptah-alert
             tone="error"
@@ -124,41 +132,43 @@ export const COULD_NOT_LOAD_MCP_CONFIG =
             </button></ptah-alert
           >
         }
-        <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-ptah-controls">
-        <ptah-field
-          label="MCP port"
-          info="Changes apply after the MCP server restarts."
-          class="w-full min-w-0"
-          [error]="validationError() ?? saveError()"
-          errorRole="alert"
-          errorTestId="mcp-port-validation-error"
+        <div
+          class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-ptah-controls"
         >
-          <input
-            id="mcp-port-input"
-            type="number"
-            ptahInput
-            tone="mono"
+          <ptah-field
+            label="MCP port"
+            info="Changes apply after the MCP server restarts."
             class="w-full min-w-0"
-            [ngModel]="portValue()"
-            (ngModelChange)="onPortInput($event)"
-            [min]="1024"
-            [max]="65535"
-            [disabled]="saving() || !loaded()"
-            aria-label="MCP server port"
-            aria-describedby="mcp-port-hint"
-            data-testid="mcp-port-input"
-          />
-
-          <!-- Before the footer, so the error never hides the range. -->
-          <p
-            ptahFieldBeforeHint
-            id="mcp-port-hint"
-            class="text-xs text-base-content-muted"
-            data-testid="mcp-port-hint"
+            [error]="validationError() ?? saveError()"
+            errorRole="alert"
+            errorTestId="mcp-port-validation-error"
           >
-            Default 51820. Range 1024 to 65535.
-          </p>
-        </ptah-field>
+            <input
+              id="mcp-port-input"
+              type="number"
+              ptahInput
+              tone="mono"
+              class="w-full min-w-0"
+              [ngModel]="portValue()"
+              (ngModelChange)="onPortInput($event)"
+              [min]="1024"
+              [max]="65535"
+              [disabled]="saving() || !writable()"
+              aria-label="MCP server port"
+              aria-describedby="mcp-port-hint"
+              data-testid="mcp-port-input"
+            />
+
+            <!-- Before the footer, so the error never hides the range. -->
+            <p
+              ptahFieldBeforeHint
+              id="mcp-port-hint"
+              class="text-xs text-base-content-muted"
+              data-testid="mcp-port-hint"
+            >
+              Default 51820. Range 1024 to 65535.
+            </p>
+          </ptah-field>
           <button
             type="button"
             ptahButton
@@ -167,76 +177,132 @@ export const COULD_NOT_LOAD_MCP_CONFIG =
             class="[--ptah-control-h-sm:var(--ptah-field-h-md)]"
             (click)="savePort()"
             [busy]="saving()"
-            [disabled]="!loaded() || !isDirty() || validationError() !== null"
+            [disabled]="!writable() || !isDirty() || validationError() !== null"
             aria-label="Save MCP port"
             data-testid="mcp-port-save-btn"
           >
             Save
           </button>
         </div>
-        <ptah-field
-          label="External MCP callers"
-          class="w-full min-w-0"
-        >
+        <ptah-field label="External MCP callers" class="w-full min-w-0">
           <ptah-select
             triggerId="mcp-external-caller-access"
             [options]="callerOptions"
             [value]="externalCallerAccess()"
             (valueChange)="onExternalCallerAccessChange($event ?? 'read-only')"
-            [disabled]="saving() || !loaded()"
+            [disabled]="saving() || !writable()"
             data-testid="mcp-external-caller-access"
           />
         </ptah-field>
         <div class="flex items-center gap-ptah-controls text-xs">
-          <p data-testid="mcp-external-caller-access-hint"
+          <p
+            data-testid="mcp-external-caller-access-hint"
             [class.text-warning]="externalCallerAccess() === 'full'"
-            [class.text-base-content-muted]="externalCallerAccess() === 'read-only'">
+            [class.text-base-content-muted]="
+              externalCallerAccess() === 'read-only'
+            "
+          >
             External tools stay read-only until you select Full access.
           </p>
-          <ptah-native-popover [isOpen]="callerInfoOpen()" [keepInViewport]="true" (closed)="callerInfoOpen.set(false)">
-            <button trigger type="button" ptahIconButton size="xs" label="About external MCP caller access" aria-label="About external MCP caller access" (click)="callerInfoOpen.set(!callerInfoOpen())"><lucide-angular [img]="InfoIcon" /></button>
-            <p content class="max-w-xs text-sm">Full access lets other local tools call privileged Ptah tools, including execute_code, but cannot cross workspaces.</p>
+          <ptah-native-popover
+            [isOpen]="callerInfoOpen()"
+            [keepInViewport]="true"
+            (closed)="callerInfoOpen.set(false)"
+          >
+            <button
+              trigger
+              type="button"
+              ptahIconButton
+              size="xs"
+              label="About external MCP caller access"
+              aria-label="About external MCP caller access"
+              (click)="callerInfoOpen.set(!callerInfoOpen())"
+            >
+              <lucide-angular [img]="InfoIcon" />
+            </button>
+            <p content class="max-w-xs text-sm">
+              Full access lets other local tools call privileged Ptah tools,
+              including execute_code, but cannot cross workspaces.
+            </p>
           </ptah-native-popover>
         </div>
         <div class="flex flex-col">
           @for (ns of namespaceOptions; track ns.id) {
-            <div class="flex min-h-12 items-start gap-ptah-controls [border-bottom:var(--ptah-border-width)_solid_var(--ptah-border-color)] last:[border-bottom:0] py-ptah-controls">
+            <div
+              class="flex min-h-12 items-start gap-ptah-controls [border-bottom:var(--ptah-border-width)_solid_var(--ptah-border-color)] last:[border-bottom:0] py-ptah-controls"
+            >
               <input
                 type="checkbox"
-                ptahCheckbox size="xs"
+                ptahCheckbox
+                size="xs"
                 [checked]="isNamespaceEnabled(ns.id)"
                 (change)="toggleNamespace(ns.id)"
-                [ptahBusyDisabled]="saving() || !loaded()"
+                [ptahBusyDisabled]="saving() || !writable()"
                 [attr.aria-label]="'Toggle ' + ns.label + ' namespace'"
+                [attr.aria-describedby]="
+                  canChange() ? null : 'mcp-desktop-only'
+                "
                 [attr.data-testid]="'settings-toggle-mcp-namespace-' + ns.id"
               />
               <div class="min-w-0 flex-1 text-xs">
-                <span class="font-semibold text-base-content">{{ ns.label }}</span>
-                <span class="ml-[var(--ptah-gap-inline)] text-base-content-muted">{{ ns.description }}</span>
+                <span class="font-semibold text-base-content">{{
+                  ns.label
+                }}</span>
+                <span
+                  class="ml-[var(--ptah-gap-inline)] text-base-content-muted"
+                  >{{ ns.description }}</span
+                >
               </div>
-              <span ptahBadge appearance="outline" size="xs" class="shrink-0">{{ ns.toolCount }} tools</span>
+              <span ptahBadge appearance="outline" size="xs" class="shrink-0"
+                >{{ ns.toolCount }} tools</span
+              >
             </div>
           }
-          <div class="flex min-h-12 items-start gap-ptah-controls [border-bottom:var(--ptah-border-width)_solid_var(--ptah-border-color)] last:[border-bottom:0] py-ptah-controls">
+          <div
+            class="flex min-h-12 items-start gap-ptah-controls [border-bottom:var(--ptah-border-width)_solid_var(--ptah-border-color)] last:[border-bottom:0] py-ptah-controls"
+          >
             <input
               #allowLocalhostToggle
               type="checkbox"
-              ptahCheckbox size="xs"
+              ptahCheckbox
+              size="xs"
               [checked]="browserAllowLocalhost()"
               (change)="onAllowLocalhostToggle($event)"
-              [disabled]="saving() || !loaded() || confirmingAllowLocalhost()"
+              [disabled]="saving() || !writable() || confirmingAllowLocalhost()"
               aria-label="Allow localhost access for browser tools"
+              [attr.aria-describedby]="canChange() ? null : 'mcp-desktop-only'"
               data-testid="settings-toggle-browser-allow-localhost"
             />
             <div class="min-w-0 flex-1 text-xs">
               <div class="flex items-center gap-ptah-controls">
-                <span class="font-semibold text-base-content">Allow localhost</span>
-                <ptah-native-popover [isOpen]="localhostInfoOpen()" [keepInViewport]="true" (closed)="localhostInfoOpen.set(false)">
-                  <button trigger type="button" ptahIconButton size="xs" label="About localhost access" aria-label="About localhost access" (click)="localhostInfoOpen.set(!localhostInfoOpen())"><lucide-angular [img]="InfoIcon" /></button>
-                  <p content class="max-w-xs text-sm">Enables AI agents to access local network services, development servers, and local APIs.</p>
+                <span class="font-semibold text-base-content"
+                  >Allow localhost</span
+                >
+                <ptah-native-popover
+                  [isOpen]="localhostInfoOpen()"
+                  [keepInViewport]="true"
+                  (closed)="localhostInfoOpen.set(false)"
+                >
+                  <button
+                    trigger
+                    type="button"
+                    ptahIconButton
+                    size="xs"
+                    label="About localhost access"
+                    aria-label="About localhost access"
+                    (click)="localhostInfoOpen.set(!localhostInfoOpen())"
+                  >
+                    <lucide-angular [img]="InfoIcon" />
+                  </button>
+                  <p content class="max-w-xs text-sm">
+                    Enables AI agents to access local network services,
+                    development servers, and local APIs.
+                  </p>
                 </ptah-native-popover>
               </div>
-              <p class="text-base-content-muted">Allow browser tools to navigate to localhost URLs.</p>
+              <p class="text-base-content-muted">
+                Allow browser tools to navigate to localhost URLs.
+              </p>
             </div>
           </div>
         </div>
@@ -264,24 +330,35 @@ export class McpPortConfigComponent implements OnInit {
   readonly callerInfoOpen = signal(false);
   readonly localhostInfoOpen = signal(false);
   readonly InfoIcon = Info;
-  readonly callerOptions: readonly PtahSelectOption<McpExternalCallerAccess>[] = [
-    { value: 'read-only', label: 'Read-only (recommended)' },
-    { value: 'full', label: 'Full access' },
-  ];
+  readonly callerOptions: readonly PtahSelectOption<McpExternalCallerAccess>[] =
+    [
+      { value: 'read-only', label: 'Read-only (recommended)' },
+      { value: 'full', label: 'Full access' },
+    ];
   private readonly overview = inject(AdvancedOverviewStore, { optional: true });
 
   constructor() {
     effect(() => {
-      const entry = this.loaded() ? {
-        value: 'Port ' + this.savedPort(),
-        meta: this.savedExternalCallerAccess() === 'full' ? 'Full access' : 'Read-only',
-        tone: 'ok' as const,
-      } : null;
-      untracked(() => entry ? this.overview?.report('mcp-server', entry) : this.overview?.clear('mcp-server'));
+      const entry = this.loaded()
+        ? {
+            value: 'Port ' + this.savedPort(),
+            meta:
+              this.savedExternalCallerAccess() === 'full'
+                ? 'Full access'
+                : 'Read-only',
+            tone: 'ok' as const,
+          }
+        : null;
+      untracked(() =>
+        entry
+          ? this.overview?.report('mcp-server', entry)
+          : this.overview?.clear('mcp-server'),
+      );
     });
   }
 
   private readonly rpcService = inject(ClaudeRpcService);
+  private readonly vscode = inject(VSCodeService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly injector = inject(Injector);
   private readonly allowLocalhostToggle = viewChild<
@@ -298,6 +375,14 @@ export class McpPortConfigComponent implements OnInit {
   readonly loadState = signal<'loading' | 'loaded' | 'failed'>('loading');
   readonly loaded = computed(() => this.loadState() === 'loaded');
   readonly loadErrorMessage = COULD_NOT_LOAD_MCP_CONFIG;
+  /**
+   * The host refuses each `agent:setConfig` field of this card from a remote client. The capability snapshot
+   * lists methods, not fields, so it still reports `agent:setConfig` as available.
+   */
+  protected readonly canChange = computed(() => !this.vscode.isRemoteClient);
+  protected readonly writable = computed(
+    () => this.loaded() && this.canChange(),
+  );
 
   readonly portValue = signal<number>(51820);
   readonly savedPort = signal<number>(51820);
@@ -400,7 +485,7 @@ export class McpPortConfigComponent implements OnInit {
   }
 
   async savePort(): Promise<void> {
-    if (!this.loaded()) return;
+    if (!this.writable()) return;
     const port = this.portValue();
     if (!Number.isFinite(port) || !Number.isInteger(port)) {
       this.validationError.set('Port must be a valid integer');
@@ -454,7 +539,7 @@ export class McpPortConfigComponent implements OnInit {
   async onExternalCallerAccessChange(
     value: McpExternalCallerAccess,
   ): Promise<void> {
-    if (this.saving() || !this.loaded()) return;
+    if (this.saving() || !this.writable()) return;
     const previous = this.savedExternalCallerAccess();
     if (value === previous) return;
 
@@ -513,7 +598,7 @@ export class McpPortConfigComponent implements OnInit {
   }
 
   async toggleNamespace(id: string): Promise<void> {
-    if (this.saving() || !this.loaded()) return;
+    if (this.saving() || !this.writable()) return;
     const previous = [...this.disabledNamespaces()];
     const updated = previous.includes(id)
       ? previous.filter((n) => n !== id)
@@ -561,7 +646,7 @@ export class McpPortConfigComponent implements OnInit {
   }
 
   onAllowLocalhostToggle(event?: Event): void {
-    if (this.saving() || !this.loaded()) {
+    if (this.saving() || !this.writable()) {
       if (event?.target) {
         (event.target as HTMLInputElement).checked =
           this.browserAllowLocalhost();
@@ -595,6 +680,7 @@ export class McpPortConfigComponent implements OnInit {
 
   async confirmEnableLocalhost(): Promise<void> {
     this.confirmingAllowLocalhost.set(false);
+    if (!this.writable()) return;
 
     await this.feedback.saveGeneric({
       label: 'Allow localhost',

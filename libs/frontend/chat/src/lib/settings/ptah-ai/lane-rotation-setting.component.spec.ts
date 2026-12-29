@@ -3,6 +3,7 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import {
   ClaudeRpcService,
   ProvidersSettingsStateService,
+  VSCodeService,
 } from '@ptah-extension/core';
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
@@ -145,8 +146,11 @@ describe('LaneRotationSettingComponent', () => {
     { profiles: [] },
     { profiles: [], lastPicks: [], lastPicksUnavailable: false },
   ])('shows an empty history for %j', async (result) => {
-    host.call.mockImplementation(async (method: string) => method === 'agent:getCapabilityMatrix'
-      ? rpcSuccess(result) : rpcSuccess({ success: true, value: true }));
+    host.call.mockImplementation(async (method: string) =>
+      method === 'agent:getCapabilityMatrix'
+        ? rpcSuccess(result)
+        : rpcSuccess({ success: true, value: true }),
+    );
     await create();
     const root = fixture.nativeElement as HTMLElement;
     expect(root.textContent).toContain('No recent picks yet');
@@ -154,17 +158,45 @@ describe('LaneRotationSettingComponent', () => {
   });
 
   it('announces that recent picks remain unavailable after retry', async () => {
-    host.call.mockImplementation(async (method: string) => method === 'agent:getCapabilityMatrix'
-      ? rpcError('unavailable') : rpcSuccess({ success: true, value: true }));
+    host.call.mockImplementation(async (method: string) =>
+      method === 'agent:getCapabilityMatrix'
+        ? rpcError('unavailable')
+        : rpcSuccess({ success: true, value: true }),
+    );
     await create();
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('ptah-alert [role="status"]')).not.toBeNull();
     root.querySelector<HTMLButtonElement>('ptah-alert button')?.click();
     await settle();
     expect(
-      host.call.mock.calls.filter(([method]) => method === 'agent:getCapabilityMatrix'),
+      host.call.mock.calls.filter(
+        ([method]) => method === 'agent:getCapabilityMatrix',
+      ),
     ).toHaveLength(2);
-    expect(root.querySelector('ptah-alert [role="status"]')?.textContent).toContain('Recent picks unavailable');
+    expect(
+      root.querySelector('ptah-alert [role="status"]')?.textContent,
+    ).toContain('Recent picks unavailable');
   });
 
+  it('keeps the recent picks on a paired phone but sends no setting read', async () => {
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockImplementation((method) => method !== 'settings:set');
+    await create();
+    const root = fixture.nativeElement as HTMLElement;
+
+    expect(host.call.mock.calls.map(([method]) => method)).toEqual([
+      'agent:getCapabilityMatrix',
+    ]);
+    expect(toggle()).toBeNull();
+    expect(
+      root.querySelectorAll('[data-testid="lane-rotation-last-picks"] li'),
+    ).toHaveLength(2);
+    expect(
+      root.querySelector('[data-testid="lane-rotation-load-error"]'),
+    ).toBeNull();
+    expect(
+      root.querySelector('[data-testid="lane-rotation-loading"]'),
+    ).toBeNull();
+  });
 });
