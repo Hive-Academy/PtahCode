@@ -984,6 +984,69 @@ describe('SigmaRenderer', () => {
       }
     });
 
+    it.each([
+      [
+        'a zoom',
+        (renderer: ReturnType<typeof createSigmaRenderer>) => renderer.zoom(1),
+      ],
+      [
+        'a pan to a node',
+        (renderer: ReturnType<typeof createSigmaRenderer>) =>
+          renderer.focus('a'),
+      ],
+    ])(
+      'fits the camera again after %s when a new key seeds again',
+      (_name, move) => {
+        jest.useFakeTimers();
+        try {
+          const { renderer, sigma } = mount();
+          renderer.setModel(seeded('none'));
+          jest.advanceTimersByTime(5000);
+          move(renderer);
+          const camera = sigma.getCamera() as { animate: jest.Mock };
+          camera.animate.mockClear();
+          renderer.setModel(seeded('topic'));
+          jest.advanceTimersByTime(5000);
+          expect(camera.animate).toHaveBeenCalledTimes(1);
+          expect(camera.animate.mock.calls[0][0]).toEqual({
+            x: expect.any(Number),
+            y: expect.any(Number),
+            ratio: expect.any(Number),
+          });
+          renderer.destroy();
+        } finally {
+          jest.useRealTimers();
+        }
+      },
+    );
+
+    it('fits a frozen graph at once when a new key seeds again, because no layout runs', () => {
+      const { renderer, sigma } = mount();
+      renderer.setModel(seeded('none'));
+      renderer.setFrozen(true);
+      renderer.zoom(1);
+      const camera = sigma.getCamera() as { setState: jest.Mock };
+      camera.setState.mockClear();
+      sigma.refresh.mockClear();
+      fa2LayoutStart.mockClear();
+
+      // Same key: the picture and the camera of the user stay.
+      renderer.setModel(seeded('none', 50));
+      expect(camera.setState).not.toHaveBeenCalled();
+
+      renderer.setModel(seeded('topic', 50));
+      expect(fa2LayoutStart).not.toHaveBeenCalled();
+      expect(camera.setState).toHaveBeenCalledTimes(1);
+      // The seeds are (50, 50) and (51, 49).
+      expect(camera.setState).toHaveBeenCalledWith(
+        expect.objectContaining({ x: 50.5, y: 49.5, ratio: 1.25 }),
+      );
+      expect(sigma.refresh.mock.invocationCallOrder[0]).toBeLessThan(
+        camera.setState.mock.invocationCallOrder[0],
+      );
+      renderer.destroy();
+    });
+
     it('applies focus and markers in the reducers, and refreshes only on a change', async () => {
       const { renderer, sigma } = mount();
       renderer.setModel(makeModel());

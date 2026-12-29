@@ -197,4 +197,20 @@ describe('with a grouping', () => {
       }).layoutKey,
     );
   });
+
+  it.each([false, true])(
+    'keeps the layout key when only the group counts change (collapse: %s)',
+    (collapse) => {
+      const keyOf = (input: MemoryGraphNodeWire[]) =>
+        buildGraphModel(input, links, DEFAULT_GRAPH_VIEW, groupPalette, {
+          assignment: groupNodesByField(input, 'session'),
+          collapse,
+          openGroupId: null,
+        }).layoutKey;
+      const extra = { ...grouped[0], id: '4' };
+      const otherGroup = { ...grouped[0], id: '5', sessionId: 's2' };
+      expect(keyOf([...grouped, extra])).toBe(keyOf(grouped));
+      expect(keyOf([...grouped, otherGroup])).not.toBe(keyOf(grouped));
+    },
+  );
 });

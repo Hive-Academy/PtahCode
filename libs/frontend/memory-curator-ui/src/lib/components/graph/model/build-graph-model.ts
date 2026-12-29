@@ -31,8 +31,10 @@ const BUBBLE_MAX_SIZE = 46;
 function layoutKeyOf(grouping: GraphGrouping | null): string {
   if (!grouping) return 'none';
   const { assignment } = grouping;
+  // Group ids only: a changed count (a forgotten or a new memory) must not move the picture.
   const groups = assignment.groups
-    .map((group) => `${group.id}#${group.count}`)
+    .map((group) => group.id)
+    .sort()
     .join(',');
   const open = grouping.collapse ? `|${grouping.openGroupId ?? ''}` : '';
   return `${assignment.key}|${grouping.collapse ? 'bubbles' : 'nodes'}${open}|${groups}`;

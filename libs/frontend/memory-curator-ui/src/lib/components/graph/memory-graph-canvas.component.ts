@@ -29,6 +29,7 @@ import {
   orderNodesBySubject,
   type GraphDirection,
 } from './model/keyboard-nav';
+import { BUBBLE_PREFIX } from './grouping/collapse-groups';
 import type { NodeGroup } from './grouping/group.types';
 import type {
   GraphModel,
@@ -223,6 +224,9 @@ export class MemoryGraphCanvasComponent {
   private readonly port = signal<GraphRendererPort | null>(null);
   private destroyed = false;
   private layoutRunning = false;
+  private lastOpenGroupId: string | null | undefined;
+  private settingModel = false;
+  private pendingPan: { id: string; options: GraphFocusOptions } | null = null;
   private readonly unsubs: Array<() => void> = [];
   private readonly focusedId = signal<string | null>(null);
   private readonly hovered = signal<{
@@ -308,7 +312,19 @@ export class MemoryGraphCanvasComponent {
       const renderer = this.port();
       const model = this.model();
       if (!renderer) return;
-      untracked(() => renderer.setModel(model));
+      untracked(() => {
+        // The renderer reports the end of a layout inside `setModel`, before it holds the new
+        // nodes: a pan waits until the call has returned.
+        this.settingModel = true;
+        try {
+          renderer.setModel(model);
+        } finally {
+          this.settingModel = false;
+        }
+        this.flushPendingPan();
+        // A memory that this model does not contain will not appear for this pan.
+        if (!this.layoutRunning) this.pendingPan = null;
+      });
     });
     effect(() => {
       const renderer = this.port();
@@ -347,12 +363,29 @@ export class MemoryGraphCanvasComponent {
       const distances = this.focusDistances();
       if (!distances) return;
       const timer = setTimeout(() => {
-        const count = Math.max(0, distances.size - 1);
+        // Bubbles are in the map so that they dim like memories; only memories count.
+        let memories = 0;
+        for (const id of distances.keys())
+          if (!id.startsWith(BUBBLE_PREFIX)) memories++;
+        const count = Math.max(0, memories - 1);
         this.announcement.set(
           `${count} ${count === 1 ? 'memory' : 'memories'} within ${this.focusReach(distances)} ${this.focusReach(distances) === 1 ? 'step' : 'steps'} of the selected one`,
         );
       }, FOCUS_ANNOUNCE_DELAY_MS);
       onCleanup(() => clearTimeout(timer));
+    });
+    effect(() => {
+      const openId = this.openGroupId();
+      const bubble = untracked(() => this.model().nodes).find(
+        (node) => node.groupId === openId && !node.bubble,
+      );
+      const label = bubble?.cluster;
+      if (openId === this.lastOpenGroupId) return;
+      const wasOpen =
+        this.lastOpenGroupId !== undefined && this.lastOpenGroupId !== null;
+      this.lastOpenGroupId = openId;
+      if (openId && label) this.announcement.set(`Opened group ${label}`);
+      else if (!openId && wasOpen) this.announcement.set('Group closed');
     });
     effect(() => {
       const renderer = this.port();
@@ -389,7 +422,23 @@ export class MemoryGraphCanvasComponent {
    * detection has updated the `inspectorOpen` input.
    */
   public panToNode(id: string, inspectorOpen = this.inspectorOpen()): void {
-    this.port()?.focus(id, this.focusOptions(inspectorOpen));
+    const options = this.focusOptions(inspectorOpen);
+    // The memory is in a group that has just opened: the model reaches the renderer in the
+    // next change detection, and the layout has to finish before the memory has its place.
+    if (!this.model().nodes.some((node) => node.id === id)) {
+      this.pendingPan = { id, options };
+      return;
+    }
+    this.pendingPan = null;
+    this.port()?.focus(id, options);
+  }
+
+  private flushPendingPan(): void {
+    const pending = this.pendingPan;
+    if (!pending || this.layoutRunning || this.settingModel) return;
+    if (!this.model().nodes.some((node) => node.id === pending.id)) return;
+    this.pendingPan = null;
+    this.port()?.focus(pending.id, pending.options);
   }
   public focusCanvas(nodeId?: string): void {
     this.selfElement.nativeElement.focus({ preventScroll: true });
@@ -461,6 +510,7 @@ export class MemoryGraphCanvasComponent {
       this.unsubs.push(
         renderer.on('layoutState', ({ running }) => {
           this.layoutRunning = running;
+          if (!running) this.flushPendingPan();
           this.refreshMinimapPositions();
           this.refreshMinimapViewport();
         }),

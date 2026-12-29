@@ -41,6 +41,7 @@ import {
   readGraphPalette,
 } from './graph-palette';
 import { buildGraphModel, type GraphGrouping } from './model/build-graph-model';
+import { withBubbleDistances, withBubbleIds } from './model/bubble-sets';
 import type { GraphPalette } from './model/graph.types';
 import { orderNodesBySubject } from './model/keyboard-nav';
 import { MemoryGraphCanvasComponent } from './memory-graph-canvas.component';
@@ -247,7 +248,25 @@ export class MemoryGraphViewComponent {
     );
   });
   protected readonly highlightIds = computed(() =>
-    this.state.searchQuery().trim() ? this.state.matchIds() : null,
+    withBubbleIds(
+      this.state.searchQuery().trim() ? this.state.matchIds() : null,
+      this.model(),
+      this.state.groupAssignment(),
+    ),
+  );
+  protected readonly focusDistances = computed(() =>
+    withBubbleDistances(
+      this.state.focusDistances(),
+      this.model(),
+      this.state.groupAssignment(),
+    ),
+  );
+  protected readonly markerIds = computed(() =>
+    withBubbleIds(
+      this.state.markerRingIds(),
+      this.model(),
+      this.state.groupAssignment(),
+    ),
   );
   /** Bulk actions use only the selected memories that are on the screen. */
   protected readonly selectedNodeIds = computed(() =>
@@ -499,6 +518,7 @@ export class MemoryGraphViewComponent {
     const ids = this.orderedMatchIds();
     if (ids.length === 0) return;
     this.matchCursor = (this.matchCursor + delta + ids.length) % ids.length;
+    this.state.revealMemory(ids[this.matchCursor]);
     this.canvas()?.panToNode(ids[this.matchCursor], this.dockedInspectorOpen());
   }
 

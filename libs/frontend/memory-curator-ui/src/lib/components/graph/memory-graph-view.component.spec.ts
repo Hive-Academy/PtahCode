@@ -86,6 +86,7 @@ class MockGraphState {
     this.focusSteps.set(steps),
   );
   public readonly toggleMarker = jest.fn();
+  public readonly revealMemory = jest.fn();
   public readonly edgeCounts = computed(() => ({
     semantic: 0,
     subject: this.edges().length,

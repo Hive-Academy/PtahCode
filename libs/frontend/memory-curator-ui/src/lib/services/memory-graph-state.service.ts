@@ -457,13 +457,13 @@ export class MemoryGraphStateService {
     this._searchQuery.set(query);
   }
   public select(id: string, additive = false): void {
-    this.openGroupOf(id);
+    this.revealMemory(id);
     this._selectedIds.update((ids) =>
       additive ? (ids.includes(id) ? ids : [...ids, id]) : [id],
     );
   }
   /** In the collapsed view a memory is visible only while its group is open. */
-  private openGroupOf(id: string): void {
+  public revealMemory(id: string): void {
     if (!this._view().collapse) return;
     const groupId = this.groupAssignment()?.byNode.get(id);
     if (groupId && groupId !== this._openGroupId())

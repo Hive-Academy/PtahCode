@@ -268,6 +268,10 @@ class SigmaRenderer implements GraphRendererPort {
       this.stopLayout();
       this.layout?.kill();
       this.layout = null;
+      // New seeds put the groups somewhere else: the camera follows them, even
+      // after a zoom or a pan by the user.
+      this.userMovedCamera = false;
+      this.focusedSinceFit = false;
     }
     let topologyChanged = !this.hasModel || reseed;
     for (const id of this.graph.edges()) {
@@ -306,6 +310,11 @@ class SigmaRenderer implements GraphRendererPort {
     if (topologyChanged) {
       this.stopLayout();
       if (!this.frozen && this.graph.order > 0) this.startLayout();
+      else if (reseed && this.sigma && this.graph.order > 0) {
+        // No layout runs on a frozen graph, so nothing else fits the new seeds.
+        this.sigma.refresh();
+        this.applyFit(false);
+      }
     }
     this.emit('viewportChange', undefined);
   }

@@ -877,4 +877,77 @@ describe('MemoryGraphCanvasComponent', () => {
       host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
     ).toContain('Billing, group of 5 memories. Press Enter to open it.');
   });
+
+  describe('pan to a memory that is not in the model yet', () => {
+    const withC: GraphModel = {
+      ...model,
+      nodes: [...model.nodes, { ...model.nodes[0], id: 'c', label: 'C' }],
+    };
+    const focused = () =>
+      fake.calls
+        .filter((call) => call.method === 'focus')
+        .map((call) => call.args[0]);
+
+    it('pans once, after the model with the memory reached the renderer', async () => {
+      const fixture = await create();
+      fixture.componentInstance.panToNode('c');
+      expect(focused()).toEqual([]);
+
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      fake.emit('layoutState', { running: false });
+      expect(focused()).toEqual(['c']);
+      const methods = fake.calls.map((call) => call.method);
+      expect(methods.lastIndexOf('setModel')).toBeLessThan(
+        methods.indexOf('focus'),
+      );
+    });
+
+    it('waits for the end of a running layout', async () => {
+      const fixture = await create();
+      fake.emit('layoutState', { running: true });
+      fixture.componentInstance.panToNode('c');
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      expect(focused()).toEqual([]);
+
+      fake.emit('layoutState', { running: false });
+      fake.emit('layoutState', { running: false });
+      expect(focused()).toEqual(['c']);
+    });
+
+    it('drops the pending pan when another memory is panned to', async () => {
+      const fixture = await create();
+      fixture.componentInstance.panToNode('c');
+      fixture.componentInstance.panToNode('a');
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      expect(focused()).toEqual(['a']);
+    });
+  });
+
+  it('announces a group that opens and closes', async () => {
+    const fixture = await create();
+    const live = () =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="memory-graph-live"]')
+        ?.textContent?.trim();
+    expect(live()).toBe('Graph loaded, 2 memories');
+
+    fixture.componentRef.setInput('model', {
+      ...model,
+      nodes: model.nodes.map((node) => ({
+        ...node,
+        cluster: 'Billing',
+        groupId: 'g1',
+      })),
+    });
+    fixture.componentRef.setInput('openGroupId', 'g1');
+    fixture.detectChanges();
+    expect(live()).toBe('Opened group Billing');
+
+    fixture.componentRef.setInput('openGroupId', null);
+    fixture.detectChanges();
+    expect(live()).toBe('Group closed');
+  });
 });
