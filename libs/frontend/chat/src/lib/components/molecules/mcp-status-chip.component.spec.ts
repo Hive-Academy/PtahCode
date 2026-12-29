@@ -555,4 +555,22 @@ describe('McpStatusChipComponent', () => {
     expect(component.isOpen()).toBe(true);
     expect(overlay.querySelector('.popover-panel')).not.toBeNull();
   });
+
+  it('keeps rendering and opens when the OAuth list reply has no servers field', async () => {
+    setResponder('mcpDirectory:listOAuthConnected', () =>
+      ok({} as { servers: never[] }),
+    );
+    registry.record('s1', {
+      servers: [{ name: 'github', status: 'connected' }],
+      notices: [],
+    });
+    await createComponent({ sessionId: 's1' });
+    const overlay = TestBed.inject(OverlayContainer).getContainerElement();
+
+    await openPopover();
+    expect(component.isOpen()).toBe(true);
+    expect(overlay.querySelector('.popover-panel')).not.toBeNull();
+    expect(component.rows()).toHaveLength(1);
+    expect(fixture.nativeElement.textContent).toContain('MCP');
+  });
 });
