@@ -934,6 +934,8 @@ export class GitRpcHandlers {
       ]);
       return { realTopLevel, realRegistered };
     } catch {
+      // degradation-audit: reported - an unknown root refuses the remote
+      // read; the caller returns the fixed remote refusal message.
       return null;
     }
   }
@@ -954,6 +956,8 @@ export class GitRpcHandlers {
         try {
           await fs.lstat(absolutePath);
         } catch (statError) {
+          // degradation-audit: reported - an absent file is the normal
+          // deleted-side outcome; any other error is rethrown below.
           if (absent(statError)) return null;
         }
       }

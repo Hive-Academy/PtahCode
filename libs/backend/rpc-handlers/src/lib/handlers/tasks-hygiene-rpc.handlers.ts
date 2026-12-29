@@ -16,9 +16,8 @@
  * `{ ok: false, error }`; anything unexpected is logged here and surfaced as a
  * generic error with no path in it.
  */
-import type { Dirent } from 'node:fs';
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { remoteTaskFolderDocumentsReadable } from '../remote-access/remote-task-documents';
 import { injectable, inject } from 'tsyringe';
 import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
 import type {
@@ -41,6 +40,7 @@ import {
   TasksHygienePlanParamsSchema,
   TasksHygieneRestoreParamsSchema,
   TasksHygieneUndoParamsSchema,
+  type DoctorBatchEvidence,
   type DoctorBatchRow,
   type RpcMethodName,
   type TasksHygieneApplyParams,
@@ -92,25 +92,40 @@ async function taskTitleDocumentsReadable(
       await checkRemoteReadable(root, [carrier], undefined, registeredFolders)
     ).ok;
   }
-  const taskDir = path.join(root, '.ptah', 'specs', row.taskId);
-  let entries: Dirent[];
-  try {
-    entries = await fs.readdir(taskDir, { withFileTypes: true });
-  } catch (error: unknown) {
-    const code = (error as NodeJS.ErrnoException)?.code ?? '';
-    return code === 'ENOENT' || code === 'ENOTDIR';
+  return remoteTaskFolderDocumentsReadable(root, row.taskId, registeredFolders);
+}
+
+function sanitizeHygieneChanges(changes: readonly string[]): string[] {
+  return changes.filter(
+    (entry) => !entry.startsWith('+ title: ') && !entry.startsWith('status: '),
+  );
+}
+
+async function sanitizeHygieneEvidence(
+  root: string,
+  rowReadable: boolean,
+  evidence: DoctorBatchEvidence,
+  registeredFolders: readonly string[],
+): Promise<DoctorBatchEvidence> {
+  if (!rowReadable && evidence.kind === 'carrier-defects') {
+    return { ...evidence, declaredStatus: null };
   }
-  const candidates = entries
-    .filter(
-      (entry) =>
-        (entry.isFile() || entry.isSymbolicLink()) &&
-        entry.name.endsWith('.md'),
-    )
-    .map((entry) => `.ptah/specs/${row.taskId}/${entry.name}`);
-  if (candidates.length === 0) return true;
-  return (
-    await checkRemoteReadable(root, candidates, undefined, registeredFolders)
-  ).ok;
+  if (evidence.kind === 'superseded') {
+    const successorReadable =
+      rowReadable &&
+      (
+        await checkRemoteReadable(
+          root,
+          [`.ptah/specs/${evidence.supersededBy}/task.md`],
+          undefined,
+          registeredFolders,
+        )
+      ).ok;
+    if (!successorReadable) {
+      return { ...evidence, supersededByTitle: evidence.supersededBy };
+    }
+  }
+  return evidence;
 }
 
 @injectable()
@@ -162,12 +177,25 @@ export class TasksHygieneRpcHandlers {
               row,
               registeredFolders,
             );
-            if (readable) return row;
+            const evidence = await sanitizeHygieneEvidence(
+              root,
+              readable,
+              row.evidence,
+              registeredFolders,
+            );
+            if (readable) {
+              return evidence === row.evidence ? row : { ...row, evidence };
+            }
+            const sanitized: DoctorBatchRow = {
+              ...row,
+              title: row.taskId,
+              evidence,
+              changes: sanitizeHygieneChanges(row.changes),
+            };
             return row.proposedText === null
-              ? { ...row, title: row.taskId }
+              ? sanitized
               : {
-                  ...row,
-                  title: row.taskId,
+                  ...sanitized,
                   proposedText: '',
                   contentHidden: true as const,
                 };

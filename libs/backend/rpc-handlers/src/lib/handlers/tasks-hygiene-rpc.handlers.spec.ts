@@ -11,8 +11,20 @@ import type {
   RpcHandler,
   WebviewManager,
 } from '@ptah-extension/vscode-core';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
-import type { TaskHygieneBatchService } from '@ptah-extension/task-specs';
+import {
+  FileType,
+  type FileStat,
+  type IFileSystemProvider,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
+import {
+  NoOpTaskFolderVisibility,
+  NoOpTaskIndexNotifier,
+  TaskDoctorService,
+  TaskHygieneBatchService,
+  TaskWriterService,
+  type TaskHygieneGitPort,
+} from '@ptah-extension/task-specs';
 import { TasksHygieneRpcHandlers } from './tasks-hygiene-rpc.handlers';
 
 const ROOT = 'D:/work/repo';
@@ -500,6 +512,7 @@ describe('remote tasks:hygienePlan response copies', () => {
               {
                 ...linkedRow,
                 title: linkedRow.taskId,
+                changes: [],
                 proposedText: '',
                 contentHidden: true,
               },
@@ -512,6 +525,7 @@ describe('remote tasks:hygienePlan response copies', () => {
         expect(remote.plan.rows[0]).not.toBe(linkedRow);
         expect(linkedRow.proposedText).toBe('example-token-value');
         expect(linkedRow.title).toBe('Linked carrier');
+        expect(linkedRow.changes).toEqual(['status: missing -> backlog']);
         expect(before).toEqual(after);
         expect(hygiene.plan).toHaveBeenCalledTimes(3);
       } finally {
@@ -601,14 +615,26 @@ describe('remote tasks:hygienePlan response copies', () => {
           plan: {
             ...plan,
             rows: [
-              { ...linkedAdoptRow, title: 'TASK_2026_010' },
-              { ...credentialAdoptRow, title: 'TASK_2026_011' },
+              {
+                ...linkedAdoptRow,
+                title: 'TASK_2026_010',
+                changes: ['+ task.md'],
+              },
+              {
+                ...credentialAdoptRow,
+                title: 'TASK_2026_011',
+                changes: ['+ task.md'],
+              },
               plainAdoptRow,
             ],
           },
         });
         expect(linkedAdoptRow.title).toBe('Example secret heading');
         expect(credentialAdoptRow.title).toBe('Example private heading');
+        expect(linkedAdoptRow.changes).toEqual([
+          '+ task.md',
+          'status: backlog (inferred)',
+        ]);
         expect(before).toEqual(after);
         expect(hygiene.plan).toHaveBeenCalledTimes(3);
       } finally {
@@ -648,6 +674,257 @@ describe('remote tasks:hygienePlan response copies', () => {
           ),
         ).resolves.toEqual({ ok: true, plan: { planId: 'p1', rows: [] } });
         expect(hygiene.plan).toHaveBeenCalledTimes(1);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  policyLinkTest(
+    'sanitizes content-derived changes, declaredStatus, and supersededByTitle with real doctor and batch services across desktop -> remote -> desktop',
+    async () => {
+      const root = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'hygiene-doctor-policy-')),
+      );
+      try {
+        await fs.writeFile(
+          path.join(root, '.env'),
+          '# Example secret heading\n\n**Status:** completed\n',
+        );
+        const linkedRepairDir = path.join(root, '.ptah/specs/TASK_2026_001');
+        const plainDir = path.join(root, '.ptah/specs/TASK_2026_002');
+        const linkedSuccessorDir = path.join(root, '.ptah/specs/TASK_2026_003');
+        await fs.mkdir(linkedRepairDir, { recursive: true });
+        await fs.mkdir(plainDir, { recursive: true });
+        await fs.mkdir(linkedSuccessorDir, { recursive: true });
+
+        await fs.symlink(
+          path.join(root, '.env'),
+          path.join(linkedRepairDir, 'task.md'),
+          'file',
+        );
+        await fs.writeFile(
+          path.join(plainDir, 'task.md'),
+          '---\nid: TASK_2026_002\nstatus: backlog\ntitle: Ordinary earlier task\n---\n',
+        );
+        await fs.writeFile(
+          path.join(root, '.env.notes'),
+          '---\nid: TASK_2026_003\nstatus: in_progress\ntitle: Example linked successor\nduplicates:\n  - TASK_2026_002\n---\n',
+        );
+        await fs.symlink(
+          path.join(root, '.env.notes'),
+          path.join(linkedSuccessorDir, 'task.md'),
+          'file',
+        );
+
+        const toType = (s: {
+          isSymbolicLink: () => boolean;
+          isFile: () => boolean;
+          isDirectory: () => boolean;
+        }) =>
+          s.isSymbolicLink()
+            ? FileType.SymbolicLink
+            : s.isFile()
+              ? FileType.File
+              : s.isDirectory()
+                ? FileType.Directory
+                : FileType.Unknown;
+        const diskFs: IFileSystemProvider = {
+          readFile: (p) => fs.readFile(p, 'utf8'),
+          readFileBytes: async (p) => new Uint8Array(await fs.readFile(p)),
+          writeFile: (p, c) => fs.writeFile(p, c, 'utf8'),
+          writeFileExclusive: (p, c) => fs.writeFile(p, c, { flag: 'wx' }),
+          writeFileBytes: (p, c) => fs.writeFile(p, c),
+          readDirectory: async (dir) =>
+            (await fs.readdir(dir, { withFileTypes: true })).map((e) => ({
+              name: e.name,
+              type: toType(e),
+            })),
+          stat: async (p): Promise<FileStat> => {
+            const s = await fs.stat(p);
+            return {
+              type: toType(s),
+              ctime: s.ctimeMs,
+              mtime: s.mtimeMs,
+              size: s.size,
+              nlink: s.nlink,
+            };
+          },
+          lstat: async (p): Promise<FileStat> => {
+            const s = await fs.lstat(p);
+            return {
+              type: toType(s),
+              ctime: s.ctimeMs,
+              mtime: s.mtimeMs,
+              size: s.size,
+              nlink: s.nlink,
+            };
+          },
+          realpath: (p) => fs.realpath(p),
+          readFileBoundedNoFollow: async () => ({
+            bytes: new Uint8Array(),
+            truncated: false,
+          }),
+          readFileRangeNoFollow: async () => ({
+            bytes: new Uint8Array(),
+            truncated: false,
+          }),
+          exists: async (p) => {
+            try {
+              await fs.access(p);
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          rename: (a, b) => fs.rename(a, b),
+          delete: (p) => fs.rm(p, { recursive: true, force: true }),
+          createDirectory: async (p) => {
+            await fs.mkdir(p, { recursive: true });
+          },
+          createDirectoryExclusive: async (p) => {
+            await fs.mkdir(p);
+          },
+          copy: (src, dest) => fs.cp(src, dest, { recursive: true }),
+          findFiles: async () => [],
+          createFileWatcher: () => ({
+            onDidChange: () => ({ dispose: () => undefined }),
+            onDidCreate: () => ({ dispose: () => undefined }),
+            onDidDelete: () => ({ dispose: () => undefined }),
+            dispose: () => undefined,
+          }),
+        };
+
+        const logger = {
+          debug: jest.fn(),
+          info: jest.fn(),
+          warn: jest.fn(),
+          error: jest.fn(),
+        } as unknown as Logger;
+        const writer = new TaskWriterService(
+          diskFs,
+          logger,
+          new NoOpTaskIndexNotifier(),
+          new NoOpTaskFolderVisibility(),
+        );
+        const doctor = new TaskDoctorService(diskFs, logger, writer);
+        const gitPort: TaskHygieneGitPort = {
+          resolveBase: jest.fn(async () => ({
+            mainRoot: root,
+            base: 'main',
+            baseSha: 'a'.repeat(40),
+          })),
+          prepare: jest.fn(),
+          readBaseCarrier: jest.fn(),
+          commit: jest.fn(),
+          abortPrepared: jest.fn(),
+          discardCommitted: jest.fn(),
+          showCommit: jest.fn(),
+          describeBatch: jest.fn(),
+          latestHygieneTrailer: jest.fn(),
+          findExistingRestoreBranch: jest.fn(),
+          closeOutPolicy: jest.fn(() => ({ hookEnabled: false, queueCap: 10 })),
+        };
+        const batch = new TaskHygieneBatchService(
+          diskFs,
+          logger,
+          doctor,
+          writer,
+          gitPort,
+          null,
+        );
+        const servicePlan = await batch.plan(root);
+        expect(servicePlan.ok).toBe(true);
+        if (!servicePlan.ok) return;
+
+        // Also include a carrier with frontmatter title-missing and declaredStatus.
+        await fs.writeFile(
+          path.join(root, '.env.frontmatter'),
+          '---\nid: TASK_2026_004\nstatus: completed\n---\n# Example frontmatter heading\n',
+        );
+        const linkedMissingTitleDir = path.join(
+          root,
+          '.ptah/specs/TASK_2026_004',
+        );
+        await fs.mkdir(linkedMissingTitleDir, { recursive: true });
+        await fs.symlink(
+          path.join(root, '.env.frontmatter'),
+          path.join(linkedMissingTitleDir, 'task.md'),
+          'file',
+        );
+        const fullServicePlan = await batch.plan(root);
+        expect(fullServicePlan.ok).toBe(true);
+        if (!fullServicePlan.ok) return;
+
+        const { call, hygiene } = makeHarness(root);
+        hygiene.plan.mockResolvedValue(fullServicePlan);
+
+        const invoke = () => call('tasks:hygienePlan', { workspaceRoot: root });
+        const before = (await runWithRpcSource(
+          { kind: 'desktop' },
+          invoke,
+        )) as {
+          ok: true;
+          plan: typeof fullServicePlan.value;
+        };
+        const remote = (await runWithRpcSource(
+          { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+          invoke,
+        )) as { ok: true; plan: typeof fullServicePlan.value };
+        const after = (await runWithRpcSource({ kind: 'desktop' }, invoke)) as {
+          ok: true;
+          plan: typeof fullServicePlan.value;
+        };
+
+        const beforeMissingTitle = before.plan.rows.find(
+          (r) => r.taskId === 'TASK_2026_004',
+        );
+        expect(beforeMissingTitle).toMatchObject({
+          title: 'Example frontmatter heading',
+          evidence: {
+            kind: 'carrier-defects',
+            declaredStatus: 'completed',
+          },
+        });
+        expect(beforeMissingTitle?.changes).toContain(
+          '+ title: Example frontmatter heading',
+        );
+
+        const remoteMissingTitle = remote.plan.rows.find(
+          (r) => r.taskId === 'TASK_2026_004',
+        );
+        expect(remoteMissingTitle).toEqual({
+          ...beforeMissingTitle,
+          title: 'TASK_2026_004',
+          evidence: {
+            kind: 'carrier-defects',
+            defects:
+              beforeMissingTitle?.evidence.kind === 'carrier-defects'
+                ? beforeMissingTitle.evidence.defects
+                : [],
+            declaredStatus: null,
+          },
+          changes: [],
+          proposedText: '',
+          contentHidden: true,
+        });
+
+        const remoteSuperseded = remote.plan.rows.find(
+          (r) => r.taskId === 'TASK_2026_002',
+        );
+        expect(remoteSuperseded?.evidence).toEqual({
+          kind: 'superseded',
+          supersededBy: 'TASK_2026_003',
+          supersededByTitle: 'TASK_2026_003',
+          relation: 'duplicates',
+        });
+
+        const remoteSerialized = JSON.stringify(remote);
+        expect(remoteSerialized).not.toContain('Example secret heading');
+        expect(remoteSerialized).not.toContain('Example frontmatter heading');
+        expect(remoteSerialized).not.toContain('Example linked successor');
+        expect(remoteSerialized).not.toContain('completed');
+        expect(after).toEqual(before);
       } finally {
         await fs.rm(root, { recursive: true, force: true });
       }

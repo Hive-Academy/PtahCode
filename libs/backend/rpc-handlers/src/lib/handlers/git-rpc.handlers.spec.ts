@@ -2338,6 +2338,38 @@ describe('remote git file reads', () => {
     }
   });
 
+  it('allows filenames requiring git C-quoting remotely on git:diffFile', async () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ['say "hi".txt', 'example-quote'],
+      ['tab\tname.txt', 'example-tab'],
+      ['line\nname.txt', 'example-newline'],
+      ...(process.platform !== 'win32'
+        ? ([['back\\slash.txt', 'example-backslash']] as const)
+        : []),
+    ];
+    for (const [file, content] of cases) {
+      await fs.writeFile(path.join(root, file), content);
+    }
+    useReader();
+
+    for (const [file, content] of cases) {
+      expect(
+        await runWithRpcSource(remote, () =>
+          getHandler(
+            suite.rpc,
+            'git:diffFile',
+          )({
+            path: file,
+            comparison: 'worktree',
+          }),
+        ),
+      ).toMatchObject({
+        path: file,
+        modified: { outcome: 'content', content },
+      });
+    }
+  });
+
   it('enforces multi-segment rules on derived roots while preserving ordinary worktrees and registered workspaces under .config', async () => {
     const base = await fs.realpath(
       await fs.mkdtemp(path.join(tmpdir(), 'git-derived-root-')),

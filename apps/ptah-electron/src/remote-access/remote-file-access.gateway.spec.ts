@@ -1,12 +1,5 @@
 import 'reflect-metadata';
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -16,6 +9,7 @@ import {
   type AgentMessageCoordinator,
 } from '@ptah-extension/cli-agent-runtime';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { ElectronFileSystemProvider } from '@ptah-extension/platform-electron';
 import {
   FileLinkRootPolicy,
   FileViewRpcHandlers,
@@ -34,6 +28,11 @@ import {
   dispatchRemoteRpc,
   type RemoteAccessService,
 } from '@ptah-extension/remote-access';
+import {
+  InMemoryTaskIndexStore,
+  TaskIndexService,
+  TaskScannerService,
+} from '@ptah-extension/task-specs';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { RpcHandler, TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { IpcBridge } from '../ipc/ipc-bridge';
@@ -344,24 +343,17 @@ async function setup() {
     settingsStore as never,
   ).register();
 
-  const taskIndex = {
-    onDidChangeIndex: jest.fn(() => ({ dispose: jest.fn() })),
-    ensureStarted: jest.fn(async () => undefined),
-    readArtifact: jest.fn(async (root: string, taskId: string, file: string) =>
-      readFile(join(root, '.ptah', 'specs', taskId, file), 'utf8'),
-    ),
-    readFolderMarkdown: jest.fn(
-      async (root: string, taskId: string, file: string) => ({
-        taskId,
-        file,
-        state: 'ready' as const,
-        content: await readFile(
-          join(root, '.ptah', 'specs', taskId, file),
-          'utf8',
-        ),
-      }),
-    ),
-  };
+  const taskFs = new ElectronFileSystemProvider();
+  const taskIndex = new TaskIndexService(
+    logger as unknown as Logger,
+    taskFs,
+    new TaskScannerService(taskFs, logger as unknown as Logger),
+    new InMemoryTaskIndexStore(logger as unknown as Logger),
+  );
+  jest.spyOn(taskIndex, 'ensureStarted').mockResolvedValue(null);
+  jest.spyOn(taskIndex, 'readArtifact');
+  jest.spyOn(taskIndex, 'readFolderMarkdown');
+  jest.spyOn(taskIndex, 'getDetail');
   new TasksRpcHandlers(
     logger as never,
     rpc,
@@ -403,6 +395,7 @@ async function setup() {
     runRemote,
     runDesktop,
     dispose: async () => {
+      taskIndex.dispose();
       client.dispose();
       service.closeNow();
       bridge.dispose();
@@ -679,6 +672,73 @@ describe('ElectronRemoteGateway remote file access policy', () => {
       content: EXAMPLE_VALUE,
     });
     expect(h.taskIndex.readArtifact).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a hard-linked task document remotely on tasks:readFolderMarkdown and tasks:getArtifact while desktop returns content', async () => {
+    await mkdir(join(h.workspaceRoot, '.ptah', 'specs', 'TASK_2026_003'), {
+      recursive: true,
+    });
+    const hardLinkedContext = join(
+      h.workspaceRoot,
+      '.ptah',
+      'specs',
+      'TASK_2026_003',
+      'context.md',
+    );
+    try {
+      await link(join(h.workspaceRoot, '.env'), hardLinkedContext);
+    } catch (error) {
+      if (
+        ['EXDEV', 'EPERM', 'ENOTSUP', 'ENOSYS', 'EOPNOTSUPP'].includes(
+          (error as NodeJS.ErrnoException).code ?? '',
+        )
+      )
+        return;
+      throw error;
+    }
+
+    const remoteFolder = await h.runRemote('tasks:readFolderMarkdown', {
+      workspaceRoot: h.workspaceRoot,
+      taskId: 'TASK_2026_003',
+      file: 'context.md',
+    });
+    expect(remoteFolder.data).toEqual({
+      taskId: 'TASK_2026_003',
+      file: 'context.md',
+      state: 'rejected',
+      content: null,
+    });
+    expect(JSON.stringify(remoteFolder)).not.toContain(EXAMPLE_VALUE);
+
+    const remoteArtifact = await h.runRemote('tasks:getArtifact', {
+      workspaceRoot: h.workspaceRoot,
+      taskId: 'TASK_2026_003',
+      file: 'context.md',
+    });
+    expect(remoteArtifact.success).toBe(false);
+    expect(JSON.stringify(remoteArtifact)).not.toContain(EXAMPLE_VALUE);
+
+    const desktopFolder = await h.runDesktop('tasks:readFolderMarkdown', {
+      workspaceRoot: h.workspaceRoot,
+      taskId: 'TASK_2026_003',
+      file: 'context.md',
+    });
+    expect(desktopFolder.data).toEqual({
+      taskId: 'TASK_2026_003',
+      file: 'context.md',
+      state: 'ready',
+      content: EXAMPLE_VALUE,
+    });
+
+    const desktopArtifact = await h.runDesktop('tasks:getArtifact', {
+      workspaceRoot: h.workspaceRoot,
+      taskId: 'TASK_2026_003',
+      file: 'context.md',
+    });
+    expect(desktopArtifact.data).toEqual({
+      file: 'context.md',
+      content: EXAMPLE_VALUE,
+    });
   });
 
   it('blanks outputStyle:activate decision body remotely when the style links to a listed file while desktop returns full body', async () => {

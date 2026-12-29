@@ -1499,4 +1499,112 @@ describe('remote output style roots', () => {
       await nodeFs.rm(base, { recursive: true, force: true });
     }
   });
+
+  policyLinkTest(
+    'filters linked invalid project style entries for remote callers without changing discovery',
+    async () => {
+      const root = await nodeFs.realpath(
+        await nodeFs.mkdtemp(path.join(os.tmpdir(), 'style-invalid-policy-')),
+      );
+      try {
+        const directory = path.join(root, '.claude/output-styles');
+        await nodeFs.mkdir(directory, { recursive: true });
+        await nodeFs.mkdir(path.join(root, '.git'));
+        const invalidContent =
+          '---\n*example_alias_from_file\n---\n\nexample-body\n';
+        const unrecogContent =
+          '---\nexample_key_from_file: example-value\n---\n\nexample-body\n';
+        await nodeFs.writeFile(path.join(root, '.git/config'), invalidContent);
+        await nodeFs.writeFile(path.join(root, '.git/HEAD'), unrecogContent);
+        await nodeFs.symlink(
+          path.join(root, '.git/config'),
+          path.join(directory, 'linked-yaml.md'),
+          'file',
+        );
+        await nodeFs.symlink(
+          path.join(root, '.git/HEAD'),
+          path.join(directory, 'linked-key.md'),
+          'file',
+        );
+        await nodeFs.writeFile(
+          path.join(directory, 'ordinary-invalid.md'),
+          '---\nordinary_key: example-value\n---\n',
+        );
+
+        const h = makeHarness({ workspaceRoot: root });
+        await h.fs.writeFile(
+          path.join(directory, 'linked-yaml.md'),
+          invalidContent,
+        );
+        await h.fs.writeFile(
+          path.join(directory, 'linked-key.md'),
+          unrecogContent,
+        );
+        await h.fs.writeFile(
+          path.join(directory, 'ordinary-invalid.md'),
+          '---\nordinary_key: example-value\n---\n',
+        );
+
+        const cached = await h.discovery.discover({ workspaceRoot: root });
+        const original = JSON.parse(JSON.stringify(cached));
+        jest.spyOn(h.discovery, 'discover').mockResolvedValue(cached);
+
+        const desktop = await runWithRpcSource({ kind: 'desktop' }, () =>
+          h.call<OutputStyleListResult>('outputStyle:list', {
+            workspaceRoot: root,
+          }),
+        );
+        expect(
+          desktop.invalid.find((entry) => entry.fileName === 'linked-yaml.md')
+            ?.error.message,
+        ).toContain('example_alias_from_file');
+        expect(
+          desktop.invalid.find((entry) => entry.fileName === 'linked-key.md')
+            ?.error.message,
+        ).toContain('example_key_from_file');
+
+        const remote = await runWithRpcSource(
+          { kind: 'remote', deviceId: 'device-a', clientId: 'client-a' },
+          () =>
+            h.call<OutputStyleListResult>('outputStyle:list', {
+              workspaceRoot: root,
+            }),
+        );
+
+        const remoteYaml = remote.invalid.find(
+          (entry) => entry.fileName === 'linked-yaml.md',
+        );
+        const remoteKey = remote.invalid.find(
+          (entry) => entry.fileName === 'linked-key.md',
+        );
+        const remoteOrdinary = remote.invalid.find(
+          (entry) => entry.fileName === 'ordinary-invalid.md',
+        );
+
+        expect(remoteYaml).toBeDefined();
+        expect(remoteYaml?.error.message).not.toContain(
+          'example_alias_from_file',
+        );
+        expect(remoteYaml?.openable).toBe(false);
+        expect(remoteYaml?.relativePath).toBe(
+          '.claude/output-styles/linked-yaml.md',
+        );
+
+        expect(remoteKey).toBeDefined();
+        expect(remoteKey?.error.message).not.toContain('example_key_from_file');
+        expect(remoteKey?.error).not.toHaveProperty('key');
+        expect(remoteKey?.openable).toBe(false);
+
+        expect(remoteOrdinary).toEqual(
+          cached.invalid.find(
+            (entry) => entry.fileName === 'ordinary-invalid.md',
+          ),
+        );
+        expect(cached).toEqual(original);
+      } finally {
+        jest.restoreAllMocks();
+        await nodeFs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

@@ -3913,8 +3913,13 @@ describe('GitInfoService literal diff paths', () => {
   });
   it.each([
     'diff --git a/other.md b/other.md',
-    'diff --git "a/notes.md" "b/notes.md"',
+    'diff --git "a/other.md" "b/other.md"',
+    'diff --git "a/notes.md" "b/other.md"',
+    'diff --git "a/.\\145nv" "b/.\\145nv"',
+    'diff --git "a/notes.md\\x" "b/notes.md"',
+    'diff --git "a/notes.md" "b/notes.md',
     'rename from .env',
+    'rename from "other\\path"',
   ])('refuses an unexpected patch header %s', async (patch) => {
     queueSpawn([
       { stdout: 'blob', exitCode: 0 },
@@ -3994,6 +3999,73 @@ describe('GitInfoService literal diff paths', () => {
       ]);
     },
   );
+  it.each<readonly [string, string]>([
+    ['say "hi".txt', 'diff --git "a/say \\"hi\\".txt" "b/say \\"hi\\".txt"'],
+    ['tab\tname.txt', 'diff --git "a/tab\\tname.txt" "b/tab\\tname.txt"'],
+    ['line\nname.txt', 'diff --git "a/line\\nname.txt" "b/line\\nname.txt"'],
+    ...(process.platform !== 'win32'
+      ? ([
+          [
+            'back\\slash.txt',
+            'diff --git "a/back\\\\slash.txt" "b/back\\\\slash.txt"',
+          ],
+        ] as const)
+      : []),
+    ['café.txt', 'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"'],
+  ])(
+    'parses git C-quoted diff header for %s and returns its own diff',
+    async (file, headerLine) => {
+      const patchText = `${headerLine}\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n`;
+      queueSpawn([
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: `${file}\0`, exitCode: 0 },
+        { stdout: 'blob', exitCode: 0 },
+        { stdout: `${file}\0`, exitCode: 0 },
+        { stdout: '', exitCode: 0 },
+        { stdout: '', exitCode: 0 },
+        { stdout: 'example-index', exitCode: 0 },
+        { stdout: patchText, exitCode: 0 },
+      ]);
+      const service = new GitInfoService(makeLogger() as never);
+      const result = await service.diffFile(
+        '/fake/workspace',
+        { path: file, comparison: 'worktree' },
+        makeFileReader({}),
+        {
+          ...options,
+          readWorktreeFile: async () => Buffer.from('new'),
+        },
+      );
+      expect(result.path).toBe(file);
+      expect(result.patch).toBe(patchText);
+    },
+  );
+  it('parses mixed unquoted/quoted rename headers when both sides match allowed names', async () => {
+    const file = 'say "hi".txt';
+    const patchText =
+      'diff --git a/plain.txt "b/say \\"hi\\".txt"\nrename from plain.txt\nrename to "say \\"hi\\".txt"\n';
+    queueSpawn([
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: `${file}\0`, exitCode: 0 },
+      { stdout: 'blob', exitCode: 0 },
+      { stdout: 'plain.txt\0', exitCode: 0 },
+      { stdout: `R100\0plain.txt\0${file}\0`, exitCode: 0 },
+      { stdout: 'a'.repeat(40), exitCode: 0 },
+      { stdout: 'example-head', exitCode: 0 },
+      { stdout: 'example-index', exitCode: 0 },
+      { stdout: patchText, exitCode: 0 },
+    ]);
+    const service = new GitInfoService(makeLogger() as never);
+    const result = await service.diffFile(
+      '/fake/workspace',
+      { path: file, originalPath: 'plain.txt', comparison: 'staged' },
+      makeFileReader({}),
+      options,
+    );
+    expect(result.path).toBe(file);
+    expect(result.originalPath).toBe('plain.txt');
+    expect(result.patch).toBe(patchText);
+  });
   it('returns the normal deleted-file comparison with literal commands', async () => {
     queueSpawn([
       { stdout: 'blob', exitCode: 0 },

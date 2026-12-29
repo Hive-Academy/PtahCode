@@ -115,6 +115,117 @@ import {
 
 const literalDiffContext = new AsyncLocalStorage<boolean>();
 
+function parseGitQuotedPath(
+  input: string,
+): { value: string; nextIndex: number } | null {
+  if (!input.startsWith('"')) return null;
+  const bytes: number[] = [];
+  let i = 1;
+  while (i < input.length) {
+    const ch = input[i];
+    if (ch === '"') {
+      return {
+        value: Buffer.from(bytes).toString('utf8'),
+        nextIndex: i + 1,
+      };
+    }
+    if (ch === '\\') {
+      i++;
+      if (i >= input.length) return null;
+      const esc = input[i];
+      const simpleEscapes: Record<string, number> = {
+        a: 0x07,
+        b: 0x08,
+        t: 0x09,
+        n: 0x0a,
+        v: 0x0b,
+        f: 0x0c,
+        r: 0x0d,
+        '"': 0x22,
+        '\\': 0x5c,
+      };
+      if (esc in simpleEscapes) {
+        bytes.push(simpleEscapes[esc]);
+        i++;
+      } else if (/^[0-7]{3}/.test(input.slice(i, i + 3))) {
+        const octal = parseInt(input.slice(i, i + 3), 8);
+        if (octal > 0xff) return null;
+        bytes.push(octal);
+        i += 3;
+      } else {
+        return null;
+      }
+      continue;
+    }
+    const codePoint = input.codePointAt(i);
+    if (codePoint === undefined) return null;
+    const char = String.fromCodePoint(codePoint);
+    for (const byte of Buffer.from(char, 'utf8')) {
+      bytes.push(byte);
+    }
+    i += char.length;
+  }
+  return null;
+}
+
+function parseDiffGitHeader(line: string): [string, string] | null {
+  if (!line.startsWith('diff --git ')) return null;
+  const rest = line.slice('diff --git '.length);
+  let leftPath: string;
+  let rightRest: string;
+  if (rest.startsWith('"')) {
+    const left = parseGitQuotedPath(rest);
+    if (!left || !left.value.startsWith('a/') || rest[left.nextIndex] !== ' ') {
+      return null;
+    }
+    leftPath = left.value.slice(2);
+    rightRest = rest.slice(left.nextIndex + 1);
+  } else {
+    if (!rest.startsWith('a/')) return null;
+    const firstQuote = rest.indexOf('"');
+    if (firstQuote !== -1) {
+      if (firstQuote < 3 || rest[firstQuote - 1] !== ' ') return null;
+      const leftRaw = rest.slice(0, firstQuote - 1);
+      if (/["\\]/.test(leftRaw)) return null;
+      leftPath = leftRaw.slice(2);
+      rightRest = rest.slice(firstQuote);
+    } else {
+      const match = /^a\/(.+) b\/(.+)$/.exec(rest);
+      if (!match || /["\\]/.test(match[1]) || /["\\]/.test(match[2])) {
+        return null;
+      }
+      return [match[1], match[2]];
+    }
+  }
+  let rightPath: string;
+  if (rightRest.startsWith('"')) {
+    const right = parseGitQuotedPath(rightRest);
+    if (
+      !right ||
+      right.nextIndex !== rightRest.length ||
+      !right.value.startsWith('b/')
+    ) {
+      return null;
+    }
+    rightPath = right.value.slice(2);
+  } else {
+    if (!rightRest.startsWith('b/') || /["\\]/.test(rightRest)) return null;
+    rightPath = rightRest.slice(2);
+  }
+  return [leftPath, rightPath];
+}
+
+function parsePatchPathToken(token: string): string | null {
+  if (!token) return null;
+  if (token.startsWith('"')) {
+    const parsed = parseGitQuotedPath(token);
+    if (!parsed || parsed.nextIndex !== token.length) return null;
+    return parsed.value;
+  }
+  if (/["\\]/.test(token)) return null;
+  return token;
+}
+
 /** Working-tree status: NUL-terminated, verbatim paths, no C-quoting. */
 const STATUS_Z = ['status', '--porcelain=v2', '-z'] as const;
 const STATUS_ARGS = [...STATUS_Z, '--branch', '--untracked-files=all'];
@@ -2100,18 +2211,20 @@ export class GitInfoService {
         for (const line of patch.split('\n')) {
           let names: string[] = [];
           if (line.startsWith('diff --git ')) {
-            const match = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
-            if (!match) throw new Error('File is not available.');
-            names = [match[1], match[2]];
+            const parsed = parseDiffGitHeader(line);
+            if (!parsed) throw new Error('File is not available.');
+            names = parsed;
           } else if (/^(rename|copy) (from|to) /.test(line)) {
-            names = [line.replace(/^(rename|copy) (from|to) /, '')];
+            const parsed = parsePatchPathToken(
+              line.replace(/^(rename|copy) (from|to) /, ''),
+            );
+            if (parsed === null) throw new Error('File is not available.');
+            names = [parsed];
           }
           if (
             names.some(
               (value) =>
-                /["\\]/.test(value) ||
-                !allowed.has(value) ||
-                options.acceptPath?.(value) === false,
+                !allowed.has(value) || options.acceptPath?.(value) === false,
             )
           )
             throw new Error('File is not available.');

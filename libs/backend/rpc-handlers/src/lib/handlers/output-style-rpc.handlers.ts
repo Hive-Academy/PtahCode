@@ -92,6 +92,7 @@ import {
 import { includesUserSettingSource } from '@ptah-extension/shared';
 import type {
   ActivationDecision,
+  InvalidOutputStyle,
   OutputStyleDetail,
   OutputStyleEntry,
   OutputStyleTier,
@@ -203,6 +204,11 @@ export class OutputStyleRpcHandlers {
               this.remoteStyle(style, parsed.workspaceRoot),
             ),
           ),
+          invalid: await Promise.all(
+            result.invalid.map((entry) =>
+              this.remoteInvalidStyle(entry, parsed.workspaceRoot),
+            ),
+          ),
         };
       } catch (error: unknown) {
         throw this.sanitize(
@@ -301,33 +307,67 @@ export class OutputStyleRpcHandlers {
     }
   }
 
+  private async isRemoteStyleFileReadable(
+    tier: OutputStyleTier,
+    fileName: string | undefined,
+    explicitRoot?: string,
+  ): Promise<boolean> {
+    if (tier !== 'project' && tier !== 'user') return true;
+    const workspaceRoot = this.discovery.resolveWorkspaceRoot(explicitRoot);
+    const directory = outputStyleDirectoryFor(tier, workspaceRoot);
+    const root = tier === 'project' ? workspaceRoot : directory;
+    const registeredFolders =
+      tier === 'project' ? (this.workspace?.getWorkspaceFolders() ?? []) : [];
+    return Boolean(
+      root &&
+      directory &&
+      fileName &&
+      (
+        await checkRemoteReadable(
+          root,
+          [path.join(directory, fileName)],
+          undefined,
+          registeredFolders,
+        )
+      ).ok,
+    );
+  }
+
   private async remoteStyle<T extends OutputStyleEntry>(
     entry: T,
     explicitRoot?: string,
   ): Promise<T> {
-    if (entry.tier !== 'project' && entry.tier !== 'user') return entry;
-    const workspaceRoot = this.discovery.resolveWorkspaceRoot(explicitRoot);
-    const directory = outputStyleDirectoryFor(entry.tier, workspaceRoot);
-    const root = entry.tier === 'project' ? workspaceRoot : directory;
-    const registeredFolders =
-      entry.tier === 'project'
-        ? (this.workspace?.getWorkspaceFolders() ?? [])
-        : [];
     if (
-      root &&
-      directory &&
-      entry.fileName &&
-      (
-        await checkRemoteReadable(
-          root,
-          [path.join(directory, entry.fileName)],
-          undefined,
-          registeredFolders,
-        )
-      ).ok
+      await this.isRemoteStyleFileReadable(
+        entry.tier,
+        entry.fileName,
+        explicitRoot,
+      )
     )
       return entry;
     return { ...entry, body: '', description: '', contentHidden: true };
+  }
+
+  private async remoteInvalidStyle(
+    entry: InvalidOutputStyle,
+    explicitRoot?: string,
+  ): Promise<InvalidOutputStyle> {
+    if (
+      await this.isRemoteStyleFileReadable(
+        entry.tier,
+        entry.fileName,
+        explicitRoot,
+      )
+    )
+      return entry;
+    return {
+      ...entry,
+      error: {
+        code: 'READ_FAILED',
+        message: REMOTE_FILE_REFUSAL_MESSAGE,
+      },
+      openable: false,
+    };
   }
 
   private async remoteDecision(

@@ -444,10 +444,11 @@ function git(h: SweepHarness) {
     {
       getBranches: respond({ branches: ['main'] }),
       getWorktrees: respond([{ path: root }]),
-      diffFile: respond(diff),
+      diffFile: respond({ ...diff, originalPath: diff.path }),
       reviewFile: respond(diff),
       reviewChanges: respond({ files: [diff] }),
       showFile: respond({ content: 'save()' }),
+      resolveRepositoryRoot: async (dir: string) => dir,
       getTags: respond({ tags: ['v1'] }),
       stashList: respond({ entries: [commit] }),
       stashShow: respond(diff),
@@ -1030,6 +1031,8 @@ function completions(h: SweepHarness) {
   );
 }
 const fileList = { files: ['src/save.ts'] };
+// A non-empty patch tells a served row from a hidden one.
+const hygieneFiles = { files: [{ path: 'src/save.ts', patch: '+save()' }] };
 function context(h: SweepHarness) {
   h.register(
     handlers.ContextRpcHandlers,
@@ -1280,10 +1283,10 @@ function tasks(h: SweepHarness) {
 function hygiene(h: SweepHarness) {
   const outcome = (value: unknown) => respond({ ok: true, value });
   h.register(handlers.TasksHygieneRpcHandlers, broadcaster, workspace, {
-    plan: outcome({ planId: id }),
+    plan: outcome({ planId: id, rows: [] }),
     apply: outcome(batch),
     undo: outcome(batch),
-    diff: outcome(fileList),
+    diff: outcome(hygieneFiles),
     restore: outcome(taskRef),
   });
 }
@@ -1429,7 +1432,10 @@ const decision = { path: 'none' };
 function styles(h: SweepHarness) {
   h.register(
     handlers.OutputStyleRpcHandlers,
-    { discover: respond({ styles: [style] }) },
+    {
+      discover: respond({ styles: [style], invalid: [] }),
+      resolveWorkspaceRoot: () => root,
+    },
     {
       save: respond({ ok: true, location: { displayPath: 'Concise.md' } }),
       delete: respond(ok),
@@ -2485,7 +2491,7 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
       { planId: id, rowIds: [id] },
     ),
     'tasks:hygieneUndo': drive(hygiene, batch, batch),
-    'tasks:hygieneDiff': drive(hygiene, fileList, batch),
+    'tasks:hygieneDiff': drive(hygiene, hygieneFiles, batch),
     'tasks:hygieneRestore': drive(hygiene, taskRef, taskRef),
     'session:addPrLink': drive(organization, ok, pr),
     'session:removePrLink': drive(organization, ok, pr),

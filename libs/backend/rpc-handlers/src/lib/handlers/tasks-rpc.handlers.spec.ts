@@ -21,6 +21,8 @@ import { REMOTE_FILE_REFUSAL_MESSAGE } from '../remote-access/remote-file-access
 
 import * as path from 'path';
 import {
+  constants as fsConstants,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -29,6 +31,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import * as fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import type {
@@ -40,7 +43,12 @@ import {
   createMockRpcHandler,
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import {
+  FileType,
+  type FileStat,
+  type IFileSystemProvider,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import {
   rememberOpenedTaskWorktree,
   rememberRemovedTaskWorktree,
@@ -62,8 +70,8 @@ import {
 import {
   InMemoryTaskIndexStore,
   SqliteTaskIndexStore,
+  TaskDigestService,
   TaskIndexService,
-  type TaskDigestService,
   TaskScannerService,
   normalizeWorkspaceRoot,
   TaskDoctorService,
@@ -6018,4 +6026,356 @@ describe('remote task document roots', () => {
       expect(index.readArtifact).not.toHaveBeenCalled();
     },
   );
+
+  it('refuses hard-linked task documents remotely while keeping ordinary documents and desktop reads working', async () => {
+    const root = realpathSync(
+      mkdtempSync(path.join(tmpdir(), 'task-hardlink-')),
+    );
+    try {
+      const taskId = 'TASK_2026_401';
+      const taskDir = path.join(root, '.ptah', 'specs', taskId);
+      mkdirSync(taskDir, { recursive: true });
+      writeFileSync(path.join(root, '.env'), 'example-token-value');
+      writeFileSync(
+        path.join(taskDir, 'task.md'),
+        '---\nstatus: backlog\ntype: FEATURE\ntitle: Ordinary\n---\nBody\n',
+      );
+      writeFileSync(
+        path.join(taskDir, 'implementation-plan.md'),
+        'ordinary-plan',
+      );
+      const linkedContext = path.join(taskDir, 'context.md');
+      try {
+        linkSync(path.join(root, '.env'), linkedContext);
+      } catch (error) {
+        if (
+          ['EXDEV', 'EPERM', 'ENOTSUP', 'ENOSYS', 'EOPNOTSUPP'].includes(
+            (error as NodeJS.ErrnoException).code ?? '',
+          )
+        )
+          return;
+        throw error;
+      }
+
+      const toType = (s: {
+        isSymbolicLink: () => boolean;
+        isFile: () => boolean;
+        isDirectory: () => boolean;
+      }) =>
+        s.isSymbolicLink()
+          ? FileType.SymbolicLink
+          : s.isFile()
+            ? FileType.File
+            : s.isDirectory()
+              ? FileType.Directory
+              : FileType.Unknown;
+      const realFs: IFileSystemProvider = {
+        readFile: (p) => fsp.readFile(p, 'utf8'),
+        readFileBytes: async (p) => new Uint8Array(await fsp.readFile(p)),
+        writeFile: async (p, c) => {
+          await fsp.mkdir(path.dirname(p), { recursive: true });
+          await fsp.writeFile(p, c, 'utf8');
+        },
+        writeFileExclusive: async (p, c) => {
+          await fsp.writeFile(p, c, { flag: 'wx' });
+        },
+        writeFileBytes: async (p, c) => {
+          await fsp.mkdir(path.dirname(p), { recursive: true });
+          await fsp.writeFile(p, c);
+        },
+        readDirectory: async (dir) =>
+          (await fsp.readdir(dir, { withFileTypes: true })).map((e) => ({
+            name: e.name,
+            type: toType(e),
+          })),
+        stat: async (p): Promise<FileStat> => {
+          const s = await fsp.stat(p);
+          return {
+            type: toType(s),
+            ctime: s.ctimeMs,
+            mtime: s.mtimeMs,
+            size: s.size,
+            nlink: s.nlink,
+          };
+        },
+        lstat: async (p): Promise<FileStat> => {
+          const s = await fsp.lstat(p);
+          return {
+            type: toType(s),
+            ctime: s.ctimeMs,
+            mtime: s.mtimeMs,
+            size: s.size,
+            nlink: s.nlink,
+          };
+        },
+        realpath: (p) => fsp.realpath(p),
+        readFileBoundedNoFollow: async (p, maxBytes) => {
+          const handle = await fsp.open(
+            p,
+            fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
+          );
+          try {
+            const buf = Buffer.alloc(maxBytes + 1);
+            const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+            return {
+              bytes: new Uint8Array(
+                buf.subarray(0, Math.min(bytesRead, maxBytes)),
+              ),
+              truncated: bytesRead > maxBytes,
+            };
+          } finally {
+            await handle.close();
+          }
+        },
+        readFileRangeNoFollow: async () => ({
+          bytes: new Uint8Array(),
+          truncated: false,
+        }),
+        exists: async (p) => {
+          try {
+            await fsp.access(p);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        rename: (a, b) => fsp.rename(a, b),
+        delete: (p) => fsp.rm(p, { recursive: true, force: true }),
+        createDirectory: async (p) => {
+          await fsp.mkdir(p, { recursive: true });
+        },
+        createDirectoryExclusive: async (p) => {
+          await fsp.mkdir(p);
+        },
+        copy: (src, dest) => fsp.cp(src, dest, { recursive: true }),
+        findFiles: async () => [],
+        createFileWatcher: () => ({
+          onDidChange: () => ({ dispose: () => undefined }),
+          onDidCreate: () => ({ dispose: () => undefined }),
+          onDidDelete: () => ({ dispose: () => undefined }),
+          dispose: () => undefined,
+        }),
+      };
+
+      const logger = createMockLogger();
+      const rpc = createMockRpcHandler();
+      const workspace = createMockWorkspaceProvider({ folders: [root] });
+      workspace.getWorkspaceRoot.mockReturnValue(root);
+      const scanner = new TaskScannerService(
+        realFs,
+        logger as unknown as Logger,
+      );
+      const index = new TaskIndexService(
+        logger as unknown as Logger,
+        realFs,
+        scanner,
+        new InMemoryTaskIndexStore(logger as unknown as Logger),
+      );
+      const digest = new TaskDigestService(index);
+      new TasksRpcHandlers(
+        logger as unknown as Logger,
+        rpc as unknown as RpcHandler,
+        {
+          broadcastMessage: jest.fn().mockResolvedValue(undefined),
+        } as unknown as WebviewManager,
+        workspace as unknown as IWorkspaceProvider,
+        index,
+        {
+          create: jest.fn(),
+          updateStatus: jest.fn(),
+          adoptFolder: jest.fn(),
+        } as unknown as TaskWriterService,
+        { generate: jest.fn() } as unknown as RegistryGeneratorService,
+        {
+          plan: jest.fn(),
+          apply: jest.fn(),
+          undo: jest.fn(),
+        } as unknown as TaskDoctorService,
+        createInertSweep() as unknown as TaskSweepService,
+        createMockTasksSettings() as unknown as TasksSettings,
+        digest,
+      ).register();
+
+      try {
+        await expect(
+          runWithRpcSource(remote, () =>
+            getHandler(
+              rpc,
+              'tasks:readFolderMarkdown',
+            )({
+              taskId,
+              file: 'context.md',
+            }),
+          ),
+        ).resolves.toEqual({
+          taskId,
+          file: 'context.md',
+          state: 'rejected',
+          content: null,
+        });
+        await expect(
+          runWithRpcSource(remote, () =>
+            getHandler(
+              rpc,
+              'tasks:getArtifact',
+            )({
+              taskId,
+              file: 'context.md',
+            }),
+          ),
+        ).rejects.toThrow('Failed to read task document.');
+
+        await expect(
+          runWithRpcSource(remote, () =>
+            getHandler(
+              rpc,
+              'tasks:readFolderMarkdown',
+            )({
+              taskId,
+              file: 'implementation-plan.md',
+            }),
+          ),
+        ).resolves.toEqual({
+          taskId,
+          file: 'implementation-plan.md',
+          state: 'ready',
+          content: 'ordinary-plan',
+        });
+        await expect(
+          runWithRpcSource(remote, () =>
+            getHandler(
+              rpc,
+              'tasks:getArtifact',
+            )({
+              taskId,
+              file: 'implementation-plan.md',
+            }),
+          ),
+        ).resolves.toEqual({
+          file: 'implementation-plan.md',
+          content: 'ordinary-plan',
+        });
+
+        await expect(
+          runWithRpcSource({ kind: 'desktop' }, () =>
+            getHandler(
+              rpc,
+              'tasks:readFolderMarkdown',
+            )({
+              taskId,
+              file: 'context.md',
+            }),
+          ),
+        ).resolves.toEqual({
+          taskId,
+          file: 'context.md',
+          state: 'ready',
+          content: 'example-token-value',
+        });
+        await expect(
+          runWithRpcSource({ kind: 'desktop' }, () =>
+            getHandler(
+              rpc,
+              'tasks:getArtifact',
+            )({
+              taskId,
+              file: 'context.md',
+            }),
+          ),
+        ).resolves.toEqual({
+          file: 'context.md',
+          content: 'example-token-value',
+        });
+      } finally {
+        index.dispose();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('remote tasks:doctorPlan', () => {
+  const remote = {
+    kind: 'remote',
+    deviceId: 'device-example',
+    clientId: 'client-example',
+  } as const;
+
+  it('uses the folder name and default type for adopt actions whose documents are not readable remotely', async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'task-doctor-')));
+    try {
+      const specs = path.join(root, '.ptah', 'specs');
+      mkdirSync(path.join(specs, 'TASK_2026_501'), { recursive: true });
+      mkdirSync(path.join(specs, 'TASK_2026_502'), { recursive: true });
+      writeFileSync(path.join(root, '.env'), '# Example heading');
+      writeFileSync(
+        path.join(specs, 'TASK_2026_502', 'context.md'),
+        '# Ordinary heading',
+      );
+      try {
+        symlinkSync(
+          path.join(root, '.env'),
+          path.join(specs, 'TASK_2026_501', 'context.md'),
+        );
+      } catch {
+        return;
+      }
+      const { rpc, doctor } = buildSuite(root);
+      const plan = {
+        workspaceRoot: root,
+        contractVersion: 1,
+        stampVersion: null,
+        actions: [
+          {
+            kind: 'adopt' as const,
+            folderName: 'TASK_2026_501',
+            title: 'Example heading',
+            type: 'BUGFIX' as const,
+            status: 'backlog' as const,
+            inferredFrom: [],
+          },
+          {
+            kind: 'adopt' as const,
+            folderName: 'TASK_2026_502',
+            title: 'Ordinary heading',
+            type: 'BUGFIX' as const,
+            status: 'backlog' as const,
+            inferredFrom: [],
+          },
+        ],
+        warnings: [],
+      };
+      doctor.plan.mockResolvedValue({ ok: true, plan });
+      const call = (source: Parameters<typeof runWithRpcSource>[0]) =>
+        runWithRpcSource(source, () =>
+          getHandler(rpc, 'tasks:doctorPlan')({}),
+        ) as Promise<TasksDoctorPlanResult>;
+
+      const desktop = await call({ kind: 'desktop' });
+      expect(desktop.plan?.actions[0]).toMatchObject({
+        title: 'Example heading',
+        type: 'BUGFIX',
+      });
+
+      const remoteResult = await call(remote);
+      expect(remoteResult.plan?.actions[0]).toMatchObject({
+        folderName: 'TASK_2026_501',
+        title: 'TASK_2026_501',
+        type: 'FEATURE',
+      });
+      expect(remoteResult.plan?.actions[1]).toMatchObject({
+        title: 'Ordinary heading',
+        type: 'BUGFIX',
+      });
+      expect(plan.actions[0].title).toBe('Example heading');
+
+      const desktopAgain = await call({ kind: 'desktop' });
+      expect(desktopAgain.plan?.actions[0]).toMatchObject({
+        title: 'Example heading',
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

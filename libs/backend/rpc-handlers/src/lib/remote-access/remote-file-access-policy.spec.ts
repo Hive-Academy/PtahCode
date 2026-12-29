@@ -149,6 +149,48 @@ describe('remote file access policy', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it('refuses an existing hard-linked candidate file in checkRemoteReadable', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'remote-link-'));
+    try {
+      await fs.writeFile(path.join(root, '.env'), 'example-token-value');
+      await fs.writeFile(path.join(root, 'ordinary.md'), 'example-notes');
+      await fs.mkdir(path.join(root, '.ptah', 'specs', 'TASK_2026_001'), {
+        recursive: true,
+      });
+      const linkedDoc = path.join(
+        root,
+        '.ptah',
+        'specs',
+        'TASK_2026_001',
+        'context.md',
+      );
+      try {
+        await fs.link(path.join(root, '.env'), linkedDoc);
+      } catch (error) {
+        if (
+          ['EXDEV', 'EPERM', 'ENOTSUP', 'ENOSYS', 'EOPNOTSUPP'].includes(
+            (error as NodeJS.ErrnoException).code ?? '',
+          )
+        )
+          return;
+        throw error;
+      }
+      expect(
+        await checkRemoteReadable(
+          root,
+          ['.ptah/specs/TASK_2026_001/context.md'],
+          undefined,
+          [root],
+        ),
+      ).toEqual({ ok: false });
+      expect(
+        await checkRemoteReadable(root, ['ordinary.md'], undefined, [root]),
+      ).toEqual({ ok: true });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('remote root policy', () => {

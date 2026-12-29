@@ -29,6 +29,8 @@ export function isRemoteCaller(source?: GuardSource): boolean {
     const kind = (source ?? currentRpcSource()).kind;
     return kind !== 'desktop' && kind !== 'internal';
   } catch {
+    // degradation-audit: reported - an unknown caller kind is treated as
+    // remote, so the caller applies the policy and its fixed refusal.
     return true;
   }
 }
@@ -160,6 +162,8 @@ export function isRemoteRestrictedPath(
       documentBoundary,
     );
   } catch {
+    // degradation-audit: reported - a path that does not decode counts as
+    // restricted; the caller applies the fixed remote refusal or redaction.
     return true;
   }
 }
@@ -240,16 +244,14 @@ export async function resolveRemoteRegisteredRoots(
   registeredFolders: readonly string[],
   fsApi: Pick<typeof fs, 'realpath'> = fs,
 ): Promise<string[]> {
-  const resolved = await Promise.all(
-    registeredFolders.map(async (folder) => {
-      try {
-        return await fsApi.realpath(folder);
-      } catch {
-        return undefined;
-      }
-    }),
+  // An open folder whose real path cannot be resolved is left out, so paths
+  // below it are judged on their full real path.
+  const resolved = await Promise.allSettled(
+    registeredFolders.map(async (folder) => fsApi.realpath(folder)),
   );
-  return resolved.filter((value): value is string => value !== undefined);
+  return resolved.flatMap((result) =>
+    result.status === 'fulfilled' ? [result.value] : [],
+  );
 }
 
 export function checkRemoteOpenedFile(
@@ -282,9 +284,11 @@ function absent(error: unknown): boolean {
 async function resolveCandidate(
   candidate: string,
   api: PolicyFileSystem,
+  leaf = true,
 ): Promise<string> {
+  let resolved: string;
   try {
-    return await api.realpath(candidate);
+    resolved = await api.realpath(candidate);
   } catch (error) {
     if (!absent(error)) throw error;
     try {
@@ -294,12 +298,20 @@ async function resolveCandidate(
       const parent = path.dirname(candidate);
       if (parent === candidate) throw error;
       return path.join(
-        await resolveCandidate(parent, api),
+        await resolveCandidate(parent, api, false),
         path.basename(candidate),
       );
     }
     throw error;
   }
+  // A resolved file must exist with one link; any lstat failure refuses.
+  if (leaf) {
+    const stat = await api.lstat(resolved);
+    if (stat.isFile() && stat.nlink > 1) {
+      throw new Error(REMOTE_FILE_REFUSAL_MESSAGE);
+    }
+  }
+  return resolved;
 }
 
 export async function checkRemoteReadable(
@@ -310,11 +322,17 @@ export async function checkRemoteReadable(
 ): Promise<{ ok: true } | { ok: false }> {
   try {
     const targets = candidates.map((candidate) => {
-      const normalized = candidate.replace(/\\/g, '/');
+      const normalized =
+        process.platform === 'win32'
+          ? candidate.replace(/\\/g, '/')
+          : candidate;
       const relative = path.isAbsolute(normalized)
         ? path.relative(root, normalized)
         : normalized;
-      return { relative, absolute: path.resolve(root, normalized) };
+      return {
+        relative: relative.replace(/\\/g, '/'),
+        absolute: path.resolve(root, normalized),
+      };
     });
     if (targets.some((target) => isRemoteRestrictedPath(target.relative)))
       return { ok: false };
@@ -367,6 +385,8 @@ export async function checkRemoteRoot(
     );
     return !isRestrictedRealTarget(realRoot, realRegistered, true);
   } catch {
+    // degradation-audit: reported - a root that cannot be resolved is
+    // refused; the caller returns the fixed remote refusal message.
     return false;
   }
 }
