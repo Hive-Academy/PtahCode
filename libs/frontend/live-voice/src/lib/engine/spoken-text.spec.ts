@@ -1,5 +1,5 @@
 import { SentenceChunker } from './sentence-chunker';
-import { replyExcerpt, toSpokenText } from './spoken-text';
+import { replyExcerpt, spokenBlocks, toSpokenText } from './spoken-text';
 
 describe('toSpokenText', () => {
   it('keeps conversational text and drops code, diffs, tools and raw links', () => {
@@ -370,5 +370,56 @@ describe('replyExcerpt', () => {
 
   it('returns nothing for a reply without prose', () => {
     expect(replyExcerpt('```ts\nconst a = 1;\n```')).toBe('');
+  });
+});
+
+describe('replyExcerpt with an opening and a closing block', () => {
+  it('sums up the reply by its result', () => {
+    expect(
+      replyExcerpt(
+        '<!-- spoken: I will check. --> x <!-- spoken: It passed. -->',
+      ),
+    ).toBe('It passed.');
+  });
+});
+
+describe('spokenBlocks', () => {
+  it('returns every complete block in order', () => {
+    expect(
+      spokenBlocks(
+        '<!-- spoken: I will check. --> work <!-- spoken: It passed. --> done',
+      ),
+    ).toEqual(['I will check.', 'It passed.']);
+  });
+
+  it('skips an unclosed block', () => {
+    expect(
+      spokenBlocks('<!-- spoken: One. --> x <!-- spoken: Two and'),
+    ).toEqual(['One.']);
+    expect(spokenBlocks('<!-- spoken: Only half')).toEqual([]);
+  });
+
+  it('keeps the safety rules for each block', () => {
+    // Built at runtime so secret scanners do not flag a fake key literal.
+    const fakeKey = ['sk', 'live', '1234567890'.repeat(3)].join('_');
+    const blocks = spokenBlocks(
+      `<!-- spoken: Open libs/app/src/main.ts. --> x <!-- spoken: Key ${fakeKey} is private. -->`,
+    );
+    expect(blocks.join(' ')).not.toContain('libs/app');
+    expect(blocks.join(' ')).not.toContain('sk_live_');
+  });
+
+  it('ignores a fenced decoy when a real block exists and, on request, always', () => {
+    const text = '```\n<!-- spoken: Decoy. -->\n```\n<!-- spoken: Real. -->';
+    expect(spokenBlocks(text)).toEqual(['Real.']);
+    const onlyFenced = '```\n<!-- spoken: Decoy. -->\n```';
+    expect(spokenBlocks(onlyFenced)).toEqual(['Decoy.']);
+    expect(spokenBlocks(onlyFenced, { fencedFallback: false })).toEqual([]);
+  });
+
+  it('keeps toSpokenText on the first block', () => {
+    expect(
+      toSpokenText('<!-- spoken: First. --> x <!-- spoken: Second. -->'),
+    ).toBe('First.');
   });
 });
