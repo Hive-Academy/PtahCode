@@ -282,6 +282,32 @@ export function toSpokenText(
   return '';
 }
 
+/**
+ * Every authored `<!-- spoken -->` block of a reply, in order, each cleaned
+ * like a single spoken reply (no code, paths or secrets). A reply that needs
+ * tools carries an opening block before its first tool call and a closing
+ * block with the result. Fenced decoys are ignored when a real block exists;
+ * `fencedFallback: false` ignores them always, so a live stream never speaks a
+ * quoted example. An unclosed block is never a block.
+ */
+export function spokenBlocks(
+  text: string,
+  { fencedFallback = true }: { fencedFallback?: boolean } = {},
+): string[] {
+  const complete = scanSpokenDirectives(text, {
+    allowUnboundedTail: false,
+  }).filter((match) => match.complete);
+  const unfenced = complete.filter((match) => !match.fenced);
+  const chosen = unfenced.length
+    ? unfenced
+    : fencedFallback
+      ? complete.slice(0, 1)
+      : [];
+  return chosen
+    .map((match) => sanitize(removeNonProse(match.content.trim())))
+    .filter((block) => block.length > 0);
+}
+
 /** Longest reply excerpt shown as a caption when the reply is not spoken. */
 export const REPLY_EXCERPT_MAX_CHARS = 160;
 
@@ -293,7 +319,11 @@ export function replyExcerpt(
   text: string,
   max = REPLY_EXCERPT_MAX_CHARS,
 ): string {
-  const prose = toSpokenText(text, 'reply');
+  // A reply with an opening and a closing block is summed up by its result.
+  const blocks = spokenBlocks(text);
+  const prose = blocks.length
+    ? (blocks.at(-1) ?? '')
+    : toSpokenText(text, 'reply');
   if (!prose) return '';
   const end = prose.search(SENTENCE_END);
   const sentence = (end < 0 ? prose : prose.slice(0, end + 1)).trim();

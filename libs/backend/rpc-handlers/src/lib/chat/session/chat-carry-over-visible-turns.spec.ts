@@ -16,14 +16,21 @@ const visible = (...said: Said[]) =>
     text,
   }));
 const host = (...said: Said[]): CarryOverTranscript => ({
-  turns: visible(...said).map((turn) => ({ ...turn, compactionSummary: false })),
+  turns: visible(...said).map((turn) => ({
+    ...turn,
+    compactionSummary: false,
+  })),
   windowCoversWholeHistory: true,
   startsAtCompactionSummary: false,
 });
-const texts = (transcript: CarryOverTranscript) => transcript.turns.map((turn) => turn.text);
+const texts = (transcript: CarryOverTranscript) =>
+  transcript.turns.map((turn) => turn.text);
 
 describe('mergeVisibleTurns', () => {
-  const FIRST: Said[] = [['u', 'Fix the parser'], ['a', 'Fixed it.']];
+  const FIRST: Said[] = [
+    ['u', 'Fix the parser'],
+    ['a', 'Fixed it.'],
+  ];
 
   it.each<[string, Said[], Said[]]>([
     ['the same turns', FIRST, FIRST],
@@ -44,14 +51,55 @@ describe('mergeVisibleTurns', () => {
         ['a', 'Done.'],
       ],
     ],
-    ['a tab that shows only the newest turns', [...FIRST, ['u', 'Next'], ['a', 'Yes']], [['u', 'Next'], ['a', 'Yes']]],
-    ['an older answer worded differently', [...FIRST, ['u', 'Next'], ['a', 'Yes']], [['u', 'Fix the parser'], ['a', 'I fixed it'], ['u', 'Next'], ['a', 'Yes']]],
-    ['repeated texts that are all there', [['u', 'continue'], ['a', 'One'], ['u', 'continue'], ['a', 'Two']], [['u', 'continue'], ['a', 'One'], ['u', 'continue'], ['a', 'Two']]],
+    [
+      'a tab that shows only the newest turns',
+      [...FIRST, ['u', 'Next'], ['a', 'Yes']],
+      [
+        ['u', 'Next'],
+        ['a', 'Yes'],
+      ],
+    ],
+    [
+      'an older answer worded differently',
+      [...FIRST, ['u', 'Next'], ['a', 'Yes']],
+      [
+        ['u', 'Fix the parser'],
+        ['a', 'I fixed it'],
+        ['u', 'Next'],
+        ['a', 'Yes'],
+      ],
+    ],
+    [
+      'repeated texts that are all there',
+      [
+        ['u', 'continue'],
+        ['a', 'One'],
+        ['u', 'continue'],
+        ['a', 'Two'],
+      ],
+      [
+        ['u', 'continue'],
+        ['a', 'One'],
+        ['u', 'continue'],
+        ['a', 'Two'],
+      ],
+    ],
     ['no visible turns', FIRST, []],
     [
       'an older answer in two host messages, one of them only its start',
-      [['u', 'Go'], ['a', 'Step 1.'], ['a', 'Step 2.'], ['u', 'Next'], ['a', 'Yes']],
-      [['u', 'Go'], ['a', 'Step 1. Step 2.'], ['u', 'Next'], ['a', 'Yes']],
+      [
+        ['u', 'Go'],
+        ['a', 'Step 1.'],
+        ['a', 'Step 2.'],
+        ['u', 'Next'],
+        ['a', 'Yes'],
+      ],
+      [
+        ['u', 'Go'],
+        ['a', 'Step 1. Step 2.'],
+        ['u', 'Next'],
+        ['a', 'Yes'],
+      ],
     ],
   ])('changes nothing for a complete host: %s', (_label, read, shown) => {
     const transcript = host(...read);
@@ -72,51 +120,115 @@ describe('mergeVisibleTurns', () => {
     ],
     [
       'the rest of an older answer the host holds only the start of',
-      [['u', 'Go'], ['a', 'Step 1.\n\n[tool: Bash]'], ['u', 'Next'], ['a', 'Yes']],
-      [['u', 'Go'], ['a', 'Step 1. Step 2 is long.'], ['u', 'Next'], ['a', 'Yes']],
-      ['Go', 'Step 1.\n\n[tool: Bash]', 'Step 1. Step 2 is long.', 'Next', 'Yes'],
+      [
+        ['u', 'Go'],
+        ['a', 'Step 1.\n\n[tool: Bash]'],
+        ['u', 'Next'],
+        ['a', 'Yes'],
+      ],
+      [
+        ['u', 'Go'],
+        ['a', 'Step 1. Step 2 is long.'],
+        ['u', 'Next'],
+        ['a', 'Yes'],
+      ],
+      [
+        'Go',
+        'Step 1.\n\n[tool: Bash]',
+        'Step 1. Step 2 is long.',
+        'Next',
+        'Yes',
+      ],
     ],
-    ['the last answer only', [['u', 'Fix the parser']], FIRST, ['Fix the parser', 'Fixed it.']],
+    [
+      'the last answer only',
+      [['u', 'Fix the parser']],
+      FIRST,
+      ['Fix the parser', 'Fixed it.'],
+    ],
     [
       'everything the tab shows (no anchor)',
       FIRST,
-      [['u', 'Other'], ['a', 'Fixed it.']],
+      [
+        ['u', 'Other'],
+        ['a', 'Fixed it.'],
+      ],
       ['Fix the parser', 'Fixed it.', 'Other', 'Fixed it.'],
     ],
     [
       'the newest of repeated texts',
-      [['u', 'continue'], ['a', 'One']],
-      [['u', 'continue'], ['a', 'One'], ['u', 'continue'], ['a', 'Two'], ['u', 'continue']],
+      [
+        ['u', 'continue'],
+        ['a', 'One'],
+      ],
+      [
+        ['u', 'continue'],
+        ['a', 'One'],
+        ['u', 'continue'],
+        ['a', 'Two'],
+        ['u', 'continue'],
+      ],
       ['continue', 'One', 'continue', 'Two', 'continue'],
     ],
     [
       'a repeated text without an answer to tell it apart',
       [['u', 'continue']],
-      [['u', 'continue'], ['u', 'continue']],
+      [
+        ['u', 'continue'],
+        ['u', 'continue'],
+      ],
       ['continue', 'continue'],
     ],
     [
       'an exchange in the middle',
       [...FIRST, ['u', 'Newest'], ['a', 'Done.']],
-      [...FIRST, ['u', 'Middle'], ['a', 'Halfway'], ['u', 'Newest'], ['a', 'Done.']],
+      [
+        ...FIRST,
+        ['u', 'Middle'],
+        ['a', 'Halfway'],
+        ['u', 'Newest'],
+        ['a', 'Done.'],
+      ],
       ['Fix the parser', 'Fixed it.', 'Middle', 'Halfway', 'Newest', 'Done.'],
     ],
     [
       'everything before a read that starts with a gap',
-      [['u', 'Newest'], ['a', 'Done.']],
+      [
+        ['u', 'Newest'],
+        ['a', 'Done.'],
+      ],
       [...FIRST, ['u', 'Newest'], ['a', 'Done.']],
       ['Fix the parser', 'Fixed it.', 'Newest', 'Done.'],
     ],
     [
       'a repeated text in the middle',
-      [['u', 'continue'], ['a', 'One'], ['u', 'continue'], ['a', 'Three']],
-      [['u', 'continue'], ['a', 'One'], ['u', 'continue'], ['a', 'Two'], ['u', 'continue'], ['a', 'Three']],
+      [
+        ['u', 'continue'],
+        ['a', 'One'],
+        ['u', 'continue'],
+        ['a', 'Three'],
+      ],
+      [
+        ['u', 'continue'],
+        ['a', 'One'],
+        ['u', 'continue'],
+        ['a', 'Two'],
+        ['u', 'continue'],
+        ['a', 'Three'],
+      ],
       ['continue', 'One', 'continue', 'Two', 'continue', 'Three'],
     ],
     [
       'a short text that is only part of a longer host line',
-      [['u', 'is it ok now'], ['a', 'Yes']],
-      [['u', 'is it ok now'], ['a', 'Yes'], ['u', 'ok']],
+      [
+        ['u', 'is it ok now'],
+        ['a', 'Yes'],
+      ],
+      [
+        ['u', 'is it ok now'],
+        ['a', 'Yes'],
+        ['u', 'ok'],
+      ],
       ['is it ok now', 'Yes', 'ok'],
     ],
   ])('puts back %s and is not complete', (_label, read, shown, expected) => {
@@ -126,10 +238,22 @@ describe('mergeVisibleTurns', () => {
   });
 
   it('keeps the host order when the missing turn belongs inside one host turn', () => {
-    const read = host(['u', 'Go'], ['a', 'One\n\nTwo'], ['u', 'Newest'], ['a', 'Done.']);
+    const read = host(
+      ['u', 'Go'],
+      ['a', 'One\n\nTwo'],
+      ['u', 'Newest'],
+      ['a', 'Done.'],
+    );
     const merged = mergeVisibleTurns(
       read,
-      visible(['u', 'Go'], ['a', 'One'], ['u', 'Stop'], ['a', 'Two'], ['u', 'Newest'], ['a', 'Done.']),
+      visible(
+        ['u', 'Go'],
+        ['a', 'One'],
+        ['u', 'Stop'],
+        ['a', 'Two'],
+        ['u', 'Newest'],
+        ['a', 'Done.'],
+      ),
     );
     expect(merged).toEqual({ ...read, windowCoversWholeHistory: false });
   });
@@ -138,14 +262,20 @@ describe('mergeVisibleTurns', () => {
     const reminder = '\n\n<system-reminder>\nTab context\n</system-reminder>';
     const read = host(
       ['u', `Fix the parser${reminder}`],
-      ['a', 'Fixed it.\n<!-- spoken: Done. -->'],
+      [
+        'a',
+        '<!-- spoken: I will fix it. -->\nFixed it.\n<!-- spoken: Done. -->',
+      ],
       ['u', `Now the lexer${reminder}`],
       ['a', 'Done.'],
     );
     const shown = visible(...FIRST, ['u', 'Now the lexer'], ['a', 'Done.']);
     expect(mergeVisibleTurns(read, shown)).toBe(read);
     // Only the turn that is really missing is added.
-    const merged = mergeVisibleTurns(read, [...shown, ...visible(['u', 'Newest'])]);
+    const merged = mergeVisibleTurns(read, [
+      ...shown,
+      ...visible(['u', 'Newest']),
+    ]);
     expect(merged.turns).toHaveLength(5);
     expect(texts(merged).at(-1)).toBe('Newest');
   });
@@ -163,17 +293,44 @@ describe('mergeVisibleTurns', () => {
   it('never carries the gap notice as words of the assistant', () => {
     const merged = mergeVisibleTurns(
       host(...FIRST),
-      visible(...FIRST, ['a', PROVIDER_HISTORY_GAP.text], ['u', 'Next'], ['a', `Yes${PROVIDER_HISTORY_GAP.text}`]),
+      visible(
+        ...FIRST,
+        ['a', PROVIDER_HISTORY_GAP.text],
+        ['u', 'Next'],
+        ['a', `Yes${PROVIDER_HISTORY_GAP.text}`],
+      ),
     );
-    expect(texts(merged)).toEqual(['Fix the parser', 'Fixed it.', 'Next', 'Yes']);
+    expect(texts(merged)).toEqual([
+      'Fix the parser',
+      'Fixed it.',
+      'Next',
+      'Yes',
+    ]);
   });
 
   it('stays fast at the bounds of both sides', () => {
     const answer = (n: number) => `Answer ${n} ${'word '.repeat(8_000)}`;
-    const said: Said[] = Array.from({ length: 200 }, (_, n) => [['u', 'continue'], ['a', answer(n)]] as Said[]).flat();
-    const older: Said[] = Array.from({ length: 200 }, (_, n) => [['u', 'continue'], ['a', answer(n + 1_000)]] as Said[]).flat();
+    const said: Said[] = Array.from(
+      { length: 200 },
+      (_, n) =>
+        [
+          ['u', 'continue'],
+          ['a', answer(n)],
+        ] as Said[],
+    ).flat();
+    const older: Said[] = Array.from(
+      { length: 200 },
+      (_, n) =>
+        [
+          ['u', 'continue'],
+          ['a', answer(n + 1_000)],
+        ] as Said[],
+    ).flat();
     const started = performance.now();
-    const merged = mergeVisibleTurns(host(...older, ...said.slice(0, -2)), visible(...said));
+    const merged = mergeVisibleTurns(
+      host(...older, ...said.slice(0, -2)),
+      visible(...said),
+    );
     const elapsed = performance.now() - started;
     expect(merged.turns).toHaveLength(800);
     expect(elapsed).toBeLessThan(5_000);
