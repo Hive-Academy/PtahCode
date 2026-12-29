@@ -462,17 +462,18 @@ export class FaultProxy {
       upstream.on('error', () => {
         this.upstreamErrors += 1;
       });
+      const toClient = this.writer(client);
+      const toUpstream = this.writer(upstream);
       upstream.once('connect', () => {
         const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
         for (const [name, value] of this.rewriteHeaders(req.rawHeaders)) {
           lines.push(`${name}: ${value}`);
         }
-        upstream.write(`${lines.join('\r\n')}\r\n\r\n`);
-        if (head.length > 0) upstream.write(head);
+        // Through the ordered writer: slow mode delays the handshake upstream
+        // too, and the headers stay ahead of the head bytes.
+        toUpstream.write(Buffer.from(`${lines.join('\r\n')}\r\n\r\n`));
+        if (head.length > 0) toUpstream.write(head);
       });
-
-      const toClient = this.writer(client);
-      const toUpstream = this.writer(upstream);
       upstream.on('data', (chunk: Buffer) => {
         if (this.mode === 'blackhole') pair.held.push(chunk);
         else toClient.write(chunk);

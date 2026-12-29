@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   chromium,
+  expect,
   test,
   type BrowserContext,
   type Page,
@@ -721,13 +722,14 @@ function analyse(
   windowEnd: number,
   requireReplacementAuth = false,
 ) {
-  let states = d.events.filter((e) => e.type === 'state');
+  const allStates = d.events.filter((e) => e.type === 'state');
+  let states = allStates;
   if (requireReplacementAuth) {
     // The old session can stay painted throughout the probe. Count it as
     // unavailable from wake until the new socket authenticates.
     const auth = d.events.find((e) => e.type === 'ws-auth' && e.t >= faultEnd);
     const atAuth = auth && [...states].reverse().find((e) => e.t <= auth.t);
-    states = auth ? states.filter((e) => e.t > auth.t) : [];
+    states = auth ? allStates.filter((e) => e.t > auth.t) : [];
     if (auth && atAuth) states.unshift({ ...atAuth, t: auth.t });
   }
   const connected = (e: ProbeEvent | undefined): boolean =>
@@ -771,7 +773,9 @@ function analyse(
     tUsableMs: lastRise(usable).last,
     tUsableFirstMs: lastRise(usable).first,
     spans,
-    titles: states
+    // Titles keep the original events: an overlay shown before the new socket
+    // authenticates must be reported at its own time.
+    titles: allStates
       .filter((e) => inRange(e) && e['shown'])
       .map((e) => ({ dt: e.t - faultEnd, title: String(e['title']) }))
       .filter((v, i, arr) => i === 0 || arr[i - 1].title !== v.title),
@@ -908,9 +912,13 @@ interface CaseSpec {
   /** Prepare extra content (pushes) before the fault. */
   beforeFault?: (ctx: FaultContext) => Promise<void>;
   /** Run the fault; return the page to observe and the fault start time. Fault end is the return time. */
-  fault: (
-    ctx: FaultContext,
-  ) => Promise<{ page: Page; faultStart: number; faultEnd?: number }>;
+  fault: (ctx: FaultContext) => Promise<{
+    page: Page;
+    faultStart: number;
+    faultEnd?: number;
+    /** The fault already reset the proxy counters at the window boundary. */
+    countersReset?: boolean;
+  }>;
   /** Host pushes while the fault is active. */
   duringFault?: (ctx: FaultContext) => Promise<void>;
   /** Extra checks after recovery. */
@@ -936,6 +944,7 @@ async function runCase(spec: CaseSpec): Promise<void> {
   let faultStart = Date.now();
   let faultEnd = faultStart;
   let page = c.page;
+  let accepted: boolean | undefined;
   try {
     before = await prepare(page, spec.size, spec.id, spec.withPanel ?? true);
     if (spec.beforeFault) await spec.beforeFault(ctx);
@@ -945,7 +954,7 @@ async function runCase(spec: CaseSpec): Promise<void> {
     ctx.page = page;
     faultStart = out.faultStart;
     faultEnd = out.faultEnd ?? Date.now();
-    if (!spec.checkWindow) proxy?.reset();
+    if (!spec.checkWindow && !out.countersReset) proxy?.reset();
     const duringShot = (async () => {
       await page
         .waitForFunction(
@@ -975,12 +984,15 @@ async function runCase(spec: CaseSpec): Promise<void> {
       windowEnd,
       (extra['tab'] as string) ?? 'tab1',
     );
+    let settled = true;
     if (spec.settleMs) {
       await page.waitForTimeout(
         Math.max(0, faultEnd + spec.settleMs - Date.now()),
       );
-      if (!(await waitUsable(page, 60_000)))
+      if (!(await waitUsable(page, 60_000))) {
+        settled = false;
         notes.push('not usable at the end of the settle window');
+      }
     }
     if (spec.afterRecovery) await spec.afterRecovery(ctx);
     const finalEnd = Date.now();
@@ -993,13 +1005,14 @@ async function runCase(spec: CaseSpec): Promise<void> {
       spec.requireReplacementAuth,
     );
     const passed = spec.checkWindow?.(ctx, a, d, faultEnd) ?? true;
+    accepted = ok && settled && passed;
     const after = await readState(page);
     await shot(page, `${spec.id}-after`);
     extra['firstUsableWallMs'] = firstUsable - faultEnd;
     record({
       id: spec.id,
       size: spec.size,
-      ok: ok && passed,
+      ok: accepted,
       faultStart,
       faultEnd,
       tConnectedMs: a.tConnectedMs,
@@ -1044,6 +1057,11 @@ async function runCase(spec: CaseSpec): Promise<void> {
     throw error;
   } finally {
     proxy?.setMode('normal');
+  }
+  // After the result is saved: a case with an acceptance value must not pass
+  // the run when it misses that value.
+  if (spec.checkWindow) {
+    expect(accepted, `${spec.id}: acceptance values missed`).toBe(true);
   }
 }
 
@@ -1119,23 +1137,29 @@ const netOffOn: CaseSpec['fault'] = async ({ c, page, extra }) => {
 
 const netChange: CaseSpec['fault'] = async ({ page, during }) => {
   const faultStart = Date.now();
+  // Counters start at the window boundary, before the sockets are destroyed.
+  proxy?.reset();
   proxy?.resetAll();
   await during?.();
   // The fault itself is instant: time counts from the reset.
-  return { page, faultStart, faultEnd: faultStart };
+  return { page, faultStart, faultEnd: faultStart, countersReset: true };
 };
 
 const reload: CaseSpec['fault'] = async ({ page, during }) => {
   const faultStart = Date.now();
+  // Counters start at the window boundary, before the document request.
+  proxy?.reset();
   const reloading = page.reload({ waitUntil: 'commit' });
   await during?.();
   await reloading;
-  return { page, faultStart, faultEnd: faultStart };
+  return { page, faultStart, faultEnd: faultStart, countersReset: true };
 };
 
 const browserReopen: CaseSpec['fault'] = async (ctx) => {
   if (!proxy) throw new Error('proxy missing');
   const faultStart = Date.now();
+  // Counters start at the window boundary, before the document request.
+  proxy.reset();
   await ctx.c.context.close();
   await ctx.during?.();
   const context = await openContext(ctx.c.size, ctx.c.userDataDir);
@@ -1145,7 +1169,7 @@ const browserReopen: CaseSpec['fault'] = async (ctx) => {
   ctx.c.page = page;
   ctx.extra['relaunchMs'] = Date.now() - faultStart;
   await page.goto(`${proxy.origin}/`, { waitUntil: 'commit' });
-  return { page, faultStart, faultEnd: faultStart };
+  return { page, faultStart, faultEnd: faultStart, countersReset: true };
 };
 
 const hostRestart: CaseSpec['fault'] = async ({ page, extra }) => {
@@ -1843,19 +1867,20 @@ test('weak-network-two-tabs', async () => {
   await shot(c.page, 'weak-network-two-tabs-tab1-after');
   await shot(tab2, 'weak-network-two-tabs-tab2-after');
   await tab2.close();
+  const accepted =
+    tab1.wsOpened === 0 &&
+    tab1.wsClosed === 1 &&
+    tab1.wsCloses[0].code === 4411 &&
+    tab1.reconnected === 0 &&
+    owner.wsOpened === 1 &&
+    owner.wsOpen === 1 &&
+    owner.authenticated === 1 &&
+    owner.wsClosed === 0 &&
+    !owner.endOverlay.shown;
   record({
     id: 'weak-network-two-tabs',
     size: 'phone',
-    ok:
-      tab1.wsOpened === 0 &&
-      tab1.wsClosed === 1 &&
-      tab1.wsCloses[0].code === 4411 &&
-      tab1.reconnected === 0 &&
-      owner.wsOpened === 1 &&
-      owner.wsOpen === 1 &&
-      owner.authenticated === 1 &&
-      owner.wsClosed === 0 &&
-      !owner.endOverlay.shown,
+    ok: accepted,
     faultStart: start,
     faultEnd: end,
     tConnectedMs: null,
@@ -1875,6 +1900,9 @@ test('weak-network-two-tabs', async () => {
     ],
     extra: { perTab: { tab1, tab2: owner } },
   });
+  expect(accepted, 'weak-network-two-tabs: acceptance values missed').toBe(
+    true,
+  );
 });
 
 for (const spec of DESKTOP_BASE) {
