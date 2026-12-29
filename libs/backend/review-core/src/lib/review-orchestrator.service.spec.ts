@@ -40,6 +40,7 @@ import { VerificationStageRunner } from './stages/verification-stage.runner';
 import { PublicationStageRunner } from './stages/publication-stage.runner';
 import { ReviewWorktreeService } from './context/review-worktree.service';
 import { ReviewStatusCoordinatorService } from './status/review-status-coordinator.service';
+import { reviewStatusConclusion } from './status/review-status-conclusion';
 import { ReviewLaneSelectionService } from './lanes/review-lane-selection.service';
 import { ReviewLaneAdmissionService } from './lanes/review-lane-admission.service';
 import { ReviewLaneAttempt } from './lanes/review-lane-attempt';
@@ -1637,6 +1638,7 @@ describe('ReviewOrchestratorService', () => {
     expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [], {
       completedLenses: 1,
       totalLenses: 2,
+      salvagedLenses: 1,
       published: false,
     });
   });
@@ -1674,8 +1676,117 @@ describe('ReviewOrchestratorService', () => {
     expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [], {
       completedLenses: 0,
       totalLenses: 1,
+      salvagedLenses: 1,
       published: false,
     });
+  });
+  it('reports no salvaged lens when every lens ended without output, even if publication returned', async () => {
+    const publish = jest
+      .spyOn(ReviewPolicyService.prototype, 'publication')
+      .mockReturnValue({ allowed: true, reason: 'allowed' });
+    const f = fixture(true);
+    f.triageRun.mockResolvedValue({
+      status: 'completed',
+      family: 'codex',
+      output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] },
+    });
+    f.lensRun.mockResolvedValue([
+      {
+        lens: 'correctness-lifecycle',
+        result: { status: 'partial', reason: 'no-confirmed-room' },
+      },
+      {
+        lens: 'contracts-callers',
+        result: { status: 'partial', reason: 'no-confirmed-room' },
+      },
+    ]);
+    try {
+      await f.coordinator.drain('worker', Date.now() + 10_000);
+    } finally {
+      publish.mockRestore();
+    }
+    expect(f.publicationRun).toHaveBeenCalled();
+    expect(f.finished).toHaveBeenCalledWith(claim, 'partial', [], {
+      completedLenses: 0,
+      totalLenses: 2,
+      salvagedLenses: 0,
+      published: true,
+    });
+    const coverage = f.finished.mock.calls[0]?.[3];
+    expect(reviewStatusConclusion('partial', [], coverage).description).toBe(
+      'Review incomplete: no lens ran',
+    );
+  });
+  it('flags a salvaged verifier batch in the coverage', async () => {
+    const publish = jest
+      .spyOn(ReviewPolicyService.prototype, 'publication')
+      .mockReturnValue({ allowed: true, reason: 'allowed' });
+    const f = fixture(true);
+    const finding = CandidateFindingSchema.parse({
+      schemaVersion: 1,
+      lens: 'security-privacy',
+      title: 'Unsafe output',
+      failureMode: 'Leaks a token',
+      affectedBehavior: 'Preview contains token',
+      scenario: 'Open preview',
+      path: 'src/a.ts',
+      line: 1,
+      evidence: [{ path: 'src/a.ts', line: 1, excerpt: 'token' }],
+      affectedCaller: null,
+      severity: 'Major',
+      category: 'security',
+      confidence: 0.9,
+      suggestedDiff: null,
+      fixPrompt: 'Remove token',
+    });
+    f.triageRun.mockResolvedValue({
+      status: 'completed',
+      family: 'codex',
+      output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] },
+    });
+    f.lensRun.mockResolvedValue([
+      {
+        lens: 'security-privacy',
+        result: {
+          status: 'completed',
+          family: 'claude',
+          output: {
+            schemaVersion: 1,
+            headSha: sha,
+            findings: [],
+            coverage: [],
+          },
+        },
+      },
+    ]);
+    f.verificationRun.mockResolvedValue([
+      {
+        lens: 'security-privacy',
+        finding,
+        verification: 'verified',
+        result: {
+          status: 'completed',
+          deadlinePublished: true,
+          family: 'codex',
+          output: { verdict: 'accepted', reason: 'confirmed' },
+        },
+      },
+    ] as never);
+    try {
+      await f.coordinator.drain('worker', Date.now() + 10_000);
+    } finally {
+      publish.mockRestore();
+    }
+    expect(f.finished).toHaveBeenCalledWith(
+      claim,
+      'partial',
+      ['Major'],
+      expect.objectContaining({
+        completedLenses: 1,
+        verifierSalvaged: true,
+        published: true,
+      }),
+    );
   });
   it.each([
     ['diff-truncated', 'partial'],

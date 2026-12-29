@@ -829,6 +829,9 @@ export class ReviewOrchestratorService {
                 !entry.result.deadlinePublished,
             ).length,
             totalLenses: recovered.length,
+            salvagedLenses: recovered.filter(
+              (entry) => entry.result.deadlinePublished,
+            ).length,
             published: false,
           };
           status = 'partial';
@@ -841,6 +844,9 @@ export class ReviewOrchestratorService {
               !entry.result.deadlinePublished,
           ).length,
           totalLenses: lensResults.length,
+          salvagedLenses: lensResults.filter(
+            (entry) => entry.result.deadlinePublished,
+          ).length,
           published: false,
         };
         if (
@@ -902,15 +908,17 @@ export class ReviewOrchestratorService {
           return;
         }
         // A verifier batch salvaged at its window keeps its verdicts, but the run stays partial.
+        const verifierSalvaged = verdicts.some(
+          (entry) =>
+            entry.result.status === 'completed' &&
+            entry.result.deadlinePublished,
+        );
         if (
-          verdicts.some(
-            (entry) =>
-              entry.verification === 'unavailable' ||
-              (entry.result.status === 'completed' &&
-                entry.result.deadlinePublished),
-          )
+          verifierSalvaged ||
+          verdicts.some((entry) => entry.verification === 'unavailable')
         )
           status = 'partial';
+        if (verifierSalvaged) coverage = { ...coverage, verifierSalvaged };
         acceptedSeverities = verdicts
           .filter(
             (entry) =>

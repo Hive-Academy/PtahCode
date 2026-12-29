@@ -37,18 +37,58 @@ describe('reviewStatusConclusion', () => {
       description: 'Review incomplete: no lens ran',
     });
   });
-  it('says salvaged lens findings are posted when no lens completed but the review was published', () => {
+  it('says partial output was reviewed when lenses were salvaged and no lens completed', () => {
     expect(
       reviewStatusConclusion('partial', ['Major'], {
         completedLenses: 0,
         totalLenses: 4,
+        salvagedLenses: 2,
         published: true,
       }),
     ).toEqual({
       state: 'error',
       description:
-        'Review partial: no lens finished; salvaged lens findings are posted',
+        'Review partial: no lens finished; partial output of 2 lenses was reviewed; accepted findings are posted',
     });
+    expect(
+      reviewStatusConclusion('partial', [], {
+        completedLenses: 0,
+        totalLenses: 4,
+        salvagedLenses: 1,
+        published: false,
+      }).description,
+    ).toBe(
+      'Review partial: no lens finished; partial output of 1 lens was reviewed; public result unavailable',
+    );
+  });
+  it('does not claim a salvage when no lens completed and none was salvaged, even if published', () => {
+    expect(
+      reviewStatusConclusion('partial', [], {
+        completedLenses: 0,
+        totalLenses: 3,
+        salvagedLenses: 0,
+        published: true,
+      }).description,
+    ).toBe('Review incomplete: no lens ran');
+    expect(
+      reviewStatusConclusion('partial', [], {
+        completedLenses: 0,
+        totalLenses: 3,
+        published: true,
+      }).description,
+    ).toBe('Review incomplete: no lens ran');
+  });
+  it('gives a reason when only the verifier batch was salvaged', () => {
+    expect(
+      reviewStatusConclusion('partial', ['Major'], {
+        completedLenses: 4,
+        totalLenses: 4,
+        verifierSalvaged: true,
+        published: true,
+      }).description,
+    ).toBe(
+      'Review partial: 4 of 4 lenses ran; verification was cut short; their findings are posted',
+    );
   });
   it('counts the lenses that ran and says when their findings are posted', () => {
     expect(

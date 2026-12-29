@@ -14,6 +14,10 @@ export type ReviewOutcome =
 export interface ReviewStatusCoverage {
   readonly completedLenses: number;
   readonly totalLenses: number;
+  /** Lenses whose output was salvaged at their window: written findings that were kept but not completed. */
+  readonly salvagedLenses?: number;
+  /** The verifier batch was salvaged at its window, so some verdicts come from a cut-short run. */
+  readonly verifierSalvaged?: boolean;
   /** The publication stage posted the accepted findings of the lenses that ran. */
   readonly published: boolean;
   /**
@@ -75,16 +79,21 @@ function partialDescription(coverage: ReviewStatusCoverage): string {
   const stopped = coverage.interruption
     ? `Review stopped at ${coverage.interruption.stage} (${INTERRUPTION_LABEL[coverage.interruption.reason]})`
     : null;
-  // Every lens was salvaged at its window: none completed, yet their written findings were posted.
-  if (completed === 0 && coverage.published)
-    return `${stopped ?? 'Review partial'}: no lens finished; salvaged lens findings are posted`;
+  // Lenses were salvaged at their window: none completed, yet their partial output was reviewed.
+  const salvaged = Math.min(
+    total,
+    Math.max(0, Math.floor(coverage.salvagedLenses ?? 0)),
+  );
+  if (completed === 0 && salvaged > 0)
+    return `${stopped ?? 'Review partial'}: no lens finished; partial output of ${salvaged} ${salvaged === 1 ? 'lens' : 'lenses'} was reviewed${coverage.published ? '; accepted findings are posted' : '; public result unavailable'}`;
   if (completed === 0)
     return stopped
       ? `${stopped}: no lens ran`
       : 'Review incomplete: no lens ran';
-  const ran = stopped
-    ? `${stopped}: ${completed} of ${total} lenses ran`
-    : `Review partial: ${completed} of ${total} lenses ran`;
+  const verifier = coverage.verifierSalvaged
+    ? '; verification was cut short'
+    : '';
+  const ran = `${stopped ?? 'Review partial'}: ${completed} of ${total} lenses ran${verifier}`;
   return coverage.published
     ? `${ran}; their findings are posted`
     : `${ran}; public result unavailable`;
