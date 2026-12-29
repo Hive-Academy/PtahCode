@@ -266,6 +266,52 @@ describe('MemoryStateService — scopeFilter', () => {
     await service.refresh();
     expect(listMock.mock.calls[1][0].workspaceRoot).toBe('D:/ws');
   });
+
+  it('clears previous workspace stats on failed workspace B read and keeps statsStatus error after an independent List refresh succeeds', async () => {
+    try {
+      statsMock.mockResolvedValueOnce({
+        core: 10,
+        recall: 20,
+        archival: 5,
+        codeIndex: 42,
+        lastCuratedAt: 1700000000000,
+      });
+      await service.loadStats();
+      expect(service.stats()?.codeIndex).toBe(42);
+      expect(service.statsStatus()).toBe('loaded');
+
+      // Switch to workspace B where stats fails, then List refresh succeeds independently.
+      workspaceSignal.set({ path: 'D:/ws-b', name: 'ws-b', type: 'workspace' });
+      statsMock.mockRejectedValueOnce(new Error('stats failed'));
+      await service.loadStats();
+
+      expect(service.stats()).toBeNull();
+      expect(service.statsStatus()).toBe('error');
+      expect(service.error()).toBe(memoryFailureMessage('stats'));
+
+      listMock.mockResolvedValueOnce({ memories: [], total: 0 });
+      await service.refresh();
+      expect(service.error()).toBeNull();
+      expect(service.stats()).toBeNull();
+      expect(service.statsStatus()).toBe('error');
+
+      // Scope changes invalidate stale stats immediately.
+      statsMock.mockResolvedValueOnce({
+        core: 1,
+        recall: 2,
+        archival: 3,
+        codeIndex: 4,
+        lastCuratedAt: null,
+      });
+      await service.loadStats();
+      expect(service.statsStatus()).toBe('loaded');
+      service.setScopeFilter('all');
+      expect(service.stats()).toBeNull();
+      expect(service.statsStatus()).toBe('idle');
+    } finally {
+      workspaceSignal.set({ path: 'D:/ws', name: 'ws', type: 'workspace' });
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
