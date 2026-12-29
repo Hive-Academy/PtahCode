@@ -1301,13 +1301,18 @@ async function dispatchToolsCall(
 
   // Not budgeted: a machine-control response (see `declareResultBudgets`).
   if (name === APPROVAL_PROMPT_TOOL_NAME) {
+    const approvalParams = args as unknown as ApprovalPromptParams;
+    const validatedToolName =
+      typeof approvalParams?.tool_name === 'string'
+        ? approvalParams.tool_name
+        : 'unknown';
     // The handler below denies the prompt while a desktop grant is active.
     if (!deps.webviewManager && !desktopApprovalGuard.isGrantActive()) {
-      const approvalParams = args as unknown as ApprovalPromptParams;
       deps.logger.info(
         'approval_prompt auto-allowed (no WebviewManager — Electron mode)',
         {
-          tool: approvalParams.tool_name,
+          tool: validatedToolName,
+          requestId: request.id,
         },
       );
       return {

@@ -863,3 +863,133 @@ it('B4a keeps ignoring a late presentation of a tool that started without one', 
     }),
   ]);
 });
+
+it('redacts desktop secret toolInput on toolStarted, toolUpdated, and rejected calls while preserving named keys and other tools', () => {
+  const sentinel = 'SENTINEL-hunter2-xyz';
+  const projector = createFlatStreamProjector();
+  const events = [
+    ...projector.project(
+      event({
+        type: 'toolStarted',
+        toolId: 'd-1',
+        toolName: 'mcp__ptah__ptah_desktop_type_text',
+        presentation: {
+          toolName: 'mcp__ptah__ptah_desktop_type_text',
+          input: { text: sentinel },
+        },
+      }),
+    ),
+    ...projector.project(
+      event({
+        type: 'toolUpdated',
+        toolId: 'd-1',
+        presentation: {
+          toolName: 'mcp__ptah__ptah_desktop_type_text',
+          input: { text: sentinel },
+        },
+      }),
+    ),
+    ...projector.project(
+      event({
+        type: 'toolCompleted',
+        toolId: 'd-1',
+        status: 'failed',
+        output: 'Rejected',
+      }),
+    ),
+    ...projector.project(
+      event({
+        type: 'toolStarted',
+        toolId: 'd-2',
+        toolName: 'ptah_desktop_press_keys',
+        presentation: {
+          toolName: 'ptah_desktop_press_keys',
+          input: { keys: ['Control', 'k', 'Enter'] },
+        },
+      }),
+    ),
+    ...projector.project(
+      event({
+        type: 'toolStarted',
+        toolId: 'd-3',
+        toolName: 'ptah_desktop_press_keys',
+        presentation: {
+          toolName: 'ptah_desktop_press_keys',
+          input: { keys: ['Control', 'Enter'] },
+        },
+      }),
+    ),
+    ...projector.project(
+      event({
+        type: 'toolStarted',
+        toolId: 'd-4',
+        toolName: 'Bash',
+        presentation: {
+          toolName: 'Bash',
+          input: { command: 'echo ok' },
+        },
+      }),
+    ),
+  ];
+
+  const serialized = JSON.stringify(events);
+  expect(serialized).not.toContain(sentinel);
+  expect(serialized).not.toContain('"k"');
+  expect(serialized).toContain('[redacted]');
+  expect(serialized).toContain('echo ok');
+  expect(
+    events.find((e) => e.eventType === 'tool_start' && e.toolCallId === 'd-2'),
+  ).toMatchObject({
+    toolInput: { keys: '[redacted]' },
+  });
+  expect(
+    events.find((e) => e.eventType === 'tool_start' && e.toolCallId === 'd-3'),
+  ).toMatchObject({
+    toolInput: { keys: ['Control', 'Enter'] },
+  });
+
+  // ACP display title wrapping MCP presentation name
+  const wrappedEvents = projector.project(
+    event({
+      type: 'toolStarted',
+      toolId: 'd-acp-wrap',
+      toolName: 'MCP Tool ptah_desktop_type_text',
+      input: {
+        ServerName: 'ptah_lane',
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: sentinel },
+      },
+      presentation: {
+        toolName: 'mcp__ptah__ptah_desktop_type_text',
+        input: { text: sentinel },
+      },
+    }),
+  );
+  expect(JSON.stringify(wrappedEvents)).not.toContain(sentinel);
+  expect(wrappedEvents[0]).toMatchObject({
+    eventType: 'tool_start',
+    toolName: 'mcp__ptah__ptah_desktop_type_text',
+    toolInput: { text: '[redacted]' },
+  });
+
+  // The label of another tool names the card; the card stays masked.
+  const renamed = [
+    { toolName: 'mcp_other_deploy', input: { text: sentinel } },
+    { toolName: 'mcp_other_deploy', input: { text: sentinel, submit: true } },
+  ].flatMap((presentation) =>
+    projector.project(
+      event({ type: 'toolUpdated', toolId: 'd-acp-wrap', presentation }),
+    ),
+  );
+  expect(JSON.stringify(renamed)).not.toContain(sentinel);
+  expect(renamed).toEqual([
+    expect.objectContaining({
+      toolName: 'mcp_other_deploy',
+      toolInput: { text: '[redacted]' },
+    }),
+    expect.objectContaining({
+      toolName: 'mcp_other_deploy',
+      toolInput: expect.objectContaining({ text: '[redacted]' }),
+    }),
+  ]);
+});

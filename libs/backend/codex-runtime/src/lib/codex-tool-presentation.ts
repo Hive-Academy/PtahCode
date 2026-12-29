@@ -1,3 +1,4 @@
+import { redactDesktopToolInput } from '@ptah-extension/shared';
 import type { CodexApprovalRequest } from './codex-runtime.types';
 import { splitCodexShellWords } from './codex-shell-words';
 
@@ -127,12 +128,19 @@ export function presentCodexTool(
   // `mcp__server__tool`. Both split parts must be non-empty.
   const separator = toolName.indexOf('/');
   if (separator > 0 && separator < toolName.length - 1) {
-    return named(
-      `mcp__${toolName.slice(0, separator)}__${toolName.slice(separator + 1)}`,
-      input,
-    );
+    const presentedName = `mcp__${toolName.slice(0, separator)}__${toolName.slice(separator + 1)}`;
+    const safeInput =
+      input === undefined
+        ? undefined
+        : redactDesktopToolInput(
+            presentedName,
+            redactDesktopToolInput(toolName, input),
+          );
+    return named(presentedName, safeInput);
   }
-  return named(toolName, input);
+  const safeInput =
+    input === undefined ? undefined : redactDesktopToolInput(toolName, input);
+  return named(toolName, safeInput);
 }
 
 /**

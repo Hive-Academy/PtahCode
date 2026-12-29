@@ -49,7 +49,12 @@ export async function handleApprovalPrompt(
 ): Promise<MCPResponse> {
   const { permissionPromptService, webviewManager, logger } = deps;
 
-  logger.debug('Handling approval_prompt', { params });
+  const toolName =
+    typeof params?.tool_name === 'string' ? params.tool_name : 'unknown';
+  logger.debug('Handling approval_prompt', {
+    toolName,
+    requestId: request.id,
+  });
   if (desktopApprovalGuard.isGrantActive()) {
     return formatApprovalResponse(
       request,
@@ -64,7 +69,7 @@ export async function handleApprovalPrompt(
   }
   if (!webviewManager) {
     logger.info('approval_prompt auto-allowed (no WebviewManager)', {
-      tool: params.tool_name,
+      tool: toolName,
     });
     return {
       jsonrpc: '2.0',
@@ -109,7 +114,7 @@ export async function handleApprovalPrompt(
     request._callerBinding.sessionId !== ownerId
   ) {
     logger.info('approval_prompt denied: no verified session owner', {
-      tool: params.tool_name,
+      tool: toolName,
       bindingKind: request._callerBinding?.kind ?? 'none',
     });
     return formatApprovalResponse(

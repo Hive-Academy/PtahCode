@@ -551,6 +551,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const isAntigravityChat =
     profile.vendor === 'antigravity' && options.consumer === 'chat';
 
+  /** Also keeps which open calls type desktop text: masking only, never a grant. */
   const mapper = createAcpSessionUpdateMapper({
     extractExitCode: (rawOutput) => profile.extractExitCode?.(rawOutput),
     classifyAntigravityTaskTool: isAntigravityChat,
@@ -1014,6 +1015,8 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     ) {
       return cancelledResponse();
     }
+    const permission = mapper.observePermission(request);
+    for (const body of permission.events) emit(body);
     if (!config.approvals) {
       const decision = decideAcpPermission(request, {
         autoApprove: options.autoApprove,
@@ -1067,6 +1070,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     const neutral = toProviderApprovalRequest(
       request,
       `${sessionId ?? budgetRunId}:${runtimeInstance}:approval:${++approvalSequence}`,
+      permission.identity,
     );
     const title = profile.approvalTitle?.(request, {
       ...options,

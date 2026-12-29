@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import { CodexEventTranslator, MAX_TOOL_OUTPUT_CHARS } from './codex-event-translator';
+import {
+  CodexEventTranslator,
+  MAX_TOOL_OUTPUT_CHARS,
+} from './codex-event-translator';
 import type { CodexUsageEvidence } from './codex-runtime.types';
 import {
   codexNotificationSchemas,
@@ -10,28 +13,68 @@ import {
 } from './codex-protocol-validator';
 
 describe('v2 subagent activity', () => {
-  const activity = (kind: 'started' | 'interacted' | 'interrupted' | 'completed') => ({
-    type: 'subAgentActivity', id: 'call-1', agentThreadId: 'child',
-    agentPath: '/root/native_vortex', kind, model: 'gpt-6', reasoningEffort: 'high',
+  const activity = (
+    kind: 'started' | 'interacted' | 'interrupted' | 'completed',
+  ) => ({
+    type: 'subAgentActivity',
+    id: 'call-1',
+    agentThreadId: 'child',
+    agentPath: '/root/native_vortex',
+    kind,
+    model: 'gpt-6',
+    reasoningEffort: 'high',
   });
   it.each(['started', 'interacted', 'interrupted', 'completed'] as const)(
-    'maps %s without an unsupported error', (kind) => {
+    'maps %s without an unsupported error',
+    (kind) => {
       const translator = new CodexEventTranslator('context', 1);
-      expect(translator.translate({ method: 'item/started', params: {
-        threadId: 'root', turnId: 'turn', startedAtMs: 1, item: activity(kind),
-      } })).toMatchObject([{ type: 'subagentActivity', activityId: 'call-1',
-        agentThreadId: 'child', kind, model: 'gpt-6', reasoningEffort: 'high' }]);
+      expect(
+        translator.translate({
+          method: 'item/started',
+          params: {
+            threadId: 'root',
+            turnId: 'turn',
+            startedAtMs: 1,
+            item: activity(kind),
+          },
+        }),
+      ).toMatchObject([
+        {
+          type: 'subagentActivity',
+          activityId: 'call-1',
+          agentThreadId: 'child',
+          kind,
+          model: 'gpt-6',
+          reasoningEffort: 'high',
+        },
+      ]);
     },
   );
   it('deduplicates item started and completed for the same activity', () => {
     const translator = new CodexEventTranslator('context', 1);
-    const params = { threadId: 'root', turnId: 'turn', item: activity('started') };
-    expect(translator.translate({ method: 'item/started', params: {
-      ...params, startedAtMs: 1,
-    } })).toHaveLength(1);
-    expect(translator.translate({ method: 'item/completed', params: {
-      ...params, completedAtMs: 2,
-    } })).toEqual([]);
+    const params = {
+      threadId: 'root',
+      turnId: 'turn',
+      item: activity('started'),
+    };
+    expect(
+      translator.translate({
+        method: 'item/started',
+        params: {
+          ...params,
+          startedAtMs: 1,
+        },
+      }),
+    ).toHaveLength(1);
+    expect(
+      translator.translate({
+        method: 'item/completed',
+        params: {
+          ...params,
+          completedAtMs: 2,
+        },
+      }),
+    ).toEqual([]);
   });
 });
 const frozenNotificationMethods = z
@@ -157,14 +200,16 @@ describe('CodexEventTranslator', () => {
     };
     expect(translator.translate(itemFrame(input))).toEqual([]);
     const followUp = { ...input, clientId: 'follow-up-1' };
-    expect(translator.translate(itemFrame(followUp))).toEqual([{
-      ...ids,
-      contextId: 'context',
-      processGeneration: 4,
-      sequence: 1,
-      type: 'steeredUserMessage',
-      clientMessageId: 'follow-up-1',
-    }]);
+    expect(translator.translate(itemFrame(followUp))).toEqual([
+      {
+        ...ids,
+        contextId: 'context',
+        processGeneration: 4,
+        sequence: 1,
+        type: 'steeredUserMessage',
+        clientMessageId: 'follow-up-1',
+      },
+    ]);
     expect(translator.translate(itemFrame(followUp, true))).toEqual([]);
     expect(translator.translate(terminal())).toMatchObject([
       { type: 'terminal', sequence: 2 },
@@ -173,33 +218,74 @@ describe('CodexEventTranslator', () => {
 
   it('maps a completed async question to user input and ignores sleep', () => {
     const item = {
-      type: 'agentMessage', id: 'question', text: 'Choose one',
-      delivery: 'async', questions: [{ title: 'Which?', options: ['A', 'B'] }],
+      type: 'agentMessage',
+      id: 'question',
+      text: 'Choose one',
+      delivery: 'async',
+      questions: [{ title: 'Which?', options: ['A', 'B'] }],
     };
     expect(translator.translate(itemFrame(item))).toEqual([]);
-    expect(translator.translate({
-      method: 'item/agentMessage/delta',
-      params: { ...ids, itemId: 'question', delta: 'Choose' },
-    })).toEqual([]);
-    expect(translator.translate(itemFrame(item, true))).toMatchObject([{
-      type: 'userInputAsync', itemId: 'question', text: 'Choose one',
-      questions: [{ title: 'Which?', options: ['A', 'B'] }],
-    }]);
-    expect(translator.translate(itemFrame({ type: 'sleep', id: 'nap', durationMs: 1000 }))).toEqual([]);
-    expect(translator.translate(itemFrame({ type: 'sleep', id: 'nap', durationMs: 1000 }, true))).toEqual([]);
-    expect(translator.translate(itemFrame({ type: 'agentMessage', id: 'final', text: 'Done', phase: 'final_answer' }, true)))
-      .toMatchObject([{ type: 'textFinal', text: 'Done' }]);
+    expect(
+      translator.translate({
+        method: 'item/agentMessage/delta',
+        params: { ...ids, itemId: 'question', delta: 'Choose' },
+      }),
+    ).toEqual([]);
+    expect(translator.translate(itemFrame(item, true))).toMatchObject([
+      {
+        type: 'userInputAsync',
+        itemId: 'question',
+        text: 'Choose one',
+        questions: [{ title: 'Which?', options: ['A', 'B'] }],
+      },
+    ]);
+    expect(
+      translator.translate(
+        itemFrame({ type: 'sleep', id: 'nap', durationMs: 1000 }),
+      ),
+    ).toEqual([]);
+    expect(
+      translator.translate(
+        itemFrame({ type: 'sleep', id: 'nap', durationMs: 1000 }, true),
+      ),
+    ).toEqual([]);
+    expect(
+      translator.translate(
+        itemFrame(
+          {
+            type: 'agentMessage',
+            id: 'final',
+            text: 'Done',
+            phase: 'final_answer',
+          },
+          true,
+        ),
+      ),
+    ).toMatchObject([{ type: 'textFinal', text: 'Done' }]);
   });
 
   it('marks an async completion for text presentation when started omitted delivery and deltas were visible', () => {
     const started = { type: 'agentMessage', id: 'late-async', text: '' };
     expect(translator.translate(itemFrame(started))).toEqual([]);
-    expect(translator.translate({ method: 'item/agentMessage/delta',
-      params: { ...ids, itemId: 'late-async', delta: 'Choose' },
-    })).toMatchObject([{ type: 'textDelta', delta: 'Choose' }]);
-    expect(translator.translate(itemFrame({ ...started, text: 'Choose one',
-      delivery: 'async', questions: [{ title: 'Which?' }],
-    }, true))).toMatchObject([{ type: 'userInputAsync', presentation: 'text' }]);
+    expect(
+      translator.translate({
+        method: 'item/agentMessage/delta',
+        params: { ...ids, itemId: 'late-async', delta: 'Choose' },
+      }),
+    ).toMatchObject([{ type: 'textDelta', delta: 'Choose' }]);
+    expect(
+      translator.translate(
+        itemFrame(
+          {
+            ...started,
+            text: 'Choose one',
+            delivery: 'async',
+            questions: [{ title: 'Which?' }],
+          },
+          true,
+        ),
+      ),
+    ).toMatchObject([{ type: 'userInputAsync', presentation: 'text' }]);
   });
 
   it('preserves text order, final-only text, identity and monotonic sequence', () => {
@@ -411,40 +497,82 @@ describe('CodexEventTranslator', () => {
     const clocked = new CodexEventTranslator('context', 4, () => 1_234);
     const first = clocked.translate({
       method: 'thread/tokenUsage/updated',
-      params: { ...ids, parentThreadId: 'parent', model: 'codex-model', tokenUsage: { last: counts, total: counts } },
+      params: {
+        ...ids,
+        parentThreadId: 'parent',
+        model: 'codex-model',
+        tokenUsage: { last: counts, total: counts },
+      },
     });
-    const firstEvidence: CodexUsageEvidence | undefined = first[0]?.type === 'usage'
-      ? first[0].evidence : undefined;
+    const firstEvidence: CodexUsageEvidence | undefined =
+      first[0]?.type === 'usage' ? first[0].evidence : undefined;
     expect(firstEvidence).toMatchObject({
-      threadId: 'thread', turnId: 'turn', parentThreadId: 'parent', modelId: 'codex-model',
-      total: { uncachedInputTokens: 7, outputTokens: 3, cacheReadTokens: 0,
-        cacheCreationTokens: 0, reasoningOutputTokens: 1, totalTokens: 10 },
-      last: { totalTokens: 10 }, terminalState: 'none', resetOrStale: false,
+      threadId: 'thread',
+      turnId: 'turn',
+      parentThreadId: 'parent',
+      modelId: 'codex-model',
+      total: {
+        uncachedInputTokens: 7,
+        outputTokens: 3,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        reasoningOutputTokens: 1,
+        totalTokens: 10,
+      },
+      last: { totalTokens: 10 },
+      terminalState: 'none',
+      resetOrStale: false,
     });
     expect(firstEvidence?.timestamp).toBe(1_234);
     const next = {
-      inputTokens: 19, cachedInputTokens: 4, cacheWriteInputTokens: 2,
-      outputTokens: 8, reasoningOutputTokens: 3, totalTokens: 27,
+      inputTokens: 19,
+      cachedInputTokens: 4,
+      cacheWriteInputTokens: 2,
+      outputTokens: 8,
+      reasoningOutputTokens: 3,
+      totalTokens: 27,
     };
     const last = {
-      inputTokens: 12, cachedInputTokens: 4, cacheWriteInputTokens: 2,
-      outputTokens: 5, reasoningOutputTokens: 2, totalTokens: 17,
+      inputTokens: 12,
+      cachedInputTokens: 4,
+      cacheWriteInputTokens: 2,
+      outputTokens: 5,
+      reasoningOutputTokens: 2,
+      totalTokens: 17,
     };
-    const update = { method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last, total: next } } };
-    expect(clocked.translate(update)).toMatchObject([{
-      type: 'usage', usage: { totalTokens: 27 },
-      evidence: { total: { uncachedInputTokens: 13, cacheReadTokens: 4,
-        cacheCreationTokens: 2, outputTokens: 8, totalTokens: 27 } },
-    }]);
-    expect(clocked.translate(update)).toMatchObject([{
-      type: 'usage', usage: { totalTokens: 27 },
-      evidence: { resetOrStale: false, total: { totalTokens: 27 } },
-    }]);
-    expect(clocked.translate(terminal())).toMatchObject([{
-      type: 'terminal', usage: { totalTokens: 27 },
-      evidence: { terminalState: 'completed', total: { totalTokens: 27 } },
-    }]);
+    const update = {
+      method: 'thread/tokenUsage/updated',
+      params: { ...ids, tokenUsage: { last, total: next } },
+    };
+    expect(clocked.translate(update)).toMatchObject([
+      {
+        type: 'usage',
+        usage: { totalTokens: 27 },
+        evidence: {
+          total: {
+            uncachedInputTokens: 13,
+            cacheReadTokens: 4,
+            cacheCreationTokens: 2,
+            outputTokens: 8,
+            totalTokens: 27,
+          },
+        },
+      },
+    ]);
+    expect(clocked.translate(update)).toMatchObject([
+      {
+        type: 'usage',
+        usage: { totalTokens: 27 },
+        evidence: { resetOrStale: false, total: { totalTokens: 27 } },
+      },
+    ]);
+    expect(clocked.translate(terminal())).toMatchObject([
+      {
+        type: 'terminal',
+        usage: { totalTokens: 27 },
+        evidence: { terminalState: 'completed', total: { totalTokens: 27 } },
+      },
+    ]);
   });
 
   it('uses the validated thread response model when native usage omits model', () => {
@@ -452,14 +580,23 @@ describe('CodexEventTranslator', () => {
     translator.setThreadModel('thread', 'gpt-6-luna');
     const events = translator.translate({
       method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: {
-        last: counts, total: counts, modelContextWindow: 128_000,
-      } },
+      params: {
+        ...ids,
+        tokenUsage: {
+          last: counts,
+          total: counts,
+          modelContextWindow: 128_000,
+        },
+      },
     });
-    expect(events[0]).toMatchObject({ type: 'usage', evidence: {
-      modelId: 'gpt-6-luna', modelContextWindow: 128_000,
-      lastRequestTotalTokens: 10,
-    } });
+    expect(events[0]).toMatchObject({
+      type: 'usage',
+      evidence: {
+        modelId: 'gpt-6-luna',
+        modelContextWindow: 128_000,
+        lastRequestTotalTokens: 10,
+      },
+    });
   });
 
   it('keeps each turn model across a switch and late model-less usage', () => {
@@ -468,33 +605,58 @@ describe('CodexEventTranslator', () => {
     translator.setTurnModel('thread', 'first', 'gpt-4o');
     translator.setThreadModel('thread', 'gpt-4o-mini');
     translator.setTurnModel('thread', 'second', 'gpt-4o-mini');
-    const usage = (turnId: string) => translator.translate({
-      method: 'thread/tokenUsage/updated', params: {
-        threadId: 'thread', turnId, tokenUsage: { last: counts, total: counts },
-      },
+    const usage = (turnId: string) =>
+      translator.translate({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId: 'thread',
+          turnId,
+          tokenUsage: { last: counts, total: counts },
+        },
+      });
+    expect(usage('first')[0]).toMatchObject({
+      evidence: { modelId: 'gpt-4o' },
     });
-    expect(usage('first')[0]).toMatchObject({ evidence: { modelId: 'gpt-4o' } });
-    expect(usage('second')[0]).toMatchObject({ evidence: { modelId: 'gpt-4o-mini' } });
+    expect(usage('second')[0]).toMatchObject({
+      evidence: { modelId: 'gpt-4o-mini' },
+    });
   });
 
   it('seeds a resumed root while keeping child models independent', () => {
     const translator = new CodexEventTranslator('context', 1);
     const resumed = codexRequestSchemas['thread/resume'].result.parse({
       thread: {
-        id: 'thread', cliVersion: '0.165.0', createdAt: 1, updatedAt: 1,
-        cwd: '/work', ephemeral: false, modelProvider: 'openai', preview: '',
-        projectId: null, sessionId: 'session', source: 'appServer',
-        status: { type: 'idle' }, turns: [],
+        id: 'thread',
+        cliVersion: '0.165.0',
+        createdAt: 1,
+        updatedAt: 1,
+        cwd: '/work',
+        ephemeral: false,
+        modelProvider: 'openai',
+        preview: '',
+        projectId: null,
+        sessionId: 'session',
+        source: 'appServer',
+        status: { type: 'idle' },
+        turns: [],
       },
-      approvalPolicy: 'never', approvalsReviewer: 'user', cwd: '/work',
-      model: 'gpt-4o', modelProvider: 'openai', sandbox: { type: 'readOnly' },
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      cwd: '/work',
+      model: 'gpt-4o',
+      modelProvider: 'openai',
+      sandbox: { type: 'readOnly' },
     });
     translator.setThreadModel(resumed.thread.id, resumed.model);
-    const usage = (threadId: string, turnId: string) => translator.translate({
-      method: 'thread/tokenUsage/updated', params: {
-        threadId, turnId, tokenUsage: { last: counts, total: counts },
-      },
-    });
+    const usage = (threadId: string, turnId: string) =>
+      translator.translate({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId,
+          turnId,
+          tokenUsage: { last: counts, total: counts },
+        },
+      });
     expect(usage('thread', 'resumed')[0]).toMatchObject({
       evidence: { modelId: 'gpt-4o' },
     });
@@ -507,137 +669,282 @@ describe('CodexEventTranslator', () => {
   });
 
   it('marks decreasing and inconsistent equal totals as stale without negative usage', () => {
-    translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: counts, total: counts } } });
-    const stale = translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: { ...counts, inputTokens: 6,
-        totalTokens: 9 }, total: { ...counts, inputTokens: 6, totalTokens: 9 } } } });
-    expect(stale).toMatchObject([{
-      type: 'usage', usage: { totalTokens: 10 },
-      evidence: { resetOrStale: true, total: { totalTokens: 9 } },
-    }]);
-    const inconsistent = translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: counts,
-        total: { ...counts, inputTokens: 8 } } } });
-    expect(inconsistent).toMatchObject([{
-      evidence: { resetOrStale: true }, usage: { totalTokens: 10 },
-    }]);
-    expect(translator.translate(terminal())).toMatchObject([{
-      usage: { totalTokens: 10 }, evidence: { total: { totalTokens: 10 } },
-    }]);
+    translator.translate({
+      method: 'thread/tokenUsage/updated',
+      params: { ...ids, tokenUsage: { last: counts, total: counts } },
+    });
+    const stale = translator.translate({
+      method: 'thread/tokenUsage/updated',
+      params: {
+        ...ids,
+        tokenUsage: {
+          last: { ...counts, inputTokens: 6, totalTokens: 9 },
+          total: { ...counts, inputTokens: 6, totalTokens: 9 },
+        },
+      },
+    });
+    expect(stale).toMatchObject([
+      {
+        type: 'usage',
+        usage: { totalTokens: 10 },
+        evidence: { resetOrStale: true, total: { totalTokens: 9 } },
+      },
+    ]);
+    const inconsistent = translator.translate({
+      method: 'thread/tokenUsage/updated',
+      params: {
+        ...ids,
+        tokenUsage: { last: counts, total: { ...counts, inputTokens: 8 } },
+      },
+    });
+    expect(inconsistent).toMatchObject([
+      {
+        evidence: { resetOrStale: true },
+        usage: { totalTokens: 10 },
+      },
+    ]);
+    expect(translator.translate(terminal())).toMatchObject([
+      {
+        usage: { totalTokens: 10 },
+        evidence: { total: { totalTokens: 10 } },
+      },
+    ]);
   });
 
   it('reports malformed native usage without advancing counters', () => {
-    expect(translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: counts,
-        total: { ...counts, inputTokens: -1 } } } })).toMatchObject([{
-      type: 'error', error: { code: 'usageNotificationInvalid' },
-      diagnostic: 'invalid-payload',
-    }]);
+    expect(
+      translator.translate({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          ...ids,
+          tokenUsage: { last: counts, total: { ...counts, inputTokens: -1 } },
+        },
+      }),
+    ).toMatchObject([
+      {
+        type: 'error',
+        error: { code: 'usageNotificationInvalid' },
+        diagnostic: 'invalid-payload',
+      },
+    ]);
     expect(translator.translate(terminal())[0]).not.toHaveProperty('usage');
   });
 
   it('retains cache-write-heavy counters with a content-free ambiguity diagnostic', () => {
-    const heavy = { inputTokens: 3, cachedInputTokens: 4,
-      cacheWriteInputTokens: 8, outputTokens: 2,
-      reasoningOutputTokens: 1, totalTokens: 5 };
-    expect(translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: heavy, total: heavy } } })).toMatchObject([{
-      type: 'usage', usage: { totalTokens: 5 },
-      evidence: { accepted: true, cacheSemanticsAmbiguous: true,
-        total: { uncachedInputTokens: 0, cacheReadTokens: 4,
-          cacheCreationTokens: 8 },
-        diagnostics: ['cache-semantics-ambiguous', 'classes-inconsistent'] },
-    }]);
+    const heavy = {
+      inputTokens: 3,
+      cachedInputTokens: 4,
+      cacheWriteInputTokens: 8,
+      outputTokens: 2,
+      reasoningOutputTokens: 1,
+      totalTokens: 5,
+    };
+    expect(
+      translator.translate({
+        method: 'thread/tokenUsage/updated',
+        params: { ...ids, tokenUsage: { last: heavy, total: heavy } },
+      }),
+    ).toMatchObject([
+      {
+        type: 'usage',
+        usage: { totalTokens: 5 },
+        evidence: {
+          accepted: true,
+          cacheSemanticsAmbiguous: true,
+          total: {
+            uncachedInputTokens: 0,
+            cacheReadTokens: 4,
+            cacheCreationTokens: 8,
+          },
+          diagnostics: ['cache-semantics-ambiguous', 'classes-inconsistent'],
+        },
+      },
+    ]);
   });
 
   it('retains a last request larger than total and marks partial evidence', () => {
-    const total = { ...counts, inputTokens: 2, outputTokens: 1,
-      reasoningOutputTokens: 0, totalTokens: 3 };
-    expect(translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: counts, total } } })).toMatchObject([{
-      type: 'usage', usage: { totalTokens: 3 },
-      evidence: { accepted: true, lastExceedsTotal: true,
-        diagnostics: ['last-exceeds-total'] },
-    }]);
+    const total = {
+      ...counts,
+      inputTokens: 2,
+      outputTokens: 1,
+      reasoningOutputTokens: 0,
+      totalTokens: 3,
+    };
+    expect(
+      translator.translate({
+        method: 'thread/tokenUsage/updated',
+        params: { ...ids, tokenUsage: { last: counts, total } },
+      }),
+    ).toMatchObject([
+      {
+        type: 'usage',
+        usage: { totalTokens: 3 },
+        evidence: {
+          accepted: true,
+          lastExceedsTotal: true,
+          diagnostics: ['last-exceeds-total'],
+        },
+      },
+    ]);
   });
 
   it('emits empty turn usage and a diagnostic for stale evidence without a snapshot', () => {
-    translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { threadId: 'thread', turnId: 'previous',
-        tokenUsage: { last: counts, total: counts } } });
+    translator.translate({
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId: 'thread',
+        turnId: 'previous',
+        tokenUsage: { last: counts, total: counts },
+      },
+    });
     const lower = { ...counts, inputTokens: 6, totalTokens: 9 };
-    expect(translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: lower, total: lower } } })).toMatchObject([{
-      type: 'usage', usage: {}, evidence: { accepted: false, resetOrStale: true,
-        diagnostics: ['stale-cumulative'] },
-    }]);
+    expect(
+      translator.translate({
+        method: 'thread/tokenUsage/updated',
+        params: { ...ids, tokenUsage: { last: lower, total: lower } },
+      }),
+    ).toMatchObject([
+      {
+        type: 'usage',
+        usage: {},
+        evidence: {
+          accepted: false,
+          resetOrStale: true,
+          diagnostics: ['stale-cumulative'],
+        },
+      },
+    ]);
   });
 
   it('rebases only on explicit reset proof and accepts later epoch updates', () => {
-    translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: counts, total: counts } } });
-    const low = { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1,
-      reasoningOutputTokens: 0, totalTokens: 2 };
-    const update = (total: typeof low, counterReset?: true) => ({
-      method: 'thread/tokenUsage/updated', params: { ...ids,
-        tokenUsage: { last: total, total, counterReset } },
+    translator.translate({
+      method: 'thread/tokenUsage/updated',
+      params: { ...ids, tokenUsage: { last: counts, total: counts } },
     });
-    expect(translator.translate(update(low))).toMatchObject([{
-      usage: { totalTokens: 10 }, evidence: { accepted: false, epoch: 0,
-        diagnostics: ['stale-cumulative'] },
-    }]);
-    expect(translator.translate(update(low, true))).toMatchObject([{
-      usage: { totalTokens: 12 }, evidence: { accepted: true, epoch: 1,
-        resetOrStale: true, diagnostics: ['counter-reset'] },
-    }]);
+    const low = {
+      inputTokens: 1,
+      cachedInputTokens: 0,
+      outputTokens: 1,
+      reasoningOutputTokens: 0,
+      totalTokens: 2,
+    };
+    const update = (total: typeof low, counterReset?: true) => ({
+      method: 'thread/tokenUsage/updated',
+      params: { ...ids, tokenUsage: { last: total, total, counterReset } },
+    });
+    expect(translator.translate(update(low))).toMatchObject([
+      {
+        usage: { totalTokens: 10 },
+        evidence: {
+          accepted: false,
+          epoch: 0,
+          diagnostics: ['stale-cumulative'],
+        },
+      },
+    ]);
+    expect(translator.translate(update(low, true))).toMatchObject([
+      {
+        usage: { totalTokens: 12 },
+        evidence: {
+          accepted: true,
+          epoch: 1,
+          resetOrStale: true,
+          diagnostics: ['counter-reset'],
+        },
+      },
+    ]);
     const higher = { ...low, inputTokens: 3, outputTokens: 2, totalTokens: 5 };
-    expect(translator.translate(update(higher))).toMatchObject([{
-      usage: { totalTokens: 15 }, evidence: { accepted: true, epoch: 1,
-        resetOrStale: false },
-    }]);
+    expect(translator.translate(update(higher))).toMatchObject([
+      {
+        usage: { totalTokens: 15 },
+        evidence: { accepted: true, epoch: 1, resetOrStale: false },
+      },
+    ]);
   });
 
   it('emits late native usage with the failed terminal state', () => {
-    translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: counts, total: counts } } });
+    translator.translate({
+      method: 'thread/tokenUsage/updated',
+      params: { ...ids, tokenUsage: { last: counts, total: counts } },
+    });
     translator.translate(terminal('failed'));
-    const later = { ...counts, inputTokens: 11, outputTokens: 4,
-      totalTokens: 15 };
-    expect(translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: later, total: later } } })).toMatchObject([{
-      type: 'usage', usage: { totalTokens: 15 },
-      evidence: { accepted: true, terminalState: 'failed',
-        total: { totalTokens: 15 } },
-    }]);
+    const later = {
+      ...counts,
+      inputTokens: 11,
+      outputTokens: 4,
+      totalTokens: 15,
+    };
+    expect(
+      translator.translate({
+        method: 'thread/tokenUsage/updated',
+        params: { ...ids, tokenUsage: { last: later, total: later } },
+      }),
+    ).toMatchObject([
+      {
+        type: 'usage',
+        usage: { totalTokens: 15 },
+        evidence: {
+          accepted: true,
+          terminalState: 'failed',
+          total: { totalTokens: 15 },
+        },
+      },
+    ]);
   });
 
   it.each(['failed', 'interrupted'] as const)(
-    'retains observed evidence and usage on a %s terminal', (status) => {
-      translator.translate({ method: 'thread/tokenUsage/updated',
-        params: { ...ids, tokenUsage: { last: counts, total: counts } } });
-      expect(translator.translate(terminal(status))).toMatchObject([{
-        type: 'terminal', status, usage: { totalTokens: 10 },
-        evidence: { terminalState: status, total: { totalTokens: 10 } },
-      }]);
+    'retains observed evidence and usage on a %s terminal',
+    (status) => {
+      translator.translate({
+        method: 'thread/tokenUsage/updated',
+        params: { ...ids, tokenUsage: { last: counts, total: counts } },
+      });
+      expect(translator.translate(terminal(status))).toMatchObject([
+        {
+          type: 'terminal',
+          status,
+          usage: { totalTokens: 10 },
+          evidence: { terminalState: status, total: { totalTokens: 10 } },
+        },
+      ]);
     },
   );
 
   it('keeps compaction and child thread evidence separate from the parent', () => {
-    translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { ...ids, tokenUsage: { last: counts, total: counts } } });
-    translator.translate(itemFrame({ type: 'contextCompaction', id: 'compact' }, true));
-    const child = translator.translate({ method: 'thread/tokenUsage/updated',
-      params: { threadId: 'child', turnId: 'child-turn', parentThreadId: 'thread',
-        tokenUsage: { last: counts, total: counts } } });
-    expect(child).toMatchObject([{
-      threadId: 'child', turnId: 'child-turn',
-      evidence: { threadId: 'child', turnId: 'child-turn', parentThreadId: 'thread',
-        total: { totalTokens: 10 } },
-    }]);
-    expect(translator.translate(terminal())).toMatchObject([{
-      threadId: 'thread', evidence: { total: { totalTokens: 10 } },
-    }]);
+    translator.translate({
+      method: 'thread/tokenUsage/updated',
+      params: { ...ids, tokenUsage: { last: counts, total: counts } },
+    });
+    translator.translate(
+      itemFrame({ type: 'contextCompaction', id: 'compact' }, true),
+    );
+    const child = translator.translate({
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId: 'child',
+        turnId: 'child-turn',
+        parentThreadId: 'thread',
+        tokenUsage: { last: counts, total: counts },
+      },
+    });
+    expect(child).toMatchObject([
+      {
+        threadId: 'child',
+        turnId: 'child-turn',
+        evidence: {
+          threadId: 'child',
+          turnId: 'child-turn',
+          parentThreadId: 'thread',
+          total: { totalTokens: 10 },
+        },
+      },
+    ]);
+    expect(translator.translate(terminal())).toMatchObject([
+      {
+        threadId: 'thread',
+        evidence: { total: { totalTokens: 10 } },
+      },
+    ]);
   });
 
   it('defaults omitted cache writes to zero on the first turn', () => {
@@ -668,9 +975,9 @@ describe('CodexEventTranslator', () => {
       },
     });
     for (const absent of [null, undefined, 0])
-      expect(
-        translator.translate(update(absent))[0],
-      ).not.toHaveProperty('usage.modelContextWindow');
+      expect(translator.translate(update(absent))[0]).not.toHaveProperty(
+        'usage.modelContextWindow',
+      );
     expect(translator.translate(update(272_000))).toMatchObject([
       { type: 'usage', usage: { modelContextWindow: 272_000 } },
     ]);
@@ -742,41 +1049,64 @@ describe('CodexEventTranslator', () => {
 
   it('maps a native usage-limit turn error with a validated reset in epoch seconds', () => {
     const resetsAt = Date.UTC(2030, 0, 1, 12);
-    expect(translator.translate({
-      method: 'account/rateLimits/updated',
-      params: { rateLimits: {
-        rateLimitReachedType: 'rate_limit_reached',
-        primary: { usedPercent: 100, resetsAt: resetsAt / 1_000 },
-      } },
-    })).toEqual([]);
-    const events = translator.translate(terminal('failed', {
-      error: {
-        message: 'account-id=private credential=private',
-        codexErrorInfo: 'usageLimitExceeded',
+    expect(
+      translator.translate({
+        method: 'account/rateLimits/updated',
+        params: {
+          rateLimits: {
+            rateLimitReachedType: 'rate_limit_reached',
+            primary: { usedPercent: 100, resetsAt: resetsAt / 1_000 },
+          },
+        },
+      }),
+    ).toEqual([]);
+    const events = translator.translate(
+      terminal('failed', {
+        error: {
+          message: 'account-id=private credential=private',
+          codexErrorInfo: 'usageLimitExceeded',
+        },
+      }),
+    );
+    expect(events).toMatchObject([
+      {
+        type: 'terminal',
+        status: 'failed',
+        error: {
+          code: 'turnError',
+          limitReached: {
+            reachedType: 'rate_limit_reached',
+            resetsAt,
+          },
+        },
       },
-    }));
-    expect(events).toMatchObject([{
-      type: 'terminal', status: 'failed',
-      error: { code: 'turnError', limitReached: {
-        reachedType: 'rate_limit_reached', resetsAt,
-      } },
-    }]);
-    const instant = events[0].type === 'terminal'
-      ? events[0].error?.limitReached?.resetsAt
-      : undefined;
+    ]);
+    const instant =
+      events[0].type === 'terminal'
+        ? events[0].error?.limitReached?.resetsAt
+        : undefined;
     expect(new Date(instant ?? 0).getUTCFullYear()).toBe(2030);
     expect(JSON.stringify(events)).not.toContain('private');
   });
 
   it('maps a usage-limit cause without inventing a reset and keeps other errors generic', () => {
-    expect(translator.translate(terminal('failed', {
-      error: { message: 'private', codexErrorInfo: 'usageLimitExceeded' },
-    }))).toMatchObject([{
-      type: 'terminal', error: { limitReached: { reachedType: 'usage_limit_exceeded' } },
-    }]);
-    const other = new CodexEventTranslator('context', 1).translate(terminal('failed', {
-      error: { message: 'private', codexErrorInfo: 'rateLimitExceeded' },
-    }));
+    expect(
+      translator.translate(
+        terminal('failed', {
+          error: { message: 'private', codexErrorInfo: 'usageLimitExceeded' },
+        }),
+      ),
+    ).toMatchObject([
+      {
+        type: 'terminal',
+        error: { limitReached: { reachedType: 'usage_limit_exceeded' } },
+      },
+    ]);
+    const other = new CodexEventTranslator('context', 1).translate(
+      terminal('failed', {
+        error: { message: 'private', codexErrorInfo: 'rateLimitExceeded' },
+      }),
+    );
     expect(other[0]).not.toHaveProperty('error.limitReached');
   });
 
@@ -916,24 +1246,57 @@ describe('CodexEventTranslator', () => {
 
   it('carries native spawn metadata and completes a finished wait', () => {
     const spawn = {
-      type: 'collabAgentToolCall', id: 'spawn-1', senderThreadId: 'thread',
-      receiverThreadIds: ['child'], status: 'inProgress', tool: 'spawnAgent',
-      agentsStates: {}, prompt: 'Inspect parser\nReport findings', model: 'native-model',
+      type: 'collabAgentToolCall',
+      id: 'spawn-1',
+      senderThreadId: 'thread',
+      receiverThreadIds: ['child'],
+      status: 'inProgress',
+      tool: 'spawnAgent',
+      agentsStates: {},
+      prompt: 'Inspect parser\nReport findings',
+      model: 'native-model',
     };
-    expect(translator.translate(itemFrame(spawn))).toMatchObject([{
-      type: 'toolStarted', toolId: 'spawn-1', toolName: 'spawnAgent',
-      agentThreadIds: ['child'],
-      input: { subagent_type: 'codex', description: 'Inspect parser', prompt: 'Inspect parser\nReport findings' },
-    }]);
-    expect(translator.translate(itemFrame({ ...spawn, status: 'completed' }, true))).toMatchObject([{
-      type: 'toolCompleted', toolId: 'spawn-1', agentThreadIds: ['child'], status: 'completed',
-    }]);
+    expect(translator.translate(itemFrame(spawn))).toMatchObject([
+      {
+        type: 'toolStarted',
+        toolId: 'spawn-1',
+        toolName: 'spawnAgent',
+        agentThreadIds: ['child'],
+        input: {
+          subagent_type: 'codex',
+          description: 'Inspect parser',
+          prompt: 'Inspect parser\nReport findings',
+        },
+      },
+    ]);
+    expect(
+      translator.translate(itemFrame({ ...spawn, status: 'completed' }, true)),
+    ).toMatchObject([
+      {
+        type: 'toolCompleted',
+        toolId: 'spawn-1',
+        agentThreadIds: ['child'],
+        status: 'completed',
+      },
+    ]);
     const wait = { ...spawn, id: 'wait-1', tool: 'wait' };
-    expect(translator.translate(itemFrame(wait))).toMatchObject([{ type: 'toolStarted', toolId: 'wait-1' }]);
-    expect(translator.translate(itemFrame({ ...wait, status: 'completed' }, true)))
-      .toMatchObject([{ type: 'toolCompleted', toolId: 'wait-1', status: 'completed' }]);
-    expect(translator.translate(itemFrame({ ...spawn, receiverThreadIds: [], agentsStates: { child: { status: 'running' } } })))
-      .toMatchObject([{ type: 'toolStarted', agentThreadIds: ['child'] }]);
+    expect(translator.translate(itemFrame(wait))).toMatchObject([
+      { type: 'toolStarted', toolId: 'wait-1' },
+    ]);
+    expect(
+      translator.translate(itemFrame({ ...wait, status: 'completed' }, true)),
+    ).toMatchObject([
+      { type: 'toolCompleted', toolId: 'wait-1', status: 'completed' },
+    ]);
+    expect(
+      translator.translate(
+        itemFrame({
+          ...spawn,
+          receiverThreadIds: [],
+          agentsStates: { child: { status: 'running' } },
+        }),
+      ),
+    ).toMatchObject([{ type: 'toolStarted', agentThreadIds: ['child'] }]);
   });
 
   it('passes MCP failure result content with the error text and drops _meta', () => {
@@ -1094,9 +1457,19 @@ describe('CodexEventTranslator', () => {
   });
 
   it('ignores an unknown optional item enum and still emits the known item', () => {
-    expect(translator.translate(itemFrame({
-      type: 'agentMessage', id: 'future-phase', text: 'Done', phase: 'futurePhase',
-    }, true))).toMatchObject([
+    expect(
+      translator.translate(
+        itemFrame(
+          {
+            type: 'agentMessage',
+            id: 'future-phase',
+            text: 'Done',
+            phase: 'futurePhase',
+          },
+          true,
+        ),
+      ),
+    ).toMatchObject([
       { type: 'textFinal', itemId: 'future-phase', text: 'Done' },
     ]);
   });
@@ -1299,3 +1672,59 @@ describe.each(['6h', '6i', '6j'])(
     });
   },
 );
+
+describe('desktop control redaction', () => {
+  it('redacts mcpToolCall desktop secret tools using server/tool native slash spelling and fixed completion results', () => {
+    const sentinel = 'SECRET42';
+    const translator = new CodexEventTranslator('ctx-desk', 1);
+    const started = translator.translate({
+      method: 'item/started',
+      params: {
+        threadId: 't1',
+        turnId: 'turn1',
+        startedAtMs: 1,
+        item: {
+          type: 'mcpToolCall',
+          id: 'mcp-desk-1',
+          server: 'ptah',
+          tool: 'ptah_desktop_type_text',
+          status: 'inProgress',
+          arguments: { text: sentinel },
+        },
+      },
+    });
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({
+      type: 'toolStarted',
+      toolName: 'ptah/ptah_desktop_type_text',
+      input: { text: '[redacted]' },
+    });
+    expect(JSON.stringify(started)).not.toContain(sentinel);
+
+    const completed = translator.translate({
+      method: 'item/completed',
+      params: {
+        threadId: 't1',
+        turnId: 'turn1',
+        completedAtMs: 2,
+        item: {
+          type: 'mcpToolCall',
+          id: 'mcp-desk-1',
+          server: 'ptah',
+          tool: 'ptah_desktop_type_text',
+          status: 'failed',
+          arguments: { text: sentinel },
+          result: { content: [{ type: 'text', text: sentinel }] },
+          error: { message: `failed ${sentinel}` },
+        },
+      },
+    });
+    expect(JSON.stringify(completed)).not.toContain(sentinel);
+    expect(completed[0]).toMatchObject({
+      type: 'toolCompleted',
+      status: 'failed',
+      errorText: 'Desktop control tool failed',
+    });
+    translator.dispose();
+  });
+});

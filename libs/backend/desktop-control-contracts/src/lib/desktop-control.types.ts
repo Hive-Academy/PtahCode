@@ -25,7 +25,7 @@ export interface PhysicalRect extends PhysicalSize {
 }
 
 export interface MonitorInfo {
-  /** Issued by the host: `m0`, `m1`, ... by position in the current monitor list. Never a platform id. */
+  /** Issued by the host: `'m'` followed by 8 lowercase hex digits of a 32-bit FNV-1a hash of the backend monitor id, stable while the list changes. Never a platform id. */
   readonly id: string;
   readonly isPrimary: boolean;
   readonly bounds: LogicalRect;
