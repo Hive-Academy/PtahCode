@@ -11,14 +11,22 @@
     <ng-content select="[laneFacts]" />
     @if (systemRow(); as system) {
       <dt>
-        <lucide-angular [img]="icons.provider" class="lane-detail-icon" aria-hidden="true" />
+        <lucide-angular
+          [img]="icons.provider"
+          class="lane-detail-icon"
+          aria-hidden="true"
+        />
         Provider
       </dt>
       <dd>{{ system.provider ?? 'CLI default' }}</dd>
       @if (system.cli === 'claude' && system.installed) {
         @if (accountCell.visible()) {
           <dt>
-            <lucide-angular [img]="icons.account" class="lane-detail-icon" aria-hidden="true" />
+            <lucide-angular
+              [img]="icons.account"
+              class="lane-detail-icon"
+              aria-hidden="true"
+            />
             Account
           </dt>
         }
@@ -28,7 +36,11 @@
       }
       @if (system.codexStatusLine) {
         <dt>
-          <lucide-angular [img]="icons.executable" class="lane-detail-icon" aria-hidden="true" />
+          <lucide-angular
+            [img]="icons.executable"
+            class="lane-detail-icon"
+            aria-hidden="true"
+          />
           Executable
         </dt>
         <dd class="lane-detail-mono" [title]="system.codexStatusLine">
@@ -36,7 +48,11 @@
         </dd>
       }
       <dt>
-        <lucide-angular [img]="icons.native" class="lane-detail-icon" aria-hidden="true" />
+        <lucide-angular
+          [img]="icons.native"
+          class="lane-detail-icon"
+          aria-hidden="true"
+        />
         Native behavior
       </dt>
       <dd class="lane-detail-native">
@@ -56,7 +72,7 @@
             variant="link"
             size="xs"
             noPadding
-            class="compact:!min-h-11"
+            class="compact:!min-h-11 compact:!min-w-11"
             data-testid="lane-detail-native-more"
             [attr.aria-expanded]="nativeExpanded()"
             [attr.aria-controls]="'lane-native-' + row().id"
@@ -72,13 +88,21 @@
         as keyStatus
       ) {
         <dt>
-          <lucide-angular [img]="icons.key" class="lane-detail-icon" aria-hidden="true" />
+          <lucide-angular
+            [img]="icons.key"
+            class="lane-detail-icon"
+            aria-hidden="true"
+          />
           Key status
         </dt>
         <dd data-testid="cli-matrix-key-status">{{ keyStatus.label }}</dd>
       }
       <dt>
-        <lucide-angular [img]="icons.tiers" class="lane-detail-icon" aria-hidden="true" />
+        <lucide-angular
+          [img]="icons.tiers"
+          class="lane-detail-icon"
+          aria-hidden="true"
+        />
         Tier models
       </dt>
       <dd class="lane-detail-tiers">
@@ -98,10 +122,17 @@
     }
   </ptah-description-list>
   <div ptahDetailChips class="lane-detail-capabilities">
-    <dl data-testid="cli-capability-summary" [attr.aria-label]="row().name + ' capabilities'">
+    <dl
+      data-testid="cli-capability-summary"
+      [attr.aria-label]="row().name + ' capabilities'"
+    >
       @for (fact of capabilityFacts(); track fact.key) {
         <dt [attr.data-capability]="fact.key">
-          <lucide-angular [img]="fact.icon" class="lane-detail-icon" aria-hidden="true" />
+          <lucide-angular
+            [img]="fact.icon"
+            class="lane-detail-icon"
+            aria-hidden="true"
+          />
           {{ fact.label }}
         </dt>
         <dd>{{ fact.value }}</dd>
@@ -121,9 +152,14 @@
     />
   </ptah-disclosure>
   <ng-content />
-  <div ptahDetailActions class="lane-detail-footer" data-testid="lane-detail-footer">
+  <div
+    ptahDetailActions
+    class="lane-detail-footer"
+    data-testid="lane-detail-footer"
+  >
     <span class="test-action">
       <button
+        class="compact:!min-h-11 compact:!min-w-11"
         type="button"
         ptahButton
         variant="outline"
@@ -131,7 +167,11 @@
         [disabled]="busy() || testing() || systemRow()?.installed === false"
         (click)="test.emit()"
       >
-        <lucide-angular [img]="icons.test" class="lane-detail-icon" aria-hidden="true" />
+        <lucide-angular
+          [img]="icons.test"
+          class="lane-detail-icon"
+          aria-hidden="true"
+        />
         Test
       </button>
       <span
@@ -143,7 +183,10 @@
     </span>
     <div class="quiet-actions" [class.system-actions]="systemRow() !== null">
       @if (systemRow(); as system) {
-        @if (system.credentialAction) {
+        @if (
+          system.credentialAction &&
+          vscode.isAvailableRemotely('agent:openCliSignIn')
+        ) {
           <ptah-native-popover
             [isOpen]="isOpen('credentials')"
             [keepInViewport]="true"
@@ -154,6 +197,7 @@
             (closed)="popoverClosed.emit()"
           >
             <button
+              class="compact:!min-h-11 compact:!min-w-11"
               trigger
               type="button"
               ptahButton
@@ -163,7 +207,11 @@
               [attr.aria-expanded]="isOpen('credentials')"
               (click)="kindToggled.emit('credentials')"
             >
-              <lucide-angular [img]="icons.key" class="lane-detail-icon" aria-hidden="true" />
+              <lucide-angular
+                [img]="icons.key"
+                class="lane-detail-icon"
+                aria-hidden="true"
+              />
               Credentials
             </button>
             @if (isOpen('credentials')) {
@@ -171,13 +219,17 @@
                 @if (system.cli === 'codex-api') {
                   <ptah-codex-api-key-block class="block w-80 max-w-full" />
                 } @else {
-                  <ptah-cursor-credential-popover (closed)="popoverClosed.emit()" />
+                  <ptah-cursor-credential-popover
+                    (closed)="popoverClosed.emit()"
+                  />
                 }
               </ng-container>
             }
           </ptah-native-popover>
         }
-        @if (!system.installed) {
+        @if (
+          !system.installed && vscode.isAvailableRemotely('agent:installCli')
+        ) {
           <ptah-native-popover
             [isOpen]="isOpen('install')"
             [keepInViewport]="true"
@@ -187,6 +239,7 @@
             (closed)="popoverClosed.emit()"
           >
             <button
+              class="compact:!min-h-11 compact:!min-w-11"
               trigger
               type="button"
               ptahButton
@@ -196,7 +249,11 @@
               [attr.aria-expanded]="isOpen('install')"
               (click)="kindToggled.emit('install')"
             >
-              <lucide-angular [img]="icons.install" class="lane-detail-icon" aria-hidden="true" />
+              <lucide-angular
+                [img]="icons.install"
+                class="lane-detail-icon"
+                aria-hidden="true"
+              />
               Install guide
             </button>
             @if (isOpen('install')) {
@@ -212,28 +269,42 @@
             }
           </ptah-native-popover>
         }
-        @if (!system.credentialAction && (system.cli === 'codex' || system.cli === 'codex-api')) {
+        @if (
+          !system.credentialAction &&
+          (system.cli === 'codex' || system.cli === 'codex-api')
+        ) {
           <button
+            class="compact:!min-h-11 compact:!min-w-11"
             type="button"
             ptahButton
             variant="outline"
             size="sm"
             (click)="codexSettings.emit()"
           >
-            <lucide-angular [img]="icons.codex" class="lane-detail-icon" aria-hidden="true" />
+            <lucide-angular
+              [img]="icons.codex"
+              class="lane-detail-icon"
+              aria-hidden="true"
+            />
             Codex settings
           </button>
         }
       } @else if (instanceRow(); as instance) {
         <button
+          class="compact:!min-h-11 compact:!min-w-11"
           type="button"
           ptahButton
           variant="outline"
           size="sm"
+          [disabled]="!vscode.isAvailableRemotely('ptahCli:update')"
           [attr.data-testid]="'cli-matrix-tiers-' + instance.id"
           (click)="tiers.emit(instance)"
         >
-          <lucide-angular [img]="icons.tiers" class="lane-detail-icon" aria-hidden="true" />
+          <lucide-angular
+            [img]="icons.tiers"
+            class="lane-detail-icon"
+            aria-hidden="true"
+          />
           Edit tiers
         </button>
       }

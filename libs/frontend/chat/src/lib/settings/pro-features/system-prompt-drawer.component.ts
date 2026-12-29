@@ -24,6 +24,7 @@ import {
 } from 'lucide-angular';
 import {
   ClaudeRpcService,
+  VSCodeService,
   WorkspaceScopeService,
   WALL_CLOCK_COARSE_MS,
   injectWallClock,
@@ -37,6 +38,7 @@ import {
   PtahAlertComponent,
 } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 
 const PROMPT_STATUS_LOAD_FAILED = 'Could not load the system prompt status.';
 const PROMPT_REGENERATE_FAILED = 'Could not regenerate the system prompt.';
@@ -85,6 +87,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
     PtahButtonDirective,
     PtahInlineConfirmComponent,
     PtahAlertComponent,
+    DesktopOnlyNoticeComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -194,7 +197,9 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
           </p>
         } @else if (hasGeneratedPrompt()) {
           <!-- Metadata (A14) -->
-          <div class="rounded border border-base-300 bg-base-200/40 p-[var(--ptah-space-3)]">
+          <div
+            class="rounded border border-base-300 bg-base-200/40 p-[var(--ptah-space-3)]"
+          >
             @if (generatedAt(); as ts) {
               <div
                 class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content-muted"
@@ -303,6 +308,12 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
               }
             }
           </div>
+          @if (!canDownload()) {
+            <ptah-desktop-only-notice
+              text="Download this prompt in the desktop app."
+              data-testid="system-prompt-desktop-only"
+            />
+          }
         } @else if (status() !== null && !statusLoadFailed()) {
           <!-- Empty state guidance (A18): only a successful read can say there is no prompt -->
           <div class="text-center" data-testid="system-prompt-empty-state">
@@ -355,32 +366,34 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
                 <span>Regenerate</span>
               }
             </button>
-            <button
-              type="button"
-              ptahButton
-              variant="ghost"
-              size="xs"
-              [busy]="isRegenerating() || isDownloading()"
-              [disabled]="!hasGeneratedPrompt()"
-              (click)="downloadEnhancedPrompt()"
-              aria-label="Download Enhanced Prompt"
-              data-testid="system-prompt-download-button"
-            >
-              @if (isDownloading()) {
-                <span
-                  class="loading loading-spinner loading-xs"
-                  aria-hidden="true"
-                ></span>
-                <span>Downloading…</span>
-              } @else {
-                <lucide-angular
-                  [img]="DownloadIcon"
-                  class="w-3 h-3"
-                  aria-hidden="true"
-                />
-                <span>Download</span>
-              }
-            </button>
+            @if (canDownload()) {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                [busy]="isRegenerating() || isDownloading()"
+                [disabled]="!hasGeneratedPrompt()"
+                (click)="downloadEnhancedPrompt()"
+                aria-label="Download Enhanced Prompt"
+                data-testid="system-prompt-download-button"
+              >
+                @if (isDownloading()) {
+                  <span
+                    class="loading loading-spinner loading-xs"
+                    aria-hidden="true"
+                  ></span>
+                  <span>Downloading…</span>
+                } @else {
+                  <lucide-angular
+                    [img]="DownloadIcon"
+                    class="w-3 h-3"
+                    aria-hidden="true"
+                  />
+                  <span>Download</span>
+                }
+              </button>
+            }
           </div>
 
           <button
@@ -400,6 +413,11 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
 export class SystemPromptDrawerComponent {
   private readonly rpcService = inject(ClaudeRpcService);
   private readonly workspaceScope = inject(WorkspaceScopeService);
+  private readonly vscode = inject(VSCodeService);
+  /** The download opens a save dialog on the host, so a remote client has no button for it. */
+  protected readonly canDownload = computed(() =>
+    this.vscode.isAvailableRemotely('enhancedPrompts:download'),
+  );
   /** The real workspace root; `'.'` only where the host tracks none (VS Code). */
   private workspacePath(): string {
     return this.workspaceScope.activeWorkspacePath() ?? '.';
@@ -431,7 +449,9 @@ export class SystemPromptDrawerComponent {
   } | null>(null);
   readonly status = computed(() => {
     const observed = this.scopedStatus();
-    return observed?.workspacePath === this.workspacePath() ? observed.status : null;
+    return observed?.workspacePath === this.workspacePath()
+      ? observed.status
+      : null;
   });
   readonly isLoading = signal(false);
   readonly error = signal<string | null>(null);
@@ -531,7 +551,9 @@ export class SystemPromptDrawerComponent {
     });
   }
 
-  async refreshObservedStatus(workspacePath = this.workspacePath()): Promise<void> {
+  async refreshObservedStatus(
+    workspacePath = this.workspacePath(),
+  ): Promise<void> {
     if (await this.loadStatus(false, workspacePath)) {
       this.statusObserved.emit(workspacePath);
     }
@@ -547,12 +569,15 @@ export class SystemPromptDrawerComponent {
     this.error.set(null);
     let status: EnhancedPromptsGetStatusResponse | null = null;
     try {
-      const result = await this.rpcService.call('enhancedPrompts:getStatus', { workspacePath });
+      const result = await this.rpcService.call('enhancedPrompts:getStatus', {
+        workspacePath,
+      });
       if (result.isSuccess() && !result.data.error) status = result.data;
     } catch {
       // The drawer offers Retry for a failed status read.
     }
-    if (readId !== this.statusReadId || workspacePath !== this.workspacePath()) return false;
+    if (readId !== this.statusReadId || workspacePath !== this.workspacePath())
+      return false;
     this.isLoading.set(false);
     this.statusLoadFailed.set(status === null);
     if (status === null) {
@@ -596,7 +621,10 @@ export class SystemPromptDrawerComponent {
     } finally {
       this.isRegenerating.set(false);
     }
-    if (workspacePath === this.workspacePath() && (await this.loadStatus(false, workspacePath))) {
+    if (
+      workspacePath === this.workspacePath() &&
+      (await this.loadStatus(false, workspacePath))
+    ) {
       this.resolveRegeneration(workspacePath, generatedBefore);
     }
   }
@@ -610,8 +638,15 @@ export class SystemPromptDrawerComponent {
     this.resolveRegeneration(workspacePath, generatedBefore);
   }
 
-  private resolveRegeneration(workspacePath: string, generatedBefore: string | null): void {
-    if (workspacePath !== this.workspacePath() || this.regenerationStartedAt() !== null) return;
+  private resolveRegeneration(
+    workspacePath: string,
+    generatedBefore: string | null,
+  ): void {
+    if (
+      workspacePath !== this.workspacePath() ||
+      this.regenerationStartedAt() !== null
+    )
+      return;
     const current = this.status()?.generatedAt ?? null;
     if (current !== null && current !== generatedBefore) {
       this.resetPromptPreview();
@@ -628,7 +663,7 @@ export class SystemPromptDrawerComponent {
    * F2: User cancellation in the host save dialog (`DOWNLOAD_CANCELLED_BY_USER`) surfaces no alert.
    */
   async downloadEnhancedPrompt(): Promise<void> {
-    if (this.isDownloading()) return;
+    if (this.isDownloading() || !this.canDownload()) return;
     this.isDownloading.set(true);
     try {
       const result = await this.rpcService.call('enhancedPrompts:download', {
@@ -665,7 +700,8 @@ export class SystemPromptDrawerComponent {
       const generation = this.workspaceScope.generation();
       const readId = ++this.contentReadId;
       const isCurrent = () =>
-        readId === this.contentReadId && generation === this.workspaceScope.generation();
+        readId === this.contentReadId &&
+        generation === this.workspaceScope.generation();
       this.isLoadingContent.set(true);
       try {
         const result = await this.rpcService.call(
