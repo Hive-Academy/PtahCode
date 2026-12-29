@@ -1,8 +1,16 @@
-import type { FirstCallSections, SessionUsageSink } from '@ptah-extension/platform-core';
-import { SDK_SYNTHETIC_MODEL, type SDKMessage } from '../../types/sdk-types/claude-sdk.types';
+import type {
+  FirstCallSections,
+  SessionUsageSink,
+} from '@ptah-extension/platform-core';
+import {
+  SDK_SYNTHETIC_MODEL,
+  type SDKMessage,
+} from '../../types/sdk-types/claude-sdk.types';
 import { isSubagentMessage } from './root-quiet';
 
-export type SectionLengths = { -readonly [K in keyof FirstCallSections]: number | null };
+export type SectionLengths = {
+  -readonly [K in keyof FirstCallSections]: number | null;
+};
 
 export function emptySections(): SectionLengths {
   return {
@@ -25,7 +33,9 @@ export function emptySections(): SectionLengths {
 }
 
 function counter(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
 }
 
 /** One instance per launch. No cross-query state or session identifiers. */
@@ -38,11 +48,22 @@ export class FirstCallMetricsTap {
 
   observe(message: SDKMessage, sections?: FirstCallSections): void {
     const sink = this.sink;
-    if (!sink || !sections || message.type !== 'assistant' || isSubagentMessage(message)) return;
-    if (message.error || !message.message || message.message.model === SDK_SYNTHETIC_MODEL ||
-        ('isReplay' in message && message.isReplay) ||
-        ('isSynthetic' in message && message.isSynthetic) ||
-        ('isApiErrorMessage' in message && message.isApiErrorMessage)) return;
+    if (
+      !sink ||
+      !sections ||
+      message.type !== 'assistant' ||
+      isSubagentMessage(message)
+    )
+      return;
+    if (
+      message.error ||
+      !message.message ||
+      message.message.model === SDK_SYNTHETIC_MODEL ||
+      ('isReplay' in message && message.isReplay) ||
+      ('isSynthetic' in message && message.isSynthetic) ||
+      ('isApiErrorMessage' in message && message.isApiErrorMessage)
+    )
+      return;
 
     this.release();
     try {
@@ -54,10 +75,12 @@ export class FirstCallMetricsTap {
       const sample = Object.freeze({
         ...lengths,
         input_tokens: counter(usage?.input_tokens),
-        cache_creation_input_tokens: counter(usage?.cache_creation_input_tokens),
+        cache_creation_input_tokens: counter(
+          usage?.cache_creation_input_tokens,
+        ),
         cache_read_input_tokens: counter(usage?.cache_read_input_tokens),
       });
-      // degradation-audit: optional-capability — local first-call metrics are best effort; by the privacy rule a write failure must not reach logs or Sentry.
+      // degradation-audit: optional-capability — local first-call metrics are best effort; by the privacy rule a write failure must not reach the logs.
       void sink.recordFirstCall?.(sample).catch(() => undefined);
     } catch {
       // A synchronous writer failure must also stay out of the stream error path.

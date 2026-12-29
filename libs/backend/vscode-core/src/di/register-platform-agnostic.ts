@@ -18,7 +18,7 @@ import { MessageValidatorService } from '../validation/message-validator.service
 import { SubagentRegistryService } from '../services/subagent-registry.service';
 import { AuthSecretsService } from '../services/auth-secrets.service';
 import { SentryService } from '../services/sentry.service';
-import { SentryTracerAdapter } from '../services/sentry-tracer.adapter';
+import { NoopTracer } from '../services/noop-tracer';
 import { NullSessionAttachmentGuard } from '../services/null-session-attachment-guard';
 import { NullBootReadinessProvider } from '../services/null-boot-readiness';
 import { EventLoopMonitor } from '../diagnostics/event-loop-monitor';
@@ -30,9 +30,10 @@ import { configureGitProcessGate } from '../utils/exec-git';
 
 export interface PlatformAgnosticRegistrationOptions {
   /**
-   * When true, AuthSecretsService, SentryService and the Sentry-backed tracer
-   * are registered. Callers that have custom shims for these (e.g., test
-   * harnesses) can pass false and register their own. Default: true.
+   * When true, AuthSecretsService, the local SentryService and the
+   * passthrough tracer (`NoopTracer`) are registered. Callers that have
+   * custom shims for these (e.g., test harnesses) can pass false and register
+   * their own. Default: true.
    */
   includeAuthAndTelemetry?: boolean;
 }
@@ -142,9 +143,11 @@ export function registerVsCodeCorePlatformAgnostic(
   }
 
   if (includeAuthAndTelemetry) {
+    // Kept registered: some services resolve TOKENS.SENTRY_SERVICE at
+    // runtime. The class is local and inert; errors stay in the local log.
     container.registerSingleton(TOKENS.SENTRY_SERVICE, SentryService);
     if (!container.isRegistered(PLATFORM_TOKENS.TRACER)) {
-      container.registerSingleton(PLATFORM_TOKENS.TRACER, SentryTracerAdapter);
+      container.registerSingleton(PLATFORM_TOKENS.TRACER, NoopTracer);
     }
     container.registerSingleton(
       TOKENS.AUTH_SECRETS_SERVICE,
@@ -163,11 +166,7 @@ export function registerVsCodeCorePlatformAgnostic(
       'BACKGROUND_WORK_GOVERNOR',
       'DEGRADATION_REPORTER',
       ...(includeAuthAndTelemetry
-        ? [
-            'SENTRY_SERVICE',
-            'PLATFORM_TOKENS.TRACER',
-            'AUTH_SECRETS_SERVICE',
-          ]
+        ? ['SENTRY_SERVICE', 'PLATFORM_TOKENS.TRACER', 'AUTH_SECRETS_SERVICE']
         : []),
     ],
   });

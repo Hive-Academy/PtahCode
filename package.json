@@ -99,7 +99,6 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@parcel/watcher": "2.6.0",
     "@pierre/diffs": "1.5.1",
-    "@sentry/node": "^10.75.0",
     "@slack/bolt": "5.1.0",
     "@tavily/core": "^0.7.2",
     "@vscode/tree-sitter-wasm": "^0.3.0",
