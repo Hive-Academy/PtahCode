@@ -87,6 +87,25 @@ test('lock: flags top-level, nested and exporter entries in package-lock.json', 
   assert.deepEqual(findViolations('other-lock.json', lock), []);
 });
 
+test('lock: flags legacy reporting packages, not names that only start with them', () => {
+  const lock = [
+    '{',
+    '  "packages": {',
+    `    "node_modules/${RAVEN}": {`,
+    `    "node_modules/a/node_modules/${RAVEN}-js": {`,
+    `    "node_modules/${RAVEN}ous": {`,
+    `    "node_modules/${RAVEN}-js-extra": {`,
+    '  }',
+    '}',
+  ].join('\n');
+  const hits = findViolations('package-lock.json', lock);
+  assert.deepEqual(rules(hits), ['lock', 'lock']);
+  assert.deepEqual(
+    hits.map((h) => h.line),
+    [3, 4],
+  );
+});
+
 test('import: flags import, require, dynamic import and jest mocks anywhere', () => {
   const lines = [
     `import * as X from ${Q}${SCOPE}node${Q};`,

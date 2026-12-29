@@ -46,7 +46,7 @@ const IMPORT_PATTERNS = [
   ),
 ];
 const LOCK_ENTRY = new RegExp(
-  `"(?:[^"]*/)?node_modules/(?:${esc(SCOPE)}|${esc(EXPORTER_PREFIX)})[^"]*"\\s*:`,
+  `"(?:[^"]*/)?node_modules/(?:${esc(SCOPE)}[^"]*|${esc(EXPORTER_PREFIX)}[^"]*|(?:${LEGACY.map(esc).join('|')})(?:/[^"]*)?)"\\s*:`,
 );
 const TEXT_PATTERNS = [
   { re: new RegExp(esc(DSN_DEFINE)), reason: 'build-time DSN define' },
