@@ -3277,6 +3277,149 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
   });
 
+  it('delivers failed -> clear -> completed Codex turns as two separate settled turns', async () => {
+    const h = makeHarness();
+    h.notifier.signalSessionChild.mockImplementation(
+      async (subject: unknown, settle: unknown) =>
+        ({
+          delivered: true,
+          parentSessionId: PARENT,
+          envelope: buildSessionChildCompletionEnvelope(
+            subject as SessionChildCompletionSubject,
+            settle as SessionChildSettle,
+            [],
+          ),
+        }) as SessionChildCompletionDelivery,
+    );
+    const child = await h.startChild();
+    const turnState = new SessionTurnStateRegistry();
+    h.idResolved.notifyAll({
+      tabId: child.childSessionId,
+      realSessionId: CHILD_SDK,
+      timestamp: 1,
+    });
+
+    const rev1 = turnState.openTurn(CHILD_SDK);
+    turnState.recordFailure(CHILD_SDK, {
+      error: 'unknown',
+      terminalReason: null,
+    });
+    turnState.settleTurn(CHILD_SDK);
+    h.adapterEvents.emitTurnFailed({
+      sessionId: CHILD_SDK,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: 'boom',
+      terminalReason: null,
+      turnRevision: rev1,
+      source: 'result',
+      timestamp: 10,
+    });
+    await flush();
+    turnState.clear(CHILD_SDK);
+
+    const rev2 = turnState.openTurn(CHILD_SDK);
+    turnState.settleTurn(CHILD_SDK, 'completed');
+    h.turnEnded(CHILD_SDK, {
+      lastAssistantMessage: 'recovered',
+      terminalReason: 'completed',
+      turnRevision: rev2,
+      timestamp: 20,
+    });
+    await flush();
+
+    expect(rev2).toBeGreaterThan(rev1);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(2);
+    expect(h.notifier.signalSessionChild.mock.calls[0][1]).toMatchObject({
+      turn: 1,
+      status: 'failed',
+    });
+    expect(h.notifier.signalSessionChild.mock.calls[1][1]).toMatchObject({
+      turn: 2,
+      status: 'completed',
+    });
+    expect(h.notifier.signalSessionChild.mock.calls[1][1]).not.toHaveProperty(
+      'correction',
+    );
+    expect(h.registry.get(child.childSessionId)).toMatchObject({
+      turnsSettled: 2,
+      lastRecap: 'recovered',
+      lastCompletion: { turn: 2, verdict: 'unverified' },
+    });
+  });
+
+  it('delivers completed -> clear -> failed Codex turns as two separate settled turns without correction', async () => {
+    const h = makeHarness();
+    h.notifier.signalSessionChild.mockImplementation(
+      async (subject: unknown, settle: unknown) =>
+        ({
+          delivered: true,
+          parentSessionId: PARENT,
+          envelope: buildSessionChildCompletionEnvelope(
+            subject as SessionChildCompletionSubject,
+            settle as SessionChildSettle,
+            [],
+          ),
+        }) as SessionChildCompletionDelivery,
+    );
+    const child = await h.startChild();
+    const turnState = new SessionTurnStateRegistry();
+    h.idResolved.notifyAll({
+      tabId: child.childSessionId,
+      realSessionId: CHILD_SDK,
+      timestamp: 1,
+    });
+
+    const rev1 = turnState.openTurn(CHILD_SDK);
+    turnState.settleTurn(CHILD_SDK, 'completed');
+    h.turnEnded(CHILD_SDK, {
+      lastAssistantMessage: 'first ok',
+      terminalReason: 'completed',
+      turnRevision: rev1,
+      timestamp: 10,
+    });
+    await flush();
+    turnState.clear(CHILD_SDK);
+
+    const rev2 = turnState.openTurn(CHILD_SDK);
+    turnState.recordFailure(CHILD_SDK, {
+      error: 'unknown',
+      terminalReason: null,
+    });
+    turnState.settleTurn(CHILD_SDK);
+    h.adapterEvents.emitTurnFailed({
+      sessionId: CHILD_SDK,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: 'boom',
+      terminalReason: null,
+      turnRevision: rev2,
+      source: 'result',
+      timestamp: 20,
+    });
+    await flush();
+
+    expect(rev2).toBeGreaterThan(rev1);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(2);
+    expect(h.notifier.signalSessionChild.mock.calls[0][1]).toMatchObject({
+      turn: 1,
+      status: 'completed',
+    });
+    expect(h.notifier.signalSessionChild.mock.calls[1][1]).toMatchObject({
+      turn: 2,
+      status: 'failed',
+    });
+    expect(h.notifier.signalSessionChild.mock.calls[1][1]).not.toHaveProperty(
+      'correction',
+    );
+    expect(h.registry.get(child.childSessionId)).toMatchObject({
+      turnsSettled: 2,
+      lastCompletion: { turn: 2, verdict: 'failed' },
+    });
+  });
+
   it('dedupes a repeated event timestamp', async () => {
     const h = makeHarness();
     const child = await h.startChild();

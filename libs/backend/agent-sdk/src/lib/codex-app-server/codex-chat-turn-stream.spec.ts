@@ -166,8 +166,10 @@ describe('Codex native turn lifecycle', () => {
       },
     } as unknown as CodexChatSession;
     const turnState = new SessionTurnStateRegistry();
-    const ended = jest.fn();
-    const failed = jest.fn();
+    const busyAtEnd: boolean[] = [];
+    const busyAtFail: boolean[] = [];
+    const ended = jest.fn(() => busyAtEnd.push(session.busy));
+    const failed = jest.fn(() => busyAtFail.push(session.busy));
     const deps = {
       callbacks: () => ({
         result: jest.fn(),
@@ -196,7 +198,7 @@ describe('Codex native turn lifecycle', () => {
       close: jest.fn(async () => undefined),
       notifyCompaction: jest.fn(),
     } as unknown as Parameters<typeof streamCodexChatTurn>[2];
-    return { session, deps, turnState, ended, failed };
+    return { session, deps, turnState, ended, failed, busyAtEnd, busyAtFail };
   }
 
   it('publishes one turnEnded from a fake Codex terminal, settling the turn', async () => {
@@ -211,6 +213,7 @@ describe('Codex native turn lifecycle', () => {
     }
     expect(revision).toBeDefined();
     expect(h.ended).toHaveBeenCalledTimes(1);
+    expect(h.busyAtEnd).toEqual([false]);
     expect(h.ended).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: id,
@@ -226,6 +229,7 @@ describe('Codex native turn lifecycle', () => {
     expect(h.failed).not.toHaveBeenCalled();
     expect(h.turnState.get(id)?.phase).toBe('idle');
     expect(h.turnState.peekOpenTurn(id)).toBeUndefined();
+    h.turnState.clear(id);
     let nextRevision: number | undefined;
     for await (const _event of streamCodexChatTurn(
       h.session,
@@ -235,7 +239,7 @@ describe('Codex native turn lifecycle', () => {
       nextRevision ??= h.turnState.peekOpenTurn(id);
     }
     expect(nextRevision).toBeDefined();
-    expect(nextRevision).not.toBe(revision);
+    expect(nextRevision).toBeGreaterThan(revision ?? 0);
     expect(h.ended).toHaveBeenLastCalledWith(
       expect.objectContaining({
         turnRevision: nextRevision,
@@ -260,6 +264,7 @@ describe('Codex native turn lifecycle', () => {
     }).rejects.toBeDefined();
     expect(revision).toBeDefined();
     expect(h.failed).toHaveBeenCalledTimes(1);
+    expect(h.busyAtFail).toEqual([false]);
     expect(h.failed).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: id,
@@ -288,8 +293,10 @@ describe('Codex native turn lifecycle', () => {
       await stream.return(undefined);
       await idle;
       expect(h.ended).toHaveBeenCalledTimes(1);
+      expect(h.busyAtEnd).toEqual([false]);
       expect(h.ended).toHaveBeenCalledWith(
         expect.objectContaining({
+          lastAssistantMessage: 'Hello',
           terminalReason: 'aborted_streaming',
           turnRevision: revision,
         }),
@@ -430,4 +437,77 @@ describe('Codex native turn lifecycle', () => {
       }
     },
   );
+
+  it('publishes one completed turnEnded when stopped during the pending-child drain', async () => {
+    const h = harness({ status: 'completed' });
+    let drainStarted: (() => void) | undefined;
+    const draining = new Promise<void>((resolve) => {
+      drainStarted = resolve;
+    });
+    h.session.context = {
+      ...h.session.context,
+      async *events(signal): AsyncGenerator<CodexRuntimeEvent> {
+        yield {
+          ...identity,
+          turnId: 'turn',
+          sequence: 1,
+          type: 'textDelta',
+          itemId: 'answer',
+          delta: 'Root answer',
+        };
+        yield {
+          ...identity,
+          turnId: 'turn',
+          sequence: 2,
+          type: 'toolStarted',
+          toolId: 'spawn',
+          toolName: 'spawnAgent',
+          agentThreadIds: ['child'],
+          input: { subagent_type: 'codex', description: 'Inspect' },
+        };
+        yield {
+          ...identity,
+          turnId: 'turn',
+          sequence: 3,
+          type: 'toolCompleted',
+          toolId: 'spawn',
+          status: 'completed',
+          agentThreadIds: ['child'],
+          output: null,
+        };
+        yield {
+          ...identity,
+          turnId: 'turn',
+          sequence: 4,
+          type: 'terminal',
+          status: 'completed',
+        };
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener('abort', () => resolve(), { once: true });
+          drainStarted?.();
+        });
+      },
+    };
+    const stream = streamCodexChatTurn(h.session, { text: 'go' }, h.deps);
+    let revision: number | undefined;
+    const pump = (async () => {
+      for await (const _event of stream) {
+        revision ??= h.turnState.peekOpenTurn(id);
+      }
+    })();
+    await draining;
+    h.session.abort.abort();
+    await pump;
+    expect(h.ended).toHaveBeenCalledTimes(1);
+    expect(h.busyAtEnd).toEqual([false]);
+    expect(h.ended).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lastAssistantMessage: 'Root answer',
+        terminalReason: 'completed',
+        turnRevision: revision,
+      }),
+    );
+    expect(h.failed).not.toHaveBeenCalled();
+    expect(h.session.busy).toBe(false);
+  });
 });

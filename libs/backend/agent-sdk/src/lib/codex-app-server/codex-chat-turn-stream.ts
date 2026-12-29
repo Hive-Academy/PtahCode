@@ -195,6 +195,7 @@ export async function* streamCodexChatTurn(
   let countedCompletedTurn = false;
   let turnSettled = false;
   let pendingTurnEnded: SdkAdapterTurnEndedEvent | undefined;
+  let pendingTurnFailed: SdkAdapterTurnFailedEvent | undefined;
   const settleTurn = (status = terminalStatus) => {
     if (turnSettled || status === undefined) return;
     turnSettled = true;
@@ -204,33 +205,36 @@ export async function* streamCodexChatTurn(
     const turnRevision = deps.turnState.openTurn?.(session.id) ?? 0;
     const terminalReason =
       status === 'completed' ? 'completed' : 'aborted_streaming';
+    const lastAssistantMessage =
+      lastResult?.text ?? (projection?.currentText || null);
     if (status === 'failed') {
       deps.turnState.recordFailure(session.id, {
         error: 'unknown',
         terminalReason: null,
       });
       const settled = deps.turnState.settleTurn(session.id);
-      // After the settle: a listener reads a turn that is already closed.
-      deps.turnLifecycle?.turnFailed({
-        sessionId: session.id,
-        cwd: session.profile.cwd,
-        lastAssistantMessage: lastResult?.text ?? null,
-        error: 'unknown',
-        errorDetails: lastResult?.error ?? null,
-        terminalReason: null,
-        turnRevision,
-        source: 'result',
-        timestamp: Date.now(),
-      });
+      if (deps.turnLifecycle) {
+        pendingTurnFailed = {
+          sessionId: session.id,
+          cwd: session.profile.cwd,
+          lastAssistantMessage,
+          error: 'unknown',
+          errorDetails: lastResult?.error ?? null,
+          terminalReason: null,
+          turnRevision,
+          source: 'result',
+          timestamp: Date.now(),
+        };
+      }
       return settled;
     }
     const settled = deps.turnState.settleTurn(session.id, terminalReason);
     if (!deps.turnLifecycle) return settled;
-    const ended: SdkAdapterTurnEndedEvent = {
+    pendingTurnEnded = {
       sessionId: session.id,
       cwd: session.profile.cwd,
-      lastAssistantMessage: lastResult?.text ?? null,
-      // Published after native children finish or the bounded drain closes.
+      lastAssistantMessage,
+      // Published after the turn releases its latch (and any native child drain).
       // Codex has no session crons.
       backgroundTasks: [],
       sessionCrons: [],
@@ -238,8 +242,6 @@ export async function* streamCodexChatTurn(
       turnRevision,
       timestamp: Date.now(),
     };
-    if (status === 'completed') pendingTurnEnded = ended;
-    else deps.turnLifecycle?.turnEnded(ended);
     return settled;
   };
   let exhausted = false;
@@ -796,6 +798,11 @@ export async function* streamCodexChatTurn(
       session.blocked = false;
       session.pendingInterrupt = false;
       session.stopRequested = false;
+      if (pendingTurnFailed) {
+        const failed = pendingTurnFailed;
+        pendingTurnFailed = undefined;
+        deps.turnLifecycle?.turnFailed(failed);
+      }
       if (pendingTurnEnded) {
         const ended = pendingTurnEnded;
         pendingTurnEnded = undefined;
