@@ -1,7 +1,11 @@
 import { OverlayContainer } from '@angular/cdk/overlay';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  RpcResult,
+  VSCodeService,
+} from '@ptah-extension/core';
 import { PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
 import type { BotRecord, BotsWriteResult } from '@ptah-extension/shared';
 import { BotsClient } from './bots-client';
@@ -193,6 +197,11 @@ describe('Bot editor', () => {
         expect(fixture.nativeElement.textContent).toContain(
           'Could not complete the action',
         );
+        // Desktop can save, so the alert keeps its save retry.
+        expect(fixture.nativeElement.textContent).toContain(
+          'Your changes are still here.',
+        );
+        expect(button(fixture.nativeElement, 'Retry save')).toBeTruthy();
       }
     },
   );
@@ -348,6 +357,17 @@ describe('Bot editor', () => {
     );
     expect(button(root, 'Save').disabled).toBe(true);
   });
+  it('offers every conflict choice on desktop', async () => {
+    const fixture = await conflict();
+    const root: HTMLElement = fixture.nativeElement;
+    for (const label of [
+      'Compare with revision 5',
+      'Save mine as revision 6',
+      'Discard mine and load revision 5',
+      'Edit mine',
+    ])
+      expect(button(root, label)).toBeTruthy();
+  });
   it('loads latest only on the explicit discard choice', async () => {
     const fixture = await conflict();
     button(fixture.nativeElement, 'Discard mine and load revision 5').click();
@@ -496,5 +516,122 @@ describe('Bot save bar', () => {
     const buttons: NodeListOf<HTMLButtonElement> =
       fixture.nativeElement.querySelectorAll('button');
     expect(buttons[1]?.disabled).toBe(disabled);
+  });
+});
+
+describe('Bot editor on a remote client', () => {
+  let store: BotsStore;
+  const get = jest.fn<
+    ReturnType<BotsClient['get']>,
+    Parameters<BotsClient['get']>
+  >();
+  const update = jest.fn<
+    ReturnType<BotsClient['update']>,
+    Parameters<BotsClient['update']>
+  >();
+  const setEnabled = jest.fn<
+    ReturnType<BotsClient['setEnabled']>,
+    Parameters<BotsClient['setEnabled']>
+  >();
+  const detail = (value: BotRecord) =>
+    new RpcResult(true, {
+      record: value,
+      diagnostics: [],
+      executionAvailable: false as const,
+    });
+  beforeEach(() => {
+    jest.resetAllMocks();
+    get.mockResolvedValue(detail(record));
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: BotsClient, useValue: { get, update, setEnabled } },
+        { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: (method: string) =>
+              method !== 'bots:create' && method !== 'bots:update',
+          },
+        },
+        {
+          provide: PROVIDER_MODELS_LOADER,
+          useValue: {
+            listModels: jest.fn(async () => ({ models: [], totalCount: 0 })),
+          },
+        },
+      ],
+    });
+    store = TestBed.inject(BotsStore);
+  });
+  afterEach(() => jest.restoreAllMocks());
+  async function setup() {
+    await store.select(record.id);
+    const fixture = TestBed.createComponent(BotEditorComponent);
+    fixture.detectChanges();
+    return fixture;
+  }
+  const labels = (root: HTMLElement) =>
+    Array.from(root.querySelectorAll('button'), (b) => b.textContent?.trim());
+  async function toggleEnabled(fixture: Awaited<ReturnType<typeof setup>>) {
+    const checkbox: HTMLInputElement | null =
+      fixture.nativeElement.querySelector('[role="switch"]');
+    if (!checkbox) throw new Error('Missing Enabled checkbox');
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+  it('has no Retry save or "changes are still here" in the error alert', async () => {
+    setEnabled.mockResolvedValue(
+      new RpcResult<BotsWriteResult>(false, undefined, 'Unavailable'),
+    );
+    const fixture = await setup();
+    await toggleEnabled(fixture);
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.textContent).toContain('Could not complete the action');
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain(
+      'The bot request failed. Retry the request.',
+    );
+    expect(root.textContent).not.toContain('Your changes are still here.');
+    expect(labels(root)).not.toContain('Retry save');
+  });
+  describe('after a revision conflict', () => {
+    async function conflicted() {
+      setEnabled.mockResolvedValue(
+        new RpcResult<BotsWriteResult>(
+          false,
+          undefined,
+          'Conflict',
+          'BOT_REVISION_CONFLICT',
+        ),
+      );
+      const fixture = await setup();
+      get.mockResolvedValue(
+        detail({ ...record, revision: 5, instructions: 'Latest' }),
+      );
+      await toggleEnabled(fixture);
+      return fixture;
+    }
+    it('offers only Load latest', async () => {
+      const fixture = await conflicted();
+      const root: HTMLElement = fixture.nativeElement;
+      expect(store.conflict()).not.toBeNull();
+      const conflictLabels = labels(root).filter(
+        (text) =>
+          text?.startsWith('Compare') ||
+          text?.startsWith('Save mine') ||
+          text?.startsWith('Discard mine') ||
+          text === 'Edit mine',
+      );
+      expect(conflictLabels).toEqual(['Discard mine and load revision 5']);
+    });
+    it('does not change state when resubmit is called', async () => {
+      await conflicted();
+      const before = { draft: store.draft(), conflict: store.conflict() };
+      await store.resubmitConflict();
+      expect(store.draft()).toEqual(before.draft);
+      expect(store.conflict()).toEqual(before.conflict);
+      expect(update).not.toHaveBeenCalled();
+    });
   });
 });

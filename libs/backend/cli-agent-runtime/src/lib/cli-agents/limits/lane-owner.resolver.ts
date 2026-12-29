@@ -142,6 +142,8 @@ export class LaneOwnerResolver {
   ): QuotaOwnerRef | undefined {
     try {
       switch (cli) {
+        case 'codex-api':
+          return this.owners.ownerForCodexApiHome();
         case 'codex':
           return nativeConnectionId === 'codex-api'
             ? this.owners.ownerForCodexApiHome()
@@ -155,8 +157,10 @@ export class LaneOwnerResolver {
         case 'copilot':
           return copilotLaneOwner();
         case 'grok':
-          // The Grok reader itself answers no-usage-source for API-key and
-          // custom auth, so an unconditional owner only lets hits be filed.
+          // The Grok reader reads the stored CLI login only. It cannot tell
+          // which auth a lane uses, so it does not answer no-usage-source for
+          // API-key or custom auth; a lane on those may show the login's plan
+          // window. The owner is unconditional so the hits can be filed.
           return this.owners.ownerForCliStore('grok');
         case 'kimi':
           return this.owners.ownerForCliStore('kimi');
@@ -169,6 +173,11 @@ export class LaneOwnerResolver {
       this.warnLookupFailed(cli, error);
       return undefined;
     }
+  }
+
+  /** The historical ledger address is distinct from the API display owner. */
+  codexApiSpendOwnerKey(): string {
+    return this.owners.codexApiSpendOwnerKey();
   }
 
   /**

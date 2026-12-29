@@ -325,6 +325,30 @@ export interface SessionTurnState {
   readonly error?: SdkAssistantMessageError;
   /** When this state was derived (Unix epoch ms) */
   readonly timestamp: number;
+  /**
+   * Set only while `phase` is 'generating', by the Antigravity chat: the reply
+   * is closed, but at least one tool still runs.
+   */
+  readonly backgroundWorking?: boolean;
+  /** Set only while `phase` is 'generating'. Advisory: the turn still runs. */
+  readonly stallNotice?: TurnStallNotice | null;
+  /**
+   * Shell commands that run inside a 'generating' Antigravity turn. A snapshot:
+   * `[]` clears the tiles of this session, absent says nothing about them. Kept
+   * apart from `backgroundTasks`, which decides how an SDK turn settles.
+   */
+  readonly generatingTasks?: readonly BackgroundTaskSnapshotEntry[];
+}
+
+/** Why a live turn looks stuck. It never says that the turn ended. */
+export interface TurnStallNotice {
+  /**
+   * - 'reply-unsettled': the reply is closed, no tool runs, the turn is open
+   * - 'inactive': the agent sent nothing for a long time
+   */
+  readonly reason: 'reply-unsettled' | 'inactive';
+  /** The silence that raised the notice (ms). */
+  readonly silentMs: number;
 }
 
 /**

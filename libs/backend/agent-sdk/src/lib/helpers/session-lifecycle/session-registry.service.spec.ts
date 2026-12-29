@@ -108,10 +108,11 @@ describe('SessionRegistry', () => {
       expect(onTimeout).not.toHaveBeenCalled();
 
       watchdog.release();
-      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS - 1);
+      // The quiet window and its one grace window (TASK_2026_2574).
+      jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS - 1);
       expect(onTimeout).not.toHaveBeenCalled();
       jest.advanceTimersByTime(1);
-      expect(onTimeout).toHaveBeenCalledWith('provider-no-response');
+      expect(onTimeout).toHaveBeenCalledWith('provider-no-response', expect.any(Number));
     } finally {
       jest.useRealTimers();
     }

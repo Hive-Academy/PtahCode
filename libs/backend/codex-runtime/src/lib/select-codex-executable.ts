@@ -1,12 +1,18 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { access, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, parse, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { runProcessToCompletion, type IProcessSpawner } from '@ptah-extension/platform-core';
 
 export const CODEX_MIN_SUPPORTED_VERSION = '0.165.0';
+export const CODEX_API_MIN_SUPPORTED_VERSION = '0.177.3';
+export const CODEX_API_APP_SERVER_ARGS = Object.freeze([
+  'app-server',
+  '-c', 'shell_environment_policy.ignore_default_excludes=false',
+  '-c', 'features.shell_snapshot=false',
+] as const);
 const PROBE_TIMEOUT_MS = 7_000;
 export type CodexExecutableOrigin = 'installed' | 'bundled';
 export interface CodexExecutableSelection {
@@ -56,6 +62,117 @@ export function isCodexVersionSupported(version: string, minimum = CODEX_MIN_SUP
       return candidate.parts[index] > floor.parts[index];
   }
   return !candidate.prerelease || floor.prerelease;
+}
+
+const guardRefusal = /shell_snapshot|ignore_default_excludes|unexpected argument|unknown option/i;
+const configRefusal = /config.*(?:error|invalid|reject|unknown|failed|refus)|(?:error|invalid|reject|unknown|failed|refus).*config/i;
+const guardChecks = new Map<string, { mtimeMs: number; size: number; result: Promise<boolean> }>();
+
+/** Keep only OS paths required to start a native process, never caller credentials. */
+function guardProbePaths(): NodeJS.ProcessEnv {
+  const paths: NodeJS.ProcessEnv = {};
+  for (const key of Object.keys(process.env)) {
+    const name = process.platform === 'win32' ? key.toUpperCase() : key;
+    if (/^(SYSTEMROOT|WINDIR|TMP|TEMP|TMPDIR)$/.test(name)) paths[name] = process.env[key];
+  }
+  return paths;
+}
+
+/**
+ * Codex writes notifications (for example configWarning) after the initialize reply,
+ * so read stdout as JSON lines and accept only a successful reply with id 1.
+ */
+export function initializeAccepted(stdout: string): boolean {
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue;
+    let reply: { id?: unknown; error?: unknown; result?: { userAgent?: unknown } };
+    try {
+      reply = JSON.parse(line);
+    } catch {
+      // degradation-audit: reported - malformed startup replies fail the pre-key gate.
+      return false;
+    }
+    if (reply?.id === 1) return !reply.error && typeof reply.result?.userAgent === 'string';
+  }
+  return false;
+}
+
+/** No project config, login, thread or model requests. */
+async function probeApiGuards(path: string): Promise<boolean> {
+  const home = await mkdtemp(join(tmpdir(), 'ptah-codex-probe-'));
+  try {
+    return await new Promise<boolean>((resolveProbe) => {
+      const child = execFile(path, CODEX_API_APP_SERVER_ARGS, {
+        cwd: home,
+        env: {
+          ...guardProbePaths(),
+          HOME: home, USERPROFILE: home, CODEX_HOME: home,
+          CODEX_DISABLE_NETWORK: '1',
+          HTTP_PROXY: 'http://127.0.0.1:0', HTTPS_PROXY: 'http://127.0.0.1:0',
+        },
+        windowsHide: true, timeout: PROBE_TIMEOUT_MS, killSignal: 'SIGKILL',
+        maxBuffer: 64 * 1024, encoding: 'utf8',
+      }, (error, stdout, stderr) => {
+        if (error || guardRefusal.test(stderr) || configRefusal.test(stderr)) {
+          resolveProbe(false);
+          return;
+        }
+        resolveProbe(initializeAccepted(stdout));
+      });
+      // Keep stdin open through initialize. EOF before a reply can race startup.
+      child.stdin?.on('error', () => child.kill('SIGKILL'));
+      child.stdout?.on('data', (chunk: string) => {
+        if (chunk.includes('\n')) child.stdin?.end();
+      });
+      child.stdin?.write(JSON.stringify({
+        id: 1, method: 'initialize',
+        params: {
+          clientInfo: { name: 'ptah_guard_probe', version: '1' },
+          capabilities: { experimentalApi: true },
+        },
+      }) + '\n');
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 2 });
+  }
+}
+
+async function acceptsApiGuards(path: string): Promise<boolean> {
+  const { mtimeMs, size } = await stat(path);
+  const cached = guardChecks.get(path);
+  if (cached?.mtimeMs === mtimeMs && cached.size === size) return cached.result;
+  const result = probeApiGuards(path);
+  guardChecks.set(path, { mtimeMs, size, result });
+  let supported = false;
+  try {
+    supported = await result;
+    return supported;
+  } finally {
+    // Share pending probes, but never let failure evict a newer binary's check.
+    if (!supported && guardChecks.get(path)?.result === result) guardChecks.delete(path);
+  }
+}
+
+/** Call before reading credentials and again when switching to a fallback binary. */
+export async function assertCodexApiExecutableSupported(
+  executable: CodexExecutableSelection,
+  fallback?: CodexExecutableSelection,
+): Promise<void> {
+  for (const candidate of fallback ? [executable, fallback] : [executable]) {
+    const reported = candidate.reportedVersion ?? candidate.version;
+    if (isCodexVersionSupported(reported, CODEX_API_MIN_SUPPORTED_VERSION)) {
+      try {
+        if (await acceptsApiGuards(candidate.path)) continue;
+      } catch {
+        // degradation-audit: reported - withhold paths, diagnostics and error causes.
+      }
+    }
+    const version = parseCodexVersion(reported) ?? 'unknown';
+    throw new Error(
+      'Installed Codex ' + version + ' does not support Codex (API) ' +
+      '(requires 0.177.3 or newer with shell isolation guards). Update Codex CLI to use Codex (API).',
+    );
+  }
 }
 
 export class CodexExecutableUnavailableError extends Error {

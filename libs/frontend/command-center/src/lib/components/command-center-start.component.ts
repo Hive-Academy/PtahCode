@@ -28,7 +28,13 @@ import { History, Plus, Play, LucideAngularModule } from 'lucide-angular';
 @Component({
   selector: 'ptah-command-center-start',
   standalone: true,
-  imports: [MonogramTileComponent, ProviderMarkComponent, LucideAngularModule, PtahButtonDirective, PtahBadgeDirective],
+  imports: [
+    MonogramTileComponent,
+    ProviderMarkComponent,
+    LucideAngularModule,
+    PtahButtonDirective,
+    PtahBadgeDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host-context([data-glass='on']) section[data-glass-surface='content'] {
@@ -41,7 +47,11 @@ import { History, Plus, Play, LucideAngularModule } from 'lucide-angular';
       data-glass-surface="content"
       aria-labelledby="start-heading"
     >
-      <p class="mb-2 font-mono text-xs uppercase tracking-widest text-secondary-focus">Ptah / Engineering</p>
+      <p
+        class="mb-2 font-mono text-xs uppercase tracking-widest text-secondary-focus"
+      >
+        Ptah / Engineering
+      </p>
       <h2 id="start-heading" class="mb-2 font-serif text-[28px] font-semibold">
         Start Command Center
       </h2>
@@ -57,7 +67,11 @@ import { History, Plus, Play, LucideAngularModule } from 'lucide-angular';
           [disabled]="choosing()"
           (click)="newSession.emit()"
         >
-          <lucide-angular [img]="plusIcon" class="mr-1 size-4" aria-hidden="true" />
+          <lucide-angular
+            [img]="plusIcon"
+            class="mr-1 size-4"
+            aria-hidden="true"
+          />
           New session
         </button>
         <button
@@ -67,7 +81,11 @@ import { History, Plus, Play, LucideAngularModule } from 'lucide-angular';
           [disabled]="choosing()"
           (click)="allSessions.emit()"
         >
-          <lucide-angular [img]="historyIcon" class="mr-1 size-4" aria-hidden="true" />
+          <lucide-angular
+            [img]="historyIcon"
+            class="mr-1 size-4"
+            aria-hidden="true"
+          />
           {{ expanded() ? 'Recent sessions' : 'All sessions' }}
         </button>
       </div>
@@ -79,114 +97,131 @@ import { History, Plus, Play, LucideAngularModule } from 'lucide-angular';
           class="rounded-xl border border-error bg-base-200 p-4"
         >
           <p class="mb-3">Could not load sessions.</p>
-          <button
-            type="button"
-            ptahButton
-            size="md"
-            (click)="retry.emit()"
-          >
+          <button type="button" ptahButton size="md" (click)="retry.emit()">
             Retry
           </button>
         </div>
       } @else {
-        <div class="grid gap-5 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-        <div>
-        <h3 class="mb-3 font-mono text-xs uppercase tracking-widest text-base-content-muted">Current session</h3>
-        @if (currentTabId()) {
-          <button
-            type="button"
-            class="mb-3 flex w-full flex-wrap items-center gap-3 rounded-xl border border-primary bg-base-200 p-5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-            [disabled]="choosing()"
-            (click)="current.emit()"
-          >
-            <span ptahBadge tone="accent">Current</span>
-            <lucide-angular [img]="playIcon" class="size-4" aria-hidden="true" />
-            <span class="min-w-0 flex-1">
-              <span class="block truncate font-semibold">{{
-                currentSession()?.name || 'Command Center'
-              }}</span>
-              @if (hasCurrentFigures()) {
-                <span
-                  class="mt-1 block text-xs text-base-content-muted"
-                  data-testid="current-figures"
-                >
-                  Cost <strong>{{ currentCost() }}</strong> · Tokens
-                  <strong>{{ currentTokens() }}</strong>
-                </span>
-              }
-              @if (currentStats()?.messageCount; as messages) {
-                <span class="mt-1 block text-xs text-base-content-muted">{{ messages }} messages</span>
-              }
-            </span>
-            @if (
-              currentSessionId() && currentSessionId() === recordedSessionId()
-            ) {
-              <span ptahBadge appearance="outline">Command Center</span>
-            }
-            @if (currentSession(); as session) {
-              <span class="text-sm text-base-content-muted">{{
-                relativeTime(session.lastActivityAt)
-              }}</span>
-            }
-          </button>
-        }
-        </div>
-        <div>
-        <h3 class="mb-3 font-mono text-xs uppercase tracking-widest text-base-content-muted">Recent sessions</h3>
-        @if (visibleSessions().length === 0) {
-          <p class="rounded-xl border border-base-300 bg-base-200 p-6">
-            No previous sessions
-          </p>
-        }
-        <div class="grid gap-3 min-[600px]:grid-cols-2" data-testid="recent-grid">
-          @for (session of visibleSessions(); track session.id) {
-            <button
-              type="button"
-              class="flex min-h-24 w-full items-center gap-3 rounded-xl border border-base-300 bg-base-200 p-4 text-left hover:bg-base-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-              [attr.aria-label]="cardName(session)"
-              [disabled]="choosing()"
-              (click)="selected.emit(session.id)"
+        <div
+          class="grid gap-5 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] compact:!grid-cols-1 compact:gap-4"
+        >
+          <div>
+            <h3
+              class="mb-3 font-mono text-xs uppercase tracking-widest text-base-content-muted"
             >
-              @if (knownProvider(session.providerId); as providerId) {
-                <ptah-provider-mark
-                  [providerId]="providerId"
-                  size="sm"
+              Current session
+            </h3>
+            @if (currentTabId()) {
+              <button
+                type="button"
+                class="mb-3 flex w-full flex-wrap items-center gap-3 rounded-xl border border-primary bg-base-200 p-5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                [disabled]="choosing()"
+                (click)="current.emit()"
+              >
+                <span ptahBadge tone="accent">Current</span>
+                <lucide-angular
+                  [img]="playIcon"
+                  class="size-4"
                   aria-hidden="true"
                 />
-              } @else {
-                <ptah-monogram-tile
-                  [label]="
-                    session.providerId || session.name || 'Untitled session'
-                  "
-                  size="sm"
-                />
-              }
-              <span class="min-w-0 flex-1">
-                <span class="block truncate font-semibold">{{
-                  session.name || 'Untitled session'
-                }}</span>
-                <span
-                  class="mt-1 flex items-center gap-2 text-sm text-base-content-muted"
-                >
-                  @let age = relativeTime(session.lastActivityAt);
-                  <span>{{
-                    age === 'Unknown' ? 'No recent activity' : 'Updated ' + age
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate font-semibold">{{
+                    currentSession()?.name || 'Command Center'
                   }}</span>
+                  @if (hasCurrentFigures()) {
+                    <span
+                      class="mt-1 block text-xs text-base-content-muted"
+                      data-testid="current-figures"
+                    >
+                      Cost <strong>{{ currentCost() }}</strong> · Tokens
+                      <strong>{{ currentTokens() }}</strong>
+                    </span>
+                  }
+                  @if (currentStats()?.messageCount; as messages) {
+                    <span class="mt-1 block text-xs text-base-content-muted"
+                      >{{ messages }} messages</span
+                    >
+                  }
                 </span>
-                @let figures = cardFigures(session);
-                @if (figures.length > 0) {
-                  <span class="mt-1 block text-xs text-base-content-muted">
-                    {{ figures.join(' · ') }}
-                  </span>
+                @if (
+                  currentSessionId() &&
+                  currentSessionId() === recordedSessionId()
+                ) {
+                  <span ptahBadge appearance="outline">Command Center</span>
                 }
-              </span>
-              @if (session.id === recordedSessionId()) {
-                <span ptahBadge appearance="outline">Command Center</span>
+                @if (currentSession(); as session) {
+                  <span class="text-sm text-base-content-muted">{{
+                    relativeTime(session.lastActivityAt)
+                  }}</span>
+                }
+              </button>
+            }
+          </div>
+          <div>
+            <h3
+              class="mb-3 font-mono text-xs uppercase tracking-widest text-base-content-muted"
+            >
+              Recent sessions
+            </h3>
+            @if (visibleSessions().length === 0) {
+              <p class="rounded-xl border border-base-300 bg-base-200 p-6">
+                No previous sessions
+              </p>
+            }
+            <div
+              class="grid gap-3 min-[600px]:grid-cols-2 compact:!grid-cols-1"
+              data-testid="recent-grid"
+            >
+              @for (session of visibleSessions(); track session.id) {
+                <button
+                  type="button"
+                  class="flex min-h-24 w-full items-center gap-3 rounded-xl border border-base-300 bg-base-200 p-4 text-left hover:bg-base-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                  [attr.aria-label]="cardName(session)"
+                  [disabled]="choosing()"
+                  (click)="selected.emit(session.id)"
+                >
+                  @if (knownProvider(session.providerId); as providerId) {
+                    <ptah-provider-mark
+                      [providerId]="providerId"
+                      size="sm"
+                      aria-hidden="true"
+                    />
+                  } @else {
+                    <ptah-monogram-tile
+                      [label]="
+                        session.providerId || session.name || 'Untitled session'
+                      "
+                      size="sm"
+                    />
+                  }
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate font-semibold">{{
+                      session.name || 'Untitled session'
+                    }}</span>
+                    <span
+                      class="mt-1 flex items-center gap-2 text-sm text-base-content-muted"
+                    >
+                      @let age = relativeTime(session.lastActivityAt);
+                      <span>{{
+                        age === 'Unknown'
+                          ? 'No recent activity'
+                          : 'Updated ' + age
+                      }}</span>
+                    </span>
+                    @let figures = cardFigures(session);
+                    @if (figures.length > 0) {
+                      <span class="mt-1 block text-xs text-base-content-muted">
+                        {{ figures.join(' · ') }}
+                      </span>
+                    }
+                  </span>
+                  @if (session.id === recordedSessionId()) {
+                    <span ptahBadge appearance="outline">Command Center</span>
+                  }
+                </button>
               }
-            </button>
-          }
-        </div>
-        </div>
+            </div>
+          </div>
         </div>
       }
     </section>

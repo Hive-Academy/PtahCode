@@ -43,6 +43,8 @@ export interface ReviewLaneSelectionInput {
   blocked(model: string): boolean;
   /** Lens diversity: families already used in the attempt, plus available pins of later lenses. */
   avoidFamilies: ReadonlySet<string>;
+  usedLanes?: readonly string[];
+  usedFamilies?: readonly string[];
   failoverFrom?: ReviewLaneFailoverFrom;
   /** Verifier: merged candidates per author family. */
   authorFamilyCounts?: ReadonlyMap<string, number>;
@@ -144,8 +146,12 @@ export function selectReviewLane(input: ReviewLaneSelectionInput): ReviewLaneSel
     : input.lanes.map((lane, index) => ({ entry: { lane: lane.id, model: null }, fromPool, index, family: lane.family }));
   const ranked = preferences
     .filter(({ entry }) => entry.lane !== input.failoverFrom?.lane)
-    .map((preference) => ({ preference, rank: rank(input.kind, preference, input) }))
-    .sort((a, b) => a.rank - b.rank || a.preference.index - b.preference.index)
+    .map((preference) => ({
+      preference, rank: rank(input.kind, preference, input),
+      familyUses: input.usedFamilies?.filter((family) => family === preference.family).length ?? 0,
+      laneUses: input.usedLanes?.filter((lane) => lane === preference.entry.lane).length ?? 0,
+    }))
+    .sort((a, b) => a.rank - b.rank || a.familyUses - b.familyUses || a.laneUses - b.laneUses || a.preference.index - b.preference.index)
     .map(({ preference }) => preference);
   if (pin && deferPin && pin.lane !== input.failoverFrom?.lane) {
     for (const preference of ranked) {

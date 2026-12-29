@@ -29,6 +29,7 @@ export {
   isSurfaceRouteId,
   resolveSurfaceAlias,
   surfaceIdFromSegment,
+  surfaceRouteSegment,
   surfaceRoutePath,
   type ViewType,
   type LegacySurfaceAlias,

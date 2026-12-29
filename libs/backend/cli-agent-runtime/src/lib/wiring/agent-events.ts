@@ -332,6 +332,12 @@ function wireAgentMonitorListeners(
   agentProcessManager.events.on(
     'agent:reparented',
     (payload: { agentIds: readonly string[]; parentSessionId: string }) => {
+      // A lane that just got a parent can be restored from now on, so its
+      // output so far needs a checkpoint even if it stays quiet.
+      for (const agentId of payload.agentIds) {
+        const status = agentProcessManager.findAgentInfo(agentId)?.status;
+        if (status === 'running' || status === 'starting') journal?.markDirty(agentId);
+      }
       webviewManager
         .broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_REPARENTED, payload)
         .catch((error: unknown) => {
@@ -392,7 +398,8 @@ function wireAgentMonitorListeners(
     if (persistCliSession) {
       const info = agentProcessManager.findAgentInfo(delta.agentId);
       // Marks only; the journal's one interval writes it (no per-delta write).
-      if (info?.status === 'running' || info?.status === 'starting')
+      // Without a parent session no reference can ever restore the checkpoint.
+      if (info?.parentSessionId && (info.status === 'running' || info.status === 'starting'))
         journal?.markDirty(String(delta.agentId));
       const activityAt = Date.parse(info?.lastActivityAt ?? '');
       const previousCheckpoint = activityCheckpoints.get(String(delta.agentId));
@@ -451,7 +458,9 @@ function wireAgentMonitorListeners(
       // The exit checkpoint starts before the completion persist; it is
       // removed only once that reference is durable.
       const agentKey = String(info.agentId);
-      const written = journal?.checkpointNow(agentKey);
+      // No parent, no reference: nothing would ever read or remove it.
+      if (!info.parentSessionId) void journal?.discard(agentKey);
+      const written = info.parentSessionId ? journal?.checkpointNow(agentKey) : undefined;
       persistCliSessionReference(container, logger, tag, info, getSdkSessionId, undefined, () => {
         void written?.then((seq) => (seq === undefined ? undefined : journal?.remove(agentKey, seq)));
       });
@@ -676,6 +685,7 @@ export function persistCliSessionReference(
         : undefined);
 
     const bulkInline = !metadataStore.saveAgentOutput;
+    const facts = info.routeFacts;
     const ref: CliSessionReference = {
       ...snapshotLaneAccountReference(laneAccountFields(info)),
       cliSessionId: effectiveCliSessionId,
@@ -685,6 +695,15 @@ export function persistCliSessionReference(
       cli: info.cli,
       ...(info.nativeConnectionId ? { nativeConnectionId: info.nativeConnectionId } : {}),
       ...(info.model ? { model: info.model } : {}),
+      ...(facts?.belowFloorModel && {
+        floorExclusion: {
+          routeId: facts.routeId,
+          phaseId: facts.phaseId,
+          source: facts.source,
+          effort: facts.effort,
+          belowFloorModel: facts.belowFloorModel,
+        },
+      }),
       agentId: info.agentId,
       task: info.task,
       startedAt: info.startedAt,
@@ -719,6 +738,8 @@ export function persistCliSessionReference(
         ? { potentialCapabilities: info.potentialCapabilities }
         : {}),
       ...(info.workspaceKey ? { workspaceKey: info.workspaceKey } : {}),
+      ...(info.limitedByChild ? { limitedByChild: true } : {}),
+      ...(info.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
       ...(sdkSessionId ? { sdkSessionId } : {}),
       // The full non-secret owner reference, so a restored run still names the
       // owner it ran on even when the ledger holds nothing for it (Gate 2 G3).

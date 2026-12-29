@@ -362,6 +362,17 @@ describe('buildHelpMethod', () => {
     expect(await help('ide.lsp')).toBe(HELP_DOCS['ide.lsp']);
   });
 
+  it('documents enforced pins and shows a spawn that auto-routes', async () => {
+    const help = buildHelpMethod({ getCallerToolProfile: () => 'coding' });
+    const doc = await help('agent');
+    expect(doc).toContain('pinReason?: string');
+    expect(doc).toContain('route?: { routeId: string, phaseId: string }');
+    expect(doc).toContain('routingContext?:');
+    expect(doc).toContain('Under the default enforce policy');
+    expect(doc).toMatch(/taskKind\?: [^,]*'review'/);
+    expect(doc).toContain("ptah.agent.spawn({ task: 'Review the release notes for accuracy', taskKind: 'review' })");
+  });
+
   it('never claims the ide namespace is exclusive to VS Code (Batch 27 honesty: 24c review finding 3)', async () => {
     const help = buildHelpMethod({ getCallerToolProfile: () => 'coding' });
 
@@ -459,10 +470,11 @@ describe('HELP_DOCS — system CLI list drift (Batch 34)', () => {
     'kimi',
   ];
 
-  it('pins the tuple to the eight system CLIs plus claude', () => {
+  it('pins the tuple to the eight system CLIs plus claude and codex-api', () => {
     expect([...SYSTEM_CLI_TYPES]).toEqual([
       ...SYSTEM_CLIS_BEFORE_CLAUDE,
       'claude',
+      'codex-api',
     ]);
     expect(SYSTEM_CLI_TYPES).not.toContain('ptah-cli');
   });

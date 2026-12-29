@@ -1264,6 +1264,31 @@ describe('ProviderModelPickerComponent', () => {
   describe('tool-use indicators (#38)', () => {
     const [first] = ANTHROPIC_PROVIDERS;
 
+    it.each([
+      {
+        models: [model({ supportsToolUse: false, toolUseUnknown: true })],
+        expected: '1 model · tool use unknown',
+      },
+      {
+        models: [model({ supportsToolUse: true })],
+        expected: '1 model · 1 supports tool use',
+      },
+      {
+        models: [
+          model({ id: 'yes', toolUseUnknown: true }),
+          model({ id: 'no', supportsToolUse: false }),
+          model({ id: 'unknown', supportsToolUse: false, toolUseUnknown: true }),
+        ],
+        expected: '3 models · 1 supports tool use · 1 unknown',
+      },
+    ])('reports tool support as "$expected"', async ({ models, expected }) => {
+      listModels.mockResolvedValue(result(models));
+      const fixture = await create({ provider: first.id });
+      expect(
+        el(fixture, 'provider-model-picker-tooluse-summary')?.textContent?.trim(),
+      ).toBe(expected);
+    });
+
     it('summarises the catalogue as "N models · M support tool use"', async () => {
       listModels.mockResolvedValue(
         result([

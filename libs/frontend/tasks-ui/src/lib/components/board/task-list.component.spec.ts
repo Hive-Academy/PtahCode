@@ -88,6 +88,167 @@ describe('TaskListComponent', () => {
     };
   }
 
+  it('toggles one task action menu and closes on outside click or Escape without clearing selection', () => {
+    const view = render([
+      column('backlog', [makeTask('TASK_2026_200'), makeTask('TASK_2026_201')]),
+    ]);
+    const triggers = Array.from(
+      view.host.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Task actions"]',
+      ),
+    );
+    const first = triggers[0] as HTMLButtonElement;
+    const second = triggers[1] as HTMLButtonElement;
+    const escaped = jest.fn();
+    view.fixture.componentInstance.escapePressed.subscribe(escaped);
+    first.click();
+    view.fixture.detectChanges();
+    expect(first.getAttribute('aria-expanded')).toBe('true');
+    second.click();
+    view.fixture.detectChanges();
+    expect(first.getAttribute('aria-expanded')).toBe('false');
+    expect(second.getAttribute('aria-expanded')).toBe('true');
+    document.body.click();
+    view.fixture.detectChanges();
+    expect(second.getAttribute('aria-expanded')).toBe('false');
+    first.click();
+    view.fixture.detectChanges();
+    first.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    view.fixture.detectChanges();
+    expect(first.getAttribute('aria-expanded')).toBe('false');
+    expect(escaped).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('closes the menu and removes document listeners when its row is filtered out', () => {
+    const task = makeTask('TASK_2026_200');
+    const view = render([column('backlog', [task])]);
+    const trigger = view.host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Task actions"]',
+    ) as HTMLButtonElement;
+    const removeListener = jest.spyOn(document, 'removeEventListener');
+    trigger.click();
+    view.fixture.detectChanges();
+
+    view.fixture.componentRef.setInput('columns', [column('backlog', [], 1)]);
+    view.fixture.detectChanges();
+
+    expect(trigger.isConnected).toBe(false);
+    for (const type of [
+      'pointerdown',
+      'click',
+      'focusin',
+      'keydown',
+      'scroll',
+    ]) {
+      expect(removeListener).toHaveBeenCalledWith(
+        type,
+        expect.any(Function),
+        true,
+      );
+    }
+    removeListener.mockRestore();
+  });
+
+  it('closes a menu when its row moves to another status group', () => {
+    const task = makeTask('TASK_2026_200');
+    const view = render([column('backlog', [task]), column('in_progress', [])]);
+    const oldTrigger = view.host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Task actions"]',
+    ) as HTMLButtonElement;
+    oldTrigger.click();
+    view.fixture.detectChanges();
+
+    view.fixture.componentRef.setInput('columns', [
+      column('backlog', []),
+      column('in_progress', [makeTask(task.id, 'in_progress')]),
+    ]);
+    view.fixture.detectChanges();
+
+    const newTrigger = view.host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Task actions"]',
+    ) as HTMLButtonElement;
+    expect(newTrigger).not.toBe(oldTrigger);
+    expect(newTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect((newTrigger.nextElementSibling as HTMLElement).style.display).toBe(
+      'none',
+    );
+  });
+
+  it('does not swallow the next Escape after the open row is removed', () => {
+    const view = render([column('backlog', [makeTask('TASK_2026_200')])]);
+    view.host
+      .querySelector<HTMLButtonElement>('button[aria-label="Task actions"]')
+      ?.click();
+    view.fixture.detectChanges();
+    view.fixture.componentRef.setInput('columns', [column('backlog', [])]);
+    view.fixture.detectChanges();
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+  });
+
+  it('closes the menu when Tab moves focus outside it', () => {
+    const view = render([column('backlog', [makeTask('TASK_2026_200')])]);
+    const trigger = view.host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Task actions"]',
+    ) as HTMLButtonElement;
+    trigger.click();
+    view.fixture.detectChanges();
+    trigger.focus();
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+    );
+    document.body.setAttribute('tabindex', '-1');
+    document.body.focus();
+    view.fixture.detectChanges();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    document.body.removeAttribute('tabindex');
+  });
+
+  it('runs a menu item action after a pointer tap', () => {
+    const view = render([column('backlog', [makeTask('TASK_2026_200')])]);
+    const started = jest.fn();
+    view.fixture.componentInstance.startTask.subscribe(started);
+    const trigger = view.host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Task actions"]',
+    ) as HTMLButtonElement;
+    trigger.click();
+    view.fixture.detectChanges();
+    const item = view.host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-row-start-isolated"]',
+    ) as HTMLButtonElement;
+    item.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    item.click();
+    expect(started).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a menu item action after keyboard activation', () => {
+    const view = render([column('backlog', [makeTask('TASK_2026_200')])]);
+    const started = jest.fn();
+    view.fixture.componentInstance.startTask.subscribe(started);
+    view.host
+      .querySelector<HTMLButtonElement>('button[aria-label="Task actions"]')
+      ?.click();
+    view.fixture.detectChanges();
+    const item = view.host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-row-start-isolated"]',
+    ) as HTMLButtonElement;
+    item.focus();
+    item.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    item.click();
+    expect(started).toHaveBeenCalledTimes(1);
+  });
+
   // ---------------------------------------------------------------------------
   // Grouping and counts — the same rules the Kanban column already holds to
   // ---------------------------------------------------------------------------
@@ -354,6 +515,91 @@ describe('TaskListComponent', () => {
     ]) {
       expect(rail.host.querySelector(`[data-testid="${testId}"]`)).toBeNull();
     }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phone layout — CSS variants only, so these pin the classes jsdom can see
+  // ---------------------------------------------------------------------------
+
+  describe('phone layout', () => {
+    const classes = (host: HTMLElement, testId: string): string[] =>
+      Array.from(
+        host.querySelector(`[data-testid="${testId}"]`)?.classList ?? [],
+      );
+
+    function renderFullRow() {
+      return render([
+        column('backlog', [
+          makeTask('TASK_2026_200', 'backlog', {
+            description: 'A description',
+            estimate: 'M',
+            executor: 'codex',
+            updated: '2026-08-09T11:15:00.000Z',
+          }),
+        ]),
+      ]);
+    }
+
+    it('gives the title its own two-line row and keeps the full name on it', () => {
+      const { host } = renderFullRow();
+      expect(classes(host, 'task-row')).toContain('compact:flex-wrap');
+      expect(classes(host, 'task-row-title')).toEqual(
+        expect.arrayContaining([
+          'truncate',
+          'compact:order-1',
+          'compact:basis-full',
+          'compact:line-clamp-2',
+          'compact:whitespace-normal',
+        ]),
+      );
+      expect(
+        host
+          .querySelector('[data-testid="task-row-title"]')
+          ?.getAttribute('title'),
+      ).toBe('Title TASK_2026_200');
+    });
+
+    it('states the status on the row, on a phone only', () => {
+      const { host } = renderFullRow();
+      expect(
+        host
+          .querySelector('[data-testid="task-row-status"]')
+          ?.textContent?.trim(),
+      ).toBe('Backlog');
+      expect(classes(host, 'task-row-status')).toEqual(
+        expect.arrayContaining(['hidden', 'compact:inline-flex']),
+      );
+    });
+
+    it('hides secondary metadata from view only, and keeps type and updated', () => {
+      const { host } = renderFullRow();
+      for (const testId of [
+        'task-row-description',
+        'task-row-estimate',
+        'task-row-executor',
+      ]) {
+        expect(classes(host, testId)).toContain('compact:sr-only');
+      }
+      for (const testId of ['task-row-type', 'task-row-updated']) {
+        expect(classes(host, testId)).not.toContain('compact:sr-only');
+      }
+    });
+
+    it('gives the group disclosure and the row menu options 44 px', () => {
+      const { host } = renderFullRow();
+      expect(classes(host, 'task-list-group-backlog')).toEqual(
+        expect.arrayContaining(['compact:min-h-11', 'compact:min-w-11']),
+      );
+      const menu = host.querySelector(
+        '[data-testid="task-row-actions"] .task-action-menu .menu',
+      );
+      expect(Array.from(menu?.classList ?? [])).toEqual(
+        expect.arrayContaining([
+          'compact:[&_button]:min-h-11',
+          'compact:[&_summary]:min-h-11',
+        ]),
+      );
+    });
   });
 
   /** An absent field is absent — never an em dash placeholder. */
@@ -791,7 +1037,9 @@ describe('TaskListComponent', () => {
     );
     expect(sibling.querySelector('[data-testid="task-row-start"]')).toBeNull();
     expect(open.querySelector('[data-testid="task-row-worktree"]')).toBeNull();
-    const copies = open.querySelector('[data-testid="task-row-sibling-copies"]');
+    const copies = open.querySelector(
+      '[data-testid="task-row-sibling-copies"]',
+    );
     expect(copies?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'also in 2 worktrees',
     );
@@ -892,7 +1140,9 @@ describe('TaskListComponent', () => {
     expect(doneBtn).toBeDefined();
     expect(doneBtn?.disabled).toBe(false);
     doneBtn?.click();
-    expect(statusChanges).toEqual([{ taskId: 'TASK_2026_200', status: 'done' }]);
+    expect(statusChanges).toEqual([
+      { taskId: 'TASK_2026_200', status: 'done' },
+    ]);
   });
 
   it('Finding 8: keeps Start, Start isolated and Assign enabled on an open-root row that also has sibling copies', () => {

@@ -251,9 +251,16 @@ function canonical(value: CodexJsonValue): string {
 export function codexProfileFingerprint(identity: Pick<
   CodexExecutionProfile,
   'permissionLevel' | 'codexSandboxMode' | 'sandboxPolicy' | 'approvalPolicy'
->): string {
+> & { readonly providerId?: string }): string {
+  const policy = {
+    permissionLevel: identity.permissionLevel,
+    codexSandboxMode: identity.codexSandboxMode,
+    sandboxPolicy: identity.sandboxPolicy,
+    approvalPolicy: identity.approvalPolicy,
+    ...(identity.providerId === 'codex-api' ? { apiTransport: 'env-key' } : {}),
+  };
   const fingerprint = createHash('sha256')
-    .update(canonical(parse(z.json(), JSON.parse(JSON.stringify(identity)))))
+    .update(canonical(parse(z.json(), JSON.parse(JSON.stringify(policy)))))
     .digest('hex');
   return `sha256:${fingerprint}`;
 }
@@ -354,6 +361,13 @@ export function buildCodexExecutionProfile(
   );
   const profile = {
     ...selected,
+    ...(selected.providerId === 'codex-api' ? {
+      apiProvider: {
+        id: 'ptah-api',
+        envKey: 'PTAH_CODEX_API_KEY',
+        baseUrl: 'https://api.openai.com/v1',
+      } as const,
+    } : {}),
     normalizedHome,
     cwd,
     attachments: selected.attachments.map((attachment) =>
@@ -367,23 +381,10 @@ export function buildCodexExecutionProfile(
       ? 'explicit' as const
       : 'unproved-disabled' as const,
   };
-  // Resume fingerprint covers only the security-relevant execution policy.
-  // RuntimeContext.open re-sends instructions on thread/resume; stable context,
-  // home, provider and workspace identity is checked separately on resume.
-  // MCP servers and their references are also re-applied per open.
-  // accountId and consumer are not in the digest: normalizedHome (checked on
-  // resume) is the account boundary, because one Codex home is one login.
-  const identity = {
-    permissionLevel: profile.permissionLevel,
-    codexSandboxMode: profile.codexSandboxMode,
-    sandboxPolicy: profile.sandboxPolicy,
-    approvalPolicy: profile.approvalPolicy,
-  };
-  // Only validated execution policy enters the digest. No secret resolver is
-  // available here. JSON parsing removes absent optional fields.
+  // Policy and API transport bind resumes. Home and provider are checked separately.
   const result = {
     ...profile,
-    profileFingerprint: codexProfileFingerprint(identity),
+    profileFingerprint: codexProfileFingerprint(profile),
   };
   if (selected.consumer === 'background') {
     if (!background) throw new Error('Codex background settings are required');

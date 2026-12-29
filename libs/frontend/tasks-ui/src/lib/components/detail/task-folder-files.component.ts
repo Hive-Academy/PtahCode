@@ -138,7 +138,7 @@ function typeLabel(entry: TaskFolderEntry): string {
               } @else {
                 <button
                   type="button"
-                  class="min-h-8 truncate rounded-sm px-1 text-[color:var(--ptah-link)] underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                  class="min-h-8 truncate rounded-sm px-1 text-[color:var(--ptah-link)] underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
                   [attr.aria-label]="'Back to ' + crumb.label"
                   data-testid="task-folder-crumb"
                   [attr.data-path]="crumb.path"
@@ -205,7 +205,7 @@ function typeLabel(entry: TaskFolderEntry): string {
                   } @else {
                     <button
                       type="button"
-                      class="flex min-h-9 w-full items-center gap-2 rounded-btn border-l-2 px-2 py-1.5 text-left text-xs text-base-content hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                      class="flex min-h-9 w-full items-center gap-2 rounded-btn border-l-2 px-2 py-1.5 text-left text-xs text-base-content hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content compact:min-h-11"
                       [class.border-transparent]="!row.current"
                       [class.border-primary]="row.current"
                       [class.bg-surface-3]="row.current"

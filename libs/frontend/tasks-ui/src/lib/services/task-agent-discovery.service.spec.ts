@@ -38,6 +38,11 @@ describe('TaskAgentDiscoveryService', () => {
               messagingMode: 'steer' as const,
             },
             {
+              cli: 'codex-api' as const,
+              installed: true,
+              messagingMode: 'steer' as const,
+            },
+            {
               cli: 'cursor' as const,
               installed: false,
               messagingMode: 'none' as const,
@@ -75,6 +80,11 @@ describe('TaskAgentDiscoveryService', () => {
         id: 'lane:codex',
         category: 'lane',
         cli: 'codex',
+      }),
+      expect.objectContaining({
+        id: 'lane:codex-api',
+        name: 'Codex (API)',
+        cli: 'codex-api',
       }),
     ]);
   });

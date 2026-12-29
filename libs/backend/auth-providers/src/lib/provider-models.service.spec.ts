@@ -42,6 +42,8 @@ import {
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
   getAnthropicProvider,
+  setCustomProviderEntries,
+  clearCustomProviderEntries,
   getPtahCliLaneProvider,
   getDiscoveredContextWindow,
   type AuthEnv,
@@ -96,6 +98,144 @@ describe('Anthropic API lane catalog and tiers', () => {
       failureReason: 'no-key',
     });
     expect(getAnthropicProvider('anthropic-api')).toBeUndefined();
+  });
+
+  it.each([
+    [undefined, 'http://127.0.0.1:8888/v1/models'],
+    ['http://127.0.0.1:9000/', 'http://127.0.0.1:9000/v1/models'],
+    ['http://localhost:9000/v1', 'http://localhost:9000/v1/models'],
+  ])(
+    'reads the Unsloth models from the chat address (%s)',
+    async (set, url) => {
+      const get = jest
+        .spyOn(axios, 'get')
+        .mockResolvedValue({ data: { data: [{ id: 'local' }] } });
+      try {
+        const { service } = makeService({
+          configValues: { 'provider.unsloth-studio.baseUrl': set },
+        });
+        await service.fetchModels('unsloth-studio', 'sk-test');
+        expect(get.mock.calls.map(([address]) => address)).toEqual([url]);
+        expect(get.mock.calls[0][1]).toMatchObject({
+          maxRedirects: 0,
+          proxy: false,
+        });
+      } finally {
+        get.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    'http://models.example.test:8888',
+    'http://127.0.0.1.example.test:8888',
+    'http://127.0.0.1:8888@models.example.test',
+    'not an address',
+  ])('never sends the Unsloth key for a model list to %s', async (set) => {
+    const get = jest.spyOn(axios, 'get');
+    try {
+      const { service } = makeService({
+        configValues: { 'provider.unsloth-studio.baseUrl': set },
+      });
+      expect(
+        await service.fetchModels('unsloth-studio', 'sk-test'),
+      ).toMatchObject({ models: [], failureReason: 'no-live-source' });
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it('never answers with the models of another Unsloth server', async () => {
+    const get = jest
+      .spyOn(axios, 'get')
+      .mockResolvedValueOnce({ data: { data: [{ id: 'server-a' }] } })
+      .mockRejectedValue(new Error('offline'));
+    try {
+      const { service, config } = makeService({});
+      const ids = async () =>
+        (await service.fetchModels('unsloth-studio', 'sk-test')).models.map(
+          ({ id }) => id,
+        );
+      expect(await ids()).toEqual(['server-a']);
+      expect(service.getCachedModelIds('unsloth-studio')).toEqual(['server-a']);
+
+      await config.set(
+        'provider.unsloth-studio.baseUrl',
+        'http://127.0.0.1:9000',
+      );
+      expect(service.getCachedModelIds('unsloth-studio') ?? []).toEqual([]);
+      // Neither the warm list nor the saved one belongs to this server.
+      expect(await ids()).toEqual([]);
+
+      await config.set('provider.unsloth-studio.baseUrl', undefined);
+      expect(await ids()).toEqual(['server-a']);
+      expect(service.getCachedModelIds('unsloth-studio')).toEqual(['server-a']);
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it('preserves a custom loopback provider versioned models endpoint', async () => {
+    const id = 'custom-local';
+    const baseUrl = 'http://127.0.0.1:8000/v1';
+    const modelsEndpoint = baseUrl + '/models';
+    const get = jest
+      .spyOn(axios, 'get')
+      .mockResolvedValue({ data: { data: [{ id: 'local' }] } });
+    try {
+      setCustomProviderEntries([
+        {
+          id,
+          name: 'Custom Local',
+          lane: 'openai',
+          baseUrl,
+          modelsEndpoint,
+          authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+          keyPrefix: '',
+          helpUrl: '',
+        },
+      ]);
+      const { service } = makeService({
+        configValues: { [`provider.${id}.baseUrl`]: baseUrl },
+      });
+      await service.fetchModels(id, 'sk-test');
+      expect(get.mock.calls.map(([url]) => url)).toEqual([modelsEndpoint]);
+    } finally {
+      clearCustomProviderEntries();
+      get.mockRestore();
+    }
+  });
+
+  it('keeps the list of the new Unsloth address when the old one answers late', async () => {
+    let answerA!: (reply: object) => void;
+    const get = jest
+      .spyOn(axios, 'get')
+      .mockReturnValueOnce(new Promise((resolve) => (answerA = resolve)))
+      .mockResolvedValueOnce({ data: { data: [{ id: 'server-b' }] } });
+    try {
+      const { service, config } = makeService({});
+      const late = service.fetchModels('unsloth-studio', 'sk-test');
+      await config.set(
+        'provider.unsloth-studio.baseUrl',
+        'http://127.0.0.1:9000',
+      );
+      await expect(
+        service.fetchModels('unsloth-studio', 'sk-test'),
+      ).resolves.toMatchObject({
+        source: 'live',
+        models: [{ id: 'server-b' }],
+      });
+      answerA({ data: { data: [{ id: 'server-a' }] } });
+      await expect(late).resolves.toMatchObject({
+        source: 'unavailable',
+        models: [],
+      });
+      expect(service.getCachedModelIds('unsloth-studio')).toEqual(['server-b']);
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally {
+      get.mockRestore();
+    }
   });
 
   it('fetches the live list with the Anthropic key headers', async () => {
@@ -1184,7 +1324,8 @@ describe('ProviderModelsService.clearCache', () => {
     const pending = new Promise<(typeof savedRow)[]>((resolve) => {
       release = resolve;
     });
-    const discover = jest.fn()
+    const discover = jest
+      .fn()
       .mockReturnValueOnce(pending)
       .mockResolvedValueOnce([{ ...savedRow, id: 'fresh' }]);
     service.registerDynamicFetcher('antigravity-cli', discover);
@@ -1195,7 +1336,9 @@ describe('ProviderModelsService.clearCache', () => {
     await Promise.all([stale, fresh]);
     expect(discover).toHaveBeenCalledTimes(2);
     expect(service.getCachedModelIds('antigravity-cli')).toEqual(['fresh']);
-    expect(service.getPersistedCatalog('gemini-api')?.models[0].id).toBe('fresh');
+    expect(service.getPersistedCatalog('gemini-api')?.models[0].id).toBe(
+      'fresh',
+    );
   });
 
   it('hides the saved catalog at once and after a failed deletion', async () => {
@@ -1305,7 +1448,9 @@ describe('ProviderModelsService credential-scoped catalog reads', () => {
 
 describe('ProviderModelsService.registerDynamicFetcher', () => {
   it('shares one Antigravity discovery, cache and tiers while preserving Gemini API selection and effort', async () => {
-    const { service, config, authEnv } = makeService({ activeProvider: 'gemini-api' });
+    const { service, config, authEnv } = makeService({
+      activeProvider: 'gemini-api',
+    });
     const row = {
       id: 'gemini-test',
       name: 'Gemini test',
@@ -1314,10 +1459,12 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
       supportsToolUse: true,
       capabilities: ['thinking', 'effort'] as const,
     };
-    const discover = jest.fn().mockResolvedValue([
-      row,
-      { ...row, id: 'text-only', supportsToolUse: false },
-    ]);
+    const discover = jest
+      .fn()
+      .mockResolvedValue([
+        row,
+        { ...row, id: 'text-only', supportsToolUse: false },
+      ]);
     service.registerDynamicFetcher('antigravity-cli', discover);
     const [api, cli] = await Promise.all([
       service.fetchModels('gemini-api', null, true),
@@ -1329,13 +1476,21 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
     expect(discover).toHaveBeenCalledTimes(1);
     expect(discover).toHaveBeenCalledWith();
     expect(config.set).toHaveBeenCalledTimes(1);
-    expect(service.getPersistedCatalog('gemini-api')?.models).toEqual(cli.models);
-    expect(service.getCachedModelIds('gemini-api')).toEqual([row.id, 'text-only']);
-    expect(service.resolveEffectiveTiers('gemini-api', {}))
-      .toEqual(service.resolveEffectiveTiers('antigravity-cli', {}));
+    expect(service.getPersistedCatalog('gemini-api')?.models).toEqual(
+      cli.models,
+    );
+    expect(service.getCachedModelIds('gemini-api')).toEqual([
+      row.id,
+      'text-only',
+    ]);
+    expect(service.resolveEffectiveTiers('gemini-api', {})).toEqual(
+      service.resolveEffectiveTiers('antigravity-cli', {}),
+    );
     await service.setModelTier('antigravity-cli', 'opus', row.id, 'mainAgent');
     expect(service.getModelTiers('gemini-api', 'mainAgent').opus).toBe(row.id);
-    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES).toBe('thinking,effort');
+    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES).toBe(
+      'thinking,effort',
+    );
     expect(service.resolveActiveProviderId()).toBe('gemini-api');
     service.clearCache('gemini-api');
     expect(service.getCachedModelIds('antigravity-cli')).toBeNull();
@@ -1344,14 +1499,22 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
 
   it('never lets a fetcher registered under gemini-api fill the CLI catalogue', async () => {
     const { service } = makeService({});
-    const cli = jest.fn().mockResolvedValue([{ id: 'cli-model', name: 'CLI model' }]);
-    const api = jest.fn().mockResolvedValue([{ id: 'api-only', name: 'API only' }]);
+    const cli = jest
+      .fn()
+      .mockResolvedValue([{ id: 'cli-model', name: 'CLI model' }]);
+    const api = jest
+      .fn()
+      .mockResolvedValue([{ id: 'api-only', name: 'API only' }]);
     service.registerDynamicFetcher('antigravity-cli', cli);
     service.registerDynamicFetcher('gemini-api', api);
     const list = await service.fetchModels('gemini-api', null);
     expect(api).not.toHaveBeenCalled();
     expect(list.models.map((m) => m.id)).toEqual(['cli-model']);
-    expect((await service.fetchModels('antigravity-cli', null)).models.map((m) => m.id)).toEqual(['cli-model']);
+    expect(
+      (await service.fetchModels('antigravity-cli', null)).models.map(
+        (m) => m.id,
+      ),
+    ).toEqual(['cli-model']);
   });
 
   it('returns the saved shared catalogue only to the API caller when agy is signed out', async () => {
@@ -1362,7 +1525,9 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
         ]),
       },
     });
-    const discover = jest.fn().mockRejectedValue(new ModelListError('not-signed-in'));
+    const discover = jest
+      .fn()
+      .mockRejectedValue(new ModelListError('not-signed-in'));
     service.registerDynamicFetcher('antigravity-cli', discover);
     const [api, cli] = await Promise.all([
       service.fetchModels('gemini-api', null),
@@ -1370,11 +1535,16 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
     ]);
     expect(discover).toHaveBeenCalledTimes(1);
     expect(api).toMatchObject({
-      models: [{ id: 'gemini-test' }], totalCount: 1,
-      source: 'persisted', savedAt: expect.any(Number), failureReason: 'no-live-source',
+      models: [{ id: 'gemini-test' }],
+      totalCount: 1,
+      source: 'persisted',
+      savedAt: expect.any(Number),
+      failureReason: 'no-live-source',
     });
     expect(cli).toMatchObject({
-      models: [], source: 'unavailable', failureReason: 'not-signed-in',
+      models: [],
+      source: 'unavailable',
+      failureReason: 'not-signed-in',
     });
   });
 
@@ -1384,7 +1554,10 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
       signedIn: async () => false,
     });
     await expect(service.fetchModels('gemini-api', null)).resolves.toEqual({
-      models: [], totalCount: 0, source: 'unavailable', failureReason: 'no-live-source',
+      models: [],
+      totalCount: 0,
+      source: 'unavailable',
+      failureReason: 'no-live-source',
     });
   });
 
@@ -1393,29 +1566,47 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
     const discover = jest.fn();
     service.registerDynamicFetcher('antigravity-cli', discover);
     await expect(service.fetchModels('gemini-api', null)).resolves.toEqual({
-      models: [], totalCount: 0, source: 'unavailable', failureReason: 'no-key',
+      models: [],
+      totalCount: 0,
+      source: 'unavailable',
+      failureReason: 'no-key',
     });
     expect(discover).not.toHaveBeenCalled();
   });
 
   it('keeps failed native discovery credential-free and reports only a classified failure', async () => {
-    const { service, config, logger } = makeService({ activeProvider: 'gemini-api' });
+    const { service, config, logger } = makeService({
+      activeProvider: 'gemini-api',
+    });
     const sentinel = 'SENTINEL_GEMINI_KEY';
     const missing = await service.fetchModels('gemini-api', sentinel);
     expect(missing).toMatchObject({
-      source: 'unavailable', models: [], failureReason: 'no-live-source',
+      source: 'unavailable',
+      models: [],
+      failureReason: 'no-live-source',
     });
     const discover = jest.fn().mockRejectedValue(new Error(sentinel));
     service.registerDynamicFetcher('antigravity-cli', discover);
     const result = await service.fetchModels('gemini-api', sentinel);
     expect(discover).toHaveBeenCalledWith();
-    expect(result).toMatchObject({ source: 'unavailable', models: [], failureReason: 'unexpected' });
+    expect(result).toMatchObject({
+      source: 'unavailable',
+      models: [],
+      failureReason: 'unexpected',
+    });
     expect(service.resolveActiveProviderId()).toBe('gemini-api');
     expect(config.set).not.toHaveBeenCalled();
-    expect(JSON.stringify([
-      missing, result, service.activeTierEnv(), logger.debug.mock.calls, logger.info.mock.calls,
-      logger.warn.mock.calls, logger.error.mock.calls,
-    ])).not.toContain(sentinel);
+    expect(
+      JSON.stringify([
+        missing,
+        result,
+        service.activeTierEnv(),
+        logger.debug.mock.calls,
+        logger.info.mock.calls,
+        logger.warn.mock.calls,
+        logger.error.mock.calls,
+      ]),
+    ).not.toContain(sentinel);
   });
 
   it('registers a fetcher and uses it when fetchModels is called for that provider', async () => {
@@ -1471,6 +1662,33 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
 
 describe('ProviderModelsService persisted model catalog', () => {
   const CATALOG_KEY = 'provider.claude-cli.modelCatalog';
+
+  it('reads the current Pi connection on every request, including tool-only pickers', async () => {
+    const { service, config } = makeService({});
+    const row = {
+      id: 'local-model',
+      name: 'Local',
+      description: '',
+      contextLength: 8192,
+      supportsToolUse: false,
+      toolUseUnknown: true,
+    };
+    const fetcher = jest
+      .fn()
+      .mockResolvedValueOnce([row])
+      .mockResolvedValueOnce([]);
+    service.registerDynamicFetcher('ptah-pi', fetcher);
+    expect(await service.fetchModels('ptah-pi', null, true)).toMatchObject({
+      models: [row],
+      source: 'live',
+    });
+    expect(await service.fetchModels('ptah-pi', null)).toMatchObject({
+      models: [],
+      source: 'unavailable',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(config.set).not.toHaveBeenCalled();
+  });
 
   it('persists the catalog a dynamic fetcher returns', async () => {
     const { service, config } = makeService({});

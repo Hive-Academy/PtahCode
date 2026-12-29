@@ -15,6 +15,7 @@ import {
   isSurfaceRouteId,
   resolveSurfaceAlias,
   surfaceIdFromSegment,
+  surfaceRouteSegment,
   type ViewType,
 } from './surface-routes';
 import {
@@ -173,7 +174,7 @@ export class SurfaceRouterService {
     try {
       const queryParams = target === id ? extras.queryParams : undefined;
       const targetTree = this.router.createUrlTree(
-        ['/', target, ...(target === id ? subPath : [])],
+        ['/', surfaceRouteSegment(target), ...(target === id ? subPath : [])],
         queryParams ? { queryParams: { ...queryParams } } : undefined,
       );
       return await this.navigateToTree(targetTree, extras.replaceUrl === true);
@@ -221,7 +222,8 @@ export class SurfaceRouterService {
           return 'failed';
         }
       }
-      if (!isSurfaceRouteId(this.firstPrimaryPath(targetTree))) {
+      const first = this.firstPrimaryPath(targetTree);
+      if (surfaceRouteSegment(surfaceIdFromSegment(first)) !== first) {
         console.warn(
           `[SurfaceRouterService] "${route}" addresses no surface — not navigating.`,
         );

@@ -29,7 +29,7 @@ import {
 } from '@ptah-extension/shared';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
-  PTAH_CLI_KEY_PREFIX,
+  readPtahCliLaneKey,
   PtahCliRegistry,
 } from '@ptah-extension/cli-agent-runtime';
 import {
@@ -407,21 +407,11 @@ export class PtahCliRpcHandlers {
   }
 
   /**
-   * The agent's key, by the registry's credential-source rule
-   * (`PtahCliRegistry.listAgents`): a shared-connection Claude API lane reads
-   * the host's API key credential, every other agent its own
-   * `ptahCli.<agentId>` slot. `null` when none is stored; the key is passed
-   * on only and never logged.
+   * The key the agent runs with ({@link readPtahCliLaneKey}). `null` when
+   * none is stored; the key is passed on only and never logged.
    */
   private async resolveAgentKey(agent: PtahCliSummary): Promise<string | null> {
-    const key =
-      agent.providerId === 'anthropic-api' &&
-      agent.credentialSource === 'shared-connection'
-        ? await this.authSecrets.getCredential('apiKey')
-        : await this.authSecrets.getProviderKey(
-            `${PTAH_CLI_KEY_PREFIX}.${agent.id}`,
-          );
-    return key?.trim() ? key : null;
+    return readPtahCliLaneKey(this.authSecrets, agent);
   }
 
   /**

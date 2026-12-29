@@ -19,8 +19,17 @@
  * the user's real one.
  *
  * Wire contract (stdout is reserved for it; every log goes to stderr):
- *   ready: `{"benchHost":"ready","port":N,"workspaceRoot":"…","homedir":"…",
- *           "userDataPath":"…","dbPath":"…"}`
+ *   ready: `{"benchHost":"ready","port":N,"workspaceRoot":"…","mcpToken":"…",
+ *           "mcpTokens":{"<root>":"…"},
+ *           "homedir":"…","userDataPath":"…","dbPath":"…"}`
+ *
+ * `mcpToken` is the client's caller credential for `workspaceRoot`, and
+ * `mcpTokens` holds one credential per root this host serves (`mcpToken`
+ * again, plus every root named by `PTAH_BENCH_MCP_ROOTS`). The server refuses
+ * an untokened request with HTTP 401 (TASK_2026_2498). They are local,
+ * in-memory tokens for an isolated host on an OS-chosen port, and they die
+ * with this process, so the ready line is an acceptable channel for them.
+ * They must not be written to a scorecard or any other artifact.
  *   fatal: `{"benchHost":"fatal","error":"…"}`, then a non-zero exit
  * Shutdown: stdin EOF, SIGTERM or SIGINT stops the MCP server and tears the
  * engine down. Usage: `node bench-host.mjs --workspace <absolute dir>`.
@@ -52,6 +61,7 @@ import {
   readWorkspaceArg,
   shutdownRequested,
 } from './bench-host-process';
+import { McpRootsEnvError, readExtraMcpRoots } from './mcp-roots-env';
 import {
   MemorySeedEnvError,
   readMemorySeedRoots,
@@ -87,6 +97,17 @@ function readSeedRequest(): MemorySeedRoots | null {
   }
 }
 
+/** The extra-root request; a malformed one is a fatal line, as above. */
+function readExtraRootsRequest(): readonly string[] {
+  try {
+    return readExtraMcpRoots();
+  } catch (error: unknown) {
+    if (error instanceof McpRootsEnvError)
+      throw new BenchHostArgumentError(error.message);
+    throw error;
+  }
+}
+
 function writeWire(message: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
@@ -104,6 +125,7 @@ async function main(): Promise<void> {
   // line (exit 1) through `describeFailure` below.
   const workspace = readWorkspaceArg(process.argv);
   const memorySeed = readSeedRequest();
+  const extraRoots = readExtraRootsRequest();
   const shutdown = shutdownRequested();
   // The engine teardown (Thoth, host runtime, container) is awaited below. If
   // any part of it hangs, the process still ends: exit 2 marks a forced exit.
@@ -118,6 +140,7 @@ async function main(): Promise<void> {
 
   const host = await bootCodeExecutionHost({
     workspace,
+    extraWorkspaceRoots: extraRoots,
     ...(memorySeed === null
       ? {}
       : { afterContainerReady: seedMemoryHook(memorySeed) }),
@@ -126,6 +149,8 @@ async function main(): Promise<void> {
     benchHost: 'ready',
     port: host.port,
     workspaceRoot: host.workspaceRoot,
+    mcpToken: host.mcpToken,
+    mcpTokens: host.mcpTokens,
     homedir: homedir(),
     userDataPath: host.isolation.userDataPath,
     dbPath: host.isolation.dbPath,

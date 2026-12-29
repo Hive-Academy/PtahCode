@@ -7,15 +7,15 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
+  UnavailableGitRootsStore,
   VSCodeService,
   rpcCall,
   type MessageHandler,
 } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import {
-  GIT_ROOT_UNAVAILABLE_MESSAGE,
-  GIT_ROOT_MISSING_MESSAGE,
   GIT_ROOT_PROBE_FAILED_MESSAGE,
   MESSAGE_TYPES,
   type GitInfoResult,
@@ -340,8 +340,7 @@ export class ChangeSetStore implements MessageHandler {
   private readonly queued = new Set<string>();
   private readonly failedUntil = new Map<string, number>();
   private readonly rerun = new Set<string>();
-  static readonly UNAVAILABLE_ROOT_BACKOFF_MS = 60_000;
-  private readonly unavailableRoots = new Map<string, { root: string; until: number }>();
+  private readonly unavailableRoots = inject(UnavailableGitRootsStore);
   /**
    * Bumped by every applied or dropped snapshot and by every accepted status
    * push; a read whose start generation is no longer current is discarded.
@@ -354,6 +353,13 @@ export class ChangeSetStore implements MessageHandler {
   >();
 
   constructor() {
+    this.unavailableRoots.resumed$.pipe(takeUntilDestroyed()).subscribe((path) => {
+      const sessionId = this.tabManager.activeTabSessionId();
+      if (sessionId && sameWorkspaceRoot(this.rootFor(sessionId) ?? '', path)) {
+        this.failedUntil.delete(sessionId);
+        this.requestReconcile(sessionId, true);
+      }
+    });
     effect(() => {
       const sessionId = this.tabManager.activeTabSessionId();
       if (sessionId) untracked(() => void this.ensureLoaded(sessionId));
@@ -572,6 +578,10 @@ export class ChangeSetStore implements MessageHandler {
     const pushRoot =
       status.workspaceRoot ?? this.vscode.config().workspaceRoot ?? '';
     if (!pushRoot) return;
+    if (this.unavailableRoots.isPaused(pushRoot)) {
+      if (!status.isGitRepo || status.statusUnavailable) return;
+      this.unavailableRoots.clear(pushRoot);
+    }
     for (const sessionId of this._changeSets().keys()) {
       const root = this.rootFor(sessionId);
       if (!root || !sameWorkspaceRoot(pushRoot, root)) continue;
@@ -614,7 +624,6 @@ export class ChangeSetStore implements MessageHandler {
   private forget(sessionId: string): void {
     this.queued.delete(sessionId);
     this.failedUntil.delete(sessionId);
-    this.unavailableRoots.delete(sessionId);
     const timer = this.timers.get(sessionId);
     if (timer !== undefined) clearTimeout(timer);
     this.timers.delete(sessionId);
@@ -646,8 +655,7 @@ export class ChangeSetStore implements MessageHandler {
     if (document.visibilityState === 'hidden' && !force) return;
     if (this.tabManager.activeTabSessionId() !== sessionId && !force) return;
     const root = this.rootFor(sessionId);
-    if (!root || (this.unavailableRoots.get(sessionId)?.root === root &&
-      (this.unavailableRoots.get(sessionId)?.until ?? 0) > Date.now())) return;
+    if (!root || this.unavailableRoots.isPaused(root)) return;
     if (force) this.forced.add(sessionId);
     if (this.timers.has(sessionId)) return;
     this.timers.set(
@@ -662,9 +670,7 @@ export class ChangeSetStore implements MessageHandler {
   private async reconcile(sessionId: string): Promise<void> {
     if (document.visibilityState === 'hidden' || (this.tabManager.activeTabSessionId() !== sessionId && !this.forced.has(sessionId))) return;
     const root = this.rootFor(sessionId);
-    if (!root) return;
-    if ((this.unavailableRoots.get(sessionId)?.root === root &&
-      (this.unavailableRoots.get(sessionId)?.until ?? 0) > Date.now())) return;
+    if (!root || this.unavailableRoots.isPaused(root)) return;
     // A pushed status costs no RPC and is newer than a read in flight, so it
     // applies even while one runs; that read is then discarded by generation.
     const pushed = this.pushedStatus.get(sessionId);
@@ -706,16 +712,16 @@ export class ChangeSetStore implements MessageHandler {
         RPC_TIMEOUT_MS,
       );
       if (result.success && result.data) {
-        this.unavailableRoots.delete(sessionId);
         this.failedUntil.delete(sessionId);
         snapshot = toSnapshot(root, result.data);
-      } else {
+      } else if (
+        (this.generations.get(sessionId) ?? 0) === generation &&
+        !this.unavailableRoots.pauseIfUnavailable(root, result)
+      ) {
         console.warn(`${LOG_PREFIX} Reconcile read failed.`, result.error);
-        if (result.error === GIT_ROOT_PROBE_FAILED_MESSAGE) {
+        if (result.errorCode === 'GIT_ROOT_PROBE_FAILED' || result.error === GIT_ROOT_PROBE_FAILED_MESSAGE) {
           this.failedUntil.set(sessionId, Date.now() + RECONCILE_FAILURE_BACKOFF_MS);
           snapshot = current ?? null;
-        } else if (result.error === GIT_ROOT_UNAVAILABLE_MESSAGE || result.error === GIT_ROOT_MISSING_MESSAGE) {
-          this.unavailableRoots.set(sessionId, { root, until: Date.now() + ChangeSetStore.UNAVAILABLE_ROOT_BACKOFF_MS });
         } else {
           this.failedUntil.set(sessionId, Date.now() + RECONCILE_FAILURE_BACKOFF_MS);
         }

@@ -69,6 +69,8 @@
 .title-index { margin: 0 0 clamp(.75rem, 1.5vw, 1.25rem); color: #ffbb4d; font-size: clamp(.85rem, 1.1vw, 1.05rem); font-weight: 600; letter-spacing: .16em; }
 .title-content h1 { margin: 0; color: #fff; font-size: clamp(2.25rem, 4.2vw, 3.75rem); font-weight: 700; letter-spacing: -.025em; line-height: .95; text-transform: uppercase; text-wrap: balance; }
 .title-content h1 span { display: inline-block; }
+/* The eyebrow inside the <h1> keeps the look it had as its own paragraph above it. */
+.title-content h1 .title-index { display: block; line-height: 1.5; }
 .title-lead { width: min(100%, 66ch); margin: clamp(1.5rem, 3vw, 2.5rem) auto 0; color: #e9ebef; font-size: clamp(1rem, 1.2vw, 1.125rem); line-height: 1.6; text-wrap: balance; }
 .title-actions { display: flex; align-items: center; justify-content: center; gap: 1.5rem; margin-top: 2rem; }
 .title-actions a { display: inline-flex; min-height: 3.25rem; align-items: center; justify-content: center; gap: .7rem; border-radius: .5rem; font-size: .9rem; font-weight: 700; text-decoration: none; transition: background .2s, color .2s, transform .2s; }

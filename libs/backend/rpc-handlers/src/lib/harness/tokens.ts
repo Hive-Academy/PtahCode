@@ -23,6 +23,11 @@ export const HARNESS_TOKENS = {
   SKILL_INSTALL: Symbol.for('HarnessSkillInstall'),
   LLM_RUNNER: Symbol.for('HarnessLlmRunner'),
   /**
+   * `NewProjectFactsService` — reads a free-text project description into
+   * facts for the New Project start screen (`harness:extract-facts`).
+   */
+  NEW_PROJECT_FACTS: Symbol.for('HarnessNewProjectFactsService'),
+  /**
    * `HarnessHealthRpcService` — the reconciler surface (`harness:health`,
    * `harness:reconcile`, `harness:remove`) and the `harness:healthChanged`
    * push. Separate from the wizard services above: those AUTHOR a harness,

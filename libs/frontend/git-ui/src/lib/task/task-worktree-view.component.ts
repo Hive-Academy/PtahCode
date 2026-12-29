@@ -258,7 +258,7 @@ let instanceCount = 0;
               [value]="newBranch()"
               (input)="newBranch.set(inputValue($event))"
               (keydown.enter)="onAddWorktree()"
-              (keydown.escape)="closeAddForm()"
+              (keydown.escape)="onAddFormEscape($event)"
             />
             <input
               type="text"
@@ -271,7 +271,7 @@ let instanceCount = 0;
               [value]="newPath()"
               (input)="newPath.set(inputValue($event))"
               (keydown.enter)="onAddWorktree()"
-              (keydown.escape)="closeAddForm()"
+              (keydown.escape)="onAddFormEscape($event)"
             />
             <label class="flex cursor-pointer items-center gap-1.5">
               <input
@@ -281,6 +281,7 @@ let instanceCount = 0;
                 data-testid="task-worktree-create-branch"
                 [checked]="newCreateBranch()"
                 (change)="newCreateBranch.set(checkedValue($event))"
+                (keydown.escape)="onAddFormEscape($event)"
               />
               Create new branch
             </label>
@@ -310,6 +311,7 @@ let instanceCount = 0;
                   !newBranch().trim() || isAdding() || operationOpen()
                 "
                 (click)="onAddWorktree()"
+                (keydown.escape)="onAddFormEscape($event)"
               >
                 @if (isAdding()) {
                   <span
@@ -327,6 +329,7 @@ let instanceCount = 0;
                 variant="ghost"
                 size="xs"
                 (click)="closeAddForm()"
+                (keydown.escape)="onAddFormEscape($event)"
               >
                 Cancel
               </button>
@@ -412,9 +415,7 @@ let instanceCount = 0;
                     >{{ branchLabel(wt) }}</span
                   >
                   @if (wt.isMain) {
-                    <span ptahBadge size="xs" class="flex-shrink-0"
-                      >main</span
-                    >
+                    <span ptahBadge size="xs" class="flex-shrink-0">main</span>
                   }
                   @if (isActiveWorktree(wt)) {
                     <span ptahBadge size="xs" class="flex-shrink-0"
@@ -713,6 +714,13 @@ export class TaskWorktreeViewComponent {
     } else {
       this.addError.set(result.error || 'Failed to create worktree');
     }
+  }
+
+  protected onAddFormEscape(event: Event): void {
+    if (!this.showAddForm() || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.closeAddForm();
   }
 
   protected closeAddForm(): void {

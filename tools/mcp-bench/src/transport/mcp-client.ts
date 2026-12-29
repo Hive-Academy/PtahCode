@@ -71,6 +71,13 @@ export interface McpHttpClientOptions {
    * segment is how the server attributes the call to a workspace.
    */
   readonly baseUrl: string;
+  /**
+   * Caller credential, sent as `Authorization: Bearer`. The host refuses an
+   * untokened request with HTTP 401 (TASK_2026_2498), so a run without this
+   * reports `HTTP_401` on every call. The bench host issues it from its own
+   * registry and prints it on the ready line.
+   */
+  readonly token?: string;
   /** Reuse one TCP connection across calls. Default `true`. */
   readonly keepAlive?: boolean;
   /** Per-request deadline; the socket is destroyed when it passes. Default 120 s. */
@@ -81,18 +88,47 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const CLIENT_INFO = { name: 'ptah-mcp-bench', version: '1.0.0' } as const;
 const PROTOCOL_VERSION = '2024-11-05';
 
-/** `{root}` for the `/workspace/{root}` URL segment the server parses. */
-export function workspaceBaseUrl(port: number, workspaceRoot: string): string {
-  return `http://localhost:${port}/workspace/${encodeURIComponent(workspaceRoot)}`;
+/**
+ * `{root}` for the `/workspace/{root}` URL segment the server parses.
+ *
+ * `host` keeps the address the caller chose. Attach mode has to pass the
+ * address of the app it was pointed at: a client carries a reusable
+ * credential, and `localhost` can resolve to another loopback listener on the
+ * same port (TASK_2026_2498).
+ */
+export function workspaceBaseUrl(
+  port: number,
+  workspaceRoot: string,
+  host = 'localhost',
+): string {
+  return `http://${host}:${port}/workspace/${encodeURIComponent(workspaceRoot)}`;
+}
+
+/**
+ * The same server as `baseUrl`, addressed for another workspace root. Scheme,
+ * host and port are kept, so a second client cannot reach a different listener
+ * than the one the host was started or attached on.
+ */
+export function siblingWorkspaceUrl(
+  baseUrl: string,
+  workspaceRoot: string,
+): string {
+  const { origin } = new URL(baseUrl);
+  return `${origin}/workspace/${encodeURIComponent(workspaceRoot)}`;
 }
 
 export class McpHttpClient implements McpToolCaller {
   private readonly url: URL;
   private readonly agent: http.Agent;
   private readonly requestTimeoutMs: number;
+  private readonly authorization: string | undefined;
   private nextId = 1;
 
   constructor(options: McpHttpClientOptions) {
+    this.authorization =
+      options.token === undefined || options.token === ''
+        ? undefined
+        : `Bearer ${options.token}`;
     this.url = new URL(options.baseUrl);
     if (this.url.protocol !== 'http:') {
       throw new Error(
@@ -190,6 +226,9 @@ export class McpHttpClient implements McpToolCaller {
             'Content-Type': 'application/json',
             Accept: 'application/json',
             'Content-Length': Buffer.byteLength(body),
+            ...(this.authorization === undefined
+              ? {}
+              : { Authorization: this.authorization }),
           },
         },
         (res) => {

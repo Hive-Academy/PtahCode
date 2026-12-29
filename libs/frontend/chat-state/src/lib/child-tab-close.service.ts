@@ -21,6 +21,7 @@ export class ChildTabCloseService {
     tabId: string,
     expectedSessionId: string | null,
     options?: {
+      checkOnly?: boolean;
       extraBlocker?: (tab: TabState) => ChildTabCloseSkipReason | null;
     },
   ): Promise<ChildTabCloseResult> {
@@ -36,11 +37,22 @@ export class ChildTabCloseService {
       // session. An empty id counts as unbound.
       if ((tab.claudeSessionId || null) !== expectedSessionId)
         return skipped('session-mismatch');
-      const blocker =
-        this.blockerOf(tab) ?? options?.extraBlocker?.(tab) ?? null;
+      const blocker = this.blockerOf(tab);
+      // A winding-down turn can be deferred. Never let it hide a draft or permission.
+      if (blocker && blocker !== 'live-turn') return skipped(blocker);
+      const extra = options?.extraBlocker?.(tab);
+      if (extra) return skipped(extra);
       if (blocker) return skipped(blocker);
       const lookup = this.tabManager.findTabByIdAcrossWorkspaces(tab.id);
       if (!lookup) return { tabId, outcome: 'not-open' };
+      if (options?.checkOnly) {
+        return skipped(
+          lookup.workspacePath === this.tabManager.activeWorkspacePath ||
+            tab.claudeSessionId
+            ? 'safe-to-close'
+            : 'close-rejected',
+        );
+      }
       // No await since the blocker checks, so `closeTab` has nothing to ask.
       if (lookup.workspacePath === this.tabManager.activeWorkspacePath) {
         await this.tabManager.closeTab(tab.id, true);
@@ -73,6 +85,9 @@ export class ChildTabCloseService {
   }
 
   private blockerOf(tab: TabState): ChildTabCloseSkipReason | null {
+    if (tab.isDirty) return 'unsent-input';
+    if (this.followUps.forTab(tab.id).length > 0) return 'queued-message';
+    if (tab.commandCenterOrigin) return 'command-center';
     switch (tab.status) {
       case 'streaming':
       case 'resuming':
@@ -88,9 +103,6 @@ export class ChildTabCloseService {
     if (tab.streamingState?.currentMessageId != null) return 'live-turn';
     if (tab.pendingBackgroundTasks?.length) return 'background-work';
     if (tab.status !== 'loaded') return 'other-status';
-    if (tab.isDirty) return 'unsent-input';
-    if (this.followUps.forTab(tab.id).length > 0) return 'queued-message';
-    if (tab.commandCenterOrigin) return 'command-center';
     return null;
   }
 }
