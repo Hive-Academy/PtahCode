@@ -242,7 +242,9 @@ export function buildDesktopTools(): MCPToolDefinition[] {
     {
       name: DESKTOP_PRESS_KEYS_TOOL_NAME,
       description:
-        'Press a combination of W3C KeyboardEvent.key values in order and release them in reverse.',
+        'Press a combination of W3C KeyboardEvent.key values in order and release them in reverse. ' +
+        'Never put secrets into keys: verified Ptah sinks mask the value, ' +
+        'but the raw SDK transcript may keep the text that the model writes.',
       inputSchema: inputSchema(DesktopPressKeysInputSchema),
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },
@@ -250,7 +252,8 @@ export function buildDesktopTools(): MCPToolDefinition[] {
       name: DESKTOP_TYPE_TEXT_TOOL_NAME,
       description:
         'Type UTF-8 text into the currently focused desktop target. ' +
-        'Typed text is recorded in session history.',
+        'Never put secrets into text: verified Ptah sinks mask the value, ' +
+        'but the raw SDK transcript may keep the text that the model writes.',
       inputSchema: inputSchema(DesktopTypeTextInputSchema),
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },

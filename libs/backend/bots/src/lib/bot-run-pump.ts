@@ -232,6 +232,41 @@ export class BotRunPump {
   }
 
   /**
+   * Ends the live query of an idle conversation after its run settled.
+   *
+   * Runs under the conversation lock, after any dispatch queued before it, and
+   * ends the session only when the conversation has no active run, no queued
+   * run, no rollover, no stop in progress, and its active link still points
+   * at `sessionId`. The end is fenced like a revision retirement, so its
+   * `session-ended` event never settles a run claimed afterwards. The next
+   * run resumes the session by id.
+   */
+  async endIdleSession(
+    target: BotPumpTarget,
+    sessionId: string,
+  ): Promise<boolean> {
+    if (this.disposed) return false;
+    return this.withConversationLock(target.conversationId, async () => {
+      if (this.disposed) return false;
+      if (this.isStoppingConversation(target.conversationId)) return false;
+      if (this.rerunNeeded.has(target.conversationId)) return false;
+      const snapshot = this.findConversationOrThrow(target);
+      const link = snapshot.activeLink;
+      if (
+        snapshot.activeRun !== null ||
+        snapshot.queued.length > 0 ||
+        snapshot.conversation.rolloverToken !== null ||
+        link === null ||
+        link.sessionId !== sessionId
+      ) {
+        return false;
+      }
+      await this.retireForRevisionFenced(link.tabId, sessionId);
+      return true;
+    });
+  }
+
+  /**
    * Returns true if a `session-ended` event corresponds to an expected
    * `retireForRevision` call and must not settle the next claimed run.
    */

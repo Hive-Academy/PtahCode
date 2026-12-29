@@ -1502,4 +1502,117 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
       expect(fixture.association.get('s-o2')).toBeNull();
     });
   });
+
+  describe('desktop tool input redaction guard at write', () => {
+    it('redacts ptah_desktop_type_text, ptah_desktop_press_keys, toolResponseText, and malformed JSON in raw SQLite storage while leaving other tools intact', () => {
+      const sentinel = 'SENTINEL-hunter2-xyz';
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'mcp__ptah__ptah_desktop_type_text',
+        toolInputJson: JSON.stringify({ text: sentinel }),
+        toolResponseText: `echoed ${sentinel}`,
+      });
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'ptah_desktop_press_keys',
+        toolInputJson: JSON.stringify({ keys: ['Control', 'x', 'Enter'] }),
+        toolResponseText: `keys ${sentinel}`,
+      });
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'ptah_desktop_press_keys',
+        toolInputJson: JSON.stringify({ keys: ['Control', 'Enter'] }),
+      });
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'ptah_desktop_type_text',
+        toolInputJson: `{"text":"${sentinel}`,
+      });
+      store.enqueue({
+        sessionId: 's-desktop-1',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        kind: 'tool-use',
+        toolName: 'Bash',
+        toolInputJson: JSON.stringify({ command: 'echo safe' }),
+        toolResponseText: 'bash output',
+      });
+      store.flush();
+
+      // Inspect raw SQLite columns directly before reading through store guards.
+      const rawRows = fixture.db
+        .prepare(
+          'SELECT tool_name, tool_input_json, tool_response_text FROM observation_queue WHERE session_id = ? ORDER BY id ASC',
+        )
+        .all('s-desktop-1') as Array<{
+        tool_name: string;
+        tool_input_json: string | null;
+        tool_response_text: string | null;
+      }>;
+      expect(rawRows).toHaveLength(5);
+      expect(JSON.stringify(rawRows)).not.toContain(sentinel);
+      expect(rawRows[0]?.tool_input_json).toBe(
+        JSON.stringify({ text: '[redacted]' }),
+      );
+      expect(rawRows[0]?.tool_response_text).toBe('[redacted]');
+      expect(rawRows[1]?.tool_input_json).toBe(
+        JSON.stringify({ keys: '[redacted]' }),
+      );
+      expect(rawRows[1]?.tool_response_text).toBe('[redacted]');
+      expect(rawRows[4]?.tool_response_text).toBe('bash output');
+
+      const drained = store.drainForSession('s-desktop-1');
+      const serialized = JSON.stringify(drained);
+      expect(serialized).not.toContain(sentinel);
+      expect(serialized).not.toContain('\\"x\\"');
+      expect(serialized).toContain('[redacted]');
+      expect(serialized).toContain('Control');
+      expect(serialized).toContain('Enter');
+      expect(serialized).toContain('echo safe');
+      expect(drained[1].toolInputJson).toBe(
+        JSON.stringify({ keys: '[redacted]' }),
+      );
+    });
+
+    it('redacts stored older raw observation rows on read in drainForSession and peekForSession', () => {
+      const sentinel = 'SENTINEL-hunter2-xyz';
+      fixture.db
+        .prepare(
+          `INSERT INTO observation_queue
+             (session_id, workspace_root, prompt_number, kind, tool_name,
+              tool_input_json, tool_response_text, assistant_message, user_prompt,
+              file_path, captured_at, processed_at, owner_bot_id, acting_bot_id)
+           VALUES (?, ?, NULL, 'tool-use', ?, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, NULL)`,
+        )
+        .run(
+          's-legacy-raw',
+          FIXTURE_ROOT_W1,
+          'mcp__ptah__ptah_desktop_type_text',
+          JSON.stringify({ text: sentinel }),
+          `echo ${sentinel}`,
+          Date.now(),
+        );
+
+      const peeked = store.peekForSession('s-legacy-raw', 10);
+      expect(JSON.stringify(peeked)).not.toContain(sentinel);
+      expect(peeked[0]?.toolInputJson).toBe(
+        JSON.stringify({ text: '[redacted]' }),
+      );
+      expect(peeked[0]?.toolResponseText).toBe('[redacted]');
+
+      const drained = store.drainForSession('s-legacy-raw');
+      expect(JSON.stringify(drained)).not.toContain(sentinel);
+      expect(drained[0]?.toolInputJson).toBe(
+        JSON.stringify({ text: '[redacted]' }),
+      );
+      expect(drained[0]?.toolResponseText).toBe('[redacted]');
+    });
+  });
 });

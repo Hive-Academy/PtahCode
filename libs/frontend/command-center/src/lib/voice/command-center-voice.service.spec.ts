@@ -2,6 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import {
   AppStateManager,
   COMMAND_CENTER_ENDPOINT_MS_KEY,
+  COMMAND_CENTER_HANDS_FREE_PRESET_KEY,
+  COMMAND_CENTER_MIC_MODE_KEY,
   COMMAND_CENTER_SEND_WAIT_MS_KEY,
 } from '@ptah-extension/core';
 import {
@@ -449,6 +451,175 @@ describe('CommandCenterVoiceService', () => {
     expect(service.stopAvailable()).toBe(true);
   });
 
+  describe('opening block before the work (answer first)', () => {
+    const OPENING = '<!-- spoken: I will check the build. -->';
+    const BOTH = `${OPENING}\nChecking.\n<!-- spoken: The build passed. -->\nDone.`;
+    const streamOf = (withTool: boolean, opening = OPENING) => ({
+      currentMessageId: 'm1',
+      eventsByMessage: new Map([
+        [
+          'm1',
+          [
+            {
+              id: 'e0',
+              eventType: 'text_delta',
+              timestamp: 1,
+              messageId: 'm1',
+              blockIndex: 0,
+              delta: opening,
+            },
+            ...(withTool
+              ? [
+                  {
+                    id: 'e1',
+                    eventType: 'tool_start',
+                    timestamp: 2,
+                    messageId: 'm1',
+                    toolCallId: 't1',
+                    toolName: 'Bash',
+                    isTaskTool: false,
+                  },
+                ]
+              : []),
+          ],
+        ],
+      ]),
+    });
+    const spokenTexts = (rpc: { call: jest.Mock }): string[] =>
+      rpc.call.mock.calls
+        .filter(([method]) => method === 'voice:synthesize')
+        .map(([, params]) => (params as { text: string }).text);
+    const flushTurn = async () => {
+      TestBed.tick();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      TestBed.tick();
+    };
+
+    it('speaks the opening of a turn the user started while it works, then only the closing block', async () => {
+      const { rpc, tabs, pulses, service, tabId, port } = await start();
+      await service.sendCommand('Check the build.');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(true) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
+      // The reply is not finished: the voice still waits for the turn.
+      expect(port.presence()?.state).not.toBeNull();
+      expect(service.voice['awaitingBoundary']).toBe(true);
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: BOTH,
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([
+        'I will check the build.',
+        'The build passed.',
+      ]);
+      expect(service.voice['awaitingBoundary']).toBe(false);
+    });
+
+    it('speaks the opening from the held-back state while the page is not the chat surface', async () => {
+      const { rpc, tabs, service, tabId, queued } = await start();
+      await service.sendCommand('Check the build.');
+      // The tab's own state stays empty: the chat layer holds the updates back.
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+      queued(tabId, streamOf(true));
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
+    });
+
+    it('speaks the opening of its own turn when the stream starts before the send settles', async () => {
+      const { rpc, tabs, sender, service, tabId } = await start();
+      let accept!: () => void;
+      sender.send.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            accept = () => resolve({ success: true });
+          }),
+      );
+      const sent = service.sendCommand('Check the build.');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(true) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      accept();
+      expect(await sent).toBe(true);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['I will check the build.']);
+    });
+
+    it('speaks no opening before a tool call starts', async () => {
+      const { rpc, tabs, service, tabId } = await start();
+      await service.sendCommand('Check the build.');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(false) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+    });
+
+    it('gives a backend-started turn no opening and speaks its result at the end', async () => {
+      const { rpc, tabs, pulses, tabId } = await start();
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(true) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: BOTH,
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['The build passed.']);
+    });
+
+    it('drops the opening of a turn that Stop work ended', async () => {
+      const { rpc, tabs, service, tabId } = await start();
+      await service.sendCommand('Check the build.');
+      await service.stopWork();
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, status: 'streaming', streamingState: streamOf(true) }
+            : tab,
+        ),
+      );
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([]);
+    });
+  });
+
   it("keeps the user's own two replies after a same-tab peer reply is misattributed and dropped, and leaves a clean state after (TASK_2026_2553_03d0 pulse misattribution)", async () => {
     const { rpc, pulses, service, tabId } = await start();
     const tick = async () => {
@@ -821,61 +992,112 @@ describe('CommandCenterVoiceService', () => {
   describe('saved voice timing settings', () => {
     afterEach(() => {
       localStorage.removeItem(COMMAND_CENTER_ENDPOINT_MS_KEY);
+      localStorage.removeItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY);
       localStorage.removeItem(COMMAND_CENTER_SEND_WAIT_MS_KEY);
+      localStorage.removeItem(COMMAND_CENTER_MIC_MODE_KEY);
     });
 
-    it('applies the saved endpoint and derives the continue window from it', async () => {
-      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
+    it('applies the 1000 ms hands-free endpoint and defaults to the Normal preset', async () => {
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
+      localStorage.setItem(COMMAND_CENTER_MIC_MODE_KEY, 'hands-free');
+      const setEndpointMs = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setEndpointMs',
+      );
+      const setHandsFreePreset = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setHandsFreePreset',
+      );
+      await prepare();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1000);
+      expect(setHandsFreePreset).toHaveBeenCalledWith('normal');
+    });
+
+    it('keeps the saved endpoint, capped at the send wait, for tap and push-to-talk', async () => {
       localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
       const setEndpointMs = jest.spyOn(
         VoiceSessionLoop.prototype,
         'setEndpointMs',
       );
-      const setContinueWindowMs = jest.spyOn(
-        VoiceSessionLoop.prototype,
-        'setContinueWindowMs',
-      );
       await prepare();
-      expect(setEndpointMs).toHaveBeenCalledWith(1300);
-      expect(setContinueWindowMs).toHaveBeenCalledWith(2700);
+      const appState = TestBed.inject(AppStateManager);
+      // Tap is the default mic mode.
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1300);
+
+      appState.setCommandCenterMicMode('ptt');
+      TestBed.tick();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1300);
+
+      appState.setCommandCenterMicMode('hands-free');
+      TestBed.tick();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1000);
+
+      appState.setCommandCenterMicMode('tap');
+      TestBed.tick();
+      expect(setEndpointMs).toHaveBeenLastCalledWith(1300);
     });
 
-    it('caps the applied endpoint at the selected send wait, so an endpoint saved before this setting existed cannot make the real total exceed the shown value', async () => {
-      // An old saved endpoint (up to the pre-existing 2500 ms maximum) paired
-      // with the new minimum 2 s send wait.
-      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
+    it('caps the tap endpoint at the saved send wait', async () => {
       localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '2500');
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
       const setEndpointMs = jest.spyOn(
         VoiceSessionLoop.prototype,
         'setEndpointMs',
       );
-      const setContinueWindowMs = jest.spyOn(
-        VoiceSessionLoop.prototype,
-        'setContinueWindowMs',
-      );
       await prepare();
-      expect(setEndpointMs).toHaveBeenCalledWith(2000);
-      expect(setContinueWindowMs).toHaveBeenCalledWith(0);
+      expect(setEndpointMs).toHaveBeenLastCalledWith(2000);
     });
 
-    it('applies a saved change to the next pause without a restart, even after the Command Center page is closed', async () => {
-      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '4000');
-      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, '1300');
-      const setContinueWindowMs = jest.spyOn(
+    it('reads the saved hands-free preset directly when set', async () => {
+      localStorage.setItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY, 'fast');
+      const setHandsFreePreset = jest.spyOn(
         VoiceSessionLoop.prototype,
-        'setContinueWindowMs',
+        'setHandsFreePreset',
+      );
+      await prepare();
+      expect(setHandsFreePreset).toHaveBeenCalledWith('fast');
+
+      TestBed.resetTestingModule();
+      localStorage.setItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY, 'patient');
+      setHandsFreePreset.mockClear();
+      await prepare();
+      expect(setHandsFreePreset).toHaveBeenCalledWith('patient');
+    });
+
+    it('migrates legacy send wait <= 3000 ms to fast and > 5000 ms to patient when preset key is absent', async () => {
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '2000');
+      const setHandsFreePreset = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setHandsFreePreset',
+      );
+      await prepare();
+      expect(setHandsFreePreset).toHaveBeenCalledWith('fast');
+
+      TestBed.resetTestingModule();
+      localStorage.removeItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY);
+      localStorage.setItem(COMMAND_CENTER_SEND_WAIT_MS_KEY, '6000');
+      setHandsFreePreset.mockClear();
+      await prepare();
+      expect(setHandsFreePreset).toHaveBeenCalledWith('patient');
+    });
+
+    it('applies a saved preset change to the next pause without a restart, even after the Command Center page is closed', async () => {
+      localStorage.setItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY, 'normal');
+      const setHandsFreePreset = jest.spyOn(
+        VoiceSessionLoop.prototype,
+        'setHandsFreePreset',
       );
       const { h } = await prepare();
       const appState = TestBed.inject(AppStateManager);
-      setContinueWindowMs.mockClear();
+      setHandsFreePreset.mockClear();
 
       // Navigate away: the page (and its now-removed effects) is destroyed,
       // but the root-scoped service must keep following the saved setting.
       h.fixture.destroy();
-      appState.setCommandCenterSendWaitMs(8000);
+      appState.setCommandCenterHandsFreePreset('patient');
       TestBed.tick();
 
-      expect(setContinueWindowMs).toHaveBeenCalledWith(6700);
+      expect(setHandsFreePreset).toHaveBeenCalledWith('patient');
     });
   });
 

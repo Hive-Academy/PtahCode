@@ -805,4 +805,149 @@ describe('createBotRunPolicyGate', () => {
       }).outcome,
     ).toBe('no-decision');
   });
+
+  describe('Monitor and background shell prohibitions (R4)', () => {
+    it('denies Monitor and background Bash/PowerShell at both seams even when allow-listed', async () => {
+      const next = jest.fn(
+        async (_name: string, input: Record<string, unknown>) => ({
+          behavior: 'allow' as const,
+          updatedInput: input,
+        }),
+      );
+      const policy = makePolicy({
+        mode: 'auto',
+        initialLevel: 'yolo',
+        allow: ['Monitor', 'Bash', 'PowerShell'],
+      });
+      const gate = createBotRunPolicyGate({
+        provider: makeProvider({
+          kind: 'active',
+          botId: 'bot-1',
+          runId: 'run-r4',
+          policy,
+        }),
+        getIds: () => ({ routingId: 'tab-1', sessionId: 'sdk-1' }),
+        next,
+      });
+      const hook = gate.hookMatcher.hooks[0] as HookCallback;
+      const signal = new AbortController().signal;
+      const ctx = { signal, toolUseID: 'tu-r4', requestId: 'req-r4' };
+
+      await expect(
+        hook(
+          {
+            ...preToolUseInput('Monitor'),
+            tool_input: { command: 'watch' },
+          } as unknown as HookInput,
+          'tu-mon',
+          { signal },
+        ),
+      ).resolves.toMatchObject({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+        },
+      });
+      await expect(
+        gate.canUseTool('Monitor', { command: 'watch' }, ctx),
+      ).resolves.toMatchObject({ behavior: 'deny' });
+
+      for (const [toolName, flag] of ['Bash', 'PowerShell'].flatMap((name) =>
+        [true, 'true', ' TRUE ', 1, 'yes'].map(
+          (value) => [name, value] as const,
+        ),
+      )) {
+        const bgInput = { command: 'sleep 10', run_in_background: flag };
+        await expect(
+          hook(
+            {
+              ...preToolUseInput(toolName),
+              tool_input: bgInput,
+            } as unknown as HookInput,
+            `tu-bg-${toolName}-${String(flag)}`,
+            { signal },
+          ),
+        ).resolves.toMatchObject({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: expect.stringContaining(
+              'run_in_background=true',
+            ),
+          },
+        });
+        await expect(
+          gate.canUseTool(toolName, bgInput, ctx),
+        ).resolves.toMatchObject({
+          behavior: 'deny',
+          message: expect.stringContaining('run_in_background=true'),
+        });
+      }
+      expect(next).not.toHaveBeenCalled();
+
+      // A foreground flag follows plain bot rules at both seams.
+      for (const flag of [false, 'false', ' False ', undefined]) {
+        const fgInput = { command: 'ls', run_in_background: flag };
+        const fgDecision = await gate.canUseTool('Bash', fgInput, ctx);
+        expect(fgDecision?.behavior).not.toBe('deny');
+        expect(
+          decideBotToolCall({
+            provider: makeProvider({
+              kind: 'active',
+              botId: 'bot-1',
+              runId: 'run-r4',
+              policy,
+            }),
+            ids: { routingId: 'tab-1' },
+            toolName: 'Bash',
+            toolInput: fgInput,
+            seam: 'pre-tool-use',
+          }).outcome,
+        ).not.toBe('deny');
+      }
+
+      // Plain Bash and missing/non-object inputs follow plain bot rules.
+      expect(
+        decideBotToolCall({
+          provider: makeProvider({
+            kind: 'active',
+            botId: 'bot-1',
+            runId: 'run-r4',
+            policy,
+          }),
+          ids: { routingId: 'tab-1' },
+          toolName: 'Bash',
+          toolInput: { command: 'ls' },
+          seam: 'can-use-tool',
+        }).outcome,
+      ).toBe('allow');
+      expect(
+        decideBotToolCall({
+          provider: makeProvider({
+            kind: 'active',
+            botId: 'bot-1',
+            runId: 'run-r4',
+            policy,
+          }),
+          ids: { routingId: 'tab-1' },
+          toolName: 'Bash',
+          toolInput: 'not-an-object',
+          seam: 'can-use-tool',
+        }).outcome,
+      ).toBe('allow');
+      expect(
+        decideBotToolCall({
+          provider: makeProvider({
+            kind: 'active',
+            botId: 'bot-1',
+            runId: 'run-r4',
+            policy,
+          }),
+          ids: { routingId: 'tab-1' },
+          toolName: 'Bash',
+          seam: 'can-use-tool',
+        }).outcome,
+      ).toBe('allow');
+    });
+  });
 });

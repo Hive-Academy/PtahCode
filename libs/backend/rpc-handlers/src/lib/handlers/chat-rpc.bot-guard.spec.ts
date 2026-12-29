@@ -30,7 +30,11 @@ import {
   createMockSentryService,
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
-import { BotSessionOwnershipGuard } from '../bots/bot-session-ownership.guard';
+import { container as rootContainer, type InjectionToken } from 'tsyringe';
+import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
 import type { ChatFollowUpQueueService } from '../chat/follow-up/chat-follow-up-queue.service';
 import type { ChatPtahCliService } from '../chat/ptah-cli/chat-ptah-cli.service';
 import type { ChatCarryOverService } from '../chat/session/chat-carry-over.service';
@@ -174,6 +178,34 @@ function buildSuite(options?: {
 }
 
 describe('ChatRpcHandlers — bot ownership guard', () => {
+  it('fails resolution when the composition has no ownership guard', () => {
+    const c = rootContainer.createChildContainer();
+    const params = (Reflect.getOwnMetadata(
+      'injectionTokens',
+      ChatRpcHandlers,
+    ) ?? {}) as Record<string, { token: InjectionToken }>;
+    for (const { token } of Object.values(params)) {
+      if (token === BOT_SESSION_OWNERSHIP_GUARD_TOKEN) continue;
+      c.register(token, { useValue: {} });
+    }
+    const types = (Reflect.getMetadata('design:paramtypes', ChatRpcHandlers) ??
+      []) as unknown[];
+    types.forEach((type, index) => {
+      if (!(String(index) in params) && typeof type === 'function') {
+        c.register(type as InjectionToken, { useValue: {} });
+      }
+    });
+
+    expect(() => c.resolve(ChatRpcHandlers)).toThrow(
+      /PtahBotSessionOwnershipGuard/,
+    );
+
+    c.register(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, {
+      useValue: { assertNotBotOwned: jest.fn() },
+    });
+    expect(c.resolve(ChatRpcHandlers)).toBeInstanceOf(ChatRpcHandlers);
+  });
+
   it('refuses chat:start, chat:continue, chat:resume, and chat:abort on bot-owned sessions with BOT_SESSION_OWNED', async () => {
     const h = buildSuite();
 

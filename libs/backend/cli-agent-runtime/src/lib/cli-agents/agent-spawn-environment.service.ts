@@ -963,13 +963,16 @@ export class AgentSpawnEnvironment {
       // degradation-audit: optional-capability - the in-process MCP server is
       // an optional enhancement for CLI agent spawns; a status lookup failure
       // means "treat MCP as unavailable for this run", which is the documented
-      // undefined return, and the exception is still reported to Sentry above.
+      // undefined return, and the failure is still logged below.
     } catch (error: unknown) {
       this.sentryService.captureException(
         error instanceof Error ? error : new Error(String(error)),
         { errorSource: 'AgentProcessManager.resolveMcpPort' },
       );
-      this.logger.info('[AgentProcessManager] MCP port resolution failed');
+      this.logger.info(
+        '[AgentProcessManager] MCP port resolution failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
       return undefined;
     }
   }

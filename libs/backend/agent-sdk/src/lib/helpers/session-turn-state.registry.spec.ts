@@ -507,6 +507,39 @@ describe('SessionTurnStateRegistry', () => {
     });
   });
 
+  describe('turnEndSequence', () => {
+    it('advances only on a real turn end, not on a snapshot re-commit', () => {
+      expect(registry.turnEndSequence(SESSION)).toBe(0);
+      registry.markGenerating(SESSION);
+      registry.settleTurn(SESSION, 'completed');
+      const afterSettle = registry.turnEndSequence(SESSION);
+      expect(afterSettle).toBeGreaterThan(0);
+
+      const recommit = registry.applySnapshot(SESSION, [], {
+        levelSignal: true,
+      });
+      expect(recommit?.phase).toBe('idle');
+      registry.applySnapshot(SESSION, [task('t1')], { levelSignal: true });
+      registry.applySnapshot(SESSION, []);
+      expect(registry.turnEndSequence(SESSION)).toBe(afterSettle);
+
+      registry.forceIdle(SESSION);
+      expect(registry.turnEndSequence(SESSION)).toBeGreaterThan(afterSettle);
+    });
+
+    it('survives clear and moves to the real id on rekey', () => {
+      registry.markGenerating(TAB);
+      registry.settleTurn(TAB);
+      const sequence = registry.turnEndSequence(TAB);
+      registry.clear(TAB);
+      expect(registry.turnEndSequence(TAB)).toBe(sequence);
+
+      registry.rekey(TAB, SESSION);
+      expect(registry.turnEndSequence(TAB)).toBe(0);
+      expect(registry.turnEndSequence(SESSION)).toBe(sequence);
+    });
+  });
+
   describe('revision', () => {
     it('is monotonic per session and fresh on every returned state', () => {
       const revisions = [

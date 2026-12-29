@@ -506,6 +506,7 @@ function queued(h: SweepHarness) {
     { list: () => [item], withdraw: respond(true), steer: respond(ok) },
     workspace,
     broadcaster,
+    { assertNotBotOwned: async () => undefined },
   );
 }
 function motion(h: SweepHarness) {
@@ -1566,6 +1567,7 @@ function peers(h: SweepHarness) {
     { list: respond({ sessions: [session] }) },
     { send: respond({ outcome: 'queued' }) },
     metadata,
+    { assertNotBotOwned: async () => undefined },
   );
 }
 
@@ -1849,6 +1851,9 @@ function sessionHandlers(h: SweepHarness) {
     null,
     null,
     closer,
+    undefined,
+    undefined,
+    { assertNotBotOwned: async () => undefined },
   );
 }
 

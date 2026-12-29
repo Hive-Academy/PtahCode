@@ -1,14 +1,15 @@
 ---
 id: TASK_2026_572_07c4
-status: backlog
+status: cancelled
 type: FEATURE
 title: Add a memory UI view to list and restore quarantined memories
 depends_on: []
 created: '2026-09-26T20:53:54.172Z'
-updated: '2026-11-07T00:00:00.000Z'
+updated: '2026-12-29T13:15:19.167Z'
 description: >-
-  The memory:listQuarantined and memory:restoreQuarantined RPCs have no user-facing surface. Add a
-  quarantine list with restore actions to the Electron memory UI.
+  The memory:listQuarantined and memory:restoreQuarantined RPCs have no
+  user-facing surface. Add a quarantine list with restore actions to the
+  Electron memory UI.
 labels:
   - memory-curator
   - P2

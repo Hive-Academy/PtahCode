@@ -25,3 +25,9 @@ SDK-based adapters for the Codex defect.
 2. If not, return from the loop on a terminal `status` message (0 for
    `FINISHED`, 1 otherwise) and pin it with a never-ending-stream spec, the
    same way `codex-cli.adapter.spec.ts` does after TASK_2026_421.
+
+## Cancelled (2026-12-29)
+
+Issue #2126 closed as not planned. Only the Codex adapter showed this hang, and no Cursor run has shown a delay after the final status.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

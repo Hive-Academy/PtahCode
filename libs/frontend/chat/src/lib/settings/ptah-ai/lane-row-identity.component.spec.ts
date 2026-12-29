@@ -218,7 +218,7 @@ describe('LaneRowIdentityComponent', () => {
         system({
           status: {
             kind: 'needs-key',
-            label: 'Needs API key',
+            label: 'Needs key',
             tone: 'warning',
           },
         }),
@@ -227,7 +227,7 @@ describe('LaneRowIdentityComponent', () => {
       const icon = q('ptah-lane-status-icon');
       expect(icon?.parentElement).toBe(q('.ptah-table-row-title-primary'));
       expect(icon?.getAttribute('role')).toBe('img');
-      expect(icon?.getAttribute('aria-label')).toBe('Needs API key');
+      expect(icon?.getAttribute('aria-label')).toBe('Needs key');
       expect(icon?.getAttribute('data-ink')).toBe('need');
       expect(badge()).toBeNull();
     });

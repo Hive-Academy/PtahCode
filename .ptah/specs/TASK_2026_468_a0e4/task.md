@@ -1,14 +1,15 @@
 ---
 id: TASK_2026_468_a0e4
-status: backlog
+status: cancelled
 type: REFACTORING
 title: Finish per-tile perf sampling and re-measure AC 2 on the current perf harness
 description: >-
-  Port the per-tile replay-point sampling (sampleState) to the current Electron perf harness,
-  then capture the cold, production and warm measurements under an idle peer hold.
+  Port the per-tile replay-point sampling (sampleState) to the current Electron
+  perf harness, then capture the cold, production and warm measurements under an
+  idle peer hold.
 depends_on: []
 created: 2026-09-17T00:00:00.000Z
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-29T13:14:57.895Z'
 ---
 
 ## Description
