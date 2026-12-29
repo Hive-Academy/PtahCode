@@ -26,7 +26,7 @@ import {
 } from '@playwright/test';
 import { z } from 'zod';
 import { closeDocsApp } from '../../docs-screenshots/_harness/docs-profile';
-import { launchPtah } from '../../support/electron-launcher';
+import { launchPtah, realLoginEnv } from '../../support/electron-launcher';
 import { visibleNewSessionTrigger } from '../../support/new-session-trigger';
 import { RpcBridge } from '../../support/rpc-bridge';
 import { UiDriver } from '../../support/ui-driver';
@@ -557,6 +557,9 @@ test.describe('@evidence lane MCP parity', () => {
         args: [workspace],
         userDataDir: profile,
         env: {
+          // The lanes need their CLI logins. They come in by explicit variable;
+          // the app's own settings stay in the temporary home of this launch.
+          ...realLoginEnv(),
           PTAH_DB_PATH: path.join(scratch, 'state.sqlite'),
           PTAH_SESSIONS_DB_PATH: path.join(scratch, 'sessions.sqlite'),
           PTAH_SETTINGS_DIR: settingsDir,

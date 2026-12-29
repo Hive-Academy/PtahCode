@@ -123,6 +123,11 @@ async function onlySessionId(
   return id;
 }
 
+/** The Claude login folder: the explicit variable, else the default one. */
+function claudeConfigDir(): string {
+  return process.env['CLAUDE_CONFIG_DIR'] || path.join(os.homedir(), '.claude');
+}
+
 /**
  * Passive delivery probe: read the Claude SDK transcript the backend writes
  * under ~/.claude/projects. Polling chat:resume would touch the live session.
@@ -134,7 +139,7 @@ async function assistantHas(
   workspacePath: string,
   marker: string,
 ): Promise<boolean> {
-  const projects = path.join(os.homedir(), '.claude', 'projects');
+  const projects = path.join(claudeConfigDir(), 'projects');
   const tag = path.basename(workspacePath).replace(/[^a-zA-Z0-9]/g, '-');
   if (!fs.existsSync(projects)) return false;
   for (const dir of fs
@@ -256,11 +261,24 @@ test('@live backend follow-up queue delivers to a hidden tab and restores on Sto
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-live-queue-'));
   let app: ElectronApplication | undefined;
   try {
-    // launchPtah isolates userDataDir and PTAH_DB_PATH; ambient HOME keeps Claude login.
-    app = await launchPtah({ args: [scratch], timeout: 120_000 });
+    // launchPtah isolates the home, userDataDir and PTAH_DB_PATH; the Claude login
+    // comes in by an explicit variable, never by the real home.
+    app = await launchPtah({
+      args: [scratch],
+      env: { CLAUDE_CONFIG_DIR: claudeConfigDir() },
+      timeout: 120_000,
+    });
     const page = await app.firstWindow({ timeout: 120_000 });
     const ui = new UiDriver(app, page);
     const bridge = new RpcBridge(app);
+    // The isolated home starts in Manual; without auto-approval the Bash turn
+    // waits on a permission prompt.
+    await rpc(bridge, 'config:autopilot-toggle', {
+      enabled: true,
+      permissionLevel: 'yolo',
+      sessionId: null,
+    });
+    await page.reload();
     await ui.goto('chat');
     const firstTab = await page
       .locator('[ptah-canvas-rail-card][data-tab-id]')

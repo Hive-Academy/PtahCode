@@ -76,14 +76,16 @@ const ENTRY = path.join(REPO_ROOT, 'dist', 'apps', 'ptah-electron', 'main.mjs');
  * end-of-run path. Neither replaces the other, so this must not assume it
  * runs exactly once.
  */
-function cleanupOrKeep(db, userDataDir) {
+function cleanupOrKeep(db, userDataDir, home) {
   if (KEEP_DB) {
     console.log('\n[probe] --keep-db set; retaining run artifacts:');
     console.log(`  database:   ${db.target}`);
     console.log(`  userData:   ${userDataDir}`);
+    console.log(`  home:       ${home}`);
     return;
   }
   fs.rm(userDataDir, { recursive: true, force: true }, () => undefined);
+  fs.rm(home, { recursive: true, force: true }, () => undefined);
   fs.rm(db.dir, { recursive: true, force: true }, () => undefined);
 }
 
@@ -210,10 +212,18 @@ async function main() {
   );
   console.log(`[probe] observing for ${SECONDS}s\n`);
 
+  // The probe must not write to the real ~/.ptah: give the app its own home.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-bootprobe-home-'));
   const app = await _electron.launch({
     args: [ENTRY, WORKSPACE, `--user-data-dir=${userDataDir}`],
     env: {
       ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      XDG_DATA_HOME: path.join(home, '.local', 'share'),
+      XDG_CACHE_HOME: path.join(home, '.cache'),
+      XDG_STATE_HOME: path.join(home, '.local', 'state'),
       PTAH_DB_PATH: db.target,
       // Skip the GitHub release check: it is network I/O this probe does not
       // measure and would add noise to the same event loop.
@@ -244,7 +254,7 @@ async function main() {
         '[probe] captured before this point and names the reason.',
     );
     await app.close().catch(() => undefined);
-    cleanupOrKeep(db, userDataDir);
+    cleanupOrKeep(db, userDataDir, home);
     process.exit(1);
   }
 
@@ -270,7 +280,7 @@ async function main() {
 
   report(collected, stdout, t0);
 
-  cleanupOrKeep(db, userDataDir);
+  cleanupOrKeep(db, userDataDir, home);
 }
 
 /**
