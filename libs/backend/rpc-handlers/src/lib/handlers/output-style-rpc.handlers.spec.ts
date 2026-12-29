@@ -152,6 +152,7 @@ interface Harness {
   readonly handlers: OutputStyleRpcHandlers;
   readonly rpc: MockRpcHandler;
   readonly fs: MockFileSystemProvider;
+  readonly workspace: IWorkspaceProvider;
   readonly settings: ReturnType<typeof makeSettingsStore>;
   readonly discovery: OutputStyleDiscoveryService;
   readonly activation: OutputStyleActivationResolver;
@@ -213,6 +214,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     handlers,
     rpc,
     fs,
+    workspace,
     settings,
     discovery,
     activation,
@@ -1791,6 +1793,124 @@ describe('remote writes to output styles', () => {
     },
   );
 
+  describe('when the active workspace changes during a request without a root', () => {
+    let other: string;
+    let active: string;
+
+    const otherFile = (name: string): string =>
+      path.join(other, '.claude', 'output-styles', `${name}.md`);
+
+    async function useMovableWorkspace(selected?: string): Promise<void> {
+      other = path.join(base, 'other');
+      await nodeFs.mkdir(path.dirname(otherFile('any')), { recursive: true });
+      h = makeHarness({
+        workspaceRoot: root,
+        registeredFolders: [root, other],
+        selected,
+      });
+      await writeStyle('ordinary');
+      await writeStyle('shared');
+      active = root;
+      jest
+        .mocked(h.workspace.getWorkspaceRoot)
+        .mockImplementation(() => active);
+    }
+
+    /** Discovery has read the first folder; now the user opens the other. */
+    function switchAfterRead(): void {
+      const original = h.fs.readFile.getMockImplementation();
+      if (!original) throw new Error('The mock file system has no readFile.');
+      h.fs.readFile.mockImplementation(async (file) => {
+        const content = await original(file);
+        active = other;
+        return content;
+      });
+    }
+
+    /** The root check has started; now the user opens the other folder. */
+    function switchAtRootCheck(): void {
+      jest.mocked(h.workspace.getWorkspaceFolders).mockImplementation(() => {
+        active = other;
+        return [root, other];
+      });
+    }
+
+    it.each(['outputStyle:list', 'outputStyle:get'] as const)(
+      '%s hides the body of the file that was read',
+      async (method) => {
+        await useMovableWorkspace();
+        switchAfterRead();
+        const result = await runWithRpcSource(remoteSource, () =>
+          h.call<OutputStyleGetResult | OutputStyleListResult>(method, {
+            name: 'shared',
+            tier: 'project',
+          }),
+        );
+        expect(active).toBe(other);
+        const style =
+          'styles' in result
+            ? result.styles.find((entry) => entry.name === 'shared')
+            : result.style;
+        expect(style).toMatchObject({ contentHidden: true, body: '' });
+      },
+    );
+
+    it.each(['outputStyle:activate', 'outputStyle:diagnose'] as const)(
+      '%s hides the body of the file that was read',
+      async (method) => {
+        await useMovableWorkspace('shared');
+        jest.spyOn(h.activation, 'resolve').mockReturnValue({
+          path: 'inject',
+          styleName: 'shared',
+          body: 'Body of shared.',
+        });
+        switchAfterRead();
+        const result = await runWithRpcSource(remoteSource, () =>
+          h.call<OutputStyleActivateResult | OutputStyleDiagnoseResult>(
+            method,
+            method === 'outputStyle:activate' ? { name: 'shared' } : {},
+          ),
+        );
+        expect(active).toBe(other);
+        expect(result.decision).toMatchObject({ path: 'inject', body: '' });
+      },
+    );
+
+    it('outputStyle:save writes to the workspace that was checked', async () => {
+      await useMovableWorkspace();
+      switchAtRootCheck();
+      const result = await runWithRpcSource(remoteSource, () =>
+        h.call<OutputStyleSaveResult>(
+          'outputStyle:save',
+          save({ name: 'created', workspaceRoot: undefined }),
+        ),
+      );
+      expect(active).toBe(other);
+      expect(result).toMatchObject({ success: true });
+      expect(await h.fs.exists(otherFile('created'))).toBe(false);
+      expect(await stored('created')).toContain('Edited body.');
+    });
+
+    it('outputStyle:delete removes the file of the workspace that was checked', async () => {
+      await useMovableWorkspace();
+      await nodeFs.writeFile(otherFile('ordinary'), styleFile('ordinary'));
+      await h.fs.writeFile(otherFile('ordinary'), styleFile('ordinary'));
+      switchAtRootCheck();
+      const result = await runWithRpcSource(remoteSource, () =>
+        h.call<OutputStyleDeleteResult>('outputStyle:delete', {
+          name: 'ordinary',
+          tier: 'project',
+        }),
+      );
+      expect(active).toBe(other);
+      expect(result).toMatchObject({ success: true });
+      expect(await h.fs.exists(otherFile('ordinary'))).toBe(true);
+      expect(await h.fs.exists(path.join(directory, 'ordinary.md'))).toBe(
+        false,
+      );
+    });
+  });
+
   it('keeps remote edit, create and delete of permitted styles', async () => {
     const remote = <T>(method: RpcMethodName, params: unknown): Promise<T> =>
       runWithRpcSource(remoteSource, () => h.call<T>(method, params));
@@ -1825,6 +1945,36 @@ describe('remote writes to output styles', () => {
       ),
     );
     expect(result).toMatchObject({ success: true });
+  });
+
+  it('refuses the first remote user style when an existing parent leads to a restricted folder', async () => {
+    const home = path.join(base, 'home');
+    await nodeFs.mkdir(path.join(home, '.ssh'), { recursive: true });
+    await nodeFs.symlink(
+      path.join(home, '.ssh'),
+      path.join(home, '.claude'),
+      'junction',
+    );
+    const first = (source: Parameters<typeof runWithRpcSource>[0]) =>
+      runWithRpcSource(source, () =>
+        h.call<OutputStyleSaveResult>(
+          'outputStyle:save',
+          save({ tier: 'user', name: 'first' }),
+        ),
+      );
+    const file = path.join(home, '.claude', 'output-styles', 'first.md');
+
+    expect(await first(remoteSource)).toEqual({
+      success: false,
+      error: {
+        code: 'IMMUTABLE',
+        message: 'This file is not available on a remote device.',
+      },
+    });
+    expect(await h.fs.exists(file)).toBe(false);
+
+    expect(await first({ kind: 'desktop' })).toMatchObject({ success: true });
+    expect(await h.fs.exists(file)).toBe(true);
   });
 
   it('keeps desktop edits of a style with a second name', async () => {

@@ -22,6 +22,7 @@ import { REMOTE_FILE_REFUSAL_MESSAGE } from '../remote-access/remote-file-access
 import * as path from 'path';
 import {
   constants as fsConstants,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -148,6 +149,7 @@ interface FakeIndex {
   getDetail: jest.Mock;
   readArtifact: jest.Mock;
   readFolderMarkdown: jest.Mock;
+  listFolderEntries: jest.Mock;
   reindex: jest.Mock;
   fire: (event: TaskIndexChangeEvent) => void;
 }
@@ -171,6 +173,7 @@ function createFakeIndex(): FakeIndex {
     readFolderMarkdown: jest
       .fn()
       .mockResolvedValue({ state: 'missing', content: null }),
+    listFolderEntries: jest.fn().mockResolvedValue({ state: 'missing' }),
     reindex: jest
       .fn()
       .mockResolvedValue({ indexedCount: 0, excludedCount: 0, durationMs: 1 }),
@@ -6027,6 +6030,46 @@ describe('remote task document roots', () => {
     },
   );
 
+  it.each([
+    ['tasks:get', 'getDetail'],
+    ['tasks:getDigest', 'getDigest'],
+    ['tasks:listFolderEntries', 'listFolderEntries'],
+  ] as const)(
+    '%s refuses a restricted folder inside an open workspace',
+    async (method, read) => {
+      const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'task-root-')));
+      try {
+        const restricted = path.join(root, '.ssh');
+        mkdirSync(restricted);
+        const { rpc, index, digest } = buildSuite(root);
+        const reader = read === 'getDigest' ? digest[read] : index[read];
+        const call = (
+          source: Parameters<typeof runWithRpcSource>[0],
+          workspaceRoot: string,
+        ) =>
+          runWithRpcSource(source, () =>
+            getHandler(
+              rpc,
+              method,
+            )({ taskId: 'TASK_2026_401', directory: '', workspaceRoot }),
+          );
+
+        await expect(call(remote, restricted)).rejects.toThrow(
+          REMOTE_FILE_REFUSAL_MESSAGE,
+        );
+        expect(index.ensureStarted).not.toHaveBeenCalled();
+        expect(reader).not.toHaveBeenCalled();
+
+        await call(remote, root);
+        expect(reader).toHaveBeenCalledTimes(1);
+        await call({ kind: 'desktop' }, restricted);
+        expect(reader).toHaveBeenCalledTimes(2);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('refuses hard-linked task documents remotely while keeping ordinary documents and desktop reads working', async () => {
     const root = realpathSync(
       mkdtempSync(path.join(tmpdir(), 'task-hardlink-')),
@@ -6374,6 +6417,96 @@ describe('remote tasks:doctorPlan', () => {
       expect(desktopAgain.plan?.actions[0]).toMatchObject({
         title: 'Example heading',
       });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the text of a refused task.md out of the warnings', async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'task-doctor-')));
+    try {
+      const specs = path.join(root, '.ptah', 'specs');
+      const writeCarrier = (folder: string, extra: string): string => {
+        const file = path.join(specs, folder, 'task.md');
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(
+          file,
+          `---\nstatus: backlog\ntype: FEATURE\ntitle: Example\n${extra}\n---\nBody\n`,
+        );
+        return file;
+      };
+      // The refused file declares another id and a parent of its own.
+      const refused = writeCarrier(
+        'TASK_2026_501',
+        'id: TASK_2026_777\nparent: TASK_2026_503',
+      );
+      linkSync(refused, path.join(root, 'second-name.md'));
+      // Its child is readable, but the depth warning quotes the refused parent.
+      writeCarrier('TASK_2026_502', 'parent: TASK_2026_501');
+      writeCarrier('TASK_2026_503', 'id: TASK_2026_888');
+
+      const { rpc, doctor } = buildSuite(root);
+      const fs = createMockFileSystemProvider();
+      fs.exists.mockImplementation(async (file) => existsSync(file));
+      fs.readFile.mockImplementation((file) => fsp.readFile(file, 'utf8'));
+      fs.readDirectory.mockImplementation(async (dir) =>
+        (await fsp.readdir(dir, { withFileTypes: true })).map((entry) => ({
+          name: entry.name,
+          type: entry.isDirectory() ? FileType.Directory : FileType.File,
+        })),
+      );
+      const service = new TaskDoctorService(
+        fs,
+        createMockLogger() as unknown as Logger,
+        {} as unknown as TaskWriterService,
+      );
+      doctor.plan.mockImplementation(service.plan.bind(service));
+      const warnings = async (
+        source: Parameters<typeof runWithRpcSource>[0],
+      ) => {
+        const result = (await runWithRpcSource(source, () =>
+          getHandler(rpc, 'tasks:doctorPlan')({}),
+        )) as TasksDoctorPlanResult;
+        return result.plan?.warnings ?? [];
+      };
+
+      const local = await warnings({ kind: 'desktop' });
+      expect(local).toContainEqual(
+        expect.objectContaining({
+          folderName: 'TASK_2026_501',
+          code: 'id_mismatch',
+          message: expect.stringContaining('TASK_2026_777'),
+        }),
+      );
+      expect(local).toContainEqual(
+        expect.objectContaining({
+          folderName: 'TASK_2026_502',
+          code: 'parent_depth_exceeded',
+          message: expect.stringContaining('TASK_2026_503'),
+        }),
+      );
+
+      const visible = await warnings(remote);
+      expect(JSON.stringify(visible)).not.toContain('TASK_2026_777');
+      expect(
+        visible.filter((entry) => entry.message.includes('TASK_2026_503')),
+      ).toEqual([
+        // Only the readable file's own warning names it.
+        expect.objectContaining({
+          folderName: 'TASK_2026_503',
+          code: 'id_mismatch',
+          message: expect.stringContaining('TASK_2026_888'),
+        }),
+      ]);
+      expect(
+        visible.filter((entry) => entry.folderName === 'TASK_2026_501'),
+      ).toEqual([
+        {
+          folderName: 'TASK_2026_501',
+          code: 'unparseable_carrier',
+          message: 'TASK_2026_501 has a carrier that could not be read.',
+        },
+      ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
