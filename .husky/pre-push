@@ -28,6 +28,12 @@ echo "🚀 Running pre-push checks..."
 # or from a tree that carried a git-ignored registration file) must never
 # satisfy the hook while CI rejects the pushed tree (issue #1722).
 echo "🔗 Running di-lint (DI invariant check)..."
+# Same order as CI: the self-test first, so a broken detector cannot pass.
+npx nx run di-lint:self-test
+if [ $? -ne 0 ]; then
+  echo "❌ di-lint self-test failed — the DI checker itself is broken."
+  exit 1
+fi
 npx nx run di-lint:lint --skip-nx-cache
 if [ $? -ne 0 ]; then
   echo "❌ di-lint failed — an @inject token has no matching registration."

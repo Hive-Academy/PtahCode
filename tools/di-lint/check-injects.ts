@@ -128,7 +128,14 @@ function gitVisibleFiles(): Set<string> | null {
       { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
     return new Set(out.split('\0').filter(Boolean));
-  } catch {
+  } catch (error) {
+    // Not silent: the unfiltered filesystem scan is stricter, but the reader
+    // of the log must be able to tell which scan ran.
+    console.error(
+      `di-lint: git unavailable, scanning the raw filesystem (${
+        error instanceof Error ? error.message : String(error)
+      })`,
+    );
     return null;
   }
 }
@@ -605,6 +612,13 @@ async function analyze(options: { selfTest: boolean }): Promise<Result> {
   };
 
   const tokenFiles = await scan(TOKEN_FILE_GLOBS);
+  // Fail closed: an empty scan (git-visible filter that disagrees with the
+  // disk, wrong cwd) must never print "di-lint OK: 0 @inject sites".
+  if (tokenFiles.length === 0) {
+    throw new Error(
+      'di-lint: the scan found no source files (git-visible filter or cwd problem)',
+    );
+  }
   const aliases = buildTokenAliasMap(tokenFiles);
 
   const injectableClasses = await scan(INJECTION_GLOBS);

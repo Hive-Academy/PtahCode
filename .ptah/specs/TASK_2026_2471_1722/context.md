@@ -50,7 +50,11 @@ Nx cache key's input set**, so a cached PASS can be replayed for a tree that fai
 - A `--self-test` assertion compares the scanner globs with the declared inputs, so a future
   drift fails `di-lint:self-test` (which CI runs before the lint).
 - `.husky/pre-push` runs the check with `--skip-nx-cache`, so the gate can never be
-  satisfied by a stale entry regardless of input drift.
+  satisfied by a stale entry regardless of input drift. It runs `di-lint:self-test` first,
+  the same order as CI.
+- The checker fails closed: a scan that finds no source files throws (exit 2) instead of
+  printing `di-lint OK: 0 @inject sites`, and the fallback to the raw filesystem scan
+  (git unavailable) is logged.
 
 ## Constraints
 
