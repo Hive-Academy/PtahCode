@@ -9,6 +9,7 @@ import {
   PtahBadgeDirective,
   PtahButtonDirective,
   PtahCheckboxDirective,
+  PtahSkeletonComponent,
 } from '@ptah-extension/ui';
 import {
   MCP_IMPORT_MAX_SERVERS,
@@ -58,7 +59,12 @@ const STATE_LABELS: Readonly<
 @Component({
   selector: 'ptah-mcp-import-section',
   standalone: true,
-  imports: [PtahButtonDirective, PtahBadgeDirective, PtahCheckboxDirective],
+  imports: [
+    PtahButtonDirective,
+    PtahBadgeDirective,
+    PtahCheckboxDirective,
+    PtahSkeletonComponent,
+  ],
   providers: [McpImportStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
@@ -120,8 +126,7 @@ const STATE_LABELS: Readonly<
             <span class="sr-only"
               >Reading the MCP config files of your CLIs…</span
             >
-            <div class="skeleton h-4 w-1/2 rounded" aria-hidden="true"></div>
-            <div class="skeleton h-4 w-2/3 rounded" aria-hidden="true"></div>
+            <ptah-skeleton [lines]="2" size="lg" />
           </div>
         }
         @case ('error') {
