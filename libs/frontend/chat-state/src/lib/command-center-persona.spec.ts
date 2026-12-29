@@ -28,7 +28,7 @@ describe('commandCenterPersonaFor', () => {
       'Open with the first spoken block; its first sentence gives the answer or what happens next.',
     );
     expect(persona).toContain(
-      'A read-back before a costly delegation is a sentence inside that same block; then proceed without waiting for a yes.',
+      'Before a costly delegation, say one sentence repeating the request inside a spoken block written before that tool call (the opening block when you already know); then proceed without waiting for a yes.',
     );
     expect(COMMAND_CENTER_ORCHESTRATOR_RULES).not.toContain(
       'Your first output must be ONE short',
@@ -109,6 +109,9 @@ describe('commandCenterPersonaFor', () => {
       CHAT_DELEGATE_FIRST_PERSONA,
     );
     expect(CHAT_DELEGATE_FIRST_PERSONA).toContain('ONE short sentence');
+    expect(CHAT_DELEGATE_FIRST_PERSONA).toContain(
+      'when a spoken block is required, it is the first sentence of that block',
+    );
     expect(CHAT_DELEGATE_FIRST_PERSONA).toContain('end your turn immediately');
     expect(CHAT_DELEGATE_FIRST_PERSONA).toContain('read-back');
 
