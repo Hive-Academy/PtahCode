@@ -983,10 +983,6 @@ export class SkillDraftStore {
       const remaining = validActive.filter(
         (record) => !supersededIds.has(record.draftId),
       );
-      const remainingStoredCount = existing.filter(
-        (record) => !supersededIds.has(record.draftId),
-      ).length;
-
       const sessionCount = remaining.filter(
         (record) => record.proposedBy.sessionId === input.sessionId,
       ).length;
@@ -1003,7 +999,22 @@ export class SkillDraftStore {
         throw new Error(TOO_MANY_SKILL_DRAFTS_MESSAGE);
       }
 
-      if (remainingStoredCount >= MAX_SKILL_DRAFTS_STORED) {
+      // Older records of this slot are already hidden behind its newest one, so
+      // they go first. One that cannot be deleted stays on disk and counts.
+      const replacedDraftIds: string[] = [];
+      const [current, ...hiddenOlder] = [...superseded].sort(
+        compareDraftsNewestFirst,
+      );
+      for (const older of hiddenOlder) {
+        if (await this.discardBestEffortUnlocked(older.draftId, 'superseded')) {
+          replacedDraftIds.push(older.draftId);
+        }
+      }
+
+      // The newest record is replaced below, so it frees its own place.
+      const storedCount =
+        existing.length - replacedDraftIds.length - (current ? 1 : 0);
+      if (storedCount >= MAX_SKILL_DRAFTS_STORED) {
         throw new Error(TOO_MANY_SKILL_DRAFTS_STORED_MESSAGE);
       }
 
@@ -1044,11 +1055,11 @@ export class SkillDraftStore {
         throw error;
       }
 
-      const replacedDraftIds: string[] = [];
-      for (const older of superseded) {
-        if (await this.discardBestEffortUnlocked(older.draftId, 'superseded')) {
-          replacedDraftIds.push(older.draftId);
-        }
+      if (
+        current &&
+        (await this.discardBestEffortUnlocked(current.draftId, 'superseded'))
+      ) {
+        replacedDraftIds.push(current.draftId);
       }
 
       return { draft, replacedDraftIds };

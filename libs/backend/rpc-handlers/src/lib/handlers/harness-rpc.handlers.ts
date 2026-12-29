@@ -368,9 +368,11 @@ export class HarnessRpcHandlers {
     private readonly fileSystem: IFileSystemProvider,
     @inject(PLATFORM_TOKENS.PLATFORM_INFO)
     private readonly platformInfo: IPlatformInfo,
-  ) {}
+  ) {
+    this.skillDraftStore = new SkillDraftStore({ logger: this.logger });
+  }
 
-  private readonly skillDraftStore = new SkillDraftStore();
+  private readonly skillDraftStore: SkillDraftStore;
 
   /**
    * Shared error funnel for every harness RPC method.

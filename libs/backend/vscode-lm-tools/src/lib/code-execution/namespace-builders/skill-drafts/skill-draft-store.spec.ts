@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -1509,5 +1510,59 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
       expect.objectContaining({ error: 'EPERM: operation not permitted' }),
     );
     expect(await warnStore.list(workspaceA)).toEqual([replacedRes.draft]);
+  });
+
+  it('counts superseded files that cannot be deleted toward the storage limit, and recovers when they can', async () => {
+    let locked = true;
+    const lockedStore = new SkillDraftStore({
+      draftsDir,
+      logger,
+      unlink: async (targetPath) => {
+        if (locked && !path.basename(String(targetPath)).startsWith('.')) {
+          throw Object.assign(new Error('EPERM: operation not permitted'), {
+            code: 'EPERM',
+          });
+        }
+        return fsUnlink(targetPath);
+      },
+    });
+    const saveVersion = (version: number) =>
+      lockedStore.saveWithReplaced(
+        makeSaveInput({ content: `# version ${version}\n` }),
+      );
+    const storedFiles = () =>
+      readdirSync(draftsDir).filter((name) => name.endsWith('.json'));
+
+    const base = await lockedStore.save(
+      makeSaveInput({ content: '# version 0\n' }),
+    );
+    // Stand in for many earlier replacements whose cleanup failed.
+    for (let i = 1; i < MAX_SKILL_DRAFTS_STORED; i += 1) {
+      const draftId = `stuck-${i}`;
+      writeFileSync(
+        path.join(draftsDir, `${draftId}.json`),
+        JSON.stringify({
+          ...base,
+          draftId,
+          createdAt: '2020-01-01T00:00:00.000Z',
+        }),
+        'utf8',
+      );
+    }
+
+    // At the limit one replacement still works; its old file stays on disk.
+    const { draft: latest } = await saveVersion(1);
+    expect(storedFiles()).toHaveLength(MAX_SKILL_DRAFTS_STORED + 1);
+
+    await expect(saveVersion(2)).rejects.toThrow(
+      TOO_MANY_SKILL_DRAFTS_STORED_MESSAGE,
+    );
+    expect(storedFiles()).toHaveLength(MAX_SKILL_DRAFTS_STORED + 1);
+    expect(await lockedStore.list(workspaceA)).toEqual([latest]);
+
+    locked = false;
+    const { draft: final, replacedDraftIds } = await saveVersion(3);
+    expect(replacedDraftIds).toHaveLength(MAX_SKILL_DRAFTS_STORED + 1);
+    expect(storedFiles()).toEqual([`${final.draftId}.json`]);
   });
 });

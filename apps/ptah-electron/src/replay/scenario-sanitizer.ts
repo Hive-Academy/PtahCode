@@ -820,6 +820,26 @@ function extractFilePathFromObject(
   return undefined;
 }
 
+/**
+ * Replaces each draft's `workspaceName` in a sanitized
+ * `harness:skill-drafts-list` response, in place. It is the folder name of a
+ * real workspace and is not a path, so the path scrubbing leaves it alone.
+ */
+function replaceSkillDraftWorkspaceNames(list: unknown): void {
+  const drafts = (list as { drafts?: unknown } | null)?.drafts;
+  if (!Array.isArray(drafts)) return;
+  for (const draft of drafts) {
+    if (
+      draft !== null &&
+      typeof draft === 'object' &&
+      typeof (draft as { workspaceName?: unknown }).workspaceName === 'string'
+    ) {
+      (draft as { workspaceName: string }).workspaceName =
+        SYNTHETIC_WORKSPACE_NAME;
+    }
+  }
+}
+
 function toStringSet(
   input: ReadonlySet<string> | readonly string[] | undefined,
   fallback: ReadonlySet<string>,
@@ -1675,23 +1695,7 @@ export function sanitizeScenario(
     };
   }
   if ('harness:skill-drafts-list' in sanitizedRpc) {
-    // `workspaceName` is the folder name of a real workspace and is not a path,
-    // so the path scrubbing leaves it alone.
-    const list = sanitizedRpc['harness:skill-drafts-list'];
-    const drafts = (list as { drafts?: unknown } | null)?.drafts;
-    if (Array.isArray(drafts)) {
-      for (const draft of drafts) {
-        if (
-          draft !== null &&
-          typeof draft === 'object' &&
-          typeof (draft as { workspaceName?: unknown }).workspaceName ===
-            'string'
-        ) {
-          (draft as { workspaceName: string }).workspaceName =
-            SYNTHETIC_WORKSPACE_NAME;
-        }
-      }
-    }
+    replaceSkillDraftWorkspaceNames(sanitizedRpc['harness:skill-drafts-list']);
   }
   if ('attention:getSnapshot' in sanitizedRpc) {
     const snap = sanitizedRpc['attention:getSnapshot'];
@@ -1759,16 +1763,22 @@ export function sanitizeScenario(
             : {};
         const matchFile = extractFilePathFromObject(rawMatch);
         const allowFile = isFileAllowed(matchFile);
+        const match = sanitizeValue(
+          rawMatch,
+          `$.rpcCases.${method}[${idx}].match`,
+          { rpcMethod: method, allowFileContent: allowFile },
+        ) as Record<string, unknown>;
+        const data = sanitizeValue(
+          entry.data ?? null,
+          `$.rpcCases.${method}[${idx}].data`,
+          { rpcMethod: method, allowFileContent: allowFile },
+        );
+        if (method === 'harness:skill-drafts-list') {
+          replaceSkillDraftWorkspaceNames(data);
+        }
         return {
-          match: sanitizeValue(rawMatch, `$.rpcCases.${method}[${idx}].match`, {
-            rpcMethod: method,
-            allowFileContent: allowFile,
-          }) as Record<string, unknown>,
-          data: sanitizeValue(
-            entry.data ?? null,
-            `$.rpcCases.${method}[${idx}].data`,
-            { rpcMethod: method, allowFileContent: allowFile },
-          ),
+          match,
+          data,
         };
       });
     if (sanitizedCases.length > 0) {
