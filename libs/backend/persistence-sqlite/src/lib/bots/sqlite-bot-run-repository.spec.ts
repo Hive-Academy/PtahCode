@@ -2527,3 +2527,458 @@ describe('SqliteBotRunRepository', () => {
     expect(claimed.run.id).toBe(steer.id);
   });
 });
+
+describe('SqliteBotRunRepository chat router operations', () => {
+  let store: ReturnType<typeof openStore>;
+  let bot: BotDefinitionV2;
+
+  beforeEach(() => {
+    store = openStore();
+    bot = makeBot();
+    store.botRepo.save(bot, null);
+  });
+
+  afterEach(() => {
+    store.raw.close();
+  });
+
+  function claim(conversationId: string, initialTabId?: string) {
+    return store.runRepo.claimNext({
+      conversationId,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: 'Bot',
+      config: makeConfig(),
+      hostPid: 101,
+      hostStartedAt: 1000,
+      ...(initialTabId !== undefined ? { initialTabId } : {}),
+    });
+  }
+
+  function enqueue(conversationId: string, prompt = 'hello') {
+    return expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt,
+      }),
+    ).run;
+  }
+
+  function countRuns(conversationId: string): number {
+    const row = store.raw
+      .prepare('SELECT COUNT(*) AS n FROM bot_runs WHERE conversation_id = ?')
+      .get(conversationId) as { n: number };
+    return Number(row.n);
+  }
+
+  function countActiveLinks(conversationId: string): number {
+    const row = store.raw
+      .prepare(
+        "SELECT COUNT(*) AS n FROM bot_session_links WHERE conversation_id = ? AND state = 'active'",
+      )
+      .get(conversationId) as { n: number };
+    return Number(row.n);
+  }
+
+  it('opens the conversation with one active link without a session, idempotently', () => {
+    const first = store.runRepo.openConversationWithLink({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+      tabId: 'tab-open-1',
+    });
+    const link = assertDefined(first.activeLink);
+    expect(link.tabId).toBe('tab-open-1');
+    expect(link.sessionId).toBeNull();
+    expect(link.state).toBe('active');
+    expect(first.activeRun).toBeNull();
+    expect(first.queued).toEqual([]);
+
+    const second = store.runRepo.openConversationWithLink({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+      tabId: 'tab-open-2',
+    });
+    expect(second.conversation.id).toBe(first.conversation.id);
+    expect(second.activeLink?.id).toBe(link.id);
+    expect(second.activeLink?.tabId).toBe('tab-open-1');
+    expect(countActiveLinks(first.conversation.id)).toBe(1);
+    expect(countRuns(first.conversation.id)).toBe(0);
+    expect(
+      store.runRepo.findConversationById(first.conversation.id)?.activeLink?.id,
+    ).toBe(link.id);
+  });
+
+  it('keeps an existing bound active link and refuses deleted bots on open', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    enqueue(conv.id);
+    const claimed = expectClaimed(claim(conv.id, 'tab-claimed'));
+    store.runRepo.bindSession('tab-claimed', 'sdk-1');
+
+    const opened = store.runRepo.openConversationWithLink({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+      tabId: 'tab-ignored',
+    });
+    expect(opened.activeLink?.id).toBe(claimed.link.id);
+    expect(opened.activeLink?.sessionId).toBe('sdk-1');
+    expect(countActiveLinks(conv.id)).toBe(1);
+
+    const deleted = makeBot();
+    store.botRepo.save(deleted, null);
+    store.botRepo.delete(deleted.id, workspace, 1, {
+      memory: 'keep',
+      history: 'keep',
+    });
+    expect(() =>
+      store.runRepo.openConversationWithLink({
+        botId: deleted.id,
+        workspaceRoot: '/workspace',
+        tabId: 'tab-x',
+      }),
+    ).toThrow('not-found');
+  });
+
+  it('claims the first run on the link that open created', () => {
+    const opened = store.runRepo.openConversationWithLink({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+      tabId: 'tab-open',
+    });
+    enqueue(opened.conversation.id);
+    const claimed = expectClaimed(claim(opened.conversation.id));
+    expect(claimed.link.id).toBe(opened.activeLink?.id);
+    expect(claimed.link.tabId).toBe('tab-open');
+    expect(countActiveLinks(opened.conversation.id)).toBe(1);
+  });
+
+  it('withdraws only a plain queued run of the same conversation', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const other = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/other',
+    }).conversation;
+    const active = enqueue(conv.id, 'first');
+    expectClaimed(claim(conv.id, 'tab-w'));
+    const queued = enqueue(conv.id, 'second');
+
+    expect(store.runRepo.withdrawQueuedRun(other.id, queued.id)).toEqual({
+      withdrawn: false,
+      run: null,
+    });
+    expect(store.runRepo.withdrawQueuedRun(conv.id, active.id).withdrawn).toBe(
+      false,
+    );
+    expect(store.runRepo.findRun(conv.id, active.id)?.state).toBe('starting');
+
+    const result = store.runRepo.withdrawQueuedRun(conv.id, queued.id);
+    expect(result.withdrawn).toBe(true);
+    expect(result.run?.state).toBe('cancelled');
+    expect(result.run?.endedAt).not.toBeNull();
+
+    const again = store.runRepo.withdrawQueuedRun(conv.id, queued.id);
+    expect(again.withdrawn).toBe(false);
+    expect(again.run?.state).toBe('cancelled');
+  });
+
+  it('refuses to withdraw a steer reservation', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const active = enqueue(conv.id);
+    expectClaimed(claim(conv.id, 'tab-s'));
+    const steer = expectEnqueued(
+      store.runRepo.enqueue({
+        conversationId: conv.id,
+        clientMessageId: randomUUID(),
+        source: 'ui',
+        prompt: 'steer',
+        steersRunId: active.id,
+      }),
+    ).run;
+    expect(store.runRepo.withdrawQueuedRun(conv.id, steer.id).withdrawn).toBe(
+      false,
+    );
+    expect(store.runRepo.findRun(conv.id, steer.id)?.state).toBe('queued');
+  });
+
+  it('reserves a queued run as the steer of the active run, keeping its id', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const active = enqueue(conv.id, 'first');
+    expectClaimed(claim(conv.id, 'tab-p'));
+    const earlier = enqueue(conv.id, 'second');
+    const promoted = enqueue(conv.id, 'third');
+    const before = countRuns(conv.id);
+
+    const result = store.runRepo.reserveQueuedSteer({
+      conversationId: conv.id,
+      runId: promoted.id,
+      targetRunId: active.id,
+    });
+    expect(result.reserved).toBe(true);
+    expect(result.run?.id).toBe(promoted.id);
+    expect(result.run?.steersRunId).toBe(active.id);
+    expect(result.run?.steerPending).toBe(true);
+    expect(countRuns(conv.id)).toBe(before);
+
+    // Second call is a no-op: the run is no longer a plain queued run.
+    expect(
+      store.runRepo.reserveQueuedSteer({
+        conversationId: conv.id,
+        runId: promoted.id,
+        targetRunId: active.id,
+      }).reserved,
+    ).toBe(false);
+
+    store.runRepo.confirmSteer({
+      targetRunId: active.id,
+      steerRunId: promoted.id,
+    });
+    const next = expectClaimed(claim(conv.id));
+    expect(next.run.id).toBe(promoted.id);
+    expect(store.runRepo.findRun(conv.id, earlier.id)?.state).toBe('queued');
+    expect(countRuns(conv.id)).toBe(before);
+  });
+
+  it('refuses a steer reservation that does not target the active run', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const queued = enqueue(conv.id);
+    const other = enqueue(conv.id);
+    expect(() =>
+      store.runRepo.reserveQueuedSteer({
+        conversationId: conv.id,
+        runId: queued.id,
+        targetRunId: other.id,
+      }),
+    ).toThrow('conflict');
+    expect(store.runRepo.findRun(conv.id, queued.id)?.steerPending).toBe(false);
+
+    expectClaimed(claim(conv.id, 'tab-r'));
+    expect(store.runRepo.withdrawQueuedRun(conv.id, other.id).withdrawn).toBe(
+      true,
+    );
+    expect(
+      store.runRepo.reserveQueuedSteer({
+        conversationId: conv.id,
+        runId: other.id,
+        targetRunId: queued.id,
+      }).reserved,
+    ).toBe(false);
+    expect(store.runRepo.findRun(conv.id, other.id)?.state).toBe('cancelled');
+  });
+
+  it('leaves exactly one run, dispatched first, when the host dies after the reservation', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const active = enqueue(conv.id, 'first');
+    expectClaimed(claim(conv.id, 'tab-c'));
+    enqueue(conv.id, 'second');
+    const promoted = enqueue(conv.id, 'third');
+    const before = countRuns(conv.id);
+    store.runRepo.reserveQueuedSteer({
+      conversationId: conv.id,
+      runId: promoted.id,
+      targetRunId: active.id,
+    });
+
+    // Crash before the interrupt: startup reconcile settles the dead owner's
+    // run and releases its pending steer reservations.
+    store.runRepo.settleRun({
+      runId: active.id,
+      state: 'interrupted',
+      error: 'SESSION_ENDED',
+      releasePendingSteers: true,
+    });
+    const next = expectClaimed(claim(conv.id));
+    expect(next.run.id).toBe(promoted.id);
+    expect(countRuns(conv.id)).toBe(before);
+  });
+
+  it('reverts a pending steer reservation to a plain queued run', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const active = enqueue(conv.id);
+    expectClaimed(claim(conv.id, 'tab-v'));
+    const queued = enqueue(conv.id);
+    store.runRepo.reserveQueuedSteer({
+      conversationId: conv.id,
+      runId: queued.id,
+      targetRunId: active.id,
+    });
+    const reverted = store.runRepo.revertSteerReservation(queued.id);
+    expect(reverted.state).toBe('queued');
+    expect(reverted.steersRunId).toBeNull();
+    expect(reverted.steerPending).toBe(false);
+    expect(store.runRepo.revertSteerReservation(queued.id).state).toBe(
+      'queued',
+    );
+  });
+
+  function releasedSteer(conversationId: string) {
+    const active = enqueue(conversationId, 'first');
+    expectClaimed(claim(conversationId, 'tab-rel'));
+    const earlier = enqueue(conversationId, 'earlier');
+    const steer = enqueue(conversationId, 'send now');
+    expect(
+      store.runRepo.reserveQueuedSteer({
+        conversationId,
+        runId: steer.id,
+        targetRunId: active.id,
+      }).reserved,
+    ).toBe(true);
+    // The target ends during the interrupt; the reservation is released but
+    // keeps its steers_run_id.
+    store.runRepo.settleRun({ runId: active.id, state: 'completed' });
+    const released = store.runRepo.releaseSteerPending(steer.id);
+    expect(released.steerPending).toBe(false);
+    expect(released.steersRunId).toBe(active.id);
+    return { active, earlier, steer };
+  }
+
+  it('withdraws a released steer run', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const { steer } = releasedSteer(conv.id);
+    const result = store.runRepo.withdrawQueuedRun(conv.id, steer.id);
+    expect(result.withdrawn).toBe(true);
+    expect(result.run?.state).toBe('cancelled');
+  });
+
+  it('reserves a released steer run again as the steer of the next active run', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const { earlier, steer } = releasedSteer(conv.id);
+    // A released steer whose target ended normally waits in FIFO order.
+    const next = expectClaimed(claim(conv.id));
+    expect(next.run.id).toBe(earlier.id);
+
+    const result = store.runRepo.reserveQueuedSteer({
+      conversationId: conv.id,
+      runId: steer.id,
+      targetRunId: earlier.id,
+    });
+    expect(result.reserved).toBe(true);
+    expect(result.run?.steersRunId).toBe(earlier.id);
+    expect(result.run?.steerPending).toBe(true);
+    store.runRepo.confirmSteer({
+      targetRunId: earlier.id,
+      steerRunId: steer.id,
+    });
+    expect(expectClaimed(claim(conv.id)).run.id).toBe(steer.id);
+  });
+
+  it('claims a promoted run ahead of queue order and nothing for a run that is not plain queued', () => {
+    const conv = store.runRepo.openConversation({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+    }).conversation;
+    const head = enqueue(conv.id, 'head');
+    const promoted = enqueue(conv.id, 'promoted');
+    const input = {
+      conversationId: conv.id,
+      expectedRevision: 1,
+      botRevision: 1,
+      botName: 'Bot',
+      config: makeConfig(),
+      hostPid: 101,
+      hostStartedAt: 1000,
+    };
+    expect(() =>
+      store.runRepo.claimNext({
+        ...input,
+        initialTabId: 'tab-promoted',
+        promotedRunId: promoted.id,
+        expectedRunId: promoted.id,
+      }),
+    ).toThrow('invalid');
+
+    const claimed = expectClaimed(
+      store.runRepo.claimNext({
+        ...input,
+        initialTabId: 'tab-promoted',
+        promotedRunId: promoted.id,
+      }),
+    );
+    expect(claimed.run.id).toBe(promoted.id);
+    expect(store.runRepo.findRun(conv.id, head.id)?.state).toBe('queued');
+
+    store.runRepo.settleRun({ runId: promoted.id, state: 'completed' });
+    expect(
+      store.runRepo.claimNext({
+        ...input,
+        linkId: claimed.link.id,
+        promotedRunId: promoted.id,
+      }),
+    ).toEqual({ status: 'empty' });
+    expect(
+      store.runRepo.claimNext({
+        ...input,
+        linkId: claimed.link.id,
+        promotedRunId: randomUUID(),
+      }),
+    ).toEqual({ status: 'empty' });
+    expect(store.runRepo.findRun(conv.id, head.id)?.state).toBe('queued');
+  });
+
+  it('finds a conversation by id as a fresh copy, null when absent, and throws on a store error', () => {
+    const opened = store.runRepo.openConversationWithLink({
+      botId: bot.id,
+      workspaceRoot: '/workspace',
+      tabId: 'tab-find',
+    });
+    const found = assertDefined(
+      store.runRepo.findConversationById(opened.conversation.id),
+    );
+    expect(found.conversation.botId).toBe(bot.id);
+    expect(found.conversation.workspaceRoot).toBe('/workspace');
+    expect(found.activeLink?.tabId).toBe('tab-find');
+    expect(found.activeLink?.sessionId).toBeNull();
+    found.conversation.botId = 'mutated';
+    expect(
+      store.runRepo.findConversationById(opened.conversation.id)?.conversation
+        .botId,
+    ).toBe(bot.id);
+
+    expect(store.runRepo.findConversationById(randomUUID())).toBeNull();
+    expect(() => store.runRepo.findConversationById('not-a-uuid')).toThrow(
+      BotRunRepositoryError,
+    );
+
+    const failing = new SqliteBotRunRepository(
+      {
+        db: {
+          ...store.db,
+          prepare: () => {
+            throw new Error('disk I/O error');
+          },
+        },
+      },
+      createMockLogger(),
+    );
+    expect(() => failing.findConversationById(opened.conversation.id)).toThrow(
+      'disk I/O error',
+    );
+  });
+});

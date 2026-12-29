@@ -544,4 +544,82 @@ describe('registerBotsServices', () => {
     expect(conversation).toBeInstanceOf(BotConversationService);
     conversation.dispose();
   });
+
+  it('passes onConversationChanged to the conversation service', async () => {
+    const child = container.createChildContainer();
+    const repository = fakeRepository();
+    const conversationId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const snapshot = {
+      conversation: {
+        id: conversationId,
+        botId: ID,
+        workspaceRoot: ROOT,
+        rolloverToken: null,
+        rolloverStartedAt: null,
+        rolloverOwnerPid: null,
+        rolloverOwnerStartedAt: null,
+        lastRolloverFailure: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      activeLink: null,
+      candidateLink: null,
+      activeRun: null,
+      queued: [],
+    };
+    const runRepository = {
+      listUnsettledRuns: () => [],
+      listActiveRollovers: () => [],
+      listPendingSteerRuns: () => [],
+      openConversation: jest.fn(() => snapshot),
+      findConversation: () => snapshot,
+      findConversationById: () => snapshot,
+      withdrawQueuedRun: () => ({ withdrawn: false, run: null }),
+    } as unknown as BotRunRepository;
+    const sessionHost = {
+      contextUsage: () => null,
+      subscribe: () => () => undefined,
+    } as unknown as BotSessionHostPort;
+    bindPorts(child, repository);
+    const rows = new Map<string, BotDefinition>();
+    repository.get = (id, botScope) => {
+      const def = botScope.kind === 'user' ? rows.get(id) : undefined;
+      return def ? { raw: def, definition: def, diagnostics: [] } : null;
+    };
+    repository.save = (def) => {
+      rows.set(def.id, def);
+      return { changed: true, definition: def };
+    };
+    const onConversationChanged = jest.fn();
+    registerBotsServices(child, {
+      newId: () => ID,
+      runRepository,
+      sessionHost,
+      onConversationChanged,
+    });
+    const app = child.resolve<BotApplicationService>(BOTS_TOKENS.APPLICATION);
+    await app.create({
+      definition: {
+        name: 'Pushed',
+        instructions: 'Text',
+        scope: { kind: 'user' },
+      },
+    });
+    const service = child.resolve<BotConversationService>(
+      BOTS_TOKENS.CONVERSATION,
+    );
+    try {
+      await service.withdraw({
+        botId: ID,
+        workspaceRoot: ROOT,
+        runId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(onConversationChanged).toHaveBeenCalledWith(
+        expect.objectContaining({ id: conversationId, botId: ID }),
+      );
+    } finally {
+      service.dispose();
+    }
+  });
 });

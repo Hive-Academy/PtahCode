@@ -165,6 +165,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'bots:create': HOST_ONLY,
   'bots:update': HOST_ONLY,
   'bots:start': HOST_ONLY,
+  'bots:open': HOST_ONLY,
   'bots:message': HOST_ONLY,
   'bots:stop': HOST_ONLY,
   'bots:status': HOST_ONLY,

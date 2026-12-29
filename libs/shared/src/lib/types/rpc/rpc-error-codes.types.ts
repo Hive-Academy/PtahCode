@@ -31,6 +31,8 @@ export const RPC_USER_ERROR_CODES = [
   'BOT_POLICY_UNAVAILABLE',
   'BOT_ROLLOVER_IN_PROGRESS',
   'BOT_SESSION_OWNED',
+  /** Input for a bot session arrived without the admitted active run. */
+  'BOT_RUN_REQUIRED',
   'REVIEW_DISABLED',
   'SESSION_NOT_FOUND',
   /** The live session registration changed during follow-up admission. */

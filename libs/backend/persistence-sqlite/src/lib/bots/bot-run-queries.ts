@@ -75,6 +75,12 @@ export const SQL_FAIL_QUEUED_RUN =
   "UPDATE bot_runs SET state = 'failed', steer_pending = 0, error_code = ?, ended_at = ? WHERE id = ? AND state = 'queued'";
 export const SQL_CANCEL_QUEUED =
   "UPDATE bot_runs SET state = 'cancelled', steer_pending = 0, ended_at = ? WHERE conversation_id = ? AND state = 'queued'";
+export const SQL_WITHDRAW_QUEUED_RUN =
+  "UPDATE bot_runs SET state = 'cancelled', ended_at = ? WHERE id = ? AND conversation_id = ? AND state = 'queued' AND steer_pending = 0";
+export const SQL_RESERVE_QUEUED_STEER =
+  "UPDATE bot_runs SET steers_run_id = ?, steer_pending = 1 WHERE id = ? AND conversation_id = ? AND state = 'queued' AND steer_pending = 0";
+export const SQL_REVERT_STEER_RESERVATION =
+  "UPDATE bot_runs SET steers_run_id = NULL, steer_pending = 0 WHERE id = ? AND state = 'queued' AND steer_pending = 1";
 export const SQL_RELEASE_STEER_PENDING =
   'UPDATE bot_runs SET steer_pending = 0 WHERE id = ? AND steer_pending = 1';
 export const SQL_RELEASE_STEERS_FOR_TARGET =

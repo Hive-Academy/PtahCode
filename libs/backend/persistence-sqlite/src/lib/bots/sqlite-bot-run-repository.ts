@@ -39,12 +39,16 @@ import {
   type ListBotRunsInput,
   type ListBotRunsResult,
   type OpenBotConversationInput,
+  type OpenBotConversationWithLinkInput,
   type PendingSteerRunEntry,
+  type ReserveQueuedSteerInput,
+  type ReserveQueuedSteerResult,
   type SettleBotRunInput,
   type SettleBotRunResult,
   type StoredBotConversation,
   type StoredBotRun,
   type StoredBotSessionLink,
+  type WithdrawQueuedBotRunResult,
 } from './bot-run-repository';
 import * as codecs from './bot-run-row-codecs';
 import * as sql from './bot-run-queries';
@@ -121,6 +125,69 @@ export class SqliteBotRunRepository implements BotRunRepository {
         .prepare(sql.SQL_INSERT_CONVERSATION)
         .run(id, botId, workspaceRoot, key, now, now);
       return this.buildSnapshot(this.loadConversationById(id));
+    });
+  }
+
+  openConversationWithLink(
+    input: OpenBotConversationWithLinkInput,
+  ): BotConversationSnapshot {
+    const botId = codecs.parseOrInvalid(BotIdSchema, input.botId);
+    const workspaceRoot = codecs.parseOrInvalid(
+      codecs.NonBlankTextSchema,
+      input.workspaceRoot,
+    );
+    const tabId = codecs.parseOrInvalid(codecs.NonBlankTextSchema, input.tabId);
+    const id =
+      input.id === undefined
+        ? this.newId()
+        : codecs.parseOrInvalid(codecs.UuidSchema, input.id);
+    const linkId =
+      input.linkId === undefined
+        ? this.newId()
+        : codecs.parseOrInvalid(codecs.UuidSchema, input.linkId);
+    const key = workspaceKey(workspaceRoot);
+
+    return this.atomic(() => {
+      const existing = this.db
+        .prepare(sql.SQL_CONVERSATION_BY_BOT_KEY)
+        .get(botId, key);
+      const now = this.now();
+      let conversation: StoredBotConversation;
+      if (existing !== undefined) {
+        conversation = codecs.decodeConversation(existing);
+      } else {
+        const botRow = this.db.prepare(sql.SQL_BOT_DELETED_AT).get(botId) as
+          { deleted_at: number | null } | undefined;
+        if (!botRow || botRow.deleted_at !== null) this.fail('not-found');
+        this.db
+          .prepare(sql.SQL_INSERT_CONVERSATION)
+          .run(id, botId, workspaceRoot, key, now, now);
+        conversation = this.loadConversationById(id);
+      }
+      if (!this.findLinkByState(conversation.id, 'active')) {
+        this.db
+          .prepare(sql.SQL_INSERT_ACTIVE_LINK)
+          .run(
+            linkId,
+            conversation.id,
+            this.nextOrdinal(conversation.id),
+            tabId,
+            now,
+          );
+        this.touchConversation(conversation.id, now);
+        conversation = this.loadConversationById(conversation.id);
+      }
+      return this.buildSnapshot(conversation);
+    });
+  }
+
+  findConversationById(conversationId: string): BotConversationSnapshot | null {
+    const validId = codecs.parseOrInvalid(codecs.UuidSchema, conversationId);
+    return this.readAtomic(() => {
+      const raw = this.db.prepare(sql.SQL_CONVERSATION_BY_ID).get(validId);
+      return raw === undefined
+        ? null
+        : this.buildSnapshot(codecs.decodeConversation(raw));
     });
   }
 
@@ -285,6 +352,13 @@ export class SqliteBotRunRepository implements BotRunRepository {
       input.expectedRunId === undefined
         ? undefined
         : codecs.parseOrInvalid(codecs.UuidSchema, input.expectedRunId);
+    const promotedRunId =
+      input.promotedRunId === undefined
+        ? undefined
+        : codecs.parseOrInvalid(codecs.UuidSchema, input.promotedRunId);
+    if (expectedRunId !== undefined && promotedRunId !== undefined) {
+      this.fail('invalid');
+    }
 
     return this.atomic(() => {
       const conversation = this.loadConversationById(conversationId);
@@ -296,7 +370,10 @@ export class SqliteBotRunRepository implements BotRunRepository {
       ) {
         return { status: 'lost-claim', reason: 'active-work' };
       }
-      const targetRaw = this.findClaimCandidate(conversationId, expectedRunId);
+      const targetRaw =
+        promotedRunId === undefined
+          ? this.findClaimCandidate(conversationId, expectedRunId)
+          : this.findPromotedClaimCandidate(conversationId, promotedRunId);
       if (targetRaw === undefined) return { status: 'empty' };
       const target = codecs.decodeRun(targetRaw);
 
@@ -577,6 +654,80 @@ export class SqliteBotRunRepository implements BotRunRepository {
         steerPending: false,
         endedAt: now,
       }));
+    });
+  }
+
+  withdrawQueuedRun(
+    conversationId: string,
+    runId: string,
+  ): WithdrawQueuedBotRunResult {
+    const validConvId = codecs.parseOrInvalid(
+      codecs.UuidSchema,
+      conversationId,
+    );
+    const validRunId = codecs.parseOrInvalid(codecs.UuidSchema, runId);
+    return this.atomic(() => {
+      this.loadConversationById(validConvId);
+      const now = this.now();
+      const changed = this.db
+        .prepare(sql.SQL_WITHDRAW_QUEUED_RUN)
+        .run(now, validRunId, validConvId).changes;
+      if (changed === 1) this.touchConversation(validConvId, now);
+      const raw = this.db
+        .prepare(sql.SQL_RUN_BY_ID_AND_CONV)
+        .get(validRunId, validConvId);
+      return {
+        withdrawn: changed === 1,
+        run: raw === undefined ? null : codecs.decodeRun(raw),
+      };
+    });
+  }
+
+  reserveQueuedSteer(input: ReserveQueuedSteerInput): ReserveQueuedSteerResult {
+    const conversationId = codecs.parseOrInvalid(
+      codecs.UuidSchema,
+      input.conversationId,
+    );
+    const runId = codecs.parseOrInvalid(codecs.UuidSchema, input.runId);
+    const targetRunId = codecs.parseOrInvalid(
+      codecs.UuidSchema,
+      input.targetRunId,
+    );
+    if (runId === targetRunId) this.fail('invalid');
+    return this.atomic(() => {
+      const conversation = this.loadConversationById(conversationId);
+      if (conversation.rolloverToken !== null)
+        this.fail('rollover-in-progress');
+      const active = this.db
+        .prepare(sql.SQL_ACTIVE_RUN_ID)
+        .get(conversationId) as { id: string } | undefined;
+      if (active?.id !== targetRunId) this.fail('conflict');
+      const changed = this.db
+        .prepare(sql.SQL_RESERVE_QUEUED_STEER)
+        .run(targetRunId, runId, conversationId).changes;
+      const now = this.now();
+      if (changed === 1) this.touchConversation(conversationId, now);
+      const raw = this.db
+        .prepare(sql.SQL_RUN_BY_ID_AND_CONV)
+        .get(runId, conversationId);
+      return {
+        reserved: changed === 1,
+        run: raw === undefined ? null : codecs.decodeRun(raw),
+      };
+    });
+  }
+
+  revertSteerReservation(runId: string): StoredBotRun {
+    const validId = codecs.parseOrInvalid(codecs.UuidSchema, runId);
+    return this.atomic(() => {
+      const existing = this.loadRunById(validId);
+      const changed = this.db
+        .prepare(sql.SQL_REVERT_STEER_RESERVATION)
+        .run(validId).changes;
+      if (changed === 1) {
+        this.touchConversation(existing.conversationId, this.now());
+      }
+      return this.loadRunById(validId);
     });
   }
 
@@ -1015,6 +1166,19 @@ export class SqliteBotRunRepository implements BotRunRepository {
       .prepare(sql.SQL_LINK_BY_STATE)
       .get(conversationId, state);
     return raw === undefined ? null : codecs.decodeLink(raw);
+  }
+
+  /** The promoted run when it is still a plain queued run, else undefined. */
+  private findPromotedClaimCandidate(
+    conversationId: string,
+    promotedRunId: string,
+  ): unknown {
+    const raw = this.db
+      .prepare(sql.SQL_RUN_BY_ID_AND_CONV)
+      .get(promotedRunId, conversationId);
+    if (raw === undefined) return undefined;
+    const run = codecs.decodeRun(raw);
+    return run.state === 'queued' && !run.steerPending ? raw : undefined;
   }
 
   private findClaimCandidate(

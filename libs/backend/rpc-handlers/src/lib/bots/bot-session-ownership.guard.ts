@@ -12,6 +12,7 @@ import {
 } from '@ptah-extension/memory-contracts';
 import {
   PERSISTENCE_TOKENS,
+  type BotConversationSnapshot,
   type BotRunRepository,
   type StoredBotSessionLink,
 } from '@ptah-extension/persistence-sqlite';
@@ -63,6 +64,40 @@ type CandidateEvidence = {
   readonly liveRecords: LiveSessionRecord[];
 };
 
+/**
+ * How a bot-owned id is tied to its conversation. `direct`: an active link of
+ * a direct bot conversation. `delegation`: a link of a delegated run (G26;
+ * no store writes it yet). `unknown`: bot evidence without a link (a bot
+ * child session, or a marker whose link is gone).
+ */
+export type BotLinkKind = 'direct' | 'delegation' | 'unknown';
+
+/**
+ * Stored identity of a chat id, read only from backend stores (I2).
+ *
+ * `owned: false, unverified: true` means a store failed and the id could not
+ * be proven ordinary; callers must fail closed (I3).
+ */
+export type BotOwnershipInspection =
+  | {
+      readonly owned: false;
+      readonly unverified: boolean;
+    }
+  | {
+      readonly owned: true;
+      readonly botId?: string;
+      readonly workspaceRoot?: string;
+      readonly conversationId?: string;
+      readonly linkId?: string;
+      /** Tab id of the matched link; the tab that may drive it. */
+      readonly linkTabId?: string;
+      readonly linkKind: BotLinkKind;
+      /** A store failed while the identity was read; fields may be missing. */
+      readonly lookupFailed: boolean;
+      /** The ids name more than one bot, conversation or workspace. */
+      readonly conflicting: boolean;
+    };
+
 export interface BotStartOwnershipResult {
   readonly degradedFreshStart: boolean;
   readonly reason?: string;
@@ -80,6 +115,8 @@ type OwnershipInspectionResult = {
   readonly sawLiveBotRun: boolean;
   readonly matchedBotIds: Set<string>;
   readonly evidence: CandidateEvidence[];
+  readonly links: StoredBotSessionLink[];
+  readonly provenanceRoots: Set<string>;
 };
 
 function isSameLiveRecord(a: LiveSessionRecord, b: LiveSessionRecord): boolean {
@@ -88,13 +125,22 @@ function isSameLiveRecord(a: LiveSessionRecord, b: LiveSessionRecord): boolean {
   );
 }
 
+/**
+ * Conversation lookup by id. Optional so a store without it fails closed:
+ * a run-less link then has no readable bot or workspace.
+ */
+interface ConversationByIdReader {
+  findConversationById(conversationId: string): BotConversationSnapshot | null;
+}
+
 type OwnershipRunRepository = Pick<BotRunRepository, 'findLinkBySession'> &
   Partial<
     Pick<
       BotRunRepository,
       'activeOrLatestRun' | 'listRuns' | 'listUnsettledRuns'
     >
-  >;
+  > &
+  Partial<ConversationByIdReader>;
 
 function normalizeId(value: string | null | undefined): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -230,6 +276,96 @@ export class BotSessionOwnershipGuard {
   }
 
   /**
+   * Reads the stored bot identity of a chat id for the bot chat command
+   * router. Same lookups and fail-closed rules as {@link assertNotBotOwned},
+   * but it reports the identity instead of refusing.
+   */
+  async inspectOwnership(
+    ids: BotOwnershipCheckIds,
+    options?: Pick<BotOwnershipCheckOptions, 'allowStartingOrdinaryTab'>,
+  ): Promise<BotOwnershipInspection> {
+    const inspected = await this.inspectCandidates(ids, options);
+    if (!inspected) return { owned: false, unverified: false };
+
+    let lookupFailed =
+      inspected.hadBotStoreFailure || inspected.hadMetadataFailure;
+    const isBotOwned =
+      inspected.sawLinkMatch ||
+      inspected.matchedBotIds.size > 0 ||
+      inspected.sawBotOwnershipWithoutId;
+
+    if (!isBotOwned) {
+      return {
+        owned: false,
+        unverified:
+          lookupFailed &&
+          !this.isPositivelyOrdinary(
+            inspected.sessionId,
+            inspected.tabId,
+            inspected.evidence,
+            options,
+          ),
+      };
+    }
+
+    const conversationIds = new Set(
+      inspected.links.map((link) => link.conversationId),
+    );
+    const linkIds = new Set(inspected.links.map((link) => link.id));
+    const [firstLink] = inspected.links;
+    const botIds = new Set(inspected.matchedBotIds);
+    let workspaceRoot =
+      inspected.provenanceRoots.size === 1
+        ? [...inspected.provenanceRoots][0]
+        : undefined;
+    let conflictingRoots = inspected.provenanceRoots.size > 1;
+
+    const [conversationId] = [...conversationIds];
+    if (conversationIds.size === 1) {
+      const reader = this.runRepository?.findConversationById;
+      if (typeof reader !== 'function') {
+        lookupFailed = true;
+      } else {
+        let snapshot: BotConversationSnapshot | null = null;
+        try {
+          snapshot = reader.call(this.runRepository, conversationId);
+        } catch {
+          // degradation-audit: reported - collected failure; the router fails closed on a missing bot or workspace
+          lookupFailed = true;
+        }
+        if (snapshot) {
+          const snapshotBotId = normalizeId(snapshot.conversation.botId);
+          if (snapshotBotId) botIds.add(snapshotBotId);
+          // The conversation row is the authority for its workspace.
+          workspaceRoot = normalizeId(snapshot.conversation.workspaceRoot);
+          conflictingRoots = false;
+        } else if (!lookupFailed) {
+          // A link whose conversation is gone has no readable identity.
+          lookupFailed = true;
+        }
+      }
+    }
+
+    const [botId] = [...botIds];
+    return {
+      owned: true,
+      ...(botIds.size === 1 ? { botId } : {}),
+      ...(workspaceRoot ? { workspaceRoot } : {}),
+      ...(conversationIds.size === 1 ? { conversationId } : {}),
+      ...(linkIds.size === 1
+        ? { linkId: firstLink.id, linkTabId: firstLink.tabId }
+        : {}),
+      linkKind: inspected.links.length > 0 ? 'direct' : 'unknown',
+      lookupFailed,
+      conflicting:
+        botIds.size > 1 ||
+        conversationIds.size > 1 ||
+        linkIds.size > 1 ||
+        conflictingRoots,
+    };
+  }
+
+  /**
    * Dedicated ownership check for `chat:start` only.
    *
    * Positive or conflicting bot evidence always refuses (`BOT_SESSION_OWNED`).
@@ -302,6 +438,8 @@ export class BotSessionOwnershipGuard {
     let sawLiveBotRun = false;
     const matchedBotIds = new Set<string>();
     const evidence: CandidateEvidence[] = [];
+    const links: StoredBotSessionLink[] = [];
+    const provenanceRoots = new Set<string>();
 
     for (const id of candidates) {
       if (this.runRepository) {
@@ -313,6 +451,7 @@ export class BotSessionOwnershipGuard {
           }
         }
         if (linkScan.matched) sawLinkMatch = true;
+        if (linkScan.link) links.push(linkScan.link);
         if (linkScan.liveRun) sawLiveBotRun = true;
         if (linkScan.botId) matchedBotIds.add(linkScan.botId);
         else if (linkScan.matched) sawBotOwnershipWithoutId = true;
@@ -325,6 +464,11 @@ export class BotSessionOwnershipGuard {
             const assocBotId = normalizeId(provenance.botId);
             if (assocBotId) matchedBotIds.add(assocBotId);
             else sawBotOwnershipWithoutId = true;
+            const assocRoot =
+              provenance.state === 'active'
+                ? normalizeId(provenance.workspaceRoot)
+                : undefined;
+            if (assocRoot) provenanceRoots.add(assocRoot);
           }
         } catch {
           // degradation-audit: reported - collected failure; guard fails closed unless ordinary identity is proven or chat:start degrades safely
@@ -378,6 +522,8 @@ export class BotSessionOwnershipGuard {
       sawLiveBotRun,
       matchedBotIds,
       evidence,
+      links,
+      provenanceRoots,
     };
   }
 
@@ -389,6 +535,7 @@ export class BotSessionOwnershipGuard {
     matched: boolean;
     liveRun: boolean;
     botId?: string;
+    link?: StoredBotSessionLink;
   } {
     if (!this.runRepository) {
       return { failed: false, matched: false, liveRun: false };
@@ -463,7 +610,7 @@ export class BotSessionOwnershipGuard {
       }
     }
 
-    return { failed, matched: true, liveRun, botId };
+    return { failed, matched: true, liveRun, botId, link };
   }
 
   private assertTombstonedBotDeletable(input: {

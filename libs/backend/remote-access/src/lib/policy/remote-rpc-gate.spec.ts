@@ -174,6 +174,7 @@ it.each([
   'bots:create',
   'bots:update',
   'bots:start',
+  'bots:open',
   'bots:message',
   'bots:stop',
   'bots:status',
@@ -270,8 +271,9 @@ it('classifies every catalog method once and preserves the expected totals', () 
     allowed: 383,
     // 165 before the knowledge library; its fourteen methods are all host-only,
     // because a base is built from the user's own documents and local paths.
-    // Plus seven host-only bot conversation methods (Bots phase 2b).
-    HOST_ONLY: 218,
+    // Plus seven host-only bot conversation methods (Bots phase 2b), and
+    // bots:open, which creates the bot chat tab link on the host.
+    HOST_ONLY: 219,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });

@@ -454,105 +454,14 @@ export class BotRunPump {
         return reserved.run;
       }
 
-      this.steeringReservations.set(activeRun.id, reserved.run.id);
-      let interrupted = false;
-      try {
-        interrupted = await this.safeInterruptTurn(sessionId);
-      } finally {
-        if (!interrupted) {
-          this.steeringReservations.delete(activeRun.id);
-        }
-      }
-      if (!interrupted) {
-        let latest: BotConversationSnapshot;
-        try {
-          latest = this.findConversationOrThrow(input.target);
-        } catch (readError: unknown) {
-          // degradation-audit: reported — logged; rejects unconfirmed steer reservation before propagating read failure
-          logInternalBotFailure(
-            this.deps.logger,
-            'Failed to re-read conversation after unconfirmed interrupt',
-            readError,
-          );
-          const committed = this.rejectFailedSteerReservation(reserved.run.id);
-          if (!committed) {
-            throw new BotDomainError(
-              'PERSISTENCE_UNAVAILABLE',
-              'Failed to interrupt the active turn and could not persist rejection.',
-            );
-          }
-          mapRunRepoError(readError);
-        }
-        if (latest.activeRun?.id === activeRun.id) {
-          const committed = this.rejectFailedSteerReservation(reserved.run.id);
-          if (!committed) {
-            throw new BotDomainError(
-              'PERSISTENCE_UNAVAILABLE',
-              'Failed to interrupt the active turn and could not persist rejection.',
-            );
-          }
-          throw new BotDomainError(
-            'BOT_ACTIVE_WORK',
-            'Failed to interrupt the active turn.',
-          );
-        }
-        // Active run settled concurrently during interrupt; dispatch reservation
-        // unless this host already marked it for rejection.
-        if (this.pendingSteerRejections.has(reserved.run.id)) {
-          if (!this.tryCommitPendingSteerRejection(reserved.run.id)) {
-            throw new BotDomainError(
-              'PERSISTENCE_UNAVAILABLE',
-              'Failed to interrupt the active turn and could not persist rejection.',
-            );
-          }
-          return (
-            this.deps.runRepository.findRunByClientMessageId(
-              input.target.conversationId,
-              input.clientMessageId,
-            ) ?? reserved.run
-          );
-        }
-        this.releaseSteerPendingSafely(reserved.run.id);
-        await this.dispatchLocked(input.target, true);
-        return (
-          this.deps.runRepository.findRunByClientMessageId(
-            input.target.conversationId,
-            input.clientMessageId,
-          ) ?? reserved.run
-        );
-      }
-
-      try {
-        if (this.isStoppingConversation(input.target.conversationId)) {
-          this.deps.runRepository.settleRun({
-            runId: activeRun.id,
-            state: 'stopped',
-          });
-        } else {
-          try {
-            this.deps.runRepository.confirmSteer({
-              targetRunId: activeRun.id,
-              steerRunId: reserved.run.id,
-            });
-            this.pendingSteerConfirmations.delete(reserved.run.id);
-          } catch (error: unknown) {
-            if (!(
-              error instanceof BotRunRepositoryError &&
-              (error.code === 'conflict' || error.code === 'not-found')
-            )) {
-              this.pendingSteerConfirmations.set(reserved.run.id, {
-                conversationId: input.target.conversationId,
-                targetRunId: activeRun.id,
-              });
-            }
-            mapRunRepoError(error);
-          }
-        }
-      } finally {
-        this.steeringReservations.delete(activeRun.id);
-      }
-
-      await this.dispatchLocked(input.target, true);
+      await this.interruptForSteer({
+        target: input.target,
+        activeRun,
+        sessionId,
+        steerRunId: reserved.run.id,
+        rejectReservation: () =>
+          this.rejectFailedSteerReservation(reserved.run.id),
+      });
       return (
         this.deps.runRepository.findRunByClientMessageId(
           input.target.conversationId,
@@ -560,6 +469,228 @@ export class BotRunPump {
         ) ?? reserved.run
       );
     });
+  }
+
+  /**
+   * "Send now" for a queued run: one compare-and-set turns it into the steer
+   * reservation of the active run (same run id), then the active turn is
+   * interrupted and the run dispatches first. With no active run the queue
+   * dispatches at once. Returns false when the run is not a plain queued run.
+   */
+  async promoteToSteer(input: {
+    readonly target: BotPumpTarget;
+    readonly runId: string;
+    readonly expectedStopGeneration?: number;
+  }): Promise<boolean> {
+    if (this.disposed) {
+      throw new BotDomainError(
+        'PERSISTENCE_UNAVAILABLE',
+        'Bot conversation service has been disposed.',
+      );
+    }
+    this.rememberTarget(input.target);
+    return this.withConversationLock(input.target.conversationId, async () => {
+      this.flushPendingCancelledPreparations(input.target.conversationId);
+      this.flushPendingSteerConfirmations(input.target.conversationId);
+      if (
+        input.expectedStopGeneration !== undefined &&
+        this.stopGeneration(input.target.conversationId) !==
+          input.expectedStopGeneration
+      ) {
+        throw new BotDomainError(
+          'SESSION_ENDED',
+          'Stopped by the user before the message started.',
+        );
+      }
+      const snapshot = this.findConversationOrThrow(input.target);
+      const queued = snapshot.queued.find((run) => run.id === input.runId);
+      // A released steer run (steer_pending = 0, steers_run_id kept) is a
+      // plain queued run again and may be promoted.
+      if (
+        queued === undefined ||
+        queued.steerPending === true ||
+        this.pendingSteerRejections.has(queued.id)
+      ) {
+        return false;
+      }
+      if (snapshot.conversation.rolloverToken !== null) {
+        throw new BotDomainError(
+          'BOT_ROLLOVER_IN_PROGRESS',
+          'Bot conversation rollover is in progress.',
+        );
+      }
+
+      const activeRun = snapshot.activeRun;
+      if (activeRun === null) {
+        // Idle queue: claim the requested run itself, never the queue head.
+        const dispatched = await this.dispatchLocked(input.target, true, {
+          runId: input.runId,
+          fallBackToHead: false,
+        });
+        // Promoted only when the host accepted its start or send; the run
+        // may already have ended. Withdrawn, refused or stopped is false.
+        return dispatched.has(input.runId);
+      }
+
+      this.assertActiveRunOwnedByHost(activeRun);
+      const sessionId =
+        activeRun.sessionId ?? snapshot.activeLink?.sessionId ?? null;
+      if (sessionId === null) {
+        throw new BotDomainError(
+          'BOT_ACTIVE_WORK',
+          'Cannot steer active run before session is bound.',
+        );
+      }
+
+      let reserved;
+      try {
+        reserved = this.deps.runRepository.reserveQueuedSteer({
+          conversationId: input.target.conversationId,
+          runId: input.runId,
+          targetRunId: activeRun.id,
+        });
+      } catch (error: unknown) {
+        mapRunRepoError(error);
+      }
+      if (!reserved.reserved) return false;
+
+      const dispatched = await this.interruptForSteer({
+        target: input.target,
+        activeRun,
+        sessionId,
+        steerRunId: input.runId,
+        rejectReservation: () => this.revertPromotedSteer(input.runId),
+        sendFirst: true,
+      });
+      return dispatched.has(input.runId);
+    });
+  }
+
+  /**
+   * Interrupts the active turn for a durable steer reservation, confirms the
+   * steer, and dispatches the reservation. Runs under the conversation lock.
+   * `rejectReservation` undoes the reservation when the interrupt fails while
+   * the target is still active; it returns false when that write failed.
+   * Returns the ids of the runs whose start or send the host accepted.
+   */
+  private async interruptForSteer(input: {
+    readonly target: BotPumpTarget;
+    readonly activeRun: StoredBotRun;
+    readonly sessionId: string;
+    readonly steerRunId: string;
+    readonly rejectReservation: () => boolean;
+    /**
+     * "Send now" of a queued run: when the target settles during the
+     * interrupt, the run is still claimed ahead of the queue order.
+     */
+    readonly sendFirst?: boolean;
+  }): Promise<ReadonlySet<string>> {
+    const activeRun = input.activeRun;
+    const sessionId = input.sessionId;
+    const steerRunId = input.steerRunId;
+    this.steeringReservations.set(activeRun.id, steerRunId);
+    let interrupted = false;
+    try {
+      interrupted = await this.safeInterruptTurn(sessionId);
+    } finally {
+      if (!interrupted) {
+        this.steeringReservations.delete(activeRun.id);
+      }
+    }
+    if (!interrupted) {
+      let latest: BotConversationSnapshot;
+      try {
+        latest = this.findConversationOrThrow(input.target);
+      } catch (readError: unknown) {
+        // degradation-audit: reported — logged; rejects unconfirmed steer reservation before propagating read failure
+        logInternalBotFailure(
+          this.deps.logger,
+          'Failed to re-read conversation after unconfirmed interrupt',
+          readError,
+        );
+        const committed = input.rejectReservation();
+        if (!committed) {
+          throw new BotDomainError(
+            'PERSISTENCE_UNAVAILABLE',
+            'Failed to interrupt the active turn and could not persist rejection.',
+          );
+        }
+        mapRunRepoError(readError);
+      }
+      if (latest.activeRun?.id === activeRun.id) {
+        const committed = input.rejectReservation();
+        if (!committed) {
+          throw new BotDomainError(
+            'PERSISTENCE_UNAVAILABLE',
+            'Failed to interrupt the active turn and could not persist rejection.',
+          );
+        }
+        throw new BotDomainError(
+          'BOT_ACTIVE_WORK',
+          'Failed to interrupt the active turn.',
+        );
+      }
+      // Active run settled concurrently during interrupt; dispatch reservation
+      // unless this host already marked it for rejection.
+      if (this.pendingSteerRejections.has(steerRunId)) {
+        if (!this.tryCommitPendingSteerRejection(steerRunId)) {
+          throw new BotDomainError(
+            'PERSISTENCE_UNAVAILABLE',
+            'Failed to interrupt the active turn and could not persist rejection.',
+          );
+        }
+        return new Set();
+      }
+      this.releaseSteerPendingSafely(steerRunId);
+      return this.dispatchLocked(
+        input.target,
+        true,
+        input.sendFirst === true
+          ? { runId: steerRunId, fallBackToHead: true }
+          : undefined,
+      );
+    }
+
+    try {
+      if (this.isStoppingConversation(input.target.conversationId)) {
+        this.deps.runRepository.settleRun({
+          runId: activeRun.id,
+          state: 'stopped',
+        });
+      } else {
+        try {
+          this.deps.runRepository.confirmSteer({
+            targetRunId: activeRun.id,
+            steerRunId,
+          });
+          this.pendingSteerConfirmations.delete(steerRunId);
+        } catch (error: unknown) {
+          if (!(
+            error instanceof BotRunRepositoryError &&
+            (error.code === 'conflict' || error.code === 'not-found')
+          )) {
+            this.pendingSteerConfirmations.set(steerRunId, {
+              conversationId: input.target.conversationId,
+              targetRunId: activeRun.id,
+            });
+          }
+          mapRunRepoError(error);
+        }
+      }
+    } finally {
+      this.steeringReservations.delete(activeRun.id);
+    }
+
+    // The target can settle completed or failed while the interrupt is
+    // awaited; confirmSteer then only releases the reservation and the queue
+    // order no longer puts it first, so "send now" names the run.
+    return this.dispatchLocked(
+      input.target,
+      true,
+      input.sendFirst === true
+        ? { runId: steerRunId, fallBackToHead: true }
+        : undefined,
+    );
   }
 
   async stop(target: BotPumpTarget): Promise<{
@@ -709,13 +840,23 @@ export class BotRunPump {
     return (this.stoppingConversationCounts.get(conversationId) ?? 0) > 0;
   }
 
+  /**
+   * Claims and dispatches queued runs while the conversation is idle. With
+   * `promoted`, the first claim takes that run ahead of the queue order ("send
+   * now"); when it is no longer eligible, `fallBackToHead` decides whether the
+   * queue head runs instead or nothing is dispatched.
+   */
   private async dispatchLocked(
     target: BotPumpTarget,
     propagateConfigError: boolean,
-  ): Promise<void> {
+    promoted?: { readonly runId: string; readonly fallBackToHead: boolean },
+  ): Promise<ReadonlySet<string>> {
+    let promotedRunId = promoted?.runId;
+    /** Runs whose start or send the host accepted in this call. */
+    const dispatched = new Set<string>();
     while (!this.disposed) {
       this.rerunNeeded.delete(target.conversationId);
-      if (this.isStoppingConversation(target.conversationId)) return;
+      if (this.isStoppingConversation(target.conversationId)) return dispatched;
 
       this.flushPendingSteerRejections();
       this.flushPendingSteerConfirmations(target.conversationId);
@@ -723,18 +864,25 @@ export class BotRunPump {
       this.selfHealPendingSteers(target.conversationId);
 
       const snapshot = this.findConversationOrThrow(target);
-      if (snapshot.activeRun !== null) return;
-      if (snapshot.conversation.rolloverToken !== null) return;
+      if (snapshot.activeRun !== null) return dispatched;
+      if (snapshot.conversation.rolloverToken !== null) return dispatched;
       const eligibleQueued = snapshot.queued.filter(
         (run) =>
           run.steerPending !== true && !this.pendingSteerRejections.has(run.id),
       );
-      if (eligibleQueued.length === 0) return;
+      if (eligibleQueued.length === 0) return dispatched;
+      if (
+        promotedRunId !== undefined &&
+        !eligibleQueued.some((run) => run.id === promotedRunId)
+      ) {
+        if (promoted?.fallBackToHead !== true) return dispatched;
+        promotedRunId = undefined;
+      }
 
       const prevRun = snapshot.activeLink
         ? this.deps.runRepository.activeOrLatestRun(snapshot.activeLink.id)
         : null;
-      const headRunId = eligibleQueued[0].id;
+      const headRunId = promotedRunId ?? eligibleQueued[0].id;
       const headIndex = snapshot.queued.findIndex(
         (run) => run.id === headRunId,
       );
@@ -745,9 +893,10 @@ export class BotRunPump {
             run.steerPending !== true &&
             this.pendingSteerRejections.has(run.id),
         );
-      const expectedRunId = hasNonPendingLocalRejectionAhead
-        ? headRunId
-        : undefined;
+      const expectedRunId =
+        promotedRunId === undefined && hasNonPendingLocalRejectionAhead
+          ? headRunId
+          : undefined;
 
       let resolved: ResolvedBotExecution;
       try {
@@ -767,10 +916,10 @@ export class BotRunPump {
           'Pump halted due to config resolution error',
           error,
         );
-        return;
+        return dispatched;
       }
 
-      if (this.isStoppingConversation(target.conversationId)) return;
+      if (this.isStoppingConversation(target.conversationId)) return dispatched;
 
       let retiredForRevision = false;
       const revisionChanged =
@@ -790,7 +939,8 @@ export class BotRunPump {
           snapshot.activeLink.sessionId,
         );
         retiredForRevision = true;
-        if (this.isStoppingConversation(target.conversationId)) return;
+        if (this.isStoppingConversation(target.conversationId))
+          return dispatched;
       }
 
       let claimResult = this.claimNextRun(
@@ -798,6 +948,7 @@ export class BotRunPump {
         snapshot,
         resolved,
         expectedRunId,
+        promotedRunId,
       );
       if (
         claimResult.status === 'refused' &&
@@ -820,9 +971,10 @@ export class BotRunPump {
             'Pump halted on stale-revision re-resolve error',
             error,
           );
-          return;
+          return dispatched;
         }
-        if (this.isStoppingConversation(target.conversationId)) return;
+        if (this.isStoppingConversation(target.conversationId))
+          return dispatched;
         if (
           !retiredForRevision &&
           snapshot.activeLink?.sessionId !== null &&
@@ -835,21 +987,34 @@ export class BotRunPump {
             snapshot.activeLink.tabId,
             snapshot.activeLink.sessionId,
           );
-          if (this.isStoppingConversation(target.conversationId)) return;
+          if (this.isStoppingConversation(target.conversationId))
+            return dispatched;
         }
         claimResult = this.claimNextRun(
           target,
           snapshot,
           resolved,
           expectedRunId,
+          promotedRunId,
         );
       }
 
       if (
+        claimResult.status === 'empty' &&
+        promotedRunId !== undefined &&
+        promoted?.fallBackToHead === true
+      ) {
+        // The promoted run left the queue while the claim resolved (e.g. a
+        // withdraw, which takes no conversation lock): claim the head instead
+        // so the queue does not stall.
+        promotedRunId = undefined;
+        continue;
+      }
+      if (
         claimResult.status === 'empty' ||
         claimResult.status === 'lost-claim'
       ) {
-        return;
+        return dispatched;
       }
       if (claimResult.status === 'refused') {
         if (claimResult.reason === 'stale-revision') {
@@ -862,14 +1027,16 @@ export class BotRunPump {
           this.deps.logger?.debug(
             'Pump stopped after repeated stale-revision claim refusal.',
           );
-          return;
+          return dispatched;
         }
         const currentHeadId =
+          promotedRunId ??
           this.findConversationOrThrow(target).queued.find(
             (run) =>
               run.steerPending !== true &&
               !this.pendingSteerRejections.has(run.id),
-          )?.id ?? headRunId;
+          )?.id ??
+          headRunId;
         this.failQueuedHeadSafely(currentHeadId, 'BOT_DISABLED');
         if (propagateConfigError) {
           throw new BotDomainError('BOT_DISABLED', 'Bot is disabled.');
@@ -877,10 +1044,12 @@ export class BotRunPump {
         this.deps.logger?.debug(
           'Pump stopped due to bot-disabled claim refusal.',
         );
-        return;
+        return dispatched;
       }
 
       const claimed = claimResult;
+      // The promotion applies to the first claim only.
+      promotedRunId = undefined;
       const systemPrompt = buildBotSystemPrompt({
         botName: resolved.bot.name,
         instructions: resolved.bot.instructions,
@@ -947,6 +1116,7 @@ export class BotRunPump {
                 outcome.sessionId,
               );
             }
+            dispatched.add(claimed.run.id);
             this.markRunningIfStillStarting(claimed.link.id, claimed.run.id);
           }
         } else {
@@ -988,6 +1158,7 @@ export class BotRunPump {
             );
             failed = true;
           } else {
+            dispatched.add(claimed.run.id);
             this.markRunningIfStillStarting(claimed.link.id, claimed.run.id);
           }
         }
@@ -1000,9 +1171,11 @@ export class BotRunPump {
         this.dispatchingRunIds.delete(claimed.run.id);
       }
 
-      if (failed || this.isStoppingConversation(target.conversationId)) return;
-      if (!this.rerunNeeded.has(target.conversationId)) return;
+      if (failed || this.isStoppingConversation(target.conversationId))
+        return dispatched;
+      if (!this.rerunNeeded.has(target.conversationId)) return dispatched;
     }
+    return dispatched;
   }
 
   private claimNextRun(
@@ -1010,11 +1183,13 @@ export class BotRunPump {
     snapshot: BotConversationSnapshot,
     resolved: ResolvedBotExecution,
     expectedRunId?: string,
+    promotedRunId?: string,
   ): ClaimNextBotRunResult {
     this.flushPendingSteerRejections();
+    const namedRunId = expectedRunId ?? promotedRunId;
     if (
-      expectedRunId !== undefined &&
-      this.pendingSteerRejections.has(expectedRunId)
+      namedRunId !== undefined &&
+      this.pendingSteerRejections.has(namedRunId)
     ) {
       return { status: 'empty' };
     }
@@ -1029,6 +1204,7 @@ export class BotRunPump {
         hostPid: identity.pid,
         hostStartedAt: identity.startedAt,
         ...(expectedRunId !== undefined ? { expectedRunId } : {}),
+        ...(promotedRunId !== undefined ? { promotedRunId } : {}),
         ...(snapshot.activeLink === null
           ? {
               initialTabId: this.deps.newId(),
@@ -1178,6 +1354,25 @@ export class BotRunPump {
       }
     }
     return false;
+  }
+
+  /**
+   * Undoes a promotion whose interrupt failed: the run goes back to a plain
+   * queued run. A failed write is logged; the reservation then self-heals once
+   * the target run settles, so the run is never lost.
+   */
+  private revertPromotedSteer(runId: string): boolean {
+    try {
+      this.deps.runRepository.revertSteerReservation(runId);
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged; selfHealPendingSteers releases the reservation after the target settles
+      logInternalBotFailure(
+        this.deps.logger,
+        'Failed to revert a promoted steer reservation',
+        error,
+      );
+    }
+    return true;
   }
 
   private tryCommitPendingSteerRejection(runId: string): boolean {

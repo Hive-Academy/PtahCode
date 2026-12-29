@@ -492,10 +492,10 @@ describe('BotsRpcHandlers', () => {
       call('bots:restore', { id: ID, expectedRevision: 3 }),
     ).resolves.toMatchObject({ record: { enabled: false, archivedAt: null } });
   });
-  it('registers all eighteen methods once without resolving storage or conversation', () => {
+  it('registers all nineteen methods once without resolving storage or conversation', () => {
     const { methods, resolve } = setup();
     expect([...methods.keys()]).toEqual(BotsRpcHandlers.METHODS);
-    expect(BotsRpcHandlers.METHODS).toHaveLength(18);
+    expect(BotsRpcHandlers.METHODS).toHaveLength(19);
     expect(
       Object.keys({ ...BotsRpcSchemas, ...BotsConversationRpcSchemas }),
     ).toEqual(BotsRpcHandlers.METHODS);
@@ -752,13 +752,20 @@ describe('BotsRpcHandlers', () => {
       const service: jest.Mocked<
         Pick<
           BotConversationService,
-          'start' | 'message' | 'stop' | 'status' | 'rollover' | 'runs'
+          'start' | 'open' | 'message' | 'stop' | 'status' | 'rollover' | 'runs'
         >
       > = {
         start: jest.fn<
           ReturnType<BotConversationService['start']>,
           Parameters<BotConversationService['start']>
         >(async () => ({ conversation: sampleConversation })),
+        open: jest.fn<
+          ReturnType<BotConversationService['open']>,
+          Parameters<BotConversationService['open']>
+        >(async () => ({
+          conversation: { ...sampleConversation, activeLink: sampleLink },
+          tabId: sampleLink.tabId,
+        })),
         message: jest.fn<
           ReturnType<BotConversationService['message']>,
           Parameters<BotConversationService['message']>
@@ -920,6 +927,19 @@ describe('BotsRpcHandlers', () => {
         botId: ID,
         workspaceRoot: WORKSPACE_ROOT,
       });
+
+      // bots:open returns the link tab id and starts no run.
+      await expect(
+        call('bots:open', { botId: ID, workspaceRoot: WORKSPACE_ROOT }),
+      ).resolves.toEqual({
+        conversation: { ...sampleConversation, activeLink: sampleLink },
+        tabId: sampleLink.tabId,
+      });
+      expect(service.open).toHaveBeenCalledWith({
+        botId: ID,
+        workspaceRoot: WORKSPACE_ROOT,
+      });
+      expect(service.message).not.toHaveBeenCalled();
 
       await expect(
         call('bots:message', {

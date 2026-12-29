@@ -15,7 +15,9 @@ import {
 } from '@ptah-extension/auth-providers';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
 import {
+  BOT_CHAT_COMMAND_ROUTER_TOKEN,
   BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BotChatCommandRouter,
   CHAT_TOKENS,
   HARNESS_TOKENS,
   BotsRpcHandlers,
@@ -45,7 +47,12 @@ import { createMockLogger } from '@ptah-extension/shared/testing';
 import { registerBotsComposition } from './register-bots-composition';
 import { CliDIContainer } from './container';
 import { PromptCacheService } from '@ptah-extension/agent-generation';
-import { ProcessStartTimeProbe, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  ProcessStartTimeProbe,
+  SDK_TOKENS,
+  SessionTurnStateRegistry,
+  UNATTENDED_BOT_RUN_ATTENDANCE,
+} from '@ptah-extension/agent-sdk';
 import type { CliWorkspaceProvider } from '@ptah-extension/platform-cli';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Test-only access to an unexported constructor; production exports are outside this batch.
 import { SkillsShSourceRootService } from '../../../rpc-handlers/src/lib/skills-sh/skills-sh-source-root.service';
@@ -148,6 +155,11 @@ function host(repository = true) {
     startBotSession: jest.fn(),
     continueBotSession: jest.fn(),
   });
+  // The bot session host requires it: runs settle only on recorded turn ends.
+  container.registerInstance(
+    SDK_TOKENS.SDK_SESSION_TURN_STATE_REGISTRY,
+    new SessionTurnStateRegistry(),
+  );
   if (repository) {
     container.registerInstance(PERSISTENCE_TOKENS.SQLITE_DB_PATH, ':memory:');
     registerPersistenceSqliteServices(container, logger);
@@ -175,10 +187,16 @@ describe('CLI bots composition', () => {
         (token) => token !== BOTS_TOKENS.RETENTION_PARTICIPANT,
       ),
       SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+      SDK_TOKENS.BOT_RUN_ATTENDANCE,
       BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+      BOT_CHAT_COMMAND_ROUTER_TOKEN,
     ]) {
       expect(container.resolve(token)).toBeDefined();
     }
+    // The chat handlers require the router; the composition must bind it.
+    expect(container.resolve(BOT_CHAT_COMMAND_ROUTER_TOKEN)).toBeInstanceOf(
+      BotChatCommandRouter,
+    );
     expect(container.isRegistered(BOTS_TOKENS.RETENTION_PARTICIPANT)).toBe(
       false,
     );
@@ -233,7 +251,7 @@ describe('CLI bots composition', () => {
       }
       expect(() => handler.register()).not.toThrow();
       expect([...methods.keys()]).toEqual([...BotsRpcHandlers.METHODS]);
-      expect(methods.size).toBe(18);
+      expect(methods.size).toBe(19);
       const list = methods.get('bots:list');
       if (!list) throw new Error('bots:list was not registered');
       await expect(
@@ -491,7 +509,9 @@ describe('CLI bots composition', () => {
           ...Object.values(BOTS_TOKENS),
           ...Object.values(HARNESS_TOKENS),
           SDK_TOKENS.BOT_RUN_POLICY_PROVIDER,
+          SDK_TOKENS.BOT_RUN_ATTENDANCE,
           BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+          BOT_CHAT_COMMAND_ROUTER_TOKEN,
         ]) {
           expect(result.container.isRegistered(token)).toBe(true);
           if (
@@ -520,6 +540,15 @@ describe('CLI bots composition', () => {
         expect(result.container.isRegistered(BotsRpcHandlers)).toBe(
           bootstrapMode === 'full',
         );
+        // The host registry replaces the unattended default. The CLI builds
+        // the permission handler earlier, inside registerSdkServices (its
+        // foreground source resolves it), so the handler keeps the default;
+        // the CLI has no bot tabs, so both read every run as unattended.
+        const attendance = result.container.resolve<object>(
+          SDK_TOKENS.BOT_RUN_ATTENDANCE,
+        );
+        expect(attendance).not.toBe(UNATTENDED_BOT_RUN_ATTENDANCE);
+        expect(attendance.constructor.name).toBe('BotRunAttendanceRegistry');
       },
     );
   });

@@ -4,6 +4,7 @@ import {
   BOT_RUNS_MAX_LIMIT,
   BOT_TRANSCRIPT_MAX_LIMIT,
   BOT_TRANSCRIPT_TEXT_MAX_LENGTH,
+  BOTS_CONVERSATION_CHANGED_EVENT,
   BotConversationSchema,
   BotResolvedConfigSchema,
   BotRunPolicySnapshotSchema,
@@ -12,7 +13,12 @@ import {
   BotSessionLinkSchema,
   BotTranscriptEntrySchema,
   BotsConversationRpcSchemas,
+  BotsConversationChangedEventSchema,
   BotsMessageParamsSchema,
+  BotsOpenParamsSchema,
+  BotsOpenResultSchema,
+  BotsPromoteToSteerParamsSchema,
+  BotsPromoteToSteerResultSchema,
   BotsRolloverResultSchema,
   BotsRunsParamsSchema,
   BotsRunsResultSchema,
@@ -21,6 +27,8 @@ import {
   BotsStopResultSchema,
   BotsTranscriptParamsSchema,
   BotsTranscriptResultSchema,
+  BotsWithdrawParamsSchema,
+  BotsWithdrawResultSchema,
 } from './rpc-bots-conversation.schemas';
 
 const botId = 'b4a8bb4a-67e9-4b59-a943-4f5873c40d16';
@@ -97,7 +105,7 @@ const conversation = {
 };
 
 describe('bot conversation contracts', () => {
-  it('defines all seven conversation RPC DTOs as strict ZodObjects', () => {
+  it('defines all eight conversation RPC DTOs as strict ZodObjects', () => {
     expect(Object.keys(BotsConversationRpcSchemas)).toEqual([
       'bots:start',
       'bots:message',
@@ -106,6 +114,7 @@ describe('bot conversation contracts', () => {
       'bots:rollover',
       'bots:runs',
       'bots:transcript',
+      'bots:open',
     ]);
     for (const entry of Object.values(BotsConversationRpcSchemas)) {
       expect(entry.params).toBeInstanceOf(z.ZodObject);
@@ -371,5 +380,81 @@ describe('bot conversation contracts', () => {
         nextCursor: null,
       }).entries,
     ).toHaveLength(1);
+  });
+
+  it('validates bots:open scope and requires a non-blank tab id in the result', () => {
+    expect(BotsOpenParamsSchema.parse({ botId, workspaceRoot })).toEqual({
+      botId,
+      workspaceRoot,
+    });
+    expect(
+      BotsOpenParamsSchema.safeParse({ botId, workspaceRoot: '  ' }).success,
+    ).toBe(false);
+    expect(
+      BotsOpenParamsSchema.safeParse({ botId, workspaceRoot, tabId: 't' })
+        .success,
+    ).toBe(false);
+    expect(
+      BotsOpenResultSchema.parse({ conversation, tabId: 'tab-1' }).tabId,
+    ).toBe('tab-1');
+    expect(
+      BotsOpenResultSchema.safeParse({ conversation, tabId: ' ' }).success,
+    ).toBe(false);
+    expect(BotsOpenResultSchema.safeParse({ conversation }).success).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    ['withdraw', BotsWithdrawParamsSchema],
+    ['promote', BotsPromoteToSteerParamsSchema],
+  ] as const)('requires a uuid run id on %s params', (_name, schema) => {
+    expect(schema.parse({ botId, workspaceRoot, runId })).toEqual({
+      botId,
+      workspaceRoot,
+      runId,
+    });
+    expect(schema.safeParse({ botId, workspaceRoot }).success).toBe(false);
+    expect(
+      schema.safeParse({ botId, workspaceRoot, runId: 'not-a-uuid' }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({ botId, workspaceRoot, runId, extra: 1 }).success,
+    ).toBe(false);
+  });
+
+  it('validates withdraw and promote result envelopes', () => {
+    expect(
+      BotsWithdrawResultSchema.parse({ withdrawn: true, conversation })
+        .withdrawn,
+    ).toBe(true);
+    expect(
+      BotsWithdrawResultSchema.safeParse({ withdrawn: 'yes', conversation })
+        .success,
+    ).toBe(false);
+    expect(
+      BotsPromoteToSteerResultSchema.parse({ promoted: false, conversation })
+        .promoted,
+    ).toBe(false);
+    expect(
+      BotsPromoteToSteerResultSchema.safeParse({ promoted: true }).success,
+    ).toBe(false);
+  });
+
+  it('names the conversation-changed push event and validates its payload', () => {
+    expect(BOTS_CONVERSATION_CHANGED_EVENT).toBe('bots:conversation-changed');
+    expect(
+      BotsConversationChangedEventSchema.parse({ conversation }).conversation
+        .id,
+    ).toBe(conversationId);
+    expect(
+      BotsConversationChangedEventSchema.safeParse({
+        conversation,
+        extra: true,
+      }).success,
+    ).toBe(false);
+    expect(BotsConversationChangedEventSchema.safeParse({}).success).toBe(
+      false,
+    );
   });
 });
