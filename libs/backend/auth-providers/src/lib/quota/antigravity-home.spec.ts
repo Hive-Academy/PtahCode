@@ -1,4 +1,6 @@
 import {
+  chmodSync,
+  writeFileSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -6,7 +8,7 @@ import {
   symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { join, sep } from 'node:path';
 import {
   ANTIGRAVITY_ACCOUNT_FILES,
   antigravityAccountEvidence,
@@ -15,6 +17,7 @@ import {
   antigravityProfileDir,
   antigravityUserHome,
   isPathInsideHome,
+  isTrustedAntigravityOverride,
 } from './antigravity-home';
 
 describe('antigravity home resolution', () => {
@@ -48,29 +51,49 @@ describe('antigravity home resolution', () => {
     );
   });
 
-  it('reports account evidence only from the effective profile', () => {
-    const env = { HOME: resolve('synthetic-home') };
-    const profile = antigravityProfileDir(env);
-    expect(
-      antigravityAccountEvidence(
-        env,
-        (path) => path === join(profile, 'oauth_creds.json'),
-      ),
-    ).toBe('present');
-    expect(
-      antigravityAccountEvidence(
-        env,
-        (path) => path === join(profile, 'antigravity-acp', 'acp_token.json'),
-      ),
-    ).toBe('present');
-    // Config and cache files exist in a fresh profile after any agy run.
-    expect(
-      antigravityAccountEvidence(
-        env,
-        (path) => path === join(profile, 'config', 'mcp_config.json'),
-      ),
-    ).toBe('absent');
-    expect(antigravityAccountEvidence(env, () => false)).toBe('absent');
+  it('validates regular account markers and rejects foreign links and malformed files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'agy-evidence-'));
+    const home = join(root, 'home');
+    const profile = join(home, '.gemini');
+    const foreign = join(root, 'foreign');
+    const dirType = process.platform === 'win32' ? 'junction' : 'dir';
+    mkdirSync(profile, { recursive: true });
+    mkdirSync(foreign);
+    const marker = join(profile, 'google_accounts.json');
+    const foreignMarker = join(foreign, 'google_accounts.json');
+    writeFileSync(
+      foreignMarker,
+      JSON.stringify({ active: 'synthetic-account' }),
+    );
+    const check = (present: boolean) => {
+      const env = { HOME: home, USERPROFILE: home };
+      expect(antigravityAccountEvidence(env)).toBe(
+        present ? 'present' : 'absent',
+      );
+      expect(antigravityAcpLaunchProfileDir(env)).toBe(
+        present ? profile : null,
+      );
+    };
+    try {
+      for (const body of ['', '{', '{}', '[]', '{"active":42}']) {
+        writeFileSync(marker, body);
+        check(false);
+      }
+      rmSync(marker);
+      mkdirSync(marker);
+      check(false);
+      rmSync(marker, { recursive: true });
+      symlinkSync(foreignMarker, marker, 'file');
+      check(false);
+      rmSync(marker);
+      writeFileSync(marker, JSON.stringify({ active: 'synthetic-account' }));
+      check(true);
+      rmSync(profile, { recursive: true });
+      symlinkSync(foreign, profile, dirType);
+      check(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('cannot judge a profile the environment does not name', () => {
@@ -113,11 +136,36 @@ describe('antigravity home resolution', () => {
       expect(
         isPathInsideHome(home, `${home}${sep}escape-link${sep}..${sep}inside`),
       ).toBe(false);
+      expect(
+        isPathInsideHome(home, `${home}${sep}in-link${sep}..${sep}..config`),
+      ).toBe(false);
+      expect(isPathInsideHome(`${home}${sep}in-link${sep}..`, home)).toBe(
+        false,
+      );
       expect(isPathInsideHome(home, join(home, 'dangling'))).toBe(false);
       expect(isPathInsideHome(home, join(home, 'in-link', 'sub'))).toBe(true);
       expect(isPathInsideHome(home, join(home, '..plain-missing'))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects overrides beneath a directory writable by other users', () => {
+    if (process.platform === 'win32') return;
+    const home = mkdtempSync(join(tmpdir(), 'agy-permissions-'));
+    const config = join(home, 'config');
+    mkdirSync(config);
+    try {
+      chmodSync(config, 0o777);
+      expect(isTrustedAntigravityOverride(home, join(config, 'missing'))).toBe(
+        false,
+      );
+      chmodSync(config, 0o700);
+      expect(isTrustedAntigravityOverride(home, join(config, 'missing'))).toBe(
+        true,
+      );
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
@@ -142,7 +190,7 @@ describe('antigravity home resolution', () => {
         (path) => path === `${winProfile}\\google_accounts.json`,
         'win32',
       ),
-    ).toBe(winProfile);
+    ).toBeNull();
 
     expect(
       antigravityAcpLaunchProfileDir(

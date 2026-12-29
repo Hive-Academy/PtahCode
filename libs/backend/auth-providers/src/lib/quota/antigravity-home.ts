@@ -12,7 +12,13 @@
  * quota child's environment, its credential check and the CLI-store owner key
  * cannot disagree about the profile they are talking about.
  */
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  realpathSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 
@@ -128,7 +134,10 @@ export function isPathInsideHome(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   const api = pathApi(platform);
-  if (!api.isAbsolute(candidate)) return false;
+  if (!api.isAbsolute(home) || !api.isAbsolute(candidate)) return false;
+  const segments = platform === 'win32' ? /[\\/]+/ : /\/+/;
+  if ([home, candidate].some((value) => value.split(segments).includes('..')))
+    return false;
   if (!lexicallyInsideHome(api, home, candidate, platform)) return false;
   if (platform !== process.platform) return true;
   const resolvedHome = resolveThroughLinks(api.resolve(home), platform);
@@ -136,6 +145,33 @@ export function isPathInsideHome(
   if (resolvedHome === undefined || resolvedCandidate === undefined)
     return false;
   return lexicallyInsideHome(api, resolvedHome, resolvedCandidate, platform);
+}
+
+/** Reject overrides beneath directories writable by another POSIX user. */
+export function isTrustedAntigravityOverride(
+  home: string,
+  candidate: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!isPathInsideHome(home, candidate, platform)) return false;
+  if (platform !== process.platform || platform === 'win32') return true;
+  const api = pathApi(platform);
+  const resolvedHome = resolveThroughLinks(home, platform);
+  let current = resolveThroughLinks(candidate, platform);
+  if (!resolvedHome || !current) return false;
+  while (true) {
+    try {
+      const stat = statSync(current);
+      if ((stat.mode & 0o022) !== 0 || stat.uid !== process.getuid?.())
+        return false;
+    } catch (error: unknown) {
+      if (!isMissingFsError(error)) return false;
+    }
+    if (current === resolvedHome) return true;
+    const parent = api.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
 }
 
 /** A HOME value a Windows process can actually use: a drive letter or UNC. */
@@ -204,10 +240,10 @@ export function antigravityAccountEvidence(
   platform: NodeJS.Platform = process.platform,
 ): 'present' | 'absent' | 'unknown' {
   if (!env['HOME']?.trim() && !env['USERPROFILE']?.trim()) return 'unknown';
-  const api = pathApi(platform);
-  const profile = antigravityProfileDir(env, platform);
-  return ANTIGRAVITY_ACCOUNT_FILES.some((parts) =>
-    exists(api.join(profile, ...parts)),
+  return validatedAccountEvidence(
+    antigravityUserHome(env, platform),
+    exists,
+    platform,
   )
     ? 'present'
     : 'absent';
@@ -242,16 +278,55 @@ export function antigravityAcpLaunchProfileDir(
     if (
       ANTIGRAVITY_PROFILE_OVERRIDE_VARS.has(name.toLowerCase()) &&
       value?.trim() &&
-      !isPathInsideHome(home, value, platform)
+      !isTrustedAntigravityOverride(home, value, platform)
     ) {
       return null;
     }
   }
   const api = pathApi(platform);
   const profile = api.join(home, '.gemini');
-  return ANTIGRAVITY_ACCOUNT_FILES.some((parts) =>
-    exists(api.join(profile, ...parts)),
-  )
-    ? profile
-    : null;
+  return validatedAccountEvidence(home, exists, platform) ? profile : null;
+}
+
+/** Validate only local, regular JSON account markers. Never expose their contents. */
+function validatedAccountEvidence(
+  home: string,
+  exists: (path: string) => boolean,
+  platform: NodeJS.Platform,
+): boolean {
+  const api = pathApi(platform);
+  const profile = api.join(home, '.gemini');
+  if (!isPathInsideHome(home, profile, platform)) return false;
+  try {
+    if (!statSync(profile).isDirectory()) return false;
+    let present = false;
+    for (const parts of ANTIGRAVITY_ACCOUNT_FILES) {
+      const file = api.join(profile, ...parts);
+      if (!isPathInsideHome(profile, file, platform)) return false;
+      if (!exists(file)) continue;
+      const stat = statSync(file);
+      if (!stat.isFile() || stat.size === 0 || stat.size > 1024 * 1024)
+        return false;
+      const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        return false;
+      const record = value as Record<string, unknown>;
+      const fields =
+        parts[0] === 'google_accounts.json'
+          ? ['active']
+          : ['access_token', 'refresh_token', 'token'];
+      if (
+        !fields.some(
+          (field) =>
+            typeof record[field] === 'string' &&
+            record[field].trim().length > 0,
+        )
+      )
+        return false;
+      present = true;
+    }
+    return present;
+  } catch {
+    return false;
+  }
 }

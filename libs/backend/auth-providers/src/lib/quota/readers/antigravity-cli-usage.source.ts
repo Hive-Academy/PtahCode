@@ -58,7 +58,7 @@ import {
   ANTIGRAVITY_PROFILE_OVERRIDE_VARS,
   antigravityAccountEvidence,
   antigravityUserHome,
-  isPathInsideHome,
+  isTrustedAntigravityOverride,
 } from '../antigravity-home';
 import type {
   PlanUsageReader,
@@ -223,7 +223,7 @@ export function antigravityCliEnv(
     if (
       ANTIGRAVITY_PROFILE_OVERRIDE_VARS.has(folded) &&
       value &&
-      !isPathInsideHome(home, value, platform)
+      !isTrustedAntigravityOverride(home, value, platform)
     ) {
       delete scoped[name];
     }
@@ -686,6 +686,15 @@ const killBackoffReading = (): AntigravityUsageReading => ({
   retryAfter: killRetryAt,
 });
 
+/** Retire all process-local evidence for a signed-out store. */
+export function retireAntigravityCliUsage(key: string): void {
+  invalidateFallbackUsage('antigravity', key);
+  backoff.delete(key);
+  const flight = storeReads.get(key);
+  storeReads.delete(key);
+  flight?.controller.abort();
+}
+
 /** One guarded `/usage` read for the active CLI store. */
 export async function readAntigravityCliUsage(
   signal: AbortSignal | undefined,
@@ -699,17 +708,11 @@ export async function readAntigravityCliUsage(
       : (signal ?? options.runSignal);
   const unavailable = () => runnerFailure('cli-unavailable');
   if (waitSignal?.aborted) return unavailable();
-  const env = options.env ?? process.env;
+  const env = { ...(options.env ?? process.env) };
   // When local account material is absent, retire any earlier cached reading
   // or backoff and report signed-out immediately without probing the keyring.
-  if (antigravityAccountEvidence(env, options.exists) === 'absent') {
-    invalidateFallbackUsage('antigravity', key);
-    backoff.delete(key);
-    const staleFlight = storeReads.get(key);
-    if (staleFlight) {
-      storeReads.delete(key);
-      staleFlight.controller.abort();
-    }
+  if (antigravityAccountEvidence(env, options.exists) !== 'present') {
+    retireAntigravityCliUsage(key);
     options.onRefreshInvalidated?.();
     return noUsageSourceReading('cli-not-signed-in', 'cli-not-signed-in');
   }
@@ -740,11 +743,15 @@ export async function readAntigravityCliUsage(
       const killsBefore = killsSeen;
       const { cancelled, ...reading } = await readOnce(
         controller.signal,
-        options,
+        { ...options, env },
         now,
         mayRetry,
         isCurrentGeneration,
       );
+      if (antigravityAccountEvidence(env, options.exists) !== 'present') {
+        retireAntigravityCliUsage(key);
+        return noUsageSourceReading('cli-not-signed-in', 'cli-not-signed-in');
+      }
       if (!isCurrentGeneration()) return unavailable();
       if (cancelled || controller.signal.aborted) return reading;
       const cause = reading.sourceFailures?.[0]?.cause;
@@ -820,13 +827,14 @@ async function readOnce(
   // Antigravity account material therefore has no account to report, whatever
   // the keyring holds: answer "not signed in" instead of spending a run whose
   // answer would belong to the developer's real account (issue #1795).
-  if (antigravityAccountEvidence(env, options.exists) === 'absent')
+  if (antigravityAccountEvidence(env, options.exists) !== 'present')
     return noUsageSourceReading('cli-not-signed-in', 'cli-not-signed-in');
   const executables = options.executables ?? antigravityCliCandidates(env);
   if (executables.length === 0)
     return cliFailure('cli-not-found', 'cli-not-found');
+  const envForSpawn = antigravityCliEnv(env);
   const inner = createAntigravityCliExecutor(
-    antigravityCliEnv(env),
+    envForSpawn,
     (_stdout, cause) => {
       if (cause !== 'cancel' && isCurrentGeneration()) recordKill(logger, now);
     },
@@ -836,6 +844,14 @@ async function readOnce(
   );
   const executor: FallbackExecutor = {
     start: (executable, args, cwd) => {
+      if (antigravityAccountEvidence(env, options.exists) !== 'present')
+        throw new Error('cli-not-signed-in');
+      // Revalidate overrides after asynchronous working-directory preparation.
+      const checkedEnv = antigravityCliEnv(env);
+      for (const name of Object.keys(envForSpawn)) {
+        if (!(name in checkedEnv)) delete envForSpawn[name];
+      }
+      Object.assign(envForSpawn, checkedEnv);
       lastRunAt = now();
       const handle = inner.start(executable, args, cwd);
       // The refresh gap counts from the end of a run, not from its start.
@@ -897,11 +913,11 @@ async function readOnce(
       now,
       logger,
     });
+    if (antigravityAccountEvidence(env, options.exists) !== 'present') {
+      retireAntigravityCliUsage(key);
+      return noUsageSourceReading('cli-not-signed-in', 'cli-not-signed-in');
+    }
     if (result.ok) {
-      if (antigravityAccountEvidence(env, options.exists) === 'absent') {
-        invalidateFallbackUsage('antigravity', key);
-        return noUsageSourceReading('cli-not-signed-in', 'cli-not-signed-in');
-      }
       const output = result.value;
       if (output.kind === 'billed') {
         trip('billed', logger);
@@ -956,6 +972,7 @@ export function createAntigravityCliUsageReader(
   return async ({ target, signal, refresh, onRefreshInvalidated }) => {
     const ownerKey = antigravityCliStoreOwnerKey();
     if (
+      target.ownerRef.providerId !== 'antigravity' ||
       target.ownerRef.identityKind !== 'cli-store' ||
       target.ownerRef.key !== ownerKey
     ) {

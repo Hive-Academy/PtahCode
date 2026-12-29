@@ -80,7 +80,10 @@ import {
   type CodexPlanUsageSource,
 } from './readers/codex-plan-usage.reader';
 import { disposeFallbackRuns } from './readers/fallback-usage.runner';
-import { createAntigravityCliUsageReader } from './readers/antigravity-cli-usage.source';
+import {
+  createAntigravityCliUsageReader,
+  retireAntigravityCliUsage,
+} from './readers/antigravity-cli-usage.source';
 import { createKimiCliUsageReader } from './readers/kimi-cli-usage.source';
 import { createOllamaCloudPlanUsageReader } from './readers/ollama-cloud-plan-usage.reader';
 import { createOpenCodeLocalUsageReader } from './readers/opencode-local-usage.reader';
@@ -429,14 +432,39 @@ export class PlanUsageService {
     };
     const antigravity =
       normaliseOwnerProviderId(target.providerId) === 'antigravity';
-    const key = usageScopeKey(target);
-    const cached = this.cache.get(key);
-    const antigravityEvidenceMissing =
+    if (
       antigravity &&
-      cached !== undefined &&
-      cached.reading.status !== 'no-usage-source' &&
-      owner.key === antigravityCliStoreOwnerKey() &&
-      antigravityAccountEvidence() === 'absent';
+      (owner.providerId !== 'antigravity' ||
+        owner.identityKind !== 'cli-store' ||
+        owner.key !== antigravityCliStoreOwnerKey())
+    )
+      return Promise.resolve({
+        owner,
+        status: 'service-unavailable',
+        statusReason: 'account-unverified',
+        windows: [],
+        ownerEvidence: [],
+        windowSetEstablished: false,
+      });
+    const key = usageScopeKey(target);
+    const antigravityEvidenceMissing =
+      antigravity && antigravityAccountEvidence() !== 'present';
+    if (antigravityEvidenceMissing) {
+      retireAntigravityCliUsage(owner.key);
+      this.cache.delete(key);
+      this.failingSince.delete(key);
+      this.ledger.removeAntigravityCliWindowEvidence(owner);
+      const flight = this.startFlight(
+        target,
+        true,
+        false,
+        flightKey(target) + ':signed-out',
+        true,
+      );
+      this.invalidateAntigravityReading(owner, flight.sequence);
+      return this.join(flight, signal);
+    }
+    const cached = this.cache.get(key);
     if (
       target.claudeRoute?.kind !== 'named' &&
       // A stored directory proves its own source first; another source's reading never answers for it.
@@ -594,12 +622,34 @@ export class PlanUsageService {
     refresh: boolean,
     allowCliFallback: boolean,
     key: string,
+    signedOut = false,
   ): Flight {
     const controller = new AbortController();
     const sequence = ++this.nextReadSequence;
     // Publish the refresh flight before invalidation can notify ledger listeners.
     const startRead = () =>
-      this.read(target, refresh, controller.signal, allowCliFallback, sequence);
+      signedOut ||
+      (normaliseOwnerProviderId(target.providerId) === 'antigravity' &&
+        antigravityAccountEvidence() !== 'present')
+        ? Promise.resolve(
+            this.settle(
+              target,
+              {
+                status: 'no-usage-source',
+                statusReason: 'cli-not-signed-in',
+                windows: [],
+                windowSetEstablished: false,
+              },
+              sequence,
+            ),
+          )
+        : this.read(
+            target,
+            refresh,
+            controller.signal,
+            allowCliFallback,
+            sequence,
+          );
     const read =
       refresh && normaliseOwnerProviderId(target.providerId) === 'antigravity'
         ? Promise.resolve().then(startRead)
@@ -718,11 +768,10 @@ export class PlanUsageService {
         refresh,
         signal,
         allowCliFallback,
-        ...(providerId === 'antigravity' &&
-          refresh && {
-            onRefreshInvalidated: () =>
-              this.invalidateAntigravityReading(owner, sequence),
-          }),
+        ...(providerId === 'antigravity' && {
+          onRefreshInvalidated: () =>
+            this.invalidateAntigravityReading(owner, sequence),
+        }),
         ...(credential && { credential }),
       };
       const localReader = this.localReaders[providerId];
@@ -829,6 +878,21 @@ export class PlanUsageService {
     if (this.disposed) throw abortError();
     const owner = target.ownerRef;
     const key = usageScopeKey(target);
+    if (
+      normaliseOwnerProviderId(target.providerId) === 'antigravity' &&
+      antigravityAccountEvidence() !== 'present'
+    ) {
+      retireAntigravityCliUsage(owner.key);
+      this.cache.delete(key);
+      this.failingSince.delete(key);
+      this.ledger.removeAntigravityCliWindowEvidence(owner);
+      reading = {
+        status: 'no-usage-source',
+        statusReason: 'cli-not-signed-in',
+        windows: [],
+        windowSetEstablished: false,
+      };
+    }
     const cached = this.cache.get(key);
     // A successful read replaces the entry below; every other outcome leaves it marked.
     if (cached && cached.sequence < sequence) cached.supersededBy = sequence;

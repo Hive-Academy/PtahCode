@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { spawn as nodeSpawn, type SpawnOptions } from 'node:child_process';
 import {
+  writeFileSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -128,6 +129,7 @@ function harness(behaviours: Behaviour[]) {
     ownerKey: `antigravity#cli-store:test-${testIndex}`,
     logger: logger as Partial<Logger> as Logger,
     env: {
+      HOME: evidenceHome,
       PATH: '/bin',
       PTAH_MCP_TOKEN: 'never-forwarded',
       GEMINI_API_KEY: 'not-forwarded',
@@ -148,7 +150,17 @@ const run = (body: unknown, exitCode: number | null = 0) =>
     stdout: typeof body === 'string' ? body : JSON.stringify(body),
   });
 
-beforeEach(() => resetAntigravityCliUsageForTests());
+let evidenceHome: string;
+beforeEach(() => {
+  resetAntigravityCliUsageForTests();
+  evidenceHome = mkdtempSync(join(tmpdir(), 'agy-reader-evidence-'));
+  mkdirSync(join(evidenceHome, '.gemini'));
+  writeFileSync(
+    join(evidenceHome, '.gemini', 'google_accounts.json'),
+    JSON.stringify({ active: 'synthetic-account' }),
+  );
+});
+afterEach(() => rmSync(evidenceHome, { recursive: true, force: true }));
 
 describe('parseAgyUsageOutput', () => {
   it('accepts the probe JSON only with exit 0 and the full no-turn proof', () => {
@@ -281,7 +293,9 @@ describe('readAntigravityCliUsage', () => {
       cwd: 'fake-agy-usage-cwd',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    expect(spawnOptions.env).toEqual({ PATH: '/bin' });
+    expect(spawnOptions.env).toEqual(
+      antigravityCliEnv({ HOME: evidenceHome, PATH: '/bin' }),
+    );
     await new Promise((resolve) => setImmediate(resolve));
     expect(temporaryCwd.remove).toHaveBeenCalledWith('fake-agy-usage-cwd');
   });
@@ -306,7 +320,7 @@ describe('readAntigravityCliUsage', () => {
   });
 
   it('retires cached usage and backoff when profile account evidence disappears', async () => {
-    const home = resolve('disappearing-profile');
+    const home = evidenceHome;
     let hasAccount = true;
     let time = 100_000;
     const { options, spawnProcess } = harness([
@@ -372,7 +386,7 @@ describe('readAntigravityCliUsage', () => {
     const { options, spawnProcess } = harness([
       answer(antigravityUsageJsonFixture()),
     ]);
-    const home = resolve('signed-in-profile');
+    const home = evidenceHome;
     const reading = await readAntigravityCliUsage(
       undefined,
       options({
@@ -1452,7 +1466,7 @@ describe('agy process inputs', () => {
       const home = join(root, 'home');
       const outside = join(root, 'outside');
       const inside = join(home, 'inside-target');
-      mkdirSync(inside, { recursive: true });
+      mkdirSync(inside, { recursive: true, mode: 0o700 });
       mkdirSync(outside, { recursive: true });
       const dirType = process.platform === 'win32' ? 'junction' : 'dir';
       symlinkSync(outside, join(home, '..config'), dirType);
@@ -1482,6 +1496,129 @@ describe('agy process inputs', () => {
       });
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Antigravity evidence at the process boundary', () => {
+  it.each([
+    'directory-link',
+    'file-link',
+    'directory-marker',
+    'malformed',
+  ] as const)('does not spawn with %s evidence', async (kind) => {
+    const profile = join(evidenceHome, '.gemini');
+    const marker = join(profile, 'google_accounts.json');
+    const foreign = mkdtempSync(join(tmpdir(), 'agy-foreign-'));
+    const dirType = process.platform === 'win32' ? 'junction' : 'dir';
+    try {
+      writeFileSync(
+        join(foreign, 'google_accounts.json'),
+        JSON.stringify({ active: 'foreign-synthetic-account' }),
+      );
+      if (kind === 'directory-link') {
+        rmSync(profile, { recursive: true });
+        symlinkSync(foreign, profile, dirType);
+      } else {
+        rmSync(marker);
+        if (kind === 'file-link')
+          symlinkSync(join(foreign, 'google_accounts.json'), marker, 'file');
+        if (kind === 'directory-marker') mkdirSync(marker);
+        if (kind === 'malformed') writeFileSync(marker, '{');
+      }
+      const h = harness([answer(antigravityUsageJsonFixture())]);
+      const reading = await readAntigravityCliUsage(
+        undefined,
+        h.options({ env: { HOME: evidenceHome } }),
+      );
+      expect(reading).toMatchObject({ status: 'no-usage-source', windows: [] });
+      expect(h.spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      rmSync(foreign, { recursive: true, force: true });
+    }
+  });
+
+  it('rechecks profile evidence after working-directory creation yields', async () => {
+    const h = harness([answer(antigravityUsageJsonFixture())]);
+    h.temporaryCwd.create.mockImplementation(async () => {
+      await Promise.resolve();
+      rmSync(join(evidenceHome, '.gemini', 'google_accounts.json'));
+      return 'fake-agy-usage-cwd';
+    });
+    expect(
+      await readAntigravityCliUsage(
+        undefined,
+        h.options({ env: { HOME: evidenceHome } }),
+      ),
+    ).toMatchObject({ status: 'no-usage-source', windows: [] });
+    expect(h.spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('drops an override swapped to a foreign link during working-directory creation', async () => {
+    const h = harness([answer(antigravityUsageJsonFixture())]);
+    const override = join(evidenceHome, 'config');
+    const foreign = mkdtempSync(join(tmpdir(), 'agy-foreign-config-'));
+    mkdirSync(override);
+    h.temporaryCwd.create.mockImplementation(async () => {
+      await Promise.resolve();
+      rmSync(override, { recursive: true });
+      symlinkSync(
+        foreign,
+        override,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      return 'fake-agy-usage-cwd';
+    });
+    try {
+      await readAntigravityCliUsage(
+        undefined,
+        h.options({ env: { HOME: evidenceHome, XDG_CONFIG_HOME: override } }),
+      );
+      expect(h.calls[0]?.options.env?.['XDG_CONFIG_HOME']).toBeUndefined();
+      expect(h.spawnProcess).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(foreign, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Antigravity failure settlement after sign-out', () => {
+  it('fails closed without a named home', async () => {
+    const h = harness([answer(antigravityUsageJsonFixture())]);
+    expect(
+      await readAntigravityCliUsage(undefined, h.options({ env: {} })),
+    ).toMatchObject({ status: 'no-usage-source', windows: [] });
+    expect(h.spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('rechecks evidence when a deferred child times out and ignores late output', async () => {
+    jest.useFakeTimers();
+    let child: FakeChild | undefined;
+    const h = harness([
+      (spawned) => {
+        child = spawned;
+      },
+    ]);
+    try {
+      const pending = readAntigravityCliUsage(undefined, h.options());
+      await jest.advanceTimersByTimeAsync(0);
+      expect(h.spawnProcess).toHaveBeenCalledTimes(1);
+      rmSync(join(evidenceHome, '.gemini', 'google_accounts.json'));
+      await jest.advanceTimersByTimeAsync(ANTIGRAVITY_CLI_TIMEOUT_MS + 1000);
+      expect(await pending).toMatchObject({
+        status: 'no-usage-source',
+        windows: [],
+      });
+      child?.stdout.emit(
+        'data',
+        Buffer.from(JSON.stringify(antigravityUsageJsonFixture())),
+      );
+      expect(
+        await readAntigravityCliUsage(undefined, h.options()),
+      ).toMatchObject({ status: 'no-usage-source', windows: [] });
+      expect(h.spawnProcess).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
     }
   });
 });

@@ -28,6 +28,7 @@
  * known, or from a cli-store owner to the account of the same provider
  * ({@link upgradeQuotaOwner}); it is never overwritten otherwise.
  */
+import { randomUUID } from 'node:crypto';
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
@@ -108,7 +109,11 @@ export function upgradeQuotaOwner(
   if (!candidate) return undefined;
   if (!current) return candidate;
   // A Codex API home's unknown identity is permanent, even after a sign-in change.
-  if (current.providerId === 'codex-api') return undefined;
+  if (
+    current.providerId === 'codex-api' ||
+    current.providerId === 'antigravity'
+  )
+    return undefined;
   if (current.identityKind === 'unknown') {
     return candidate.identityKind !== 'unknown' ? candidate : undefined;
   }
@@ -173,8 +178,12 @@ export class LaneOwnerResolver {
           return nativeConnectionId === 'gemini-api'
             ? geminiLaunchOwner(launchOwner)
             : (antigravityLaunchOwner(launchOwner) ??
-                this.owners.ownerForAntigravityAcpLaunch?.() ??
-                this.owners.ownerForAntigravity());
+                quotaOwnerRefFromKey(
+                  unknownOwnerKey(
+                    'antigravity',
+                    `acp-unverified:${randomUUID()}`,
+                  ),
+                ));
         case 'copilot':
           return copilotLaneOwner();
         case 'grok':

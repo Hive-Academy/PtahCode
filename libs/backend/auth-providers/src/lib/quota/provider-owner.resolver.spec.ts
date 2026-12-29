@@ -771,7 +771,7 @@ describe('ProviderOwnerResolver', () => {
       ).not.toContain(email);
     });
 
-    it('attributes Windows ACP launches to USERPROFILE rather than a HOME override', () => {
+    it('does not verify a Windows ACP profile from existence alone', () => {
       const { resolver } = harness();
       const previousHome = process.env['HOME'];
       const previousUserProfile = process.env['USERPROFILE'];
@@ -784,7 +784,7 @@ describe('ProviderOwnerResolver', () => {
           'win32',
         );
         expect(launch.providerId).toBe('antigravity');
-        expect(launch.identityKind).toBe('cli-store');
+        expect(launch.identityKind).toBe('unknown');
         expect(launch.key).not.toBe(
           cliStoreOwnerKey('antigravity', 'C:\\isolated\\.gemini'),
         );

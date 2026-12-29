@@ -2629,9 +2629,7 @@ describe('CLI fallback service opt-in', () => {
     ).readers.antigravity = reader;
     const target = {
       providerId: 'antigravity',
-      ownerRef: quotaOwnerRefFromKey(
-        cliStoreOwnerKey('antigravity', 'synthetic'),
-      ),
+      ownerRef: quotaOwnerRefFromKey(antigravityCliStoreOwnerKey()),
     };
     await h.service.getOwnerSnapshot(target);
     await h.service.getOwnerSnapshot(target, { allowCliFallback: true });
@@ -2800,9 +2798,7 @@ describe('service disposal of fallback runs', () => {
 describe('Antigravity refresh invalidation', () => {
   it('settles a disabled bucket without carrying forward its previous usage or exhaustion', async () => {
     const h = harness();
-    const ownerRef = quotaOwnerRefFromKey(
-      cliStoreOwnerKey('antigravity', 'disabled-synthetic'),
-    );
+    const ownerRef = quotaOwnerRefFromKey(antigravityCliStoreOwnerKey());
     const target = { providerId: 'antigravity', ownerRef };
     const window = {
       key: 'other:cli-claude-and-gpt-models-five_hour',
@@ -2845,9 +2841,7 @@ describe('Antigravity refresh invalidation', () => {
   it('returns the replacement snapshot to superseded callers and fences the previous login', async () => {
     resetAntigravityCliUsageForTests();
     const h = harness();
-    const ownerRef = quotaOwnerRefFromKey(
-      cliStoreOwnerKey('antigravity', 'refresh-synthetic'),
-    );
+    const ownerRef = quotaOwnerRefFromKey(antigravityCliStoreOwnerKey());
     const target = { providerId: 'antigravity', ownerRef };
     const windows =
       parseAntigravityUsageTsv(ANTIGRAVITY_USAGE_FIXTURE, h.time()) ?? [];
@@ -2863,7 +2857,7 @@ describe('Antigravity refresh invalidation', () => {
           readAntigravityCliUsage(signal, {
             ownerKey: ownerRef.key,
             now: h.time,
-            env: {},
+            env: process.env,
             executables: [],
             refresh,
             onRefreshInvalidated,
@@ -2917,9 +2911,7 @@ describe('Antigravity refresh invalidation', () => {
 describe('stale reading provenance', () => {
   it('normalizes Antigravity groups before recording stale windows', async () => {
     const h = harness();
-    const ownerRef = quotaOwnerRefFromKey(
-      cliStoreOwnerKey('antigravity', 'stale-pools'),
-    );
+    const ownerRef = quotaOwnerRefFromKey(antigravityCliStoreOwnerKey());
     const windows =
       parseAntigravityUsageTsv(ANTIGRAVITY_USAGE_FIXTURE, h.time()) ?? [];
     (
@@ -2953,9 +2945,7 @@ describe('stale reading provenance', () => {
     });
     const snapshot = await h.service.getOwnerSnapshot({
       providerId: 'antigravity',
-      ownerRef: quotaOwnerRefFromKey(
-        cliStoreOwnerKey('antigravity', 'stale-synthetic'),
-      ),
+      ownerRef: quotaOwnerRefFromKey(antigravityCliStoreOwnerKey()),
     });
     expect(snapshot).toMatchObject({
       source: 'cli-command',
@@ -3045,4 +3035,123 @@ describe('stale reading provenance', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+// Real markers keep cache and flight tests subject to the production evidence guard.
+let suiteEvidenceHome: string;
+let savedEvidenceHome: string | undefined;
+let savedEvidenceProfile: string | undefined;
+beforeEach(() => {
+  savedEvidenceHome = process.env['HOME'];
+  savedEvidenceProfile = process.env['USERPROFILE'];
+  suiteEvidenceHome = mkdtempSync(join(tmpdir(), 'agy-service-evidence-'));
+  mkdirSync(join(suiteEvidenceHome, '.gemini'));
+  writeFileSync(
+    join(suiteEvidenceHome, '.gemini', 'google_accounts.json'),
+    JSON.stringify({ active: 'synthetic-account' }),
+  );
+  process.env['HOME'] = suiteEvidenceHome;
+  process.env['USERPROFILE'] = suiteEvidenceHome;
+});
+afterEach(() => {
+  if (savedEvidenceHome === undefined) delete process.env['HOME'];
+  else process.env['HOME'] = savedEvidenceHome;
+  if (savedEvidenceProfile === undefined) delete process.env['USERPROFILE'];
+  else process.env['USERPROFILE'] = savedEvidenceProfile;
+  rmSync(suiteEvidenceHome, { recursive: true, force: true });
+});
+
+describe('Antigravity retained owners and sign-out races', () => {
+  it.each([false, true])(
+    'rejects warm and cold retained owners after a home switch (background %s)',
+    async (background) => {
+      const h = harness();
+      const target = {
+        providerId: 'antigravity',
+        ownerRef: quotaOwnerRefFromKey(antigravityCliStoreOwnerKey()),
+      };
+      const reader = jest
+        .fn<ReturnType<PlanUsageReader>, Parameters<PlanUsageReader>>()
+        .mockResolvedValue({
+          status: 'available',
+          windowSetEstablished: true,
+          windows:
+            parseAntigravityUsageTsv(ANTIGRAVITY_USAGE_FIXTURE, h.time()) ?? [],
+        });
+      (
+        h.service as unknown as { readers: Record<string, PlanUsageReader> }
+      ).readers.antigravity = reader;
+      expect((await h.service.getOwnerSnapshot(target)).status).toBe(
+        'available',
+      );
+      process.env['HOME'] = join(suiteEvidenceHome, 'other');
+      process.env['USERPROFILE'] = process.env['HOME'];
+      for (const service of [h.service, harness().service]) {
+        expect(
+          await service.getOwnerSnapshot(target, { background }),
+        ).toMatchObject({
+          status: 'service-unavailable',
+          statusReason: 'account-unverified',
+          windows: [],
+        });
+      }
+      expect(reader).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['failure', 'success'] as const)(
+    'retires concurrent reads before a late %s can recover windows',
+    async (outcome) => {
+      const h = harness();
+      const target = {
+        providerId: 'antigravity',
+        ownerRef: quotaOwnerRefFromKey(antigravityCliStoreOwnerKey()),
+      };
+      const available: PlanUsageReading = {
+        status: 'available',
+        windowSetEstablished: true,
+        windows:
+          parseAntigravityUsageTsv(ANTIGRAVITY_USAGE_FIXTURE, h.time()) ?? [],
+      };
+      const deferredRead = deferred<PlanUsageReading>();
+      const reader = jest
+        .fn<ReturnType<PlanUsageReader>, Parameters<PlanUsageReader>>()
+        .mockResolvedValueOnce(available)
+        .mockReturnValueOnce(deferredRead.promise);
+      (
+        h.service as unknown as { readers: Record<string, PlanUsageReader> }
+      ).readers.antigravity = reader;
+      await h.service.getOwnerSnapshot(target);
+      h.advance(PLAN_USAGE_CACHE_TTL_MS + 1);
+      const pending = h.service.getOwnerSnapshot(target);
+      unlinkSync(join(suiteEvidenceHome, '.gemini', 'google_accounts.json'));
+      const signedOut = await h.service.getOwnerSnapshot(target);
+      expect(signedOut).toMatchObject({
+        status: 'no-usage-source',
+        windows: [],
+      });
+      expect(await pending).toEqual(signedOut);
+      // Signing in again must not revive the superseded generation.
+      writeFileSync(
+        join(suiteEvidenceHome, '.gemini', 'google_accounts.json'),
+        JSON.stringify({ active: 'new-synthetic-account' }),
+      );
+      deferredRead.resolve(
+        outcome === 'success'
+          ? available
+          : {
+              status: 'service-unavailable',
+              statusReason: 'cli-timeout',
+              windows: [],
+              windowSetEstablished: false,
+            },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(h.ledger.snapshotFor(target.ownerRef.key)?.windows ?? []).toEqual(
+        [],
+      );
+      expect((await h.service.getOwnerSnapshot(target)).windows).toEqual([]);
+    },
+  );
 });

@@ -1017,6 +1017,29 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       ).toBe('claude-opus-5-5-high');
     });
 
+    it('logs only an allowlisted reason for a rejected model probe', async () => {
+      const logger = createMockLogger();
+      const rig = laneRig(TOOL_USE, () => 'result', {
+        logger: logger as unknown as Logger,
+      });
+      jest
+        .spyOn(
+          rig.adapter as unknown as {
+            readModels(binary: string): Promise<never>;
+          },
+          'readModels',
+        )
+        .mockRejectedValue(new Error('synthetic-private-identifier'));
+      await finishLane(rig, { ...noMcp, model: 'synthetic-model' });
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('probe failed'),
+        { reason: 'model-probe-failed' },
+      );
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(
+        'synthetic-private-identifier',
+      );
+    });
+
     it('does not re-probe agy models for every spawn after a failed probe', async () => {
       servedModels = '';
       const rig = laneRig(TOOL_USE, () => 'result');

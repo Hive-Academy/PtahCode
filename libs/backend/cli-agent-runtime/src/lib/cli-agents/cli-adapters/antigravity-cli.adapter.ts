@@ -622,13 +622,13 @@ export class AntigravityCliAdapter implements CliAdapter {
           );
           return null;
         })
-        .catch((error: unknown) => {
+        .catch(() => {
           // degradation-audit: reported - logged at warn; without live ids the model passes as chosen and agy validates it
           this.modelIdsMissedAt.set(binary, this.now());
           this.logger?.warn(
             '[AntigravityCliAdapter] agy models probe failed; the model passes as chosen',
             {
-              error: error instanceof Error ? error.message : String(error),
+              reason: 'model-probe-failed',
             },
           );
           return null;
