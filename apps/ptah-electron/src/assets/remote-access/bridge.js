@@ -431,6 +431,8 @@
   let lastWindowStartAt = -Infinity;
   /** The page was hidden, blurred or frozen since the last wake: a focus event then is a real wake. */
   let awayFlag = false;
+  /** One timer that replays a real wake that the 15 s gap denied. */
+  let deferredWakeTimer = null;
   /** The desktop app announced a quit and has not authenticated this page since. */
   let hostQuit = false;
   let retryTimer = null;
@@ -470,6 +472,7 @@
   }
 
   function goToPair(reason) {
+    clearDeferredWake();
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
@@ -489,6 +492,7 @@
       clearTimeout(reloadTimer);
       reloadTimer = null;
     }
+    clearDeferredWake();
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
@@ -911,6 +915,12 @@
   }
 
   function stop(stateId) {
+    clearDeferredWake();
+    if (stateId !== 'cannot-reach') {
+      // A definite stop ends the restart: the flag must not relabel a later revoke.
+      hostQuit = false;
+      clearTabFlag(HOST_QUIT_FLAG);
+    }
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
@@ -987,6 +997,7 @@
     stoppedByOutage = false;
     wakeWindowDeadline = null;
     lastWindowStartAt = -Infinity;
+    clearDeferredWake();
     clearOutageTimer();
   }
 
@@ -1084,6 +1095,11 @@
       return undefined;
     }
     if (status === 403) {
+      if (hostQuitSeen()) {
+        // The restarting host may not have verified its address yet: keep reconnecting.
+        onSessionUnreachable();
+        return undefined;
+      }
       stop('address-not-allowed');
       return undefined;
     }
@@ -1161,6 +1177,40 @@
     );
   }
 
+  function clearDeferredWake() {
+    if (deferredWakeTimer !== null) {
+      clearTimeout(deferredWakeTimer);
+      deferredWakeTimer = null;
+    }
+  }
+
+  /**
+   * A real wake that only the 15 s gap denied is replayed once when the gap ends, so a page
+   * that is visible and stopped by the outage does not wait for Retry.
+   */
+  function deferWake(realWake, now) {
+    if (
+      realWake === false ||
+      deferredWakeTimer !== null ||
+      document.visibilityState === 'hidden'
+    ) {
+      return;
+    }
+    const wait = lastWindowStartAt + WAKE_WINDOW_MIN_GAP_MS - now;
+    if (!(wait > 0)) return;
+    deferredWakeTimer = setTimeout(function () {
+      deferredWakeTimer = null;
+      if (
+        started &&
+        stopped &&
+        stoppedByOutage &&
+        document.visibilityState !== 'hidden'
+      ) {
+        reconnectNow(true);
+      }
+    }, wait);
+  }
+
   function startWakeWindow() {
     lastWindowStartAt = Date.now();
     stopped = false;
@@ -1178,12 +1228,15 @@
     const deadlinePassed =
       outageStartedAt !== null && now - outageStartedAt >= OUTAGE_LIMIT_MS;
     // A new wake window needs a real wake, a visible page and 15 s since the last start.
+    // A backward step of the clock (negative difference) does not block a window.
+    const sinceWindow = now - lastWindowStartAt;
+    const gapElapsed = sinceWindow >= WAKE_WINDOW_MIN_GAP_MS || sinceWindow < 0;
     const mayStartWindow =
-      realWake !== false &&
-      document.visibilityState !== 'hidden' &&
-      now - lastWindowStartAt >= WAKE_WINDOW_MIN_GAP_MS;
+      realWake !== false && document.visibilityState !== 'hidden' && gapElapsed;
     if (stopped) {
-      if (!stoppedByOutage || !deadlinePassed || !mayStartWindow) {
+      if (!stoppedByOutage || !deadlinePassed) return;
+      if (!mayStartWindow) {
+        deferWake(realWake, now);
         return;
       }
       startWakeWindow();
@@ -1195,6 +1248,7 @@
     } else if (deadlinePassed) {
       if (!mayStartWindow) {
         expireOutage();
+        deferWake(realWake, now);
         return;
       }
       startWakeWindow();
@@ -1389,6 +1443,7 @@
   function onFreeze() {
     if (!started) return;
     markAway();
+    clearDeferredWake();
     clearProbeState();
     lastRttMs = null;
     lastPongAt = -Infinity;

@@ -2547,6 +2547,43 @@ describe('host restart (quit close)', () => {
     expect(env.location.replace).not.toHaveBeenCalled();
   });
 
+  it('a 403 from the session check right after a quit keeps reconnecting', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    // The host listens again but has not verified the tailnet address yet.
+    env.fetch.mockImplementation(() => sessionReply(403));
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe(RESTARTING);
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    jest.advanceTimersByTime(5_000);
+    authOk();
+    expect(overlayOpen()).toBe(false);
+  });
+
+  it('a 403 from the session check without a quit still stops', async () => {
+    const env = load({ hostname: TAILNET });
+    authOk();
+    env.fetch.mockImplementation(() => sessionReply(403));
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe('This address is not allowed by the desktop');
+  });
+
+  it('a definite stop after a quit clears the quit flag', () => {
+    load({ hostname: TAILNET });
+    authOk();
+    lastSocket().serverClose(4410, 'quit');
+    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).toBe('1');
+    jest.advanceTimersByTime(1_000);
+    lastSocket().serverClose(4410, 'disabled');
+    expect(overlayTitle()).toBe('Remote access is off on the desktop');
+    expect(window.sessionStorage.getItem(HOST_QUIT_FLAG)).toBeNull();
+  });
+
   it('after a quit, a loopback 401 revoked opens /pair?reason=restarted and clears the token', () => {
     const env = load({ hostname: '127.0.0.1' });
     authOk();
@@ -2857,6 +2894,53 @@ describe('wake windows after the 10-minute limit', () => {
     for (let i = 1; i < starts.length; i += 1) {
       expect(starts[i] - starts[i - 1]).toBeGreaterThanOrEqual(15_000);
     }
+  });
+
+  it('a real wake denied by the 15 s gap is replayed once when the gap ends', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    const windowStart = Date.now();
+    await failWindow();
+    // The wake window ended after 10 s; a second real wake 12 s after the start is denied.
+    jest.advanceTimersByTime(Math.max(0, windowStart + 12_000 - Date.now()));
+    const count = FakeSocket.instances.length;
+    hideAndShow();
+    expect(FakeSocket.instances).toHaveLength(count);
+    // Many denied wakes arm only one replay.
+    hideAndShow();
+    hideAndShow();
+    jest.advanceTimersByTime(Math.max(0, windowStart + 15_000 - Date.now()));
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(count + 1);
+    expect(overlayTitle()).toBe('Reconnecting');
+  });
+
+  it('a denied wake is not replayed after a definite stop or when the page is hidden', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    const windowStart = Date.now();
+    await failWindow();
+    jest.advanceTimersByTime(Math.max(0, windowStart + 12_000 - Date.now()));
+    const count = FakeSocket.instances.length;
+    hideAndShow();
+    setVisibilityState('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    jest.advanceTimersByTime(30_000);
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(count);
+  });
+
+  it('a backward step of the clock does not block a new window', async () => {
+    const env = load({ hostname: TAILNET });
+    await stopAtOutageLimit(env);
+    hideAndShow();
+    await failWindow();
+    jest.setSystemTime(Date.now() - 60_000);
+    const count = FakeSocket.instances.length;
+    hideAndShow();
+    expect(FakeSocket.instances).toHaveLength(count + 1);
   });
 
   it.each([
