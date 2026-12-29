@@ -309,7 +309,10 @@ describe('GhProcess', () => {
           onError?.(new Error('kill error'));
         }),
         groupAbsent: () => groupGone,
-        stopMs: 15,
+        // No step below waits for this limit: a failed kill ends a stop at once and a
+        // closed child confirms at once. A short real-time limit only made the last
+        // confirmation depend on runner speed, so it is wide on purpose.
+        stopMs: 30_000,
       },
     );
 
