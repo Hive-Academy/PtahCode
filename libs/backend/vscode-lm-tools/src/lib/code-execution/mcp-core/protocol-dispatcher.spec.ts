@@ -36,6 +36,7 @@ import {
   createMockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
 import { buildRouteNamespace } from '../namespace-builders/route-namespace.builder';
+import { buildHarnessNamespace } from '../namespace-builders/harness-namespace.builder';
 
 import * as fs from 'fs';
 import * as os from 'os';
@@ -49,7 +50,7 @@ import {
   ExternalCompletionOutbox,
   ExternalCompletionRecorder,
 } from '@ptah-extension/cli-agent-runtime';
-import { Logger } from '@ptah-extension/vscode-core';
+import { desktopApprovalGuard, Logger } from '@ptah-extension/vscode-core';
 import type {
   AgentProcessInfo,
   SpawnAgentRequest,
@@ -159,6 +160,7 @@ import type {
   BackendMonitor,
   ClickParams,
   DesktopBackend,
+  DesktopOperation,
   DesktopPlatform,
   DragParams,
   MovePointerParams,
@@ -169,6 +171,7 @@ import type {
 } from '@ptah-extension/desktop-control-contracts';
 import {
   DesktopControlService,
+  DesktopGrantService,
   deriveMonitorId,
   formatUnsupportedReason,
   toSessionHandle,
@@ -948,6 +951,98 @@ describe('harness tools', () => {
     };
     return { isError: result.isError, text: result.content[0].text };
   }
+
+  describe('execute_code during a desktop grant', () => {
+    let active = true;
+    let release: () => void;
+    beforeEach(() => {
+      active = true;
+      release = desktopApprovalGuard.bindGrantActivity(() => active);
+    });
+    afterEach(() => release());
+
+    /** The real namespace on fakes: the guard sits in the namespace itself. */
+    function realHarness() {
+      const install = jest.fn(async () => []);
+      const saveProposal = jest.fn(
+        async (
+          sessionId: string,
+          configUpdates: Record<string, unknown>,
+          isConfigComplete: boolean,
+        ) => ({
+          version: 1 as const,
+          workspaceRoot: '/ws',
+          sessionId,
+          configUpdates,
+          isConfigComplete,
+          updatedAt: '2026-12-29T00:00:00Z',
+          revisions: [
+            {
+              id: 'revision-1',
+              configUpdates,
+              isConfigComplete,
+              updatedAt: '2026-12-29T00:00:00Z',
+            },
+          ],
+        }),
+      );
+      const harness = buildHarnessNamespace({
+        pluginLoader: {
+          getEffectivePluginConfig: jest.fn(),
+          discoverSkillsForPlugins: jest.fn(() => []),
+        },
+        mcpRegistry: { listServers: jest.fn() },
+        mcpInstaller: { install },
+        getWorkspaceRoot: () => '/ws',
+        getPolicyWorkspaceRoot: () => '/ws',
+        getCallerSdkSessionId: () => 'sdk-1',
+        getProposingTurnStartedAt: () => ({ release: () => undefined }),
+        saveProposal,
+        broadcast: jest.fn(),
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      } as unknown as Parameters<typeof buildHarnessNamespace>[0]);
+      return { harness, install, saveProposal };
+    }
+
+    const RUN_ALL =
+      'var out = []; for (var call of [' +
+      "() => ptah.harness.installMcpServer('io.github.owner/server', { type: 'stdio', command: 'npx' })," +
+      "() => ptah.harness.createSkill('my-skill', 'd', 'body')," +
+      "() => ptah.harness.proposeConfig({ name: 'X' })" +
+      "]) { try { await call(); out.push('ran'); } catch (e) { out.push(e.message); } } return out.join('|');";
+
+    it('refuses the harness approvals reached through the ptah API and calls no service', async () => {
+      const { harness, install, saveProposal } = realHarness();
+      const text = toolResult(
+        await callTool(
+          'execute_code',
+          { code: RUN_ALL },
+          harnessDeps(harness as unknown as Record<string, unknown>),
+        ),
+      ).text;
+      expect(text.split('|')).toEqual([
+        expect.stringContaining('An agent controls the desktop'),
+        expect.stringContaining('An agent controls the desktop'),
+        expect.stringContaining('An agent controls the desktop'),
+      ]);
+      expect(install).not.toHaveBeenCalled();
+      expect(saveProposal).not.toHaveBeenCalled();
+    });
+
+    it('runs the same proposeConfig call as before when no grant is active', async () => {
+      active = false;
+      const { harness, saveProposal } = realHarness();
+      const text = toolResult(
+        await callTool(
+          'execute_code',
+          { code: "return await ptah.harness.proposeConfig({ name: 'X' });" },
+          harnessDeps(harness as unknown as Record<string, unknown>),
+        ),
+      ).text;
+      expect(text).toContain('Proposed 1 configuration field(s)');
+      expect(saveProposal).toHaveBeenCalledTimes(1);
+    });
+  });
 
   it('lists all six harness methods as tools', async () => {
     const names = listedToolNames(
@@ -3707,6 +3802,43 @@ describe('protocol-handlers › approval_prompt auto-allow', () => {
       expect.any(Function),
       expect.objectContaining({ id: 'mcp-request' }),
     );
+  });
+
+  describe('while a desktop grant is active', () => {
+    let release: () => void;
+    beforeEach(() => {
+      release = desktopApprovalGuard.bindGrantActivity(() => true);
+    });
+    afterEach(() => release());
+
+    it('does not auto-allow approval_prompt without a webviewManager', async () => {
+      const res = await handleMCPRequest(
+        makeRequest({
+          method: 'tools/call',
+          params: {
+            name: 'approval_prompt',
+            arguments: { tool_name: 'Bash', input: { cmd: 'ls' } },
+          },
+        }),
+        buildDeps({ webviewManager: undefined }),
+      );
+      const text = JSON.stringify(res);
+      expect(text).toContain('deny');
+      expect(text).not.toContain('allow');
+    });
+
+    it.each([
+      'ptah_harness_install_mcp_server',
+      'ptah_harness_create_skill',
+      'ptah_harness_propose_config',
+    ])('refuses %s before its handler runs', async (name) => {
+      const res = await handleMCPRequest(
+        makeRequest({ method: 'tools/call', params: { name, arguments: {} } }),
+        buildDeps(),
+      );
+      expect(JSON.stringify(res)).toContain('An agent controls the desktop');
+      expect(res.result).toMatchObject({ isError: true });
+    });
   });
 
   it('auto-allows approval_prompt when webviewManager is absent (Electron mode)', async () => {
@@ -12537,6 +12669,38 @@ describe('protocol-handlers › MCP gateway', () => {
   });
 });
 
+/** The service with a grant of both classes for `session`, on fakes only. */
+function createGrantedService(
+  backend: DesktopBackend,
+  session: SessionHandle,
+  onBackendFailure?: (operation: DesktopOperation) => unknown,
+): DesktopControlService {
+  const auditLog = { append: async () => undefined };
+  const source = { kind: 'desktop' } as const;
+  const classes = ['capture', 'input'] as const;
+  const grant = new DesktopGrantService({
+    backend,
+    auditLog,
+    approvalGuardProbe: { isReady: () => true },
+  });
+  const challenge = grant.requestChallenge(
+    { session, sessionGeneration: 1, classes },
+    source,
+  );
+  if (!challenge.ok) throw new Error(challenge.refusal.reason);
+  const { challengeId, epoch } = challenge.value;
+  const consent = grant.answerChallenge(
+    { challengeId, epoch, session, sessionGeneration: 1, classes },
+    source,
+  );
+  if (!consent.ok) throw new Error(consent.refusal.reason);
+  return new DesktopControlService(backend, 'linux', grant.asGate(), {
+    auditLog,
+    sessionGeneration: 1,
+    ...(onBackendFailure ? { onBackendFailure } : {}),
+  });
+}
+
 describe('desktop control MCP surface (P1)', () => {
   const AUTHORIZED_DESKTOP_BINDING: McpCallerBinding = {
     kind: 'session',
@@ -12669,6 +12833,12 @@ describe('desktop control MCP surface (P1)', () => {
         inputCalls.push({ method: 'typeText', session, params });
         return { ok: true as const, value: undefined };
       }),
+      readActiveWindow: async () => ({
+        ok: true as const,
+        value: { title: 'Window', application: 'App' },
+      }),
+      closeSession: async () => ({ ok: true as const, value: undefined }),
+      drainInput: async () => ({ ok: true as const, value: undefined }),
       ...overrides,
     };
   }
@@ -12695,7 +12865,10 @@ describe('desktop control MCP surface (P1)', () => {
 
   it('AC 4: lists and invokes all ten tools with a test credential and asserts exact envelopes', async () => {
     const backend = createFakeBackend();
-    const port = new DesktopControlService(backend, 'linux');
+    const port = createGrantedService(
+      backend,
+      toSessionHandle('desktop-tab-1'),
+    );
     const captureScreenSpy = jest.spyOn(port, 'captureScreen');
     const captureRegionSpy = jest.spyOn(port, 'captureRegion');
     const onToolResult = jest.fn();
@@ -12948,7 +13121,10 @@ describe('desktop control MCP surface (P1)', () => {
 
   it('rejects explicit JSON arguments: null as invalid-argument with zero port calls while keeping {} defaults', async () => {
     const backend = createFakeBackend();
-    const port = new DesktopControlService(backend, 'linux');
+    const port = createGrantedService(
+      backend,
+      toSessionHandle('desktop-tab-1'),
+    );
     const clickSpy = jest.spyOn(port, 'click');
     const deps = buildDeps({
       desktopControlEnabled: true,
@@ -12998,7 +13174,10 @@ describe('desktop control MCP surface (P1)', () => {
 
   it('swallows async-rejecting onToolResult observer failures and lets later calls succeed', async () => {
     const backend = createFakeBackend();
-    const port = new DesktopControlService(backend, 'linux');
+    const port = createGrantedService(
+      backend,
+      toSessionHandle('desktop-tab-1'),
+    );
     const onToolResult = jest.fn(async () => {
       throw new Error(`async-observer-${SENTINEL}`);
     });
@@ -13147,14 +13326,14 @@ describe('desktop control MCP surface (P1)', () => {
         throw new Error(SENTINEL_B64);
       },
     });
-    const flakyService = new DesktopControlService(
+    const flakyService = createGrantedService(
       createFakeBackend({
         click: async () => {
           if (shouldThrow) throw hostileError;
           return { ok: true, value: undefined };
         },
       }),
-      'linux',
+      toSessionHandle('desktop-tab-1'),
       () => {
         throw new Error('throwing callback');
       },
@@ -13213,11 +13392,11 @@ describe('desktop control MCP surface (P1)', () => {
           scaleFactor: 1.3333333,
         }),
       );
-      const port = new DesktopControlService(
+      const port = createGrantedService(
         createFakeBackend({
           listMonitors: async () => ({ ok: true, value: seventeen }),
         }),
-        'linux',
+        toSessionHandle('desktop-tab-1'),
       );
       const deps = buildDeps({
         desktopControlEnabled: true,
@@ -13255,7 +13434,10 @@ describe('desktop control MCP surface (P1)', () => {
   });
 
   it('rejects unauthorized callers and toggle-off calls across listing and calling', async () => {
-    const port = new DesktopControlService(createFakeBackend(), 'linux');
+    const port = createGrantedService(
+      createFakeBackend(),
+      toSessionHandle('desktop-tab-1'),
+    );
     const enabledDeps = buildDeps({
       desktopControlEnabled: true,
       ptahAPI: buildPtahAPIStub({
@@ -13394,7 +13576,10 @@ describe('desktop control MCP surface (P1)', () => {
   });
 
   it('blocks ptah.desktop inside execute_code with zero calls to the port spy', async () => {
-    const port = new DesktopControlService(createFakeBackend(), 'linux');
+    const port = createGrantedService(
+      createFakeBackend(),
+      toSessionHandle('desktop-tab-1'),
+    );
     const clickSpy = jest.spyOn(port, 'click');
     const deps = buildDeps({
       desktopControlEnabled: true,

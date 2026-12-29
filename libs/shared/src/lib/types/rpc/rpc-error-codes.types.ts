@@ -113,6 +113,8 @@ export const RPC_USER_ERROR_CODES = [
   'HOST_ONLY',
   /** Remote callers cannot perform this operation. */
   'REMOTE_FORBIDDEN',
+  /** An agent controls the desktop, so the host refuses each approval until Stop. */
+  'DESKTOP_GRANT_ACTIVE',
   /** Remote callers cannot raise the permission level to YOLO. */
   'REMOTE_YOLO_FORBIDDEN',
   /** A `machines:*` call needs a connection the remote machine does not have now. */

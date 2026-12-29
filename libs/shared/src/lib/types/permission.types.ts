@@ -117,10 +117,7 @@ export interface PermissionResponse {
 
 /** Host-selected attribution for an automated permission closure. */
 export type PermissionDecisionOrigin =
-  | 'host-timeout'
-  | 'host-teardown'
-  | 'host-disposal'
-  | 'host-delivery-failed';
+  'host-timeout' | 'host-teardown' | 'host-disposal' | 'host-delivery-failed';
 
 export function formatPermissionHostClosure(
   origin: PermissionDecisionOrigin,
@@ -166,6 +163,13 @@ export interface ISdkPermissionHandler {
     id: string;
     answers: Record<string, string>;
   }): boolean;
+
+  /**
+   * Settle a pending AskUserQuestion request as declined, with no answer.
+   * The host calls it for an answer refused while an agent controls the
+   * desktop. False when no such request is pending.
+   */
+  declineQuestion?(id: string): boolean;
 
   /**
    * Get the current permission level

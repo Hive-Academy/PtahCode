@@ -2,10 +2,13 @@ import type {
   BackendMonitor,
   DesktopBackend,
   DesktopControlPort,
+  DesktopPlatform,
+  SessionHandle,
 } from '@ptah-extension/desktop-control-contracts';
 import {
   DESKTOP_OPERATIONS,
   DesktopControlService,
+  DesktopGrantService,
   NullDesktopBackend,
   deriveMonitorId,
   formatUnsupportedReason,
@@ -94,8 +97,45 @@ function createHealthyBackend(
     drag: async () => ({ ok: true, value: undefined }),
     pressKeys: async () => ({ ok: true, value: undefined }),
     typeText: async () => ({ ok: true, value: undefined }),
+    readActiveWindow: async () => ({
+      ok: true,
+      value: { title: 'Window', application: 'App' },
+    }),
+    closeSession: async () => ({ ok: true, value: undefined }),
+    drainInput: async () => ({ ok: true, value: undefined }),
     ...overrides,
   };
+}
+
+/** The service with a grant of both classes for `session`, on fakes only. */
+function createGrantedService(
+  backend: DesktopBackend,
+  platform: DesktopPlatform,
+  session: SessionHandle,
+): DesktopControlService {
+  const auditLog = { append: async () => undefined };
+  const source = { kind: 'desktop' } as const;
+  const classes = ['capture', 'input'] as const;
+  const grant = new DesktopGrantService({
+    backend,
+    auditLog,
+    approvalGuardProbe: { isReady: () => true },
+  });
+  const challenge = grant.requestChallenge(
+    { session, sessionGeneration: 1, classes },
+    source,
+  );
+  if (!challenge.ok) throw new Error(challenge.refusal.reason);
+  const { challengeId, epoch } = challenge.value;
+  const consent = grant.answerChallenge(
+    { challengeId, epoch, session, sessionGeneration: 1, classes },
+    source,
+  );
+  if (!consent.ok) throw new Error(consent.refusal.reason);
+  return new DesktopControlService(backend, platform, grant.asGate(), {
+    auditLog,
+    sessionGeneration: 1,
+  });
 }
 
 describe('desktop-tool-handlers', () => {
@@ -107,7 +147,7 @@ describe('desktop-tool-handlers', () => {
 
   it('returns unsupported without calling the port for both capture tools', async () => {
     const backend = createHealthyBackend();
-    const service = new DesktopControlService(backend, 'linux');
+    const service = createGrantedService(backend, 'linux', session);
     const spyScreen = jest.spyOn(service, 'captureScreen');
     const spyRegion = jest.spyOn(service, 'captureRegion');
 
@@ -171,7 +211,11 @@ describe('desktop-tool-handlers', () => {
   });
 
   it('reports captureScreen and captureRegion as delivery-not-verified in ptah_desktop_capabilities', async () => {
-    const service = new DesktopControlService(createHealthyBackend(), 'darwin');
+    const service = createGrantedService(
+      createHealthyBackend(),
+      'darwin',
+      session,
+    );
     const reply = await handleDesktopToolCall(
       DESKTOP_CAPABILITIES_TOOL_NAME,
       {},
@@ -240,9 +284,10 @@ describe('desktop-tool-handlers', () => {
   });
 
   it('strips nativeId sentinels from listMonitors and obeys text/token budgets for 17 monitors', async () => {
-    const twoMonitorService = new DesktopControlService(
+    const twoMonitorService = createGrantedService(
       createHealthyBackend(),
       'linux',
+      session,
     );
     const twoReply = await handleDesktopToolCall(
       DESKTOP_LIST_MONITORS_TOOL_NAME,
@@ -277,11 +322,12 @@ describe('desktop-tool-handlers', () => {
         scaleFactor: 1.333333333,
       }),
     );
-    const seventeenService = new DesktopControlService(
+    const seventeenService = createGrantedService(
       createHealthyBackend({
         listMonitors: async () => ({ ok: true, value: seventeenMonitors }),
       }),
       'linux',
+      session,
     );
     const budgetReply = await handleDesktopToolCall(
       DESKTOP_LIST_MONITORS_TOOL_NAME,
@@ -311,7 +357,11 @@ describe('desktop-tool-handlers', () => {
   });
 
   it('omits value on void tool success and never leaks typed text or unknown keys', async () => {
-    const service = new DesktopControlService(createHealthyBackend(), 'linux');
+    const service = createGrantedService(
+      createHealthyBackend(),
+      'linux',
+      session,
+    );
 
     for (const [toolName, args] of [
       [DESKTOP_MOVE_POINTER_TOOL_NAME, { x: 10, y: 20 }],
@@ -360,9 +410,10 @@ describe('desktop-tool-handlers', () => {
   });
 
   it('never leaks thrown sentinels or non-errors and handles NullDesktopBackend cleanly', async () => {
-    const nullService = new DesktopControlService(
+    const nullService = createGrantedService(
       new NullDesktopBackend(),
       'linux',
+      session,
     );
     expect(
       JSON.parse(
@@ -417,7 +468,7 @@ describe('desktop-tool-handlers', () => {
         throw `${SENTINEL}:${SENTINEL_B64}`;
       },
     });
-    const service = new DesktopControlService(throwingBackend, 'linux');
+    const service = createGrantedService(throwingBackend, 'linux', session);
     const failReply = await handleDesktopToolCall(
       DESKTOP_CLICK_TOOL_NAME,
       {},
@@ -477,7 +528,7 @@ describe('desktop-tool-handlers', () => {
 
   it('rejects null args as invalid-argument with zero port calls while defaulting undefined and {}', async () => {
     const backend = createHealthyBackend();
-    const service = new DesktopControlService(backend, 'linux');
+    const service = createGrantedService(backend, 'linux', session);
     const clickSpy = jest.spyOn(service, 'click');
 
     const nullReply = await handleDesktopToolCall(
@@ -528,11 +579,12 @@ describe('desktop-tool-handlers', () => {
     ];
 
     for (const monitor of badServiceMonitors) {
-      const service = new DesktopControlService(
+      const service = createGrantedService(
         createHealthyBackend({
           listMonitors: async () => ({ ok: true, value: [monitor] }),
         }),
         'linux',
+        session,
       );
       const reply = await handleDesktopToolCall(
         DESKTOP_LIST_MONITORS_TOOL_NAME,

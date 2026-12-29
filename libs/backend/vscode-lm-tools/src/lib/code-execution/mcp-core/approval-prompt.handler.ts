@@ -5,10 +5,20 @@
  * via the VS Code webview UI.
  */
 
-import type { Logger, WebviewManager } from '@ptah-extension/vscode-core';
-import { MESSAGE_TYPES, TabId, type PermissionResponse } from '@ptah-extension/shared';
+import {
+  desktopApprovalGuard,
+  type Logger,
+  type WebviewManager,
+} from '@ptah-extension/vscode-core';
+import {
+  MESSAGE_TYPES,
+  TabId,
+  type PermissionResponse,
+} from '@ptah-extension/shared';
 import type { PermissionPromptService } from '../../permission/permission-prompt.service';
 import type { MCPRequest, MCPResponse, ApprovalPromptParams } from '../types';
+
+desktopApprovalGuard.registerSite('approval-prompt');
 
 /**
  * Dependencies for approval prompt handling.
@@ -40,6 +50,18 @@ export async function handleApprovalPrompt(
   const { permissionPromptService, webviewManager, logger } = deps;
 
   logger.debug('Handling approval_prompt', { params });
+  if (desktopApprovalGuard.isGrantActive()) {
+    return formatApprovalResponse(
+      request,
+      params,
+      {
+        id: '',
+        decision: 'deny',
+        reason: desktopApprovalGuard.refusalText(),
+      },
+      logger,
+    );
+  }
   if (!webviewManager) {
     logger.info('approval_prompt auto-allowed (no WebviewManager)', {
       tool: params.tool_name,
@@ -80,18 +102,31 @@ export async function handleApprovalPrompt(
   //     prompt a user. Each denial is immediate, so the caller never waits
   //     for the deadline.
   const ownerId = request._callerSessionId?.trim();
-  if (!ownerId || !TabId.safeParse(ownerId) ||
-      request._callerBinding?.kind !== 'session' ||
-      request._callerBinding.sessionId !== ownerId) {
+  if (
+    !ownerId ||
+    !TabId.safeParse(ownerId) ||
+    request._callerBinding?.kind !== 'session' ||
+    request._callerBinding.sessionId !== ownerId
+  ) {
     logger.info('approval_prompt denied: no verified session owner', {
       tool: params.tool_name,
       bindingKind: request._callerBinding?.kind ?? 'none',
     });
-    return formatApprovalResponse(request, params, {
-      id: '', decision: 'deny', reason: 'Permission request has no verified session owner',
-    }, logger);
+    return formatApprovalResponse(
+      request,
+      params,
+      {
+        id: '',
+        decision: 'deny',
+        reason: 'Permission request has no verified session owner',
+      },
+      logger,
+    );
   }
-  const permissionRequest = permissionPromptService.createRequest(params, ownerId);
+  const permissionRequest = permissionPromptService.createRequest(
+    params,
+    ownerId,
+  );
   const responsePromise = new Promise<PermissionResponse>((resolve) => {
     permissionPromptService.setPendingResolver(
       permissionRequest.id,
@@ -103,16 +138,22 @@ export async function handleApprovalPrompt(
   });
   try {
     const delivered = await webviewManager.sendMessage(
-      'ptah.main', MESSAGE_TYPES.PERMISSION_REQUEST, permissionRequest,
+      'ptah.main',
+      MESSAGE_TYPES.PERMISSION_REQUEST,
+      permissionRequest,
     );
     if (delivered === false) {
       permissionPromptService.resolveRequest({
-        id: permissionRequest.id, decision: 'deny', reason: 'Permission window unavailable',
+        id: permissionRequest.id,
+        decision: 'deny',
+        reason: 'Permission window unavailable',
       });
     }
   } catch {
     permissionPromptService.resolveRequest({
-      id: permissionRequest.id, decision: 'deny', reason: 'Permission window unavailable',
+      id: permissionRequest.id,
+      decision: 'deny',
+      reason: 'Permission window unavailable',
     });
   }
   const response = await responsePromise;

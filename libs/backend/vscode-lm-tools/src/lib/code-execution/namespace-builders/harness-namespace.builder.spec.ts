@@ -20,6 +20,10 @@
 // Module mocks — must be declared before importing the SUT
 // ---------------------------------------------------------------------------
 
+// The builder imports the desktop approval guard from vscode-core, whose
+// barrel loads tsyringe.
+import 'reflect-metadata';
+
 jest.mock('fs', () => ({ existsSync: jest.fn() }));
 jest.mock('fs/promises', () => ({
   mkdir: jest.fn(),
@@ -53,6 +57,7 @@ import {
   type HarnessProposal,
   type SkillShEntry,
 } from '@ptah-extension/shared';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -266,6 +271,56 @@ describe('buildHarnessNamespace — shape', () => {
     expect(typeof ns.listInstalledMcpServers).toBe('function');
     expect(typeof ns.installMcpServer).toBe('function');
     expect(typeof ns.proposeConfig).toBe('function');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Desktop grant
+// ---------------------------------------------------------------------------
+
+describe('buildHarnessNamespace — while an agent controls the desktop', () => {
+  let active = true;
+  let release: () => void;
+  beforeEach(() => {
+    active = true;
+    release = desktopApprovalGuard.bindGrantActivity(() => active);
+  });
+  afterEach(() => release());
+
+  it('refuses createSkill, installMcpServer and proposeConfig before any service runs', async () => {
+    const mcpInstaller = makeInstaller();
+    const { deps, saveProposal, broadcast } = makeDeps({ mcpInstaller });
+    const ns = buildHarnessNamespace(deps);
+    const refused = expect.objectContaining({
+      errorCode: 'DESKTOP_GRANT_ACTIVE',
+      message: expect.stringContaining('An agent controls the desktop'),
+    });
+
+    await expect(ns.createSkill('my-skill', 'd', 'body')).rejects.toEqual(
+      refused,
+    );
+    await expect(
+      ns.installMcpServer('io.github.owner/server', {
+        type: 'stdio',
+        command: 'npx',
+      }),
+    ).rejects.toEqual(refused);
+    await expect(ns.proposeConfig({ name: 'X' })).rejects.toEqual(refused);
+
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(fsp.mkdir).not.toHaveBeenCalled();
+    expect(mcpInstaller.install).not.toHaveBeenCalled();
+    expect(saveProposal).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('works as before when no grant is active', async () => {
+    active = false;
+    const { deps, saveProposal } = makeDeps();
+    await expect(
+      buildHarnessNamespace(deps).proposeConfig({ name: 'X' }),
+    ).resolves.toEqual(expect.any(String));
+    expect(saveProposal).toHaveBeenCalledTimes(1);
   });
 });
 

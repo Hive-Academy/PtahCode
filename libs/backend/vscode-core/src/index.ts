@@ -1,7 +1,17 @@
 export { TOKENS, LANE_SPEND_LEDGER, LANE_SPEND_READER } from './di/tokens';
-export { LaneSpendLedgerService, LANE_SPEND_STORAGE_KEY, LANE_SPEND_CORRUPT_BACKUP_KEY } from './services/lane-spend-ledger.service';
-export { SpendEventSchema, SpendLedgerSchema } from './services/lane-spend-ledger.schema';
-export type { SpendLedger, SpendEvent } from './services/lane-spend-ledger.schema';
+export {
+  LaneSpendLedgerService,
+  LANE_SPEND_STORAGE_KEY,
+  LANE_SPEND_CORRUPT_BACKUP_KEY,
+} from './services/lane-spend-ledger.service';
+export {
+  SpendEventSchema,
+  SpendLedgerSchema,
+} from './services/lane-spend-ledger.schema';
+export type {
+  SpendLedger,
+  SpendEvent,
+} from './services/lane-spend-ledger.schema';
 export { classifyLaneUsage } from './services/plan-usage/plan-usage.classifier';
 export { registerVsCodeCoreServices } from './di';
 export { registerVsCodeCorePlatformAgnostic } from './di/register-platform-agnostic';
@@ -68,6 +78,18 @@ export type {
   WebviewHtmlOptions,
 } from './api-wrappers';
 export { RpcHandler, RpcUserError, ALLOWED_METHOD_PREFIXES } from './messaging';
+export {
+  assertNoAgentApprovalWhileDesktopGrant,
+  desktopApprovalGuard,
+  DESKTOP_APPROVAL_GUARD_SITES,
+  DESKTOP_GRANT_APPROVAL_METHODS,
+  DesktopApprovalGuard,
+  NON_APPROVAL_METHOD_NAMES,
+  PENDING_APPROVAL_METHOD_NAMES,
+  type DesktopApprovalGuardSite,
+  type DesktopApprovalRefusalReason,
+  type DesktopControlWaitingApproval,
+} from './messaging';
 export type { RpcMessage, RpcResponse, RpcMethodHandler } from './messaging';
 export {
   verifyRpcRegistration,
@@ -97,10 +119,17 @@ export { NoopTracer } from './services/noop-tracer';
 export { NullSessionAttachmentGuard } from './services/null-session-attachment-guard';
 export { GitInfoService } from './services/git-info.service';
 export {
-  knownWorktreeOwner, isWorktreeBeingRemoved, worktreeRemovalEpoch,
-  rememberOpenedTaskWorktree, rememberRemovedTaskWorktree, rememberWorktreeListing,
+  knownWorktreeOwner,
+  isWorktreeBeingRemoved,
+  worktreeRemovalEpoch,
+  rememberOpenedTaskWorktree,
+  rememberRemovedTaskWorktree,
+  rememberWorktreeListing,
 } from './utils/worktree-registration';
-export type { CommonDirRead, WorktreeListRead } from './services/git/git-probe-outcome';
+export type {
+  CommonDirRead,
+  WorktreeListRead,
+} from './services/git/git-probe-outcome';
 export {
   addManagedWorktree,
   inspectWorktreeNodeModules,

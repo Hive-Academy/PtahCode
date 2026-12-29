@@ -14,6 +14,7 @@ import * as path from 'path';
 import { existsSync } from 'fs';
 import { mkdir, readFile, writeFile } from 'fs/promises';
 import { resolvePtahHomeDir } from '@ptah-extension/platform-core';
+import { desktopApprovalGuard } from '@ptah-extension/vscode-core';
 import { z } from 'zod';
 import {
   HarnessConfigUpdatesSchema,
@@ -449,7 +450,11 @@ export interface HarnessNamespaceDependencies {
    */
   getPolicyWorkspaceRoot: () => string | undefined;
   /** Project the newly written source into native skill directories. */
-  reconcileCreatedSkill?: (workspaceRoot: string, skillId: string, sourceDir: string) => Promise<void>;
+  reconcileCreatedSkill?: (
+    workspaceRoot: string,
+    skillId: string,
+    sourceDir: string,
+  ) => Promise<void>;
   getCallerSdkSessionId: () => string | undefined;
   getProposingTurnStartedAt: (
     sessionId: string,
@@ -774,6 +779,9 @@ export function buildHarnessNamespace(
       allowedTools?: string[],
       scope?: HarnessSkillScope,
     ) {
+      // Same guard and error as the `ptah_harness_create_skill` tool, so
+      // `execute_code` cannot reach this approval during a desktop grant.
+      desktopApprovalGuard.assert('ptah_harness_create_skill');
       const sanitizedName = sanitizeName(name);
 
       if (sanitizedName.length === 0 || sanitizedName === 'unnamed') {
@@ -857,7 +865,7 @@ export function buildHarnessNamespace(
       ].join('\n');
 
       const assertIdenticalSource = async (): Promise<void> => {
-        if (await readFile(skillMdPath, 'utf8') !== skillContent) {
+        if ((await readFile(skillMdPath, 'utf8')) !== skillContent) {
           throw new Error(
             `Skill "${name}" already exists at ${skillMdPath}. Use a different name or delete the existing skill first.`,
           );
@@ -868,9 +876,16 @@ export function buildHarnessNamespace(
       } else {
         await mkdir(skillDir, { recursive: true });
         try {
-          await writeFile(skillMdPath, skillContent, { encoding: 'utf8', flag: 'wx' });
+          await writeFile(skillMdPath, skillContent, {
+            encoding: 'utf8',
+            flag: 'wx',
+          });
         } catch (error: unknown) {
-          if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+          if (!(
+            error instanceof Error &&
+            'code' in error &&
+            error.code === 'EEXIST'
+          )) {
             throw error;
           }
           // A concurrent identical create may continue; different content stays untouched.
@@ -882,7 +897,11 @@ export function buildHarnessNamespace(
       // same here: a health refresh is read-only and cannot publish this skill.
       if (policyWorkspaceRoot && reconcileCreatedSkill) {
         try {
-          await reconcileCreatedSkill(policyWorkspaceRoot, sanitizedName, skillDir);
+          await reconcileCreatedSkill(
+            policyWorkspaceRoot,
+            sanitizedName,
+            skillDir,
+          );
         } catch (error: unknown) {
           throw new Error(
             `Skill source was created at ${skillMdPath}, but native skill projection failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -958,7 +977,9 @@ export function buildHarnessNamespace(
       return listHarnessInstalledMcpServers({
         workspaceRoot: getWorkspaceRoot(),
         logger,
-        ...(listInstalled === undefined ? {} : { installer: { listInstalled } }),
+        ...(listInstalled === undefined
+          ? {}
+          : { installer: { listInstalled } }),
       });
     },
 
@@ -969,6 +990,7 @@ export function buildHarnessNamespace(
       targets?: McpInstallTarget[],
       scope?: HarnessSkillScope,
     ): Promise<HarnessMcpInstallOutcome> {
+      desktopApprovalGuard.assert('ptah_harness_install_mcp_server');
       if (!mcpInstaller) {
         throw new Error(
           'MCP installation is unavailable: no MCP installer is wired into the harness namespace on this host. ' +
@@ -1118,6 +1140,7 @@ export function buildHarnessNamespace(
       configUpdates: Partial<HarnessConfig>,
       isConfigComplete?: boolean,
     ) {
+      desktopApprovalGuard.assert('ptah_harness_propose_config');
       const parsed = HarnessConfigUpdatesSchema.safeParse(configUpdates);
       if (!parsed.success) {
         const issues = parsed.error.issues

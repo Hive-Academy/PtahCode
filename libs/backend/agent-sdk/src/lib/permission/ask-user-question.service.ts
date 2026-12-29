@@ -1,5 +1,9 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
+  assertNoAgentApprovalWhileDesktopGrant,
+  desktopApprovalGuard,
+} from '@ptah-extension/vscode-core';
+import {
   isAskUserQuestionToolInput,
   MESSAGE_TYPES,
   SessionId,
@@ -29,6 +33,9 @@ export interface WebviewManagerLike {
 export const ASK_USER_QUESTION_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 
 export class AskUserQuestionService {
+  /** Requests settled by `declineQuestion`; read once when the wait ends. */
+  private readonly declined = new Set<string>();
+
   constructor(
     private readonly webviewManager: WebviewManagerLike,
     private readonly logger: Logger,
@@ -37,7 +44,9 @@ export class AskUserQuestionService {
       AskUserQuestionRequest
     >,
     private readonly hostAttention?: Pick<HostAttentionCoordinator, 'resolve'>,
-  ) {}
+  ) {
+    desktopApprovalGuard.registerSite('ask-user-question');
+  }
 
   async handleAskUserQuestion(
     input: Record<string, unknown>,
@@ -149,6 +158,20 @@ export class AskUserQuestionService {
       options.requireUserAnswer,
     );
 
+    const declined = this.declined.delete(requestId);
+    if (!response && declined) {
+      this.logger.warn(
+        '[SdkPermissionHandler] AskUserQuestion declined: an agent controls the desktop',
+        { requestId },
+      );
+      // Ends the turn, as each deny of the guard does: the agent does not
+      // choose an answer for the user.
+      return {
+        behavior: 'deny' as const,
+        message: desktopApprovalGuard.refusalText(),
+        interrupt: true,
+      };
+    }
     if (!response) {
       this.logger.warn('[SdkPermissionHandler] AskUserQuestion aborted', {
         requestId,
@@ -216,6 +239,12 @@ export class AskUserQuestionService {
         idleTimer = setTimeout(() => {
           const pending = this.registry.getPending(requestId);
           if (!pending) return;
+          // While an agent controls the desktop no answer is picked for the
+          // user: the question is declined instead.
+          if (desktopApprovalGuard.isGrantActive()) {
+            this.declineQuestion(requestId);
+            return;
+          }
           const answers = this.recommendedAnswers(questions);
           this.logger.warn(
             '[SdkPermissionHandler] AskUserQuestion idle-timeout reached — auto-picking recommended options',
@@ -306,16 +335,50 @@ export class AskUserQuestionService {
     questions: readonly QuestionItem[],
   ): void {
     if (!this.registry.getPending(requestId)) return;
+    if (desktopApprovalGuard.isGrantActive()) {
+      this.declineQuestion(requestId);
+      return;
+    }
     this.registry.resolve(requestId, {
       id: requestId,
       answers: this.recommendedAnswers(questions),
     });
   }
 
+  /**
+   * Settles a pending question as declined, with no answer, so the
+   * AskUserQuestion tool call is denied with the host refusal text. Used while
+   * an agent controls the desktop, in place of an answer the host cannot
+   * attribute to the user. Closes the open cards. False when nothing is
+   * pending under `requestId`.
+   */
+  declineQuestion(requestId: string): boolean {
+    const pending = this.registry.getPending(requestId);
+    if (!pending) return false;
+    this.declined.add(requestId);
+    this.registry.resolve(requestId, null);
+    this.webviewManager
+      .sendMessage('ptah.main', MESSAGE_TYPES.ASK_USER_QUESTION_AUTO_RESOLVED, {
+        id: requestId,
+        sessionId: pending.request?.sessionId,
+        tabId: pending.request?.tabId,
+      })
+      .catch((error: unknown) => {
+        this.logger.warn(
+          '[SdkPermissionHandler] Could not dismiss declined question',
+          { error },
+        );
+      });
+    return true;
+  }
+
   handleQuestionResponse(
     response: AskUserQuestionResponse,
     logId = response.id,
   ): boolean {
+    assertNoAgentApprovalWhileDesktopGrant(
+      MESSAGE_TYPES.ASK_USER_QUESTION_RESPONSE,
+    );
     const resolved = this.registry.resolve(response.id, response);
     if (!resolved) {
       this.logger.warn(

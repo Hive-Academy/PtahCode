@@ -4,6 +4,7 @@ import type {
   BackendMonitor,
   BackendResult,
   ClickParams,
+  DesktopActiveWindow,
   DesktopBackend,
   DesktopOperation,
   DragParams,
@@ -102,5 +103,22 @@ export class NullDesktopBackend implements DesktopBackend {
     _params: TypeTextParams,
   ): Promise<BackendResult<void>> {
     return { ok: false, code: 'unsupported' };
+  }
+
+  async readActiveWindow(
+    _signal?: AbortSignal,
+  ): Promise<BackendResult<DesktopActiveWindow>> {
+    return { ok: false, code: 'unsupported' };
+  }
+
+  async closeSession(_session: SessionHandle): Promise<BackendResult<void>> {
+    return { ok: true, value: undefined };
+  }
+
+  async drainInput(
+    _session: SessionHandle,
+    _signal?: AbortSignal,
+  ): Promise<BackendResult<void>> {
+    return { ok: true, value: undefined };
   }
 }
