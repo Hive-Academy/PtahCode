@@ -36,3 +36,12 @@ only internal dogfood rows can exist. The issue asks for a Windows-only
 case-insensitive comparison across those paths, keeping other platforms
 exact, and preserving the JSON-stored path spelling for display. It also
 leaves open whether to backfill old rows or rely on the read-side fix.
+
+## Original task text
+
+# TASK_2026_2465_1635 - bots: legacy-casing workspace-root rows unreadable after case-fold fix
+
+status: in_review
+type: BUGFIX
+issue: Hive-Academy/PtahCode#1635
+branch: fix/bot-workspace-root-casing
