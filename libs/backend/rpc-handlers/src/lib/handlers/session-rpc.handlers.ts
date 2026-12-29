@@ -429,14 +429,17 @@ export class SessionRpcHandlers {
     @inject(ChildTabCloseCoordinator, { isOptional: true })
     private readonly childTabCloser: ChildTabCloseCoordinator | null = null,
     @inject(UserLaneSubmissionRecorder, { isOptional: true })
-    private readonly submissions?: UserLaneSubmissionRecorder,
+    private readonly submissions: UserLaneSubmissionRecorder | undefined,
     @inject(SDK_TOKENS.SDK_DELEGATE_FIRST_SERVICE, { isOptional: true })
-    private readonly delegateFirst?: Pick<DelegateFirstService, 'inherit'>,
-    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, { isOptional: true })
+    private readonly delegateFirst:
+      Pick<DelegateFirstService, 'inherit'> | undefined,
+    // Required: a composition or a direct construction without the guard
+    // fails, so no session RPC runs unguarded.
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN)
     private readonly botOwnershipGuard: Pick<
       BotSessionOwnershipGuard,
       'assertNotBotOwned'
-    > | null = null,
+    >,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -1132,7 +1135,7 @@ export class SessionRpcHandlers {
     >('session:delete', async (params: { sessionId: SessionId }) => {
       try {
         const sessionId = this.validateSessionId(params.sessionId);
-        await this.botOwnershipGuard?.assertNotBotOwned(
+        await this.botOwnershipGuard.assertNotBotOwned(
           { sessionId },
           {
             allowTombstonedBot: true,
@@ -2124,7 +2127,7 @@ export class SessionRpcHandlers {
     >('session:forkSession', async (params: SessionForkParams) => {
       try {
         const sessionId = this.validateSessionId(params.sessionId);
-        await this.botOwnershipGuard?.assertNotBotOwned({ sessionId });
+        await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
         const stored = await this.authorizeSessionAccess(sessionId);
         const pi = piBranchActions(
           stored,
@@ -2230,7 +2233,7 @@ export class SessionRpcHandlers {
         }
         const { sessionRole, systemPrompt } = activation.data;
         const sessionId = this.validateSessionId(params.sessionId);
-        await this.botOwnershipGuard?.assertNotBotOwned({ sessionId });
+        await this.botOwnershipGuard.assertNotBotOwned({ sessionId });
         const stored = await this.authorizeSessionAccess(sessionId);
         const pi = piBranchActions(
           stored,

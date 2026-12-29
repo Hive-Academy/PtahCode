@@ -199,40 +199,103 @@ function recordField(value: unknown, key: string): unknown {
     : undefined;
 }
 
-function isLaneServer(toolCall: unknown): boolean {
-  const input =
-    recordField(toolCall, 'rawInput') ?? recordField(toolCall, 'input');
-  const server = recordField(input, 'ServerName');
-  return (
-    server === ANTIGRAVITY_ACP_PTAH_MCP_NAME ||
-    server === JSON.stringify(ANTIGRAVITY_ACP_PTAH_MCP_NAME)
-  );
+/** What a fixed label (`name` or `title`) of a call says about its origin. */
+type LabelOrigin =
+  | { readonly kind: 'wrapper'; readonly tool?: string }
+  | { readonly kind: 'lane'; readonly tool: string }
+  | { readonly kind: 'foreign' }
+  | { readonly kind: 'text' };
+
+/**
+ * The classifier's wrapper shapes (tool-call-classify.ts), any case. Each one
+ * proves a wrapper only in its own field: `call_mcp_tool` as the name and
+ * `MCP Tool <tool>` as the title.
+ */
+const MCP_WRAPPER_NAME = /^call_mcp_tool$/i;
+const MCP_WRAPPER_TITLE = /^MCP Tool (\S+)$/i;
+
+/** A tool name is an identity, so any name that is not the lane's is foreign. */
+function originOfName(name: string): LabelOrigin {
+  if (PTAH_LANE_TOOL.test(name)) {
+    const tool = name.slice(ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX.length);
+    return { kind: 'lane', tool };
+  }
+  return { kind: MCP_WRAPPER_NAME.test(name) ? 'wrapper' : 'foreign' };
 }
 
-function isGenericMcpCall(toolCall: unknown): boolean {
-  // Match the classifier's shapes (tool-call-classify.ts) so a case or
-  // punctuation variant cannot skip the lane-server check.
+/** A title may be free text; only `mcp_...` or `Run mcp_...` claims an identity. */
+function originOfTitle(title: string): LabelOrigin {
+  if (PTAH_LANE_TITLE.test(title)) return originOfName(title.slice(4));
+  if (/^(?:Run\s+)?mcp_/i.test(title)) return { kind: 'foreign' };
+  const tool = MCP_WRAPPER_TITLE.exec(title)?.[1];
+  return tool === undefined ? { kind: 'text' } : { kind: 'wrapper', tool };
+}
+
+function mcpArgument(toolCall: unknown, key: string): unknown {
+  const input =
+    recordField(toolCall, 'rawInput') ?? recordField(toolCall, 'input');
+  const value = recordField(input, key);
+  // agy may send a field JSON-quoted (`"\"ptah_lane\""`).
+  return typeof value === 'string' ? value.replace(/^"(.*)"$/, '$1') : value;
+}
+
+function labelOrigins(toolCall: unknown): LabelOrigin[] {
   const name = recordField(toolCall, 'name');
   const title = recordField(toolCall, 'title');
+  return [
+    ...(typeof name === 'string' ? [originOfName(name)] : []),
+    ...(typeof title === 'string' ? [originOfTitle(title)] : []),
+  ];
+}
+
+/**
+ * Whether a call looks like a generic MCP call by a wrapper shape in either
+ * label or by its arguments. This is loose on purpose: it only narrows a grant.
+ */
+function looksLikeGenericMcpCall(toolCall: unknown): boolean {
   return (
-    (typeof name === 'string' && /^call_mcp_tool$/i.test(name)) ||
-    (typeof title === 'string' && /^MCP Tool \S+$/i.test(title))
+    ['name', 'title'].some((field) => {
+      const label = recordField(toolCall, field);
+      return (
+        typeof label === 'string' &&
+        (MCP_WRAPPER_NAME.test(label) || MCP_WRAPPER_TITLE.test(label))
+      );
+    }) || mcpArgument(toolCall, 'ServerName') !== undefined
   );
 }
 
 /**
- * agy identifies the lane either by its qualified name / Run title or by
- * ServerName on a generic MCP Tool title or call_mcp_tool request. A generic
- * title alone never proves lane ownership. Mutating kinds never count.
+ * Whether the fixed labels prove that the call goes to the lane's own Ptah
+ * server: a qualified lane name or `Run` title, or a recognized MCP wrapper
+ * whose ServerName is the lane. ServerName and ToolName never prove it alone,
+ * and every source that names a server or a tool must agree.
  */
+function hasLaneIdentity(toolCall: unknown): boolean {
+  const origins = labelOrigins(toolCall);
+  if (origins.some((origin) => origin.kind === 'foreign')) return false;
+  const direct = origins.some((origin) => origin.kind === 'lane');
+  const wrapped = origins.some((origin) => origin.kind === 'wrapper');
+  if (!direct && !wrapped) return false;
+
+  const server = mcpArgument(toolCall, 'ServerName');
+  const serverMissing = server === undefined && direct && !wrapped;
+  if (!serverMissing && server !== ANTIGRAVITY_ACP_PTAH_MCP_NAME) return false;
+
+  const tools = new Set<unknown>(
+    origins.flatMap((origin) =>
+      'tool' in origin && origin.tool !== undefined ? [origin.tool] : [],
+    ),
+  );
+  const argumentTool = mcpArgument(toolCall, 'ToolName');
+  if (argumentTool !== undefined) tools.add(argumentTool);
+  return tools.size <= 1;
+}
+
+/** A call to the lane's own Ptah server. Mutating kinds never count. */
 function isPtahLaneTool(toolCall: unknown): boolean {
   const kind = recordField(toolCall, 'kind');
   if (kind !== undefined && kind !== 'other') return false;
-  if (isGenericMcpCall(toolCall)) return isLaneServer(toolCall);
-  const name = recordField(toolCall, 'name');
-  if (typeof name === 'string') return PTAH_LANE_TOOL.test(name);
-  const title = recordField(toolCall, 'title');
-  return typeof title === 'string' && PTAH_LANE_TITLE.test(title);
+  return hasLaneIdentity(toolCall);
 }
 
 /**
@@ -252,10 +315,10 @@ export function antigravityGrantsWithoutAutoApprove(
   const toolCall = recordField(request, 'toolCall');
   const kind = recordField(toolCall, 'kind');
   if (typeof kind === 'string' && READ_ONLY_KINDS.has(kind)) {
-    return !isGenericMcpCall(toolCall) || isLaneServer(toolCall);
+    return !looksLikeGenericMcpCall(toolCall) || hasLaneIdentity(toolCall);
   }
   if (typeof kind === 'string' && extra.has(kind)) {
-    return !isGenericMcpCall(toolCall);
+    return !looksLikeGenericMcpCall(toolCall);
   }
   return isPtahLaneTool(toolCall);
 }
@@ -374,6 +437,8 @@ export const antigravityAcpProfile: AcpVendorProfile = {
     if (
       tool.presentation?.toolName.startsWith('mcp__') ||
       antigravityMcpToolName(title, tool.input) !== undefined ||
+      (recordField(tool.input, 'ServerName') !== undefined &&
+        antigravityMcpToolName('call_mcp_tool', tool.input) !== undefined) ||
       /^Run mcp_/i.test(title)
     ) {
       return false;

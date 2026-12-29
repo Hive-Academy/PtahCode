@@ -1,7 +1,10 @@
 // The presentation helper now comes from the codex-runtime barrel, which
 // loads tsyringe registrations; production entry points load this first.
 import 'reflect-metadata';
-import type { CodexRuntimeEvent, CodexSessionHistory } from '@ptah-extension/codex-runtime';
+import type {
+  CodexRuntimeEvent,
+  CodexSessionHistory,
+} from '@ptah-extension/codex-runtime';
 import type { FlatStreamEventUnion } from '@ptah-extension/shared';
 import { CodexChatAdapterError } from './codex-chat-adapter-error';
 import { CodexChatEvents, tokenUsage } from './codex-chat-events';
@@ -33,25 +36,51 @@ describe('CodexChatEvents', () => {
     const sequence: Omit<CodexRuntimeEvent, keyof typeof identity>[] = [];
     void sequence;
     const before = projection.map({
-      ...identity, sequence: 1, type: 'textDelta', itemId: 'first', delta: 'Before',
+      ...identity,
+      sequence: 1,
+      type: 'textDelta',
+      itemId: 'first',
+      delta: 'Before',
     });
     const boundary = projection.map({
-      ...identity, sequence: 2, type: 'steeredUserMessage', clientMessageId: 'steer-1',
+      ...identity,
+      sequence: 2,
+      type: 'steeredUserMessage',
+      clientMessageId: 'steer-1',
     });
     const after = projection.map({
-      ...identity, sequence: 3, type: 'reasoning', phase: 'final', itemId: 'second', text: 'After',
+      ...identity,
+      sequence: 3,
+      type: 'reasoning',
+      phase: 'final',
+      itemId: 'second',
+      text: 'After',
     });
     const late = projection.map({
-      ...identity, sequence: 4, type: 'textFinal', itemId: 'first', text: 'Before!',
+      ...identity,
+      sequence: 4,
+      type: 'textFinal',
+      itemId: 'first',
+      text: 'Before!',
     });
     const secondBoundary = projection.map({
-      ...identity, sequence: 5, type: 'steeredUserMessage', clientMessageId: 'steer-2',
+      ...identity,
+      sequence: 5,
+      type: 'steeredUserMessage',
+      clientMessageId: 'steer-2',
     });
     const final = projection.map({
-      ...identity, sequence: 6, type: 'textFinal', itemId: 'last', text: 'Final',
+      ...identity,
+      sequence: 6,
+      type: 'textFinal',
+      itemId: 'last',
+      text: 'Final',
     });
     const terminal = projection.map({
-      ...identity, sequence: 7, type: 'terminal', status: 'completed',
+      ...identity,
+      sequence: 7,
+      type: 'terminal',
+      status: 'completed',
     });
     await projection.settled();
 
@@ -59,288 +88,850 @@ describe('CodexChatEvents', () => {
     const secondId = after[0].messageId;
     const finalId = final[0].messageId;
     expect(new Set([firstId, secondId, finalId]).size).toBe(3);
-    const events = [...before, ...boundary, ...after, ...late, ...secondBoundary, ...final, ...terminal];
-    expect(events.map(({ eventType, messageId }) => [eventType, messageId])).toEqual([
-      ['message_start', firstId], ['text_delta', firstId],
-      ['message_start', 'steer-1'], ['message_start', secondId], ['thinking_delta', secondId],
-      ['text_delta', firstId], ['message_start', 'steer-2'],
-      ['message_start', finalId], ['text_delta', finalId], ['message_complete', finalId],
+    const events = [
+      ...before,
+      ...boundary,
+      ...after,
+      ...late,
+      ...secondBoundary,
+      ...final,
+      ...terminal,
+    ];
+    expect(
+      events.map(({ eventType, messageId }) => [eventType, messageId]),
+    ).toEqual([
+      ['message_start', firstId],
+      ['text_delta', firstId],
+      ['message_start', 'steer-1'],
+      ['message_start', secondId],
+      ['thinking_delta', secondId],
+      ['text_delta', firstId],
+      ['message_start', 'steer-2'],
+      ['message_start', finalId],
+      ['text_delta', finalId],
+      ['message_complete', finalId],
     ]);
     expect(boundary).toEqual([
-      expect.objectContaining({ role: 'user', promptBoundary: 'steered', clientMessageId: 'steer-1' }),
+      expect.objectContaining({
+        role: 'user',
+        promptBoundary: 'steered',
+        clientMessageId: 'steer-1',
+      }),
     ]);
     expect(callbacks.result).toHaveBeenCalledTimes(1);
   });
 
   it('projects a later-turn native terminal without a local card record', () => {
     const { callbacks } = setup();
-    const projection = new CodexChatEvents('session', { ...identity, turnId: 'later' }, callbacks);
-    const mapped = projection.map({ ...identity, threadId: 'child', turnId: 'child-turn',
-      parentToolUseId: 'card', sequence: 8, type: 'terminal', status: 'completed',
-      native: { agentThreadId: 'child', activityId: 'card', cycleId: 'child:2',
-        cycleOrdinal: 2, kind: 'interacted' } });
-    expect(mapped.filter((event) => event.eventType === 'agent_status')).toEqual([
-      expect.objectContaining({ status: 'completed', parentToolUseId: 'card',
-        native: expect.objectContaining({ cycleId: 'child:2' }) }),
+    const projection = new CodexChatEvents(
+      'session',
+      { ...identity, turnId: 'later' },
+      callbacks,
+    );
+    const mapped = projection.map({
+      ...identity,
+      threadId: 'child',
+      turnId: 'child-turn',
+      parentToolUseId: 'card',
+      sequence: 8,
+      type: 'terminal',
+      status: 'completed',
+      native: {
+        agentThreadId: 'child',
+        activityId: 'card',
+        cycleId: 'child:2',
+        cycleOrdinal: 2,
+        kind: 'interacted',
+      },
+    });
+    expect(
+      mapped.filter((event) => event.eventType === 'agent_status'),
+    ).toEqual([
+      expect.objectContaining({
+        status: 'completed',
+        parentToolUseId: 'card',
+        native: expect.objectContaining({ cycleId: 'child:2' }),
+      }),
     ]);
-    expect(mapped.some((event) => event.eventType === 'tool_start' || event.eventType === 'agent_start')).toBe(false);
+    expect(
+      mapped.some(
+        (event) =>
+          event.eventType === 'tool_start' || event.eventType === 'agent_start',
+      ),
+    ).toBe(false);
   });
 
   it('keeps a native card pending for background drain without inventing a terminal', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'subagentActivity',
-      activityId: 'card', cardToolCallId: 'card', agentThreadId: 'child',
-      agentPath: '/child', kind: 'started', cycleId: 'child:1', cycleOrdinal: 1 });
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'subagentActivity',
+      activityId: 'card',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/child',
+      kind: 'started',
+      cycleId: 'child:1',
+      cycleOrdinal: 1,
+    });
     expect(projection.hasPendingChildren).toBe(true);
     expect(projection.finishBackground()).toEqual([]);
   });
 
   it('ends background drain when native activity completes', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'subagentActivity',
-      activityId: 'card', cardToolCallId: 'card', agentThreadId: 'child',
-      agentPath: '/child', kind: 'started', cycleId: 'child:1', cycleOrdinal: 1 });
-    projection.map({ ...identity, sequence: 2, type: 'subagentActivity',
-      activityId: 'done', cardToolCallId: 'card', agentThreadId: 'child',
-      agentPath: '/child', kind: 'completed', cycleId: 'child:1', cycleOrdinal: 1 });
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'subagentActivity',
+      activityId: 'card',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/child',
+      kind: 'started',
+      cycleId: 'child:1',
+      cycleOrdinal: 1,
+    });
+    projection.map({
+      ...identity,
+      sequence: 2,
+      type: 'subagentActivity',
+      activityId: 'done',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/child',
+      kind: 'completed',
+      cycleId: 'child:1',
+      cycleOrdinal: 1,
+    });
     expect(projection.hasPendingChildren).toBe(false);
   });
 
   it('shows a limited native child as a failed card that does not hold the drain', () => {
     const { projection } = setup();
-    const events = projection.map({ ...identity, sequence: 1, type: 'subagentActivity',
-      activityId: 'card', cardToolCallId: 'card', agentThreadId: 'child',
-      agentPath: '/root/child', kind: 'started', cycleId: 'child:1', cycleOrdinal: 1,
-      limitMessage: 'Not tracked: native child limit (256) reached; the child may still be running.' });
-    expect(events).toEqual(expect.arrayContaining([
-      expect.objectContaining({ eventType: 'tool_start', toolCallId: 'card' }),
-      expect.objectContaining({ eventType: 'agent_start', toolCallId: 'card' }),
-      expect.objectContaining({ eventType: 'agent_status', parentToolUseId: 'card',
-        status: 'failed', errorMessage: 'Not tracked: native child limit (256) reached; the child may still be running.' }),
-    ]));
+    const events = projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'subagentActivity',
+      activityId: 'card',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/root/child',
+      kind: 'started',
+      cycleId: 'child:1',
+      cycleOrdinal: 1,
+      limitMessage:
+        'Not tracked: native child limit (256) reached; the child may still be running.',
+    });
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          eventType: 'tool_start',
+          toolCallId: 'card',
+        }),
+        expect.objectContaining({
+          eventType: 'agent_start',
+          toolCallId: 'card',
+        }),
+        expect.objectContaining({
+          eventType: 'agent_status',
+          parentToolUseId: 'card',
+          status: 'failed',
+          errorMessage:
+            'Not tracked: native child limit (256) reached; the child may still be running.',
+        }),
+      ]),
+    );
     expect(projection.hasPendingChildren).toBe(false);
   });
 
   it('maps an interrupted child terminal to paused with the native cycle', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'subagentActivity',
-      activityId: 'card', cardToolCallId: 'card', agentThreadId: 'child',
-      agentPath: '/child', kind: 'started', cycleId: 'child:1', cycleOrdinal: 1 });
-    const mapped = projection.map({ ...identity, threadId: 'child', turnId: 'child-turn',
-      parentToolUseId: 'card', sequence: 2, type: 'terminal', status: 'interrupted',
-      native: { agentThreadId: 'child', activityId: 'card', cycleId: 'child:1',
-        cycleOrdinal: 1, kind: 'started' } });
-    expect(mapped).toContainEqual(expect.objectContaining({ eventType: 'agent_status',
-      status: 'paused', native: expect.objectContaining({ cycleId: 'child:1' }) }));
-    expect(projection.hasPendingChildren).toBe(false);
-    const thread = (id: string, parentThreadId: string | null,
-      turns: CodexSessionHistory['threads'][number]['turns']): CodexSessionHistory['threads'][number] => ({
-      id, parentThreadId, turns, cliVersion: 'pinned', createdAt: 1, updatedAt: 2,
-      cwd: '/repo', ephemeral: false, modelProvider: 'openai', preview: '',
-      projectId: null, sessionId: 'session', source: 'appServer', status: { type: 'idle' },
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'subagentActivity',
+      activityId: 'card',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/child',
+      kind: 'started',
+      cycleId: 'child:1',
+      cycleOrdinal: 1,
     });
-    const history = projectCodexHistory('session', { rootThreadId: 'thread', threads: [
-      thread('thread', null, [{ id: 'turn', status: 'completed', startedAt: 1,
-        completedAt: 2, itemsView: 'full', items: [{ type: 'subAgentActivity',
-          id: 'card', agentThreadId: 'child', agentPath: '/child', kind: 'started' }] }]),
-      thread('child', 'thread', [{ id: 'child-turn', status: 'interrupted',
-        startedAt: 2, completedAt: 3, itemsView: 'full', items: [] }]),
-    ] });
-    const liveStatus = mapped.find((event) => event.eventType === 'agent_status');
-    const historyStatus = history.events.find((event): event is Extract<FlatStreamEventUnion,
-      { eventType: 'agent_status' }> => event.eventType === 'agent_status' && event.status === 'paused');
-    expect(liveStatus).toMatchObject({ status: historyStatus?.status,
-      native: { cycleId: historyStatus?.native?.cycleId, cycleOrdinal: historyStatus?.native?.cycleOrdinal } });
+    const mapped = projection.map({
+      ...identity,
+      threadId: 'child',
+      turnId: 'child-turn',
+      parentToolUseId: 'card',
+      sequence: 2,
+      type: 'terminal',
+      status: 'interrupted',
+      native: {
+        agentThreadId: 'child',
+        activityId: 'card',
+        cycleId: 'child:1',
+        cycleOrdinal: 1,
+        kind: 'started',
+      },
+    });
+    expect(mapped).toContainEqual(
+      expect.objectContaining({
+        eventType: 'agent_status',
+        status: 'paused',
+        native: expect.objectContaining({ cycleId: 'child:1' }),
+      }),
+    );
+    expect(projection.hasPendingChildren).toBe(false);
+    const thread = (
+      id: string,
+      parentThreadId: string | null,
+      turns: CodexSessionHistory['threads'][number]['turns'],
+    ): CodexSessionHistory['threads'][number] => ({
+      id,
+      parentThreadId,
+      turns,
+      cliVersion: 'pinned',
+      createdAt: 1,
+      updatedAt: 2,
+      cwd: '/repo',
+      ephemeral: false,
+      modelProvider: 'openai',
+      preview: '',
+      projectId: null,
+      sessionId: 'session',
+      source: 'appServer',
+      status: { type: 'idle' },
+    });
+    const history = projectCodexHistory('session', {
+      rootThreadId: 'thread',
+      threads: [
+        thread('thread', null, [
+          {
+            id: 'turn',
+            status: 'completed',
+            startedAt: 1,
+            completedAt: 2,
+            itemsView: 'full',
+            items: [
+              {
+                type: 'subAgentActivity',
+                id: 'card',
+                agentThreadId: 'child',
+                agentPath: '/child',
+                kind: 'started',
+              },
+            ],
+          },
+        ]),
+        thread('child', 'thread', [
+          {
+            id: 'child-turn',
+            status: 'interrupted',
+            startedAt: 2,
+            completedAt: 3,
+            itemsView: 'full',
+            items: [],
+          },
+        ]),
+      ],
+    });
+    const liveStatus = mapped.find(
+      (event) => event.eventType === 'agent_status',
+    );
+    const historyStatus = history.events.find(
+      (
+        event,
+      ): event is Extract<
+        FlatStreamEventUnion,
+        { eventType: 'agent_status' }
+      > => event.eventType === 'agent_status' && event.status === 'paused',
+    );
+    expect(liveStatus).toMatchObject({
+      status: historyStatus?.status,
+      native: {
+        cycleId: historyStatus?.native?.cycleId,
+        cycleOrdinal: historyStatus?.native?.cycleOrdinal,
+      },
+    });
   });
   it('reuses the native card across separate parent-turn projectors', () => {
-    const callbacks = { result: jest.fn(), content: jest.fn(), live: jest.fn(),
-      compaction: jest.fn(), error: jest.fn() };
-    const first = new CodexChatEvents('parent-session', { ...identity, turnId: 'one' }, callbacks, () => 10);
-    const second = new CodexChatEvents('parent-session', { ...identity, turnId: 'two' }, callbacks, () => 20);
+    const callbacks = {
+      result: jest.fn(),
+      content: jest.fn(),
+      live: jest.fn(),
+      compaction: jest.fn(),
+      error: jest.fn(),
+    };
+    const first = new CodexChatEvents(
+      'parent-session',
+      { ...identity, turnId: 'one' },
+      callbacks,
+      () => 10,
+    );
+    const second = new CodexChatEvents(
+      'parent-session',
+      { ...identity, turnId: 'two' },
+      callbacks,
+      () => 20,
+    );
     const base: Extract<CodexRuntimeEvent, { type: 'subagentActivity' }> = {
-      ...identity, turnId: 'one', sequence: 1, type: 'subagentActivity',
-      activityId: 'card', cardToolCallId: 'card', agentThreadId: 'child',
-      agentPath: '/root/reviewer', kind: 'started', cycleId: 'child:1', cycleOrdinal: 1,
+      ...identity,
+      turnId: 'one',
+      sequence: 1,
+      type: 'subagentActivity',
+      activityId: 'card',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/root/reviewer',
+      kind: 'started',
+      cycleId: 'child:1',
+      cycleOrdinal: 1,
     };
     const started = first.map(base);
-    const resumed = second.map({ ...base, turnId: 'two', activityId: 'again',
-      kind: 'interacted', cycleId: 'child:2', cycleOrdinal: 2 });
-    expect(started.filter(event => event.eventType === 'tool_start')).toHaveLength(1);
-    expect(started.filter(event => event.eventType === 'agent_start')).toHaveLength(1);
-    expect(resumed.filter(event => event.eventType === 'tool_start' || event.eventType === 'agent_start')).toHaveLength(0);
-    expect(resumed).toContainEqual(expect.objectContaining({ eventType: 'agent_status',
-      parentToolUseId: 'card', agentId: 'child', sessionId: 'parent-session',
-      native: expect.objectContaining({ cycleId: 'child:2' }) }));
-    expect([...started, ...resumed].every(event => event.sessionId === 'parent-session')).toBe(true);
+    const resumed = second.map({
+      ...base,
+      turnId: 'two',
+      activityId: 'again',
+      kind: 'interacted',
+      cycleId: 'child:2',
+      cycleOrdinal: 2,
+    });
+    expect(
+      started.filter((event) => event.eventType === 'tool_start'),
+    ).toHaveLength(1);
+    expect(
+      started.filter((event) => event.eventType === 'agent_start'),
+    ).toHaveLength(1);
+    expect(
+      resumed.filter(
+        (event) =>
+          event.eventType === 'tool_start' || event.eventType === 'agent_start',
+      ),
+    ).toHaveLength(0);
+    expect(resumed).toContainEqual(
+      expect.objectContaining({
+        eventType: 'agent_status',
+        parentToolUseId: 'card',
+        agentId: 'child',
+        sessionId: 'parent-session',
+        native: expect.objectContaining({ cycleId: 'child:2' }),
+      }),
+    );
+    expect(
+      [...started, ...resumed].every(
+        (event) => event.sessionId === 'parent-session',
+      ),
+    ).toBe(true);
   });
 
   it('emits no status for a completed native card without new activity on the next turn', () => {
-    const callbacks = { result: jest.fn(), content: jest.fn(), live: jest.fn(),
-      compaction: jest.fn(), error: jest.fn() };
-    const first = new CodexChatEvents('parent-session', { ...identity, turnId: 'one' }, callbacks, () => 10);
-    const second = new CodexChatEvents('parent-session', { ...identity, turnId: 'two' }, callbacks, () => 20);
-    first.map({ ...identity, turnId: 'one', sequence: 1, type: 'subagentActivity',
-      activityId: 'card', cardToolCallId: 'card', agentThreadId: 'child',
-      agentPath: '/child', kind: 'completed', cycleId: 'child:1', cycleOrdinal: 1 });
-    const next = second.map({ ...identity, turnId: 'two', sequence: 1,
-      type: 'textFinal', itemId: 'parent-only', text: 'Follow up' });
-    expect(next.filter(event => event.eventType === 'agent_status')).toHaveLength(0);
+    const callbacks = {
+      result: jest.fn(),
+      content: jest.fn(),
+      live: jest.fn(),
+      compaction: jest.fn(),
+      error: jest.fn(),
+    };
+    const first = new CodexChatEvents(
+      'parent-session',
+      { ...identity, turnId: 'one' },
+      callbacks,
+      () => 10,
+    );
+    const second = new CodexChatEvents(
+      'parent-session',
+      { ...identity, turnId: 'two' },
+      callbacks,
+      () => 20,
+    );
+    first.map({
+      ...identity,
+      turnId: 'one',
+      sequence: 1,
+      type: 'subagentActivity',
+      activityId: 'card',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/child',
+      kind: 'completed',
+      cycleId: 'child:1',
+      cycleOrdinal: 1,
+    });
+    const next = second.map({
+      ...identity,
+      turnId: 'two',
+      sequence: 1,
+      type: 'textFinal',
+      itemId: 'parent-only',
+      text: 'Follow up',
+    });
+    expect(
+      next.filter((event) => event.eventType === 'agent_status'),
+    ).toHaveLength(0);
   });
   it('projects native child activity and nested output on one parent card', () => {
-    const callbacks = { result: jest.fn(), content: jest.fn(), live: jest.fn(),
-      compaction: jest.fn(), error: jest.fn() };
-    const projection = new CodexChatEvents('parent-session', identity, callbacks, () => 10);
+    const callbacks = {
+      result: jest.fn(),
+      content: jest.fn(),
+      live: jest.fn(),
+      compaction: jest.fn(),
+      error: jest.fn(),
+    };
+    const projection = new CodexChatEvents(
+      'parent-session',
+      identity,
+      callbacks,
+      () => 10,
+    );
     const activity: Extract<CodexRuntimeEvent, { type: 'subagentActivity' }> = {
-      ...identity, sequence: 1, type: 'subagentActivity', activityId: 'activity-1',
-      cardToolCallId: 'card', agentThreadId: 'child', agentPath: '/root/reviewer',
-      kind: 'started', cycleId: 'cycle-1', cycleOrdinal: 1,
+      ...identity,
+      sequence: 1,
+      type: 'subagentActivity',
+      activityId: 'activity-1',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/root/reviewer',
+      kind: 'started',
+      cycleId: 'cycle-1',
+      cycleOrdinal: 1,
     };
     const started = projection.map(activity);
-    expect(started).toContainEqual(expect.objectContaining({
-      eventType: 'tool_start', toolCallId: 'card', isTaskTool: true,
-      sessionId: 'parent-session',
-    }));
-    expect(started).toContainEqual(expect.objectContaining({
-      eventType: 'agent_start', toolCallId: 'card', agentId: 'child',
-      agentType: 'codex', agentDescription: 'reviewer', sessionId: 'parent-session',
-    }));
-    expect(started).toContainEqual(expect.objectContaining({
-      eventType: 'agent_status', agentId: 'child', parentToolUseId: 'card',
-      status: 'running', sessionId: 'parent-session',
-      native: { provider: 'codex', agentThreadId: 'child', activityId: 'activity-1',
-        cycleId: 'cycle-1', cycleOrdinal: 1, kind: 'started' },
-    }));
-    const child = { ...identity, threadId: 'child', turnId: 'child-turn',
-      parentToolUseId: 'card' };
-    expect(projection.map({ ...child, sequence: 2, type: 'textDelta',
-      itemId: 'text', delta: 'Hello' })).toContainEqual(expect.objectContaining({
-      eventType: 'text_delta', parentToolUseId: 'card', sessionId: 'parent-session',
-    }));
-    expect(projection.map({ ...child, sequence: 3, type: 'toolStarted',
-      toolId: 'tool', toolName: 'shell', input: {} })).toContainEqual(expect.objectContaining({
-      eventType: 'tool_start', parentToolUseId: 'card', sessionId: 'parent-session',
-    }));
-    const completed = projection.map({ ...child, sequence: 4, type: 'terminal', status: 'completed' });
-    expect(completed).toContainEqual(expect.objectContaining({
-      eventType: 'agent_status', status: 'completed', parentToolUseId: 'card',
-      sessionId: 'parent-session',
-    }));
-    expect(projection.map({ ...child, sequence: 5, type: 'terminal', status: 'completed' })
-      .filter(event => event.eventType === 'agent_status')).toHaveLength(0);
-    expect(projection.map({ ...activity, sequence: 6, turnId: 'later-turn',
-      activityId: 'other-turn', kind: 'interacted', cycleId: 'cycle-2', cycleOrdinal: 2 }))
-      .toEqual([]);
-    const followUp = projection.map({ ...activity, sequence: 7,
-      activityId: 'activity-2', kind: 'interacted', cycleId: 'cycle-2', cycleOrdinal: 2 });
-    expect(followUp.filter(event => event.eventType === 'agent_start' || event.eventType === 'tool_start'))
-      .toHaveLength(0);
-    expect(followUp).toContainEqual(expect.objectContaining({
-      eventType: 'agent_status', status: 'running', parentToolUseId: 'card',
-    }));
-    expect([...started, ...completed, ...followUp].filter(event => event.eventType === 'message_delta'))
-      .toHaveLength(0);
-    expect([...started, ...completed, ...followUp].filter(event => event.eventType.startsWith('background_agent_')))
-      .toHaveLength(0);
+    expect(started).toContainEqual(
+      expect.objectContaining({
+        eventType: 'tool_start',
+        toolCallId: 'card',
+        isTaskTool: true,
+        sessionId: 'parent-session',
+      }),
+    );
+    expect(started).toContainEqual(
+      expect.objectContaining({
+        eventType: 'agent_start',
+        toolCallId: 'card',
+        agentId: 'child',
+        agentType: 'codex',
+        agentDescription: 'reviewer',
+        sessionId: 'parent-session',
+      }),
+    );
+    expect(started).toContainEqual(
+      expect.objectContaining({
+        eventType: 'agent_status',
+        agentId: 'child',
+        parentToolUseId: 'card',
+        status: 'running',
+        sessionId: 'parent-session',
+        native: {
+          provider: 'codex',
+          agentThreadId: 'child',
+          activityId: 'activity-1',
+          cycleId: 'cycle-1',
+          cycleOrdinal: 1,
+          kind: 'started',
+        },
+      }),
+    );
+    const child = {
+      ...identity,
+      threadId: 'child',
+      turnId: 'child-turn',
+      parentToolUseId: 'card',
+    };
+    expect(
+      projection.map({
+        ...child,
+        sequence: 2,
+        type: 'textDelta',
+        itemId: 'text',
+        delta: 'Hello',
+      }),
+    ).toContainEqual(
+      expect.objectContaining({
+        eventType: 'text_delta',
+        parentToolUseId: 'card',
+        sessionId: 'parent-session',
+      }),
+    );
+    expect(
+      projection.map({
+        ...child,
+        sequence: 3,
+        type: 'toolStarted',
+        toolId: 'tool',
+        toolName: 'shell',
+        input: {},
+      }),
+    ).toContainEqual(
+      expect.objectContaining({
+        eventType: 'tool_start',
+        parentToolUseId: 'card',
+        sessionId: 'parent-session',
+      }),
+    );
+    const completed = projection.map({
+      ...child,
+      sequence: 4,
+      type: 'terminal',
+      status: 'completed',
+    });
+    expect(completed).toContainEqual(
+      expect.objectContaining({
+        eventType: 'agent_status',
+        status: 'completed',
+        parentToolUseId: 'card',
+        sessionId: 'parent-session',
+      }),
+    );
+    expect(
+      projection
+        .map({ ...child, sequence: 5, type: 'terminal', status: 'completed' })
+        .filter((event) => event.eventType === 'agent_status'),
+    ).toHaveLength(0);
+    expect(
+      projection.map({
+        ...activity,
+        sequence: 6,
+        turnId: 'later-turn',
+        activityId: 'other-turn',
+        kind: 'interacted',
+        cycleId: 'cycle-2',
+        cycleOrdinal: 2,
+      }),
+    ).toEqual([]);
+    const followUp = projection.map({
+      ...activity,
+      sequence: 7,
+      activityId: 'activity-2',
+      kind: 'interacted',
+      cycleId: 'cycle-2',
+      cycleOrdinal: 2,
+    });
+    expect(
+      followUp.filter(
+        (event) =>
+          event.eventType === 'agent_start' || event.eventType === 'tool_start',
+      ),
+    ).toHaveLength(0);
+    expect(followUp).toContainEqual(
+      expect.objectContaining({
+        eventType: 'agent_status',
+        status: 'running',
+        parentToolUseId: 'card',
+      }),
+    );
+    expect(
+      [...started, ...completed, ...followUp].filter(
+        (event) => event.eventType === 'message_delta',
+      ),
+    ).toHaveLength(0);
+    expect(
+      [...started, ...completed, ...followUp].filter((event) =>
+        event.eventType.startsWith('background_agent_'),
+      ),
+    ).toHaveLength(0);
   });
 
   it('reports native child failure from structured error data', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'subagentActivity',
-      activityId: 'a', cardToolCallId: 'card', agentThreadId: 'child',
-      agentPath: '/child', kind: 'started', cycleId: 'cycle', cycleOrdinal: 1 });
-    const failed = projection.map({ ...identity, threadId: 'child', turnId: 'child-turn',
-      parentToolUseId: 'card', sequence: 2, type: 'terminal', status: 'failed',
-      error: { code: 'test', message: 'Structured failure', retryable: false } });
-    expect(failed).toContainEqual(expect.objectContaining({
-      eventType: 'agent_status', status: 'failed', errorMessage: 'Structured failure',
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'subagentActivity',
+      activityId: 'a',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/child',
+      kind: 'started',
+      cycleId: 'cycle',
+      cycleOrdinal: 1,
+    });
+    const failed = projection.map({
+      ...identity,
+      threadId: 'child',
+      turnId: 'child-turn',
       parentToolUseId: 'card',
-    }));
+      sequence: 2,
+      type: 'terminal',
+      status: 'failed',
+      error: { code: 'test', message: 'Structured failure', retryable: false },
+    });
+    expect(failed).toContainEqual(
+      expect.objectContaining({
+        eventType: 'agent_status',
+        status: 'failed',
+        errorMessage: 'Structured failure',
+        parentToolUseId: 'card',
+      }),
+    );
   });
   it('releases a spawn after every receiver terminal with final child text', () => {
     const { projection } = setup();
     const start = projection.map({
-      ...identity, sequence: 1, type: 'toolStarted', toolId: 'spawn',
-      toolName: 'spawnAgent', agentThreadIds: ['a', 'b'],
-      input: { subagent_type: 'codex', description: 'Inspect', prompt: 'Inspect both' },
+      ...identity,
+      sequence: 1,
+      type: 'toolStarted',
+      toolId: 'spawn',
+      toolName: 'spawnAgent',
+      agentThreadIds: ['a', 'b'],
+      input: {
+        subagent_type: 'codex',
+        description: 'Inspect',
+        prompt: 'Inspect both',
+      },
     });
-    expect(start).toContainEqual(expect.objectContaining({
-      eventType: 'tool_start', toolCallId: 'spawn', isTaskTool: true,
-      toolName: 'Task',
-    }));
-    expect(start.filter((event) => event.eventType === 'agent_start')).toHaveLength(2);
-    expect(projection.map({
-      ...identity, sequence: 2, type: 'toolCompleted', toolId: 'spawn',
-      status: 'completed', agentThreadIds: ['a', 'b'], output: null,
-    }).some((event) => event.eventType === 'tool_result')).toBe(false);
-    const a = { ...identity, threadId: 'a', turnId: 'a-turn', parentToolUseId: 'spawn' };
-    const b = { ...identity, threadId: 'b', turnId: 'b-turn', parentToolUseId: 'spawn' };
-    projection.map({ ...a, sequence: 3, type: 'textFinal', itemId: 'a-text', text: 'A answer' });
-    expect(projection.map({ ...a, sequence: 4, type: 'terminal', status: 'completed' })
-      .some((event) => event.eventType === 'tool_result')).toBe(false);
-    projection.map({ ...identity, sequence: 5, type: 'terminal', status: 'completed' });
+    expect(start).toContainEqual(
+      expect.objectContaining({
+        eventType: 'tool_start',
+        toolCallId: 'spawn',
+        isTaskTool: true,
+        toolName: 'Task',
+      }),
+    );
+    expect(
+      start.filter((event) => event.eventType === 'agent_start'),
+    ).toHaveLength(2);
+    expect(
+      projection
+        .map({
+          ...identity,
+          sequence: 2,
+          type: 'toolCompleted',
+          toolId: 'spawn',
+          status: 'completed',
+          agentThreadIds: ['a', 'b'],
+          output: null,
+        })
+        .some((event) => event.eventType === 'tool_result'),
+    ).toBe(false);
+    const a = {
+      ...identity,
+      threadId: 'a',
+      turnId: 'a-turn',
+      parentToolUseId: 'spawn',
+    };
+    const b = {
+      ...identity,
+      threadId: 'b',
+      turnId: 'b-turn',
+      parentToolUseId: 'spawn',
+    };
+    projection.map({
+      ...a,
+      sequence: 3,
+      type: 'textFinal',
+      itemId: 'a-text',
+      text: 'A answer',
+    });
+    expect(
+      projection
+        .map({ ...a, sequence: 4, type: 'terminal', status: 'completed' })
+        .some((event) => event.eventType === 'tool_result'),
+    ).toBe(false);
+    projection.map({
+      ...identity,
+      sequence: 5,
+      type: 'terminal',
+      status: 'completed',
+    });
     expect(projection.hasPendingChildren).toBe(true);
-    projection.map({ ...b, sequence: 6, type: 'textFinal', itemId: 'b-text', text: 'B answer' });
-    const last = projection.map({ ...b, sequence: 7, type: 'terminal', status: 'completed' });
+    projection.map({
+      ...b,
+      sequence: 6,
+      type: 'textFinal',
+      itemId: 'b-text',
+      text: 'B answer',
+    });
+    const last = projection.map({
+      ...b,
+      sequence: 7,
+      type: 'terminal',
+      status: 'completed',
+    });
     expect(last.map((event) => event.eventType)).toEqual([
-      'message_complete', 'tool_result',
+      'message_complete',
+      'tool_result',
     ]);
-    expect(last[1]).toMatchObject({ output: 'A answer\nB answer', toolCallId: 'spawn' });
+    expect(last[1]).toMatchObject({
+      output: 'A answer\nB answer',
+      toolCallId: 'spawn',
+    });
     expect(projection.hasPendingChildren).toBe(false);
   });
 
   it('releases a spawn completed after its child already terminated', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'toolStarted',
-      toolId: 'spawn', toolName: 'spawnAgent', agentThreadIds: ['child'],
-      input: { subagent_type: 'codex', description: 'Inspect' } });
-    const child = { ...identity, threadId: 'child', turnId: 'child-turn',
-      parentToolUseId: 'spawn' };
-    projection.map({ ...child, sequence: 2, type: 'textFinal', itemId: 'answer', text: 'Done' });
-    projection.map({ ...child, sequence: 3, type: 'terminal', status: 'completed' });
-    expect(projection.map({ ...identity, sequence: 4, type: 'toolCompleted',
-      toolId: 'spawn', status: 'completed', agentThreadIds: ['child'], output: null,
-    })).toContainEqual(expect.objectContaining({
-      eventType: 'tool_result', toolCallId: 'spawn', output: 'Done',
-    }));
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'toolStarted',
+      toolId: 'spawn',
+      toolName: 'spawnAgent',
+      agentThreadIds: ['child'],
+      input: { subagent_type: 'codex', description: 'Inspect' },
+    });
+    const child = {
+      ...identity,
+      threadId: 'child',
+      turnId: 'child-turn',
+      parentToolUseId: 'spawn',
+    };
+    projection.map({
+      ...child,
+      sequence: 2,
+      type: 'textFinal',
+      itemId: 'answer',
+      text: 'Done',
+    });
+    projection.map({
+      ...child,
+      sequence: 3,
+      type: 'terminal',
+      status: 'completed',
+    });
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 4,
+        type: 'toolCompleted',
+        toolId: 'spawn',
+        status: 'completed',
+        agentThreadIds: ['child'],
+        output: null,
+      }),
+    ).toContainEqual(
+      expect.objectContaining({
+        eventType: 'tool_result',
+        toolCallId: 'spawn',
+        output: 'Done',
+      }),
+    );
   });
 
   it('holds a nested spawn until its grandchild completes', () => {
     const { projection } = setup();
-    const child = { ...identity, threadId: 'child', turnId: 'child-turn',
-      parentToolUseId: 'root-spawn' };
-    projection.map({ ...child, sequence: 1, type: 'toolStarted',
-      toolId: 'nested-spawn', toolName: 'spawnAgent', agentThreadIds: ['grandchild'],
-      input: { subagent_type: 'codex', description: 'Review' } });
-    expect(projection.map({ ...child, sequence: 2, type: 'toolCompleted',
-      toolId: 'nested-spawn', status: 'completed', agentThreadIds: ['grandchild'],
-      output: null,
-    }).some((event) => event.eventType === 'tool_result')).toBe(false);
-    const grandchild = { ...identity, threadId: 'grandchild', turnId: 'grandchild-turn',
-      parentToolUseId: 'nested-spawn' };
-    projection.map({ ...grandchild, sequence: 3, type: 'textFinal',
-      itemId: 'answer', text: 'Reviewed' });
-    const result = projection.map({ ...grandchild, sequence: 4, type: 'terminal',
-      status: 'completed' });
-    expect(result).toContainEqual(expect.objectContaining({
-      eventType: 'tool_result', toolCallId: 'nested-spawn', output: 'Reviewed',
-    }));
+    const child = {
+      ...identity,
+      threadId: 'child',
+      turnId: 'child-turn',
+      parentToolUseId: 'root-spawn',
+    };
+    projection.map({
+      ...child,
+      sequence: 1,
+      type: 'toolStarted',
+      toolId: 'nested-spawn',
+      toolName: 'spawnAgent',
+      agentThreadIds: ['grandchild'],
+      input: { subagent_type: 'codex', description: 'Review' },
+    });
+    expect(
+      projection
+        .map({
+          ...child,
+          sequence: 2,
+          type: 'toolCompleted',
+          toolId: 'nested-spawn',
+          status: 'completed',
+          agentThreadIds: ['grandchild'],
+          output: null,
+        })
+        .some((event) => event.eventType === 'tool_result'),
+    ).toBe(false);
+    const grandchild = {
+      ...identity,
+      threadId: 'grandchild',
+      turnId: 'grandchild-turn',
+      parentToolUseId: 'nested-spawn',
+    };
+    projection.map({
+      ...grandchild,
+      sequence: 3,
+      type: 'textFinal',
+      itemId: 'answer',
+      text: 'Reviewed',
+    });
+    const result = projection.map({
+      ...grandchild,
+      sequence: 4,
+      type: 'terminal',
+      status: 'completed',
+    });
+    expect(result).toContainEqual(
+      expect.objectContaining({
+        eventType: 'tool_result',
+        toolCallId: 'nested-spawn',
+        output: 'Reviewed',
+      }),
+    );
   });
   it('keeps delta-only text at block one after reasoning and does not republish it at terminal', async () => {
     const { projection, callbacks } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'reasoning', phase: 'delta', itemId: 'r', text: 'thinking' });
-    expect(projection.map({ ...identity, sequence: 2, type: 'textDelta', itemId: 'a', delta: 'answer' }))
-      .toEqual([expect.objectContaining({ eventType: 'text_delta', blockIndex: 1, delta: 'answer' })]);
-    expect(projection.map({ ...identity, sequence: 3, type: 'terminal', status: 'completed' }))
-      .toEqual([expect.objectContaining({ eventType: 'message_complete' })]);
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'reasoning',
+      phase: 'delta',
+      itemId: 'r',
+      text: 'thinking',
+    });
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'textDelta',
+        itemId: 'a',
+        delta: 'answer',
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        eventType: 'text_delta',
+        blockIndex: 1,
+        delta: 'answer',
+      }),
+    ]);
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 3,
+        type: 'terminal',
+        status: 'completed',
+      }),
+    ).toEqual([expect.objectContaining({ eventType: 'message_complete' })]);
     await projection.settled();
     expect(callbacks.content).not.toHaveBeenCalled();
-    expect(callbacks.result).toHaveBeenCalledWith({ status: 'completed', text: 'answer' });
+    expect(callbacks.result).toHaveBeenCalledWith({
+      status: 'completed',
+      text: 'answer',
+    });
   });
   it('emits a corrected final at the original text block after reasoning without a content callback', async () => {
     const { projection, callbacks } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'reasoning', phase: 'delta', itemId: 'r', text: 'thinking' });
-    projection.map({ ...identity, sequence: 2, type: 'textDelta', itemId: 'a', delta: 'old' });
-    expect(projection.map({ ...identity, sequence: 3, type: 'textFinal', itemId: 'a', text: 'corrected' })).toEqual([
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'reasoning',
+      phase: 'delta',
+      itemId: 'r',
+      text: 'thinking',
+    });
+    projection.map({
+      ...identity,
+      sequence: 2,
+      type: 'textDelta',
+      itemId: 'a',
+      delta: 'old',
+    });
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 3,
+        type: 'textFinal',
+        itemId: 'a',
+        text: 'corrected',
+      }),
+    ).toEqual([
       expect.objectContaining({
         eventType: 'text_delta',
         delta: 'corrected',
@@ -353,8 +944,16 @@ describe('CodexChatEvents', () => {
   });
   it('does not create an empty text block at terminal', () => {
     const { projection, callbacks } = setup();
-    expect(projection.map({ ...identity, sequence: 1, type: 'terminal', status: 'completed' }).map(event => event.eventType))
-      .toEqual(['message_start', 'message_complete']);
+    expect(
+      projection
+        .map({
+          ...identity,
+          sequence: 1,
+          type: 'terminal',
+          status: 'completed',
+        })
+        .map((event) => event.eventType),
+    ).toEqual(['message_start', 'message_complete']);
     expect(callbacks.content).not.toHaveBeenCalled();
   });
 
@@ -442,7 +1041,11 @@ describe('CodexChatEvents', () => {
         toolName: 'commandExecution',
         input: { command: 'pwd' },
       })[1],
-    ).toMatchObject({ toolCallId: 'stable', toolName: 'Bash', toolInput: { command: 'pwd' } });
+    ).toMatchObject({
+      toolCallId: 'stable',
+      toolName: 'Bash',
+      toolInput: { command: 'pwd' },
+    });
     expect(
       projection.map({
         ...identity,
@@ -457,64 +1060,188 @@ describe('CodexChatEvents', () => {
   it('replaces streamed reasoning with the final text and never duplicates it', async () => {
     const { projection, callbacks } = setup();
     expect(
-      projection.map({ ...identity, sequence: 1, type: 'reasoning', phase: 'delta', itemId: 'r', text: 'par' })[1],
-    ).toMatchObject({ eventType: 'thinking_delta', delta: 'par', blockIndex: 0 });
+      projection.map({
+        ...identity,
+        sequence: 1,
+        type: 'reasoning',
+        phase: 'delta',
+        itemId: 'r',
+        text: 'par',
+      })[1],
+    ).toMatchObject({
+      eventType: 'thinking_delta',
+      delta: 'par',
+      blockIndex: 0,
+    });
     expect(
-      projection.map({ ...identity, sequence: 2, type: 'reasoning', phase: 'final', itemId: 'r', text: 'partial thought' }),
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'reasoning',
+        phase: 'final',
+        itemId: 'r',
+        text: 'partial thought',
+      }),
     ).toEqual([]);
     await projection.settled();
     expect(callbacks.content).toHaveBeenCalledTimes(1);
-    expect(callbacks.content).toHaveBeenCalledWith({ itemId: 'r', kind: 'reasoning', text: 'partial thought', blockIndex: 0 });
+    expect(callbacks.content).toHaveBeenCalledWith({
+      itemId: 'r',
+      kind: 'reasoning',
+      text: 'partial thought',
+      blockIndex: 0,
+    });
   });
   it('publishes final reasoning that streamed no deltas', async () => {
     const { projection, callbacks } = setup();
     expect(
-      projection.map({ ...identity, sequence: 1, type: 'reasoning', phase: 'final', itemId: 'r', text: 'full thought' }),
+      projection.map({
+        ...identity,
+        sequence: 1,
+        type: 'reasoning',
+        phase: 'final',
+        itemId: 'r',
+        text: 'full thought',
+      }),
     ).toEqual([expect.objectContaining({ eventType: 'message_start' })]);
     await projection.settled();
-    expect(callbacks.content).toHaveBeenCalledWith({ itemId: 'r', kind: 'reasoning', text: 'full thought', blockIndex: 0 });
+    expect(callbacks.content).toHaveBeenCalledWith({
+      itemId: 'r',
+      kind: 'reasoning',
+      text: 'full thought',
+      blockIndex: 0,
+    });
   });
   it('opens no thinking block for an empty reasoning item', async () => {
     const { projection, callbacks } = setup();
     expect(
-      projection.map({ ...identity, sequence: 1, type: 'reasoning', phase: 'final', itemId: 'r', text: '' }),
+      projection.map({
+        ...identity,
+        sequence: 1,
+        type: 'reasoning',
+        phase: 'final',
+        itemId: 'r',
+        text: '',
+      }),
     ).toEqual([expect.objectContaining({ eventType: 'message_start' })]);
     await projection.settled();
     expect(callbacks.content).not.toHaveBeenCalled();
   });
   it('projects a failed command like Claude failed Bash: real output plus exit code', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'toolStarted', toolId: 'c1', toolName: 'commandExecution', input: { command: 'npm test' } });
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'toolStarted',
+      toolId: 'c1',
+      toolName: 'commandExecution',
+      input: { command: 'npm test' },
+    });
     expect(
-      projection.map({ ...identity, sequence: 2, type: 'toolCompleted', toolId: 'c1', status: 'failed', output: 'boom\n', exitCode: 1 })[0],
-    ).toMatchObject({ eventType: 'tool_result', toolCallId: 'c1', output: 'boom\nCommand failed with exit code 1', isError: true });
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'toolCompleted',
+        toolId: 'c1',
+        status: 'failed',
+        output: 'boom\n',
+        exitCode: 1,
+      })[0],
+    ).toMatchObject({
+      eventType: 'tool_result',
+      toolCallId: 'c1',
+      output: 'boom\nCommand failed with exit code 1',
+      isError: true,
+    });
   });
   it('projects a failed command with no output to the exit-code line only', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'toolStarted', toolId: 'c2', toolName: 'commandExecution', input: { command: 'npm test' } });
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'toolStarted',
+      toolId: 'c2',
+      toolName: 'commandExecution',
+      input: { command: 'npm test' },
+    });
     expect(
-      projection.map({ ...identity, sequence: 2, type: 'toolCompleted', toolId: 'c2', status: 'failed', output: null, exitCode: 2 })[0],
-    ).toMatchObject({ output: 'Command failed with exit code 2', isError: true });
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'toolCompleted',
+        toolId: 'c2',
+        status: 'failed',
+        output: null,
+        exitCode: 2,
+      })[0],
+    ).toMatchObject({
+      output: 'Command failed with exit code 2',
+      isError: true,
+    });
   });
   it('keeps the successful command shape, exit code 0 included', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'toolStarted', toolId: 'c3', toolName: 'commandExecution', input: { command: 'pwd' } });
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'toolStarted',
+      toolId: 'c3',
+      toolName: 'commandExecution',
+      input: { command: 'pwd' },
+    });
     expect(
-      projection.map({ ...identity, sequence: 2, type: 'toolCompleted', toolId: 'c3', status: 'completed', output: 'ok', exitCode: 0 })[0],
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'toolCompleted',
+        toolId: 'c3',
+        status: 'completed',
+        output: 'ok',
+        exitCode: 0,
+      })[0],
     ).toMatchObject({ output: 'ok', isError: false });
   });
   it('projects a declined command as the Claude denial result', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'toolStarted', toolId: 'c4', toolName: 'commandExecution', input: { command: 'rm -rf build' } });
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'toolStarted',
+      toolId: 'c4',
+      toolName: 'commandExecution',
+      input: { command: 'rm -rf build' },
+    });
     expect(
-      projection.map({ ...identity, sequence: 2, type: 'toolCompleted', toolId: 'c4', status: 'cancelled', output: null })[0],
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'toolCompleted',
+        toolId: 'c4',
+        status: 'cancelled',
+        output: null,
+      })[0],
     ).toMatchObject({ output: CODEX_DENIED_TOOL_RESULT_TEXT, isError: true });
   });
   it('projects a failed MCP call with the server error text', () => {
     const { projection } = setup();
-    projection.map({ ...identity, sequence: 1, type: 'toolStarted', toolId: 'm1', toolName: 'orchestrator/ListAgents', input: {} });
+    projection.map({
+      ...identity,
+      sequence: 1,
+      type: 'toolStarted',
+      toolId: 'm1',
+      toolName: 'orchestrator/ListAgents',
+      input: {},
+    });
     expect(
-      projection.map({ ...identity, sequence: 2, type: 'toolCompleted', toolId: 'm1', status: 'failed', output: { content: [] }, errorText: 'server unreachable' })[0],
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'toolCompleted',
+        toolId: 'm1',
+        status: 'failed',
+        output: { content: [] },
+        errorText: 'server unreachable',
+      })[0],
     ).toMatchObject({ output: 'server unreachable', isError: true });
   });
   it('reports usage once, ignores foreign and duplicate frames, and settles once', () => {
@@ -553,24 +1280,55 @@ describe('CodexChatEvents', () => {
   });
   it('does not terminate on errors and never forwards raw diagnostic text', () => {
     const { projection, callbacks } = setup();
-    expect(projection.map({ ...identity, sequence: 1, type: 'error',
-      error: { code: 'turnError', message: 'secret', retryable: true },
-    })).toEqual([]);
-    expect(projection.map({ ...identity, sequence: 2, type: 'userInputAsync',
-      itemId: 'question', text: 'Private question', questions: [{ title: 'Title' }],
-    })).toEqual([]);
-    for (const [index, code] of ['unsupportedItem', 'unsupportedNotification'].entries()) {
-      expect(projection.map({ ...identity, sequence: index + 3, type: 'error',
-        error: { code, message: 'secret', retryable: true },
-      })).toEqual([]);
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 1,
+        type: 'error',
+        error: { code: 'turnError', message: 'secret', retryable: true },
+      }),
+    ).toEqual([]);
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'userInputAsync',
+        itemId: 'question',
+        text: 'Private question',
+        questions: [{ title: 'Title' }],
+      }),
+    ).toEqual([]);
+    for (const [index, code] of [
+      'unsupportedItem',
+      'unsupportedNotification',
+    ].entries()) {
+      expect(
+        projection.map({
+          ...identity,
+          sequence: index + 3,
+          type: 'error',
+          error: { code, message: 'secret', retryable: true },
+        }),
+      ).toEqual([]);
     }
     expect(callbacks.result).not.toHaveBeenCalled();
     expect(callbacks.error).not.toHaveBeenCalled();
-    expect(projection.map({ ...identity, sequence: 5, type: 'error',
-      error: { code: 'codexFollowUpRejected', message: 'secret', retryable: true },
-    })).toEqual([]);
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 5,
+        type: 'error',
+        error: {
+          code: 'codexFollowUpRejected',
+          message: 'secret',
+          retryable: true,
+        },
+      }),
+    ).toEqual([]);
     expect(callbacks.error).toHaveBeenCalledTimes(1);
-    expect(callbacks.error).toHaveBeenCalledWith('Codex reported a runtime error.');
+    expect(callbacks.error).toHaveBeenCalledWith(
+      'Codex reported a runtime error.',
+    );
     projection.map({
       ...identity,
       sequence: 6,
@@ -578,27 +1336,59 @@ describe('CodexChatEvents', () => {
       status: 'failed',
     });
     expect(callbacks.error).toHaveBeenCalledTimes(1);
-    expect(projection.map({ ...identity, sequence: 7, type: 'terminal', status: 'failed' })).toEqual([]);
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 7,
+        type: 'terminal',
+        status: 'failed',
+      }),
+    ).toEqual([]);
     expect(callbacks.error).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(callbacks.result.mock.calls)).not.toContain('secret');
   });
   it('opens no assistant message for a card-only question and renders a text fallback once', () => {
     const { projection, callbacks } = setup();
-    expect(projection.map({ ...identity, sequence: 1, type: 'userInputAsync',
-      itemId: 'card', text: 'Choose one', questions: [{ title: 'Which?' }],
-      presentation: 'card',
-    })).toEqual([]);
-    const fallback = projection.map({ ...identity, sequence: 2, type: 'userInputAsync',
-      itemId: 'fallback', text: 'Choose one', questions: [{ title: 'Which?' }],
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 1,
+        type: 'userInputAsync',
+        itemId: 'card',
+        text: 'Choose one',
+        questions: [{ title: 'Which?' }],
+        presentation: 'card',
+      }),
+    ).toEqual([]);
+    const fallback = projection.map({
+      ...identity,
+      sequence: 2,
+      type: 'userInputAsync',
+      itemId: 'fallback',
+      text: 'Choose one',
+      questions: [{ title: 'Which?' }],
       presentation: 'text',
     });
-    expect(fallback.map((event) => event.eventType)).toEqual(['message_start', 'text_delta']);
-    expect(fallback[1]).toMatchObject({ eventType: 'text_delta', delta: 'Choose one' });
+    expect(fallback.map((event) => event.eventType)).toEqual([
+      'message_start',
+      'text_delta',
+    ]);
+    expect(fallback[1]).toMatchObject({
+      eventType: 'text_delta',
+      delta: 'Choose one',
+    });
     expect(callbacks.content).not.toHaveBeenCalled();
-    expect(projection.map({ ...identity, sequence: 3, type: 'userInputAsync',
-      itemId: 'fallback', text: 'Choose one', questions: [{ title: 'Which?' }],
-      presentation: 'text',
-    })).toEqual([]);
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 3,
+        type: 'userInputAsync',
+        itemId: 'fallback',
+        text: 'Choose one',
+        questions: [{ title: 'Which?' }],
+        presentation: 'text',
+      }),
+    ).toEqual([]);
     expect(callbacks.content).not.toHaveBeenCalled();
   });
   it('rejects settlement after one error callback when the terminal failed', async () => {
@@ -621,7 +1411,9 @@ describe('CodexChatEvents', () => {
       stopReason: 'failed',
     });
     expect(callbacks.error).toHaveBeenCalledTimes(1);
-    expect(callbacks.error).toHaveBeenCalledWith('Codex reported a runtime error.');
+    expect(callbacks.error).toHaveBeenCalledWith(
+      'Codex reported a runtime error.',
+    );
     expect(callbacks.result).toHaveBeenCalledWith({
       status: 'failed',
       text: 'partial',
@@ -754,13 +1546,15 @@ describe('CodexChatEvents', () => {
       itemId: 'a',
       delta: 'obsolete',
     });
-    expect(projection.map({
-      ...identity,
-      sequence: 2,
-      type: 'textFinal',
-      itemId: 'a',
-      text: '',
-    })).toEqual([
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'textFinal',
+        itemId: 'a',
+        text: '',
+      }),
+    ).toEqual([
       expect.objectContaining({
         eventType: 'text_delta',
         source: 'complete',
@@ -768,31 +1562,47 @@ describe('CodexChatEvents', () => {
         blockIndex: 0,
       }),
     ]);
-    projection.map({ ...identity, sequence: 3, type: 'terminal', status: 'completed' });
+    projection.map({
+      ...identity,
+      sequence: 3,
+      type: 'terminal',
+      status: 'completed',
+    });
     await projection.settled();
     expect(callbacks.content).not.toHaveBeenCalled();
-    expect(callbacks.result).toHaveBeenCalledWith({ status: 'completed', text: '' });
+    expect(callbacks.result).toHaveBeenCalledWith({
+      status: 'completed',
+      text: '',
+    });
   });
   it('does not allocate a block for empty final-only text', () => {
     const { projection, callbacks } = setup();
-    expect(projection.map({
-      ...identity,
-      sequence: 1,
-      type: 'textFinal',
-      itemId: 'empty',
-      text: '',
-    }).map((event) => event.eventType)).toEqual(['message_start']);
-    expect(projection.map({
-      ...identity,
-      sequence: 2,
-      type: 'textFinal',
-      itemId: 'first',
-      text: 'answer',
-    })).toEqual([expect.objectContaining({
-      eventType: 'text_delta',
-      blockIndex: 0,
-      delta: 'answer',
-    })]);
+    expect(
+      projection
+        .map({
+          ...identity,
+          sequence: 1,
+          type: 'textFinal',
+          itemId: 'empty',
+          text: '',
+        })
+        .map((event) => event.eventType),
+    ).toEqual(['message_start']);
+    expect(
+      projection.map({
+        ...identity,
+        sequence: 2,
+        type: 'textFinal',
+        itemId: 'first',
+        text: 'answer',
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        eventType: 'text_delta',
+        blockIndex: 0,
+        delta: 'answer',
+      }),
+    ]);
     expect(callbacks.content).not.toHaveBeenCalled();
   });
   it('keeps a final that extends the streamed prefix as a stream suffix', async () => {
@@ -936,7 +1746,10 @@ it('maps one structured usage-limit cause and reset beside the existing failed t
     code: 'turnError',
     message: 'native account-id=secret credential=secret',
     retryable: true,
-    limitReached: { reachedType: 'primary', resetsAt: Date.UTC(2026, 10, 2, 13) },
+    limitReached: {
+      reachedType: 'primary',
+      resetsAt: Date.UTC(2026, 10, 2, 13),
+    },
   };
   const events = projection.map({
     ...identity,
@@ -946,21 +1759,30 @@ it('maps one structured usage-limit cause and reset beside the existing failed t
     usage: { inputTokens: 4, outputTokens: 2 },
     error,
   });
-  expect(events).toEqual([expect.objectContaining({
-    eventType: 'message_complete',
-    stopReason: 'failed',
-    tokenUsage: expect.objectContaining({ input: 4, output: 2 }),
-  })]);
-  expect(callbacks.result).toHaveBeenCalledWith(expect.objectContaining({
-    status: 'failed',
-    usage: { inputTokens: 4, outputTokens: 2 },
-    limitReached: { reachedType: 'primary', resetsAt: Date.UTC(2026, 10, 2, 13) },
-  }));
+  expect(events).toEqual([
+    expect.objectContaining({
+      eventType: 'message_complete',
+      stopReason: 'failed',
+      tokenUsage: expect.objectContaining({ input: 4, output: 2 }),
+    }),
+  ]);
+  expect(callbacks.result).toHaveBeenCalledWith(
+    expect.objectContaining({
+      status: 'failed',
+      usage: { inputTokens: 4, outputTokens: 2 },
+      limitReached: {
+        reachedType: 'primary',
+        resetsAt: Date.UTC(2026, 10, 2, 13),
+      },
+    }),
+  );
   expect(callbacks.error).toHaveBeenCalledWith(
     'Usage limit reached. Try again after 2026-11-02T13:00:00.000Z.',
   );
   expect(JSON.stringify(callbacks.result.mock.calls)).not.toContain('secret');
-  await expect(projection.settled()).rejects.toBeInstanceOf(CodexChatAdapterError);
+  await expect(projection.settled()).rejects.toBeInstanceOf(
+    CodexChatAdapterError,
+  );
 });
 
 it('keeps the generic failure for malformed or absent structured limit evidence', async () => {
@@ -971,12 +1793,67 @@ it('keeps the generic failure for malformed or absent structured limit evidence'
     retryable: false,
     limitReached: { reachedType: 'account-id=secret', resetsAt: -1 },
   };
-  projection.map({ ...identity, sequence: 1, type: 'terminal', status: 'failed', error });
+  projection.map({
+    ...identity,
+    sequence: 1,
+    type: 'terminal',
+    status: 'failed',
+    error,
+  });
   expect(callbacks.result).toHaveBeenCalledWith({
     status: 'failed',
     text: '',
     error: 'Codex reported a runtime error.',
   });
-  expect(callbacks.error).toHaveBeenCalledWith('Codex reported a runtime error.');
-  await expect(projection.settled()).rejects.toBeInstanceOf(CodexChatAdapterError);
+  expect(callbacks.error).toHaveBeenCalledWith(
+    'Codex reported a runtime error.',
+  );
+  await expect(projection.settled()).rejects.toBeInstanceOf(
+    CodexChatAdapterError,
+  );
+});
+
+it('sanitizes native slash spelling ptah/ptah_desktop_type_text and ptah/ptah_desktop_press_keys in tool_start and tool_result', () => {
+  const sentinel = 'SECRET42';
+  const { projection } = setup();
+  const started = projection.map({
+    ...identity,
+    sequence: 1,
+    type: 'toolStarted',
+    toolId: 'codex-desk-1',
+    toolName: 'ptah/ptah_desktop_type_text',
+    input: { text: sentinel },
+  });
+  const startedKeys = projection.map({
+    ...identity,
+    sequence: 2,
+    type: 'toolStarted',
+    toolId: 'codex-desk-2',
+    toolName: 'ptah/ptah_desktop_press_keys',
+    input: { keys: ['Control', 'a', 'Enter'] },
+  });
+  const completed = projection.map({
+    ...identity,
+    sequence: 3,
+    type: 'toolCompleted',
+    toolId: 'codex-desk-1',
+    status: 'failed',
+    output: sentinel,
+    errorText: `failed ${sentinel}`,
+  });
+
+  const dump = JSON.stringify([started, startedKeys, completed]);
+  expect(dump).not.toContain(sentinel);
+  expect(started.find((e) => e.eventType === 'tool_start')).toMatchObject({
+    toolName: 'mcp__ptah__ptah_desktop_type_text',
+    toolInput: { text: '[redacted]' },
+  });
+  expect(startedKeys.find((e) => e.eventType === 'tool_start')).toMatchObject({
+    toolName: 'mcp__ptah__ptah_desktop_press_keys',
+    toolInput: { keys: '[redacted]' },
+  });
+  expect(completed.find((e) => e.eventType === 'tool_result')).toMatchObject({
+    output: 'Desktop control tool failed',
+    isError: true,
+  });
 });

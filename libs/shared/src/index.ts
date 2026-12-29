@@ -152,3 +152,4 @@ export * from './lib/tool-guidance/tool-substitutions';
 export * from './lib/tool-guidance/tool-guidance.render';
 export * from './lib/tool-guidance/tool-call-classify';
 export * from './lib/tool-guidance/tool-call-summary';
+export * from './lib/desktop-control-redaction';

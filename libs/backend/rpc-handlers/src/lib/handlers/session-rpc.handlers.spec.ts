@@ -501,6 +501,9 @@ function makeHarness(
     (opts.providerSessionRelease ?? null) as never,
     opts.taskLinkResolver ?? null,
     opts.childTabCloser ?? null,
+    undefined,
+    undefined,
+    { assertNotBotOwned: jest.fn().mockResolvedValue(undefined) },
   );
 
   return {

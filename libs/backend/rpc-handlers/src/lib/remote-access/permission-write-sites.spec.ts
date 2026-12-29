@@ -1021,6 +1021,13 @@ const reviewed: Record<string, Review> = {
       count: 1,
       nonRpcCaller: 'BotSessionHostAdapter.recordPendingRetirement',
     },
+  // Size-capped insert into the in-memory turnRunBySession Map: a session id maps to
+  // the run bound at turn dispatch (run id, turn-end floor, skip flag). Called from the
+  // stream dispatch hook and the upstream subscriptions, never from an RPC callback.
+  'bots/bot-session-host.adapter.ts › setCapped › set:dynamic': {
+    count: 1,
+    nonRpcCaller: 'setCapped',
+  },
   // Cancel handlers for a rollover summary, keyed by session id. In-memory only.
   'bots/bot-session-host.adapter.ts › BotSessionHostAdapter.registerSummaryCancel › set:dynamic':
     {

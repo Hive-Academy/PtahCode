@@ -259,6 +259,55 @@ describe('GatewayChatBridge bot session ownership guard', () => {
     );
   });
 
+  it('refuses every inbound turn when built without the ownership guard', async () => {
+    const h = createHarness();
+    h.bridge.start();
+    const event = makeInboundEvent('ordinary-session');
+    h.gateway.emit('inbound', event);
+
+    await flushTurns();
+    h.bridge.stop();
+
+    expect(h.agentAdapter.startChatSession).not.toHaveBeenCalled();
+    expect(h.agentAdapter.resumeSession).not.toHaveBeenCalled();
+    expect(h.gateway.recordTurnOutcome).toHaveBeenCalledWith('discord', {
+      ok: false,
+      reason: 'BOT_POLICY_UNAVAILABLE',
+    });
+  });
+
+  it('fails resolution when the composition has no ownership guard', () => {
+    const c = rootContainer.createChildContainer();
+    const h = createHarness();
+    c.registerInstance(TOKENS.LOGGER, h.logger as unknown as Logger);
+    c.registerInstance(GATEWAY_TOKENS.GATEWAY_SERVICE, h.gateway);
+    c.registerInstance(
+      GATEWAY_TOKENS.GATEWAY_CONVERSATION_STORE,
+      h.conversations,
+    );
+    c.registerInstance(TOKENS.AGENT_ADAPTER, h.agentAdapter);
+    c.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, h.workspace);
+    c.registerInstance(SETTINGS_TOKENS.MODEL_SETTINGS, h.modelSettings);
+    c.registerInstance(TOKENS.CODE_EXECUTION_MCP, h.codeExecutionMcp);
+    c.registerInstance(
+      AGENT_GENERATION_TOKENS.ENHANCED_PROMPTS_SERVICE,
+      h.enhancedPromptsService,
+    );
+    c.registerInstance(GATEWAY_TOKENS.GATEWAY_TURN_TRACKER, h.turnTracker);
+    c.registerInstance(SDK_TOKENS.SDK_PERMISSION_HANDLER, h.permissionHandler);
+    c.registerInstance(
+      AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER,
+      h.providerProfileResolver,
+    );
+    registerGatewayChatBridge(c);
+
+    expect(() =>
+      c.resolve<GatewayChatBridge>(
+        GATEWAY_CHAT_BRIDGE_TOKENS.GATEWAY_CHAT_BRIDGE,
+      ),
+    ).toThrow();
+  });
+
   it('fails closed when ownership verification throws BOT_POLICY_UNAVAILABLE', async () => {
     const assertNotBotOwned = jest.fn(async () => {
       throw Object.assign(

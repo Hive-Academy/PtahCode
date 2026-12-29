@@ -24,7 +24,11 @@ import { IdleCompactionService } from './idle-compaction.service';
 const DUE = IDLE_CACHE_TTL_MS * 0.9;
 const request = { requestKey: 'request-1', anchorAt: 0, ttl: '1h' as const };
 
-function harness(send?: IdleCompactSender['sendIdleCompact'], owner?: SessionStatsOwnerService, cacheTtlMs?: number) {
+function harness(
+  send?: IdleCompactSender['sendIdleCompact'],
+  owner?: SessionStatsOwnerService,
+  cacheTtlMs?: number,
+) {
   let now = 0;
   const scheduler = new VirtualTimeScheduler();
   scheduler.maxFrames = 0;
@@ -147,7 +151,9 @@ function harness(send?: IdleCompactSender['sendIdleCompact'], owner?: SessionSta
     failNextSettingsRead: () => {
       failSettingsOnce = true;
     },
-    failSecondSettingsRead: () => { readsUntilFailure = 1; },
+    failSecondSettingsRead: () => {
+      readsUntilFailure = 1;
+    },
     setPhase: (value: string) => {
       phase = value;
     },
@@ -169,7 +175,10 @@ describe('IdleCompactionService', () => {
   it('uses an injected short cache window for arm, fire, and expiry', async () => {
     const h = harness(undefined, undefined, 10_000);
     h.arm();
-    expect(h.info).toHaveBeenCalledWith('[IdleCompactionService] armed', expect.objectContaining({ fireAt: 9_000 }));
+    expect(h.info).toHaveBeenCalledWith(
+      '[IdleCompactionService] armed',
+      expect.objectContaining({ fireAt: 9_000 }),
+    );
     h.advance(8_999);
     expect(h.sender.sendIdleCompact).not.toHaveBeenCalled();
     h.advance(9_000);
@@ -191,8 +200,14 @@ describe('IdleCompactionService', () => {
     h.arm();
     h.advance(DUE);
     await settle();
-    expect(h.sender.sendIdleCompact).toHaveBeenCalledWith('s', expect.any(Function));
-    expect(h.info).toHaveBeenCalledWith('[IdleCompactionService] armed', expect.objectContaining({ sessionId: 's' }));
+    expect(h.sender.sendIdleCompact).toHaveBeenCalledWith(
+      's',
+      expect.any(Function),
+    );
+    expect(h.info).toHaveBeenCalledWith(
+      '[IdleCompactionService] armed',
+      expect.objectContaining({ sessionId: 's' }),
+    );
     h.service.dispose();
     h.coordinator.dispose();
   });
@@ -205,14 +220,19 @@ describe('IdleCompactionService', () => {
     h.service.turnContext('s', 'turn', 250_000);
     h.advance(DUE);
     await settle();
-    expect(h.sender.sendIdleCompact).toHaveBeenCalledWith('s', expect.any(Function));
+    expect(h.sender.sendIdleCompact).toHaveBeenCalledWith(
+      's',
+      expect.any(Function),
+    );
     h.service.dispose();
     h.coordinator.dispose();
   });
 
   it('still fires when structured info logging throws', async () => {
     const h = harness();
-    h.info.mockImplementation(() => { throw new Error('logger failed'); });
+    h.info.mockImplementation(() => {
+      throw new Error('logger failed');
+    });
     h.arm();
     h.advance(DUE);
     await Promise.resolve();
@@ -225,7 +245,9 @@ describe('IdleCompactionService', () => {
     h.service.sessionReleased('s');
     h.advance(DUE);
     expect(h.sender.sendIdleCompact).not.toHaveBeenCalled();
-    expect(h.info).toHaveBeenCalledWith('[IdleCompactionService] released', { sessionId: 's' });
+    expect(h.info).toHaveBeenCalledWith('[IdleCompactionService] released', {
+      sessionId: 's',
+    });
     h.service.dispose();
     h.coordinator.dispose();
   });
@@ -237,7 +259,10 @@ describe('IdleCompactionService', () => {
     h.advance(DUE + 1);
     h.service.turnContext('s', 'turn', 250_000);
     expect(h.sender.sendIdleCompact).not.toHaveBeenCalled();
-    expect(h.debug).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ reason: 'fire-time-passed' }));
+    expect(h.debug).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: 'fire-time-passed' }),
+    );
     h.service.dispose();
     h.coordinator.dispose();
   });
@@ -248,28 +273,42 @@ describe('IdleCompactionService', () => {
     const h = harness(undefined, owner);
     h.service.sessionBound('s', 'run', true);
     h.service.turnEnded('s', 'write', {
-      ...request, cacheAnchorAt: 1_000, cacheWriteTokens: 12, cacheWriteTtl: '1h',
+      ...request,
+      cacheAnchorAt: 1_000,
+      cacheWriteTokens: 12,
+      cacheWriteTtl: '1h',
     });
     expect(owner.snapshot('s')?.cache).toEqual({
-      ttl: '1h', lastRequestAt: 1_000, expiresAt: 3_601_000,
+      ttl: '1h',
+      lastRequestAt: 1_000,
+      expiresAt: 3_601_000,
     });
     h.service.turnContext('s', 'write', 250_000);
     expect(owner.snapshot('s')?.cache?.idleCompactAt).toBe(DUE);
     h.service.input('s');
     expect(owner.snapshot('s')?.cache?.idleCompactAt).toBeUndefined();
     h.service.turnEnded('s', 'read', {
-      ...request, cacheAnchorAt: 2_000, cacheReadTokens: 8,
+      ...request,
+      cacheAnchorAt: 2_000,
+      cacheReadTokens: 8,
     });
     expect(owner.snapshot('s')?.cache).toEqual({
-      ttl: '1h', lastRequestAt: 2_000, expiresAt: 3_602_000,
+      ttl: '1h',
+      lastRequestAt: 2_000,
+      expiresAt: 3_602_000,
     });
     h.service.turnEnded('s', 'ambiguous', {
-      ...request, cacheAnchorAt: 3_000, cacheWriteTokens: 3,
+      ...request,
+      cacheAnchorAt: 3_000,
+      cacheWriteTokens: 3,
     });
     expect(owner.snapshot('s')?.cache).toBeUndefined();
     expect(owner.getCacheTtl('s', 'run')).toBeNull();
     h.service.turnEnded('s', 'five', {
-      ...request, cacheAnchorAt: 4_000, cacheWriteTokens: 1, cacheWriteTtl: '5m',
+      ...request,
+      cacheAnchorAt: 4_000,
+      cacheWriteTokens: 1,
+      cacheWriteTtl: '5m',
     });
     expect(owner.snapshot('s')?.cache?.expiresAt).toBe(304_000);
     h.service.sessionReleased('s');
@@ -285,7 +324,10 @@ describe('IdleCompactionService', () => {
     const h = harness(undefined, owner);
     h.service.sessionBound('s', 'run', true);
     h.service.turnEnded('s', 'write', {
-      ...request, cacheAnchorAt: 1_000, cacheWriteTokens: 12, cacheWriteTtl: '1h',
+      ...request,
+      cacheAnchorAt: 1_000,
+      cacheWriteTokens: 12,
+      cacheWriteTtl: '1h',
     });
     const before = owner.snapshot('s')?.cache;
     h.service.turnEnded('s', 'no-request', null);
@@ -301,7 +343,10 @@ describe('IdleCompactionService', () => {
     const h = harness(undefined, owner);
     h.service.sessionBound('s', 'run', true);
     h.service.turnEnded('s', 'write', {
-      ...request, cacheAnchorAt: 1_000, cacheWriteTokens: 12, cacheWriteTtl: '1h',
+      ...request,
+      cacheAnchorAt: 1_000,
+      cacheWriteTokens: 12,
+      cacheWriteTtl: '1h',
     });
     const before = owner.snapshot('s')?.cache;
     h.service.turnEnded('s', 'synthetic', { ...request, cacheAnchorAt: null });
@@ -317,14 +362,19 @@ describe('IdleCompactionService', () => {
     const h = harness(undefined, owner);
     h.service.sessionBound('s', 'run', true);
     h.service.turnEnded('s', 'write', {
-      ...request, cacheAnchorAt: 1_000, cacheWriteTokens: 12, cacheWriteTtl: '1h',
+      ...request,
+      cacheAnchorAt: 1_000,
+      cacheWriteTokens: 12,
+      cacheWriteTtl: '1h',
     });
     expect(owner.snapshot('s')?.cache).toBeDefined();
     h.service.compactBoundary('s', 250_000);
     expect(owner.snapshot('s')?.cache).toBeUndefined();
     expect(owner.getCacheTtl('s', 'run')).toBe('1h');
     h.service.turnEnded('s', 'read', {
-      ...request, cacheAnchorAt: 2_000, cacheReadTokens: 8,
+      ...request,
+      cacheAnchorAt: 2_000,
+      cacheReadTokens: 8,
     });
     expect(owner.snapshot('s')?.cache?.expiresAt).toBe(3_602_000);
     h.postCompact();
@@ -342,10 +392,16 @@ describe('IdleCompactionService', () => {
     h.service.sessionBound('s', 'run', true);
     owner.startNew('s');
     h.service.turnEnded('s', 'stale-1', {
-      ...request, cacheAnchorAt: 1_000, cacheWriteTokens: 12, cacheWriteTtl: '1h',
+      ...request,
+      cacheAnchorAt: 1_000,
+      cacheWriteTokens: 12,
+      cacheWriteTtl: '1h',
     });
     h.service.turnEnded('s', 'stale-2', {
-      ...request, cacheAnchorAt: 2_000, cacheWriteTokens: 12, cacheWriteTtl: '1h',
+      ...request,
+      cacheAnchorAt: 2_000,
+      cacheWriteTokens: 12,
+      cacheWriteTtl: '1h',
     });
     expect(h.debug).not.toHaveBeenCalled();
     h.service.dispose();
@@ -359,17 +415,26 @@ describe('IdleCompactionService', () => {
     const h = harness(undefined, owner);
     h.service.sessionBound('s', 'run');
     h.service.turnEnded('s', 'proxy', {
-      ...request, cacheAnchorAt: 1_000, cacheWriteTokens: 2, cacheWriteTtl: '1h',
+      ...request,
+      cacheAnchorAt: 1_000,
+      cacheWriteTokens: 2,
+      cacheWriteTtl: '1h',
     });
     expect(owner.snapshot('s')?.cache).toBeUndefined();
     h.service.sessionBound('s', 'run', true);
     h.service.turnEnded('s', 'native', {
-      ...request, cacheAnchorAt: 2_000, cacheWriteTokens: 2, cacheWriteTtl: '1h',
+      ...request,
+      cacheAnchorAt: 2_000,
+      cacheWriteTokens: 2,
+      cacheWriteTtl: '1h',
     });
     expect(owner.snapshot('s')?.cache?.lastRequestAt).toBe(2_000);
     owner.startNew('s');
     h.service.turnEnded('s', 'stale', {
-      ...request, cacheAnchorAt: 3_000, cacheWriteTokens: 2, cacheWriteTtl: '1h',
+      ...request,
+      cacheAnchorAt: 3_000,
+      cacheWriteTokens: 2,
+      cacheWriteTtl: '1h',
     });
     expect(owner.snapshot('s')?.cache).toBeUndefined();
     h.service.sessionReleased('s');
@@ -704,7 +769,10 @@ describe('IdleCompactionService', () => {
     h.failSecondSettingsRead();
     h.advance(DUE);
     await settle();
-    expect(h.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ reason: 'lookup-failed' }));
+    expect(h.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: 'lookup-failed' }),
+    );
     h.service.turnEnded('s', 'later', { ...request, anchorAt: DUE });
     h.service.turnContext('s', 'later', 250_000);
     h.advance(DUE * 2);
@@ -750,6 +818,22 @@ describe('IdleCompactionService', () => {
     expect(enqueued).not.toHaveBeenCalled();
     expect(h.coordinator.getIdleClaim('s')).toBeUndefined();
     expect(h.service.boundaryNoticeFor('s')).toBeUndefined();
+    h.service.dispose();
+    h.coordinator.dispose();
+  });
+
+  it('skips firing above threshold for a bot-marked session', async () => {
+    const h = harness();
+    h.service.sessionBound('s', 'run', true, true);
+    h.service.turnEnded('s', 'turn', request);
+    h.service.turnContext('s', 'turn', 250_000);
+    h.advance(DUE);
+    await settle();
+    expect(h.sender.sendIdleCompact).not.toHaveBeenCalled();
+    expect(h.info).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ sessionId: 's', reason: 'not-actable' }),
+    );
     h.service.dispose();
     h.coordinator.dispose();
   });

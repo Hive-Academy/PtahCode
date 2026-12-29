@@ -162,6 +162,7 @@ jobs:
           node --test scripts/jest-cache.test.mjs
           node --test scripts/perf/clean-stale-nx.test.mjs
           node --test scripts/seo/check-site.test.mjs
+          node --test tools/ci/rerun-unacquired.test.mjs
 
       # ptah-docs builds in the `docs-build` job: inside this multi-task run
       # it took 14-21 min, against 13 s on its own.

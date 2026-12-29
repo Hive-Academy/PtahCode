@@ -35,7 +35,11 @@ import {
   createMockSentryService,
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
-import { BotSessionOwnershipGuard } from '../bots/bot-session-ownership.guard';
+import { container as rootContainer, type InjectionToken } from 'tsyringe';
+import {
+  BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
+  BotSessionOwnershipGuard,
+} from '../bots/bot-session-ownership.guard';
 import type { TurnChangeSetStore } from '../chat/change-set/turn-change-set.store';
 import type { ChatSessionService } from '../chat/session/chat-session.service';
 import type { SessionMcpStatusRegistry } from '../chat/session/session-mcp-status.registry';
@@ -226,6 +230,36 @@ function buildSuite(options?: {
 }
 
 describe('SessionRpcHandlers — bot ownership guard', () => {
+  it('fails resolution when the composition has no ownership guard', () => {
+    const c = rootContainer.createChildContainer();
+    const params = (Reflect.getOwnMetadata(
+      'injectionTokens',
+      SessionRpcHandlers,
+    ) ?? {}) as Record<string, { token: InjectionToken }>;
+    for (const { token } of Object.values(params)) {
+      if (token === BOT_SESSION_OWNERSHIP_GUARD_TOKEN) continue;
+      c.register(token, { useValue: {} });
+    }
+    const types = (Reflect.getMetadata(
+      'design:paramtypes',
+      SessionRpcHandlers,
+    ) ?? []) as unknown[];
+    types.forEach((type, index) => {
+      if (!(String(index) in params) && typeof type === 'function') {
+        c.register(type as InjectionToken, { useValue: {} });
+      }
+    });
+
+    expect(() => c.resolve(SessionRpcHandlers)).toThrow(
+      /PtahBotSessionOwnershipGuard/,
+    );
+
+    c.register(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, {
+      useValue: { assertNotBotOwned: jest.fn() },
+    });
+    expect(c.resolve(SessionRpcHandlers)).toBeInstanceOf(SessionRpcHandlers);
+  });
+
   it('refuses session:delete, session:forkSession, and session:rewindFiles for bot-owned sessions with BOT_SESSION_OWNED', async () => {
     const h = buildSuite();
 

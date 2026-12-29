@@ -1882,29 +1882,29 @@ export function buildHarnessSearchSkillsTool(): MCPToolDefinition {
 
 /**
  * Build the ptah_harness_create_skill tool definition
- * Author a new plugin skill on disk (harness-builder tool)
+ * Propose a new plugin skill draft for user review (harness-builder tool)
  */
 export function buildHarnessCreateSkillTool(): MCPToolDefinition {
   return {
     name: 'ptah_harness_create_skill',
     description:
-      'Harness-builder tool: author a new plugin skill on disk. Writes a SKILL.md with YAML ' +
-      'frontmatter and the provided markdown content, then returns the skill ID, file path, ' +
-      'plugin ID and scope. Use this to persist a reusable skill while building a harness.\n\n' +
-      'SCOPE — choose deliberately, because it decides where the skill loads:\n' +
-      '- scope:"workspace" (the DEFAULT) writes {workspace}/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
+      'Harness-builder tool: propose a new plugin skill as a draft for user review. ' +
+      'Saves a pending draft (does NOT write SKILL.md or make the skill loadable yet) ' +
+      'and returns { status: "pending-review", draftId, skillId, scope, destination, message }. ' +
+      'The skill becomes active only after the user accepts it in Ptah Skills. Do not wait, ' +
+      'do not retry, and do not write the skill file yourself.\n\n' +
+      'SCOPE — choose deliberately, because it decides where the skill loads once accepted:\n' +
+      '- scope:"workspace" (the DEFAULT) targets {workspace}/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
       'and loads in THIS project only. It sits beside .ptah/specs, so it can be committed and ' +
       'travels with the repository to the whole team. It requires an open workspace folder and ' +
       'fails clearly without one.\n' +
-      '- scope:"user" writes ~/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
+      '- scope:"user" targets ~/.ptah/plugins/ptah-harness-{name}/skills/{name}/SKILL.md ' +
       'and loads in EVERY workspace on this machine. Pass it explicitly, and only for a skill ' +
       'that is useful in every project.\n' +
       'The two scopes share one plugin ID, so the same name cannot be used in both — the call is ' +
       'refused rather than letting the workspace copy silently shadow the global one.\n\n' +
-      'AVAILABILITY — harness-authored (ptah-harness-*) plugins are active on discovery and need no ' +
-      'separate enable step, so the skill is normally invocable from the next turn of this session ' +
-      'onward; copies reach the other CLI harness directories at the next harness reconcile. Call ' +
-      'ptah_harness_search_skills to confirm rather than assuming either way.',
+      'AVAILABILITY — once the user accepts the draft in Ptah Skills, it is written and projected ' +
+      'to native skill directories. Until then, no session can load it.',
     inputSchema: {
       type: 'object',
       properties: {

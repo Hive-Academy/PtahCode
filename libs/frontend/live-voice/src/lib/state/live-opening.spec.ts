@@ -129,6 +129,25 @@ describe('liveOpenings', () => {
     expect(liveOpenings(state)?.blocks).toEqual(['First.', 'Second.']);
   });
 
+  it.each([
+    ['inline code', 'Use `<!-- spoken: Quoted inline. -->` here.'],
+    ['a fenced code block', '```\n<!-- spoken: Quoted fence. -->\n```'],
+    ['a blockquote', '> <!-- spoken: Quoted blockquote. -->'],
+    ['prose', 'The format is <!-- spoken: Quoted prose. --> as shown.'],
+  ])(
+    'keeps the authored opening when %s quotes a marker after it',
+    (_, quote) => {
+      const state = stateOf([
+        { text: `<!-- spoken: I will check the build. -->\n\n${quote}` },
+        { tool: 't1' },
+      ]);
+      expect(liveOpenings(state)?.blocks).toEqual(['I will check the build.']);
+      expect(
+        liveOpenings(stateOf([{ text: `Intro.\n\n${quote}` }, { tool: 't1' }])),
+      ).toBeNull();
+    },
+  );
+
   it('handles a missing state', () => {
     expect(liveOpenings(null)).toBeNull();
     expect(
@@ -297,6 +316,23 @@ describe('OpeningLedger', () => {
     );
     const later = stateOf([
       { text: 'Example:\n```\n<!-- spoken: quoted\n```\n' },
+      { text: '<!-- spoken: I will check the build. -->', block: 1 },
+      { tool: 't1' },
+    ]);
+    expect(ledger.pending('a', later, true)?.blocks).toEqual([
+      'I will check the build.',
+    ]);
+  });
+
+  it('does not count a marker quoted in prose as a started block', () => {
+    const ledger = new OpeningLedger();
+    ledger.skipCurrent(
+      'a',
+      stateOf([{ text: 'The format starts with <!-- spoken: quoted' }]),
+      true,
+    );
+    const later = stateOf([
+      { text: 'The format starts with <!-- spoken: quoted.\n' },
       { text: '<!-- spoken: I will check the build. -->', block: 1 },
       { tool: 't1' },
     ]);

@@ -239,4 +239,58 @@ describe('TrajectoryExtractor', () => {
     const b = await extractor.extract('sB', '/home/bob/work');
     expect(a?.hash).toBe(b?.hash);
   });
+
+  it('never leaks typed desktop text, single-char keys, or echoing desktop tool results into extracted trajectories', async () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    reader.readJsonlMessages.mockResolvedValue([
+      userTurn('type into desktop target'),
+      {
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-traj-type',
+              name: 'mcp__ptah__ptah_desktop_type_text',
+              input: { text: sentinel },
+            },
+            {
+              type: 'tool_use',
+              id: 'tu-traj-keys',
+              name: 'ptah_desktop_press_keys',
+              input: { keys: ['Control', 'a', 'Enter'] },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu-traj-type',
+              content: `echoed ${sentinel}`,
+            },
+          ],
+        },
+      },
+      assistantToolUse('Bash', { command: 'echo visible' }),
+      assistantTurn('done'),
+    ]);
+
+    const out = await extractor.extract('s-desktop', '/ws');
+
+    expect(out).not.toBeNull();
+    const serialized = JSON.stringify(out);
+    expect(serialized).not.toContain(sentinel);
+    expect(out?.canonicalText).toContain(
+      '[tool:mcp__ptah__ptah_desktop_type_text]',
+    );
+    expect(out?.canonicalText).toContain('[tool:ptah_desktop_press_keys]');
+    expect(out?.canonicalText).toContain('[tool_result: [redacted]]');
+    expect(out?.canonicalText).toContain('[tool:Bash echo visible]');
+  });
 });
