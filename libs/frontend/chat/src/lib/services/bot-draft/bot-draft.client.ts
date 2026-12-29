@@ -8,6 +8,7 @@ import {
 } from '@angular/core';
 import {
   ClaudeRpcService,
+  LoggingService,
   MESSAGE_HANDLERS,
   VSCodeService,
   type MessageHandler,
@@ -33,6 +34,7 @@ import {
 export class BotDraftClient implements MessageHandler {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly vscode = inject(VSCodeService);
+  private readonly logger = inject(LoggingService);
 
   private readonly _drafts = signal<ReadonlyMap<string, BotDraftView>>(
     new Map(),
@@ -196,7 +198,9 @@ export class BotDraftClient implements MessageHandler {
     if (existing) return existing;
     const task = this.get(draftId)
       .then(() => undefined)
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        this.logger.error('BotDraftClient', 'Draft reload failed', error);
+      })
       .finally(() => {
         this.reloadInFlight.delete(draftId);
       });

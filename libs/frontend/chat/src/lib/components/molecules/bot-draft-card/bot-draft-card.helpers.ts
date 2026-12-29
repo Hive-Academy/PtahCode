@@ -161,6 +161,7 @@ export function parseBotDraftToolResult(
     try {
       parsed = JSON.parse(text);
     } catch {
+      // degradation-audit: reported - an unreadable result is shown on the card as a tool failure.
       return null;
     }
   }
