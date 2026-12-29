@@ -748,8 +748,11 @@ export class SessionRpcHandlers {
         );
         throw new Error('workspace-not-authorized');
       }
-      const workspaceSessions =
-        await this.metadataStore.getForWorkspace(workspacePath);
+      // Bot conversations open from the bots page, and ordinary chat refuses
+      // them, so the list leaves them out before it counts and pages.
+      const workspaceSessions = (
+        await this.metadataStore.getForWorkspace(workspacePath)
+      ).filter((s) => s.botId === undefined && s.sessionKind !== 'bot');
       const sinceSessions =
         since === undefined
           ? workspaceSessions

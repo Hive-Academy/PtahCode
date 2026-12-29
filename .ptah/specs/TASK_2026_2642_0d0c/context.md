@@ -272,7 +272,15 @@ existing chat patterns". The mandatory Electron visual check (both themes) appli
 - CI at that head failed in one place: the reviewed write-site audit counted a third `Map.set` in
   `alignSessionRunsToTurns` (the client message id index, local to the call, never a permission key).
   The reviewed count is 3 and the spec names all three writes.
-- Open for a decision, not changed here: (a) a bot-store fault refuses `chat:resume` and `chat:continue`
-  of a stored session that has no `sessionKind` marker (created before bot support), because ownership
-  cannot be proven; (b) bot sessions appear in the ordinary session list and are refused on open
-  (`BOT_SESSION_OWNED`). Both are recorded follow-ups.
+- (b) fixed: `session:list` leaves bot sessions out (`botId` set or `sessionKind: 'bot'`) before it counts and
+  pages, so `total`, `hasMore` and offsets stay correct. The bots page does not use `session:list`: it
+  reads bot conversations through the `bots:*` RPCs. A test covers both marker forms and two pages.
+- (a) kept fail-closed, no change: a bot-store fault still refuses ordinary-chat RPCs for a stored session
+  whose record has no `sessionKind`. No version on main can create a bot session (main has no bot start
+  and writes no bot provenance, and the metadata fields `botId` and `sessionKind` do not exist there), so
+  every unmarked record that exists at the first run of this version is a pre-bot ordinary session.
+  But this branch can still write an unmarked record for a bot transcript: the session importer
+  adopts a transcript that has no metadata record (for example after the metadata store was lost) with no
+  marker. Relaxing the guard would let such a session resume under a fault without its bot policy.
+  Option for a later change: stamp `sessionKind: 'ordinary'` on every unmarked record once, at the first
+  healthy start of this version, and mark records that the importer adopts.
