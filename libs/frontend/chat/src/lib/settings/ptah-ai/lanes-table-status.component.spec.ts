@@ -21,7 +21,7 @@ const READY: CliMatrixStatus = {
 };
 const NEEDS_KEY: CliMatrixStatus = {
   kind: 'needs-key',
-  label: 'Needs API key',
+  label: 'Needs key',
   tone: 'warning',
 };
 const NOT_INSTALLED: CliMatrixStatus = {
@@ -169,10 +169,10 @@ describe('LanesTableStatusComponent', () => {
     mount(instance({ status: NEEDS_KEY }));
     const status = q('[data-testid="cli-matrix-status"]');
     expect(status?.getAttribute('data-ink')).toBe('need');
-    expect(status?.getAttribute('title')).toBe('Needs API key');
+    expect(status?.getAttribute('title')).toBe('Needs key');
     expect(status?.className).toContain('text-base-content');
     expect(status?.querySelector('.ptah-status-text')?.textContent).toBe(
-      'Needs API key',
+      'Needs key',
     );
     const icon = status?.querySelector('ptah-lane-status-icon');
     expect(icon?.getAttribute('aria-hidden')).toBe('true');

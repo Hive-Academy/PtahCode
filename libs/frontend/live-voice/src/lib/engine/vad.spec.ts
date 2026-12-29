@@ -98,4 +98,116 @@ describe('EnergyVad', () => {
     expect(vad.processFrame(frame(0.1), 120)).toBeNull();
     expect(vad.processFrame(frame(0.1), 240)).toBe('start');
   });
+
+  it('emits pause when silence starts inside an utterance and resume only after onset confirms', () => {
+    const vad = new EnergyVad({ silenceHangoverMs: 1000 });
+    expect(vad.processFrame(frame(0.1), 0)).toBeNull();
+    expect(vad.consumePauseTransition()).toBeNull();
+    expect(vad.processFrame(frame(0.1), 120)).toBe('start');
+    expect(vad.consumePauseTransition()).toBeNull();
+
+    // Silence begins at 450 ms: pause fires once carrying 450 ms.
+    expect(vad.processFrame(frame(0), 450)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 450 });
+    expect(vad.isPaused).toBe(true);
+    expect(vad.pausedAt).toBe(450);
+
+    // Continued silence does not re-emit pause.
+    expect(vad.processFrame(frame(0), 600)).toBeNull();
+    expect(vad.consumePauseTransition()).toBeNull();
+
+    // Brief 20 ms click marks pause dirty without confirming resume, and emits a fresh pause when silence returns.
+    expect(vad.processFrame(frame(0.1), 650)).toBeNull();
+    expect(vad.consumePauseTransition()).toBeNull();
+    expect(vad.isOnsetPending).toBe(true);
+    expect(vad.isPauseDirty).toBe(true);
+    expect(vad.processFrame(frame(0), 670)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 670 });
+    expect(vad.isPaused).toBe(true);
+    expect(vad.pausedAt).toBe(670);
+    expect(vad.isPauseDirty).toBe(false);
+
+    // Sustained speech confirms resume after 120 ms onset.
+    expect(vad.processFrame(frame(0.1), 700)).toBeNull();
+    expect(vad.isOnsetPending).toBe(true);
+    expect(vad.consumePauseTransition()).toBeNull();
+    expect(vad.processFrame(frame(0.1), 820)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({
+      kind: 'resume',
+      atMs: 700,
+    });
+    expect(vad.isPaused).toBe(false);
+    expect(vad.isOnsetPending).toBe(false);
+
+    // Subsequent pause carries the new pause timestamp until hangover ends the utterance.
+    expect(vad.processFrame(frame(0), 1000)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({
+      kind: 'pause',
+      atMs: 1000,
+    });
+    expect(vad.processFrame(frame(0), 2000)).toBe('end');
+    expect(vad.consumePauseTransition()).toBeNull();
+    expect(vad.isPaused).toBe(false);
+  });
+
+  it('uses the playback onset rule for resume during playbackMode', () => {
+    const vad = new EnergyVad({ silenceHangoverMs: 1000 });
+    expect(vad.processFrame(frame(0.1), 0)).toBeNull();
+    expect(vad.processFrame(frame(0.1), 120)).toBe('start');
+    expect(vad.processFrame(frame(0), 400)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 400 });
+
+    expect(vad.processFrame(frame(0.1), 500, true)).toBeNull();
+    expect(vad.processFrame(frame(0.1), 620, true)).toBeNull();
+    expect(vad.consumePauseTransition()).toBeNull();
+    expect(vad.processFrame(frame(0.1), 800, true)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({
+      kind: 'resume',
+      atMs: 500,
+    });
+  });
+
+  it('marks pause dirty on a sub-onset burst and emits a fresh pause when silence returns', () => {
+    const vad = new EnergyVad({ silenceHangoverMs: 1000 });
+    expect(vad.processFrame(frame(0.1), 0)).toBeNull();
+    expect(vad.processFrame(frame(0.1), 120)).toBe('start');
+    expect(vad.processFrame(frame(0), 400)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 400 });
+    expect(vad.isPauseDirty).toBe(false);
+
+    // 100 ms burst (< 120 ms onset): no resume, pause becomes dirty.
+    expect(vad.processFrame(frame(0.1), 800)).toBeNull();
+    expect(vad.consumePauseTransition()).toBeNull();
+    expect(vad.isPauseDirty).toBe(true);
+    expect(vad.isOnsetPending).toBe(true);
+    expect(vad.processFrame(frame(0.1), 880)).toBeNull();
+    expect(vad.consumePauseTransition()).toBeNull();
+    expect(vad.isPauseDirty).toBe(true);
+
+    // Silence returns at 900 ms: emits a fresh pause at 900 ms and clears dirty.
+    expect(vad.processFrame(frame(0), 900)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 900 });
+    expect(vad.pausedAt).toBe(900);
+    expect(vad.isPauseDirty).toBe(false);
+    expect(vad.processFrame(frame(0), 1899)).toBeNull();
+    expect(vad.processFrame(frame(0), 1900)).toBe('end');
+  });
+
+  it('marks pause dirty on a sub-playback-onset burst (280 ms) and emits a fresh pause', () => {
+    const vad = new EnergyVad({ silenceHangoverMs: 1000 });
+    expect(vad.processFrame(frame(0.1), 0)).toBeNull();
+    expect(vad.processFrame(frame(0.1), 120)).toBe('start');
+    expect(vad.processFrame(frame(0), 400)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 400 });
+
+    // 280 ms burst in playback mode (< 300 ms playback onset)
+    expect(vad.processFrame(frame(0.1), 800, true)).toBeNull();
+    expect(vad.processFrame(frame(0.1), 1060, true)).toBeNull();
+    expect(vad.consumePauseTransition()).toBeNull();
+    expect(vad.isPauseDirty).toBe(true);
+
+    expect(vad.processFrame(frame(0), 1080, true)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 1080 });
+    expect(vad.isPauseDirty).toBe(false);
+  });
 });

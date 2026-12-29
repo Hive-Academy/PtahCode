@@ -1,0 +1,9 @@
+# Decisions
+
+| # | Decision | Evidence |
+| - | -------- | -------- |
+| 1 | Remove the `none`, `unreadable`, `not-active` and `active-unsaved` rows. All four are unreachable from every surface and forbidden on the native ones. | The only production caller passing `keyState` is the drawer (`connection-detail-drawer.component.ts:255-264`); it passes `unreadable`/`stored`/`none` only for native API ids, and `subtitle` returns `nativeDrawerSubtitle(native, ...)` first (`:320-324`) for every such id (`:276-296`). `not-active`/`active-unsaved` have no producer at all. Matrix D1 / M-03, M-04, M-09, M-10 forbid the copy; code review F-4 and completion report section 4 name exactly these four. |
+| 2 | Keep `stored: 'Key saved on this machine'`. | It is the approved D1 M-01 wording (`task-description.md:506,511`), not one of the four forbidden strings the issue names, and it is shared by both API ids. The issue scopes the removal to the four forbidden fallbacks. |
+| 3 | Collapse `CODEX_API_KEY_SUBTITLES` into `API_KEY_SUBTITLES`. | After removal the Codex table only spread the shared one, so it added nothing; dead indirection. |
+| 4 | Keep `CredentialKeyState` at five members. | The issue says to keep the exported API stable. Callers still describe `unreadable`/`none` as facts (the drawer passes them), even though the state matrix owns their copy; narrowing the type would break those callers for no copy change. |
+| 5 | Do not touch `cardSubtitle: 'API key · pay-as-you-go'` (`:78`, `:100`). | F-4 also lists it, but issue #1815 is scoped to the four key-state strings and the card subtitle is the billing modality line, still rendered as the card subtitle on the API cards (`provider-connection-card.component.ts`). Removing it would change a reachable surface, so it stays out of this follow-up. |

@@ -62,6 +62,8 @@ import { ParentActivationHostAdapter } from './parent-activation-host.adapter';
 
 const sessionId = 'b572d211-51fb-4569-bcac-bec17c12cbb8' as SessionId;
 const tabId = 'parent-tab';
+const otherTab = 'other-tab';
+const otherSession = 'dddddddd-2222-4333-8444-555555555555' as SessionId;
 const deliveryId = 'lane-delivery:fixed-parent-completion';
 const body = 'The CLI lane finished.';
 
@@ -312,6 +314,8 @@ function harness(options?: {
           logger,
           metadataStore,
           chatSession: service,
+          // An ordinary session: the required ownership guard admits it.
+          botOwnershipGuard: { assertNotBotOwned: async () => undefined },
           authorizeSessionAccess: async () => ({ workspaceId: '/work' }),
           beginMessagingPurge: async () => {
             expect(followUpQueue.stopGeneration(sessionId)).toBeGreaterThan(0);
@@ -335,6 +339,8 @@ function harness(options?: {
         parentSessionId: sessionId,
         deliveryId,
       }),
+    noteTabClosed: (tab: string, session: SessionId) =>
+      service.noteTabClosed({ tabId: tab, sessionId: session }),
     async endInitial(error?: Error) {
       await turnComplete.promise;
       closeInitial.resolve(error);
@@ -647,6 +653,35 @@ describe('offline parent delivery activation', () => {
       detail: 'resume failed',
     });
   });
+
+  it('declines a parent delivery into a tab reported closed', async () => {
+    await h.endInitial();
+    await expect(h.noteTabClosed(tabId, sessionId)).resolves.toEqual({
+      success: true,
+    });
+
+    await expect(h.activate()).resolves.toEqual({
+      activated: false,
+      reason: 'stopped',
+    });
+    expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another tab for the same session', otherTab, sessionId],
+    ['another session on the closed tab', tabId, otherSession],
+  ] as const)(
+    'keeps recovery eligible when the close names %s',
+    async (_label, tab, session) => {
+      await h.endInitial();
+      await expect(h.noteTabClosed(tab, session)).resolves.toEqual({
+        success: true,
+      });
+
+      await expect(h.activate()).resolves.toEqual({ activated: true });
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('Major 1 (real autoResumeIfInactive): opening the same parent history during billing does not end the recovered parent query or block delivery', async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'ptah-parent-real-resume-'));

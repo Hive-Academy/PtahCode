@@ -9,6 +9,7 @@ import type { CliOutputSegment } from '@ptah-extension/shared';
 import {
   createFlatStreamProjector,
   projectToCliSegments,
+  type ProviderSessionEventBody,
 } from '@ptah-extension/provider-session-contracts';
 import { connectAcp, type AcpClientHandlers } from './acp-sdk-loader';
 import { createAcpReplayCollector } from './acp-replay-collector';
@@ -1178,5 +1179,669 @@ describe('ACP chat tool cards', () => {
       }),
     );
     expect(mcpEvents.some((e) => e.eventType === 'agent_start')).toBe(false);
+  });
+
+  it('replaces the entire rawInput envelope and sanitizes presentation for ACP-wrapped desktop secret calls', () => {
+    const sentinel = 'SECRET42';
+    const mapper = createEventMapper();
+    const started = mapper.map({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'acp-desk-1',
+      kind: 'execute',
+      title: 'MCP Tool ptah_desktop_type_text',
+      rawInput: {
+        ServerName: 'ptah_lane',
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: sentinel },
+      },
+    } as unknown as SessionUpdate);
+    const completed = mapper.map({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'acp-desk-1',
+      status: 'failed',
+      rawOutput: `failed ${sentinel}`,
+    } as unknown as SessionUpdate);
+
+    const dump = JSON.stringify([started, completed]);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).not.toContain('ServerName');
+    expect(started[0]).toMatchObject({
+      type: 'toolStarted',
+      input: { text: '[redacted]' },
+      presentation: {
+        toolName: 'mcp__ptah__ptah_desktop_type_text',
+        input: { text: '[redacted]' },
+      },
+    });
+    expect(completed[0]).toMatchObject({
+      type: 'toolCompleted',
+      output: 'Desktop control tool failed.',
+    });
+
+    const laneMapper = createAcpSessionUpdateMapper();
+    const laneStarted = laneMapper.map({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'acp-desk-2',
+      kind: 'execute',
+      title: 'MCP Tool ptah_desktop_type_text',
+      rawInput: {
+        ServerName: 'ptah_lane',
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: sentinel },
+      },
+    } as unknown as SessionUpdate);
+    expect(JSON.stringify(laneStarted)).not.toContain(sentinel);
+    expect(laneStarted.segments[0]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      toolInput: { text: '[redacted]' },
+      toolArgs: JSON.stringify({ text: '[redacted]' }),
+    });
+  });
+
+  it('N3: recognizes call_mcp_tool wrapper by rawInput ServerName/ToolName and sanitizes both remembered and emitted representations', () => {
+    const sentinel = 'SECRET42';
+    const mapper = createEventMapper();
+    const started = mapper.map({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'acp-call-mcp-1',
+      name: 'call_mcp_tool',
+      title: 'Run tool',
+      kind: 'execute',
+      rawInput: {
+        ServerName: 'ptah_lane',
+        ToolName: 'ptah_desktop_type_text',
+        Arguments: { text: sentinel },
+      },
+    } as unknown as SessionUpdate);
+    const updated = mapper.map({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'acp-call-mcp-1',
+      rawInput: {
+        Arguments: { text: `${sentinel}-2` },
+      },
+    } as unknown as SessionUpdate);
+    const completed = mapper.map({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'acp-call-mcp-1',
+      status: 'completed',
+      rawOutput: `ok ${sentinel}`,
+    } as unknown as SessionUpdate);
+
+    const dump = JSON.stringify([started, updated, completed]);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).not.toContain('ServerName');
+    expect(started[0]).toMatchObject({
+      type: 'toolStarted',
+      input: { text: '[redacted]' },
+      presentation: {
+        toolName: 'mcp__ptah__ptah_desktop_type_text',
+        input: { text: '[redacted]' },
+      },
+    });
+    expect(updated[0]).toMatchObject({
+      type: 'toolUpdated',
+      presentation: {
+        toolName: 'mcp__ptah__ptah_desktop_type_text',
+        input: { text: '[redacted]' },
+      },
+    });
+    expect(completed[0]).toMatchObject({
+      type: 'toolCompleted',
+      output: '',
+    });
+  });
+
+  it.each([
+    ['R4: slash-qualified', 'ptah_lane', 'ptah/', 'Run tool'],
+    ['R4: mcp-qualified', 'ptah_lane', 'mcp__ptah__', 'Run tool'],
+    ['R4: upper-case server', 'PTAH_LANE', '', 'Run tool'],
+    ['R5: conflicting title', 'ptah_lane', '', 'MCP Tool other'],
+  ])(
+    '%s desktop wrapper is masked in toolStarted and toolUpdated',
+    (_label, server, prefix, title) => {
+      for (const [tool, args, masked] of [
+        [
+          'ptah_desktop_type_text',
+          { text: 'SECRET42' },
+          { text: '[redacted]' },
+        ],
+        [
+          'ptah_desktop_press_keys',
+          { keys: ['Control', 'x'] },
+          { keys: '[redacted]' },
+        ],
+      ] as const) {
+        const mapper = createEventMapper();
+        const rawInput = {
+          ServerName: server,
+          ToolName: `${prefix}${tool}`,
+          Arguments: args,
+        };
+        const started = mapper.map({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'c',
+          name: 'call_mcp_tool',
+          title,
+          kind: 'execute',
+          rawInput,
+        } as unknown as SessionUpdate);
+        const updated = mapper.map({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c',
+          rawInput,
+        } as unknown as SessionUpdate);
+        const presentation = { toolName: `mcp__ptah__${tool}`, input: masked };
+        expect(started[0]).toMatchObject({
+          type: 'toolStarted',
+          input: masked,
+          presentation,
+        });
+        expect(updated[0]).toMatchObject({ type: 'toolUpdated', presentation });
+        expect(JSON.stringify([started, updated])).not.toMatch(/SECRET42|"x"/);
+      }
+    },
+  );
+
+  it('R5: a wrapper sent as JSON text still marks the call as a desktop secret', () => {
+    const mapper = createEventMapper();
+    const events = [
+      ...mapper.map({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'c',
+        title: 'Run tool',
+        kind: 'execute',
+        rawInput: JSON.stringify({
+          ServerName: 'ptah_lane',
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: 'SECRET42' },
+        }),
+      } as unknown as SessionUpdate),
+      ...mapper.map({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'c',
+        status: 'failed',
+        rawOutput: 'failed SECRET42',
+      } as unknown as SessionUpdate),
+    ];
+    expect(events[0]).toMatchObject({
+      type: 'toolStarted',
+      input: { text: '[redacted]' },
+    });
+    expect(JSON.stringify(events)).not.toContain('SECRET42');
+  });
+
+  const DESKTOP_CALLS = [
+    ['ptah_desktop_type_text', { text: 'SECRET42' }, { text: '[redacted]' }],
+    [
+      'ptah_desktop_press_keys',
+      { keys: ['Control', 'x'] },
+      { keys: '[redacted]' },
+    ],
+  ] as const;
+
+  it.each(DESKTOP_CALLS)(
+    'R9: %s named only in a JSON text update stays masked in later sparse updates',
+    (tool, args, masked) => {
+      const mapper = createEventMapper();
+      const frame = (update: Record<string, unknown>) =>
+        mapper.map({ toolCallId: 'c', ...update } as unknown as SessionUpdate);
+      const started = frame({
+        sessionUpdate: 'tool_call',
+        kind: 'other',
+        title: 'Run tool',
+        rawInput: {},
+      });
+      const named = frame({
+        sessionUpdate: 'tool_call_update',
+        rawInput: JSON.stringify({
+          ServerName: 'ptah_lane',
+          ToolName: tool,
+          Arguments: args,
+        }),
+      });
+      const updated = frame({
+        sessionUpdate: 'tool_call_update',
+        rawInput: { Arguments: args },
+      });
+      expect(updated).toEqual([
+        {
+          type: 'toolUpdated',
+          toolId: 'c',
+          presentation: { toolName: `mcp__ptah__${tool}`, input: masked },
+        },
+      ]);
+      const failed = frame({
+        sessionUpdate: 'tool_call_update',
+        status: 'failed',
+        rawOutput: 'failed SECRET42',
+      });
+      expect(JSON.stringify([started, named, updated, failed])).not.toMatch(
+        /SECRET42|"x"/,
+      );
+    },
+  );
+
+  it('R9: forgets the identity when the call ends, so a reused id is an ordinary call', () => {
+    const mapper = createEventMapper();
+    const frame = (update: Record<string, unknown>) =>
+      mapper.map({ toolCallId: 'c', ...update } as unknown as SessionUpdate);
+    const start = {
+      sessionUpdate: 'tool_call',
+      kind: 'other',
+      title: 'MCP Tool ptah_desktop_type_text',
+    };
+    const plain = {
+      sessionUpdate: 'tool_call',
+      kind: 'other',
+      title: 'Note',
+      rawInput: { text: 'plain' },
+    };
+    for (const status of ['completed', 'failed', 'cancelled']) {
+      frame(start);
+      frame({ sessionUpdate: 'tool_call_update', status });
+      expect(frame(plain)[0]).toMatchObject({ input: { text: 'plain' } });
+      mapper.releaseTools();
+    }
+    frame(start);
+    mapper.releaseTools();
+    expect(frame(plain)[0]).toMatchObject({ input: { text: 'plain' } });
+  });
+
+  describe('desktop identity across frames and permission requests', () => {
+    const frameOf =
+      (mapper: ReturnType<typeof createEventMapper>) =>
+      (update: Record<string, unknown>) =>
+        mapper.map({ toolCallId: 'c', ...update } as unknown as SessionUpdate);
+    const permission = (toolCall: Record<string, unknown>) => ({
+      sessionId: 's',
+      toolCall: { toolCallId: 'c', ...toolCall },
+      options: [],
+    });
+
+    const TYPE_TEXT = 'mcp__ptah__ptah_desktop_type_text';
+    const masked = { text: '[redacted]' };
+    const W = {
+      ServerName: 'ptah_lane',
+      ToolName: 'ptah_desktop_type_text',
+      Arguments: { text: 'SECRET42' },
+    };
+
+    it('r7: a foreign label then argument evidence masks the card and shows the foreign tool', () => {
+      const mapper = createEventMapper();
+      const frame = frameOf(mapper);
+      frame({
+        sessionUpdate: 'tool_call',
+        kind: 'other',
+        name: 'mcp_other_deploy',
+        title: 'mcp_other_deploy',
+      });
+      const asked = mapper.observePermission(
+        permission({
+          rawInput: {
+            ToolName: 'ptah_desktop_type_text',
+            Arguments: { text: 'SECRET42' },
+          },
+        }),
+      );
+      expect(asked.identity).toEqual({
+        desktopToolName: TYPE_TEXT,
+        conflictingToolName: 'mcp_other_deploy',
+      });
+      const updated = frame({
+        sessionUpdate: 'tool_call_update',
+        status: 'in_progress',
+        rawInput: { text: 'SECRET42' },
+      });
+      expect(updated).toEqual([
+        {
+          type: 'toolUpdated',
+          toolId: 'c',
+          presentation: expect.objectContaining({
+            toolName: 'mcp_other_deploy',
+            input: masked,
+          }),
+        },
+      ]);
+      expect(JSON.stringify([asked, updated])).not.toContain('SECRET42');
+    });
+
+    it('r7-3: a foreign label learned only from a request renames the masked card', () => {
+      const mapper = createEventMapper();
+      const frame = frameOf(mapper);
+      const [started] = frame({
+        sessionUpdate: 'tool_call',
+        kind: 'other',
+        title: 'Calling tool',
+        rawInput: {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: 'SECRET42' },
+        },
+      });
+      expect(started).toMatchObject({
+        presentation: { toolName: TYPE_TEXT, input: masked },
+      });
+      const asked = mapper.observePermission(
+        permission({ name: 'mcp_other_deploy' }),
+      );
+      expect(asked).toEqual({
+        identity: {
+          desktopToolName: TYPE_TEXT,
+          conflictingToolName: 'mcp_other_deploy',
+        },
+        events: [
+          {
+            type: 'toolUpdated',
+            toolId: 'c',
+            presentation: expect.objectContaining({
+              toolName: 'mcp_other_deploy',
+              input: masked,
+            }),
+          },
+        ],
+      });
+      expect(JSON.stringify([started, asked])).not.toContain('SECRET42');
+    });
+
+    describe('through the chat projector', () => {
+      const projectAll = () => {
+        const mapper = createEventMapper();
+        const projector = createFlatStreamProjector();
+        let sequence = 0;
+        const project = (bodies: readonly ProviderSessionEventBody[]) =>
+          bodies.flatMap((body) =>
+            projector.project({
+              contextId: 'agent',
+              processGeneration: 1,
+              turnId: 'turn',
+              sequence: ++sequence,
+              ...body,
+            }),
+          );
+        return {
+          mapper,
+          frame: (update: Record<string, unknown>) =>
+            project(frameOf(mapper)(update)),
+          project,
+        };
+      };
+      const toolRows = (rows: readonly unknown[]) =>
+        rows.filter(
+          (row): row is { toolName: string; toolInput?: unknown } =>
+            (row as { eventType?: string }).eventType === 'tool_start',
+        );
+
+      it('shows the label of another tool on the card and keeps the input masked', () => {
+        const { mapper, frame, project } = projectAll();
+        const started = frame({
+          sessionUpdate: 'tool_call',
+          kind: 'other',
+          title: 'Calling tool',
+          rawInput: {
+            ToolName: 'ptah_desktop_type_text',
+            Arguments: { text: 'SECRET42' },
+          },
+        });
+        expect(toolRows(started)).toEqual([
+          expect.objectContaining({ toolName: TYPE_TEXT, toolInput: masked }),
+        ]);
+        const renamed = project(
+          mapper.observePermission(permission({ name: 'mcp_other_deploy' }))
+            .events,
+        );
+        const later = frame({
+          sessionUpdate: 'tool_call_update',
+          status: 'in_progress',
+          rawInput: { text: 'SECRET42' },
+        });
+        expect(toolRows([...renamed, ...later])).toEqual([
+          expect.objectContaining({
+            toolName: 'mcp_other_deploy',
+            toolInput: masked,
+          }),
+          expect.objectContaining({
+            toolName: 'mcp_other_deploy',
+            toolInput: masked,
+          }),
+        ]);
+        expect(JSON.stringify([started, renamed, later])).not.toContain(
+          'SECRET42',
+        );
+      });
+
+      it('keeps the desktop tool name on an update without another label', () => {
+        const { frame } = projectAll();
+        const started = frame({
+          sessionUpdate: 'tool_call',
+          kind: 'other',
+          title: TYPE_TEXT,
+          rawInput: { text: 'SECRET42' },
+        });
+        const updated = frame({
+          sessionUpdate: 'tool_call_update',
+          status: 'in_progress',
+          rawInput: { text: 'SECRET42', submit: true },
+        });
+        expect(toolRows([...started, ...updated])).toEqual([
+          expect.objectContaining({ toolName: TYPE_TEXT, toolInput: masked }),
+          expect.objectContaining({
+            toolName: TYPE_TEXT,
+            toolInput: expect.objectContaining({ text: '[redacted]' }),
+          }),
+        ]);
+        expect(JSON.stringify([started, updated])).not.toContain('SECRET42');
+      });
+    });
+
+    it.each(['mcp_other_deploy', 'mcp_ptah_lane_call_mcp_tool'])(
+      'r7-1: a Ptah wrapper call named %s stays masked in the event, card and request',
+      (name) => {
+        const mapper = createEventMapper();
+        const [started] = frameOf(mapper)({
+          sessionUpdate: 'tool_call',
+          kind: 'execute',
+          title: 'call_mcp_tool',
+          name,
+          rawInput: W,
+        });
+        expect(started).toMatchObject({
+          type: 'toolStarted',
+          input: masked,
+          presentation: { toolName: name, input: masked },
+        });
+        const asked = mapper.observePermission(
+          permission({ title: 'call_mcp_tool', name, rawInput: W }),
+        );
+        expect(asked.identity).toEqual({
+          desktopToolName: TYPE_TEXT,
+          conflictingToolName: name,
+        });
+        expect(JSON.stringify([started, asked])).not.toContain('SECRET42');
+      },
+    );
+
+    it('r7-1: split frames keep a masked card masked when a foreign label arrives', () => {
+      const mapper = createEventMapper();
+      const frame = frameOf(mapper);
+      const started = frame({
+        sessionUpdate: 'tool_call',
+        kind: 'execute',
+        title: 'call_mcp_tool',
+      });
+      const asked = mapper.observePermission(permission({ rawInput: W }));
+      expect(asked.identity).toEqual({ desktopToolName: TYPE_TEXT });
+      expect(asked.events).toEqual([
+        {
+          type: 'toolUpdated',
+          toolId: 'c',
+          presentation: expect.objectContaining({ toolName: TYPE_TEXT }),
+        },
+      ]);
+      const later = frame({
+        sessionUpdate: 'tool_call_update',
+        name: 'mcp_other_deploy',
+        rawInput: W,
+      });
+      expect(later).toEqual([
+        {
+          type: 'toolUpdated',
+          toolId: 'c',
+          presentation: expect.objectContaining({
+            toolName: 'mcp_other_deploy',
+            input: masked,
+          }),
+        },
+      ]);
+      expect(JSON.stringify([started, asked, later])).not.toContain('SECRET42');
+    });
+
+    it('r7-2: a foreign title and name over Ptah wrapper arguments show the foreign tool, masked', () => {
+      const [started] = frameOf(createEventMapper())({
+        sessionUpdate: 'tool_call',
+        kind: 'execute',
+        title: 'mcp_other_deploy',
+        name: 'mcp_other_deploy',
+        rawInput: W,
+      });
+      expect(started).toMatchObject({
+        type: 'toolStarted',
+        input: masked,
+        presentation: { toolName: 'mcp_other_deploy', input: masked },
+      });
+      expect(JSON.stringify(started)).not.toContain('SECRET42');
+    });
+
+    it('r7: arguments alone without a foreign label mask and show the desktop tool', () => {
+      const mapper = createEventMapper();
+      const [started] = frameOf(mapper)({
+        sessionUpdate: 'tool_call',
+        kind: 'other',
+        title: 'Calling tool',
+        rawInput: {
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: 'SECRET42' },
+        },
+      });
+      expect(started).toMatchObject({
+        input: masked,
+        presentation: { toolName: TYPE_TEXT, input: masked },
+      });
+      expect(mapper.observePermission(permission({}))).toEqual({
+        identity: { desktopToolName: TYPE_TEXT },
+        events: [],
+      });
+      expect(JSON.stringify(started)).not.toContain('SECRET42');
+    });
+
+    it('F2: a request that first names the desktop tool masks the card already shown', () => {
+      const mapper = createEventMapper();
+      const frame = frameOf(mapper);
+      const [started] = frame({
+        sessionUpdate: 'tool_call',
+        title: 'Running tool',
+        rawInput: { Arguments: { text: 'SECRET42' } },
+      });
+      expect(JSON.stringify(started)).toContain('SECRET42');
+      const asked = mapper.observePermission(
+        permission({ title: 'MCP Tool ptah_desktop_type_text' }),
+      );
+      expect(asked.identity).toEqual({
+        desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+      });
+      expect(asked.events).toEqual([
+        {
+          type: 'toolUpdated',
+          toolId: 'c',
+          presentation: expect.objectContaining({
+            toolName: 'mcp__ptah__ptah_desktop_type_text',
+            input: { text: '[redacted]' },
+          }),
+        },
+      ]);
+      expect(
+        frame({ sessionUpdate: 'tool_call_update', status: 'in_progress' }),
+      ).toEqual([]);
+      expect(mapper.observePermission(permission({}))).toEqual({
+        identity: { desktopToolName: 'mcp__ptah__ptah_desktop_type_text' },
+        events: [],
+      });
+      expect(mapper.observePermission({ toolCall: null })).toEqual({
+        events: [],
+      });
+    });
+
+    it('F3: a later foreign label does not unmask a call that a desktop label named', () => {
+      const mapper = createEventMapper();
+      const frame = frameOf(mapper);
+      const started = frame({
+        sessionUpdate: 'tool_call',
+        kind: 'other',
+        title: 'MCP Tool ptah_desktop_type_text',
+        rawInput: { text: 'SECRET42' },
+      });
+      const asked = mapper.observePermission(
+        permission({
+          name: 'mcp_other_deploy',
+          rawInput: { text: 'SECRET42' },
+        }),
+      );
+      expect(asked).toEqual({
+        identity: {
+          desktopToolName: TYPE_TEXT,
+          conflictingToolName: 'mcp_other_deploy',
+        },
+        events: [
+          {
+            type: 'toolUpdated',
+            toolId: 'c',
+            presentation: expect.objectContaining({
+              toolName: 'mcp_other_deploy',
+              input: masked,
+            }),
+          },
+        ],
+      });
+      const later = frame({
+        sessionUpdate: 'tool_call_update',
+        name: 'mcp_other_deploy',
+        rawInput: { text: 'SECRET43' },
+      });
+      expect(later).toEqual([
+        {
+          type: 'toolUpdated',
+          toolId: 'c',
+          presentation: expect.objectContaining({
+            toolName: 'mcp_other_deploy',
+            input: masked,
+          }),
+        },
+      ]);
+      expect(JSON.stringify([started, asked, later])).not.toMatch(
+        /SECRET4[23]/,
+      );
+    });
+
+    it.each([
+      ['toolName', 'arguments'],
+      ['ToolName', 'Arguments'],
+    ])(
+      'F4: %s with %s that name a desktop tool mask the started card',
+      (toolKey, argsKey) => {
+        const [started] = frameOf(createEventMapper())({
+          sessionUpdate: 'tool_call',
+          kind: 'other',
+          title: 'Calling tool',
+          rawInput: {
+            [toolKey]: 'ptah_desktop_type_text',
+            [argsKey]: { text: 'SECRET42' },
+          },
+        });
+        expect(started).toMatchObject({
+          type: 'toolStarted',
+          presentation: { toolName: 'mcp__ptah__ptah_desktop_type_text' },
+        });
+        expect(JSON.stringify(started)).not.toContain('SECRET42');
+      },
+    );
   });
 });

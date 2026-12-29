@@ -266,7 +266,9 @@ export class GatewayChatBridge {
       isOptional: true,
     })
     sessionIds?: SessionIdResolvedCallbackRegistry,
-    @inject(GATEWAY_BOT_SESSION_OWNERSHIP_GUARD_TOKEN, { isOptional: true })
+    // Required in DI: a composition without the guard fails at resolution.
+    // A bridge built without it refuses every inbound turn.
+    @inject(GATEWAY_BOT_SESSION_OWNERSHIP_GUARD_TOKEN)
     private readonly botOwnershipGuard?: GatewayBotSessionOwnershipGuard,
   ) {
     sessionIds?.register(({ tabId, realSessionId }) => {
@@ -313,6 +315,17 @@ export class GatewayChatBridge {
    *
    * NO agent turn is started here for any interrupted row.
    */
+  /** The ownership guard, or an unverifiable-ownership refusal when absent. */
+  private requireBotOwnershipGuard(): GatewayBotSessionOwnershipGuard {
+    if (!this.botOwnershipGuard) {
+      throw Object.assign(
+        new Error('Bot session ownership guard is not registered.'),
+        { errorCode: 'BOT_POLICY_UNAVAILABLE' as const },
+      );
+    }
+    return this.botOwnershipGuard;
+  }
+
   private async notifyInterrupted(): Promise<void> {
     let interrupted: readonly InterruptedInboundConversation[] = [];
     try {
@@ -480,43 +493,41 @@ export class GatewayChatBridge {
     const messageId = event.messageId;
     this.gateway.markInboundTurnState(messageId, 'running');
 
-    if (this.botOwnershipGuard) {
-      const guardTabId = `${GATEWAY_ROUTING_ID_PREFIX}${conversation.id}`;
-      try {
-        await this.botOwnershipGuard.assertNotBotOwned({
-          sessionId: conversation.ptahSessionId ?? null,
-          tabId: guardTabId,
-        });
-      } catch (error: unknown) {
-        // degradation-audit: reported — logged and the sender gets a refusal reply
-        const errorCode =
-          error instanceof Error && 'errorCode' in error
-            ? (error as { errorCode?: unknown }).errorCode
-            : undefined;
-        const reason =
-          errorCode === 'BOT_POLICY_UNAVAILABLE'
-            ? 'BOT_POLICY_UNAVAILABLE'
-            : 'BOT_SESSION_OWNED';
-        const reply =
-          reason === 'BOT_POLICY_UNAVAILABLE'
-            ? 'Ptah could not verify session ownership. Please try again.'
-            : 'This session belongs to a bot conversation and cannot be modified from the gateway.';
-        this.logger.warn(
-          '[gateway-chat-bridge] inbound turn refused for bot-owned session',
-          {
-            conversationId: String(conversation.id),
-            reason,
-          },
-        );
-        await this.failTurnBeforeSession(
-          route,
-          messageId,
-          reply,
-          'bot-session-owned',
+    const guardTabId = `${GATEWAY_ROUTING_ID_PREFIX}${conversation.id}`;
+    try {
+      await this.requireBotOwnershipGuard().assertNotBotOwned({
+        sessionId: conversation.ptahSessionId ?? null,
+        tabId: guardTabId,
+      });
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged and the sender gets a refusal reply
+      const errorCode =
+        error instanceof Error && 'errorCode' in error
+          ? (error as { errorCode?: unknown }).errorCode
+          : undefined;
+      const reason =
+        errorCode === 'BOT_POLICY_UNAVAILABLE'
+          ? 'BOT_POLICY_UNAVAILABLE'
+          : 'BOT_SESSION_OWNED';
+      const reply =
+        reason === 'BOT_POLICY_UNAVAILABLE'
+          ? 'Ptah could not verify session ownership. Please try again.'
+          : 'This session belongs to a bot conversation and cannot be modified from the gateway.';
+      this.logger.warn(
+        '[gateway-chat-bridge] inbound turn refused for bot-owned session',
+        {
+          conversationId: String(conversation.id),
           reason,
-        );
-        return;
-      }
+        },
+      );
+      await this.failTurnBeforeSession(
+        route,
+        messageId,
+        reply,
+        'bot-session-owned',
+        reason,
+      );
+      return;
     }
 
     const resolved = resolveEffectiveWorkspaceRoot({

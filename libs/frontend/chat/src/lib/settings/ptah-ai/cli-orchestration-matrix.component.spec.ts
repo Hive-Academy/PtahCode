@@ -1071,7 +1071,7 @@ describe('CliOrchestrationMatrixComponent', () => {
       }),
     );
     fixture.detectChanges();
-    expect(card('codex-api')?.textContent).toContain('Needs API key');
+    expect(card('codex-api')?.textContent).toContain('Needs key');
     button(card('codex-api'), 'Sign in')?.click();
     fixture.detectChanges();
     await fixture.whenStable();

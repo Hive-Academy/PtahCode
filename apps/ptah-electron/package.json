@@ -18,7 +18,6 @@
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-mcp": "1.10.0",
     "@parcel/watcher": "*",
-    "@sentry/node": "*",
     "@slack/bolt": "*",
     "@tavily/core": "*",
     "@huggingface/transformers": "*",

@@ -200,6 +200,36 @@ export function isCommandMicMode(value: unknown): value is CommandMicMode {
   return COMMAND_MIC_MODES.includes(value as CommandMicMode);
 }
 
+/** Hands-free speed preset controlling pause-to-send waits by sentence class. */
+export type CommandHandsFreePreset = 'fast' | 'normal' | 'patient';
+
+const COMMAND_HANDS_FREE_PRESETS: readonly CommandHandsFreePreset[] = [
+  'fast',
+  'normal',
+  'patient',
+];
+
+/** Preset a fresh profile, or one with an unreadable stored value, starts in. */
+export const DEFAULT_COMMAND_HANDS_FREE_PRESET: CommandHandsFreePreset =
+  'normal';
+
+/** `localStorage` key that persists the hands-free speed preset per app profile. */
+export const COMMAND_CENTER_HANDS_FREE_PRESET_KEY =
+  'ptah-command-center-hands-free-preset';
+
+export function isCommandHandsFreePreset(
+  value: unknown,
+): value is CommandHandsFreePreset {
+  return COMMAND_HANDS_FREE_PRESETS.includes(value as CommandHandsFreePreset);
+}
+
+function presetFromLegacySendWaitMs(ms: number): CommandHandsFreePreset {
+  if (!Number.isFinite(ms)) return DEFAULT_COMMAND_HANDS_FREE_PRESET;
+  if (ms <= 3000) return 'fast';
+  if (ms <= 5000) return 'normal';
+  return 'patient';
+}
+
 export type SettingsTabId =
   | 'providers'
   | 'claude-auth'
@@ -635,6 +665,13 @@ export class AppStateManager implements MessageHandler {
   );
 
   /**
+   * Hands-free speed preset, restored from {@link COMMAND_CENTER_HANDS_FREE_PRESET_KEY}.
+   * Migrates from {@link COMMAND_CENTER_SEND_WAIT_MS_KEY} on first read when absent.
+   */
+  private readonly _commandCenterHandsFreePreset =
+    signal<CommandHandsFreePreset>(DEFAULT_COMMAND_HANDS_FREE_PRESET);
+
+  /**
    * The workspace whose surface memory the globally settled surface currently
    * belongs to, or `null` when it belongs to nobody.
    *
@@ -876,6 +913,9 @@ export class AppStateManager implements MessageHandler {
   readonly commandCenterEndpointMs = this._commandCenterEndpointMs.asReadonly();
   /** Total silence, in ms, that Command Center waits before a hands-free send. */
   readonly commandCenterSendWaitMs = this._commandCenterSendWaitMs.asReadonly();
+  /** Hands-free speed preset (Fast / Normal / Patient) for this app profile. */
+  readonly commandCenterHandsFreePreset =
+    this._commandCenterHandsFreePreset.asReadonly();
   readonly canSwitchViews = computed(() => {
     return !this._isLoading() && this._isConnected();
   });
@@ -946,6 +986,9 @@ export class AppStateManager implements MessageHandler {
     this._commandCenterMicMode.set(this.readCommandCenterMicMode());
     this._commandCenterEndpointMs.set(this.readCommandCenterEndpointMs());
     this._commandCenterSendWaitMs.set(this.readCommandCenterSendWaitMs());
+    this._commandCenterHandsFreePreset.set(
+      this.readCommandCenterHandsFreePreset(),
+    );
   }
 
   /** Storage can throw (disabled or sandboxed); a failed read means the default. */
@@ -979,6 +1022,42 @@ export class AppStateManager implements MessageHandler {
       return isCommandMicMode(stored) ? stored : DEFAULT_COMMAND_MIC_MODE;
     } catch {
       return DEFAULT_COMMAND_MIC_MODE;
+    }
+  }
+
+  /**
+   * Reads the hands-free speed preset. When the new key is absent, migrates any
+   * stored legacy send-wait value once without deleting the old key.
+   */
+  private readCommandCenterHandsFreePreset(): CommandHandsFreePreset {
+    try {
+      const stored = localStorage.getItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY);
+      if (stored !== null) {
+        return isCommandHandsFreePreset(stored)
+          ? stored
+          : DEFAULT_COMMAND_HANDS_FREE_PRESET;
+      }
+      const legacy = localStorage.getItem(COMMAND_CENTER_SEND_WAIT_MS_KEY);
+      if (legacy !== null && legacy.trim() !== '') {
+        const parsed = Number(legacy);
+        if (Number.isFinite(parsed)) {
+          const migrated = presetFromLegacySendWaitMs(
+            clampCommandSendWaitMs(parsed),
+          );
+          try {
+            localStorage.setItem(
+              COMMAND_CENTER_HANDS_FREE_PRESET_KEY,
+              migrated,
+            );
+          } catch {
+            // degradation-audit: optional-capability - persisting migration is optional.
+          }
+          return migrated;
+        }
+      }
+      return DEFAULT_COMMAND_HANDS_FREE_PRESET;
+    } catch {
+      return DEFAULT_COMMAND_HANDS_FREE_PRESET;
     }
   }
 
@@ -1432,6 +1511,24 @@ export class AppStateManager implements MessageHandler {
       return true;
     } catch {
       // degradation-audit: optional-capability - persisting is optional; the value
+      // still applies for this session and the caller gets false.
+      return false;
+    }
+  }
+
+  /**
+   * Apply the Command Center hands-free speed preset for this instance and persist it.
+   * Returns `false` when the preset is invalid (nothing changes) or when the storage
+   * write fails; after a failed write the preset still applies until restart.
+   */
+  setCommandCenterHandsFreePreset(preset: CommandHandsFreePreset): boolean {
+    if (!isCommandHandsFreePreset(preset)) return false;
+    this._commandCenterHandsFreePreset.set(preset);
+    try {
+      localStorage.setItem(COMMAND_CENTER_HANDS_FREE_PRESET_KEY, preset);
+      return true;
+    } catch {
+      // degradation-audit: optional-capability - persisting is optional; the preset
       // still applies for this session and the caller gets false.
       return false;
     }

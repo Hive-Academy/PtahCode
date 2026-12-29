@@ -16,6 +16,15 @@ import {
   EnergyVad,
 } from './vad';
 import { endsInOpenClause } from './open-clause';
+import {
+  classifyDraftSegments,
+  DEFAULT_HANDS_FREE_PRESET,
+  SNAPSHOT_PAUSE_DELAY_MS,
+  snapshotAllowed,
+  snapshotProviderAllowed,
+  waitForClass,
+  type HandsFreePreset,
+} from './turn-end';
 import { isEchoOfSpeech } from './speech-echo';
 import {
   CAPTURE_PRE_ROLL_MS,
@@ -24,7 +33,7 @@ import {
   CaptureError,
 } from './pcm-capture';
 import { SentenceChunker } from './sentence-chunker';
-import { toSpokenText } from './spoken-text';
+import { spokenBlocks, toSpokenText } from './spoken-text';
 import { SubmitWindow } from './submit-window';
 import {
   sendSpeech,
@@ -77,6 +86,10 @@ interface ReplyRecord {
   /** The 'reply' group epoch this reply is valid under, kept across a retry's own re-key. */
   readonly epoch: number;
   status: 'active' | 'failed' | 'retrying';
+  /** The opening block of a turn: its Retry ends with the turn, as it is stale after the work. */
+  opening?: true;
+  /** An opening whose turn ended: if it still fails, nothing offers its Retry. */
+  stale?: true;
   /**
    * Set to a fresh, ever-increasing value each time this record becomes
    * `'failed'`. "The most recent failure owns Retry" means the most recent
@@ -88,6 +101,11 @@ interface ReplyRecord {
   failedAt: number;
 }
 
+/** The speech group key of an opening block: a new user send, Stop, Skip and barge-in cut it on their own. */
+const OPENING_KEY = 'reply:opening';
+const isReplyKey = (key: string): boolean =>
+  key === 'reply' || key === 'reply:retry' || key === OPENING_KEY;
+
 /** Spec section 4: the agent line lingers after its audio ends, the user line after its send. */
 const AGENT_CAPTION_LINGER_MS = 1200;
 const USER_CAPTION_LINGER_MS = 800;
@@ -95,6 +113,45 @@ const USER_CAPTION_LINGER_MS = 800;
 const FINAL_CLIP_TIMEOUT_MS = 1500;
 const UNDO_WINDOW_MS = 6000;
 const PTT_MIN_HOLD_MS = 250;
+
+interface OverGroupInfo {
+  readonly group: SpeechGroup | null;
+  readonly spokenFrom: number;
+  readonly clipStart: number;
+  readonly clipEnd: number;
+}
+
+interface ProcessedTranscript {
+  readonly rawTranscript: string;
+  readonly text: string;
+  readonly openClause: boolean;
+  readonly done: boolean;
+}
+
+type SnapshotOutcome =
+  | { readonly ok: true; readonly processed: ProcessedTranscript }
+  | {
+      readonly ok: false;
+      readonly consent?: 'cancelled' | 'declined';
+      readonly remediation?: string;
+    };
+
+interface PendingSnapshot {
+  readonly seq: number;
+  readonly exits: number;
+  readonly captureEpoch: number;
+  readonly generation: number;
+  readonly pauseStartedAt: number;
+  cancelled: boolean;
+  adopted?: {
+    readonly slot: ClipSlotId;
+    readonly clip: PcmClip;
+    readonly exits: number;
+  };
+  status: 'pending' | 'done' | 'failed' | 'declined';
+  result?: ProcessedTranscript;
+  promise: Promise<SnapshotOutcome>;
+}
 /**
  * After a hands-free clip, speech that starts inside this window joins the same draft.
  * Used only as a fallback before the Voice settings "Wait before sending" value arrives
@@ -186,6 +243,7 @@ export class VoiceSessionLoop {
   private readonly retainedClips = new Map<string, PcmClip>();
   /** Outstanding transcriptions, keyed to the draft generation they belong to. */
   private readonly inFlight = new Map<Promise<void>, number>();
+  private nonRetrySettledSeq = 0;
   private readonly submitWindow = new SubmitWindow();
   /** Rises on every exit, so a finish that still waits for a transcript sends nothing after one. */
   private exits = 0;
@@ -268,19 +326,27 @@ export class VoiceSessionLoop {
   private utteranceOverGroup: SpeechGroup | null | undefined = undefined;
   /** The group of the sentence that played last. */
   private lastSpokenGroup: SpeechGroup | null = null;
-  private readonly clipOverGroup = new WeakMap<
-    PcmClip,
-    {
-      group: SpeechGroup | null;
-      spokenFrom: number;
-      clipStart: number;
-      clipEnd: number;
-    }
-  >();
+  private readonly clipOverGroup = new WeakMap<PcmClip, OverGroupInfo>();
   /** The latest clip ended in an open clause, read from the transcript before noise cleanup. */
   private lastClipOpenClause = false;
   /** Live continue window from Voice settings; `undefined` until `setContinueWindowMs` runs. */
   private continueWindowMsOverride: number | undefined;
+  private handsFreePreset: HandsFreePreset = DEFAULT_HANDS_FREE_PRESET;
+  private snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoFinishMicrotaskToken = 0;
+  private pauseStartedAt: number | null = null;
+  private lastPauseStartedAt: number | null = null;
+  private nextSnapshotSeq = 0;
+  private activeSnapshot: PendingSnapshot | null = null;
+  private utteranceSnapshotDeclined = false;
+  /**
+   * The capture epoch of a clip whose utterance ended after its snapshot was
+   * declined. That clip counts as declined and is not asked about again.
+   */
+  private declinedEndEpoch: number | null = null;
+  private readonly declinedClips = new WeakSet<PcmClip>();
+  private readonly adoptedSnapshots = new WeakMap<PcmClip, PendingSnapshot>();
+  private readonly slotRawText = new Map<string, string>();
 
   public constructor(
     private readonly port: VoiceSurfacePort,
@@ -288,6 +354,8 @@ export class VoiceSessionLoop {
   ) {
     if (port.endpointMs !== undefined)
       this.vad.setSilenceHangoverMs(port.endpointMs);
+    if (port.handsFreePreset !== undefined)
+      this.handsFreePreset = port.handsFreePreset;
     this.playback = new TtsPlaybackQueue(
       (text, sentence, scope) => this.synthesize(text, sentence, scope),
       port.audioFactory ?? browserAudioFactory,
@@ -342,16 +410,24 @@ export class VoiceSessionLoop {
   }
 
   /**
-   * No text goes to the cloud after a refusal. The output turns off, which drops
-   * what is queued, and the text stays on screen. Turning it on asks again.
+   * No text goes to the cloud after a refusal. Only an explicit refusal mutes
+   * output; a failed settings read (`unknown`) keeps output unmuted and offers
+   * Retry so the next sentence tries again.
    */
-  private onSpeechNotApproved(reason: 'declined' | 'unknown'): void {
-    if (!this.outputMuted) this.toggleOutputMute();
+  private onSpeechNotApproved(
+    reason: 'declined' | 'unknown',
+    showRetry: boolean,
+  ): void {
+    if (reason === 'declined' && !this.outputMuted) this.toggleOutputMute();
     const message =
       reason === 'declined'
         ? 'Replies are not spoken, because sending them to the speech provider was declined. The text stays on screen. Turn the sound on to be asked again.'
         : 'Could not read the voice settings, so replies are not spoken. The text stays on screen.';
-    this.port.state.setToast({ message, tone: 'error' });
+    this.port.state.setToast(
+      reason === 'unknown' && showRetry
+        ? { message, tone: 'error', action: 'retry-speech' }
+        : { message, tone: 'error' },
+    );
   }
 
   private onSpeechFailure(
@@ -368,7 +444,8 @@ export class VoiceSessionLoop {
     // after this one does (round 5c). `onPlaybackState`'s terminal branch
     // deletes the record once nothing of this attempt is left in the queue.
     const { key, attempt } = sentence.group;
-    const isReply = key === 'reply' || key === 'reply:retry';
+    const isReply = isReplyKey(key);
+    let staleOpening = false;
     if (isReply) {
       const record = this.replies.get(attempt);
       // No record for this attempt means it has already been replaced by its
@@ -376,26 +453,33 @@ export class VoiceSessionLoop {
       // in the UI still refers to it, so report nothing for it (round 7
       // finding 1's late-result case).
       if (!record) return;
-      record.status = 'failed';
-      record.failedAt = ++this.nextFailureSeq;
-      // The record that was just marked `'failed'` is now the newest failure
-      // at its epoch, so any other `'failed'` record at that epoch is
-      // provably superseded; once its own queue has also drained, nothing
-      // can ever select or re-fail it again, so it is safe to drop now
-      // rather than let it sit in the map forever (round 7 finding 3).
-      for (const [otherAttempt, other] of this.replies) {
-        if (
-          other !== record &&
-          other.status === 'failed' &&
-          other.epoch === record.epoch &&
-          !this.playback.hasAttempt(otherAttempt)
-        )
-          this.replies.delete(otherAttempt);
+      if (record.stale) {
+        staleOpening = true;
+        // The opening of a turn that ended: its failure is not worth a Retry.
+        this.replies.delete(attempt);
+        if (!(error instanceof SpeechNotApprovedError)) return;
+      } else {
+        record.status = 'failed';
+        record.failedAt = ++this.nextFailureSeq;
+        // The record that was just marked `'failed'` is now the newest failure
+        // at its epoch, so any other `'failed'` record at that epoch is
+        // provably superseded; once its own queue has also drained, nothing
+        // can ever select or re-fail it again, so it is safe to drop now
+        // rather than let it sit in the map forever (round 7 finding 3).
+        for (const [otherAttempt, other] of this.replies) {
+          if (
+            other !== record &&
+            other.status === 'failed' &&
+            other.epoch === record.epoch &&
+            !this.playback.hasAttempt(otherAttempt)
+          )
+            this.replies.delete(otherAttempt);
+        }
       }
     }
     if (error instanceof SpeechNotApprovedError) {
       if (this.active && !this.outputMuted)
-        this.onSpeechNotApproved(error.reason);
+        this.onSpeechNotApproved(error.reason, isReply && !staleOpening);
       return;
     }
     if (!this.active || this.outputMuted) return;
@@ -438,7 +522,7 @@ export class VoiceSessionLoop {
       // record that never failed leaves immediately; a `'failed'` one stays
       // for Retry (TASK_2026_2553_03d0 round 6).
       const { key, attempt } = sentence.group;
-      if (key === 'reply' || key === 'reply:retry') {
+      if (isReplyKey(key)) {
         const record = this.replies.get(attempt);
         if (
           !this.playback.hasAttempt(attempt) &&
@@ -497,9 +581,18 @@ export class VoiceSessionLoop {
     replace?: number,
   ): void {
     const enqueued = this.enqueueSpoken(text, group, origin);
+    // A retry of an opening is still an opening.
+    const replaced =
+      replace === undefined ? undefined : this.replies.get(replace);
     if (replace !== undefined) this.replies.delete(replace);
     if (enqueued > 0)
-      this.replies.set(group.attempt, { text, epoch, status, failedAt: 0 });
+      this.replies.set(group.attempt, {
+        text,
+        epoch,
+        status,
+        failedAt: 0,
+        ...(replaced?.opening && { opening: true as const }),
+      });
   }
 
   /** Applies a new hands-free endpoint; the next utterance end uses it. */
@@ -510,6 +603,11 @@ export class VoiceSessionLoop {
   /** Applies a new continue window; the next scheduled auto-finish uses it. */
   public setContinueWindowMs(ms: number): void {
     this.continueWindowMsOverride = ms;
+  }
+
+  /** Applies the hands-free speed preset controlling class waits from pause start. */
+  public setHandsFreePreset(preset: HandsFreePreset): void {
+    this.handsFreePreset = preset;
   }
 
   private updateOutputState(): void {
@@ -851,6 +949,12 @@ export class VoiceSessionLoop {
       // this moment is dropped, however many 'backend' arms shared the
       // baseline epoch, and the new one escapes it.
       const retryEpoch = this.groupEpochs.get('reply:retry');
+      // An opening plays under its own key (see `speakOpening`).
+      const opening = {
+        key: OPENING_KEY,
+        epoch: this.groupEpochs.get('reply') ?? 0,
+        attempt: attempt - 1,
+      };
       // Reserved now, at the confirmed-arm moment, not at dispatch: a send
       // that is later refused or fails never arms, so it never invalidates
       // an older, still-valid reply (R2's own admission must still succeed
@@ -864,10 +968,11 @@ export class VoiceSessionLoop {
       this.groupEpochs.set('reply', epoch);
       this.playback.invalidateMany(
         retryEpoch === undefined
-          ? [{ key: 'reply', epoch: previous, attempt: attempt - 1 }]
+          ? [{ key: 'reply', epoch: previous, attempt: attempt - 1 }, opening]
           : [
               { key: 'reply', epoch: previous, attempt: attempt - 1 },
               { key: 'reply:retry', epoch: retryEpoch, attempt: attempt - 1 },
+              opening,
             ],
       );
       // A `'failed'` record sitting outside the live queue never generates
@@ -940,15 +1045,62 @@ export class VoiceSessionLoop {
   }
 
   /**
+   * Speaks an opening block while the turn still works: the user hears what
+   * the agent is about to do. It never ends the turn, never changes the awaited
+   * token or the turn queue and never touches the microphone, so the closing
+   * block still speaks once, at the turn end. It speaks under its own
+   * 'reply:opening' key with an attempt of its own: a newer user send, Stop,
+   * Skip, barge-in and mute cut it, but Skip on it never makes the closing
+   * block or a queued reply stale, and a failure of its synthesis pins Retry
+   * to it alone. With `turnToken` the turn must still be the awaited one and
+   * not superseded; without it (a chat turn is armed only once it is finished)
+   * it follows the live epoch like a backend reply. Text must come from
+   * {@link spokenBlocks}. A `'dropped'` opening was not heard and is never
+   * spoken later.
+   */
+  public speakOpening(text: string, turnToken?: number): 'spoken' | 'dropped' {
+    if (!text || !this.active || this.outputMuted) return 'dropped';
+    let epoch = this.replyEpoch();
+    if (turnToken !== undefined) {
+      if (turnToken !== this.awaitingTurnToken || !this.awaitingBoundary)
+        return 'dropped';
+      const group = this.replyGroupForTurn();
+      if (!group) return 'dropped';
+      epoch = group.epoch;
+    }
+    // Its own key: Skip or barge-in on the opening raises only this key's
+    // threshold, so the closing block and any reply queued behind it stay valid.
+    const group: SpeechGroup = {
+      key: OPENING_KEY,
+      epoch,
+      attempt: ++this.nextAttempt,
+    };
+    this.submitReply(text, group, epoch, 'active', this.currentReplyOrigin);
+    const record = this.replies.get(group.attempt);
+    if (!record) return 'dropped';
+    record.opening = true;
+    // The opening is the first audio of this send; the closing block adds no second latency mark.
+    this.currentReplyOrigin = null;
+    return 'spoken';
+  }
+
+  /**
    * Called after the assistant stream and its tool calls settle. Pass
    * `speak: false` when the caller already showed the reply as a caption and
    * the text itself must not be spoken (e.g. a recap cut to its character
    * cap, unreadable aloud mid-sentence or mid-word).
+   *
+   * `alreadySpoken` lists the opening blocks the user heard while the turn
+   * worked. Leading blocks equal to them are not spoken again. A reply with
+   * authored blocks that has none left speaks nothing more. When nothing was
+   * heard early and the reply has several blocks, only the last one, the
+   * result, is spoken: an opening is stale once the work is done.
    */
   public onTurnBoundary(
     assistantText: string,
     turnToken: number,
     speak = true,
+    alreadySpoken: readonly string[] = [],
   ): void {
     if (
       !this.active ||
@@ -958,12 +1110,25 @@ export class VoiceSessionLoop {
       return;
     this.awaitingBoundary = false;
     this.awaitingTurnToken = null;
+    this.dropFailedOpenings();
     if (this.port.state.voiceError()?.kind === 'chat')
       this.port.state.setVoiceError(null);
     if (speak) {
-      const spokenText = toSpokenText(assistantText, 'reply');
+      const blocks = spokenBlocks(assistantText);
+      let heard = 0;
+      while (
+        heard < alreadySpoken.length &&
+        blocks[heard] === alreadySpoken[heard]
+      )
+        heard++;
+      const remaining = heard > 0 ? blocks.slice(heard) : blocks.slice(-1);
+      const finished = blocks.length > 0 && remaining.length === 0;
+      const spokenText =
+        blocks.length > 0
+          ? remaining.join(' ')
+          : toSpokenText(assistantText, 'reply');
       const group = this.replyGroupForTurn();
-      if (group) {
+      if (group && !finished) {
         // The text actually enqueued below, fallback included: pinning
         // `spokenText` itself would remember an empty string whenever there
         // is no spoken content, so a failure of the fallback sentence would
@@ -992,6 +1157,7 @@ export class VoiceSessionLoop {
   ): void {
     if (turnToken !== this.awaitingTurnToken) return;
     this.awaitingTurnToken = null;
+    this.dropFailedOpenings();
     if (outcome === 'failed' || outcome === 'timed-out') {
       const message =
         outcome === 'timed-out'
@@ -1010,6 +1176,27 @@ export class VoiceSessionLoop {
       }
     }
     this.finishTurn();
+  }
+
+  /** A failed opening is stale once its turn ended; Retry must not replay it after the work. */
+  private dropFailedOpenings(): void {
+    let dropped = false;
+    for (const [attempt, record] of this.replies) {
+      if (!record.opening) continue;
+      if (record.status === 'failed') {
+        this.replies.delete(attempt);
+        dropped = true;
+      } else record.stale = true;
+    }
+    const failedLeft = [...this.replies.values()].some(
+      (record) => record.status === 'failed',
+    );
+    if (
+      dropped &&
+      !failedLeft &&
+      this.port.state.toast()?.action === 'retry-speech'
+    )
+      this.port.state.setToast(null);
   }
 
   /** Stop work: the awaited turn and every queued one end without narration. */
@@ -1138,6 +1325,7 @@ export class VoiceSessionLoop {
     this.port.holdSends();
     this.vad.reset();
     this.utteranceOpen = false;
+    this.utteranceSnapshotDeclined = false;
     this.speechDetected = false;
     const mode = this.port.state.micMode();
     this.port.state.setMicState(
@@ -1220,12 +1408,12 @@ export class VoiceSessionLoop {
     this.capture = null;
     this.port.state.setCaptureOpen(false);
     this.utteranceOpen = false;
+    this.utteranceSnapshotDeclined = false;
+    this.declinedEndEpoch = null;
     this.clipPending = false;
     this.speechDetected = false;
-    this.clearAutoFinish();
-    this.holdStartedAt = null;
-    this.lastClipOpenClause = false;
-    this.onsetDeferredSince = null;
+    this.invalidatePauseAndSnapshot();
+    this.lastPauseStartedAt = null;
     this.utteranceOverGroup = undefined;
     this.vad.reset();
     if (!capture) return Promise.resolve();
@@ -1249,17 +1437,24 @@ export class VoiceSessionLoop {
       this.port.state.micMode() !== 'hands-free'
     )
       return;
+    const wasPauseDirty = this.vad.isPauseDirty;
     const transition = this.vad.processFrame(samples, timeMs, playing);
+    const pauseTransition = this.vad.consumePauseTransition();
     const tap = this.port.state.micMode() === 'tap';
+    if (
+      this.utteranceOpen &&
+      this.port.state.micMode() === 'hands-free' &&
+      (this.vad.isPauseDirty || (wasPauseDirty && transition === 'end'))
+    ) {
+      this.invalidatePauseAndSnapshot();
+    }
     if (transition === 'start') {
       if (playing && !(this.port.isIndependentSpeech?.(samples) ?? true)) {
         this.vad.reset();
         return;
       }
       // More speech inside the continue window joins the draft: nothing is sent yet.
-      this.clearAutoFinish();
-      this.holdStartedAt = null;
-      this.lastClipOpenClause = false;
+      this.invalidatePauseAndSnapshot();
       // The sentence being spoken over already played, so its own echo counts too.
       this.utteranceSpokenFrom =
         playing || this.playback.hasPending
@@ -1280,12 +1475,17 @@ export class VoiceSessionLoop {
         playing || this.playback.hasPending ? this.lastSpokenGroup : undefined;
       capture.beginUtterance();
       this.utteranceOpen = true;
+      this.utteranceSnapshotDeclined = false;
       this.speechDetected = true;
       if (tap) this.port.state.setMicState('narrating');
       this.updateCaptureHold();
     } else if (transition === 'end') {
       if (!this.utteranceOpen) return;
+      this.clearSnapshotTimer();
+      this.lastPauseStartedAt = this.pauseStartedAt ?? this.lastPauseStartedAt;
+      this.pauseStartedAt = null;
       this.utteranceOpen = false;
+      this.carrySnapshotDecline();
       this.captureEndedAt = this.now();
       this.utteranceClipEnd = this.captureEndedAt;
       this.clipPending = true;
@@ -1295,18 +1495,57 @@ export class VoiceSessionLoop {
     } else if (transition === 'discard') {
       if (!this.utteranceOpen) return;
       this.utteranceOpen = false;
+      this.utteranceSnapshotDeclined = false;
+      this.invalidatePauseAndSnapshot();
       capture.discardUtterance();
       this.updateCaptureHold();
       // A cough inside the continue window must not leave the draft unsent.
       this.rearmAutoFinish();
+    } else if (
+      pauseTransition &&
+      this.utteranceOpen &&
+      this.port.state.micMode() === 'hands-free'
+    ) {
+      if (pauseTransition.kind === 'pause') {
+        this.invalidatePauseAndSnapshot();
+        this.pauseStartedAt = pauseTransition.atMs;
+        this.lastPauseStartedAt = pauseTransition.atMs;
+        const speechStart = this.vad.speechStartedAt;
+        const longEnough =
+          speechStart === null ||
+          pauseTransition.atMs - speechStart >= this.vad.minUtteranceMs;
+        if (
+          longEnough &&
+          !this.utteranceSnapshotDeclined &&
+          !this.hasExplicitContinueWindow() &&
+          snapshotAllowed(this.port.state.provider())
+        )
+          this.scheduleSnapshot(pauseTransition.atMs);
+      } else {
+        this.invalidatePauseAndSnapshot();
+      }
     }
   }
 
   private onCaptureClip(clip: PcmClip | null, epoch: number): void {
     const waiter = this.finalClipWaiter;
     this.finalClipWaiter = null;
-    if (epoch === this.captureEpoch) this.clipPending = false;
+    const declinedAtEnd = this.declinedEndEpoch === epoch;
+    if (epoch === this.captureEpoch) {
+      this.clipPending = false;
+      this.declinedEndEpoch = null;
+    }
     if (clip && epoch === this.captureEpoch) {
+      if (declinedAtEnd) this.declinedClips.add(clip);
+      if (
+        this.activeSnapshot &&
+        !this.activeSnapshot.cancelled &&
+        this.activeSnapshot.status !== 'failed' &&
+        !this.vad.isPauseDirty
+      ) {
+        this.adoptedSnapshots.set(clip, this.activeSnapshot);
+        this.activeSnapshot = null;
+      }
       // Recorded even with no group (the agent silent at onset): a sentence
       // can still end right before onset and its tail reach the clip
       // (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
@@ -1321,13 +1560,238 @@ export class VoiceSessionLoop {
       if (
         !waiter &&
         this.port.state.micMode() === 'hands-free' &&
-        this.port.state.micState() === 'hands-free-listening'
+        this.port.state.micState() === 'hands-free-listening' &&
+        this.hasExplicitContinueWindow()
       )
         this.scheduleAutoFinish();
     } else if (!clip && !waiter && epoch === this.captureEpoch) {
       this.rearmAutoFinish();
     }
     waiter?.();
+  }
+
+  private hasExplicitContinueWindow(): boolean {
+    return (
+      this.continueWindowMsOverride !== undefined ||
+      this.port.continueWindowMs !== undefined
+    );
+  }
+
+  private clearSnapshotTimer(): void {
+    if (this.snapshotTimer === null) return;
+    clearTimeout(this.snapshotTimer);
+    this.snapshotTimer = null;
+  }
+
+  /** At the end of an utterance, a declined snapshot marks its clip as declined. */
+  private carrySnapshotDecline(): void {
+    this.declinedEndEpoch = this.utteranceSnapshotDeclined
+      ? this.captureEpoch
+      : null;
+    this.utteranceSnapshotDeclined = false;
+  }
+
+  private invalidatePauseAndSnapshot(): void {
+    this.clearSnapshotTimer();
+    this.clearAutoFinish();
+    this.pauseStartedAt = null;
+    this.holdStartedAt = null;
+    this.onsetDeferredSince = null;
+    this.lastClipOpenClause = false;
+    if (this.activeSnapshot) {
+      this.activeSnapshot.cancelled = true;
+      this.activeSnapshot = null;
+    }
+  }
+
+  private scheduleSnapshot(pauseAt: number): void {
+    this.clearSnapshotTimer();
+    this.snapshotTimer = setTimeout(() => {
+      this.snapshotTimer = null;
+      this.startSnapshot(pauseAt);
+    }, SNAPSHOT_PAUSE_DELAY_MS);
+  }
+
+  private startSnapshot(pauseAt: number): void {
+    if (
+      !this.active ||
+      this.port.state.micMode() !== 'hands-free' ||
+      !this.utteranceOpen ||
+      this.utteranceSnapshotDeclined ||
+      this.pauseStartedAt !== pauseAt ||
+      !this.capture ||
+      !snapshotAllowed(this.port.state.provider())
+    )
+      return;
+    const clip = this.capture.snapshot();
+    if (!clip) return;
+    const over: OverGroupInfo = {
+      group: this.utteranceOverGroup ?? null,
+      spokenFrom: this.utteranceSpokenFrom,
+      clipStart: this.utteranceClipStart,
+      clipEnd: this.now(),
+    };
+    this.clipOverGroup.set(clip, over);
+    if (this.activeSnapshot) this.activeSnapshot.cancelled = true;
+    const snap: PendingSnapshot = {
+      seq: ++this.nextSnapshotSeq,
+      exits: this.exits,
+      captureEpoch: this.captureEpoch,
+      generation: this.draft.snapshot().generation,
+      pauseStartedAt: pauseAt,
+      cancelled: false,
+      status: 'pending',
+      promise: null as unknown as Promise<SnapshotOutcome>,
+    };
+    this.activeSnapshot = snap;
+    snap.promise = this.runSnapshotTranscribe(snap, clip, over);
+  }
+
+  private async runSnapshotTranscribe(
+    snap: PendingSnapshot,
+    clip: PcmClip,
+    over: OverGroupInfo,
+  ): Promise<SnapshotOutcome> {
+    const scope: SpeechScope = {
+      valid: () => {
+        if (
+          snap.cancelled ||
+          this.draft.snapshot().generation !== snap.generation
+        )
+          return false;
+        if (snap.adopted) {
+          return (
+            this.active &&
+            this.exits === snap.adopted.exits &&
+            this.retainedClips.get(slotKey(snap.adopted.slot)) ===
+              snap.adopted.clip &&
+            this.port.isStillOwner()
+          );
+        }
+        return (
+          this.active &&
+          this.exits === snap.exits &&
+          this.captureEpoch === snap.captureEpoch &&
+          this.port.isStillOwner()
+        );
+      },
+    };
+    let transcript: string | null = null;
+    let remediation: string | undefined;
+    try {
+      const outcome = await sendSpeech(
+        this.rpc,
+        transcriptionRequest(clip),
+        async () => {
+          // Never asks: a provider that needs a question waits for the clip
+          // at VAD end, which asks once.
+          const answer = await this.port.beforeSendClip(scope, {
+            askUser: false,
+          });
+          if (typeof answer === 'string') return answer;
+          return snapshotProviderAllowed(answer.providerId)
+            ? {
+                providerId: answer.providerId,
+                valid: () => answer.valid() && scope.valid(),
+              }
+            : 'cancelled';
+        },
+        30_000,
+      );
+      if (outcome.kind === 'not-sent') {
+        this.clipOverGroup.delete(clip);
+        if (outcome.reason === 'declined') {
+          if (
+            this.utteranceOpen &&
+            this.exits === snap.exits &&
+            this.captureEpoch === snap.captureEpoch
+          ) {
+            this.utteranceSnapshotDeclined = true;
+          }
+          const stillValidOnDecline = snap.adopted
+            ? !snap.cancelled &&
+              this.draft.snapshot().generation === snap.generation &&
+              this.retainedClips.get(slotKey(snap.adopted.slot)) ===
+                snap.adopted.clip
+            : scope.valid();
+          if (stillValidOnDecline) {
+            snap.status = 'declined';
+            return { ok: false, consent: 'declined' };
+          }
+        }
+        snap.status = 'failed';
+        if (this.activeSnapshot === snap) this.activeSnapshot = null;
+        return { ok: false, consent: 'cancelled' };
+      } else {
+        const result = outcome.result;
+        if (result.success && result.data?.ok) {
+          transcript = result.data.transcript;
+        } else if (result.data?.ok === false) {
+          remediation = result.data.remediation;
+        }
+      }
+    } catch {
+      transcript = null;
+    }
+    if (this.submitWindow.isOpen) await this.submitWindow.settled();
+    const stillValid = snap.adopted
+      ? !snap.cancelled &&
+        this.draft.snapshot().generation === snap.generation &&
+        this.retainedClips.get(slotKey(snap.adopted.slot)) === snap.adopted.clip
+      : scope.valid();
+    if (!stillValid) {
+      this.clipOverGroup.delete(clip);
+      return { ok: false, consent: 'cancelled' };
+    }
+    if (transcript === null) {
+      this.clipOverGroup.delete(clip);
+      snap.status = 'failed';
+      if (this.activeSnapshot === snap) this.activeSnapshot = null;
+      return { ok: false, remediation };
+    }
+    this.clipOverGroup.delete(clip);
+    const processed = this.processTranscript(transcript, over);
+    snap.status = 'done';
+    snap.result = processed;
+    const draft = this.draft.snapshot();
+    if (
+      this.activeSnapshot === snap &&
+      this.utteranceOpen &&
+      !this.vad.isPauseDirty &&
+      draft.generation === snap.generation &&
+      draft.pendingClips === 0 &&
+      !draft.failedClip
+    ) {
+      this.scheduleClassWait(
+        snap.pauseStartedAt,
+        processed.text ? processed.rawTranscript : undefined,
+      );
+    }
+    return { ok: true, processed };
+  }
+
+  private draftSegmentsForClass(pendingRawTail?: string): string[] {
+    const segments: string[] = [];
+    for (const segment of this.draft.snapshot().segments) {
+      if (segment.kind === 'user') {
+        if (segment.text.trim()) segments.push(segment.text);
+      } else if (segment.state === 'text' && segment.text.trim()) {
+        segments.push(
+          this.slotRawText.get(slotKey(segment.id)) ?? segment.text,
+        );
+      }
+    }
+    if (pendingRawTail?.trim()) segments.push(pendingRawTail);
+    return segments;
+  }
+
+  private scheduleClassWait(pauseAt: number, pendingRawTail?: string): void {
+    const segments = this.draftSegmentsForClass(pendingRawTail);
+    if (segments.length === 0) return;
+    const kind = classifyDraftSegments(segments);
+    const waitMs = waitForClass(kind, this.handsFreePreset);
+    const delayMs = Math.max(0, pauseAt + waitMs - this.now());
+    this.scheduleAutoFinish(delayMs);
   }
 
   /** Hands-free: a draft that waits for speech that never came still gets its send check. */
@@ -1338,16 +1802,39 @@ export class VoiceSessionLoop {
       this.port.state.micState() === 'hands-free-listening' &&
       !this.utteranceOpen &&
       this.autoFinishTimer === null &&
+      !this.port.state.sendError() &&
       (this.draft.snapshot().text.trim() !== '' ||
         this.draft.snapshot().pendingClips > 0)
-    )
-      this.scheduleAutoFinish();
+    ) {
+      if (this.hasExplicitContinueWindow()) {
+        this.scheduleAutoFinish();
+      } else if (
+        this.draft.snapshot().pendingClips === 0 &&
+        !this.draft.snapshot().failedClip
+      ) {
+        const anchor =
+          this.lastPauseStartedAt ?? this.captureEndedAt ?? this.now();
+        this.scheduleClassWait(anchor);
+      }
+    }
+  }
+
+  private rearmAfterEarlyClipExit(exits: number): void {
+    if (
+      this.exits === exits &&
+      !this.draft.snapshot().failedClip &&
+      !this.port.state.sendError()
+    ) {
+      this.rearmAutoFinish();
+    }
   }
 
   private clearAutoFinish(): void {
-    if (this.autoFinishTimer === null) return;
-    clearTimeout(this.autoFinishTimer);
-    this.autoFinishTimer = null;
+    this.autoFinishMicrotaskToken++;
+    if (this.autoFinishTimer !== null) {
+      clearTimeout(this.autoFinishTimer);
+      this.autoFinishTimer = null;
+    }
   }
 
   private scheduleAutoFinish(
@@ -1356,6 +1843,14 @@ export class VoiceSessionLoop {
       DEFAULT_CONTINUE_WINDOW_MS,
   ): void {
     this.clearAutoFinish();
+    if (delayMs <= 0 && !this.hasExplicitContinueWindow()) {
+      const token = ++this.autoFinishMicrotaskToken;
+      queueMicrotask(() => {
+        if (this.autoFinishMicrotaskToken !== token) return;
+        void this.autoFinishCheck();
+      });
+      return;
+    }
     this.autoFinishTimer = setTimeout(() => {
       this.autoFinishTimer = null;
       void this.autoFinishCheck();
@@ -1363,19 +1858,30 @@ export class VoiceSessionLoop {
   }
 
   /**
-   * Hands-free send gate. The VAD already waited for the endpoint and the continue window
-   * passed. The draft goes out unless it ends in an open clause ("... and", a comma) and the
-   * hold limit is not used up: then the loop waits for the rest of the thought.
+   * Hands-free send gate. In class-wait mode, sends once the pause-to-class wait
+   * expires (adopting an open utterance's snapshot or waiting for settled clips).
+   * When an explicit continue window is configured, holds open clauses up to the max.
    */
   private async autoFinishCheck(): Promise<void> {
-    const ready = (): boolean =>
+    const snapshotReady = (): boolean =>
+      this.active &&
+      this.port.state.micMode() === 'hands-free' &&
+      this.port.state.micState() === 'hands-free-listening' &&
+      this.utteranceOpen &&
+      !this.clipPending &&
+      !this.vad.isPauseDirty &&
+      this.activeSnapshot?.status === 'done' &&
+      this.draft.snapshot().generation === this.activeSnapshot.generation &&
+      this.draft.snapshot().pendingClips === 0 &&
+      this.autoFinishTimer === null;
+    const clipReady = (): boolean =>
       this.active &&
       this.port.state.micMode() === 'hands-free' &&
       this.port.state.micState() === 'hands-free-listening' &&
       !this.utteranceOpen &&
       !this.clipPending &&
       this.autoFinishTimer === null;
-    // Speech that has begun but is not yet confirmed by the VAD still joins this draft.
+    // Speech that has begun (initially or after a pause) still joins this draft.
     let deferCapped = false;
     const onsetPending = (): boolean => {
       if (deferCapped) return false;
@@ -1400,7 +1906,47 @@ export class VoiceSessionLoop {
       return true;
     };
     if (this.autoFinishTimer === null && onsetPending()) return;
-    if (!ready()) return;
+
+    if (snapshotReady()) {
+      const exits = this.exits;
+      const snap = this.activeSnapshot;
+      if (!snap || snap.status !== 'done' || !snap.result) return;
+      if (this.submitWindow.isOpen) await this.submitWindow.settled();
+      if (this.exits !== exits) return;
+      if (this.autoFinishTimer === null && onsetPending()) return;
+      if (!snapshotReady() || this.activeSnapshot !== snap) return;
+      if (this.completion || this.port.state.sendError()) return;
+      const result = snap.result;
+      const hasContent =
+        result.text !== '' || this.draft.snapshot().text.trim() !== '';
+      if (!hasContent) return;
+      this.activeSnapshot = null;
+      snap.cancelled = true;
+      this.clearSnapshotTimer();
+      this.pauseStartedAt = null;
+      this.lastPauseStartedAt = null;
+      this.holdStartedAt = null;
+      this.onsetDeferredSince = null;
+      this.lastClipOpenClause = false;
+      if (result.text) {
+        const slot = this.draft.reserveClip();
+        this.slotRawText.set(slotKey(slot), result.rawTranscript);
+        this.draft.settleClip(slot, { state: 'text', text: result.text });
+        this.showCaption('user', result.text);
+        this.publishDraft();
+      }
+      this.utteranceOpen = false;
+      this.utteranceSnapshotDeclined = false;
+      this.utteranceOverGroup = undefined;
+      this.captureEndedAt = this.now();
+      this.capture?.discardUtterance();
+      this.vad.reset();
+      this.updateCaptureHold();
+      void this.startFinish(true);
+      return;
+    }
+
+    if (!clipReady()) return;
     const generation = this.draft.snapshot().generation;
     const exits = this.exits;
     await this.settleInFlight(generation);
@@ -1408,24 +1954,30 @@ export class VoiceSessionLoop {
     if (this.exits !== exits) return;
     // Speech that arrived meanwhile owns the next check; a retired draft has nothing to send.
     if (this.autoFinishTimer === null && onsetPending()) return;
-    if (!ready() || this.draft.snapshot().generation !== generation) return;
+    if (!clipReady() || this.draft.snapshot().generation !== generation) return;
     // A manual send that ran meanwhile and kept the draft is for the user to retry.
     if (this.completion || this.port.state.sendError()) return;
-    if (
-      this.lastClipOpenClause ||
-      endsInOpenClause(this.draft.snapshot().text)
-    ) {
-      const now = this.now();
-      this.holdStartedAt ??= now;
-      const remainingMs = OPEN_CLAUSE_HOLD_MAX_MS - (now - this.holdStartedAt);
-      if (remainingMs > 0) {
-        this.scheduleAutoFinish(Math.min(OPEN_CLAUSE_RECHECK_MS, remainingMs));
-        return;
+    if (this.hasExplicitContinueWindow()) {
+      if (
+        this.lastClipOpenClause ||
+        endsInOpenClause(this.draft.snapshot().text)
+      ) {
+        const now = this.now();
+        this.holdStartedAt ??= now;
+        const remainingMs =
+          OPEN_CLAUSE_HOLD_MAX_MS - (now - this.holdStartedAt);
+        if (remainingMs > 0) {
+          this.scheduleAutoFinish(
+            Math.min(OPEN_CLAUSE_RECHECK_MS, remainingMs),
+          );
+          return;
+        }
       }
     }
     this.holdStartedAt = null;
     this.onsetDeferredSince = null;
     this.lastClipOpenClause = false;
+    this.lastPauseStartedAt = null;
     void this.startFinish(true);
   }
 
@@ -1455,6 +2007,7 @@ export class VoiceSessionLoop {
   private dropUnsentClip(slot: ClipSlotId, clip: PcmClip): void {
     if (this.retainedClips.get(slotKey(slot)) !== clip) return;
     this.retainedClips.delete(slotKey(slot));
+    this.slotRawText.delete(slotKey(slot));
     if (this.draft.removeClip(slot)) this.publishDraft();
     this.updateCaptureHold();
     this.port.state.setToast({
@@ -1464,89 +2017,204 @@ export class VoiceSessionLoop {
     });
   }
 
-  private async transcribe(slot: ClipSlotId, clip: PcmClip): Promise<void> {
+  private async transcribe(
+    slot: ClipSlotId,
+    clip: PcmClip,
+    fromRetry = false,
+  ): Promise<void> {
+    const nonRetrySettledBefore = this.nonRetrySettledSeq;
     let transcript: string | null = null;
     let remediation: string | undefined;
     let consent: 'declined' | 'unknown' | null = null;
     const exits = this.exits;
-    const scope: SpeechScope = {
-      valid: () =>
-        this.active &&
-        this.exits === exits &&
-        this.retainedClips.get(slotKey(slot)) === clip &&
-        this.port.isStillOwner(),
-    };
-    try {
-      const outcome = await sendSpeech(
-        this.rpc,
-        transcriptionRequest(clip),
-        async () => {
-          const answer = await this.port.beforeSendClip(scope);
-          return typeof answer === 'string'
-            ? answer
-            : {
-                providerId: answer.providerId,
-                valid: () => answer.valid() && scope.valid(),
-              };
-        },
-        30_000,
-      );
-      if (outcome.kind === 'not-sent') {
-        if (!scope.valid()) {
-          this.dropUnsentClip(slot, clip);
-          return;
-        }
-        if (outcome.reason === 'declined') {
-          consent = 'declined';
+    const adopted = this.adoptedSnapshots.get(clip);
+    this.adoptedSnapshots.delete(clip);
+    let adoptedProcessed: ProcessedTranscript | null = null;
+    let adoptedCancelled = false;
+    if (adopted) {
+      adopted.adopted = { slot, clip, exits };
+      const snapOutcome = await adopted.promise;
+      if (slot.generation !== this.draft.snapshot().generation) return;
+      if (snapOutcome.ok) {
+        adoptedProcessed = snapOutcome.processed;
+      } else if (snapOutcome.consent === 'declined') {
+        consent = 'declined';
+        if (
+          this.active &&
+          this.exits === exits &&
+          this.retainedClips.get(slotKey(slot)) === clip &&
+          this.port.isStillOwner()
+        ) {
           this.closeRefusedMic();
-        } else if (outcome.reason === 'unknown') consent = 'unknown';
-        else {
-          this.dropUnsentClip(slot, clip);
-          return;
         }
-      } else {
-        const result = outcome.result;
-        if (result.success && result.data?.ok)
-          transcript = result.data.transcript;
-        else if (result.data?.ok === false)
-          remediation = result.data.remediation;
+      } else if (snapOutcome.consent === 'cancelled') {
+        adoptedCancelled = true;
+      } else if (!this.active) {
+        remediation = snapOutcome.remediation;
       }
-    } catch {
-      // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
-      transcript = null;
+    }
+    // The snapshot of this clip was declined before VAD end: it is not asked
+    // about again, and nothing is sent. A retry asks again.
+    if (this.declinedClips.delete(clip) && adoptedProcessed === null) {
+      if (consent !== 'declined') {
+        consent = 'declined';
+        if (
+          this.active &&
+          this.exits === exits &&
+          this.retainedClips.get(slotKey(slot)) === clip &&
+          this.port.isStillOwner()
+        ) {
+          this.closeRefusedMic();
+        }
+      }
+    }
+    if (
+      adoptedProcessed === null &&
+      consent !== 'declined' &&
+      (adopted === undefined || adoptedCancelled || this.active)
+    ) {
+      const scope: SpeechScope = {
+        valid: () =>
+          this.active &&
+          this.exits === exits &&
+          this.retainedClips.get(slotKey(slot)) === clip &&
+          this.port.isStillOwner(),
+      };
+      try {
+        const outcome = await sendSpeech(
+          this.rpc,
+          transcriptionRequest(clip),
+          async () => {
+            const answer = await this.port.beforeSendClip(scope);
+            return typeof answer === 'string'
+              ? answer
+              : {
+                  providerId: answer.providerId,
+                  valid: () => answer.valid() && scope.valid(),
+                };
+          },
+          30_000,
+        );
+        if (outcome.kind === 'not-sent') {
+          if (!scope.valid()) {
+            this.dropUnsentClip(slot, clip);
+            this.rearmAfterEarlyClipExit(exits);
+            return;
+          }
+          if (outcome.reason === 'declined') {
+            consent = 'declined';
+            this.closeRefusedMic();
+          } else if (outcome.reason === 'unknown') consent = 'unknown';
+          else {
+            this.dropUnsentClip(slot, clip);
+            this.rearmAfterEarlyClipExit(exits);
+            return;
+          }
+        } else {
+          const result = outcome.result;
+          if (result.success && result.data?.ok)
+            transcript = result.data.transcript;
+          else if (result.data?.ok === false)
+            remediation = result.data.remediation;
+        }
+      } catch {
+        // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
+        transcript = null;
+      }
     }
     // The sent snapshot is read-only: a result that arrives mid-submit applies after it.
     if (this.submitWindow.isOpen) await this.submitWindow.settled();
     // A result for a cancelled or retired draft is dropped.
     if (slot.generation !== this.draft.snapshot().generation) return;
-    if (transcript === null) {
-      this.draft.settleClip(slot, { state: 'failed' });
-      this.publishDraft();
-      const message =
-        remediation ??
-        (consent === 'declined'
-          ? 'This part was not sent for transcription. The microphone is off. Retry the part or remove it.'
-          : consent === 'unknown'
-            ? 'Could not read the voice settings. Retry the part or remove it.'
-            : 'Transcription failed. Retry the clip or use text.');
-      this.port.state.setVoiceError({
-        kind: remediation ? 'assets' : 'stt',
-        message,
-      });
-      this.port.state.setToast({ message, tone: 'error' });
+    if (adoptedProcessed === null && transcript === null) {
+      if (this.draft.settleClip(slot, { state: 'failed' })) {
+        this.publishDraft();
+        const message =
+          remediation ??
+          (consent === 'declined'
+            ? 'This part was not sent for transcription. The microphone is off. Retry the part or remove it.'
+            : consent === 'unknown'
+              ? 'Could not read the voice settings. Retry the part or remove it.'
+              : 'Transcription failed. Retry the clip or use text.');
+        this.port.state.setVoiceError({
+          kind: remediation ? 'assets' : 'stt',
+          message,
+        });
+        this.port.state.setToast({ message, tone: 'error' });
+      }
       this.updateCaptureHold();
+      this.rearmAfterEarlyClipExit(exits);
       return;
     }
-    let text = filterTranscriptNoise(transcript.trim());
-    // The cleanup removes a trailing comma or joiner dash, so read the tail before it.
-    const openClause = text !== '' && endsInOpenClause(transcript);
-    // Read, but only cleared below once the clip's own transcription succeeds:
-    // a failed clip stays retained for `retryClip()`, which resubmits this
-    // exact same clip object, and that retry must still use this same onset
-    // context for its own echo filter (TASK_2026_2553_03d0 CodeRabbit #1961
-    // finding 1 follow-up #2).
     const over = this.clipOverGroup.get(clip);
     this.clipOverGroup.delete(clip);
+    const processed =
+      adoptedProcessed ?? this.processTranscript(transcript as string, over);
+    const { text, rawTranscript, openClause, done } = processed;
+    this.retainedClips.delete(slotKey(slot));
+    if (text) {
+      this.lastClipOpenClause = openClause;
+      this.slotRawText.set(slotKey(slot), rawTranscript);
+      this.draft.settleClip(slot, { state: 'text', text });
+      if (this.exits === exits) this.showCaption('user', text);
+      if (!fromRetry) this.nonRetrySettledSeq++;
+    } else {
+      this.slotRawText.delete(slotKey(slot));
+      this.draft.removeClip(slot);
+    }
+    this.publishDraft();
+    this.updateCaptureHold();
+    if (done && this.exits === exits) {
+      void this.finishDraft();
+      return;
+    }
+    const draft = this.draft.snapshot();
+    const liveSnapshotDone =
+      this.utteranceOpen &&
+      this.pauseStartedAt !== null &&
+      !this.vad.isPauseDirty &&
+      this.activeSnapshot?.status === 'done' &&
+      this.activeSnapshot.generation === slot.generation &&
+      !this.activeSnapshot.cancelled &&
+      Boolean(this.activeSnapshot.result);
+    if (
+      (!fromRetry ||
+        this.nonRetrySettledSeq > nonRetrySettledBefore ||
+        liveSnapshotDone) &&
+      this.active &&
+      this.port.state.micMode() === 'hands-free' &&
+      this.port.state.micState() === 'hands-free-listening' &&
+      !this.clipPending &&
+      !this.hasExplicitContinueWindow() &&
+      !this.port.state.sendError() &&
+      draft.pendingClips === 0 &&
+      !draft.failedClip
+    ) {
+      if (!this.utteranceOpen) {
+        if (draft.text.trim()) {
+          const anchor =
+            this.lastPauseStartedAt ?? this.captureEndedAt ?? this.now();
+          this.scheduleClassWait(anchor);
+        } else {
+          this.clearAutoFinish();
+        }
+      } else if (liveSnapshotDone && this.activeSnapshot?.result) {
+        const snapResult = this.activeSnapshot.result;
+        this.scheduleClassWait(
+          this.activeSnapshot.pauseStartedAt,
+          snapResult.text ? snapResult.rawTranscript : undefined,
+        );
+      }
+    }
+  }
+
+  private processTranscript(
+    rawTranscript: string,
+    over: OverGroupInfo | undefined,
+  ): ProcessedTranscript {
+    let text = filterTranscriptNoise(rawTranscript.trim());
+    // The cleanup removes a trailing comma or joiner dash, so read the tail before it.
+    const openClause = text !== '' && endsInOpenClause(rawTranscript);
     const overGroup = over?.group;
     if (text && over !== undefined && overGroup !== undefined) {
       // The user spoke over the agent. The agent's own voice heard again is dropped;
@@ -1583,17 +2251,7 @@ export class VoiceSessionLoop {
     let done = false;
     if (this.port.state.micMode() === 'tap')
       ({ text, done } = splitNarrationEndPhrase(text));
-    this.retainedClips.delete(slotKey(slot));
-    if (text) {
-      this.lastClipOpenClause = openClause;
-      this.draft.settleClip(slot, { state: 'text', text });
-      if (this.exits === exits) this.showCaption('user', text);
-    } else {
-      this.draft.removeClip(slot);
-    }
-    this.publishDraft();
-    this.updateCaptureHold();
-    if (done && this.exits === exits) void this.finishDraft();
+    return { rawTranscript: rawTranscript.trim(), text, openClause, done };
   }
 
   /** The user refused to send speech: what the microphone still hears has nowhere to go. */
@@ -1632,6 +2290,8 @@ export class VoiceSessionLoop {
     const ending = this.utteranceOpen;
     if (!capture || (!ending && !this.clipPending)) return;
     this.utteranceOpen = false;
+    if (ending) this.carrySnapshotDecline();
+    else this.utteranceSnapshotDeclined = false;
     if (ending) {
       this.captureEndedAt = this.now();
       this.utteranceClipEnd = this.captureEndedAt;
@@ -1677,6 +2337,7 @@ export class VoiceSessionLoop {
    */
   private startFinish(auto: boolean): Promise<SubmitDraftResult | null> {
     if (this.completion) return this.completion;
+    this.clearSnapshotTimer();
     this.clearAutoFinish();
     this.holdStartedAt = null;
     this.lastClipOpenClause = false;
@@ -1711,7 +2372,8 @@ export class VoiceSessionLoop {
     // Only a settled send continues hands-free; a kept (failed/refused) draft waits for the user.
     if (
       this.port.state.micState() === 'hands-free-listening' &&
-      (previous === 'sent' || previous === 'empty')
+      (previous === 'sent' || previous === 'empty') &&
+      this.hasExplicitContinueWindow()
     )
       this.scheduleAutoFinish();
   }
@@ -1790,6 +2452,7 @@ export class VoiceSessionLoop {
     }
     if (result === 'sent' || result === 'answered') {
       this.draft.clearAccepted(snapshot);
+      this.pruneSlotRawText();
       this.publishDraft();
       if (
         this.port.state.caption()?.role === 'user' &&
@@ -1814,9 +2477,20 @@ export class VoiceSessionLoop {
     return this.port.submitDraft(text, source);
   }
 
+  private pruneSlotRawText(): void {
+    const keep = new Set<string>();
+    for (const segment of this.draft.snapshot().segments) {
+      if (segment.kind === 'clip') keep.add(slotKey(segment.id));
+    }
+    for (const key of this.slotRawText.keys()) {
+      if (!keep.has(key)) this.slotRawText.delete(key);
+    }
+  }
+
   public editDraft(text: string): void {
     if (this.port.state.micState() === 'sending') return;
     this.draft.edit(text);
+    this.slotRawText.clear();
     this.port.state.setSendError(null);
     this.publishDraft();
   }
@@ -1827,14 +2501,13 @@ export class VoiceSessionLoop {
     if (this.utteranceOpen && this.capture) {
       this.capture.discardUtterance();
       this.utteranceOpen = false;
+      this.utteranceSnapshotDeclined = false;
       this.vad.reset();
     }
     this.pttPressedAt = null;
     this.pttPressId = null;
-    this.clearAutoFinish();
-    this.holdStartedAt = null;
-    this.lastClipOpenClause = false;
-    this.onsetDeferredSince = null;
+    this.invalidatePauseAndSnapshot();
+    this.lastPauseStartedAt = null;
     if (this.port.state.micMode() !== 'hands-free') void this.releaseDevice();
     this.completion = null;
     this.cancelled = snapshot.text.trim()
@@ -1846,6 +2519,7 @@ export class VoiceSessionLoop {
       : null;
     this.draft.reset();
     this.retainedClips.clear();
+    this.slotRawText.clear();
     this.submitWindow.discard();
     this.publishDraft();
     this.port.state.setSendError(null);
@@ -1870,6 +2544,7 @@ export class VoiceSessionLoop {
     this.cancelled = null;
     if (!cancelled || this.now() > cancelled.expiresAt) return;
     this.draft.reset(cancelled.text, cancelled.source);
+    this.slotRawText.clear();
     this.publishDraft();
     if (this.port.state.toast()?.action === 'undo')
       this.port.state.setToast(null);
@@ -1887,12 +2562,13 @@ export class VoiceSessionLoop {
     if (!this.draft.retryClip(id)) return;
     this.port.state.setVoiceError(null);
     this.publishDraft();
-    await this.track(this.transcribe(id, clip), id.generation);
+    await this.track(this.transcribe(id, clip, true), id.generation);
   }
 
   public removeClip(id: ClipSlotId): void {
     if (this.port.state.micState() === 'sending') return;
     this.retainedClips.delete(slotKey(id));
+    this.slotRawText.delete(slotKey(id));
     if (this.draft.removeClip(id)) this.publishDraft();
     this.updateCaptureHold();
   }
@@ -1960,6 +2636,7 @@ export class VoiceSessionLoop {
     const snapshot = this.draft.snapshot();
     this.draft.reset(snapshot.text, snapshot.source);
     this.retainedClips.clear();
+    this.slotRawText.clear();
     this.publishDraft();
     this.port.state.setMicMode(mode);
     this.settleMic('idle');
@@ -1975,6 +2652,8 @@ export class VoiceSessionLoop {
     const keepDraft = options.keepDraft === true;
     this.exits++;
     this.active = false;
+    this.invalidatePauseAndSnapshot();
+    this.lastPauseStartedAt = null;
     this.port.state.setVoiceActive(false);
     this.port.onTurnsAbandoned?.();
     this.resetTurnState();
@@ -1998,6 +2677,7 @@ export class VoiceSessionLoop {
     if (!keepDraft) {
       this.draft.reset();
       this.retainedClips.clear();
+      this.slotRawText.clear();
     }
     this.cancelled = null;
     this.pttPressedAt = null;

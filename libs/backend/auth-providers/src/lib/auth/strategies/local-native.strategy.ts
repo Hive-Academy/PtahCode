@@ -108,6 +108,7 @@ export class LocalNativeStrategy implements IAuthStrategy {
       );
       this.logger.warn(
         `[${this.name}] Ollama server not reachable at ${baseUrl}. Ensure Ollama is running.`,
+        versionError,
       );
       return {
         configured: false,
