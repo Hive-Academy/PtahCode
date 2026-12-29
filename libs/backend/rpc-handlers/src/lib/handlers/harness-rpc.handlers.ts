@@ -215,6 +215,7 @@ import type { HarnessSkillGenerationService } from '../harness/ai/harness-skill-
 import type { HarnessDocumentGenerationService } from '../harness/ai/harness-document-generation.service';
 import type { HarnessPromptBuilderService } from '../harness/config/harness-prompt-builder.service';
 import type { HarnessConfigStore } from '../harness/config/harness-config-store.service';
+import { currentRpcSource } from '../remote-access';
 import type { HarnessAgentFileWriterService } from '../harness/config/harness-agent-file-writer.service';
 import type { HarnessWorkflowPromptService } from '../harness/ai/harness-workflow-prompt.service';
 import type { HarnessFsService } from '../harness/io/harness-fs.service';
@@ -836,6 +837,14 @@ export class HarnessRpcHandlers {
       'harness:skill-draft-accept',
       'registerSkillDraftAccept',
       async (params) => {
+        // The remote gate already marks this method host-only; this check
+        // holds on its own if that gate is ever bypassed.
+        if (currentRpcSource().kind === 'remote') {
+          throw new RpcUserError(
+            'Skill drafts are accepted on the desktop only.',
+            'REMOTE_FORBIDDEN',
+          );
+        }
         const parsed = HarnessSkillDraftAcceptParamsSchema.parse(params);
         return this.acceptSkillDraft(parsed);
       },
@@ -945,10 +954,16 @@ export class HarnessRpcHandlers {
 
         try {
           await discardDraft();
-        } catch {
+        } catch (cleanupError: unknown) {
           this.logger.warn(
             '[harness] Skill accepted, but draft cleanup failed.',
-            { draftId: loadedDraft.draftId },
+            {
+              draftId: loadedDraft.draftId,
+              error:
+                cleanupError instanceof Error
+                  ? cleanupError.message
+                  : String(cleanupError),
+            },
           );
         }
         return { draft: loadedDraft, written: writtenResult };

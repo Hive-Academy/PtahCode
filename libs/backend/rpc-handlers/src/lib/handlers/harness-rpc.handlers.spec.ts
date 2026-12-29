@@ -73,6 +73,7 @@ import type {
 } from '@ptah-extension/harness-sync';
 import type { HarnessHealth, SkillSummary } from '@ptah-extension/shared';
 import { summarizeHarnessHealth } from '@ptah-extension/shared';
+import { runWithRpcSource } from '../remote-access';
 import {
   FileType,
   PlatformType,
@@ -3657,6 +3658,52 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
       );
     });
 
+    it('harness:skill-draft-accept refuses a remote caller and keeps the draft', async () => {
+      await withTempPtahHome(
+        'ptah-rpc-accept-remote-',
+        async ({ wsDir, store }) => {
+          const dest = join(
+            wsDir,
+            '.ptah',
+            'plugins',
+            'ptah-harness-remote',
+            'skills',
+            'remote',
+            'SKILL.md',
+          );
+          const draft = await store.save({
+            skillId: 'remote',
+            name: 'Remote',
+            description: 'desc',
+            allowedTools: [],
+            scope: 'workspace',
+            workspaceRoot: wsDir,
+            destinationPath: dest,
+            pluginId: 'ptah-harness-remote',
+            content: '# proposed',
+            sessionId: 'sess-1',
+          });
+
+          const suite = buildSuite([wsDir]);
+          suite.handlers.register();
+          const accept = getHandler(suite.rpc, 'harness:skill-draft-accept');
+
+          const refused = await runWithRpcSource(
+            { kind: 'remote', deviceId: 'device-1', clientId: 'client-1' },
+            () =>
+              accept({
+                draftId: draft.draftId,
+                contentHash: draft.contentHash,
+              }).catch((e: unknown) => e),
+          );
+          expect(refused).toBeInstanceOf(RpcUserError);
+          expect(refused).toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+          expect(existsSync(dest)).toBe(false);
+          expect(await store.get(draft.draftId)).not.toBeNull();
+        },
+      );
+    });
+
     it('harness:skill-draft-accept refuses symlinked destination folders with SKILL_DESTINATION_UNSAFE', async () => {
       await withTempPtahHome(
         'ptah-rpc-accept-symlink-',
@@ -4041,7 +4088,7 @@ describe('HarnessRpcHandlers - project state (visual New Project flow)', () => {
           ).toHaveBeenCalledWith(wsDir, 'harness:skill-draft-accept');
           expect(suite.logger.warn).toHaveBeenCalledWith(
             '[harness] Skill accepted, but draft cleanup failed.',
-            { draftId: draft.draftId },
+            { draftId: draft.draftId, error: expect.any(String) },
           );
           expect(broadcastMessage).toHaveBeenCalledWith(
             'harness:skill-drafts-changed',
