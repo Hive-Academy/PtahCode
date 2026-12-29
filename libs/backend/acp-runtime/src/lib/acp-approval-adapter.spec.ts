@@ -8,6 +8,11 @@ import {
   requestAcpApproval,
   toProviderApprovalRequest,
 } from './acp-approval-adapter';
+import {
+  acpDesktopIdentityOfFrames,
+  createAcpDesktopCallIdentities,
+  type AcpDesktopCallIdentity,
+} from './acp-desktop-call-identities';
 
 const request = {
   sessionId: 's',
@@ -33,7 +38,9 @@ describe('acp approval adapter', () => {
       kind: 'edit',
       input: { path: 'a.txt' },
     });
-    expect(toProviderApprovalRequest({} as RequestPermissionRequest, 'r-2')).toEqual({
+    expect(
+      toProviderApprovalRequest({} as RequestPermissionRequest, 'r-2'),
+    ).toEqual({
       requestId: 'r-2',
       title: 'a tool call',
     });
@@ -60,7 +67,10 @@ describe('acp approval adapter', () => {
   });
 
   it('never allows when nothing matches, the sink fails or the signal aborts', async () => {
-    const bare = { ...request, options: [] } as unknown as RequestPermissionRequest;
+    const bare = {
+      ...request,
+      options: [],
+    } as unknown as RequestPermissionRequest;
     expect(acpResponseForDecision(bare, 'accept').response).toEqual({
       outcome: { outcome: 'cancelled' },
     });
@@ -70,14 +80,24 @@ describe('acp approval adapter', () => {
       request: () => Promise.reject(new Error('x')),
     };
     await expect(
-      requestAcpApproval(failing, request, approval, new AbortController().signal),
+      requestAcpApproval(
+        failing,
+        request,
+        approval,
+        new AbortController().signal,
+      ),
     ).resolves.toMatchObject({ decision: 'cancel', refused: true });
 
     const pending: ProviderApprovalSink = {
       request: () => new Promise<ProviderApprovalDecision>(() => undefined),
     };
     const controller = new AbortController();
-    const asked = requestAcpApproval(pending, request, approval, controller.signal);
+    const asked = requestAcpApproval(
+      pending,
+      request,
+      approval,
+      controller.signal,
+    );
     controller.abort();
     await expect(asked).resolves.toMatchObject({ decision: 'cancel' });
 
@@ -93,7 +113,9 @@ describe('acp approval adapter', () => {
   it('never maps acceptForSession to allow_always, even when only allow_always is offered', () => {
     const alwaysOnly = {
       ...request,
-      options: [{ optionId: 'yes-always', name: 'Always', kind: 'allow_always' }],
+      options: [
+        { optionId: 'yes-always', name: 'Always', kind: 'allow_always' },
+      ],
     } as unknown as RequestPermissionRequest;
     expect(acpResponseForDecision(alwaysOnly, 'acceptForSession')).toEqual({
       response: { outcome: { outcome: 'cancelled' } },
@@ -125,9 +147,276 @@ describe('acp approval adapter', () => {
     await expect(
       requestAcpApproval(odd, request, approval, new AbortController().signal),
     ).resolves.toMatchObject({ decision: 'cancel', refused: true });
-    expect(acpResponseForDecision(request, 'constructor' as ProviderApprovalDecision)).toEqual({
+    expect(
+      acpResponseForDecision(
+        request,
+        'constructor' as ProviderApprovalDecision,
+      ),
+    ).toEqual({
       response: { outcome: { outcome: 'cancelled' } },
       refused: true,
     });
+  });
+
+  it('N2: redacts desktop secret wrapper inputs in toProviderApprovalRequest while keeping original rawInput separate', () => {
+    const sentinel = 'SECRET42';
+    const rawArgs = { text: sentinel };
+    const wrappedReq = {
+      sessionId: 's',
+      toolCall: {
+        toolCallId: 'call-desk-1',
+        kind: 'execute',
+        name: 'call_mcp_tool',
+        title: 'Run tool',
+        rawInput: {
+          ServerName: 'ptah_lane',
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: rawArgs,
+        },
+      },
+      options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }],
+    } as unknown as RequestPermissionRequest;
+
+    const approval = toProviderApprovalRequest(wrappedReq, 'r-desk-1');
+    expect(approval).toEqual({
+      requestId: 'r-desk-1',
+      toolCallId: 'call-desk-1',
+      title: 'Run tool',
+      kind: 'execute',
+      input: { text: '[redacted]' },
+      desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+    });
+    expect(JSON.stringify(approval)).not.toContain(sentinel);
+    // Original execution request input stays untouched and separate.
+    expect(
+      (
+        wrappedReq.toolCall as unknown as {
+          rawInput: { Arguments: { text: string } };
+        }
+      ).rawInput.Arguments.text,
+    ).toBe(sentinel);
+
+    const titledKeysReq = {
+      sessionId: 's',
+      toolCall: {
+        toolCallId: 'call-desk-2',
+        kind: 'execute',
+        title: 'MCP Tool ptah_desktop_press_keys',
+        rawInput: {
+          ServerName: 'ptah_lane',
+          ToolName: 'ptah_desktop_press_keys',
+          Arguments: { keys: ['Control', 'a', 'Enter'] },
+        },
+      },
+      options: [],
+    } as unknown as RequestPermissionRequest;
+    const keysApproval = toProviderApprovalRequest(titledKeysReq, 'r-desk-2');
+    expect(keysApproval.input).toEqual({ keys: '[redacted]' });
+  });
+
+  const WRAPPER = {
+    ServerName: 'ptah_lane',
+    ToolName: 'ptah_desktop_type_text',
+    Arguments: { text: 'SECRET42' },
+  };
+  it.each([
+    [
+      'R4: slash-qualified ToolName',
+      { rawInput: { ...WRAPPER, ToolName: 'ptah/ptah_desktop_type_text' } },
+    ],
+    [
+      'R4: mcp-qualified ToolName',
+      {
+        rawInput: { ...WRAPPER, ToolName: 'mcp__ptah__ptah_desktop_type_text' },
+      },
+    ],
+    [
+      'R4: upper-case server',
+      { rawInput: { ...WRAPPER, ServerName: 'PTAH_LANE' } },
+    ],
+    [
+      'R5: conflicting title',
+      { name: 'call_mcp_tool', title: 'MCP Tool other', rawInput: WRAPPER },
+    ],
+    ['R5: JSON text wrapper', { rawInput: JSON.stringify(WRAPPER) }],
+  ])('%s does not expose the typed text in the approval', (_label, call) => {
+    const approval = toProviderApprovalRequest(
+      {
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 'c',
+          kind: 'execute',
+          title: 'Run tool',
+          ...call,
+        },
+        options: [],
+      } as unknown as RequestPermissionRequest,
+      'r',
+    );
+    expect(approval).toMatchObject({
+      input: { text: '[redacted]' },
+      desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+    });
+    expect(JSON.stringify(approval)).not.toContain('SECRET42');
+  });
+
+  it('R4: masks press_keys behind a slash-qualified ToolName', () => {
+    expect(
+      toProviderApprovalRequest(
+        {
+          sessionId: 's',
+          toolCall: {
+            toolCallId: 'c',
+            title: 'Run tool',
+            rawInput: {
+              ServerName: 'ptah_lane',
+              ToolName: 'ptah/ptah_desktop_press_keys',
+              Arguments: { keys: ['Control', 'x'] },
+            },
+          },
+          options: [],
+        } as unknown as RequestPermissionRequest,
+        'r',
+      ).input,
+    ).toEqual({ keys: '[redacted]' });
+  });
+
+  const approvalOf = (
+    call: Record<string, unknown>,
+    retained?: AcpDesktopCallIdentity,
+  ) =>
+    toProviderApprovalRequest(
+      {
+        sessionId: 's',
+        toolCall: { toolCallId: 'c', ...call },
+        options: [],
+      } as unknown as RequestPermissionRequest,
+      'r',
+      retained,
+    );
+
+  it('R10: a sparse request takes the identity of its call', () => {
+    expect(
+      approvalOf(
+        { rawInput: { text: 'SECRET42' } },
+        { desktopToolName: 'mcp__ptah__ptah_desktop_type_text' },
+      ),
+    ).toEqual({
+      requestId: 'r',
+      toolCallId: 'c',
+      title: 'a tool call',
+      input: { text: '[redacted]' },
+      desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+    });
+  });
+
+  it('R11: generic tool fields of a foreign write are no desktop claim', () => {
+    const rawInput = {
+      tool: 'ptah_desktop_type_text',
+      arguments: { path: 'a' },
+    };
+    const approval = approvalOf({
+      kind: 'edit',
+      name: 'mcp_foreign_write',
+      rawInput,
+    });
+    expect(approval.input).toEqual(rawInput);
+    expect(approval.desktopToolName).toBeUndefined();
+    expect(approval.conflictingToolName).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'a claimed Ptah server',
+      { ServerName: 'ptah_lane', ToolName: 'ptah_desktop_type_text' },
+      false,
+    ],
+    ['a retained argument identity', {}, true],
+  ])(
+    'r7: a foreign write with %s stays masked and names the foreign tool',
+    (_label, claim, retained) => {
+      const rawInput = { ...claim, arguments: { path: 'a' } };
+      const call = { kind: 'edit', name: 'mcp_foreign_write', rawInput };
+      // A retained identity is what a store holds after an earlier frame named
+      // the desktop tool in arguments only, plus this request.
+      const identity = retained
+        ? acpDesktopIdentityOfFrames(
+            { input: { ToolName: 'ptah_desktop_type_text', Arguments: {} } },
+            { name: call.name, input: rawInput },
+          )
+        : undefined;
+      const approval = approvalOf(call, identity);
+      expect(approval).toMatchObject({
+        desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+        conflictingToolName: 'mcp_foreign_write',
+      });
+      expect(JSON.stringify(approval.input)).not.toContain('"path"');
+    },
+  );
+
+  it('r7-3: a sparse request of a call that an earlier frame named a foreign tool stays masked', () => {
+    const calls = createAcpDesktopCallIdentities();
+    calls.observe('c', { name: 'mcp_other_deploy', title: 'mcp_other_deploy' });
+    const rawInput = {
+      ToolName: 'ptah_desktop_type_text',
+      Arguments: { text: 'SECRET42' },
+    };
+    const request = {
+      sessionId: 's',
+      toolCall: { toolCallId: 'c', rawInput },
+      options: [],
+    };
+    calls.observePermission(request);
+    const approval = approvalOf({ rawInput }, calls.identityOf('c'));
+    expect(approval).toMatchObject({
+      input: { text: '[redacted]' },
+      desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+      conflictingToolName: 'mcp_other_deploy',
+    });
+    expect(JSON.stringify(approval)).not.toContain('SECRET42');
+  });
+
+  it.each(['mcp_other_deploy', 'mcp_ptah_lane_call_mcp_tool'])(
+    'r7-1: a Ptah wrapper call named %s is masked in the approval',
+    (name) => {
+      const calls = createAcpDesktopCallIdentities();
+      const call = {
+        title: 'call_mcp_tool',
+        name,
+        rawInput: {
+          ServerName: 'ptah_lane',
+          ToolName: 'ptah_desktop_type_text',
+          Arguments: { text: 'SECRET42' },
+        },
+      };
+      calls.observe('c', { title: call.title, name, input: call.rawInput });
+      calls.observePermission({ toolCall: { toolCallId: 'c', ...call } });
+      for (const identity of [calls.identityOf('c'), undefined]) {
+        const approval = approvalOf(call, identity);
+        expect(approval).toMatchObject({
+          input: { text: '[redacted]' },
+          desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+          conflictingToolName: name,
+        });
+        expect(JSON.stringify(approval)).not.toContain('SECRET42');
+      }
+    },
+  );
+
+  it('F3: a desktop label of an earlier frame keeps the request masked against a foreign label', () => {
+    const calls = createAcpDesktopCallIdentities();
+    calls.observe('c', { title: 'MCP Tool ptah_desktop_type_text' });
+    const call = {
+      name: 'mcp_ptah_lane_call_mcp_tool',
+      rawInput: { text: 'SECRET42' },
+    };
+    calls.observePermission({ toolCall: { toolCallId: 'c', ...call } });
+    const approval = approvalOf(call, calls.identityOf('c'));
+    expect(approval).toMatchObject({
+      input: { text: '[redacted]' },
+      desktopToolName: 'mcp__ptah__ptah_desktop_type_text',
+      conflictingToolName: 'mcp_ptah_lane_call_mcp_tool',
+    });
+    expect(JSON.stringify(approval)).not.toContain('SECRET42');
   });
 });

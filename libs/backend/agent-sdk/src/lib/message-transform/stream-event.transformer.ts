@@ -11,6 +11,8 @@ import {
   SignatureDeltaEvent,
   EventSource,
   isAgentDispatchTool,
+  DESKTOP_REDACTED_TEXT,
+  isDesktopSecretTool,
 } from '@ptah-extension/shared';
 
 import type { SDKPartialAssistantMessage } from '../types/sdk-types/claude-sdk.types';
@@ -34,7 +36,165 @@ interface StreamStartMessage {
   };
 }
 
+interface ActiveStreamToolBlock {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly isDesktopSecret: boolean;
+}
+
+function isValidBlockIndex(index: unknown): index is number {
+  return typeof index === 'number' && Number.isInteger(index) && index >= 0;
+}
+
 export class StreamEventTransformer {
+  /** Scoped active tool blocks: sessionKey -> parentKey -> messageId -> blockIndex -> record. */
+  private readonly activeBlocks = new Map<
+    string,
+    Map<string, Map<string, Map<number, ActiveStreamToolBlock>>>
+  >();
+  /**
+   * Fail-closed message scopes triggered by an unindexable desktop tool start:
+   * sessionKey -> parentKey -> messageId (or null before message_start).
+   */
+  private readonly failClosedScopes = new Map<
+    string,
+    Map<string, string | null>
+  >();
+
+  clearState(): void {
+    for (const byParent of this.activeBlocks.values()) {
+      for (const byMessage of byParent.values()) {
+        for (const byIndex of byMessage.values()) {
+          byIndex.clear();
+        }
+        byMessage.clear();
+      }
+      byParent.clear();
+    }
+    this.activeBlocks.clear();
+    for (const byParent of this.failClosedScopes.values()) {
+      byParent.clear();
+    }
+    this.failClosedScopes.clear();
+  }
+
+  private setActiveBlock(
+    sessionId: TransformerSessionId | undefined,
+    parentToolUseId: string | undefined,
+    messageId: string,
+    blockIndex: number,
+    record: ActiveStreamToolBlock,
+  ): void {
+    const sessionKey = sessionId ?? '';
+    const parentKey = parentToolUseId ?? '';
+    let byParent = this.activeBlocks.get(sessionKey);
+    if (!byParent) {
+      byParent = new Map();
+      this.activeBlocks.set(sessionKey, byParent);
+    }
+    let byMessage = byParent.get(parentKey);
+    if (!byMessage) {
+      byMessage = new Map();
+      byParent.set(parentKey, byMessage);
+    }
+    let byIndex = byMessage.get(messageId);
+    if (!byIndex) {
+      byIndex = new Map();
+      byMessage.set(messageId, byIndex);
+    }
+    byIndex.set(blockIndex, record);
+  }
+
+  private getActiveBlock(
+    sessionId: TransformerSessionId | undefined,
+    parentToolUseId: string | undefined,
+    messageId: string,
+    blockIndex: number,
+  ): ActiveStreamToolBlock | undefined {
+    return this.activeBlocks
+      .get(sessionId ?? '')
+      ?.get(parentToolUseId ?? '')
+      ?.get(messageId)
+      ?.get(blockIndex);
+  }
+
+  private deleteActiveBlock(
+    sessionId: TransformerSessionId | undefined,
+    parentToolUseId: string | undefined,
+    messageId: string,
+    blockIndex: number,
+  ): void {
+    this.activeBlocks
+      .get(sessionId ?? '')
+      ?.get(parentToolUseId ?? '')
+      ?.get(messageId)
+      ?.delete(blockIndex);
+  }
+
+  private clearScopeBlocks(
+    sessionId: TransformerSessionId | undefined,
+    parentToolUseId: string | undefined,
+    messageId?: string,
+  ): void {
+    const byParent = this.activeBlocks.get(sessionId ?? '');
+    const parentKey = parentToolUseId ?? '';
+    const byMessage = byParent?.get(parentKey);
+    if (!byMessage) return;
+    if (messageId !== undefined) {
+      byMessage.get(messageId)?.clear();
+      byMessage.delete(messageId);
+    } else {
+      for (const byIndex of byMessage.values()) {
+        byIndex.clear();
+      }
+      byMessage.clear();
+      byParent?.delete(parentKey);
+    }
+  }
+
+  private markScopeFailClosed(
+    sessionId: TransformerSessionId | undefined,
+    parentToolUseId: string | undefined,
+    messageId: string | undefined,
+    state: TransformerState,
+    context: string,
+  ): void {
+    this.clearScopeBlocks(sessionId, parentToolUseId, messageId);
+    state.clearToolCallIdsForContext(context);
+    const sessionKey = sessionId ?? '';
+    const parentKey = parentToolUseId ?? '';
+    let byParent = this.failClosedScopes.get(sessionKey);
+    if (!byParent) {
+      byParent = new Map();
+      this.failClosedScopes.set(sessionKey, byParent);
+    }
+    byParent.set(parentKey, messageId ?? null);
+  }
+
+  private isScopeFailClosed(
+    sessionId: TransformerSessionId | undefined,
+    parentToolUseId: string | undefined,
+    messageId: string,
+  ): boolean {
+    const entry = this.failClosedScopes
+      .get(sessionId ?? '')
+      ?.get(parentToolUseId ?? '');
+    if (entry === undefined) return false;
+    return entry === null || entry === messageId;
+  }
+
+  private clearScopeFailClosed(
+    sessionId: TransformerSessionId | undefined,
+    parentToolUseId: string | undefined,
+  ): void {
+    const byParent = this.failClosedScopes.get(sessionId ?? '');
+    if (!byParent) return;
+    byParent.delete(parentToolUseId ?? '');
+    if (byParent.size === 0) {
+      this.failClosedScopes.delete(sessionId ?? '');
+    }
+  }
+
   transform(
     sdkMessage: SDKPartialAssistantMessage,
     state: TransformerState,
@@ -48,7 +208,8 @@ export class StreamEventTransformer {
     }
 
     const eventType = (event as { type?: string }).type;
-    const blockIndex = (event as { index?: number }).index ?? 0;
+    const rawIndex = (event as { index?: unknown }).index;
+    const blockIndex = isValidBlockIndex(rawIndex) ? rawIndex : undefined;
     const parentToolUseId = parent_tool_use_id ?? undefined;
     const context = parentToolUseId || '';
 
@@ -71,6 +232,25 @@ export class StreamEventTransformer {
         return this.onMessageStop(context, parentToolUseId, state, sessionId);
 
       case 'content_block_start':
+        if (blockIndex === undefined) {
+          const contentBlock = (
+            event as { content_block?: { type?: unknown; name?: unknown } }
+          ).content_block;
+          if (
+            isDesktopSecretTool(contentBlock?.name) ||
+            (contentBlock?.type === 'tool_use' &&
+              typeof contentBlock?.name !== 'string')
+          ) {
+            this.markScopeFailClosed(
+              sessionId,
+              parentToolUseId,
+              state.getMessageId(context),
+              state,
+              context,
+            );
+          }
+          return [];
+        }
         return this.onContentBlockStart(
           event,
           sdkMessage,
@@ -83,6 +263,7 @@ export class StreamEventTransformer {
         );
 
       case 'content_block_delta':
+        if (blockIndex === undefined) return [];
         return this.onContentBlockDelta(
           event,
           context,
@@ -93,26 +274,41 @@ export class StreamEventTransformer {
           sessionId,
         );
 
-      case 'content_block_stop':
+      case 'content_block_stop': {
+        if (blockIndex === undefined) return [];
+        const currentMessageId = state.getMessageId(context);
+        if (currentMessageId) {
+          this.deleteActiveBlock(
+            sessionId,
+            parentToolUseId,
+            currentMessageId,
+            blockIndex,
+          );
+        }
         return [];
+      }
 
       case 'ping':
         return [];
 
       case 'error': {
-        const errorPayload = (
-          event as { error?: { type?: string; message?: string } }
-        ).error;
-        helpers.logger.error(
-          `[SdkMessageTransformer] Stream error: ${errorPayload?.type} - ${errorPayload?.message}`,
-        );
+        this.clearScopeBlocks(sessionId, parentToolUseId);
+        this.clearScopeFailClosed(sessionId, parentToolUseId);
+        state.clearMessageId(context);
+        state.clearCurrentModel(context);
+        state.clearToolCallIdsForContext(context);
+        const errorPayload = (event as { error?: { type?: unknown } }).error;
+        helpers.logger.error('[SdkMessageTransformer] Stream error', {
+          errorCode: 'STREAM_ERROR',
+          hasErrorType: typeof errorPayload?.type === 'string',
+        });
         return [];
       }
 
       default:
-        helpers.logger.debug(
-          `[SdkMessageTransformer] Unknown event type: ${eventType}`,
-        );
+        helpers.logger.debug('[SdkMessageTransformer] Unknown event type', {
+          errorCode: 'UNKNOWN_STREAM_EVENT',
+        });
         return [];
     }
   }
@@ -158,10 +354,12 @@ export class StreamEventTransformer {
     const messageId =
       message?.id || sdkMessage.uuid || `stream-msg-${Date.now()}`;
 
-    state.setMessageId(context, messageId);
-
     if (synthesized) {
+      state.setMessageId(context, messageId);
       state.markMessageSynthesized(context);
+    } else {
+      state.clearMessageSynthesized(context);
+      state.setMessageId(context, messageId);
     }
 
     if (message?.model) {
@@ -169,6 +367,10 @@ export class StreamEventTransformer {
     }
 
     state.clearToolCallIdsForContext(context);
+    this.clearScopeBlocks(sessionId, parentToolUseId);
+    if (!synthesized) {
+      this.clearScopeFailClosed(sessionId, parentToolUseId);
+    }
 
     if (state.activeSkillToolUseIdsCount() > 0) {
       helpers.logger.debug(
@@ -330,6 +532,8 @@ export class StreamEventTransformer {
     state.clearMessageId(context);
     state.clearCurrentModel(context);
     state.clearToolCallIdsForContext(context);
+    this.clearScopeBlocks(sessionId, parentToolUseId, currentMessageId);
+    this.clearScopeFailClosed(sessionId, parentToolUseId);
 
     return events;
   }
@@ -351,6 +555,7 @@ export class StreamEventTransformer {
           text?: string;
           id?: string;
           name?: string;
+          input?: unknown;
         };
       }
     ).content_block;
@@ -359,11 +564,19 @@ export class StreamEventTransformer {
     let currentMessageId = state.getMessageId(context);
     const prelude: FlatStreamEventUnion[] = [];
 
+    const safeBlockType =
+      blockType === 'text' ||
+      blockType === 'thinking' ||
+      blockType === 'tool_use' ||
+      blockType === 'tool_result'
+        ? blockType
+        : 'unsupported';
+
     if (!currentMessageId) {
       helpers.logger.debug(
         '[SdkMessageTransformer] content_block_start arrived before message_start; ' +
           'synthesizing one so the block is not dropped',
-        { context: context || 'root', blockType },
+        { context: context || 'root', blockType: safeBlockType },
       );
       prelude.push(
         ...this.onMessageStart(
@@ -383,6 +596,14 @@ export class StreamEventTransformer {
     if (!currentMessageId) {
       return prelude;
     }
+
+    // Clear any prior block state at this index before registering the new block.
+    this.deleteActiveBlock(
+      sessionId,
+      parentToolUseId,
+      currentMessageId,
+      blockIndex,
+    );
 
     if (blockType === 'thinking') {
       const thinkingStartEvent: ThinkingStartEvent = {
@@ -410,7 +631,19 @@ export class StreamEventTransformer {
         );
       }
 
+      const isDesktopSecret = isDesktopSecretTool(contentBlock.name);
       state.setToolCallId(context, blockIndex, contentBlock.id);
+      this.setActiveBlock(
+        sessionId,
+        parentToolUseId,
+        currentMessageId,
+        blockIndex,
+        {
+          toolCallId: contentBlock.id,
+          toolName: contentBlock.name,
+          isDesktopSecret,
+        },
+      );
 
       const toolStartEvent: ToolStartEvent = {
         id: generateEventId(),
@@ -421,6 +654,9 @@ export class StreamEventTransformer {
         messageId: currentMessageId,
         toolCallId: contentBlock.id,
         toolName: contentBlock.name,
+        ...(isDesktopSecret
+          ? { toolInput: { redacted: DESKTOP_REDACTED_TEXT } }
+          : {}),
         isTaskTool,
         parentToolUseId,
       };
@@ -480,9 +716,26 @@ export class StreamEventTransformer {
       case 'input_json_delta': {
         if (delta.partial_json === undefined) return [];
 
-        const realToolCallId =
-          state.getToolCallId(context, blockIndex) ||
-          `tool-block-${blockIndex}`;
+        if (
+          this.isScopeFailClosed(sessionId, parentToolUseId, currentMessageId)
+        ) {
+          return [];
+        }
+
+        const activeBlock = this.getActiveBlock(
+          sessionId,
+          parentToolUseId,
+          currentMessageId,
+          blockIndex,
+        );
+        if (!activeBlock || activeBlock.isDesktopSecret) {
+          return [];
+        }
+
+        const realToolCallId = state.getToolCallId(context, blockIndex);
+        if (!realToolCallId || realToolCallId !== activeBlock.toolCallId) {
+          return [];
+        }
 
         const toolDeltaEvent: ToolDeltaEvent = {
           id: generateEventId(),
@@ -537,9 +790,9 @@ export class StreamEventTransformer {
       }
 
       default:
-        helpers.logger.debug(
-          `[SdkMessageTransformer] Unknown delta type: ${delta.type}`,
-        );
+        helpers.logger.debug('[SdkMessageTransformer] Unknown delta type', {
+          errorCode: 'UNKNOWN_STREAM_DELTA',
+        });
         return [];
     }
   }

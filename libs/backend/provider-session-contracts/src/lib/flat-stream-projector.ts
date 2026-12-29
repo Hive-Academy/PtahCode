@@ -19,10 +19,12 @@
  * failure line) and completes it, so a turn that failed before any output (a
  * refused handshake, a rejected prompt) is not an empty row.
  */
-import type {
-  EventSource,
-  FlatStreamEventUnion,
-  MessageTokenUsage,
+import {
+  isDesktopSecretTool,
+  redactDesktopToolInput,
+  type EventSource,
+  type FlatStreamEventUnion,
+  type MessageTokenUsage,
 } from '@ptah-extension/shared';
 import type {
   ProviderSessionEvent,
@@ -241,9 +243,29 @@ export function createFlatStreamProjector(
       }
       case 'toolStarted': {
         const { state, out } = assistant();
-        const input = event.presentation
+        const desktopCanonicalName = isDesktopSecretTool(
+          event.presentation?.toolName,
+        )
+          ? event.presentation!.toolName
+          : isDesktopSecretTool(event.toolName)
+            ? event.toolName
+            : undefined;
+        const toolName =
+          desktopCanonicalName ??
+          event.presentation?.toolName ??
+          event.toolName;
+        const rawInput = event.presentation
           ? event.presentation.input
           : event.input;
+        const input = desktopCanonicalName
+          ? (redactDesktopToolInput(
+              desktopCanonicalName,
+              rawInput ?? {},
+            ) as Record<string, unknown>)
+          : redactDesktopToolInput(
+              event.toolName,
+              redactDesktopToolInput(toolName, rawInput),
+            );
         const start: Extract<
           FlatStreamEventUnion,
           { eventType: 'tool_start' }
@@ -264,7 +286,7 @@ export function createFlatStreamProjector(
               agentPrompt: input['prompt'],
             }),
           }),
-          toolName: event.presentation?.toolName ?? event.toolName,
+          toolName,
           ...(input === undefined ? {} : { toolInput: input }),
         };
         if (event.presentation || event.isTaskTool)
@@ -287,11 +309,30 @@ export function createFlatStreamProjector(
         const { toolStarts } = turnFor(event);
         const start = toolStarts.get(event.toolId);
         if (!start || !event.presentation) return [];
+        const desktopCanonicalName = isDesktopSecretTool(
+          event.presentation.toolName,
+        )
+          ? event.presentation.toolName
+          : isDesktopSecretTool(start.toolName)
+            ? start.toolName
+            : undefined;
+        const safeInput = desktopCanonicalName
+          ? (redactDesktopToolInput(
+              desktopCanonicalName,
+              event.presentation.input ?? {},
+            ) as Record<string, unknown>)
+          : redactDesktopToolInput(
+              start.toolName,
+              redactDesktopToolInput(
+                event.presentation.toolName,
+                event.presentation.input,
+              ),
+            );
         // Replace the full presentation while preserving card identity and order.
         const updated = {
           ...start,
-          toolName: event.presentation.toolName,
-          toolInput: event.presentation.input,
+          toolName: desktopCanonicalName ?? event.presentation.toolName,
+          toolInput: safeInput,
         };
         toolStarts.set(event.toolId, updated);
         return [updated];
