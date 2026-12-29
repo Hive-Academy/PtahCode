@@ -35,6 +35,7 @@ import {
   type ContextCapacity,
   type ExactCostResult,
   type PriceProvenance,
+  type ResultStatsPayload,
   type SessionCostBasis,
   type SessionCostUnavailableReason,
   type SessionStatsEntry,
@@ -68,8 +69,10 @@ export function providerSessionBillingMode(
   providerId?: string,
 ): ProviderSessionBillingMode {
   // The shared ACP profile alone cannot distinguish the two connections.
-  if (providerId === 'antigravity-cli' || providerId === 'openai-codex') return 'subscription';
-  if (providerId === 'gemini-api' || providerId === 'codex-api') return billingBasis ?? 'unknown';
+  if (providerId === 'antigravity-cli' || providerId === 'openai-codex')
+    return 'subscription';
+  if (providerId === 'gemini-api' || providerId === 'codex-api')
+    return billingBasis ?? 'unknown';
   if (billingBasis === 'api-key') return 'api-key';
   return Object.hasOwn(BILLING_BY_PROFILE, profile)
     ? BILLING_BY_PROFILE[profile]
@@ -104,6 +107,8 @@ interface ModelTotals {
 export interface ProviderSessionTurnUsage {
   readonly billingMode: ProviderSessionBillingMode;
   readonly turnPrice: ExactCostResult;
+  /** Priced portion of a turn whose full usage was unavailable. */
+  readonly observedSubtotal?: number;
   readonly snapshot: SessionStatsEntry;
   /** Persistence identity: this ledger's run and the turn's place in it. */
   readonly runId: string;
@@ -118,12 +123,15 @@ export interface ProviderSessionTurnUsage {
 export class ProviderSessionUsageLedger {
   private readonly models = new Map<string, ModelTotals>();
   private turnCount = 0;
+  private hasIncompleteUsage = false;
   private durationMs = 0;
   private knownCost = 0;
   private pricedTurns = 0;
   private unpricedTurns = 0;
   /** Every unpriced turn so far was unpriced for a missing rate only. */
   private onlyRateMissing = true;
+  private readonly piBilling = new Set<ProviderUsage['billingBasis']>();
+  private piModel?: string;
   private bases = new Set<SessionCostBasis>();
   private readonly provenance = new Map<string, PriceProvenance>();
   private lastContext?: {
@@ -161,16 +169,23 @@ export class ProviderSessionUsageLedger {
   ): ProviderSessionTurnUsage {
     const cacheRead = usage.cacheReadTokens ?? 0;
     const cacheCreation = usage.cacheWriteTokens ?? 0;
+    if (this.profile === 'pi') {
+      this.piBilling.add(usage.billingBasis);
+      if (model) this.piModel = model;
+    }
+    const incomplete = this.profile === 'pi' && usage.incomplete;
+    if (incomplete) this.hasIncompleteUsage = true;
     const turnPrice = priceTurn(model, usage, this.billingMode, this.profile);
     this.turnCount += 1;
     this.runTurns += 1;
     const revision = this.nextRevision();
     if (Number.isFinite(duration) && duration > 0) this.durationMs += duration;
-    if (turnPrice.totalCost === null) {
+    if (incomplete || turnPrice.totalCost === null) {
       this.unpricedTurns += 1;
       if (turnPrice.costUnavailableReason !== 'rate-missing')
         this.onlyRateMissing = false;
-    } else {
+    }
+    if (turnPrice.totalCost !== null) {
       this.pricedTurns += 1;
       this.knownCost += turnPrice.totalCost;
       this.bases.add(turnPrice.costBasis);
@@ -187,8 +202,8 @@ export class ProviderSessionUsageLedger {
     totals.outputTokens += usage.outputTokens;
     totals.cacheRead += cacheRead;
     totals.cacheCreation += cacheCreation;
-    if (turnPrice.totalCost === null) totals.unpricedTurns += 1;
-    else {
+    if (incomplete || turnPrice.totalCost === null) totals.unpricedTurns += 1;
+    if (turnPrice.totalCost !== null) {
       totals.pricedTurns += 1;
       totals.knownCost += turnPrice.totalCost;
     }
@@ -208,9 +223,21 @@ export class ProviderSessionUsageLedger {
       };
     }
     return {
-      turnPrice,
-      billingMode: this.billingMode,
-      snapshot: this.snapshot(),
+      turnPrice: incomplete
+        ? { ...turnPrice, totalCost: null, pricingCoverage: 'partial' }
+        : turnPrice,
+      ...(incomplete &&
+        turnPrice.totalCost !== null && {
+          observedSubtotal: turnPrice.totalCost,
+        }),
+      billingMode:
+        this.profile === 'pi' && usage.billingBasis === 'api-key'
+          ? 'api-key'
+          : this.billingMode,
+      snapshot:
+        this.profile === 'antigravity'
+          ? { ...this.snapshot(), revision }
+          : this.snapshot(),
       runId: this.runId,
       runTurn: this.runTurns,
       revision,
@@ -220,6 +247,45 @@ export class ProviderSessionUsageLedger {
   private nextRevision(): number {
     this.lastRevision = Math.max(Date.now(), this.lastRevision + 1);
     return this.lastRevision;
+  }
+
+  /** Replace the in-flight estimate over the same committed base each time.
+   * Only the revision advances. A late frame can never change accounting. */
+  preview(
+    usage: Partial<ProviderUsage>,
+    capacity?: ContextCapacity,
+  ): SessionStatsEntry {
+    const base = this.snapshot();
+    const tokens = {
+      input: base.tokens.input + (usage.inputTokens ?? 0),
+      output: base.tokens.output + (usage.outputTokens ?? 0),
+      cacheRead: base.tokens.cacheRead + (usage.cacheReadTokens ?? 0),
+      cacheCreation: base.tokens.cacheCreation + (usage.cacheWriteTokens ?? 0),
+    };
+    return {
+      ...base,
+      revision: this.nextRevision(),
+      provisional: true,
+      model: usage.model ?? base.model,
+      status: 'ok',
+      tokens,
+      tokenCount:
+        tokens.input + tokens.output + tokens.cacheRead + tokens.cacheCreation,
+      contextSnapshot:
+        capacity && usage.model && usage.contextTokens !== undefined
+          ? {
+              model: usage.model,
+              contextTokens: usage.contextTokens,
+              contextWindow: capacity.tokens ?? 0,
+              contextCapacity: capacity,
+            }
+          : undefined,
+    };
+  }
+
+  /** Replace a provisional update when no billable prompt response arrived. */
+  settlePreview(): SessionStatsEntry {
+    return { ...this.snapshot(), revision: this.nextRevision() };
   }
 
   /** Count what a restored session persisted before this process. */
@@ -281,7 +347,7 @@ export class ProviderSessionUsageLedger {
     const pricingCoverage: SessionStatsPricingCoverage =
       complete && this.unpricedTurns === 0 && this.pricedTurns > 0
         ? 'full'
-        : this.pricedTurns > 0
+        : this.pricedTurns > 0 || this.hasIncompleteUsage
           ? 'partial'
           : 'none';
     // A restored session's uncounted earlier turns: never a total.
@@ -323,14 +389,22 @@ export class ProviderSessionUsageLedger {
           : {}),
       }));
     return {
+      ...(this.profile === 'pi' &&
+        this.complete &&
+        !this.piBilling.has(undefined) &&
+        this.piBilling.size > 0 && {
+          piBillingBasis:
+            this.piBilling.size > 1
+              ? ('mixed' as const)
+              : [...this.piBilling][0],
+        }),
       sessionId: this.sessionId,
-      model: this.primaryModel(),
+      model: this.piModel ?? this.primaryModel(),
       totalCost,
       costBasis,
       pricingCoverage,
       // A labeled subtotal: some turns unpriced, or earlier turns uncounted.
-      ...(pricingCoverage === 'partial' ||
-      (!complete && this.pricedTurns > 0)
+      ...(pricingCoverage === 'partial' || (!complete && this.pricedTurns > 0)
         ? { knownCost: round(this.knownCost) }
         : {}),
       ...(this.provenance.size > 0
@@ -392,23 +466,94 @@ export function priceTurn(
   billingMode: ProviderSessionBillingMode,
   profile?: string,
 ): ExactCostResult {
+  if (profile === 'pi' && usage.billingBasis === 'local') {
+    return { totalCost: 0, costBasis: 'reported', pricingCoverage: 'full' };
+  }
+  if (profile === 'pi' && usage.billingBasis === 'api-key')
+    billingMode = 'api-key';
   const tokens = {
     input: usage.inputTokens,
     output: usage.outputTokens,
     cacheHit: usage.cacheReadTokens ?? 0,
     cacheCreation: usage.cacheWriteTokens ?? 0,
+    cacheCreation1h: usage.cacheCreation1hTokens,
   };
   // A reported amount is still covered value on a sign-in connection.
-  if (billingMode === 'subscription' && usage.costUsd !== undefined &&
-      Number.isFinite(usage.costUsd) && usage.costUsd >= 0) {
-    return { totalCost: usage.costUsd, costBasis: 'covered-by-subscription', pricingCoverage: 'full' };
+  if (
+    billingMode === 'subscription' &&
+    usage.costUsd !== undefined &&
+    Number.isFinite(usage.costUsd) &&
+    usage.costUsd >= 0
+  ) {
+    return {
+      totalCost: usage.costUsd,
+      costBasis: 'covered-by-subscription',
+      pricingCoverage: 'full',
+    };
   }
-  if (profile && (subscriptionUsageProvider(profile) || profile === 'gemini-api')) {
-    return providerSessionUsagePrice(profile, model ?? '', tokens, billingMode, usage.contextTokens, usage.costUsd);
+  if (
+    profile &&
+    (subscriptionUsageProvider(profile) || profile === 'gemini-api')
+  ) {
+    return providerSessionUsagePrice(
+      profile,
+      model ?? '',
+      tokens,
+      billingMode,
+      usage.contextTokens,
+      usage.costUsd,
+    );
   }
   return calculateExactMessageCost(model ?? '', tokens, {
-    billingMode, providerReportedCost: usage.costUsd, cacheSemantics: 'disjoint', usageObserved: true, contextTokens: usage.contextTokens,
+    billingMode,
+    providerReportedCost: usage.costUsd,
+    cacheSemantics: 'disjoint',
+    usageObserved: true,
+    contextTokens: usage.contextTokens,
   });
+}
+
+/** Session evidence can supply context, never the counters of another turn. */
+export function withContext(
+  usage: ProviderUsage,
+  context?: Pick<ProviderUsage, 'contextTokens' | 'contextWindow' | 'model'>,
+): ProviderUsage {
+  if (
+    !context ||
+    (usage.model && context.model && usage.model !== context.model)
+  )
+    return usage;
+  return {
+    ...usage,
+    model: usage.model ?? context.model,
+    contextTokens: context.contextTokens ?? usage.contextTokens,
+    contextWindow: context.contextWindow ?? usage.contextWindow,
+  };
+}
+
+/** The display fields shared by confirmed and interrupted turns. */
+export function modelUsageDetails(
+  usage: ProviderUsage,
+  contextCapacity: ContextCapacity | undefined,
+  costUSD: number | null,
+): Pick<ResultStatsPayload, 'modelUsage'> {
+  if (!contextCapacity) return {};
+  return {
+    modelUsage: [
+      {
+        model: contextCapacity.model,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        contextWindow: contextCapacity.tokens ?? 0,
+        contextCapacity,
+        costUSD,
+        cacheReadInputTokens: usage.cacheReadTokens ?? 0,
+        ...(usage.contextTokens === undefined
+          ? {}
+          : { lastTurnContextTokens: usage.contextTokens }),
+      },
+    ],
+  };
 }
 
 function emptyTotals(): ModelTotals {

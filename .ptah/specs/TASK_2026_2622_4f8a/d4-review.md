@@ -1,0 +1,89 @@
+Verdict: REVISE
+
+Keep B5 before B4. Wait for both B1 and B2 before B5 touches their files. The plan needs one owner for each logical turn, user message and compaction marker, plus session-scoped command discovery.
+
+This is a static review of the worktree during B1/B2 edits. Line references use unique basenames and the reviewed snapshot. “Plan” means implementation-plan.md. Failure scenarios below are deductions from the cited control flow, unverified at runtime. Probe observations are coordinator evidence from one agy 1.6.4 run each, unverified independently. No builds, tests or live probes were run.
+
+## Blocking
+
+### 1. The first reply can end the turn while the steer is running. Waiting for every reply can hang it.
+
+Plan:23–26,90,194,199 and probe-results.md:5–11. The first prompt returned end_turn in 8 ms. Its command survived and finished under the second prompt. In acp-session-runtime.ts:1954–1964,2009–2046,2078–2108,2155–2207,2458, each ordinary prompt allocates a turn, releases tools, maps its own result and clears shared state in finally. The adapter returns a receipt immediately (acp-provider-session-runtime.ts:281–309). The stream filters by turn ID, stops at terminal and drains on idle (provider-session-turn-stream.ts:258–292,411–443). Re-entering this path loses tool continuity or admits a queued prompt early. An unbounded older promise can prevent terminal forever.
+
+**Change** Keep the ordinary prompt exclusion and one outer turn with one stable ID, mapper, permission scope and settlement promise. Give only its internal ACP calls sequence numbers. Promote a steer atomically at dispatch before any reply can finalize. A superseded result contributes accounting only. Close admission when the current prompt settles. Bound any remaining older-reply wait, handle late rejections, retire an indeterminate transport and finalize exactly once even on exit, abort, cancellation timeout or missing reply. Never let stale callbacks clear the next turn. Preserve one success usage event and one terminal with aggregate usage when known, including terminal-only usage on failure or interruption.
+
+### 2. Startup, Stop and queue ownership have no common dispatch boundary
+
+Plan:22–24,27–28,58,90,195. The queue marks a steer submitted before awaiting live.steer, blocks drain while pending, rejects withdrawal once submitted and requeues ordinary errors (provider-session-follow-up-queue.ts:131–135,223–232,249–259,276–319,338–369). A silent opener can leave “Send now” pending indefinitely. Waking a waiter on settlement or Stop can send to a finished turn. Rejecting a steer after submission can send it twice. The existing Stop generation and tab checks matter (provider-session-session-controls.ts:209–265, chat-follow-up-queue.service.ts:293–317,519–551).
+
+**Change** Prefer a prompt readiness check that declines promptly before dispatch and leaves the item queued. If waiting, bound it and keep the item withdrawable until dispatch. Recheck generation, expected turn, live identity, active sequence, permission changes, approvals, Stop and closure after every await. Serialize competing steer admissions. Resolve the original turn receipt on dispatch, never on model completion. Roll back only definite pre-send failures. Surface ambiguous post-send failures on the turn without automatic resend. Preserve Stop withdrawal/failure and one idle drain after pending ownership clears.
+
+Antigravity already uses await-reply (antigravity-acp-profile.ts:339–344, acp-session-runtime.ts:2210–2278). Stop resolved cancelled with usage in 7 ms and the same process answered again (probe-results.md:13–17, decisions.md:12). Delete restartOnInterrupt, the rejected-option rationale, retirement test and stale-entry assumption. Coalesce Stop, abort waiters and approvals, bound approval and cancel waits, send at most one cancel for the still-current prompt, and keep a healthy process reusable. Retire on actual failure, timeout or exit. Late output after the probe's three-second observation is **unverified**.
+
+### 3. A second user bubble conflicts with the queue. A boundary alone loses reload text.
+
+Plan:14,25,64,91,200. No steer echo arrived (probe-results.md:10). Ptah already settles and appends the queue entry by clientMessageId with attachments (follow-up-queue.service.ts:995–1009,1166–1169,1727–1735,1756–1780). A normal userText projection invents another ID (flat-stream-projector.ts:143–166). Conversely B1 records only the initial prompt explicitly and projects subsequent events (provider-live-history.ts:37–56,64–95,128–139). A reloaded or second tab may lack the queue entry.
+
+**Change** Carry clientMessageId, original text and attachment summary on one accepted steer event. Follow codex-chat-events.ts:268–280 for live delivery, emitting one user message_start with matching messageId and clientMessageId and promptBoundary 'steered'. This drives the existing consumer and ordered boundary (chat-message-handler.service.ts:651–681, accumulator-core.service.ts:258–265). Materialize one full row group with that ID for B1 history, without duplicating the boundary. Ensure other bound tabs without a local entry can materialize it once too. Deduplicate by ID across receipt, stream and reload in either arrival order. Rotate only the root assistant segment and reset its text/thought counters. Preserve child and tool associations across the split (flat-stream-projector.ts:75–98,201–245,295–302). Never put final token totals on both segments.
+
+### 4. Command lists can leak across sessions and miss load or idle updates
+
+Plan:113–115,141–143,159,172–179,187. The ACP list changes before the replay early return (acp-session-runtime.ts:349–375,772–785,2444). The hub retains only sessionUsage for new subscribers (acp-event-hub.ts:35–60). The turn subscription is temporary (provider-session-turn-stream.ts:240,417–428). A last-seen workspace list can expose another session's skills. Pool entries lack a stored workspace root and sameConnection does not check it (provider-session-pool.ts:163–176,566–583,881–894).
+
+The root facade uses global auth, global workspace, one array and one loading flag. A second request can return early and receive the first tab's results (command-discovery.facade.ts:25–40,56–115). The controller separately caches suggestions (composer-input.controller.ts:550–559,656–668). Bypassing cache alone fixes neither failure.
+
+**Change** Use a read-only lookup on the existing pool, with a session-lifetime change callback or subscription. Register on entry installation, read the current snapshot, invalidate on changed lists and detach on close/replacement (provider-session-pool.ts:582,700–706). Check the current entry identity, Ptah session, provider/profile, bound workspace and generation. Reject stale or mismatched lookup, including late events after eviction. Distinguish no update yet from an authoritative empty list. Never borrow another session's list or acquire a process for autocomplete. Send scoped invalidations without paths. In the composer use the resolved tab's session, provider and working root (chat-input.component.ts:740–749,1544–1549). Isolate results per composer or full key, discard stale responses, clear suggestions on switch and refetch an open matching menu even if invalidation races an in-flight request.
+
+## Serious
+
+### 5. Accounting needs a per-prompt sum and a no-usage path
+
+Plan:24–26,90,118–119,186,194,199–201 and decisions.md:11–13. The two totals are **12,001 + 25,866 = 37,867**. B2 publishes cumulative progress and session context separately (acp-session-runtime.ts:819–840). The stream previews progress, prefers usage over terminal usage and records once (provider-session-turn-stream.ts:311–350,351–359,387–424). Taking the latest response loses the first prompt. Summing every update double counts.
+
+**Change** Replace the probe TODO and alternatives with one final contribution per sequence. Sum additive token/cache counters and reported costs once, preserve missing values, avoid adding included thought tokens again, and keep the latest model-compatible context fill and capacity. Preview completed contributions plus the current cumulative sample. Never bill sessionUsage, replay or preview. Do not infer a missing response from another prompt's progress. Test reordered replies and cancellation with usage.
+
+Remove usage from the denylist, include it in cold suggestions and replace the refusal test. The measured /usage reply was text only with no usage field (probe-results.md:19–22). Complete the text and terminal without a fabricated usage record, stale charge or context reset (flat-stream-projector.ts:316–336,349–377). Unknown slash text reached the model and cost 11,838 tokens in that run. Preserve intentional raw pass-through without promising free execution. /swarm behavior is **unverified**. Show it when advertised, with no quota-consuming probe required.
+
+### 6. Slash routing drops the start flag and duplicates compaction machinery
+
+Plan:106,114,128–138,184–186. chat-session.service.ts:1693–1702 sets userTypedSlash but :2685–2689 forwards it only for Pi. provider-session-chat-adapter.ts:385–412,530–531,1094–1102 filters again and uses the flag for busy/held checks. The router rejects Antigravity compact before admission and sends other provider compact requests to native controls (chat-slash-command-router.service.ts:362–378,432–495,497–555). native-session-controls.ts:383–389 reconstructs a bare /compact. ProviderSession.compact already exists (provider-session.types.ts:332–339). The Pi control publishes a separate completion and accounts usage (provider-session-session-controls.ts:273–338).
+
+**Change** Prefer one ordinary Antigravity prompt stream for user slash commands including /compact. Extend both typed gates and route follow-ups through the existing resume branch after preserving manual admission/coalescing and reservation cleanup. Preserve original arguments, attachments, client ID, busy/held protection, local /clear and startedQuery semantics. Keep Pi controls unchanged. Do not route an admitted command to both paths. Ensure the slash is the first text block even when instructions metadata is unsupported (antigravity-acp-profile.ts:311–318, acp-session-runtime.ts:1805–1807,2075–2084). Preserve required instructions or decline explicitly. Recognition after a prefix is **unverified**.
+
+B2 already calls finish on terminal even without assistant text (provider-session-turn-stream.ts:376–386). antigravity-compaction.ts:51–98 clears previous only for manual without a detected drop and remembers manualFill. Keep this single marker owner. Test silent success, failure, Stop, same-turn drop, repeated fill and the next 23,504 → 12,955 sample. No extra reset, second usage sink or standalone completion.
+
+### 7. The background contract cannot feed the proposed renderer
+
+Plan:31–35,65–76,81–85. SDK summaries require id/type/status/description (sdk-hook.schemas.ts:21–27). Tile snapshots use taskId/taskType/description/status 'running' (stream-background.ts:353–365). The store consumes background_tasks_snapshot, and tiles explicitly exclude agent task types (accumulator-core.service.ts:620–622, background-task-tiles-container.component.ts:41–51). Both registry dependency Picks omit applySnapshot (provider-session-chat-adapter.ts:109–112, provider-session-turn-stream.ts:136–140). The registry serializes selected fields and can settle to awaiting-background if tasks remain (session-turn-state.registry.ts:250–268,405–419,452–483). TabManager clears pending tasks during generating (tab-manager.service.ts:2047–2073).
+
+**Change** Emit valid tile snapshots on set changes and empty snapshots on cleanup. Keep subagents on the agent surface or explicitly opt them into one surface. Map SDK summaries separately if retained for status. Publish one revisioned generating update with independent activity and stall fields, thread it through both Picks, serialization, status schema and accepted tab state to the current live row. Clear both flags and task sets before settlement, including errors, Stop, early stream return and reload reconciliation. Keep terminal phases terminal (turn-state-applier.service.ts:134–179). Extend the strict worker turn_state schema if forwarding those fields (libs/worker-protocol/src/lib/chat-profile.ts:215,366–384). Shared-host transit of this particular chat is **unverified**.
+
+### 8. Silence can hide the timer and advisory
+
+Plan:38–49,93. liveNow ticks only for an existing live turn (chat-transcript.component.ts:872–893). There may be no assistant during the skeleton (chat-transcript.component.html:175–192). The disclosure is always a button, has required controlsId and lacks collapsible (turn-disclosure-row.component.ts:47–78,99–131). The text-only label is suppressed (message-bubble.component.ts:445–449). Requiring text followed by usage misses tool-only work. Whether every agy tool emits this sequence is **unverified**.
+
+**Change** Mark generating at Antigravity admission before awaiting output. Use a noninteractive status during pending and text-only gaps, enable the clock while pending, and surface the same warning before first output. Keep the accessible label stable between state changes. Use the admitted start time across steer and reload (session-turn-state.registry.ts:696–708). Track open tool IDs independently of text, allow usage before tool start, and separate ongoing tasks from foreground activity. Reset advisory timers on actual activity, pause during tools and approvals, rearm on close, and dispose on every exit. Use existing transport exit and connection closure (acp-session-runtime.ts:983–989,1679,1862–1877). Skip PID polling and the unsupported “process running” assertion. Never kill on silence.
+
+## Minor
+
+### 9. Scope and write sets need tightening
+
+Plan:3–4,118–124,132–134,172–180,197,204. Pi reads skill bodies from a separate tool session. Discovery returns skill metadata and a path (pi-command.ts:25–48, command-discovery.service.ts:720–729). Adding Claude templates and skills changes what user text runs and creates contradictory live versus seed precedence. Drop that merge, expansion, speculative denylist and reconnect work. Keep local clear, measured seeds until the first advertisement, then advertised names. Normalize to the RPC shape with description, scope and source, omit ACP paths and apply query and limit (rpc-misc.types.ts:114–128, autocomplete-rpc.handlers.ts:146–183).
+
+Restrict discovery, cache policy, steer, timers and UI to the intended Antigravity chat profile and consumer (provider-registry.ts:302–310,661–671, acp-session-runtime.ts:819). Preserve Claude discovery, Codex skills and boundaries, Grok/Kimi/OpenCode/Pi defaults and Kimi wire accounting (acp-session-runtime.ts:2109–2153). Keep hiddenLaneCommands, lane getter, ordinary prompt receipts, watchdog and CLI terminal accounting unchanged (antigravity-acp-lane.spec.ts:18, provider-session-lane-handle.ts:220,821–825, cli-segment-projector.ts:120–141). Explicitly ignore chat-only events in exhaustive projectors. No platform-cli or cli-engine edits. Benchmark and cross-provider runtime compatibility are **unverified**.
+
+## Binding amendments
+
+### B5
+
+1. Add B1 completion to batches.md:10 as a prerequisite alongside B2 and D4. Wait for the coordinator's handoff (decisions.md:9–14). Finish B5 before B4 reopens shared files.
+2. Add provider-session-pool.ts, chat-session.service.ts, chat-session-provider-profile.spec.ts:756–769 and chat-slash-command-router.provider-session.spec.ts:78–86,171–202. Move the refusal fixture to a non-opted-in profile. Correct the router path to rpc-handlers/src/lib/chat/session and the pool path to rpc-handlers/src/lib/chat/provider-session-host.
+3. Wire optional scoped lookup through provider-session-composition.ts:776 and autocomplete-rpc.handlers.ts:52–65. Use libs/shared/src/lib/types/messages/message-constants.ts:34,156 for a new notice. Add its renderer receiver, e.g. chat-message-handler.service.ts:195. phase-4-handlers.ts:167 already registers the singleton. Skip a second catalog and turn-only subscription. If retaining plan:143 add provider-session-turn-stream.ts explicitly.
+4. Implement scoped discovery and raw dispatch per findings 4–6 and 9. Skip new compact hooks and Pi control edits. Test two sessions in one root, different roots, reverse responses, load before subscription, idle updates, empty list, replacement, /usage and silent /compact on start and continue.
+
+### B4
+
+1. Extend the write set with provider-session-chat-adapter.ts, provider-session-follow-up-queue.ts, provider-live-history.ts, libs/frontend/chat-state/src/lib/tab-manager.service.ts and libs/frontend/chat-types/src/lib/chat-types.ts:609,829 plus affected specs. Include worker-protocol/src/lib/chat-profile.ts for the extended wire shape. Include follow-up-queue.service.ts and chat-message-handler.service.ts where needed for multi-tab delivery.
+2. Implement the single-turn dispatch and bounded Stop rules in findings 1–2. Gate capability on supported chat initialization. The proposed version floor and T3 behavior (plan:12,17) are **unverified** here. Fail closed on unknown support. Keep the queue-first fallback.
+3. Replay sanitized probe sequences. Assert one ordered user boundary and one history message per ID, surviving tool completion, additive progress and final accounting, one terminal and one drain. Cover simultaneous steers, approval, Stop before dispatch, early end, late rejection, never-settling older prompt, EOF, second-tab load and reuse after Stop.
+4. Implement findings 7–8. Verify pending, text-only, tool-only, warning, recovery and terminal cleanup with fake time. Retain other providers' rendering and CLI behavior. Follow lane-rules.md:8–14 for focused failing-first checks. Coordinator owns Electron visual verification.

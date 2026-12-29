@@ -40,6 +40,14 @@ const LEGACY_UNMAPPED_KEY = 'unmapped';
 const HASH_LENGTH = 32;
 const TOKEN_LENGTH = 43;
 
+/**
+ * Hard ceiling on the idle window of an `agent` token (see `lookup`). No lane
+ * token lives longer than this after it is issued, whatever its use. It bounds
+ * a token that leaked from a lane whose process never exits and therefore
+ * never triggers `revokeSubject` (TASK_2026_2498).
+ */
+const LANE_ABSOLUTE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
 const LEGACY_NOTICE =
   'External MCP callers are read-only until the config rewrite is picked up. Full access is the MCP setting.';
 
@@ -63,7 +71,11 @@ export interface McpLegacyNotice {
 interface LaneRecord {
   readonly tokenHash: Buffer;
   readonly binding: McpCallerBinding;
-  readonly expiresAt: number;
+  /** Mutable for the idle window of an `agent` record; see {@link lookup}. */
+  expiresAt: number;
+  readonly ttlMs: number;
+  /** Hard deadline the idle window can never pass; see {@link lookup}. */
+  readonly maxExpiresAt: number;
   readonly subject: string;
 }
 
@@ -114,10 +126,13 @@ export class McpCallerTokenRegistry {
   /** In-memory token. Not written to state. Home is forced read-only. */
   issue(binding: McpCallerBinding, subject: string, ttlMs: number): string {
     const token = mintToken();
+    const issuedAt = this.now();
     this.laneRecords.push({
       tokenHash: digestToken(token),
       binding: clampHome(binding),
-      expiresAt: this.now() + ttlMs,
+      expiresAt: issuedAt + ttlMs,
+      ttlMs,
+      maxExpiresAt: issuedAt + Math.max(ttlMs, LANE_ABSOLUTE_MAX_AGE_MS),
       subject,
     });
     return token;
@@ -220,6 +235,11 @@ export class McpCallerTokenRegistry {
   /** Headers and URL only. Does not read a body. */
   authorize(input: McpHttpAuthInput): McpRequestAuth {
     if (input.token === undefined) {
+      // `MCP_LEGACY_UNTOKENED_READ_ONLY` is false, so an untokened request is
+      // always refused here and the legacy branch below is unreachable. It is
+      // kept, with `noteLegacy` and the notice, only so the switch stays a
+      // one-line revert while the first release with it off is in the field
+      // (TASK_2026_2498).
       if (!MCP_LEGACY_UNTOKENED_READ_ONLY) {
         return { ok: false, failure: authRequiredFailure() };
       }
@@ -253,6 +273,27 @@ export class McpCallerTokenRegistry {
     };
   }
 
+  /**
+   * An `agent` record expires after an IDLE window, not a fixed lifetime.
+   *
+   * A lane token is issued once at spawn with `LANE_MCP_TTL_MS` (4 hours) and
+   * is revoked on every lane exit path (`revokeSubject(agentId)` in
+   * `AgentProcessManager`). The fixed deadline therefore cut off a lane that
+   * was still running and still working after 4 hours: its next tool call was
+   * refused, and nothing re-issued a token until the lane was resumed. Each
+   * successful lookup now restarts the window, so a lane that keeps calling
+   * tools keeps its credential, while a leaked or abandoned token still dies
+   * `ttlMs` after its last use (TASK_2026_2498).
+   *
+   * Only `agent` slides. A `session` token is re-issued every turn, and the
+   * short `internal-query` window (15 minutes) is a deliberate bound on a
+   * one-shot query, so neither needs or gets an idle window.
+   *
+   * The slide stops at `maxExpiresAt` ({@link LANE_ABSOLUTE_MAX_AGE_MS}). Exit
+   * revocation is the primary control, but a lane process that hangs without
+   * exiting never fires it, and polling must not keep a leaked token alive
+   * without end. The ceiling caps total lifetime at 24 hours.
+   */
   private lookup(digest: Buffer): { binding: McpCallerBinding; subject?: string } | undefined {
     const now = this.now();
     let compared = false;
@@ -260,6 +301,9 @@ export class McpCallerTokenRegistry {
       compared = true;
       if (!digestsEqual(digest, record.tokenHash)) continue;
       if (record.expiresAt <= now) return undefined;
+      if (record.binding.kind === 'agent') {
+        record.expiresAt = Math.min(now + record.ttlMs, record.maxExpiresAt);
+      }
       return { binding: record.binding, subject: record.subject };
     }
     for (const record of this.persistent) {

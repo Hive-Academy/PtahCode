@@ -1,6 +1,9 @@
 import {
+  ActivationKeySchema,
+  ActivationResultSchema,
   RECENT_WORKSPACES_MAX,
   RecentWorkspaceSchema,
+  WorkspaceActivationRequestSchema,
   WorkspaceListRecentParamsSchema,
   WorkspaceListRecentResultSchema,
 } from './rpc-workspace.types';
@@ -54,6 +57,140 @@ describe('workspace:listRecent contract', () => {
     expect(
       WorkspaceListRecentResultSchema.safeParse({ workspaces: [], more: 1 })
         .success,
+    ).toBe(false);
+  });
+});
+
+describe('workspace activation contract', () => {
+  it('accepts valid begin, commit, status and invalidate requests', () => {
+    expect(
+      WorkspaceActivationRequestSchema.safeParse({
+        action: 'begin',
+        activationId: 'act-1',
+      }).success,
+    ).toBe(true);
+    expect(
+      WorkspaceActivationRequestSchema.safeParse({
+        action: 'commit',
+        activationId: 'act-1',
+        generation: 1,
+        expectedActive: null,
+        register: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      WorkspaceActivationRequestSchema.safeParse({
+        action: 'commit',
+        activationId: 'act-1',
+        generation: 1,
+        expectedActive: '/repos/alpha',
+        register: false,
+      }).success,
+    ).toBe(true);
+    expect(
+      WorkspaceActivationRequestSchema.safeParse({
+        action: 'status',
+        activationId: 'act-1',
+        generation: 1,
+      }).success,
+    ).toBe(true);
+    expect(
+      WorkspaceActivationRequestSchema.safeParse({
+        action: 'invalidate',
+        activationId: 'act-1',
+        generation: 0,
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ['empty activationId', { action: 'begin', activationId: '' }],
+    [
+      'over-long activationId',
+      { action: 'begin', activationId: 'a'.repeat(257) },
+    ],
+    [
+      'begin with extra field',
+      { action: 'begin', activationId: 'act-1', generation: 1 },
+    ],
+    [
+      'commit with negative generation',
+      {
+        action: 'commit',
+        activationId: 'act-1',
+        generation: -1,
+        expectedActive: null,
+        register: true,
+      },
+    ],
+    [
+      'commit with empty expectedActive',
+      {
+        action: 'commit',
+        activationId: 'act-1',
+        generation: 1,
+        expectedActive: '',
+        register: true,
+      },
+    ],
+    [
+      'commit with extra key',
+      {
+        action: 'commit',
+        activationId: 'act-1',
+        generation: 1,
+        expectedActive: null,
+        register: true,
+        extra: 1,
+      },
+    ],
+    [
+      'unknown action',
+      { action: 'unknown', activationId: 'act-1', generation: 1 },
+    ],
+  ])('rejects %s', (_label, value) => {
+    expect(WorkspaceActivationRequestSchema.safeParse(value).success).toBe(
+      false,
+    );
+  });
+
+  it('validates activation keys and results strictly', () => {
+    expect(
+      ActivationKeySchema.safeParse({ activationId: 'act-1', generation: 2 })
+        .success,
+    ).toBe(true);
+    expect(
+      ActivationKeySchema.safeParse({
+        activationId: 'act-1',
+        generation: 2,
+        extra: true,
+      }).success,
+    ).toBe(false);
+
+    for (const state of [
+      'pending',
+      'active',
+      'failed',
+      'superseded',
+      'invalidated',
+    ] as const) {
+      expect(
+        ActivationResultSchema.safeParse({
+          activationId: 'act-1',
+          generation: 2,
+          state,
+          activePath: state === 'active' ? '/repos/alpha' : null,
+        }).success,
+      ).toBe(true);
+    }
+
+    expect(
+      ActivationResultSchema.safeParse({
+        activationId: 'act-1',
+        generation: 2,
+        state: 'unknown',
+        activePath: null,
+      }).success,
     ).toBe(false);
   });
 });

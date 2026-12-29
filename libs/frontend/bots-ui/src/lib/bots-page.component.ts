@@ -56,6 +56,34 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
     { provide: PROVIDER_MODELS_LOADER, useClass: BotsProviderModelsLoader },
   ],
   styleUrl: './bots-page.css',
+  styles: [
+    `
+      @media (max-width: 639.98px),
+        (max-height: 499.98px) and (max-width: 1023.98px) {
+        :host {
+          padding: 12px;
+        }
+        .roster {
+          padding: 0;
+          min-width: 0;
+        }
+        .filters {
+          width: 100%;
+        }
+        .search-filter,
+        .scope-filter {
+          flex: 1 1 100%;
+          max-width: none;
+        }
+        .filters .archive-filter {
+          min-height: 44px;
+        }
+        .pagination {
+          flex-wrap: wrap;
+        }
+      }
+    `,
+  ],
   template: `
     <header>
       <div>
@@ -64,7 +92,7 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
           Saved bots: instructions, model, skills, memory and approval rules.
         </p>
       </div>
-      @if (!empty()) {
+      @if (!empty() && store.canCreate()) {
         <button
           ptahButton
           variant="primary"
@@ -76,9 +104,22 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
         </button>
       }
     </header>
+    @if (!store.canCreate() || !store.canUpdate()) {
+      <ptah-alert
+        tone="info"
+        title="Create and edit on the host"
+        [compact]="true"
+      >
+        You can view, enable, archive and delete bots here. Create and edit bots
+        on the host computer.
+      </ptah-alert>
+    }
     <ptah-alert tone="info" title="Bots cannot start yet" [compact]="true">
-      You can create and edit bots now. Starting a bot, and triggers such as
-      schedules and messages, come in later updates.
+      @if (store.canCreate() && store.canUpdate()) {
+        You can create and edit bots now.
+      }
+      Starting a bot, and triggers such as schedules and messages, come in later
+      updates.
     </ptah-alert>
     @if (workspaceNotice()) {
       <p role="status" aria-live="polite">{{ workspaceNotice() }}</p>
@@ -111,9 +152,11 @@ import { BotsProviderModelsLoader } from './bots-provider-models-loader';
           title="No bots yet"
           body="A bot keeps a name, instructions, a model, skills, memory and approval rules in one place. Create one to get started."
         />
-        <button ptahButton variant="primary" type="button" (click)="newBot()">
-          New bot
-        </button>
+        @if (store.canCreate()) {
+          <button ptahButton variant="primary" type="button" (click)="newBot()">
+            New bot
+          </button>
+        }
       </div>
     } @else {
       <ptah-list-detail
@@ -476,7 +519,7 @@ export class BotsPageComponent {
     }
   }
   protected async newBot(): Promise<void> {
-    if (this.busy()) return;
+    if (this.busy() || !this.store.canCreate()) return;
     this.workspaceNotice.set('');
     this.navigating.set(true);
     const generation = this.workspaceGeneration;

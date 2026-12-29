@@ -1,3 +1,16 @@
+---
+id: claude-cli-auth-scope
+status: done
+type: BUGFIX
+title: "Claude CLI login fails with \"Anthropic API key is not configured\""
+depends_on: []
+created: "2026-12-11T20:57:14+02:00"
+updated: "2026-12-11T20:57:40+02:00"
+description: "Allow Claude CLI chat sessions to use CLI authentication without an Anthropic API key."
+---
+
+<!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
+
 # Task: Claude CLI login fails with "Anthropic API key is not configured"
 
 **Status:** in_review  

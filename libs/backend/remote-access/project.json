@@ -1,0 +1,21 @@
+{
+  "name": "@ptah-extension/remote-access",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "libs/backend/remote-access/src",
+  "tags": ["scope:electron", "type:feature"],
+  "targets": {
+    "typecheck-spec": {},
+    "test": {
+      "options": {
+        "passWithNoTests": true
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc --noEmit --project libs/backend/remote-access/tsconfig.lib.json"
+      }
+    }
+  }
+}

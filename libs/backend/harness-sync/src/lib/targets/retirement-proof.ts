@@ -11,6 +11,7 @@
  */
 
 import { execFile } from 'child_process';
+import { GIT_HOST_BASE_OPTION_ARGS } from '@ptah-extension/platform-core';
 import type { Stats } from 'fs';
 import { lstat } from 'fs/promises';
 import { basename, isAbsolute, join, resolve } from 'path';
@@ -133,6 +134,12 @@ const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'];
  * read as a command — a {@link GIT_PROBE_TIMEOUT_MS} bound, the C locale (so
  * {@link GIT_NO_MATCH_MESSAGE} is not translated) and no inherited repository
  * location, so `cwd` alone decides which repository answers.
+ *
+ * Only the file monitor option is given, not the bare repository option. An
+ * `unverifiable` answer here can lead to a deletion (a workspace without a
+ * `.git` entry), so the probe must not fail for a repository that answers: a
+ * Git directory with `core.worktree` as the workspace root is refused by the
+ * bare repository option.
  */
 const execGit: GitRunner = (args, cwd) =>
   new Promise((settle) => {
@@ -144,7 +151,7 @@ const execGit: GitRunner = (args, cwd) =>
     for (const name of GIT_LOCATION_ENV) delete env[name];
     execFile(
       'git',
-      [...args],
+      [...GIT_HOST_BASE_OPTION_ARGS, ...args],
       {
         cwd,
         env,

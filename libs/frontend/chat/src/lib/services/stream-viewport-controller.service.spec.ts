@@ -99,7 +99,10 @@ describe('StreamViewportController', () => {
     await Promise.resolve();
     expect(call).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith('chat:setStreamViewport', {
-      protocolVersion: 2, focusedTabId: 'tab-2', visibleTabIds: ['tab-2'], resyncTabIds: ['tab-3'],
+      protocolVersion: 2,
+      focusedTabId: 'tab-2',
+      visibleTabIds: ['tab-2'],
+      resyncTabIds: ['tab-3'],
     });
   });
 
@@ -114,7 +117,10 @@ describe('StreamViewportController', () => {
     await controller.requestStreamResync('tab-3');
     expect(call).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith('chat:setStreamViewport', {
-      protocolVersion: 2, focusedTabId: 'tab-1', visibleTabIds: ['tab-1', 'tab-2'], resyncTabIds: ['tab-3'],
+      protocolVersion: 2,
+      focusedTabId: 'tab-1',
+      visibleTabIds: ['tab-1', 'tab-2'],
+      resyncTabIds: ['tab-3'],
     });
     TestBed.flushEffects();
     jest.advanceTimersByTime(50);
@@ -128,8 +134,90 @@ describe('StreamViewportController', () => {
     await Promise.resolve();
     call.mockRejectedValueOnce(new Error('offline'));
     const warn = jest.spyOn(console, 'warn').mockImplementation();
-    await expect(controller.requestStreamResync('tab-3')).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalledWith('[StreamViewportController] stream resync request failed');
+    await expect(
+      controller.requestStreamResync('tab-3'),
+    ).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      '[StreamViewportController] stream resync request failed',
+    );
+    warn.mockRestore();
+  });
+
+  it('resyncOnReconnect declares viewport with deduplicated resyncTabIds even before prior v2 acceptance', async () => {
+    const controller = TestBed.inject(StreamViewportController);
+    const accepted = await controller.resyncOnReconnect(['tab-1', 'tab-1', '']);
+    expect(accepted).toBe(true);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledWith('chat:setStreamViewport', {
+      protocolVersion: 2,
+      focusedTabId: 'tab-1',
+      visibleTabIds: ['tab-1', 'tab-2'],
+      resyncTabIds: ['tab-1'],
+    });
+    expect(controller.tierFor('tab-3')).toBe('hidden');
+  });
+
+  it('resyncOnReconnect returns false when the host falls back to v1 or fails', async () => {
+    call.mockResolvedValueOnce({
+      success: true,
+      data: { acceptedProtocolVersion: 1 },
+    });
+    const controller = TestBed.inject(StreamViewportController);
+    await expect(controller.resyncOnReconnect(['tab-1'])).resolves.toBe(false);
+  });
+
+  it('clears declaredViewport when resyncOnReconnect fails so a later effect can re-declare', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation();
+    const controller = TestBed.inject(StreamViewportController);
+    TestBed.flushEffects();
+
+    call.mockRejectedValueOnce(new Error('offline'));
+    await expect(controller.resyncOnReconnect(['tab-1'])).resolves.toBe(false);
+    expect(call).toHaveBeenCalledTimes(1);
+
+    // Change surface away and back to trigger the effect for the same chat viewport.
+    currentSurface.set('settings');
+    TestBed.flushEffects();
+    currentSurface.set('chat');
+    TestBed.flushEffects();
+    jest.advanceTimersByTime(50);
+    await Promise.resolve();
+
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenLastCalledWith('chat:setStreamViewport', {
+      protocolVersion: 2,
+      focusedTabId: 'tab-1',
+      visibleTabIds: ['tab-1', 'tab-2'],
+    });
+    expect(controller.tierFor('tab-3')).toBe('hidden');
+    warn.mockRestore();
+  });
+
+  it('clears declaredViewport when requestStreamResync fails so a pending debounced declaration still runs', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation();
+    const controller = TestBed.inject(StreamViewportController);
+    TestBed.flushEffects();
+    jest.advanceTimersByTime(50);
+    await Promise.resolve();
+    call.mockClear();
+
+    activeTabId.set('tab-2');
+    TestBed.flushEffects();
+
+    call.mockRejectedValueOnce(new Error('offline'));
+    await controller.requestStreamResync('tab-3');
+    expect(call).toHaveBeenCalledTimes(1);
+
+    // The pending debounced declaration for tab-2 runs instead of being skipped.
+    jest.advanceTimersByTime(50);
+    await Promise.resolve();
+
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenLastCalledWith('chat:setStreamViewport', {
+      protocolVersion: 2,
+      focusedTabId: 'tab-2',
+      visibleTabIds: ['tab-2'],
+    });
     warn.mockRestore();
   });
 });

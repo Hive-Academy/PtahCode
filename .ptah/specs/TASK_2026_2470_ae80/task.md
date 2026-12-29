@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2470_ae80
-status: in_review
+status: done
 type: BUGFIX
 title: Harden Command Center role and redact picker log paths
 depends_on: []

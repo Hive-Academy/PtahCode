@@ -31,10 +31,17 @@ test.describe('Startup TTI reference (informational, TASK_2026_187)', () => {
     const page = ui.page;
 
     // (1) Paint timing from the boot the `ui` fixture already performed.
+    // Under software compositing (xvfb CI), DOM readiness can settle before
+    // Chromium flushes the first paint entry; wait for the entry to appear
+    // without altering its recorded `startTime`.
+    await page.waitForFunction(
+      () => performance.getEntriesByType('paint').length > 0,
+      undefined,
+      { timeout: 5_000 },
+    );
     const fixtureBootTiming = await page.evaluate(() => {
       const nav = performance.getEntriesByType('navigation')[0] as
-        | PerformanceNavigationTiming
-        | undefined;
+        PerformanceNavigationTiming | undefined;
       const paint = performance
         .getEntriesByType('paint')
         .map((e) => ({ name: e.name, startTime: Math.round(e.startTime) }));

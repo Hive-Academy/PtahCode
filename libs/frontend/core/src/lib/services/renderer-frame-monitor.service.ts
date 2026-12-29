@@ -1,3 +1,4 @@
+import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, inject } from '@angular/core';
 import { LoggingService } from './logging.service';
 
@@ -125,8 +126,15 @@ export class RendererFrameMonitorService {
       ? [] : PerformanceObserver.supportedEntryTypes;
     const type = types.includes('long-animation-frame') ? 'long-animation-frame'
       : types.includes('longtask') ? 'longtask' : null;
+    const document = inject(DOCUMENT);
+    let visibleSince = 0;
+    const onVisibilityChange = () => {
+      if (!document.hidden) visibleSince = performance.now();
+    };
     this.observer = type ? new PerformanceObserver((list) => {
+      if (document.hidden) return;
       for (const entry of list.getEntries()) {
+        if (entry.startTime < visibleSince) continue;
         const now = performance.now();
         if (entry.duration <= 200 || now - this.lastLog < 10_000) continue;
         this.lastLog = now;
@@ -154,7 +162,13 @@ export class RendererFrameMonitorService {
         });
       }
     }) : null;
-    if (type) this.observer?.observe({ type });
-    inject(DestroyRef).onDestroy(() => this.observer?.disconnect());
+    if (type) {
+      this.observer?.observe({ type });
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      inject(DestroyRef).onDestroy(() => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        this.observer?.disconnect();
+      });
+    }
   }
 }

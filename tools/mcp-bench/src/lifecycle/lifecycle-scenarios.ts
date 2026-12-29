@@ -665,13 +665,24 @@ async function idleGapScenario(
  * listing unchanged; a `workspaceRoot` outside the repository must be refused.
  * The repository is created under `scratchDir`, never the real one.
  */
+/**
+ * The repository root scenario 9 calls `ptah_task_create` on. The runner needs
+ * it before the host starts, so the host can mint a caller credential for it:
+ * the gate refuses a call on a root with no token of its own. The directory is
+ * created only when the scenario runs, which is allowed, because the gate
+ * compares the URL segment as a string and never reads the directory.
+ */
+export function worktreeTaskRepo(scratchDir: string): string {
+  return join(scratchDir, 'task-repo');
+}
+
 async function worktreeTaskScenario(
   session: BenchSession,
   deps: SessionDeps,
   scratchDir: string,
   tag: string,
 ): Promise<LifecycleResult> {
-  const main = join(scratchDir, 'task-repo');
+  const main = worktreeTaskRepo(scratchDir);
   const worktree = join(scratchDir, 'task-worktree');
   const outside = join(scratchDir, 'outside');
   await mkdir(main, { recursive: true });

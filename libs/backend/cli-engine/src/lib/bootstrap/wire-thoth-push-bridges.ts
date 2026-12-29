@@ -1,7 +1,7 @@
 import type { DependencyContainer } from 'tsyringe';
 
 import { type Logger } from '@ptah-extension/vscode-core';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { MESSAGE_TYPES, projectEmbedderStatus } from '@ptah-extension/shared';
 import {
   PERSISTENCE_TOKENS,
   VecStatusService,
@@ -11,7 +11,6 @@ import {
   MEMORY_TOKENS,
   type MemoryCuratorService,
   type EmbedderStatusService,
-  type EmbedderStatusSnapshot,
   type CorpusStore,
 } from '@ptah-extension/memory-curator';
 
@@ -20,6 +19,8 @@ import type { CliWebviewManagerAdapter } from '../transport/cli-webview-manager-
 interface PushDisposable {
   dispose: () => void;
 }
+
+const embedderBridges = new WeakMap<CliWebviewManagerAdapter, PushDisposable>();
 
 export function wireThothPushBridges(
   container: DependencyContainer,
@@ -105,14 +106,22 @@ export function wireThothPushBridges(
       const embedderStatus = container.resolve<EmbedderStatusService>(
         MEMORY_TOKENS.EMBEDDER_STATUS,
       );
-      disposables.push(
-        embedderStatus.on('change', (snapshot) => {
-          void pushAdapter.broadcastMessage(
-            MESSAGE_TYPES.EMBEDDER_STATUS_CHANGED,
-            { status: serializeEmbedderSnapshot(snapshot) },
-          );
-        }),
-      );
+      const subscription = embedderStatus.on('change', (snapshot) => {
+        void pushAdapter.broadcastMessage(
+          MESSAGE_TYPES.EMBEDDER_STATUS_CHANGED,
+          { status: projectEmbedderStatus(snapshot) },
+        );
+      });
+      embedderBridges.get(pushAdapter)?.dispose();
+      const bridge = {
+        dispose: () => {
+          if (embedderBridges.get(pushAdapter) !== bridge) return;
+          embedderBridges.delete(pushAdapter);
+          subscription.dispose();
+        },
+      };
+      embedderBridges.set(pushAdapter, bridge);
+      disposables.push(bridge);
     }
   } catch (error: unknown) {
     logger.warn('[CLI Thoth] Embedder status push bridge skipped (non-fatal)', {
@@ -157,29 +166,4 @@ function serializeVecDiagnostic(diagnostic: VecLoadDiagnostic): {
       message: e.message,
     })),
   };
-}
-
-function serializeEmbedderSnapshot(snapshot: EmbedderStatusSnapshot): {
-  ready: boolean;
-  downloading: boolean;
-  progress?: number;
-  error?: { code?: string; message: string };
-} {
-  const base = {
-    ready: snapshot.ready,
-    downloading: snapshot.downloading,
-  };
-  const withProgress =
-    snapshot.progress !== undefined
-      ? { ...base, progress: snapshot.progress }
-      : base;
-  return snapshot.error
-    ? {
-        ...withProgress,
-        error: {
-          code: snapshot.error.code,
-          message: snapshot.error.message,
-        },
-      }
-    : withProgress;
 }

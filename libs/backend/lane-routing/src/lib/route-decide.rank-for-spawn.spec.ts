@@ -7,14 +7,14 @@ import { DecisionModelConfig } from './decision-model/decision-model.config';
 import { deriveChoiceEvidence } from './matrix/choice-evidence';
 import { FAMILY_PROFILE_MODEL } from './matrix/matrix.types';
 import { EMPTY_OUTCOME_FIGURES } from './matrix/outcome-figures';
-import { emptyRotationState } from './ranking/rotation.store';
+import { emptyRotationState, RotationStore } from './ranking/rotation.store';
 import type { RouteCandidateSource } from './route-candidate-source.port';
 import { antigravityLimits, ANTIGRAVITY_MODELS } from './pipeline/model-pool.test-support';
 import * as phasePlanning from './pipeline/phase-plan';
 import { rankingMatrixFixture } from './pipeline/ready-ranking-evidence.test-support';
 import { GATHER_BUDGET_MS } from './routing-constants';
 import { RouteDecideService, type RouteDecideDependencies } from './route-decide.service';
-import { RouteRecordRegistry } from './route/route-record.registry';
+import { gatePinAttestationKey, RouteRecordRegistry } from './route/route-record.registry';
 import { HostRoutingSetting } from './scope/host-routing-setting';
 import { PreflightReuseCache } from './scope/preflight-reuse-cache';
 
@@ -52,6 +52,59 @@ function fixture(atLimit: string[] = [], disabled?: string, dependencies?: Parti
 }
 
 describe('rankForSpawn', () => {
+  function challengeFixture() {
+    const rotation = new RotationStore(createMockStateStorage(), {
+      info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn(),
+    });
+    const { service, source } = fixture([], undefined, {
+      performanceRouting: { isEnabled: () => true },
+      rotation,
+      listing: { list: async () => [{ id: 'listed', provenance: 'reported' }] },
+      matrix: { load: async () => ({
+        reasons: [], evidence: deriveChoiceEvidence([], 0, []), outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        resolve: (family, model, taskKind) => {
+          const score = family === 'codex' ? 80 : 50;
+          return { family, model, taskKind, score, profileModel: model, noProfile: false,
+            cell: { kind: 'value', score, source: 'seed', asOf: '2026-10-04', stale: false } };
+        },
+      }) },
+    });
+    source.rows = async () => [systemRow('codex'), systemRow('grok')];
+    source.limits = async () => new Map([['codex', 'confirmed-room'], ['grok', 'confirmed-room']]);
+    return { service, source, rotation };
+  }
+
+  it.each(['docs', 'tests'] as const)('counts only committed automatic %s spawns and challenges every tenth', async phaseKind => {
+    const { service, source, rotation } = challengeFixture();
+    const input = { task: 'work', phaseKind };
+    await service.rankForSpawn({ ...input, pin: 'grok' }, source);
+    await service.rankForSpawn(input, { ...source, rows: async () => [] });
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge).toEqual({});
+    const forced: number[] = [];
+    for (let turn = 1; turn <= 21; turn++) {
+      const result = await service.rankForSpawn(input, source);
+      if (result.kind !== 'chosen') throw new Error('expected automatic spawn');
+      service.spawnFacts(result.facts.routeId, 'spawn');
+      if (result.facts.laneId === 'grok') forced.push(turn);
+      expect(rotation.loadChallengeClock()?.sinceLastChallenge[phaseKind]).toBe(turn % 10);
+    }
+    expect(forced).toEqual([10, 20]);
+  });
+
+  it('does not prime a mechanical gate with unclassified spawn decisions', async () => {
+    const { service, source, rotation } = challengeFixture();
+    for (let turn = 0; turn < 12; turn++) {
+      expect((await service.rankForSpawn({ task: 'work' }, source)).kind).toBe('chosen');
+    }
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge).toEqual({});
+    const gate = await service.decideHostGate({
+      stage: 'gate-0.1', request: 'work', taskType: 'FEATURE', depth: 'Partial',
+      phases: [{ id: 'p', kind: 'implement', shape: 'mechanical' }],
+    }, source, { modelBudget: 0 });
+    gate.publish(gate.routeId);
+    expect(gate.result.roster[0]).toMatchObject({ executor: { id: 'codex' } });
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(1);
+  });
   function modelFixture(models: readonly string[] = ANTIGRAVITY_MODELS.map(({ id }) => id)) {
     return fixture([], undefined, {
       listing: { list: async () => models.map((id) => ({ id, provenance: 'reported' as const })) },
@@ -105,6 +158,77 @@ describe('rankForSpawn', () => {
     expect(store.mock.calls[0][1][0]).toMatchObject({ reason: expect.stringContaining(reason) });
   });
 
+  it('binds the rejected configured model only when review has no eligible alternative', async () => {
+    const low = 'gemini-4-hydrogen-low';
+    const { service, source } = fixture([], undefined, {
+      performanceRouting: { isEnabled: () => true },
+      listing: {
+        configuredModel: () => low,
+        list: async () => [{
+          id: low, provenance: 'reported',
+          efforts: { provenance: 'ptah-fallback', supported: [], default: null },
+        }],
+      },
+      matrix: { load: async () => ({
+        reasons: [], evidence: deriveChoiceEvidence([], 0, []), outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        resolve: (family, model, taskKind) => ({
+          family, model, taskKind, profileModel: model, score: 76, noProfile: false,
+          cell: { kind: 'value', score: 76, source: 'seed', asOf: '2026-10-04', stale: false },
+        }),
+      }) },
+    });
+    const candidates = { ...source, rows: async () => [systemRow('antigravity')], childSessionEligible: () => false };
+    const review = { task: 'Review routing', phaseKind: 'review' } as const;
+    expect(await service.rankForSpawn(review, candidates)).toMatchObject({
+      kind: 'chosen', facts: { model: 'lane-default', effort: 'high', belowFloorModel: low },
+    });
+    // R14.5 applies even when a lane pin does not specify a model.
+    const laneOnly = await service.rankForSpawn({ ...review, pin: 'antigravity' }, candidates);
+    expect(laneOnly).toMatchObject({ facts: { source: 'pin', model: low } });
+    expect(laneOnly).not.toHaveProperty('facts.belowFloorModel');
+
+    const pinned = await service.rankForSpawn({ ...review, pin: 'antigravity', requestModel: low }, candidates);
+    expect(pinned).toMatchObject({ facts: { model: low } });
+    expect(pinned).not.toHaveProperty('facts.belowFloorModel');
+  });
+
+  it.each([false, true])('routes native model-wide seed effort with performance routing %s', async (enabled) => {
+    const { service, source } = fixture([], undefined, {
+      performanceRouting: { isEnabled: () => enabled },
+      listing: { list: async () => [{
+        id: 'gpt-6-astra', provenance: 'reported',
+        efforts: { provenance: 'native', supported: ['low', 'medium', 'high', 'max'], default: null },
+      }] },
+      matrix: { load: async () => ({
+        reasons: [], outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        ...(enabled ? { evidence: deriveChoiceEvidence([], 0, []) } : {}),
+        resolve: (family, model, taskKind) => ({
+          family, model, taskKind, profileModel: model, score: 76, noProfile: false,
+          cell: { kind: 'value', score: 76, source: 'seed', asOf: '2026-10-04', stale: false },
+        }),
+      }) },
+    });
+    const candidates = { ...source, rows: async () => [systemRow('codex')], childSessionEligible: () => false };
+    const review = { task: 'Review routing', phaseKind: 'review' } as const;
+    for (const requestModel of [undefined, 'gpt-6-astra']) {
+      expect(await service.rankForSpawn({ ...review, pin: 'codex', requestModel }, candidates))
+        .toMatchObject({ kind: 'chosen', facts: { model: 'gpt-6-astra', effort: 'high', routedEffort: 'high' } });
+    }
+    expect(await service.rankForSpawn({ ...review, pin: 'claude' }, {
+      ...candidates,
+      rows: async () => [systemRow('codex'), { ...systemRow('claude'), disabled: true }],
+    })).toMatchObject({ kind: 'pin-held', alternative: { laneId: 'codex', effort: 'medium' } });
+    const expected = { model: 'gpt-6-astra', effort: 'medium', routedEffort: 'medium' };
+    expect(await service.rankForSpawn({ task: 'Implement routing' }, candidates))
+      .toMatchObject({ kind: 'chosen', facts: expected });
+    const gate = await decideTrace(service, {
+      stage: 'gate-0.1', request: 'Implement routing', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement', shape: 'logic' }],
+    }, candidates);
+    if (gate.stage !== 'gate-0.1' || !gate.routeId) throw new Error('expected a stored gate roster');
+    expect(service.spawnFacts(gate.routeId, 'build')).toMatchObject(expected);
+  });
+
   it.each([false, true])('carries the supported pair effort in gate and spawn facts with performance routing %s', async (enabled) => {
     const { service, source } = fixture([], undefined, {
       performanceRouting: { isEnabled: () => enabled },
@@ -131,7 +255,12 @@ describe('rankForSpawn', () => {
       },
     });
     const candidates = { ...source, rows: async () => [systemRow('codex')], childSessionEligible: () => false };
-    const expected = { model: 'gpt-5.4', effort: enabled ? 'high' : 'medium', routedEffort: 'high' };
+    const pinned = await service.rankForSpawn({
+      task: 'Implement routing', pin: 'codex', requestModel: 'gpt-5.4',
+    }, candidates);
+    expect(pinned).toMatchObject({ kind: 'chosen', facts: { model: 'gpt-5.4', effort: 'medium' } });
+    expect(pinned).not.toHaveProperty('facts.routedEffort');
+    const expected = { model: 'gpt-5.4', effort: 'high', routedEffort: 'high' };
     expect(await service.rankForSpawn({ task: 'Implement routing' }, candidates))
       .toMatchObject({ kind: 'chosen', facts: expected });
     expect(await service.rankForSpawn({ task: 'Implement routing', pin: 'claude' }, {
@@ -363,6 +492,38 @@ describe('rankForSpawn', () => {
     expect(auto).toMatchObject({ kind: 'chosen', facts: { laneId: 'c' }, alternative: { laneId: 'd' } });
   });
 
+  it.each([false, true])('reports browser eligibility independently of quota (browser available: %s)', async (browser) => {
+    const { service, source } = fixture(['a']);
+    const result = await service.rankForSpawn({
+      task: 'Check the browser',
+      pin: 'a',
+      hostPhase: { id: 'test-ui', kind: 'tests', requiredCapabilities: ['browser'] },
+    }, {
+      ...source,
+      tools: async () => browser ? ['ptah_browser_navigate'] : [],
+    });
+    expect(result).toMatchObject({
+      kind: 'pin-held', reason: 'at-limit', eligibleIgnoringQuota: browser,
+    });
+  });
+
+  it.each([
+    [[{ id: 'review', kind: 'review' }, { id: 'build', kind: 'implement' }], false],
+    [[{ id: 'review', kind: 'review', reviews: ['build'] }, { id: 'build', kind: 'implement' }], false],
+    [[{ id: 'build', kind: 'implement', requiredCapabilities: ['browser'] }, { id: 'review', kind: 'review' }], true],
+  ])('requires recovery authors only for eligible predecessor phases (%j)', async (phases, required) => {
+    const sessionId = 'tab';
+    const { service, source } = fixture();
+    const gate = await service.decideHostGate({
+      stage: 'gate-0.1', request: 'Build and review', taskType: 'FEATURE', depth: 'Partial', phases,
+    }, { ...source, tools: async () => [] }, { modelBudget: 0 });
+    gate.publish(sessionId);
+    service.clearRoute(gate.routeId);
+    const review = service.sessionPhaseContext(sessionId, gate.routeId)?.phases.find(({ phase }) => phase.id === 'review');
+    expect(review?.earlierAuthors).toEqual([]);
+    expect(review?.requiresAuthorContext ?? false).toBe(required);
+  });
+
   it('never offers an at-limit or unhealthy lane as the alternative of a held pin (O1, A2)', async () => {
     const { service, source } = fixture(['b']);
     const failures = Array.from({ length: 3 }, (_, index) => ({
@@ -523,4 +684,127 @@ describe('rankForSpawn', () => {
     await service.rankForSpawn({ task: 'Implement routing', callerSessionId: 'tab-b' }, source);
     expect(read).toHaveBeenCalledWith('tab-b', JSON.stringify(config.getSelection()));
   });
+
+  it('passes validated routingContext hints into gate input for non-FEATURE Full and Minimal contexts (PR4 A4)', async () => {
+    const { service, source } = fixture();
+    const planSpy = jest.spyOn(phasePlanning, 'planRoutePhases');
+    await service.rankForSpawn({
+      task: 'Fix auth race',
+      phaseKind: 'architecture',
+      routingContext: { taskType: 'BUGFIX', depth: 'Full', phaseId: 'arch-fix', shape: 'contract' },
+    }, source);
+    expect(planSpy).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'arch-fix', kind: 'architecture', shape: 'contract' })],
+      expect.objectContaining({ taskType: 'BUGFIX', depth: 'Full' }),
+      expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      expect.anything(), true, expect.anything(), undefined, true, undefined,
+    );
+
+    await service.rankForSpawn({
+      task: 'Update docs',
+      phaseKind: 'docs',
+      routingContext: { taskType: 'DOCUMENTATION', depth: 'Minimal', shape: 'docs' },
+    }, source);
+    expect(planSpy).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'spawn', kind: 'docs', shape: 'docs' })],
+      expect.objectContaining({ taskType: 'DOCUMENTATION', depth: 'Minimal' }),
+      expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      expect.anything(), true, expect.anything(), undefined, true, undefined,
+    );
+  });
+
+  it('disables rotation/exploration for truly context-free legacy callers (PR4 A4)', async () => {
+    const { service, source } = fixture();
+    const planSpy = jest.spyOn(phasePlanning, 'planRoutePhases');
+    await service.rankForSpawn({ task: 'Legacy unpinned call' }, source);
+    expect(planSpy).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'spawn', kind: 'implement' })],
+      expect.objectContaining({ taskType: 'FEATURE', depth: 'Partial' }),
+      expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      expect.anything(), false, expect.anything(), undefined, true, undefined,
+    );
+    await service.rankForSpawn({ task: 'Legacy unpinned call', callerSessionId: 'cache-miss' }, source);
+    expect(planSpy.mock.calls.at(-1)?.[7]).toBe(false);
+
+    const preflight = await service.decide({ stage: 'pre-flight', request: 'Fix the broken login' }, source);
+    if (preflight.stage !== 'pre-flight') throw new Error('expected pre-flight');
+    const { reuse } = fixture();
+    const cachedService = fixture([], undefined, { reuse }).service;
+    jest.spyOn(reuse, 'get').mockReturnValue(preflight);
+    await cachedService.rankForSpawn({ task: 'Legacy unpinned call', callerSessionId: 'cache-hit' }, source);
+    expect(planSpy.mock.calls.at(-1)?.[7]).toBe(true);
+  });
+
+  it('inherits earlier authors from verified session phase only when unambiguous or matched by phaseId', async () => {
+    const { service, source } = fixture();
+    service.setSessionPhaseContext('sess-1', {
+      revision: 1,
+      taskType: 'REFACTORING',
+      depth: 'Full',
+      calibration: null,
+      phases: [
+        { phase: { id: 'rev-1', kind: 'review', shape: 'review' }, earlierAuthors: [{ phaseId: 'b1', kind: 'implement', family: 'openai' }] },
+        { phase: { id: 'rev-2', kind: 'review', shape: 'review' }, earlierAuthors: [{ phaseId: 'b2', kind: 'implement', family: 'anthropic' }] },
+      ],
+    });
+    const planSpy = jest.spyOn(phasePlanning, 'planRoutePhases');
+    // Ambiguous kind match without phaseId must NOT inherit earlier authors.
+    await service.rankForSpawn({ task: 'Review work', phaseKind: 'review', callerSessionId: 'sess-1' }, source);
+    expect(planSpy.mock.calls.at(-1)?.[5]).toEqual([]);
+    // Explicit phaseId inherits that phase's verified earlier authors.
+    await service.rankForSpawn({
+      task: 'Review work', phaseKind: 'review', callerSessionId: 'sess-1', routingContext: { phaseId: 'rev-2' },
+    }, source);
+    expect(planSpy.mock.calls.at(-1)?.[5]).toEqual([{ phaseId: 'b2', kind: 'implement', family: 'anthropic' }]);
+  });
+
+  it('persists pinned selector/model on sessionPhaseContext across route expiry without storing pinReason (S1, M6)', async () => {
+    const { service, source } = fixture();
+    const brief = await service.decide(
+      {
+        stage: 'gate-0.1',
+        request: 'Implement pinned phase',
+        taskType: 'FEATURE',
+        depth: 'Full',
+        phases: [{ id: 'build', kind: 'implement' }],
+        pins: [{ phaseId: 'build', executor: 'codex', pinReason: 'user: explicitly requested codex' }],
+      },
+      { ...source, rows: async () => [systemRow('codex')] },
+      {
+        sessionKey: 'sess-pin',
+        validatedGatePins: new Set([gatePinAttestationKey('build', 'codex')]),
+      },
+    );
+    if (brief.stage !== 'gate-0.1' || !brief.routeId) throw new Error('expected gate brief');
+    expect(service.spawnContext(brief.routeId, 'build', 'sess-pin')?.gatePinValidated).toBe(true);
+    service.clearRoute(brief.routeId);
+    expect(service.spawnFacts(brief.routeId, 'build', 'sess-pin')).toBeNull();
+    expect(service.sessionPhaseContext('sess-pin')).toBeNull();
+    const ctx = service.sessionPhaseContext('sess-pin', brief.routeId);
+    expect(ctx?.phases[0]).toMatchObject({
+      phase: { id: 'build', kind: 'implement' },
+      executorKind: 'lane',
+      pin: {
+        laneId: 'codex',
+        selector: { cli: 'codex' },
+        gatePinValidated: true,
+      },
+    });
+    expect(JSON.stringify(ctx)).not.toContain('explicitly requested');
+  });
+});
+
+it('retains the constraints of a pinned spawn rank for route-specific unpinned replay after expiry', async () => {
+  const { service, source } = fixture();
+  const hostPhase = { id: 'build', kind: 'implement' as const, shape: 'mechanical' as const };
+  const earlierAuthors = [{ phaseId: 'plan', kind: 'plan' as const, family: 'anthropic' }];
+  const input = { task: 'Implement', callerSessionId: 'owner', hostPhase, earlierAuthors };
+  const pinned = await service.rankForSpawn({ ...input, pin: 'b' }, source);
+  if (pinned.kind === 'unavailable') throw new Error(pinned.reason);
+  service.clearRoute(pinned.facts.routeId);
+  expect(service.sessionPhaseContext('owner')).toBeNull();
+  const phase = service.sessionPhaseContext('owner', pinned.facts.routeId)?.phases[0];
+  expect(phase).toMatchObject({ phase: hostPhase, earlierAuthors, pin: { laneId: 'b' } });
+  const ranked = await service.rankForSpawn({ ...input, hostPhase: phase?.phase, earlierAuthors: phase?.earlierAuthors }, source);
+  expect(ranked).toMatchObject({ kind: 'chosen', facts: { phaseId: 'build', source: 'ranking' } });
 });

@@ -61,6 +61,9 @@ export class TranscriptMessageBubbleStub {
   @Input() permissionLookup: unknown = undefined;
   @Input() userActions = true;
   @Output() permissionResponded = new EventEmitter<unknown>();
+  // The "Knowledge used" strip input the transcript binds per turn
+  // (TASK_2026_2577 B9, U9 limit 5).
+  @Input() knowledgeInjections: readonly unknown[] = [];
 }
 
 @Component({

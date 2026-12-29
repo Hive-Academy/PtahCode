@@ -5,10 +5,12 @@
  * kills only the child) and sends the `init` config (model cache dir)
  * immediately, before any request.
  */
-import type {
-  IEmbedderWorkerProcess,
-  IEmbedderWorkerProcessFactory,
-  EmbedderWorkerInitMessage,
+import { availableParallelism } from 'node:os';
+import {
+  embedderThreadBudget,
+  type IEmbedderWorkerProcess,
+  type IEmbedderWorkerProcessFactory,
+  type EmbedderWorkerInitMessage,
 } from '@ptah-extension/memory-curator';
 import { ElectronUtilityWorkerProcess } from './electron-utility-worker-process';
 
@@ -25,6 +27,8 @@ export class ElectronEmbedderWorkerFactory implements IEmbedderWorkerProcessFact
     );
     const init: EmbedderWorkerInitMessage = {
       type: 'init',
+      intraOpThreads: embedderThreadBudget(availableParallelism()),
+      lowerProcessPriority: true,
       modelCacheDir: this.modelCacheDir,
     };
     // Queued by Electron until the child's parent port is ready; delivered

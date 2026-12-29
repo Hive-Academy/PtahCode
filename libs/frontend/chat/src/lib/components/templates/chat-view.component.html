@@ -152,6 +152,14 @@
         />
       }
 
+      <!-- Continue this chat on another provider: provider changed or usage
+           limit reached. Deferred, so it stays out of the initial bundle. -->
+      @if (showProviderSwitch()) {
+        @defer (on idle) {
+          <ptah-provider-switch-banner [tab]="resolvedActiveTab()" />
+        }
+      }
+
       <!-- Session overdue notice: the host saw no activity. Display only. -->
       @if (overdueNotice(); as overdue) {
         <ptah-session-overdue-banner [notice]="overdue" />

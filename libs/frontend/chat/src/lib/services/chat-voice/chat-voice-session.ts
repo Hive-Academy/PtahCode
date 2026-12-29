@@ -1,0 +1,87 @@
+import { signal } from '@angular/core';
+import type { ClaudeRpcService } from '@ptah-extension/core';
+import {
+  type VoiceSurfacePort,
+  VoiceSessionLoop,
+  VoiceSurfaceStore,
+} from '@ptah-extension/live-voice';
+
+type ChatVoicePort = Omit<
+  VoiceSurfacePort,
+  'state' | 'holdSends' | 'releaseSends' | 'onVoiceSend' | 'onTurnsAbandoned'
+>;
+
+/** Live voice of one chat tab: its state, its loop and the claim it holds. */
+export class ChatVoiceSession {
+  public readonly store = new VoiceSurfaceStore();
+  public readonly loop: VoiceSessionLoop;
+  /** Set from the claim until the voice is given up or lost. */
+  public ownerToken: string | null = null;
+  /** The last finished turn already handled, so no older reply is ever spoken. */
+  public deliveredPulseSeq = 0;
+  /** The last reply handled, by message; a turn that waits for background work ends twice. */
+  public handledReplyId: string | null = null;
+  /** The request already read aloud. */
+  public announcedRequestId: string | null = null;
+  /** Replies in a row whose model wrote no spoken block. */
+  public readonly blocklessReplies = signal(0);
+  /** The draft at the moment the microphone opened; Escape goes back to it. */
+  public textBeforeCapture = '';
+  /** The draft that Escape removed, for Undo. */
+  public cancelledText = '';
+  /** The user asked to stop the running turn. */
+  public stopped = false;
+  /** The turn ended, but its background work still runs. */
+  waitsForBackground = false;
+  /** The turn the loop awaits; a chat turn is armed only when its reply is complete. */
+  private turnToken: number | null = null;
+
+  public constructor(
+    public readonly tabId: string,
+    text: string,
+    port: (session: ChatVoiceSession) => ChatVoicePort,
+    rpc: ClaudeRpcService,
+  ) {
+    this.loop = new VoiceSessionLoop(
+      {
+        ...port(this),
+        state: this.store,
+        onVoiceSend: (token) => (this.turnToken = token),
+        onTurnsAbandoned: () => (this.turnToken = null),
+        // Typed chat sends stay available while the microphone is open.
+        holdSends: () => undefined,
+        releaseSends: () => undefined,
+      },
+      rpc,
+    );
+    if (text) this.loop.editDraft(text);
+  }
+
+  /** A send or a transcription still runs, so the draft can still change. */
+  public get isSettling(): boolean {
+    return (
+      this.store.micState() === 'sending' || this.store.draft().pendingClips > 0
+    );
+  }
+
+  /** Speech that could not be transcribed; its audio goes with this session. */
+  public get lostWords(): boolean {
+    return this.store
+      .draft()
+      .segments.some(
+        (segment) => segment.kind === 'clip' && segment.state === 'failed',
+      );
+  }
+
+  /**
+   * Arms a turn whose reply is already complete. `backend` never drops speech:
+   * the send itself silences what is older, so every later reply is heard.
+   */
+  public armFinishedTurn(pulseSeq: number): number | null {
+    this.deliveredPulseSeq = pulseSeq;
+    this.loop.armTypedTurn(pulseSeq, { origin: 'backend' });
+    const token = this.turnToken;
+    this.turnToken = null;
+    return token;
+  }
+}

@@ -1005,24 +1005,28 @@ describe('PtahCliStreamLoop plan-limit signals and usage', () => {
 // TASK_2026_857 B10c (Req 1): an `is_error` 429 success result still ends the
 // turn with exit 0, so the loop leaves one fixed error segment for the exit
 // path to read. The provider's text is never copied into it.
-describe('PtahCliStreamLoop API rate-limit marker', () => {
+describe('PtahCliStreamLoop provider error segments', () => {
+  const refused = 'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)';
+
   function makeMarkerLoop(): {
     loop: PtahCliStreamLoop;
+    emitOutput: jest.Mock;
     emitSegment: jest.Mock;
     onTurnComplete: jest.Mock;
   } {
+    const emitOutput = jest.fn();
     const emitSegment = jest.fn();
     const onTurnComplete = jest.fn();
     const loop = new PtahCliStreamLoop({
       logger: createLogger(),
       messageTransformer: createTransformerStub(),
-      emitOutput: jest.fn(),
+      emitOutput,
       emitSegment,
       emitStreamEvent: jest.fn(),
       agentName: 'test-agent',
       onTurnComplete,
     });
-    return { loop, emitSegment, onTurnComplete };
+    return { loop, emitOutput, emitSegment, onTurnComplete };
   }
 
   function errorSegments(emitSegment: jest.Mock): unknown[] {
@@ -1034,6 +1038,65 @@ describe('PtahCliStreamLoop API rate-limit marker', () => {
   function result(fields: Record<string, unknown>): SDKMessage {
     return { ...(successResult as object), ...fields } as SDKMessage;
   }
+
+  it.each([
+    { text: refused, error: 'unknown', resultError: false, expected: true },
+    { text: refused, error: undefined, resultError: true, expected: true },
+    { text: refused, error: undefined, resultError: false, expected: false },
+    { text: `The delivered report quotes this output:\n${refused}`, error: undefined, resultError: false, expected: false },
+    { text: `The provider returned this explanation:\n${refused}`, error: 'unknown', resultError: true, expected: false },
+  ])('matches entire assistant text with SDK error evidence ($expected)', async ({ text, error, resultError, expected }) => {
+    const { loop, emitOutput, emitSegment, onTurnComplete } = makeMarkerLoop();
+    await loop.run(manyMessages([
+      {
+        type: 'system',
+        subtype: 'init',
+        model: 'kimi-k2.7-code:cloud',
+      } as SDKMessage,
+      {
+        type: 'assistant',
+        error,
+        message: { content: [{ type: 'text', text }] },
+      } as SDKMessage,
+      result({
+        is_error: resultError,
+        usage: { input_tokens: 0, output_tokens: 0 },
+        total_cost_usd: 0,
+        duration_ms: 179700,
+      }),
+    ]));
+
+    expect(emitOutput.mock.calls.map(([chunk]) => chunk).join('')).toBe(
+      `[PtahCli] Session started (model: kimi-k2.7-code:cloud)\n${text}\n[Completed: 0 input, 0 output, $0.0000, 179.7s, 1 turns]\n`,
+    );
+    expect(errorSegments(emitSegment)).toEqual(
+      expected ? [{ type: 'error', content: 'API Error: Connection refused' }] : [],
+    );
+    expect(onTurnComplete).toHaveBeenCalledWith(0);
+  });
+
+  it('emits a fixed error segment for an is_error result whose entire text is the transport error', async () => {
+    const { loop, emitSegment } = makeMarkerLoop();
+    await loop.run(singleMessage(result({ is_error: true, result: refused })));
+
+    expect(errorSegments(emitSegment)).toEqual([
+      { type: 'error', content: 'API Error: Connection refused' },
+    ]);
+  });
+
+  it('preserves other execution error evidence alongside the transport marker', async () => {
+    const { loop, emitSegment, onTurnComplete } = makeMarkerLoop();
+    await loop.run(singleMessage({
+      ...errorResult,
+      errors: ['HTTP 401 Unauthorized', refused],
+    } as SDKMessage));
+
+    expect(errorSegments(emitSegment)).toEqual([
+      { type: 'error', content: `HTTP 401 Unauthorized; ${refused}` },
+      { type: 'error', content: 'API Error: Connection refused' },
+    ]);
+    expect(onTurnComplete).toHaveBeenCalledWith(1);
+  });
 
   it('emits one marker segment for an is_error result with status 429', async () => {
     const { loop, emitSegment, onTurnComplete } = makeMarkerLoop();
@@ -1306,5 +1369,157 @@ describe('PtahCliStreamLoop tool-in-flight signal (B6)', () => {
     const { loop, onToolInFlightChange } = makeToolSignalLoop();
     await loop.run(manyMessages([toolUse('sub', 'parent-tool'), toolUse('t1'), successResult]));
     expect(onToolInFlightChange.mock.calls).toEqual([[true], [false]]);
+  });
+});
+
+describe('PtahCliStreamLoop stall guard', () => {
+  /**
+   * An SDK stream that yields `first` messages, then does not answer until
+   * `end()` is called (tests call it so no guard poll outlives the test).
+   */
+  function stalledStream(first: SDKMessage[] = []): {
+    iterable: AsyncIterable<SDKMessage>;
+    returned: jest.Mock;
+    end: () => void;
+  } {
+    const returned = jest.fn(() => new Promise<IteratorResult<SDKMessage>>(() => undefined));
+    const pending: Array<(r: IteratorResult<SDKMessage>) => void> = [];
+    let i = 0;
+    const iterable: AsyncIterable<SDKMessage> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () =>
+          i < first.length
+            ? Promise.resolve({ done: false, value: first[i++] })
+            : new Promise<IteratorResult<SDKMessage>>((resolve) => {
+                pending.push(resolve);
+              }),
+        return: returned,
+      }),
+    };
+    const end = () => {
+      for (const resolve of pending.splice(0)) {
+        resolve({ done: true, value: undefined });
+      }
+    };
+    return { iterable, returned, end };
+  }
+
+  function makeGuardedLoop(config: {
+    stallTimeoutMs?: number;
+    isStallGuardActive?: () => boolean;
+  }) {
+    const emitSegment = jest.fn();
+    const emitOutput = jest.fn();
+    const loop = new PtahCliStreamLoop({
+      logger: createLogger(),
+      messageTransformer: createTransformerStub(),
+      emitOutput,
+      emitSegment,
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+      ...config,
+    });
+    return { loop, emitSegment, emitOutput };
+  }
+
+  const NOT_SETTLED = Symbol('not-settled');
+  const settleWithin = <T>(p: Promise<T>, ms: number) =>
+    Promise.race([
+      p,
+      new Promise<typeof NOT_SETTLED>((resolve) =>
+        setTimeout(() => resolve(NOT_SETTLED), ms),
+      ),
+    ]);
+
+  it('stays inert when stallTimeoutMs is unset', async () => {
+    const { loop, emitSegment } = makeGuardedLoop({
+      isStallGuardActive: () => true,
+    });
+    const { iterable, end } = stalledStream();
+
+    const running = loop.run(iterable);
+    await expect(settleWithin(running, 150)).resolves.toBe(NOT_SETTLED);
+    expect(emitSegment).not.toHaveBeenCalled();
+    end();
+    await expect(running).resolves.toBe(0);
+  });
+
+  it('ends a silent stream with exit code 1 and an error segment when active', async () => {
+    const { loop, emitSegment, emitOutput } = makeGuardedLoop({
+      stallTimeoutMs: 50,
+      isStallGuardActive: () => true,
+    });
+    const initMsg = {
+      type: 'system',
+      subtype: 'init',
+      session_id: VALID_UUID,
+    } as unknown as SDKMessage;
+    const { iterable, returned } = stalledStream([initMsg]);
+
+    await expect(settleWithin(loop.run(iterable), 1_000)).resolves.toBe(1);
+    expect(emitSegment).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error' }),
+    );
+    expect(emitOutput).toHaveBeenCalledWith(
+      expect.stringContaining('[Error:'),
+    );
+    // Close was requested but not awaited (it never settles here).
+    expect(returned).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not trip while the guard reports inactive (idle lane or pending approval)', async () => {
+    const { loop, emitSegment } = makeGuardedLoop({
+      stallTimeoutMs: 20,
+      isStallGuardActive: () => false,
+    });
+    const { iterable, end } = stalledStream();
+
+    const running = loop.run(iterable);
+    await expect(settleWithin(running, 150)).resolves.toBe(NOT_SETTLED);
+    expect(emitSegment).not.toHaveBeenCalled();
+    end();
+    await expect(running).resolves.toBe(0);
+  });
+
+  it('pauses the clock while an approval becomes pending mid-wait', async () => {
+    // Active for the first 30 ms, then an approval is pending until 200 ms,
+    // well past where a one-shot 50 ms timer started at 0 would have fired.
+    const startedAt = Date.now();
+    const { loop, emitSegment } = makeGuardedLoop({
+      stallTimeoutMs: 50,
+      isStallGuardActive: () => {
+        const elapsed = Date.now() - startedAt;
+        return elapsed < 30 || elapsed >= 200;
+      },
+    });
+    let delivered = false;
+    const iterable: AsyncIterable<SDKMessage> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => {
+          if (delivered) {
+            return Promise.resolve({ done: true, value: undefined });
+          }
+          delivered = true;
+          // The approval resolves and the SDK answers at 180 ms.
+          return new Promise<IteratorResult<SDKMessage>>((resolve) =>
+            setTimeout(() => resolve({ done: false, value: successResult }), 180),
+          );
+        },
+      }),
+    };
+
+    await expect(settleWithin(loop.run(iterable), 1_000)).resolves.toBe(0);
+    expect(emitSegment).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error' }),
+    );
+  });
+
+  it('passes messages through and exits 0 when the stream ends normally', async () => {
+    const { loop } = makeGuardedLoop({
+      stallTimeoutMs: 50,
+      isStallGuardActive: () => true,
+    });
+
+    await expect(loop.run(manyMessages([successResult]))).resolves.toBe(0);
   });
 });

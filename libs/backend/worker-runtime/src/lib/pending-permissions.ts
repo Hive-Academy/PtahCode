@@ -1,3 +1,17 @@
+import type { ProfileContext } from './profile-dispatch';
+import type { WorkRegistry } from './work-registry';
+import { computeCommandFingerprint, refKey } from './work-journal';
+import type { Answer, EngineHandle, Emit } from './engine-admission';
+import {
+  CardSchema,
+  IdSchema,
+  type Command,
+  type Id,
+  type Ref,
+  type Receipt,
+  type Card,
+  type Failure,
+} from '@ptah-extension/worker-protocol';
 import type {
   ISdkPermissionHandler,
   PermissionRequest,
@@ -154,7 +168,11 @@ export class PendingPermissionIndex {
     for (const [id, entry] of this.pending) {
       if (!entry.sessionId && entry.tabId === tabId) {
         this.take(id);
-        this.handler.cancelRequest?.(id, 'host-teardown', 'Session start ended without a session');
+        this.handler.cancelRequest?.(
+          id,
+          'host-teardown',
+          'Session start ended without a session',
+        );
       }
     }
   }
@@ -214,7 +232,11 @@ export class PendingPermissionIndex {
   private expire(requestId: string): void {
     const entry = this.take(requestId);
     if (!entry) return;
-    this.handler.cancelRequest?.(requestId, 'host-timeout', REMOTE_PERMISSION_TIMEOUT_REASON);
+    this.handler.cancelRequest?.(
+      requestId,
+      'host-timeout',
+      REMOTE_PERMISSION_TIMEOUT_REASON,
+    );
     // A held request has no session: no routing and no log to write to.
     if (!entry.sessionId) return;
     this.options.onExpired?.(requestId, entry.sessionId);
@@ -229,4 +251,113 @@ export class PendingPermissionIndex {
       })
       .catch(() => undefined);
   }
+}
+
+/** Validate against the registered request, never against client-supplied metadata. */
+function answerBlocker(card: Card, value: Answer): Failure['code'] | undefined {
+  if (card.outcome) return 'ALREADY_ANSWERED';
+  if (card.deadline !== null && card.deadline <= Date.now()) return 'EXPIRED';
+  if (card.kind === 'permission') {
+    if (!('decision' in value) || (value.decision === 'always' && !card.always))
+      return 'INVALID_PARAMS';
+  } else if (
+    !card.answerable ||
+    !('answers' in value) ||
+    card.questions.some((q) => !Object.hasOwn(value.answers, q.question))
+  )
+    return 'INVALID_PARAMS';
+  return undefined;
+}
+export async function recordEngineCard(
+  registry: WorkRegistry,
+  ref: Ref,
+  value: Card,
+): Promise<void> {
+  const card = CardSchema.parse(value);
+  if (refKey(card) !== refKey(ref)) throw new Error('Wrong card owner');
+  const previous = registry.getWorkEntry(ref)?.cards.get(card.requestId);
+  if (previous && previous.card.kind !== card.kind)
+    throw new Error('Request kind changed');
+  if (!previous) await registry.registerCard({ ...card, outcome: null });
+  if (card.outcome && !previous?.card.outcome) {
+    const won =
+      card.outcome.source === 'client' &&
+      previous?.claimCommand?.operationId === card.outcome.operationId;
+    await registry.settleCard({
+      ref,
+      requestId: card.requestId,
+      outcome: card.outcome,
+      winningCommand: won ? previous?.claimCommand : null,
+      actorKey: won ? previous?.claimActorKey : '',
+    });
+  }
+}
+export async function answerEngineCard(
+  registry: WorkRegistry,
+  handleFor: (ref: Ref) => EngineHandle | undefined,
+  emit: Emit,
+  displayName: string,
+  p: Command & Ref & { requestId: Id },
+  value: Answer,
+  context: ProfileContext,
+): Promise<Receipt> {
+  const ref = {
+    workspaceId: p.workspaceId,
+    workId: p.workId,
+    generation: p.generation,
+  };
+  const cmd = { operationId: p.operationId, controllerId: p.controllerId };
+  const kind = 'answers' in value ? 'question' : 'permission';
+  const fingerprint = computeCommandFingerprint(kind + '.respond', ref, p);
+  const { actorKey } = context;
+
+  const result = await registry.journal.withLock(async (tx) => {
+    await context.check();
+    const scope = { workspaceId: ref.workspaceId };
+    if (tx.inspectCommand(cmd).kind !== 'missing')
+      return tx.claim(cmd, fingerprint, scope);
+    const handle = handleFor(ref);
+    const card = tx.getWorkEntry(ref)?.cards.get(p.requestId)?.card;
+    const blocked = card ? answerBlocker(card, value) : 'STALE';
+    if (!handle || blocked || !actorKey)
+      return tx.recordRefused(cmd, fingerprint, scope, {
+        code: blocked ?? 'STALE',
+        reason: 'Answer is not eligible',
+      });
+    const claimed = await tx.claimAnswer({
+      command: cmd,
+      fingerprint,
+      ref,
+      requestId: p.requestId,
+      answerKind: kind,
+      actorKey,
+      displayName,
+    });
+    if (claimed.status !== 'claimed') return claimed.receipt;
+    return { handle, actorKey };
+  });
+  if (!('handle' in result)) return result;
+  await context.check();
+  const current = registry.getWorkEntry(ref)?.cards.get(p.requestId);
+  if (
+    handleFor(ref) === result.handle &&
+    current?.answerDelivery === 'claimed' &&
+    !answerBlocker(current.card, value)
+  ) {
+    const card = await result.handle.answer(p.requestId, value, {
+      operationId: p.operationId,
+      actorKey: IdSchema.parse(result.actorKey),
+      displayName,
+    });
+    if (card.requestId !== p.requestId || card.kind !== kind || !card.outcome)
+      throw new Error('Invalid answer confirmation');
+    await emit(card);
+  }
+  return (
+    registry.journal.getReceipt(cmd) ?? {
+      state: 'unknown',
+      operationId: p.operationId,
+      work: ref,
+    }
+  );
 }

@@ -66,6 +66,29 @@ describe('discoverPluginSkills', () => {
     ]);
   });
 
+  it.each([
+    ['folded', '>-', '\n'],
+    ['literal', '|', '\n'],
+    ['folded with CRLF', '>', '\r\n'],
+  ])('reads a %s block description as one line', (_kind, marker, eol) => {
+    const plugin = path.join(root, 'acme');
+    writeSkill(
+      plugin,
+      'review',
+      [
+        `description: ${marker}`,
+        '  Reviews code.',
+        '',
+        '  Use for: pull requests.',
+        'name: review',
+      ].join(eol),
+    );
+
+    expect(discoverPluginSkills([plugin])[0]?.description).toBe(
+      'Reviews code. Use for: pull requests.',
+    );
+  });
+
   it('skips a skill directory that has no SKILL.md instead of throwing', () => {
     // The content sync prunes files but used to leave their directories, so
     // a skill removed upstream stayed behind as `skills/<id>/references/`.

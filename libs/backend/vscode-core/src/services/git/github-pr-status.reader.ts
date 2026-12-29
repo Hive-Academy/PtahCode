@@ -4,6 +4,8 @@ import type { ChildProcess } from 'node:child_process';
 import crossSpawn from 'cross-spawn';
 import {
   killProcessTree,
+  LAUNCH_GUARD_REFUSED,
+  type SpawnLaunchGuard,
   type IProcessSpawner,
   type SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
@@ -70,6 +72,29 @@ const REVIEW_DECISIONS: ReadonlySet<string> = new Set<GitPrReviewDecision>([
   'CHANGES_REQUESTED',
   'REVIEW_REQUIRED',
 ]);
+
+interface ResolvedGh {
+  command: string;
+  env: NodeJS.ProcessEnv;
+  launchGuard?: SpawnLaunchGuard;
+  release(): void;
+}
+
+export type ResolveGh = () => Promise<ResolvedGh | null>;
+
+function readerEnvironment(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...base };
+  for (const key of [
+    'GH_TOKEN',
+    'GITHUB_TOKEN',
+    'GH_ENTERPRISE_TOKEN',
+    'GH_HOST',
+  ]) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
 
 export interface GitHubPrStatusReaderDeps {
   readonly spawner?: IProcessSpawner;
@@ -384,6 +409,15 @@ function stopGh(handle: GhHandle): void {
   void killTree(handle);
 }
 
+function isGuardRefusal(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === LAUNCH_GUARD_REFUSED
+  );
+}
+
 function isEnoent(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const { code, message } = error as { code?: unknown; message?: unknown };
@@ -471,7 +505,10 @@ export class GitHubPrStatusReader {
   /** Bumped per root by `invalidate(root)`. */
   private readonly rootGenerations = new Map<string, number>();
 
-  constructor(private readonly deps: GitHubPrStatusReaderDeps = {}) {}
+  constructor(
+    private readonly deps: GitHubPrStatusReaderDeps = {},
+    private readonly resolveGh?: ResolveGh,
+  ) {}
 
   async read(
     workspaceRoot: string,
@@ -573,7 +610,7 @@ export class GitHubPrStatusReader {
     if (run.code !== 0) {
       this.deps.logger?.debug?.('[GitHubPrStatusReader] gh exit non-zero', {
         code: run.code,
-        stderr: run.stderr.trim(),
+        ...(this.resolveGh ? {} : { stderr: run.stderr.trim() }),
       });
       return { status: 'unavailable', reason: classifyGhFailure(run.stderr) };
     }
@@ -594,8 +631,19 @@ export class GitHubPrStatusReader {
     workspaceRoot: string,
     branch: string,
   ): Promise<string | null> {
-    const exec = this.deps.exec;
-    if (!exec) return null;
+    const runner = this.deps.exec;
+    if (!runner) return null;
+    const exec: GitWriteRunner = this.resolveGh
+      ? (args, cwd) =>
+          runner(args, cwd, {
+            env: {
+              GH_TOKEN: undefined,
+              GITHUB_TOKEN: undefined,
+              GH_ENTERPRISE_TOKEN: undefined,
+              GH_HOST: undefined,
+            },
+          })
+      : runner;
     try {
       // `branch` passed `assertSafeRef`: it cannot be read as an option.
       const [push, remotes] = await Promise.all([
@@ -618,7 +666,7 @@ export class GitHubPrStatusReader {
       // head branch name is matched.
       this.deps.logger?.debug?.(
         '[GitHubPrStatusReader] could not read the push remote',
-        { error: errorText(error) },
+        this.resolveGh ? {} : { error: errorText(error) },
       );
       return null;
     }
@@ -628,41 +676,87 @@ export class GitHubPrStatusReader {
   private trySpawnGh(
     cwd: string,
     args: string[],
-  ): GhHandle | GitPrUnavailableReason {
-    const env = { ...process.env, ...GH_NON_INTERACTIVE_ENV };
-    try {
-      if (this.deps.spawner) {
-        return this.deps.spawner.spawnProcess({
-          command: 'gh',
-          args,
-          cwd,
-          env,
-        });
-      }
-      return crossSpawn('gh', args, {
+    resolved?: ResolvedGh,
+  ): GhHandle {
+    const env = resolved
+      ? readerEnvironment(resolved.env)
+      : { ...process.env, ...GH_NON_INTERACTIVE_ENV };
+    const command = resolved?.command ?? 'gh';
+    if (this.deps.spawner) {
+      return this.deps.spawner.spawnProcess({
+        command,
+        args,
         cwd,
         env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
+        ...(resolved && {
+          launchGuard: resolved.launchGuard,
+          detached: process.platform !== 'win32',
+        }),
       });
-    } catch (error: unknown) {
-      this.deps.logger?.debug?.('[GitHubPrStatusReader] Failed to spawn gh', {
-        error: errorText(error),
-      });
-      return spawnFailureReason(error);
     }
+    if (resolved?.launchGuard)
+      throw new Error('Launch guard requires a spawner');
+    return crossSpawn(command, args, {
+      cwd,
+      env,
+      ...(resolved && { detached: process.platform !== 'win32' }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
   }
 
-  /** Run `gh` once under the timeout, with bounded output. */
-  private runGh(cwd: string, args: string[]): Promise<GhRun> {
-    const spawned = this.trySpawnGh(cwd, args);
-    if (typeof spawned === 'string') {
-      return Promise.resolve({ kind: 'unavailable', reason: spawned });
+  private async runGh(cwd: string, args: string[]): Promise<GhRun> {
+    if (!this.resolveGh) return this.runChild(cwd, args);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const resolved = await this.resolveGh();
+        // For example a script wrapper: the resolver refuses it, but plain `gh` works.
+        if (!resolved) return await this.runChild(cwd, args);
+        return await this.runChild(cwd, args, resolved);
+      } catch (error) {
+        if (!isGuardRefusal(error)) break;
+      }
     }
-    const handle = spawned;
+    return { kind: 'unavailable', reason: 'failed' };
+  }
+
+  private async runChild(
+    cwd: string,
+    args: string[],
+    resolved?: ResolvedGh,
+  ): Promise<GhRun> {
+    let handle: GhHandle;
+    try {
+      handle = this.trySpawnGh(cwd, args, resolved);
+    } catch (error) {
+      resolved?.release();
+      if (resolved && isGuardRefusal(error)) throw error;
+      this.deps.logger?.debug?.(
+        '[GitHubPrStatusReader] Failed to spawn gh',
+        resolved ? {} : { error: errorText(error) },
+      );
+      return { kind: 'unavailable', reason: spawnFailureReason(error) };
+    }
+
+    let lease = resolved;
+    const release = (): void => {
+      const held = lease;
+      lease = undefined;
+      held?.release();
+    };
+    if (resolved && 'whenSpawned' in handle) {
+      void handle.whenSpawned.then(
+        (pid) => {
+          if (pid === null) release();
+        },
+        () => {
+          /* Without proof of non-start, wait for close. */
+        },
+      );
+    }
     const logger = this.deps.logger;
     const timeoutMs = this.deps.timeoutMs ?? DEFAULT_GH_PR_TIMEOUT_MS;
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       let timedOut = false;
       const stdout = new BoundedOutput(GH_STDOUT_MAX_BYTES);
       const stderr = new BoundedOutput(GH_STDERR_MAX_BYTES);
@@ -679,7 +773,7 @@ export class GitHubPrStatusReader {
       const timer = setTimeout(() => {
         timedOut = true;
         logger?.debug?.('[GitHubPrStatusReader] gh timed out', {
-          cwd,
+          ...(resolved ? {} : { cwd }),
           timeoutMs,
         });
         stopGh(handle);
@@ -700,12 +794,20 @@ export class GitHubPrStatusReader {
         stderr.push(chunk);
       });
       handle.on('error', (error: Error) => {
-        logger?.debug?.('[GitHubPrStatusReader] Process error', {
-          error: error.message,
-        });
+        if (resolved && isGuardRefusal(error)) {
+          release();
+          clearTimeout(timer);
+          reject(error);
+          return;
+        }
+        logger?.debug?.(
+          '[GitHubPrStatusReader] Process error',
+          resolved ? {} : { error: error.message },
+        );
         unavailable(spawnFailureReason(error));
       });
       handle.on('close', (code: number | null) => {
+        release();
         if (timedOut) return unavailable('timeout');
         settle({
           kind: 'exited',

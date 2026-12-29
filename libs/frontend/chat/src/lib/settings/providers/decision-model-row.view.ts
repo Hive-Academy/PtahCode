@@ -5,6 +5,7 @@ import {
   DECISION_MODEL_INVALID_MODEL,
   DECISION_MODEL_KEY_MAY_HAVE_CHANGED,
   DECISION_MODEL_KEY_NEEDS_HTTPS,
+  GEMINI_DECISION_MODEL,
   type DecisionModelSelectionDto,
   type DecisionModelSelectionInputDto,
   type DecisionModelStateDto,
@@ -30,6 +31,7 @@ export const DECISION_KIND_OPTIONS: readonly {
   { value: 'unset', label: 'Unset' },
   { value: 'ollama', label: 'Ollama decision model' },
   { value: 'ollama-cloud', label: 'Ollama Cloud' },
+  { value: 'gemini-decision', label: 'Gemini Decision' },
   { value: 'jev', label: 'TypeSafe Jev' },
   { value: 'custom', label: 'Custom endpoint (/v1/systemone)' },
   { value: 'structured', label: 'Structured-output model' },
@@ -47,6 +49,8 @@ export function decisionModelLabel(kind: DecisionModelKind): string {
       return 'Ollama model';
     case 'ollama-cloud':
       return 'Ollama Cloud model';
+    case 'gemini-decision':
+      return 'Gemini Decision model';
     case 'custom':
       return 'Model';
     default:
@@ -64,6 +68,8 @@ export function decisionModelPlaceholder(kind: DecisionModelKind): string {
       return JEV_DEFAULT_MODEL;
     case 'ollama-cloud':
       return 'e.g. clef:27b-cloud';
+    case 'gemini-decision':
+      return GEMINI_DECISION_MODEL;
     case 'custom':
       return 'model id';
     default:
@@ -122,6 +128,7 @@ const STATE_LABELS: Readonly<Record<DecisionModelStateDto, string>> = {
 function servedBy(selection: DecisionModelSelectionDto): string {
   if (selection.kind === 'ollama') return 'Ollama';
   if (selection.kind === 'ollama-cloud') return 'Ollama Cloud';
+  if (selection.kind === 'gemini-decision') return 'Google Gemini API';
   if (selection.kind === 'jev') return 'TypeSafe Jev';
   if (selection.kind === 'custom') return endpointHost(selection.baseUrl);
   if (selection.kind === 'structured')
@@ -149,6 +156,8 @@ function stateMessageOf(
         return 'No TypeSafe Jev API key is stored. Add one in this row to use Jev.';
       if (selection.kind === 'ollama-cloud')
         return 'Ollama Cloud has no working credential. Set up Ollama Cloud to use it.';
+      if (selection.kind === 'gemini-decision')
+        return 'No Gemini API key is stored. Set up Google Gemini API to use Gemini Decision.';
       if (selection.kind === 'custom')
         return `${name} needs a valid API key. Add one in this row to use this endpoint.`;
       return `${name} has no credential. Set it up to use it.`;
@@ -166,6 +175,7 @@ function stateMessageOf(
 function setupProviderOf(selection: DecisionModelSelectionDto): string | null {
   if (selection.kind === 'ollama') return 'ollama';
   if (selection.kind === 'ollama-cloud') return 'ollama-cloud';
+  if (selection.kind === 'gemini-decision') return 'gemini-api';
   if (selection.kind === 'structured') return selection.providerId;
   return null;
 }
@@ -174,8 +184,11 @@ function localityMessageOf(status: DecisionModelStatusDto): string | null {
   if (status.selection.kind === 'unset') return null;
   if (status.locality === 'local')
     return 'Runs on this machine: the request text and lane data stay on this machine.';
-  if (status.locality === 'remote')
+  if (status.locality === 'remote') {
+    if (status.selection.kind === 'gemini-decision')
+      return 'The request text and lane data leave this machine and are sent to Google Gemini API.';
     return `The request text and lane data are sent to ${servedBy(status.selection)}.`;
+  }
   return null;
 }
 
@@ -250,14 +263,19 @@ export function decisionDraftFrom(
   };
 }
 
-/** The draft for a newly picked kind: the saved values when that kind is the saved one, else empty fields. */
+/** The draft for a newly picked kind: the saved values when that kind is the saved one, else empty fields (or the fixed Gemini Decision model). */
 export function decisionDraftForKind(
   kind: DecisionModelKind,
   saved: DecisionModelSelectionDto | null,
 ): DecisionModelDraft {
   return saved?.kind === kind
     ? decisionDraftFrom(saved)
-    : { kind, model: '', providerId: '', baseUrl: '' };
+    : {
+        kind,
+        model: kind === 'gemini-decision' ? GEMINI_DECISION_MODEL : '',
+        providerId: '',
+        baseUrl: '',
+      };
 }
 
 /** The `agent:setConfig` selection for a draft, or `null` while a required field is empty. Jev's model is optional. */
@@ -272,6 +290,8 @@ export function decisionModelInput(
       return model ? { kind: 'ollama', model } : null;
     case 'ollama-cloud':
       return model ? { kind: 'ollama-cloud', model } : null;
+    case 'gemini-decision':
+      return { kind: 'gemini-decision', model: GEMINI_DECISION_MODEL };
     case 'jev':
       return model ? { kind: 'jev', model } : { kind: 'jev' };
     case 'custom': {
@@ -306,6 +326,8 @@ export function sameDecisionSelection(
       return saved.kind === 'ollama' && input.model === saved.model;
     case 'ollama-cloud':
       return saved.kind === 'ollama-cloud' && input.model === saved.model;
+    case 'gemini-decision':
+      return saved.kind === 'gemini-decision' && input.model === saved.model;
     case 'custom':
       return (
         saved.kind === 'custom' &&
@@ -337,6 +359,10 @@ function parseSelection(value: unknown): DecisionModelSelectionDto | null {
   if (typeof model !== 'string' || !model) return null;
   if (kind === 'ollama' || kind === 'ollama-cloud' || kind === 'jev')
     return { kind, model };
+  if (kind === 'gemini-decision')
+    return model === GEMINI_DECISION_MODEL
+      ? { kind, model: GEMINI_DECISION_MODEL }
+      : null;
   if (kind === 'custom' && typeof baseUrl === 'string' && baseUrl)
     return { kind, baseUrl, model };
   if (kind === 'structured' && typeof providerId === 'string' && providerId)

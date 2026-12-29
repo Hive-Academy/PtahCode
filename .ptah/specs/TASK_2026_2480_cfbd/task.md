@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2480_cfbd
-status: in_review
+status: done
 type: BUGFIX
 title: Give a provider mismatch its own error code and banner
 depends_on: []
