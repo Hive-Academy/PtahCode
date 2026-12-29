@@ -48,10 +48,12 @@ import { REMOTE_FILE_REFUSAL_MESSAGE } from '../remote-access/remote-file-access
 import type {
   Logger,
   RpcHandler,
-  GitInfoService,
   WebviewManager,
 } from '@ptah-extension/vscode-core';
-import { GitFileRefusedError } from '@ptah-extension/vscode-core';
+import {
+  GitFileRefusedError,
+  GitInfoService,
+} from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   type MockRpcHandler,
@@ -1955,13 +1957,21 @@ describe('remote git file reads', () => {
       snapshotToken: '',
     });
   }
+  function unwrapReadBytes(read: unknown): Buffer | null {
+    const candidate =
+      read && typeof read === 'object' && 'bytes' in read
+        ? (read as { bytes: unknown }).bytes
+        : read;
+    return Buffer.isBuffer(candidate) ? candidate : null;
+  }
   function useReader() {
     suite.gitInfo.diffFile.mockImplementation(
       async (workspace, params, _provider, options) => {
-        const bytes = await options?.readWorktreeFile(
+        const read = await options?.readWorktreeFile(
           path.join(workspace, params.path),
           workspace,
         );
+        const bytes = unwrapReadBytes(read);
         return {
           path: params.path,
           originalPath: params.originalPath ?? params.path,
@@ -1969,7 +1979,7 @@ describe('remote git file reads', () => {
           original: { outcome: 'content', content: 'example-original' },
           modified: {
             outcome: 'content',
-            content: Buffer.isBuffer(bytes) ? bytes.toString() : '',
+            content: bytes ? bytes.toString() : '',
           },
           originalRef: { kind: 'index' },
           modifiedRef: { kind: 'worktree' },
@@ -2225,7 +2235,34 @@ describe('remote git file reads', () => {
     'still reads a link to an ordinary file inside the folder',
     async () => {
       await fs.symlink('notes.md', path.join(root, 'link.md'));
-      useReader();
+      let observedKind: string | undefined;
+      suite.gitInfo.diffFile.mockImplementationOnce(
+        async (workspace, params, _provider, options) => {
+          const read = await options?.readWorktreeFile(
+            path.join(workspace, params.path),
+            workspace,
+          );
+          if (read && typeof read === 'object' && 'kind' in read) {
+            observedKind = read.kind;
+          }
+          const bytes = unwrapReadBytes(read);
+          return {
+            path: params.path,
+            originalPath: params.originalPath ?? params.path,
+            comparison: params.comparison,
+            original: { outcome: 'content', content: 'example-original' },
+            modified: {
+              outcome: 'content',
+              content: bytes ? bytes.toString() : '',
+            },
+            originalRef: { kind: 'index' },
+            modifiedRef: { kind: 'worktree' },
+            patch: null,
+            hunks: [],
+            snapshotToken: 'example-snapshot',
+          };
+        },
+      );
       expect(
         await runWithRpcSource(remote, () =>
           getHandler(
@@ -2234,6 +2271,103 @@ describe('remote git file reads', () => {
           )({ path: 'link.md', comparison: 'worktree' }),
         ),
       ).toMatchObject({ modified: { content: 'example-notes' } });
+      expect(observedKind).toBe('link');
+    },
+  );
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'refuses a remote diff when a file is swapped for a link between read and check, leaving desktop unchanged',
+    async () => {
+      const repoRoot = await fs.realpath(
+        await fs.mkdtemp(path.join(tmpdir(), 'git-rpc-link-swap-')),
+      );
+      try {
+        const git = (...args: string[]) =>
+          execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
+        git('init', '-q');
+        git('config', 'user.name', 'Example');
+        git('config', 'user.email', 'user@example.com');
+        const notesPath = path.join(repoRoot, 'notes.md');
+        const secretPath = path.join(repoRoot, 'secret.txt');
+        await fs.writeFile(notesPath, 'one\ntwo\n');
+        await fs.writeFile(secretPath, 'example-secret-value\n');
+        git('add', 'notes.md', 'secret.txt');
+        git('commit', '-qm', 'initial');
+        await fs.writeFile(notesPath, 'one\ntwo-edited\n');
+
+        const realSuite = buildSuite(repoRoot);
+        const realGitInfo = new GitInfoService(
+          realSuite.logger as unknown as Logger,
+        );
+        realSuite.fileSystem.exists.mockImplementation(async (target) => {
+          try {
+            await fs.stat(target);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        realSuite.fileSystem.readFileBytes.mockImplementation(
+          async (target) => new Uint8Array(await fs.readFile(target)),
+        );
+        const realHandlers = new GitRpcHandlers(
+          realSuite.logger as unknown as Logger,
+          realSuite.rpc as unknown as RpcHandler,
+          realSuite.workspace as unknown as IWorkspaceProvider,
+          realGitInfo,
+          realSuite.webviewManager as unknown as WebviewManager,
+          realSuite.fileSystem as unknown as IFileSystemProvider,
+        );
+        realHandlers.register();
+
+        const internalGitInfo = realGitInfo as unknown as {
+          readBlob: (
+            workspacePath: string,
+            revision: string,
+            filePath: string,
+          ) => Promise<unknown>;
+        };
+        const readBlob = internalGitInfo.readBlob.bind(realGitInfo);
+        jest
+          .spyOn(internalGitInfo, 'readBlob')
+          .mockImplementationOnce(async (...args) => {
+            const blob = await readBlob(...args);
+            await fs.unlink(notesPath);
+            await fs.symlink('secret.txt', notesPath);
+            return blob;
+          });
+
+        const remoteResult = await runWithRpcSource(remote, () =>
+          getHandler(
+            realSuite.rpc,
+            'git:diffFile',
+          )({
+            path: 'notes.md',
+            comparison: 'worktree',
+            workspaceRoot: repoRoot,
+          }),
+        );
+        expectDiffRefusal(remoteResult);
+        expect(realSuite.logger.error).not.toHaveBeenCalled();
+
+        const desktopResult = await runWithRpcSource({ kind: 'desktop' }, () =>
+          getHandler(
+            realSuite.rpc,
+            'git:diffFile',
+          )({
+            path: 'notes.md',
+            comparison: 'worktree',
+            workspaceRoot: repoRoot,
+          }),
+        );
+        expect(desktopResult).toMatchObject({
+          path: 'notes.md',
+          modified: { outcome: 'content', content: 'example-secret-value\n' },
+          patch: expect.stringContaining('120000'),
+        });
+      } finally {
+        await fs.rm(repoRoot, { recursive: true, force: true });
+      }
     },
   );
 
@@ -2593,10 +2727,14 @@ describe('remote git file reads', () => {
       configSuite.handlers.register();
       configSuite.gitInfo.diffFile.mockImplementation(
         async (workspace, params, _provider, options) => {
-          const bytes = await options?.readWorktreeFile(
+          const read = await options?.readWorktreeFile(
             path.join(workspace, params.path),
             workspace,
           );
+          const bytes =
+            read && typeof read === 'object' && 'bytes' in read
+              ? read.bytes
+              : read;
           return {
             path: params.path,
             originalPath: params.originalPath ?? params.path,
@@ -2662,10 +2800,14 @@ describe('remote git file reads', () => {
       wtSuite.handlers.register();
       wtSuite.gitInfo.diffFile.mockImplementation(
         async (workspace, params, _provider, options) => {
-          const bytes = await options?.readWorktreeFile(
+          const read = await options?.readWorktreeFile(
             path.join(workspace, params.path),
             workspace,
           );
+          const bytes =
+            read && typeof read === 'object' && 'bytes' in read
+              ? read.bytes
+              : read;
           return {
             path: params.path,
             originalPath: params.originalPath ?? params.path,

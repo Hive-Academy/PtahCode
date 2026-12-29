@@ -106,6 +106,10 @@ import {
 } from './git/git-operation-actions';
 import { classifyBlobBytes } from './git/git-blob-classifier';
 import { parseGitQuotedPath, parsePatchPathToken } from './git/git-patch-paths';
+import {
+  diffVerifiedWorktree,
+  type VerifiedWorktreeFile,
+} from './git/git-verified-worktree';
 import { thrownOutcome, writeOutcome } from './git/git-mutation-outcome';
 import { assertSafeRef, assertSafeRevision } from './git/git-ref-guard';
 import {
@@ -640,6 +644,16 @@ export class GitFileRefusedError extends Error {
   }
 }
 
+/** Verified worktree read result, optionally carrying the entry kind seen. */
+export type VerifiedWorktreeRead =
+  | Buffer
+  | null
+  | { outcome: 'too-large'; byteLength: number }
+  | {
+      readonly bytes: Buffer | null;
+      readonly kind?: VerifiedWorktreeFile['kind'];
+    };
+
 /** Optional identity-bound reader for worktree diffs. */
 export interface DiffFileReadOptions {
   literalPathspecs?: boolean;
@@ -647,7 +661,22 @@ export interface DiffFileReadOptions {
   readWorktreeFile: (
     absolutePath: string,
     root: string,
-  ) => Promise<Buffer | null | { outcome: 'too-large'; byteLength: number }>;
+  ) => Promise<VerifiedWorktreeRead>;
+}
+
+interface UnpackedVerifiedRead {
+  readonly bytes: Buffer | null | { outcome: 'too-large'; byteLength: number };
+  readonly kind?: VerifiedWorktreeFile['kind'];
+}
+
+function unpackVerifiedRead(
+  read: VerifiedWorktreeRead | undefined,
+): UnpackedVerifiedRead | undefined {
+  if (read === undefined) return undefined;
+  if (read === null || Buffer.isBuffer(read) || 'outcome' in read) {
+    return { bytes: read };
+  }
+  return { bytes: read.bytes, kind: read.kind };
 }
 
 /** Options for {@link GitInfoService.commit}. */
@@ -2091,11 +2120,23 @@ export class GitInfoService {
       }
     }
     // Reader refusals propagate before any git content is computed.
-    const verifiedBytes =
+    const verifiedRead =
       comparison === 'worktree' && options
-        ? await options.readWorktreeFile(
-            path.join(workspacePath, modifiedPath),
-            workspacePath,
+        ? unpackVerifiedRead(
+            await options.readWorktreeFile(
+              path.join(workspacePath, modifiedPath),
+              workspacePath,
+            ),
+          )
+        : undefined;
+    // The patch of a rename also covers the file at the old name.
+    const verifiedOriginalRead =
+      verifiedRead !== undefined && options && originalPath !== modifiedPath
+        ? unpackVerifiedRead(
+            await options.readWorktreeFile(
+              path.join(workspacePath, originalPath),
+              workspacePath,
+            ),
           )
         : undefined;
 
@@ -2133,17 +2174,17 @@ export class GitInfoService {
             : { kind: 'index' };
 
         modified =
-          verifiedBytes === undefined
+          verifiedRead === undefined
             ? await this.readWorktreeBlob(
                 workspacePath,
                 modifiedPath,
                 fileReader,
               )
-            : verifiedBytes === null
+            : verifiedRead.bytes === null
               ? { outcome: 'absent' }
-              : Buffer.isBuffer(verifiedBytes)
-                ? classifyBlobBytes(verifiedBytes)
-                : verifiedBytes;
+              : Buffer.isBuffer(verifiedRead.bytes)
+                ? classifyBlobBytes(verifiedRead.bytes)
+                : verifiedRead.bytes;
         modifiedRef =
           modified.outcome === 'absent'
             ? { kind: 'absent' }
@@ -2154,6 +2195,29 @@ export class GitInfoService {
       // were current at the *end* of this read rather than the start of it.
       // A side that is too large or a Git LFS pointer has no patch: its text
       // is not shipped, so there are no hunks to show or apply.
+      // A checked read also gives the bytes for the patch: git must not open the
+      // file again by its name, which can point to another file by now.
+      const verifiedFiles =
+        verifiedRead === undefined
+          ? undefined
+          : [
+              ...(originalPath === modifiedPath || !verifiedOriginalRead
+                ? []
+                : [
+                    {
+                      path: originalPath,
+                      bytes: verifiedOriginalRead.bytes,
+                      ...(verifiedOriginalRead.kind
+                        ? { kind: verifiedOriginalRead.kind }
+                        : {}),
+                    },
+                  ]),
+              {
+                path: modifiedPath,
+                bytes: verifiedRead.bytes,
+                ...(verifiedRead.kind ? { kind: verifiedRead.kind } : {}),
+              },
+            ];
       const patch =
         isUnpatchable(original) || isUnpatchable(modified)
           ? null
@@ -2162,6 +2226,7 @@ export class GitInfoService {
               comparison,
               modifiedPath,
               originalPath,
+              verifiedFiles,
             );
 
       if (options?.literalPathspecs && patch) {
@@ -2264,31 +2329,63 @@ export class GitInfoService {
    * "fabricated whole-file addition" hazard A3 exists to prevent, except
    * arriving through the patch rather than through a failed read. Verified
    * against git 2.54.0.
+   *
+   * With `verifiedFiles`, git compares the index with those bytes and never
+   * opens the worktree files.
    */
   private async readPatch(
     workspacePath: string,
     comparison: GitDiffComparison,
     modifiedPath: string,
     originalPath: string,
+    verifiedFiles?: readonly {
+      path: string;
+      bytes: UnpackedVerifiedRead['bytes'];
+      kind?: VerifiedWorktreeFile['kind'];
+    }[],
   ): Promise<string | null> {
     const pathspec =
       originalPath === modifiedPath
         ? [modifiedPath]
         : [originalPath, modifiedPath];
 
-    const args = [
-      ...(literalDiffContext.getStore() ? ['-c', 'core.quotePath=false'] : []),
-      'diff',
-      ...(comparison === 'staged' ? ['--cached'] : []),
-      ...DIFF_FLAGS,
-      '--',
-      ...pathspec,
-    ];
+    const config = literalDiffContext.getStore()
+      ? ['-c', 'core.quotePath=false']
+      : [];
+    const files: VerifiedWorktreeFile[] = [];
+    for (const { path: name, bytes, kind } of verifiedFiles ?? []) {
+      if (bytes !== null && !Buffer.isBuffer(bytes)) return null;
+      files.push(kind ? { path: name, bytes, kind } : { path: name, bytes });
+    }
 
-    const { stdout, stderr, exitCode } = await this.execGit(
-      args,
-      workspacePath,
-    );
+    let result: ExecGitResult;
+    try {
+      result = verifiedFiles
+        ? await diffVerifiedWorktree(
+            (...call) => this.execGit(...call),
+            workspacePath,
+            files,
+            { config, flags: DIFF_FLAGS },
+            this.logger,
+          )
+        : await this.execGit(
+            [
+              ...config,
+              'diff',
+              ...(comparison === 'staged' ? ['--cached'] : []),
+              ...DIFF_FLAGS,
+              '--',
+              ...pathspec,
+            ],
+            workspacePath,
+          );
+    } catch (error: unknown) {
+      if (error instanceof Error && error.message.includes('symbolic link')) {
+        throw new GitFileRefusedError();
+      }
+      throw error;
+    }
+    const { stdout, stderr, exitCode } = result;
 
     if (exitCode !== 0) {
       this.logger.error('[GitInfoService] readPatch failed', {

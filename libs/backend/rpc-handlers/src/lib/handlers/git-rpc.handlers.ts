@@ -965,7 +965,11 @@ export class GitRpcHandlers {
   private async readRemoteWorktreeFile(
     absolutePath: string,
     root: string,
-  ): Promise<Buffer | null | { outcome: 'too-large'; byteLength: number }> {
+  ): Promise<
+    | { readonly bytes: Buffer; readonly kind: 'file' | 'link' }
+    | null
+    | { outcome: 'too-large'; byteLength: number }
+  > {
     let handle: fs.FileHandle;
     try {
       // Without O_NONBLOCK the open of a named pipe waits for a writer, before
@@ -994,14 +998,21 @@ export class GitRpcHandlers {
     }
     try {
       const opened = await handle.stat({ bigint: true });
-      const [realTarget, realRoot, realRegistered] = await Promise.all([
-        fs.realpath(absolutePath),
-        fs.realpath(root),
-        resolveRemoteRegisteredRoots(this.workspace.getWorkspaceFolders()),
-      ]);
+      const [entryStat, realTarget, realRoot, realRegistered] =
+        await Promise.all([
+          fs.lstat(absolutePath, { bigint: true }),
+          fs.realpath(absolutePath),
+          fs.realpath(root),
+          resolveRemoteRegisteredRoots(this.workspace.getWorkspaceFolders()),
+        ]);
+      const kind: 'file' | 'link' = entryStat.isSymbolicLink()
+        ? 'link'
+        : 'file';
       if (
         opened.nlink > 1n ||
         !opened.isFile() ||
+        (kind === 'file' &&
+          (entryStat.dev !== opened.dev || entryStat.ino !== opened.ino)) ||
         !checkRemoteOpenedFile(realTarget, realRoot, realRegistered)
       )
         throw new GitFileRefusedError();
@@ -1025,7 +1036,7 @@ export class GitRpcHandlers {
       }
       return length > GIT_DIFF_MAX_SIDE_BYTES
         ? { outcome: 'too-large', byteLength: length }
-        : bytes.subarray(0, length);
+        : { bytes: bytes.subarray(0, length), kind };
     } finally {
       await handle.close();
     }
