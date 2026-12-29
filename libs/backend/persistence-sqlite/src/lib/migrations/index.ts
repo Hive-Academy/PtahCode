@@ -131,7 +131,7 @@ import { sql as sql0101TaskCloseOutSessionSnapshot } from './0101_task_close_out
 import { sql as sql0102ReviewMentions } from './0102_review_mentions';
 import { sql as sql0103LaneOutcomeRunFacts } from './0103_lane_outcome_run_facts';
 import { sql as sql0104KnowledgeStore } from './0104_knowledge_store';
-import { sql as sql0105CronRunToolTrace } from './0105_cron_run_tool_trace';
+import { sql as sql0106CronRunToolTrace } from './0106_cron_run_tool_trace';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -673,8 +673,8 @@ export const MIGRATIONS: readonly Migration[] = [
     sql: sql0104KnowledgeStore,
   },
   {
-    version: 105,
-    name: '0105_cron_run_tool_trace',
-    sql: sql0105CronRunToolTrace,
+    version: 106,
+    name: '0106_cron_run_tool_trace',
+    sql: sql0106CronRunToolTrace,
   },
 ];

@@ -1,4 +1,4 @@
-// Migration 0105 — persisted tool trace of a scheduled run (issue #1687).
+// Migration 0106 — persisted tool trace of a scheduled run (issue #1687).
 // A cron prompt run kept only its SDK session id, and a one-shot internal
 // query does not persist its session, so a run that stopped early left nothing
 // to investigate. The runner now writes its last N tool calls (redacted,
