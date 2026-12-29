@@ -1712,17 +1712,17 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * This composer's current value for `tabId`, or `null` when it shows
-   * another tab. `ComposerDraftStore` reads it before a close check so the
-   * check sees text typed in the same frame: the save effect has not run yet.
+   * This composer's current value for `tabId`, or `null` when the local
+   * fields belong to another tab. `ComposerDraftStore` reads it before a close
+   * check so the check sees text typed in the same frame: the save effect has
+   * not run yet.
    *
-   * Uses the tab the composer shows NOW (`SESSION_CONTEXT` or the active tab),
-   * not `draftTabId`: the switch effect may not have run yet in this frame.
+   * Matches `draftTabId`, the owner of the local fields. After a tab switch
+   * the fields keep the old tab's content until the switch effect saves it and
+   * restores the new tab, so the shown tab is not the owner yet.
    */
   liveDraftFor(tabId: string): ComposerDraft | null {
-    const shownTabId =
-      this._sessionContext?.() ?? this.tabManager.activeTabId();
-    if (shownTabId !== tabId) return null;
+    if (this.draftTabId !== tabId) return null;
     return {
       text: this._currentMessage(),
       files: this._selectedFiles(),

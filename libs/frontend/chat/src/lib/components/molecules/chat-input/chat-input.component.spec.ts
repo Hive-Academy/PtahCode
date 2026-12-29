@@ -476,6 +476,45 @@ describe('ChatInputComponent', () => {
     ).toBeUndefined();
   });
 
+  it('keeps the saved draft of a tab just switched to before the effect runs', () => {
+    createComponent();
+    tabsSignal.set([
+      { id: 'tab-A', status: 'loaded' },
+      { id: 'tab-B', status: 'loaded' },
+    ]);
+    const drafts = TestBed.inject(ComposerDraftStore);
+    drafts.save('tab-B', { text: 'B draft', files: [], images: [] });
+    activeTabIdSignal.set('tab-A');
+    TestBed.tick();
+
+    // Select B and check it in the same frame: the composer still holds A's
+    // empty fields, which must not override B's saved draft.
+    activeTabIdSignal.set('tab-B');
+
+    const blocker = TestBed.inject(ChildTabCloseBlocker);
+    expect(blocker.blockerOf('tab-B')).toBe('unsent-input');
+  });
+
+  it('sees text typed into the previous tab after a same-frame switch', () => {
+    createComponent();
+    tabsSignal.set([
+      { id: 'tab-A', status: 'loaded' },
+      { id: 'tab-B', status: 'loaded' },
+    ]);
+    activeTabIdSignal.set('tab-A');
+    TestBed.tick();
+    component.handleInput({
+      target: { value: 'Unsent note' },
+    } as unknown as Event);
+
+    // Switch to B before the save effect ran for A.
+    activeTabIdSignal.set('tab-B');
+
+    const blocker = TestBed.inject(ChildTabCloseBlocker);
+    expect(blocker.blockerOf('tab-A')).toBe('unsent-input');
+    expect(blocker.blockerOf('tab-B')).toBeNull();
+  });
+
   it('clears only the sending tab draft when the user switches tabs during the send', async () => {
     tabsSignal.set([
       { id: 'tab-A', status: 'loaded' },
