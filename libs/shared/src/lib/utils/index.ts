@@ -270,3 +270,8 @@ export {
   type PaceVm,
   type PlanLimitPrimaryVm,
 } from './plan-limits';
+export {
+  revealHiddenCharacters,
+  type HiddenCharacterOccurrence,
+  type RevealHiddenCharactersResult,
+} from './reveal-hidden-characters';

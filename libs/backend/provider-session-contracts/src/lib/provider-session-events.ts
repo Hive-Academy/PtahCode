@@ -68,6 +68,18 @@ export interface ProviderApprovalRequest {
   readonly title: string;
   readonly kind?: string;
   readonly input?: unknown;
+  /**
+   * The canonical name of the desktop tool whose `input` the runtime already
+   * redacted. The masked input no longer names its tool, so the approval card
+   * reads it here. Display only; it never supports a grant.
+   */
+  readonly desktopToolName?: string;
+  /**
+   * The fixed name of the tool that runs when the call's arguments claim to be
+   * a desktop tool but its name or title says otherwise. The card then shows
+   * this tool and its real input. Display only.
+   */
+  readonly conflictingToolName?: string;
 }
 
 /** Mirrors `SessionApprovalDecision` in `@ptah-extension/shared`. */

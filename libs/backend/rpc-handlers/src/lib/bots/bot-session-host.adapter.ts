@@ -5,6 +5,7 @@ import {
   type SessionIdResolvedCallbackRegistry,
   type SessionLifecycleManager,
   type SessionTurnStateRegistry,
+  type BotTurnDispatch,
 } from '@ptah-extension/agent-sdk';
 import type {
   ActiveProviderResolver,
@@ -92,9 +93,14 @@ export interface BotSessionHostDependencies {
   readonly sessionEndEvents?: Pick<SessionEndCallbackRegistry, 'register'>;
   readonly turnStateRegistry?: Pick<
     SessionTurnStateRegistry,
-    'get' | 'generatingSessions' | 'onGeneratingChange'
+    'get' | 'generatingSessions' | 'onGeneratingChange' | 'turnEndSequence'
   >;
-  readonly sessionLifecycle?: Pick<SessionLifecycleManager, 'find'>;
+  /**
+   * `onBotTurnDispatched` is optional: without it no turn is bound to a run,
+   * so every settle carries no run id and settles nothing.
+   */
+  readonly sessionLifecycle?: Pick<SessionLifecycleManager, 'find'> &
+    Partial<Pick<SessionLifecycleManager, 'onBotTurnDispatched'>>;
   readonly contextUsagePort?: BotHostContextUsageReader;
   readonly historyRouter?: Pick<SessionHistoryRouter, 'readSessionHistory'>;
   readonly runRepository?: Pick<BotRunRepository, 'listActiveRollovers'>;
@@ -106,6 +112,31 @@ export interface BotSessionHostDependencies {
 
 const EMITTED_REVISION_CAP = 512;
 const PENDING_RETIREMENT_CAP = 256;
+const RUN_TRACKING_CAP = 512;
+
+function setCapped<K, V>(map: Map<K, V>, key: K, value: V): void {
+  if (!map.has(key) && map.size >= RUN_TRACKING_CAP) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest);
+    }
+  }
+  map.set(key, value);
+}
+
+/** The run whose turn the stream dispatched, shared by every key of its session. */
+interface TurnRunBinding {
+  readonly runId: string;
+  /** Turn-end sequence at dispatch; the run's own turn end is newer. */
+  turnEndFloor: number;
+  /**
+   * The stream reported at dispatch that the previous turn's interrupt
+   * retirement was still to be drained, so the next turn end is that turn's.
+   * Cleared by that end, or when this run's turn starts generating (the
+   * stream drains a retirement before any later SDK message).
+   */
+  skipPreviousEnd: boolean;
+}
 
 interface PendingRetirementEntry {
   readonly retirementId: string;
@@ -136,6 +167,13 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
   private readonly activeRolloverSummaries = new Map<string, number>();
   private readonly summaryCancelHandlers = new Map<string, Set<() => void>>();
   private readonly knownGeneratingIds = new Set<string>();
+  /**
+   * Run whose admitted turn the stream handed to the SDK, keyed by every id
+   * of that session (stream key, tab id, SDK session id). Bound at dispatch;
+   * only a real turn end after it, and not a pending end of the previous
+   * turn, settles it.
+   */
+  private readonly turnRunBySession = new Map<string, TurnRunBinding>();
 
   constructor(private readonly deps: BotSessionHostDependencies) {
     this.processProbe =
@@ -168,6 +206,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       };
     }
 
+    this.dropStaleTurnRun([input.tabId]);
     let result: BotSessionLaunchResult;
     try {
       result = await this.deps.chatSession.startBotSession({
@@ -253,6 +292,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       };
     }
 
+    this.dropStaleTurnRun([input.sessionId, input.tabId]);
     let result: BotSessionLaunchResult;
     try {
       result = await this.deps.chatSession.continueBotSession({
@@ -267,6 +307,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
           ? { effort: parsedEffort.effort }
           : {}),
         clientMessageId: input.runId,
+        botRunId: input.runId,
         permissionLevel: input.config.policy.initialLevel,
         ...(input.signal
           ? { isCancelled: () => input.signal?.aborted === true }
@@ -402,6 +443,9 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
   async summarize(
     input: BotHostSummarizeInput,
   ): Promise<BotHostSummarizeResult> {
+    if (input.runId) {
+      this.dropStaleTurnRun([input.sessionId, input.tabId]);
+    }
     this.incrementActiveRolloverSummary(input.conversationId);
     let cancelled = false;
     const cancel = (): void => {
@@ -593,6 +637,10 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       const unsub = this.deps.sessionIdResolvedEvents.register(
         ({ tabId, realSessionId }) => {
           if (!tabId) return;
+          const binding = this.turnRunBySession.get(tabId);
+          if (binding !== undefined) {
+            setCapped(this.turnRunBySession, realSessionId, binding);
+          }
           this.emit({
             type: 'session-bound',
             tabId,
@@ -607,7 +655,8 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       const unsub = this.deps.streamBroadcaster.onTurnState(
         ({ tabId, sessionId, event }) => {
           const targetSessionId = sessionId ?? tabId;
-          if (!targetSessionId || !isTerminalTurnPhase(event.phase)) return;
+          if (!targetSessionId) return;
+          if (!isTerminalTurnPhase(event.phase)) return;
           this.emitTerminalTurnState(targetSessionId, tabId, event);
         },
       );
@@ -633,9 +682,20 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
           }
         }
         for (const id of currentGenerating) {
+          if (!this.knownGeneratingIds.has(id)) {
+            this.noteTurnGenerating(id);
+          }
           this.knownGeneratingIds.add(id);
         }
       });
+      this.upstreamUnsubscribers.push(unsub);
+    }
+
+    const lifecycle = this.deps.sessionLifecycle;
+    if (lifecycle?.onBotTurnDispatched) {
+      const unsub = lifecycle.onBotTurnDispatched((dispatch) =>
+        this.bindDispatchedRun(dispatch),
+      );
       this.upstreamUnsubscribers.push(unsub);
     }
 
@@ -656,6 +716,12 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
             reason === 'config-reinit'
               ? this.consumePendingRetirement(sessionId)
               : undefined;
+          if (reason !== 'config-reinit') {
+            // A planned retirement can end the old query after the next run
+            // was dispatched; any other end settles the active run, so the
+            // run tracking of this session is over.
+            this.forgetSessionRuns(sessionId);
+          }
           this.emit({
             type: 'session-ended',
             sessionId,
@@ -706,16 +772,140 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       );
     }
     const contextUsage = this.contextUsage(sessionId) ?? undefined;
+    const runId = this.takeTurnRun(sessionId, tabId);
     this.emit({
       type: 'turn-settled',
       ...(tabId ? { tabId } : {}),
       sessionId,
+      ...(runId !== undefined ? { runId } : {}),
       outcome,
       ...(errorCode !== undefined ? { errorCode } : {}),
       ...(error !== undefined ? { error } : {}),
       ...(promptTooLong ? { promptTooLong: true } : {}),
       ...(contextUsage ? { contextUsage } : {}),
     });
+  }
+
+  /**
+   * Binds the run of an admitted bot turn to its session at the moment the
+   * stream hands the turn to the SDK. A binding left by a turn that ended
+   * without a terminal state is replaced, so it cannot take this turn's settle.
+   * The binding records the turn-end sequence at dispatch, and whether the
+   * previous turn is still open, so only this turn's own end settles the run.
+   */
+  private bindDispatchedRun(dispatch: BotTurnDispatch): void {
+    const keys = [
+      ...new Set(
+        [dispatch.sessionId, dispatch.tabId, dispatch.realSessionId].filter(
+          (key): key is string => typeof key === 'string' && key.length > 0,
+        ),
+      ),
+    ];
+    for (const key of keys) {
+      const previous = this.turnRunBySession.get(key);
+      if (previous !== undefined) {
+        this.forgetTurnRun(previous.runId);
+      }
+    }
+    const binding: TurnRunBinding = {
+      runId: dispatch.botRunId,
+      turnEndFloor: this.turnEndSequence(keys),
+      skipPreviousEnd: dispatch.previousEndPending,
+    };
+    for (const key of keys) {
+      setCapped(this.turnRunBySession, key, binding);
+    }
+  }
+
+  /**
+   * Before a new run's prompt is handed over: drops a bound run of these
+   * sessions whose turn is no longer active. Such a binding is left by a turn
+   * whose query was retired without a terminal state, and it must not take a
+   * terminal state that arrives before the new run is dispatched.
+   */
+  private dropStaleTurnRun(keys: readonly (string | undefined)[]): void {
+    const ids = keys.filter((key): key is string => Boolean(key));
+    // One binding sits under the tab id and the session id; the turn is
+    // active when either id reports it.
+    if (ids.some((key) => this.isTurnActive(key))) return;
+    for (const key of ids) {
+      const bound = this.turnRunBySession.get(key);
+      if (bound !== undefined) {
+        this.forgetTurnRun(bound.runId);
+      }
+    }
+  }
+
+  /**
+   * Returns the run that owns the settling turn: the run bound when its turn
+   * was dispatched, and only for that turn's own end.
+   *
+   * - A terminal state with no newer turn end since dispatch is a snapshot
+   *   re-commit of the previous phase; it carries no run id.
+   * - The first turn end while the previous turn's end was pending at
+   *   dispatch is that turn's; it carries no run id and keeps the binding.
+   * - A settle with no bound run carries no run id.
+   */
+  private takeTurnRun(
+    sessionId: string,
+    tabId: string | undefined,
+  ): string | undefined {
+    const binding = this.turnRunBySession.get(sessionId);
+    if (binding === undefined) return undefined;
+    const turnEnd = this.turnEndSequence([sessionId, tabId]);
+    if (this.deps.turnStateRegistry && turnEnd <= binding.turnEndFloor) {
+      return undefined;
+    }
+    if (binding.skipPreviousEnd) {
+      binding.skipPreviousEnd = false;
+      binding.turnEndFloor = Math.max(binding.turnEndFloor, turnEnd);
+      this.deps.logger.debug(
+        '[BotSessionHostAdapter] Turn end of the previous turn skipped for the dispatched run',
+        { sessionId, runId: binding.runId },
+      );
+      return undefined;
+    }
+    this.forgetTurnRun(binding.runId);
+    return binding.runId;
+  }
+
+  /**
+   * The session entered `generating` after a dispatch: the run's own turn
+   * started, so no end of the previous turn can still come before it.
+   */
+  private noteTurnGenerating(sessionId: string): void {
+    const binding = this.turnRunBySession.get(sessionId);
+    if (binding?.skipPreviousEnd) {
+      binding.skipPreviousEnd = false;
+    }
+  }
+
+  /** Highest turn-end sequence the registry reports for any of `keys`. */
+  private turnEndSequence(keys: readonly (string | undefined)[]): number {
+    const registry = this.deps.turnStateRegistry;
+    if (!registry) return 0;
+    let sequence = 0;
+    for (const key of keys) {
+      if (key) sequence = Math.max(sequence, registry.turnEndSequence(key));
+    }
+    return sequence;
+  }
+
+  /** Drops the bound run of a session that ended. */
+  private forgetSessionRuns(sessionId: string): void {
+    const bound = this.turnRunBySession.get(sessionId);
+    if (bound !== undefined) {
+      this.forgetTurnRun(bound.runId);
+    }
+  }
+
+  /** Drops every key (stream key, tab id, SDK session id) that still points at `runId`. */
+  private forgetTurnRun(runId: string): void {
+    for (const [key, value] of [...this.turnRunBySession]) {
+      if (value.runId === runId) {
+        this.turnRunBySession.delete(key);
+      }
+    }
   }
 
   private emit(event: BotHostEvent): void {

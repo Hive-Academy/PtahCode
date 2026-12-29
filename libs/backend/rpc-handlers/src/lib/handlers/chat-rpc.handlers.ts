@@ -227,17 +227,20 @@ export class ChatRpcHandlers {
       | 'steer'
     > | null = null,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
-    private readonly workspace?: Pick<
-      IWorkspaceProvider,
-      'getWorkspaceFolders' | 'getWorkspaceRoot'
-    >,
+    private readonly workspace:
+      | Pick<IWorkspaceProvider, 'getWorkspaceFolders' | 'getWorkspaceRoot'>
+      | undefined,
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
-    private readonly webviewManager?: Pick<WebviewManager, 'broadcastMessage'>,
-    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, { isOptional: true })
-    private readonly botOwnershipGuard?:
-      | (Pick<BotSessionOwnershipGuard, 'assertNotBotOwned'> &
-          Partial<Pick<BotSessionOwnershipGuard, 'assertCanStartOrdinaryChat'>>)
-      | null,
+    private readonly webviewManager:
+      Pick<WebviewManager, 'broadcastMessage'> | undefined,
+    // Required: a composition or a direct construction without the guard
+    // fails, so no chat RPC runs unguarded.
+    @inject(BOT_SESSION_OWNERSHIP_GUARD_TOKEN)
+    private readonly botOwnershipGuard: Pick<
+      BotSessionOwnershipGuard,
+      'assertNotBotOwned'
+    > &
+      Partial<Pick<BotSessionOwnershipGuard, 'assertCanStartOrdinaryChat'>>,
   ) {}
 
   /**
@@ -373,26 +376,24 @@ export class ChatRpcHandlers {
       async (params) => {
         ChatStartParamsSchema.parse(params);
         this.assertSpaceTurn(params);
-        if (this.botOwnershipGuard) {
-          if (
-            typeof this.botOwnershipGuard.assertCanStartOrdinaryChat ===
-            'function'
-          ) {
-            const admission =
-              await this.botOwnershipGuard.assertCanStartOrdinaryChat({
-                tabId: params.tabId,
-              });
-            if (admission.degradedFreshStart) {
-              this.logger.warn(
-                '[ChatRpcHandlers] Bot ownership stores unavailable during chat:start; proceeding with degraded fresh ordinary start',
-                { tabId: params.tabId, reason: admission.reason },
-              );
-            }
-          } else {
-            await this.botOwnershipGuard.assertNotBotOwned({
+        if (
+          typeof this.botOwnershipGuard.assertCanStartOrdinaryChat ===
+          'function'
+        ) {
+          const admission =
+            await this.botOwnershipGuard.assertCanStartOrdinaryChat({
               tabId: params.tabId,
             });
+          if (admission.degradedFreshStart) {
+            this.logger.warn(
+              '[ChatRpcHandlers] Bot ownership stores unavailable during chat:start; proceeding with degraded fresh ordinary start',
+              { tabId: params.tabId, reason: admission.reason },
+            );
           }
+        } else {
+          await this.botOwnershipGuard.assertNotBotOwned({
+            tabId: params.tabId,
+          });
         }
         return this.session.startSession(params);
       },
@@ -403,7 +404,7 @@ export class ChatRpcHandlers {
       async (params) => {
         ChatContinueParamsSchema.parse(params);
         this.assertSpaceTurn(params);
-        await this.botOwnershipGuard?.assertNotBotOwned({
+        await this.botOwnershipGuard.assertNotBotOwned({
           sessionId: params.sessionId,
           tabId: params.tabId,
         });
@@ -427,7 +428,7 @@ export class ChatRpcHandlers {
       'registerChatResume',
       async (params) => {
         ChatResumeParamsSchema.parse(params);
-        await this.botOwnershipGuard?.assertNotBotOwned({
+        await this.botOwnershipGuard.assertNotBotOwned({
           sessionId: params.sessionId,
           tabId: params.tabId,
         });
@@ -476,7 +477,7 @@ export class ChatRpcHandlers {
       'registerChatAbort',
       async (params) => {
         ChatAbortParamsSchema.parse(params);
-        await this.botOwnershipGuard?.assertNotBotOwned(
+        await this.botOwnershipGuard.assertNotBotOwned(
           {
             sessionId: params.sessionId,
             tabId: params.tabId,
@@ -662,7 +663,7 @@ export class ChatRpcHandlers {
             'INVALID_PARAMS',
           );
         }
-        await this.botOwnershipGuard?.assertNotBotOwned({
+        await this.botOwnershipGuard.assertNotBotOwned({
           sessionId: params.sessionId,
         });
         return this.carryOver.check(params);
@@ -678,7 +679,7 @@ export class ChatRpcHandlers {
             'INVALID_PARAMS',
           );
         }
-        await this.botOwnershipGuard?.assertNotBotOwned({
+        await this.botOwnershipGuard.assertNotBotOwned({
           sessionId: params.sessionId,
           tabId: params.tabId,
         });
@@ -748,7 +749,7 @@ export class ChatRpcHandlers {
       'registerChatQueuedList',
       async (params) => {
         ChatQueuedListParamsSchema.parse(params);
-        await this.botOwnershipGuard?.assertNotBotOwned({
+        await this.botOwnershipGuard.assertNotBotOwned({
           sessionId: params.sessionId,
           tabId: params.tabId,
         });
@@ -804,7 +805,7 @@ export class ChatRpcHandlers {
       'registerChatQueuedWithdraw',
       async (params) => {
         ChatQueuedItemParamsSchema.parse(params);
-        await this.botOwnershipGuard?.assertNotBotOwned({
+        await this.botOwnershipGuard.assertNotBotOwned({
           sessionId: params.sessionId,
           tabId: params.tabId,
         });
@@ -823,7 +824,7 @@ export class ChatRpcHandlers {
       'registerChatQueuedSteer',
       async (params) => {
         ChatQueuedItemParamsSchema.parse(params);
-        await this.botOwnershipGuard?.assertNotBotOwned({
+        await this.botOwnershipGuard.assertNotBotOwned({
           sessionId: params.sessionId,
           tabId: params.tabId,
         });

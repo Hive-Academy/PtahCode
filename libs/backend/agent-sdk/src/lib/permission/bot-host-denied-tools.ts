@@ -25,6 +25,7 @@ export const BOT_HOST_DENIED_BUILTIN_TOOLS = [
   'CronCreate',
   'CronDelete',
   'RemoteTrigger',
+  'Monitor',
 ] as const;
 
 /**

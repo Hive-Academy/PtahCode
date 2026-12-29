@@ -1,5 +1,10 @@
 import * as crypto from 'node:crypto';
 import { inject, injectable } from 'tsyringe';
+import {
+  DESKTOP_REDACTED_TEXT,
+  isDesktopControlToolName,
+  redactDesktopToolInput,
+} from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, type JsonlReaderService } from '@ptah-extension/agent-sdk';
 
@@ -185,6 +190,7 @@ export class TrajectoryExtractor {
     let toolUseCount = 0;
     let nonMcpToolUseCount = 0;
     let bashTestPassed = false;
+    const toolNamesById = new Map<string, string>();
     const turns: Array<{ role: 'user' | 'assistant'; text: string }> = [];
     for (const m of messages) {
       const role = this.roleOf(m);
@@ -195,7 +201,7 @@ export class TrajectoryExtractor {
       toolUseCount += signals.toolUseCount;
       nonMcpToolUseCount += signals.nonMcpToolUseCount;
       if (signals.bashTestPassed) bashTestPassed = true;
-      const text = this.textOf(m);
+      const text = this.textOf(m, toolNamesById);
       if (!text) continue;
       turns.push({ role, text });
     }
@@ -260,7 +266,7 @@ export class TrajectoryExtractor {
     return null;
   }
 
-  private textOf(msg: unknown): string {
+  private textOf(msg: unknown, toolNamesById?: Map<string, string>): string {
     if (!msg || typeof msg !== 'object') return '';
     const m = msg as { message?: { content?: unknown } };
     const content = m.message?.content;
@@ -271,6 +277,8 @@ export class TrajectoryExtractor {
         if (!c || typeof c !== 'object') continue;
         const block = c as {
           type?: string;
+          id?: string;
+          tool_use_id?: string;
           text?: string;
           name?: string;
           input?: unknown;
@@ -279,10 +287,25 @@ export class TrajectoryExtractor {
         if (block.type === 'text' && typeof block.text === 'string') {
           parts.push(block.text);
         } else if (block.type === 'tool_use') {
+          if (
+            typeof block.id === 'string' &&
+            typeof block.name === 'string' &&
+            block.id.length > 0
+          ) {
+            toolNamesById?.set(block.id, block.name);
+          }
           parts.push(this.toolUseMarker(block.name, block.input));
         } else if (block.type === 'tool_result') {
-          const marker = this.toolResultMarker(block.content);
-          if (marker) parts.push(marker);
+          const toolName =
+            typeof block.tool_use_id === 'string'
+              ? toolNamesById?.get(block.tool_use_id)
+              : undefined;
+          if (isDesktopControlToolName(toolName)) {
+            parts.push(`[tool_result: ${DESKTOP_REDACTED_TEXT}]`);
+          } else {
+            const marker = this.toolResultMarker(block.content);
+            if (marker) parts.push(marker);
+          }
         }
       }
       return parts.join('\n');
@@ -293,8 +316,9 @@ export class TrajectoryExtractor {
   private toolUseMarker(name: unknown, input: unknown): string {
     const toolName =
       typeof name === 'string' && name.length > 0 ? name : 'tool';
+    const redactedInput = redactDesktopToolInput(toolName, input);
     if (toolName === 'Bash') {
-      const cmd = this.bashCommandOf(input);
+      const cmd = this.bashCommandOf(redactedInput);
       if (cmd) return `[tool:Bash ${this.truncate(cmd, 80)}]`;
     }
     return `[tool:${toolName}]`;

@@ -3,6 +3,7 @@ import { ConfirmationDialogService } from '@ptah-extension/chat-state';
 import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
 import {
   type ClipConsent,
+  type ClipConsentOptions,
   type SpeechConsent,
   summarizeVoiceProviders,
   voicePrivacyOf,
@@ -114,8 +115,11 @@ export class CloudSpeechConsentService {
     }
   }
 
-  public async check(scope: SpeechScope): Promise<ClipConsent> {
-    return this.grantFor('stt', scope);
+  public async check(
+    scope: SpeechScope,
+    options?: ClipConsentOptions,
+  ): Promise<ClipConsent> {
+    return this.grantFor('stt', scope, options?.askUser !== false);
   }
 
   public async checkSpeech(scope: SpeechScope): Promise<SpeechConsent> {
@@ -126,25 +130,32 @@ export class CloudSpeechConsentService {
    * The grant for one direction. The setup is read again when another question
    * replaced this one, and after an answer, because the other direction can
    * change while a question is open and an answer covers only its own question.
+   * `askUser` false shows no question: only an answer already given covers the
+   * setup, and a setup that would need a question answers `cancelled`.
    */
   private async grantFor(
     direction: 'stt' | 'tts',
     scope: SpeechScope,
+    askUser = true,
   ): Promise<SpeechConsent> {
     for (let attempt = 1; attempt <= MAX_QUESTIONS; attempt++) {
       if (!scope.valid()) return 'cancelled';
-      const provider = await this.readProvider();
+      const provider = await this.readProvider(scope);
       if (!scope.valid()) return 'cancelled';
       const side = provider?.[direction];
       if (!side) return 'unknown';
       const grant = { providerId: side.providerId, valid: () => scope.valid() };
       if (side.providerId === 'local') return grant;
+      if (!askUser) {
+        const question = provider ? voicePrivacyOf(provider)?.question : null;
+        return !question || this.accepted.has(question) ? grant : 'cancelled';
+      }
       const outcome = await this.ask(provider, scope);
       if (!scope.valid()) return 'cancelled';
       if (outcome.superseded) continue;
       if (!outcome.accepted) return 'declined';
       if (outcome.asked) {
-        const current = await this.readProvider();
+        const current = await this.readProvider(scope);
         if (!scope.valid()) return 'cancelled';
         const question = current ? voicePrivacyOf(current)?.question : null;
         if (question && !this.accepted.has(question)) continue;
@@ -155,7 +166,18 @@ export class CloudSpeechConsentService {
     return 'unknown';
   }
 
-  private async readProvider(): Promise<VoiceProviderReadiness | null> {
+  private async readProvider(
+    scope: SpeechScope,
+  ): Promise<VoiceProviderReadiness | null> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!scope.valid()) return null;
+      const provider = await this.readProviderOnce();
+      if (provider) return provider;
+    }
+    return null;
+  }
+
+  private async readProviderOnce(): Promise<VoiceProviderReadiness | null> {
     try {
       const response = await this.rpc.call(
         'voice:getProviderConfig',

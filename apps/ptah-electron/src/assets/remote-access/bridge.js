@@ -83,10 +83,23 @@
     protocol: 'ptah.remote.reloadOnce.protocol.v1',
     tooBig: 'ptah.remote.reloadOnce.tooBig.v1',
   };
+  /** Per-tab flag: the last close was the desktop app quitting (close 4410, reason 'quit'). */
+  const HOST_QUIT_FLAG = 'ptah.remote.hostQuit.v1';
+  /** Per-tab start of the current run of session-check 403s after a quit. */
+  const FIRST_403_KEY = 'ptah.remote.firstForbidden.v1';
+  /** The quit time counts as a restart for this long (a restart, not an old quit). */
+  const HOST_QUIT_TTL_MS = 30 * 60 * 1000;
+  /** After a quit, session-check 403s count as unreachable for this long (host still starting). */
+  const HOST_QUIT_FORBIDDEN_GRACE_MS = 3 * 60 * 1000;
+  const HOST_QUIT_REASON = 'quit';
+  const RESTARTED_PAIR_REASON = 'restarted';
+  const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]', '::1'];
   const BACKOFF_START_MS = 1000;
   const BACKOFF_MAX_MS = 30000;
   const MAX_FAILED_UPGRADES_WITH_SESSION = 5;
   const OUTAGE_LIMIT_MS = 10 * 60 * 1000;
+  /** Least time between the starts of two wake windows after the outage limit. */
+  const WAKE_WINDOW_MIN_GAP_MS = 15000;
   const SESSION_TIMEOUT_MS = 10000;
   const TOO_BIG_RELOAD_DELAY_MS = 2000;
   const CONNECTION_LOST = 'Remote connection lost';
@@ -121,6 +134,12 @@
       title: 'Cannot reach Ptah on the desktop',
       body: 'Ptah did not answer for 10 minutes. Check that your computer is on, Ptah is open, and Tailscale is connected on both devices.',
       action: 'retry',
+    },
+    restarting: {
+      title: 'Ptah on your computer is closed or restarting',
+      body: 'Reconnecting automatically. Actions that were in progress may have failed.',
+      action: null,
+      busy: true,
     },
     disabled: {
       title: 'Remote access is off on the desktop',
@@ -206,6 +225,80 @@
     try {
       window.sessionStorage.setItem(key, '1');
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearTabFlag(key) {
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // Storage unavailable: the flag cannot be set either.
+    }
+  }
+
+  /** True after the desktop app quit, in this page or before a reload of this tab. */
+  function hostQuitSeen() {
+    let at = hostQuitAt;
+    if (at === null) {
+      try {
+        const stored = Number(window.sessionStorage.getItem(HOST_QUIT_FLAG));
+        at = Number.isFinite(stored) && stored > 0 ? stored : null;
+      } catch {
+        at = null;
+      }
+    }
+    if (at === null) return false;
+    const now = Date.now();
+    if (at > now) {
+      // The clock stepped back: count the quit from now on.
+      at = now;
+      hostQuitAt = now;
+    }
+    return now - at <= HOST_QUIT_TTL_MS;
+  }
+
+  function readFirst403() {
+    try {
+      const stored = Number(window.sessionStorage.getItem(FIRST_403_KEY));
+      if (Number.isFinite(stored) && stored > 0) return stored;
+    } catch {
+      // Storage unavailable: use the in-memory value.
+    }
+    return first403At;
+  }
+
+  function writeFirst403(at) {
+    first403At = at;
+    try {
+      if (at === null) window.sessionStorage.removeItem(FIRST_403_KEY);
+      else window.sessionStorage.setItem(FIRST_403_KEY, String(at));
+    } catch {
+      // The in-memory value still serves this page.
+    }
+  }
+
+  function noteHostQuit() {
+    // A new quit starts a new 403 run: nothing is inherited from an earlier one.
+    writeFirst403(null);
+    hostQuitAt = Date.now();
+    try {
+      window.sessionStorage.setItem(HOST_QUIT_FLAG, String(hostQuitAt));
+    } catch {
+      // The in-memory time still serves this page.
+    }
+  }
+
+  function clearHostQuit() {
+    hostQuitAt = null;
+    writeFirst403(null);
+    clearTabFlag(HOST_QUIT_FLAG);
+  }
+
+  function isLoopbackOrigin() {
+    try {
+      return LOOPBACK_HOSTNAMES.indexOf(window.location.hostname) !== -1;
     } catch {
       return false;
     }
@@ -393,7 +486,16 @@
   let outageStartedAt = null;
   let stoppedByOutage = false;
   let wakeWindowDeadline = null;
-  let wakeAttemptUsed = false;
+  /** Start time of the last wake window. Each real wake may open a new one, 15 s apart at least. */
+  let lastWindowStartAt = -Infinity;
+  /** The page was hidden, blurred or frozen since the last wake: a focus event then is a real wake. */
+  let awayFlag = false;
+  /** One timer that replays a real wake that the 15 s gap denied. */
+  let deferredWakeTimer = null;
+  /** The desktop app announced a quit and has not authenticated this page since. */
+  let hostQuitAt = null;
+  /** Start of the current run of session-check 403s after a quit. */
+  let first403At = null;
   let retryTimer = null;
   let retryDueAt = null;
   let reloadTimer = null;
@@ -431,6 +533,7 @@
   }
 
   function goToPair(reason) {
+    clearDeferredWake();
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
@@ -450,6 +553,7 @@
       clearTimeout(reloadTimer);
       reloadTimer = null;
     }
+    clearDeferredWake();
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
@@ -664,6 +768,7 @@
     cancelSessionCheck();
     clearTimers();
     resetRetryState();
+    clearHostQuit();
     if (modulesStarted && moduleLoadFailed) {
       reloadPage();
       return;
@@ -777,6 +882,12 @@
       return;
     }
     if (current === attemptedToken) deleteToken();
+    if (exact === 'revoked' && isLoopbackOrigin() && hostQuitSeen()) {
+      // The desktop app restarted: it signs out the device paired on this computer. Say so
+      // calmly, not as a security event.
+      goToPair(RESTARTED_PAIR_REASON);
+      return;
+    }
     showOverlay(
       exact === 'revoked'
         ? 'revoked'
@@ -829,6 +940,12 @@
         scheduleReconnect();
         return;
       case REMOTE_CLOSE.DISABLED:
+        if (reason === HOST_QUIT_REASON) {
+          // The desktop app is closing or restarting: reconnect like an outage.
+          noteHostQuit();
+          scheduleReconnect();
+          return;
+        }
         stop('disabled');
         return;
       case REMOTE_CLOSE.TOO_MANY:
@@ -857,6 +974,15 @@
   }
 
   function stop(stateId) {
+    clearDeferredWake();
+    if (
+      stateId === 'disabled' ||
+      stateId === 'too-many-tabs' ||
+      stateId === 'opened-elsewhere'
+    ) {
+      // These stops end the restart: the flag must not relabel a later revoke.
+      clearHostQuit();
+    }
     stopped = true;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
@@ -916,9 +1042,8 @@
     }
     failPendingCalls();
     stop('cannot-reach');
-    if (!wakeAttemptUsed) {
-      stoppedByOutage = true;
-    }
+    // A later wake may open a new bounded window (see reconnectNow).
+    stoppedByOutage = true;
   }
 
   /** Ten minutes without a reconnect: abandon the attempt in flight and show O4. */
@@ -933,7 +1058,8 @@
     outageStartedAt = null;
     stoppedByOutage = false;
     wakeWindowDeadline = null;
-    wakeAttemptUsed = false;
+    lastWindowStartAt = -Infinity;
+    clearDeferredWake();
     clearOutageTimer();
   }
 
@@ -1004,6 +1130,7 @@
   function onSessionReply(response, token, wasAuthed, settle) {
     if (stopped) return undefined;
     const status = response.status;
+    if (status !== 403 && readFirst403() !== null) writeFirst403(null);
     if (status === 401) {
       // The timeout stays armed while the body is read.
       return response.json().then(
@@ -1031,6 +1158,20 @@
       return undefined;
     }
     if (status === 403) {
+      if (hostQuitSeen()) {
+        // The restarting host may not have verified its address yet: keep reconnecting
+        // for a few minutes, then treat the address as not allowed.
+        const now = Date.now();
+        let first = readFirst403();
+        if (first === null || first > now) {
+          first = now;
+          writeFirst403(now);
+        }
+        if (now - first <= HOST_QUIT_FORBIDDEN_GRACE_MS) {
+          onSessionUnreachable();
+          return undefined;
+        }
+      }
       stop('address-not-allowed');
       return undefined;
     }
@@ -1108,8 +1249,42 @@
     );
   }
 
+  function clearDeferredWake() {
+    if (deferredWakeTimer !== null) {
+      clearTimeout(deferredWakeTimer);
+      deferredWakeTimer = null;
+    }
+  }
+
+  /**
+   * A real wake that only the 15 s gap denied is replayed once when the gap ends, so a page
+   * that is visible and stopped by the outage does not wait for Retry.
+   */
+  function deferWake(realWake, now) {
+    if (
+      realWake === false ||
+      deferredWakeTimer !== null ||
+      document.visibilityState === 'hidden'
+    ) {
+      return;
+    }
+    const wait = lastWindowStartAt + WAKE_WINDOW_MIN_GAP_MS - now;
+    if (!(wait > 0)) return;
+    deferredWakeTimer = setTimeout(function () {
+      deferredWakeTimer = null;
+      if (
+        started &&
+        stopped &&
+        stoppedByOutage &&
+        document.visibilityState !== 'hidden'
+      ) {
+        reconnectNow(true);
+      }
+    }, wait);
+  }
+
   function startWakeWindow() {
-    wakeAttemptUsed = true;
+    lastWindowStartAt = Date.now();
     stopped = false;
     stoppedByOutage = false;
     wakeWindowDeadline = Date.now() + SESSION_TIMEOUT_MS;
@@ -1119,29 +1294,39 @@
   }
 
   /** Reconnect promptly when the tab returns to foreground or the network comes back. */
-  function reconnectNow() {
+  function reconnectNow(realWake) {
     if (!started || hasActiveSocket()) return;
+    const now = Date.now();
     const deadlinePassed =
-      outageStartedAt !== null &&
-      Date.now() - outageStartedAt >= OUTAGE_LIMIT_MS;
+      outageStartedAt !== null && now - outageStartedAt >= OUTAGE_LIMIT_MS;
+    // A new wake window needs a real wake, a visible page and 15 s since the last start.
+    // A backward step of the clock (negative difference) does not block a window.
+    const sinceWindow = now - lastWindowStartAt;
+    const gapElapsed = sinceWindow >= WAKE_WINDOW_MIN_GAP_MS || sinceWindow < 0;
+    const mayStartWindow =
+      realWake !== false && document.visibilityState !== 'hidden' && gapElapsed;
     if (stopped) {
-      if (
-        !stoppedByOutage ||
-        wakeAttemptUsed ||
-        !deadlinePassed ||
-        document.visibilityState === 'hidden'
-      ) {
+      // Only the outage limit sets stoppedByOutage, so the deadline has passed.
+      if (!stoppedByOutage) return;
+      if (!mayStartWindow) {
+        deferWake(realWake, now);
         return;
       }
       startWakeWindow();
     } else if (wakeWindowDeadline !== null) {
-      if (Date.now() >= wakeWindowDeadline) {
+      if (now >= wakeWindowDeadline) {
+        // The window ended while the page slept or froze: judge this wake as a new one.
         expireOutage();
-        return;
+        if (!mayStartWindow) {
+          deferWake(realWake, now);
+          return;
+        }
+        startWakeWindow();
       }
     } else if (deadlinePassed) {
-      if (document.visibilityState === 'hidden' || wakeAttemptUsed) {
+      if (!mayStartWindow) {
         expireOutage();
+        deferWake(realWake, now);
         return;
       }
       startWakeWindow();
@@ -1304,19 +1489,27 @@
     }
   }
 
-  function onWake() {
+  function markAway() {
+    awayFlag = true;
+  }
+
+  function onWake(event) {
+    if (document.visibilityState === 'hidden') markAway();
     if (!started || document.visibilityState === 'hidden') return;
+    // A focus event counts as a wake only after the page was away; other events always count.
+    const realWake = !event || event.type !== 'focus' || awayFlag;
+    awayFlag = false;
     const now = Date.now();
     const recoveryIdle =
       socket === null && retryTimer === null && cancelSessionCheckFn === null;
     if (!recoveryIdle && now - lastWakeAt < REMOTE_PING.wakeBurstMs) return;
     lastWakeAt = now;
     if (stopped || !socket) {
-      reconnectNow();
+      reconnectNow(realWake);
       return;
     }
     if (socket.readyState === 3) {
-      reconnectNow();
+      reconnectNow(realWake);
       return;
     }
     if (!authed || socket.readyState !== 1 || !supportsPing) {
@@ -1327,6 +1520,8 @@
 
   function onFreeze() {
     if (!started) return;
+    markAway();
+    clearDeferredWake();
     clearProbeState();
     lastRttMs = null;
     lastPongAt = -Infinity;
@@ -1442,6 +1637,7 @@
    * @param noAction hide the action (O8 while the automatic reload runs)
    */
   function showOverlay(stateId, reason, meta, noAction) {
+    if (stateId === 'reconnecting' && hostQuitSeen()) stateId = 'restarting';
     const def = STATES[stateId];
     if (!def || !document.body) return;
     if (!overlay) overlay = buildOverlay();
@@ -1534,6 +1730,7 @@
     window.addEventListener('pageshow', onWake);
     window.addEventListener('online', onWake);
     window.addEventListener('focus', onWake);
+    window.addEventListener('blur', markAway);
     showOverlay('connecting');
     connect();
   }

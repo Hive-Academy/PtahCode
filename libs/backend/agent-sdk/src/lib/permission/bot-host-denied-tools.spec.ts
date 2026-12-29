@@ -131,6 +131,7 @@ describe('bot-host-denied-tools', () => {
       'CronCreate',
       'CronDelete',
       'RemoteTrigger',
+      'Monitor',
     ]);
     for (const builtin of [
       'Task',
@@ -141,6 +142,7 @@ describe('bot-host-denied-tools', () => {
       'CronCreate',
       'CronDelete',
       'RemoteTrigger',
+      'Monitor',
     ]) {
       expect(BOT_HOST_DENIED_TOOLS).toContain(builtin);
       expect(isBotHostDeniedTool(builtin)).toBe(true);
@@ -268,6 +270,7 @@ describe('bot-host-denied-tools', () => {
     expect(isBotHostDeniedTool('CronCreate')).toBe(true);
     expect(isBotHostDeniedTool('CronDelete')).toBe(true);
     expect(isBotHostDeniedTool('RemoteTrigger')).toBe(true);
+    expect(isBotHostDeniedTool('Monitor')).toBe(true);
     expect(isBotHostDeniedTool('ptah_agent_status')).toBe(true);
     expect(isBotHostDeniedTool('mcp__ptah__ptah_agent_status')).toBe(true);
     expect(isBotHostDeniedTool('ptah_agent_read')).toBe(true);

@@ -116,6 +116,10 @@ jobs:
         run: |
           node_modules/.bin/nx run role-census:self-test
           node_modules/.bin/nx run role-census:lint
+      - name: no error reporting SDK (guard + self-test)
+        run: |
+          node --test scripts/check-no-error-reporting.test.mjs
+          node scripts/check-no-error-reporting.mjs
       - name: validate orchestration skill
         run: npm run validate-skill
       - name: landing release-snapshot script (self-test)

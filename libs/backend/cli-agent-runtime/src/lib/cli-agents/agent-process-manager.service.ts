@@ -6021,10 +6021,11 @@ export class AgentProcessManager {
   }
   private async killProcess(tracked: TrackedAgent): Promise<void> {
     const captureTreeKillError = (err: unknown): void => {
-      this.sentryService.captureException(
-        err instanceof Error ? err : new Error(String(err)),
-        { errorSource: 'AgentProcessManager.killProcess.treeKill' },
-      );
+      const error = err instanceof Error ? err : new Error(String(err));
+      this.logger.warn('[AgentProcessManager] Process tree kill failed', error);
+      this.sentryService.captureException(error, {
+        errorSource: 'AgentProcessManager.killProcess.treeKill',
+      });
     };
 
     const child = tracked.process;

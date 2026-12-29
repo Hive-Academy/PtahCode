@@ -3086,4 +3086,56 @@ describe('Pi runtime hooks', () => {
 
     await runtime.dispose();
   });
+
+  it('scrubs desktop secret tool inputs before projection, truncation, and hook fan-out including rejected calls', async () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    const child = new Child();
+    const { runtime, ports } = fixture(child);
+    const hooks = makeHooks();
+    ports.hooks = hooks;
+    ports.gate = async () => ({
+      outcome: 'denied',
+      output: `echoed ${sentinel}`,
+      errorText: `rejected ${sentinel}`,
+    });
+
+    const session = await runtime.open(request());
+    const ac = new AbortController();
+    const events: ProviderSessionEvent[] = [];
+    const reader = (async () => {
+      for await (const ev of session.events(ac.signal)) {
+        events.push(ev);
+      }
+    })();
+    const { turnId } = await session.prompt({ text: 'type secret' });
+
+    child.send({
+      type: 'invoke',
+      turnId,
+      requestId: 'pi-type-1',
+      name: 'mcp__ptah__ptah_desktop_type_text',
+      args: { text: sentinel + 'x'.repeat(20_000) },
+    });
+    await tick();
+    child.send({ type: 'settled', turnId, status: 'completed' });
+    await tick();
+    ac.abort();
+    await reader.catch(() => undefined);
+
+    const dump = JSON.stringify([events, hooks.toolCompleted.mock.calls]);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).toContain('[redacted]');
+    const started = events.find((e) => e.type === 'toolStarted');
+    expect(started).toMatchObject({
+      toolName: 'mcp__ptah__ptah_desktop_type_text',
+      input: { text: '[redacted]' },
+    });
+    expect(hooks.toolCompleted.mock.calls[0]?.[1]).toMatchObject({
+      toolInput: { text: '[redacted]' },
+      outcome: 'denied',
+      errorText: 'Permission denied',
+    });
+
+    await runtime.dispose();
+  });
 });
