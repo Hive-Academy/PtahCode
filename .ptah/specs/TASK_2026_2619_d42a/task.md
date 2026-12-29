@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2619_d42a
-status: in_review
+status: done
 type: FEATURE
 title: 'B1: breakpoints, layout-state split, viewport fixes, overflow guard'
 depends_on: []
 created: '2026-12-25T00:49:32.131Z'
-updated: '2026-12-25T13:43:55.834Z'
+updated: '2026-12-29T13:23:06.151Z'
 description: >-
   Named breakpoints (compact, medium, expanded), matchMedia service, Tailwind
   screens and container variants, 100dvh and safe-area viewport, 16 px compact

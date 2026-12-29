@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_458_39c2
-status: cancelled
+status: backlog
 type: BUGFIX
 title: >-
   Let the cli-engine worker host degrade instead of crash when memory
@@ -12,7 +12,7 @@ description: >-
   try/catch and the boot crashes.
 depends_on: []
 created: 2026-09-16T01:35:00.000Z
-updated: '2026-12-29T13:15:26.013Z'
+updated: '2026-12-29T13:20:35.759Z'
 parent: TASK_2026_635_5ea5
 labels:
   - P1
