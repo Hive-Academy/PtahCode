@@ -816,7 +816,7 @@ describe('CommandCenterVoiceService', () => {
       expect(typeof idB).toBe('string');
       expect(followUpStore.get(idB)?.phase).toBe('queued');
 
-      // Pulse 1 finishes A (superseded by B); Pulse 2 finishes B and speaks its reply.
+      // Pulse 1 finishes A (not stale while B has not spoken); Pulse 2 finishes B and speaks its reply.
       pulses.set([
         {
           tabId,
@@ -826,7 +826,7 @@ describe('CommandCenterVoiceService', () => {
         },
       ]);
       await flushTurn();
-      expect(spokenTexts(rpc)).toEqual([]);
+      expect(spokenTexts(rpc)).toEqual(['Reply to A.']);
 
       tabs.update((items) =>
         items.map((tab) =>
@@ -843,7 +843,7 @@ describe('CommandCenterVoiceService', () => {
         },
       ]);
       await flushTurn();
-      expect(spokenTexts(rpc)).toEqual(['Reply to B.']);
+      expect(spokenTexts(rpc)).toEqual(['Reply to A.', 'Reply to B.']);
       expect(service['armedTurns']).toEqual([]);
     });
 
@@ -872,8 +872,8 @@ describe('CommandCenterVoiceService', () => {
         },
       ]);
       await flushTurn();
-      // A was superseded by B so A is silent; B is now armed for pulse 2.
-      expect(spokenTexts(rpc)).toEqual([]);
+      // A speaks because B has not spoken yet; B is now armed for pulse 2.
+      expect(spokenTexts(rpc)).toEqual(['Reply to A.']);
       expect(service['armedTurns']).toHaveLength(1);
 
       tabs.update((items) =>
@@ -891,7 +891,70 @@ describe('CommandCenterVoiceService', () => {
       ]);
       await flushTurn();
 
-      expect(spokenTexts(rpc)).toEqual(['Reply to B.']);
+      expect(spokenTexts(rpc)).toEqual(['Reply to A.', 'Reply to B.']);
+      expect(service['armedTurns']).toEqual([]);
+    });
+
+    it('gives each queued hands-free follow-up its own terminal pulse and speaks each reply when it finishes before the next speaks', async () => {
+      const { rpc, tabs, pulses, service, tabId } =
+        await startRealQueueHarness();
+      expect(await service.submitDraft('Message A', 'voice')).toBe('sent');
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'streaming' } : tab,
+        ),
+      );
+      await flushTurn();
+
+      expect(await service.submitDraft('Message B', 'voice')).toBe('sent');
+      expect(await service.submitDraft('Message C', 'voice')).toBe('sent');
+      await flushTurn();
+
+      pulses.set([
+        {
+          tabId,
+          seq: 1,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to A.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Reply to A.']);
+      expect(service['armedTurns']).toHaveLength(1);
+      expect(service.voice['queuedTurns']).toHaveLength(1);
+
+      pulses.set([
+        {
+          tabId,
+          seq: 2,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to B.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual(['Reply to A.', 'Reply to B.']);
+      expect(service['armedTurns']).toHaveLength(1);
+      expect(service.voice['queuedTurns']).toEqual([]);
+
+      tabs.update((items) =>
+        items.map((tab) =>
+          tab.id === tabId ? { ...tab, status: 'loaded' } : tab,
+        ),
+      );
+      pulses.set([
+        {
+          tabId,
+          seq: 3,
+          classification: 'success',
+          lastAssistantMessage: 'Reply to C.',
+        },
+      ]);
+      await flushTurn();
+      expect(spokenTexts(rpc)).toEqual([
+        'Reply to A.',
+        'Reply to B.',
+        'Reply to C.',
+      ]);
       expect(service['armedTurns']).toEqual([]);
     });
 
@@ -993,7 +1056,7 @@ describe('CommandCenterVoiceService', () => {
         },
       ]);
       await flushTurn();
-      expect(spokenTexts(rpc)).toEqual([]);
+      expect(spokenTexts(rpc)).toEqual(['Reply to A and composer.']);
       expect(service['armedTurns']).toHaveLength(1);
 
       tabs.update((items) =>
@@ -1010,7 +1073,10 @@ describe('CommandCenterVoiceService', () => {
         },
       ]);
       await flushTurn();
-      expect(spokenTexts(rpc)).toEqual(['Reply to B.']);
+      expect(spokenTexts(rpc)).toEqual([
+        'Reply to A and composer.',
+        'Reply to B.',
+      ]);
       expect(service['armedTurns']).toEqual([]);
     });
 
@@ -1192,7 +1258,11 @@ describe('CommandCenterVoiceService', () => {
           },
         ]);
         await flushTurn();
-        expect(spokenTexts(rpc)).toEqual(['Unrelated pulse.', 'Reply to C.']);
+        expect(spokenTexts(rpc)).toEqual([
+          'Reply to A.',
+          'Unrelated pulse.',
+          'Reply to C.',
+        ]);
         expect(service['armedTurns']).toEqual([]);
       },
     );
@@ -1251,7 +1321,7 @@ describe('CommandCenterVoiceService', () => {
           },
         ]);
         await flushTurn();
-        expect(spokenTexts(rpc)).toEqual(['Reply to C.']);
+        expect(spokenTexts(rpc)).toEqual(['Reply to A.', 'Reply to C.']);
         expect(service['armedTurns']).toEqual([]);
         expect(service.voice['awaitingBoundary']).toBe(false);
       },
@@ -1305,7 +1375,7 @@ describe('CommandCenterVoiceService', () => {
         },
       ]);
       await flushTurn();
-      expect(spokenTexts(rpc)).toEqual(['Reply to C.']);
+      expect(spokenTexts(rpc)).toEqual(['Reply to A and B.', 'Reply to C.']);
     });
 
     it('collapses synchronously via QueuedFollowUpStore even when streamingState is cleared in the same flush as the pulse', async () => {
@@ -1463,7 +1533,11 @@ describe('CommandCenterVoiceService', () => {
           },
         ]);
         await flushTurn();
-        expect(spokenTexts(rpc)).toEqual(['Unrelated pulse.', 'Reply to C.']);
+        expect(spokenTexts(rpc)).toEqual([
+          'Reply to A.',
+          'Unrelated pulse.',
+          'Reply to C.',
+        ]);
         expect(service['armedTurns']).toEqual([]);
       },
     );
@@ -1522,7 +1596,7 @@ describe('CommandCenterVoiceService', () => {
           },
         ]);
         await flushTurn();
-        expect(spokenTexts(rpc)).toEqual(['Reply to C.']);
+        expect(spokenTexts(rpc)).toEqual(['Reply to A.', 'Reply to C.']);
         expect(service['armedTurns']).toEqual([]);
         expect(service.voice['awaitingBoundary']).toBe(false);
       },

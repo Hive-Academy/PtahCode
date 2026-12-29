@@ -73,6 +73,10 @@ interface QueuedTurn {
   readonly replyEpoch: number;
   /** The unique attempt id reserved at the moment this turn was armed. */
   readonly replyAttempt: number;
+  /** True when a queued hands-free 'user' arm deferred its epoch bump until first speech. */
+  readonly pendingBump?: boolean;
+  /** True when this queued turn came from a `'backend'` arm. */
+  readonly backend?: boolean;
   /** Client message id when known, so a steered boundary collapses only its own arm. */
   readonly clientMessageId?: string;
 }
@@ -273,6 +277,10 @@ export class VoiceSessionLoop {
   private currentClientMessageId: string | null = null;
   /** True when the currently awaited turn was promoted from `queuedTurns`. */
   private currentWasQueued = false;
+  /** Highest 'reply' epoch reserved so far, keeping queued hands-free arms monotonic. */
+  private reservedReplyEpoch = 0;
+  /** True while the awaited turn has a deferred 'user' bump waiting for its first speech. */
+  private currentPendingBump = false;
   private nextTurnToken = 0;
   private readonly queuedTurns: QueuedTurn[] = [];
   private firstReplyAfterStart = true;
@@ -940,60 +948,22 @@ export class VoiceSessionLoop {
     // what lets Skip, Stop and Retry tell them apart (TASK_2026_2553_03d0
     // round 5 #1, #2).
     const attempt = ++this.nextAttempt;
+    const deferBump =
+      context.origin === 'user' &&
+      this.awaitingBoundary &&
+      !context.joinedRunningTurn &&
+      this.port.state.micMode() === 'hands-free';
     if (context.origin === 'user') {
-      // A retry plays under its own 'reply:retry' key (R2), so the 'reply'
-      // bump below would not reach it on its own: both groups are
-      // invalidated together, in one batch, before either one pumps the
-      // queue, so a ready retry or a ready backend reply cannot slip in a
-      // play() between the two thresholds being raised (TASK_2026_2553_03d0
-      // round 6 finding 5). Both use this arm's own `attempt` minus one as
-      // the threshold, not `attempt` itself — that belongs to the new reply
-      // about to be armed and must survive — so every reply reserved before
-      // this moment is dropped, however many 'backend' arms shared the
-      // baseline epoch, and the new one escapes it.
-      const retryEpoch = this.groupEpochs.get('reply:retry');
-      // An opening plays under its own key (see `speakOpening`).
-      const opening = {
-        key: OPENING_KEY,
-        epoch: this.groupEpochs.get('reply') ?? 0,
-        attempt: attempt - 1,
-      };
       // Reserved now, at the confirmed-arm moment, not at dispatch: a send
       // that is later refused or fails never arms, so it never invalidates
       // an older, still-valid reply (R2's own admission must still succeed
-      // first). Not `nextGroup`: its own epoch-1 guard assumes the previous
-      // epoch was always reserved by a bump, which no longer holds — a
-      // 'backend' arm reads the live epoch (baseline 0) without ever
-      // bumping it, so a user send following one or more of those must
-      // still invalidate that baseline explicitly, even at epoch 0.
-      const previous = this.replyEpoch();
-      epoch = previous + 1;
-      this.groupEpochs.set('reply', epoch);
-      this.playback.invalidateMany(
-        retryEpoch === undefined
-          ? [{ key: 'reply', epoch: previous, attempt: attempt - 1 }, opening]
-          : [
-              { key: 'reply', epoch: previous, attempt: attempt - 1 },
-              { key: 'reply:retry', epoch: retryEpoch, attempt: attempt - 1 },
-              opening,
-            ],
-      );
-      // A `'failed'` record sitting outside the live queue never generates
-      // its own discard callback, so a superseded one is swept here; an
-      // `'active'` or `'retrying'` record of a stale epoch is still in the
-      // queue and was just deleted by the invalidation above, through the
-      // normal terminal path (TASK_2026_2553_03d0 round 6 finding 3).
-      let sweptFailure = false;
-      for (const [staleAttempt, record] of this.replies) {
-        if (record.status === 'failed' && record.epoch <= previous) {
-          this.replies.delete(staleAttempt);
-          sweptFailure = true;
-        }
-      }
-      // Nothing is left for Retry to act on once its record is swept
-      // (TASK_2026_2553_03d0 round 7 finding 2).
-      if (sweptFailure && this.port.state.toast()?.action === 'retry-speech')
-        this.port.state.setToast(null);
+      // first). Queued hands-free follow-ups reserve a monotonic epoch here
+      // and defer applying the bump/invalidation until they first speak, so
+      // the currently running turn's reply is not dropped while it finishes.
+      epoch = this.reserveNextReplyEpoch();
+      if (!deferBump) this.applyReplyBump(epoch, attempt - 1);
+    } else if (this.awaitingBoundary && !context.joinedRunningTurn) {
+      epoch = this.queuedBackendReplyEpoch();
     } else {
       epoch = this.replyEpoch();
     }
@@ -1005,6 +975,7 @@ export class VoiceSessionLoop {
         ) {
           this.currentReplyEpoch = epoch;
           this.currentReplyAttempt = attempt;
+          this.currentPendingBump = false;
           if (capturedAt !== null) this.currentReplyOrigin = capturedAt;
         }
         return;
@@ -1014,6 +985,8 @@ export class VoiceSessionLoop {
         origin: capturedAt,
         replyEpoch: epoch,
         replyAttempt: attempt,
+        ...(deferBump ? { pendingBump: true } : {}),
+        ...(context.origin === 'backend' ? { backend: true } : {}),
         ...(context.clientMessageId !== undefined
           ? { clientMessageId: context.clientMessageId }
           : {}),
@@ -1052,10 +1025,16 @@ export class VoiceSessionLoop {
     const [joined] = this.queuedTurns.splice(index, 1);
     if (
       this.currentReplyEpoch === null ||
-      joined.replyEpoch >= this.currentReplyEpoch
+      joined.replyEpoch > this.currentReplyEpoch
     ) {
       this.currentReplyEpoch = joined.replyEpoch;
       this.currentReplyAttempt = joined.replyAttempt;
+      this.currentPendingBump = Boolean(joined.pendingBump);
+      if (joined.origin !== null) this.currentReplyOrigin = joined.origin;
+    } else if (joined.replyEpoch === this.currentReplyEpoch) {
+      this.currentReplyAttempt = joined.replyAttempt;
+      this.currentPendingBump =
+        this.currentPendingBump || Boolean(joined.pendingBump);
       if (joined.origin !== null) this.currentReplyOrigin = joined.origin;
     }
     return true;
@@ -1086,11 +1065,101 @@ export class VoiceSessionLoop {
     this.awaitingBoundary = true;
     this.awaitingTurnToken = ++this.nextTurnToken;
     this.currentReplyOrigin = turn.origin;
-    this.currentReplyEpoch = turn.replyEpoch;
-    this.currentReplyAttempt = turn.replyAttempt;
+    this.currentReplyEpoch =
+      wasQueued && turn.backend
+        ? Math.min(turn.replyEpoch, this.replyEpoch())
+        : turn.replyEpoch;
+    this.currentReplyAttempt =
+      wasQueued && turn.backend ? ++this.nextAttempt : turn.replyAttempt;
     this.currentClientMessageId = turn.clientMessageId ?? null;
     this.currentWasQueued = wasQueued;
+    this.currentPendingBump = Boolean(turn.pendingBump);
     this.port.onVoiceSend?.(this.awaitingTurnToken, turn.minPulseSeq);
+  }
+
+  private queuedBackendReplyEpoch(): number {
+    let newest = this.replyEpoch();
+    if (this.currentPendingBump && this.currentReplyEpoch !== null)
+      newest = Math.max(newest, this.currentReplyEpoch);
+    for (const turn of this.queuedTurns) {
+      if (turn.pendingBump && turn.replyEpoch > newest)
+        newest = turn.replyEpoch;
+    }
+    return newest;
+  }
+
+  private reserveNextReplyEpoch(): number {
+    const next = Math.max(this.replyEpoch(), this.reservedReplyEpoch) + 1;
+    this.reservedReplyEpoch = next;
+    return next;
+  }
+
+  private applyPendingBump(): void {
+    if (!this.currentPendingBump) return;
+    this.currentPendingBump = false;
+    const targetEpoch = this.currentReplyEpoch;
+    if (targetEpoch === null || targetEpoch <= this.replyEpoch()) return;
+    // Refresh the attempt id after computing the invalidation threshold so
+    // openings or retries created between arm time and first speech are still
+    // invalidated while this turn's own closing reply survives.
+    const attempt = ++this.nextAttempt;
+    this.currentReplyAttempt = attempt;
+    this.applyReplyBump(targetEpoch, attempt - 1);
+  }
+
+  private applyReplyBump(targetEpoch: number, attemptThreshold: number): void {
+    // A retry plays under its own 'reply:retry' key (R2), so the 'reply'
+    // bump below would not reach it on its own: both groups are
+    // invalidated together, in one batch, before either one pumps the
+    // queue, so a ready retry or a ready backend reply cannot slip in a
+    // play() between the two thresholds being raised (TASK_2026_2553_03d0
+    // round 6 finding 5). Both use `attemptThreshold` (`attempt - 1`), not
+    // the new turn's own `attempt` — that belongs to the new reply and must
+    // survive — so every reply reserved before this moment is dropped,
+    // however many 'backend' arms shared the baseline epoch, and the new
+    // one escapes it.
+    const previous = this.replyEpoch();
+    const retryEpoch = this.groupEpochs.get('reply:retry');
+    const opening = {
+      key: OPENING_KEY,
+      epoch: previous,
+      attempt: attemptThreshold,
+    };
+    this.groupEpochs.set('reply', targetEpoch);
+    if (targetEpoch > this.reservedReplyEpoch)
+      this.reservedReplyEpoch = targetEpoch;
+    this.playback.invalidateMany(
+      retryEpoch === undefined
+        ? [
+            { key: 'reply', epoch: previous, attempt: attemptThreshold },
+            opening,
+          ]
+        : [
+            { key: 'reply', epoch: previous, attempt: attemptThreshold },
+            {
+              key: 'reply:retry',
+              epoch: retryEpoch,
+              attempt: attemptThreshold,
+            },
+            opening,
+          ],
+    );
+    // A `'failed'` record sitting outside the live queue never generates
+    // its own discard callback, so a superseded one is swept here; an
+    // `'active'` or `'retrying'` record of a stale epoch is still in the
+    // queue and was just deleted by the invalidation above, through the
+    // normal terminal path (TASK_2026_2553_03d0 round 6 finding 3).
+    let sweptFailure = false;
+    for (const [staleAttempt, record] of this.replies) {
+      if (record.status === 'failed' && record.epoch <= previous) {
+        this.replies.delete(staleAttempt);
+        sweptFailure = true;
+      }
+    }
+    // Nothing is left for Retry to act on once its record is swept
+    // (TASK_2026_2553_03d0 round 7 finding 2).
+    if (sweptFailure && this.port.state.toast()?.action === 'retry-speech')
+      this.port.state.setToast(null);
   }
 
   /**
@@ -1137,6 +1206,7 @@ export class VoiceSessionLoop {
     if (turnToken !== undefined) {
       if (turnToken !== this.awaitingTurnToken || !this.awaitingBoundary)
         return 'dropped';
+      this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (!group) return 'dropped';
       epoch = group.epoch;
@@ -1200,6 +1270,7 @@ export class VoiceSessionLoop {
         blocks.length > 0
           ? remaining.join(' ')
           : toSpokenText(assistantText, 'reply');
+      if (!finished) this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (group && !finished) {
         // The text actually enqueued below, fallback included: pinning
@@ -1220,6 +1291,8 @@ export class VoiceSessionLoop {
           spokenText ? this.currentReplyOrigin : null,
         );
       }
+    } else {
+      this.applyPendingBump();
     }
     this.finishTurn();
   }
@@ -1237,6 +1310,7 @@ export class VoiceSessionLoop {
           ? 'The turn stopped responding. Please try again.'
           : 'The turn could not finish. Please try again.';
       this.port.state.setVoiceError({ kind: 'chat', message });
+      this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (group) {
         const spoken = toSpokenText(message, 'status');
@@ -1277,6 +1351,8 @@ export class VoiceSessionLoop {
     this.queuedTurns.length = 0;
     if (this.awaitingTurnToken !== null)
       this.abandonTurn(this.awaitingTurnToken, 'aborted');
+    this.currentPendingBump = false;
+    this.reservedReplyEpoch = this.replyEpoch();
   }
 
   private finishTurn(): void {
@@ -1286,6 +1362,7 @@ export class VoiceSessionLoop {
     this.currentReplyAttempt = null;
     this.currentClientMessageId = null;
     this.currentWasQueued = false;
+    this.currentPendingBump = false;
     if (this.port.state.caption()?.role === 'user' && !this.playback.hasPending)
       this.lingerCaption(USER_CAPTION_LINGER_MS);
     const next = this.queuedTurns.shift();
@@ -2713,6 +2790,8 @@ export class VoiceSessionLoop {
     this.currentReplyAttempt = null;
     this.currentClientMessageId = null;
     this.currentWasQueued = false;
+    this.currentPendingBump = false;
+    this.reservedReplyEpoch = this.replyEpoch();
     this.pendingSendOrigin = null;
     this.queuedTurns.length = 0;
     this.sentenceOrigins.clear();
