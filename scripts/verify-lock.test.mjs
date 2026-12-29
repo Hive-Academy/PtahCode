@@ -9,7 +9,7 @@
 // (`git show OLD_REF:scripts/...`) to prove that old and new
 // clients share the lock without two owners of one slot.
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +17,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
-import { acquire, admission, minFreeBytes, slotCount } from './verify-lock.mjs';
+import {
+  acquire,
+  admission,
+  breakStale,
+  defaultLockDir,
+  markPassed,
+  minFreeBytes,
+  readHolders,
+  readQueue,
+  resolveLockDir,
+  slotCount,
+} from './verify-lock.mjs';
+import { readLocks } from './perf/clean-stale-nx.mjs';
 
 const GB = 1024 ** 3;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -93,7 +105,10 @@ test('all slots held: wait for a slot', () => {
     queue: [ticket('c')],
     holders: [holder(0), holder(1)],
   });
-  assert.match(result.wait, /^waiting for a slot: 2\/2 held/);
+  assert.match(
+    result.wait,
+    /^waiting for a slot: slots 0, 1 busy, 2 of 2 slots held; held by /,
+  );
 });
 
 test('FIFO: a new ticket ahead takes the free slot first', () => {
@@ -146,7 +161,30 @@ test('a ticket ahead with fewer slots does not block a free higher slot', () => 
   assert.deepEqual(result, { take: 1 });
 });
 
-test('a two-slot ticket waits for a one-slot waiter while slot 1 drains', () => {
+test('a one-slot head with one free slot lets the next ticket pass', () => {
+  const queue = [{ ...ticket('one-slot'), slots: 1 }, ticket('b')];
+  for (const busy of [0, 1]) {
+    const holders = [holder(busy)];
+    const head = admission({
+      ...base,
+      slots: 1,
+      ticketName: 'one-slot',
+      queue,
+      holders,
+    });
+    assert.match(
+      head.wait,
+      new RegExp(
+        `^waiting for a slot: slot ${busy} busy, 1 of 2 slots held; this check starts only when no other check runs`,
+      ),
+    );
+    assert.deepEqual(admission({ ...base, ticketName: 'b', queue, holders }), {
+      take: 1 - busy,
+    });
+  }
+});
+
+test('a two-slot ticket waits for a one-slot waiter once the lock is empty', () => {
   const queue = [
     { ...ticket('one-slot'), slots: 1 },
     { ...ticket('two-slot'), slots: 2 },
@@ -155,7 +193,7 @@ test('a two-slot ticket waits for a one-slot waiter while slot 1 drains', () => 
     ...base,
     queue,
     ticketName: 'two-slot',
-    holders: [holder(1)],
+    holders: [],
   });
   assert.match(later.wait, /queued .*\[one-slot\]/);
   const first = admission({
@@ -176,7 +214,7 @@ test('PTAH_VERIFY_SLOTS=1 keeps the single-holder behavior', () => {
     queue: [ticket('b')],
     holders: [holder(0)],
   });
-  assert.match(result.wait, /^waiting for a slot: 1\/1/);
+  assert.match(result.wait, /^waiting for a slot: slot 0 busy, 1 of 2 slots/);
 });
 
 test('a slot above this client slot count still counts as a held run', () => {
@@ -200,7 +238,7 @@ test('two live holders block admission even when slot 1 is free', () => {
   };
   assert.match(
     admission(request).wait,
-    /^waiting for a slot: 2\/2 held by .*queue position 2/,
+    /^waiting for a slot: slots 0, 2 busy, 2 of 3 slots held; held by .*queue position 2/,
   );
   request.holders.shift();
   assert.match(admission(request).wait, /^waiting on queued/);
@@ -243,6 +281,659 @@ test('a stale holder is replaced and a nested call reuses the slot', async (t) =
   assert.ok(!fs.existsSync(file));
 });
 
+// ---- Lock folder ----------------------------------------------------------
+
+const otherTmp = { TMPDIR: '/elsewhere' };
+const userTemp = '/var/folders/ab/T';
+
+test('linux uses /tmp whatever TMPDIR says', () => {
+  assert.equal(
+    defaultLockDir({ platform: 'linux', env: otherTmp, tmpdir: '/elsewhere' }),
+    '/tmp/ptah-verify-lock',
+  );
+});
+
+test('darwin uses the getconf folder and ignores TMPDIR', () => {
+  const dir = defaultLockDir({
+    platform: 'darwin',
+    env: otherTmp,
+    getconf: () => `${userTemp}/\n`,
+    tmpdir: '/elsewhere',
+  });
+  assert.equal(dir, `${userTemp}/ptah-verify-lock`);
+});
+
+test('darwin falls back to tmpdir when getconf fails or is empty', () => {
+  const failing = () => {
+    throw new Error('no getconf');
+  };
+  for (const getconf of [failing, () => '\n']) {
+    const notices = [];
+    assert.equal(
+      defaultLockDir({
+        platform: 'darwin',
+        env: {},
+        getconf,
+        tmpdir: userTemp,
+        notice: (message) => notices.push(message),
+      }),
+      `${userTemp}/ptah-verify-lock`,
+    );
+    assert.deepEqual(notices, [
+      `[verify-lock] getconf gave no user temp folder; using os.tmpdir() (${userTemp})`,
+    ]);
+  }
+});
+
+test('PTAH_VERIFY_LOCK_DIR wins over the default on every platform', () => {
+  const env = { PTAH_VERIFY_LOCK_DIR: '/chosen', ...otherTmp };
+  for (const platform of ['linux', 'darwin', 'win32'])
+    assert.equal(
+      defaultLockDir({ platform, env, tmpdir: '/elsewhere' }),
+      '/chosen',
+    );
+});
+
+test('the default lock folder on Windows is in the temp folder', () => {
+  assert.equal(
+    defaultLockDir({ platform: 'win32', env: {}, tmpdir: 'user-temp' }),
+    path.join('user-temp', 'ptah-verify-lock'),
+  );
+});
+
+const SHARED = '/tmp/ptah-verify-lock';
+const OWN = `${SHARED}-1000`;
+const fsError = (code) => Object.assign(new Error(code), { code });
+const folder = (uid, directory = true) => ({
+  uid,
+  isDirectory: () => directory,
+});
+
+/** resolveLockDir() on a fake file system. Missing paths do not exist. */
+function resolveFake(entries, { env = {}, readOnly = [] } = {}) {
+  const notices = [];
+  const stat = (dir) => {
+    if (!(dir in entries)) throw fsError('ENOENT');
+    return entries[dir];
+  };
+  const resolve = () =>
+    resolveLockDir({
+      platform: 'linux',
+      env,
+      uid: 1000,
+      lstat: stat,
+      stat,
+      access: (dir) => {
+        if (readOnly.includes(dir)) throw fsError('EACCES');
+      },
+      notice: (message) => notices.push(message),
+    });
+  return { resolve, notices };
+}
+
+test('a missing or own default folder is used without a notice', () => {
+  for (const entries of [{}, { [SHARED]: folder(1000) }]) {
+    const { resolve, notices } = resolveFake(entries);
+    assert.equal(resolve(), SHARED);
+    assert.deepEqual(notices, []);
+  }
+});
+
+test('an unusable default folder falls back to a per-uid folder', () => {
+  for (const [entry, options, why] of [
+    [folder(1001), {}, 'belongs to another user'],
+    // What lstat says about a symlink or a file.
+    [folder(1000, false), {}, 'is not a real directory'],
+    [folder(1000), { readOnly: [SHARED] }, 'is not writable for us'],
+  ]) {
+    const { resolve, notices } = resolveFake({ [SHARED]: entry }, options);
+    assert.equal(resolve(), OWN);
+    assert.deepEqual(notices, [`[verify-lock] ${SHARED} ${why}; using ${OWN}`]);
+  }
+});
+
+test('two unusable default folders are a clear error', () => {
+  const { resolve, notices } = resolveFake({
+    [SHARED]: folder(1001),
+    [OWN]: folder(1001),
+  });
+  assert.throws(resolve, /ptah-verify-lock-1000 belongs to another user\. /);
+  assert.deepEqual(notices, []);
+});
+
+test('a folder another user creates before our mkdir is not used', () => {
+  const entries = {};
+  const made = [];
+  const notices = [];
+  const stat = (dir) => {
+    if (!(dir in entries)) throw fsError('ENOENT');
+    return entries[dir];
+  };
+  const resolve = (taken) =>
+    resolveLockDir({
+      platform: 'linux',
+      env: {},
+      uid: 1000,
+      create: true,
+      lstat: stat,
+      access: () => undefined,
+      mkdir: (dir, options) => {
+        made.push([dir, options]);
+        if (taken.includes(dir)) {
+          entries[dir] = folder(1001);
+          throw fsError('EEXIST');
+        }
+        entries[dir] = folder(1000);
+      },
+      notice: (message) => notices.push(message),
+    });
+  assert.equal(resolve([SHARED]), OWN);
+  assert.deepEqual(made, [
+    [SHARED, undefined],
+    [OWN, { mode: 0o700 }],
+  ]);
+  assert.deepEqual(notices, [
+    `[verify-lock] ${SHARED} belongs to another user; using ${OWN}`,
+  ]);
+  delete entries[SHARED];
+  delete entries[OWN];
+  assert.throws(() => resolve([SHARED, OWN]), /-1000 belongs to another user/);
+});
+
+test('an unusable explicit folder is an error without a fallback', () => {
+  const env = { PTAH_VERIFY_LOCK_DIR: '/chosen' };
+  const file = resolveFake({ '/chosen': folder(1000, false) }, { env });
+  assert.throws(file.resolve, /folder \/chosen is not a real directory/);
+  const other = resolveFake({ '/chosen': folder(1001) }, { env });
+  assert.equal(other.resolve(), '/chosen');
+});
+
+test('an unusable lock folder fails at once instead of waiting', async (t) => {
+  const dir = privateLock(t);
+  const file = path.join(dir, 'not-a-folder');
+  fs.writeFileSync(file, '');
+  process.env.PTAH_VERIFY_LOCK_DIR = file;
+  assert.throws(() => readHolders(), /is not a real directory/);
+  await assert.rejects(
+    acquire({ task: 't', worktree: 'w' }),
+    /is not a real directory/,
+  );
+});
+
+test('the stale Nx cleanup reads the resolved folder and creates none', (t) => {
+  const dir = privateLock(t);
+  const notices = [];
+  const notice = (message) => notices.push(message);
+  writeFile(path.join(dir, 'holder.json'), liveEntry('running'));
+  assert.equal(readLocks([], undefined, { notice }).length, 1);
+  assert.deepEqual(notices, []);
+
+  const missing = path.join(dir, 'missing');
+  process.env.PTAH_VERIFY_LOCK_DIR = missing;
+  const failures = [];
+  assert.deepEqual(readLocks(failures, undefined, { notice }), []);
+  assert.ok(!fs.existsSync(missing));
+  const resolve = () => {
+    throw new Error('not ours');
+  };
+  assert.deepEqual(failures, []);
+  // An unusable folder is a failure, which stops --apply from removing anything.
+  assert.deepEqual(readLocks(failures, undefined, { resolve, notice }), []);
+  assert.deepEqual(failures, ['Cannot verify lock holders: not ours']);
+  assert.deepEqual(notices, [
+    `No verify lock folder at ${missing}; no holders seen`,
+  ]);
+});
+
+// ---- Drain ----------------------------------------------------------------
+
+const MIN = 60_000;
+const late = { ...base, now: 11 * MIN, maxWait: 10 * MIN };
+/** A ticket with a slot limit that a later waiter has already passed. */
+const limited = (name, slots = 1) => ({
+  ...ticket(name),
+  slots,
+  passedAt: '1970-01-01T00:00:00.000Z',
+});
+/** The decision for ticket `b` queued behind `first`, while slot 0 is busy. */
+const behind = (first, extra = {}) =>
+  admission({
+    ...late,
+    ticketName: 'b',
+    queue: [first, limited('b', 2)],
+    holders: [holder(0)],
+    ...extra,
+  });
+
+test('a passed waiter drains the lock once it is over the limit', () => {
+  assert.deepEqual(behind(limited('s'), { now: 10 * MIN - 1 }), { take: 1 });
+  assert.match(
+    behind(limited('s')).wait,
+    /^waiting: the lock drains for pid 1 \[s\] .*, which has waited 11 min$/,
+  );
+});
+
+test('the drained waiter starts when the lock is empty, ahead of later ones', () => {
+  const queue = [limited('s'), limited('b', 2)];
+  const holders = [];
+  assert.match(
+    admission({ ...late, ticketName: 'b', queue, holders }).wait,
+    /^waiting on queued .*\[s\]/,
+  );
+  assert.deepEqual(
+    admission({ ...late, slots: 1, ticketName: 's', queue, holders }),
+    { take: 0 },
+  );
+});
+
+test('a drain does not hold the tickets ahead of the passed waiter', () => {
+  const result = admission({
+    ...late,
+    ticketName: 'a',
+    queue: [limited('a', 2), limited('s')],
+    holders: [holder(0)],
+  });
+  assert.deepEqual(result, { take: 1 });
+});
+
+test('PTAH_VERIFY_MAX_WAIT_SEC sets the limit and defaults to 600', (t) => {
+  const saved = process.env.PTAH_VERIFY_MAX_WAIT_SEC;
+  t.after(() => {
+    if (saved === undefined) delete process.env.PTAH_VERIFY_MAX_WAIT_SEC;
+    else process.env.PTAH_VERIFY_MAX_WAIT_SEC = saved;
+  });
+  const at = (now) =>
+    behind(limited('s'), { now, maxWait: undefined, settle: 0 });
+  delete process.env.PTAH_VERIFY_MAX_WAIT_SEC;
+  assert.deepEqual(at(600_000 - 1), { take: 1 });
+  assert.match(at(600_000).wait, /drains for/);
+  process.env.PTAH_VERIFY_MAX_WAIT_SEC = '5';
+  assert.deepEqual(at(4999), { take: 1 });
+  assert.match(at(5000).wait, /drains for/);
+});
+
+test('9 waiters over the limit still run two at a time', () => {
+  let queue = Array.from({ length: 9 }, (_, i) => limited(`w${i}`, 2));
+  const holders = [];
+  const counts = [];
+  while (queue.length) {
+    for (const waiter of [...queue]) {
+      const decision = admission({
+        ...late,
+        ticketName: waiter.name,
+        queue,
+        holders,
+      });
+      if (!('take' in decision)) continue;
+      holders.push(holder(decision.take));
+      queue = queue.filter((other) => other !== waiter);
+    }
+    counts.push(holders.length);
+    holders.shift();
+  }
+  assert.deepEqual(counts, [2, 2, 2, 2, 2, 2, 2, 2]);
+});
+
+test('dead, silent and cancelled tickets never cause a drain', (t) => {
+  const dir = tempDir('dead');
+  const saved = process.env.PTAH_VERIFY_LOCK_DIR;
+  process.env.PTAH_VERIFY_LOCK_DIR = dir;
+  t.after(() => {
+    if (saved === undefined) delete process.env.PTAH_VERIFY_LOCK_DIR;
+    else process.env.PTAH_VERIFY_LOCK_DIR = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(dir, 'queue'));
+  const write = (name, pid, ageMs = 0) => {
+    const file = path.join(dir, 'queue', name);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ ...limited(name), pid, startedAt: 0 }),
+    );
+    const time = new Date(Date.now() - ageMs);
+    fs.utimesSync(file, time, time);
+  };
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  write('1-dead.json', dead);
+  write('2-silent.json', process.pid, 6 * MIN);
+  write('3-cancelled.json', process.pid);
+  fs.rmSync(path.join(dir, 'queue', '3-cancelled.json'));
+  const queue = [...readQueue(), limited('b', 2)];
+  assert.deepEqual(
+    queue.map((entry) => entry.name),
+    ['b'],
+  );
+  assert.deepEqual(
+    admission({ ...late, ticketName: 'b', queue, holders: [holder(0)] }),
+    { take: 1 },
+  );
+});
+
+test('an unreadable ticket never causes a drain', () => {
+  const unreadable = { name: 's', unreadable: true, reason: 'read' };
+  const result = behind(unreadable, { holders: [holder(0)] });
+  assert.doesNotMatch(result.wait ?? '', /drains for/);
+});
+
+test('an old-client ticket never causes a drain', () => {
+  assert.deepEqual(behind(ticket('old', 0)), { take: 1 });
+});
+
+test('a waiter held by the memory or settle rule does not drain', () => {
+  // The waiter `m` has the same limit as `b`: only the gates can stop it.
+  const first = limited('m', 2);
+  assert.match(
+    behind(first, { freeBytes: 1 * GB }).wait,
+    /^waiting on queued .*\[m\]/,
+  );
+  const holders = [holder(0, late.now - 1000)];
+  assert.match(behind(first, { holders }).wait, /^waiting on queued .*\[m\]/);
+  for (const extra of [{ freeBytes: 1 * GB }, { holders }]) {
+    const alone = admission({
+      ...late,
+      ticketName: 'm',
+      queue: [first],
+      holders: [holder(0)],
+      ...extra,
+    });
+    assert.match(alone.wait, /^waiting for (memory|the newest run)/);
+  }
+  // A one-slot waiter with nothing held is not stopped by its limit.
+  assert.match(
+    behind(limited('s'), { holders: [] }).wait,
+    /^waiting on queued/,
+  );
+});
+
+test('no drain until a later run has passed the waiter', () => {
+  const { passedAt, ...unpassed } = limited('s');
+  assert.deepEqual(behind(unpassed), { take: 1 });
+  assert.match(behind({ ...unpassed, passedAt }).wait, /drains for/);
+});
+
+test('a passed waiter still drains after a long run', () => {
+  const now = 100 * MIN;
+  const holders = [holder(0, now - 90 * MIN)];
+  assert.match(
+    behind(limited('s'), { now, holders }).wait,
+    /which has waited 100 min$/,
+  );
+});
+
+test('each asker applies its own max wait', () => {
+  const at = (maxWait) => behind(limited('s'), { maxWait });
+  assert.match(at(5 * MIN).wait, /drains for/);
+  assert.deepEqual(at(20 * MIN), { take: 1 });
+});
+
+test('a ticket with a start time in the future never drains', () => {
+  const future = { ...limited('s'), startedAt: late.now + 60 * MIN };
+  for (const maxWait of [0, 10 * MIN])
+    assert.deepEqual(behind(future, { maxWait }), { take: 1 });
+});
+
+// ---- Files in a private lock directory ------------------------------------
+
+/** Points this process at a new, empty lock directory for one test. */
+function privateLock(t, env = {}) {
+  const dir = tempDir('files');
+  const saved = process.env;
+  process.env = {
+    ...saved,
+    PTAH_VERIFY_LOCK_DIR: dir,
+    PTAH_VERIFY_LOCK_TOKEN: '',
+    ...env,
+  };
+  t.after(() => {
+    process.env = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(dir, 'queue'));
+  return dir;
+}
+
+const readFile = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const writeFile = (file, value) =>
+  fs.writeFileSync(file, JSON.stringify(value));
+const liveEntry = (token, extra = {}) => ({
+  pid: process.pid,
+  task: token,
+  worktree: 'w',
+  startedAt: Date.now(),
+  token,
+  format: 2,
+  slots: 1,
+  ...extra,
+});
+
+test('markPassed records the pass and keeps the ticket intact', (t) => {
+  const dir = privateLock(t);
+  const queueDir = path.join(dir, 'queue');
+  const entries = {
+    '1.json': liveEntry('one'),
+    '2.json': liveEntry('two', { slots: 2 }),
+    '3.json': liveEntry('old', { format: undefined, slots: undefined }),
+    '5.json': liveEntry('me', { slots: 2 }),
+    '6.json': liveEntry('behind'),
+  };
+  for (const [name, entry] of Object.entries(entries))
+    writeFile(path.join(queueDir, name), entry);
+  // 4.json left the queue between the read and the write.
+  const queue = [...readQueue(), { ...liveEntry('gone'), name: '4.json' }].sort(
+    (a, b) => a.name.localeCompare(b.name),
+  );
+  markPassed({ queue, ticketName: '5.json', slots: 2, now: 1000 });
+  markPassed({ queue, ticketName: '5.json', slots: 2, now: 2000 });
+  assert.deepEqual(fs.readdirSync(queueDir).sort(), Object.keys(entries));
+  for (const [name, entry] of Object.entries(entries)) {
+    const expected = JSON.parse(JSON.stringify(entry));
+    if (name === '1.json') expected.passedAt = '1970-01-01T00:00:01.000Z';
+    assert.deepEqual(readFile(path.join(queueDir, name)), expected, name);
+  }
+});
+
+test('markPassed does not bring back the ticket of a started waiter', (t) => {
+  const dir = privateLock(t);
+  const file = path.join(dir, 'queue', '1.json');
+  writeFile(file, liveEntry('one'));
+  const queue = [...readQueue(), { ...liveEntry('me'), name: '2.json' }];
+  // The waiter takes its slot while its ticket is being rewritten.
+  writeFile(path.join(dir, 'holder.json'), liveEntry('one'));
+  markPassed({ queue, ticketName: '2.json', slots: 2 });
+  assert.ok(!fs.existsSync(file));
+});
+
+test('a run that takes a slot marks the older waiter it passed', async (t) => {
+  const dir = privateLock(t, {
+    PTAH_VERIFY_SLOTS: '2',
+    PTAH_VERIFY_SETTLE_SEC: '0',
+    PTAH_VERIFY_FAKE_FREE_GB: '20',
+  });
+  writeFile(path.join(dir, 'holder.json'), liveEntry('running'));
+  const waiter = path.join(dir, 'queue', '000000000000001.json');
+  writeFile(waiter, liveEntry('one-slot'));
+  const lock = await acquire({ task: 'later', worktree: 'w' });
+  lock.release();
+  assert.equal(lock.slot, 1);
+  assert.match(readFile(waiter).passedAt, /^\d{4}-\d\d-\d\dT/);
+});
+
+test('a release removes only its own slot; a live holder keeps it', async (t) => {
+  const dir = privateLock(t, { PTAH_VERIFY_SLOTS: '1' });
+  const file = path.join(dir, 'holder.json');
+  const a = await acquire({ task: 'a', worktree: 'w' });
+  // Age A past the maximum, so B takes its slot over while A still runs.
+  writeFile(file, { ...a.entry, startedAt: 0 });
+  const b = await acquire({ task: 'b', worktree: 'w' });
+  a.release();
+  assert.equal(readFile(file).token, b.entry.token);
+  b.release();
+  assert.deepEqual(fs.readdirSync(dir), ['queue']);
+});
+
+/** Runs `change` just before the next rename, as another process would. */
+function beforeRename(t, change) {
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    mock.mock.restore();
+    change();
+    rename(from, to);
+  });
+}
+
+test('breakStale keeps a holder that replaced the stale one', (t) => {
+  const dir = privateLock(t);
+  const file = path.join(dir, 'holder.json');
+  const stale = liveEntry('stale');
+
+  // Replaced before the first read.
+  writeFile(file, liveEntry('new'));
+  breakStale(0, stale);
+  assert.equal(readFile(file).token, 'new');
+
+  // Replaced between the read and the rename.
+  writeFile(file, stale);
+  beforeRename(t, () => writeFile(file, liveEntry('newer')));
+  breakStale(0, stale);
+  assert.equal(readFile(file).token, 'newer');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['holder.json', 'queue']);
+
+  writeFile(file, stale);
+  breakStale(0, stale);
+  assert.ok(!fs.existsSync(file));
+});
+
+test('putting a holder back never replaces a newer one', (t) => {
+  const dir = privateLock(t);
+  const file = path.join(dir, 'holder.json');
+  const stale = liveEntry('stale');
+  writeFile(file, stale);
+  const rename = fs.renameSync;
+  beforeRename(t, () => writeFile(file, liveEntry('second')));
+  const link = t.mock.method(fs, 'linkSync', (from, to) => {
+    link.mock.restore();
+    // A third run takes the free path before the second one is put back.
+    writeFile(to, liveEntry('third'));
+    fs.linkSync(from, to);
+  });
+  breakStale(0, stale);
+  assert.equal(fs.renameSync, rename);
+  assert.equal(readFile(file).token, 'third');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['holder.json', 'queue']);
+});
+
+test('--status reports a drain by the limits of the queued tickets', (t) => {
+  const dir = privateLock(t);
+  writeFile(path.join(dir, 'holder.json'), liveEntry('running'));
+  const queue = path.join(dir, 'queue');
+  writeFile(
+    path.join(queue, '1.json'),
+    liveEntry('one-slot', { startedAt: 0, passedAt: 'x' }),
+  );
+  const status = () =>
+    spawnSync(process.execPath, [NEW_SCRIPT, '--status'], {
+      env: { ...process.env, PTAH_VERIFY_SLOTS: '1' },
+      encoding: 'utf8',
+    }).stdout;
+  assert.doesNotMatch(status(), /drain:/);
+  writeFile(
+    path.join(queue, '2.json'),
+    liveEntry('two-slot', { slots: 2, maxWait: 0 }),
+  );
+  assert.match(
+    status(),
+    /drain: queued checks with a higher slot limit behind .*\[one-slot\]/,
+  );
+  assert.equal(status().split('\n')[0], `lock dir: ${dir}`);
+});
+
+// ---- Mixed versions -------------------------------------------------------
+
+/** Admission of the previous multi-slot version (no held count, no drain). */
+function previousAdmission({ ticketName, queue, holders, slots }) {
+  const free = [...Array(slots).keys()].filter(
+    (slot) => !holders.some((h) => h.slot === slot),
+  );
+  if (holders.length >= slots || !free.length) return { wait: 'slot' };
+  const position = queue.findIndex((t) => t.name === ticketName);
+  const ahead = queue
+    .slice(0, position)
+    .some((t, i) =>
+      t.format !== 2
+        ? i === 0 && free.includes(0)
+        : free.some((slot) => slot < t.slots),
+    );
+  return ahead ? { wait: 'queued' } : { take: free[0] };
+}
+
+/** Admission of the single-holder client: slot 0, head of the queue only. */
+function singleHolderAdmission({ ticketName, queue, holders }) {
+  return queue[0]?.name === ticketName && !holders.some((h) => h.slot === 0)
+    ? { take: 0 }
+    : { wait: 'slot 0' };
+}
+
+const currentAdmission = (request) => admission({ ...late, ...request });
+
+/**
+ * Runs `waiters` until all started, one holder ending per round. Each waiter
+ * polls in queue order, then in reverse. Fails on a third holder, a slot with
+ * two owners, or a round with an empty lock and no start.
+ */
+function simulate(waiters, initial) {
+  for (const reverse of [false, true]) {
+    let queue = [...waiters];
+    const holders = initial.map((slot) => holder(slot));
+    while (queue.length) {
+      const empty = !holders.length;
+      const before = queue.length;
+      for (const w of reverse ? [...queue].reverse() : [...queue]) {
+        const decision = w.decide({
+          ticketName: w.ticket.name,
+          queue: queue.map((other) => other.ticket),
+          holders,
+          slots: w.ticket.slots ?? 1,
+        });
+        if (!('take' in decision)) continue;
+        assert.ok(!holders.some((h) => h.slot === decision.take));
+        holders.push(holder(decision.take));
+        queue = queue.filter((other) => other !== w);
+        assert.ok(holders.length <= 2, 'more than 2 slots held');
+      }
+      assert.ok(!empty || queue.length < before, 'deadlock');
+      holders.shift();
+    }
+  }
+}
+
+for (const [label, older, limits] of [
+  ['previous multi-slot', previousAdmission, [1, 2]],
+  ['single-holder', singleHolderAdmission, [undefined]],
+]) {
+  test(`a ${label} client and a new one never exceed 2 slots or deadlock`, () => {
+    for (const oldSlots of limits)
+      for (const newSlots of [1, 2])
+        for (const initial of [[], [0], [1], [0, 1]]) {
+          const old = {
+            ticket: oldSlots
+              ? limited('old', oldSlots)
+              : { ...ticket('old', 0) },
+            decide: older,
+          };
+          const fresh = {
+            ticket: limited('new', newSlots),
+            decide: currentAdmission,
+          };
+          const extra = {
+            ticket: limited('new2', 2),
+            decide: currentAdmission,
+          };
+          simulate([old, fresh, extra], initial);
+          simulate([fresh, old, extra], initial);
+        }
+  });
+}
+
 // ---- Real processes -------------------------------------------------------
 
 const SLEEP_MS = 2500;
@@ -250,7 +941,8 @@ const SLEEPER = `
 const fs = require('fs');
 const [log, id] = process.argv.slice(1);
 fs.appendFileSync(log, 'start ' + id + ' ' + Date.now() + '\\n');
-setTimeout(() => fs.appendFileSync(log, 'end ' + id + ' ' + Date.now() + '\\n'), ${SLEEP_MS});
+const ms = Number(process.env.SLEEPER_MS ?? ${SLEEP_MS});
+setTimeout(() => fs.appendFileSync(log, 'end ' + id + ' ' + Date.now() + '\\n'), ms);
 `;
 
 function tempDir(name) {
@@ -347,7 +1039,27 @@ test('three sleepers: two run at once, the third waits for a slot', async () => 
   for (const r of results) assert.equal(r.code, 0, r.output);
   assert.equal(maxOverlap(log).max, 2);
   const third = results.find((r) => r.id === 'c').output;
-  assert.match(third, /waiting for a slot: 2\/2 held/);
+  assert.match(third, /waiting for a slot: slots 0, 1 busy, 2 of 2 slots held/);
+});
+
+test('a passed one-slot waiter drains the lock for later runs', async () => {
+  const lockDir = tempDir('drain');
+  const log = path.join(lockDir, 'events.log');
+  const results = await runAll(
+    [
+      { id: 'a', env: fastGate },
+      { id: 's', env: { ...fastGate, PTAH_VERIFY_SLOTS: '1' } },
+      // p passes s, which is what allows the drain. It outlasts a.
+      { id: 'p', env: { ...fastGate, SLEEPER_MS: '4500' } },
+      { id: 'b', env: { ...fastGate, PTAH_VERIFY_MAX_WAIT_SEC: '0' } },
+    ].map((spec) => ({ ...spec, script: NEW_SCRIPT, lockDir, log })),
+  );
+  for (const r of results) assert.equal(r.code, 0, r.output);
+  assert.match(results[3].output, /the lock drains for .*\[s\]/);
+  const { max, events } = maxOverlap(log);
+  assert.ok(max <= 2);
+  const started = events.filter((e) => e.kind === 'start').map((e) => e.id);
+  assert.deepEqual(started, ['a', 'p', 's', 'b']);
 });
 
 test('the memory gate holds the second slot when free memory is low', async () => {

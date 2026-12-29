@@ -1,9 +1,9 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { killTree } from '../lib/kill-tree.mjs';
+import { resolveLockDir } from '../verify-lock.mjs';
 
 const HOUR = 3_600_000;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -141,8 +141,21 @@ function readRoots(worktreesRoot, failures) {
   return roots;
 }
 
-export function readLocks(failures, dir = process.env.PTAH_VERIFY_LOCK_DIR || path.join(os.tmpdir(), 'ptah-verify-lock')) {
-  if (!fs.existsSync(dir)) return [];
+// Read-only: it never creates or changes the lock folder. A missing folder
+// has no holders. A folder that cannot be used is a failure, so --apply
+// removes nothing while it cannot see who holds a slot.
+export function readLocks(failures, dir, { resolve = resolveLockDir, notice = (message) => console.error(message) } = {}) {
+  if (dir === undefined) {
+    try { dir = resolve({ notice }); }
+    catch (error) {
+      failures.push(`Cannot verify lock holders: ${error.message}`);
+      return [];
+    }
+  }
+  if (!fs.existsSync(dir)) {
+    notice(`No verify lock folder at ${dir}; no holders seen`);
+    return [];
+  }
   const locks = [];
   for (const name of fs.readdirSync(dir).filter((n) => /^holder(?:-\d+)?\.json$/.test(n))) {
     try {
