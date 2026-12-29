@@ -83,6 +83,7 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'memory:runNow': 'approval',
   'peerSession:send': 'approval',
   // A connection test sends a prompt to the model of the entry.
+  'auth:checkConnection': 'approval',
   'provider:testCustomEntry': 'approval',
   'ptahCli:testConnection': 'approval',
   'review:refresh': 'approval',
@@ -337,7 +338,6 @@ const POLICY: { readonly [M in RpcMethodName]: DesktopGrantRpcClass } = {
   'artifacts:openLink': 'allowed',
   'attention:getSnapshot': 'allowed',
   'auth:cancelDraftVerification': 'allowed',
-  'auth:checkConnection': 'allowed',
   'auth:codexLoginCancel': 'allowed',
   'auth:getApiKeyStatus': 'allowed',
   'auth:getAuthStatus': 'allowed',

@@ -93,6 +93,7 @@ describe('desktop grant RPC policy', () => {
     ['machines:session.replay', 'approval'],
     ['ptahCli:testConnection', 'approval'],
     ['provider:testCustomEntry', 'approval'],
+    ['auth:checkConnection', 'approval'],
   ] as const)('classes %s as %s', (name, kind) => {
     expect(DESKTOP_GRANT_RPC_POLICY[name]).toBe(kind);
   });
