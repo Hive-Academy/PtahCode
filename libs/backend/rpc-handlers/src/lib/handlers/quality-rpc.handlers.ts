@@ -1,3 +1,9 @@
+import * as path from 'node:path';
+import {
+  isRemoteCaller,
+  withoutRestrictedContent,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+} from '../remote-access/remote-file-access-policy';
 /**
  * Quality RPC Handlers
  *
@@ -95,6 +101,7 @@ export class QualityRpcHandlers {
       QualityGetAssessmentParams,
       QualityGetAssessmentResult
     >('quality:getAssessment', async (params) => {
+      const remote = isRemoteCaller();
       try {
         this.logger.debug('RPC: quality:getAssessment called', {
           forceRefresh: params?.forceRefresh,
@@ -137,7 +144,25 @@ export class QualityRpcHandlers {
         });
 
         return {
-          intelligence,
+          intelligence: remote
+            ? {
+                ...intelligence,
+                qualityAssessment: {
+                  ...intelligence.qualityAssessment,
+                  antiPatterns: withoutRestrictedContent(
+                    intelligence.qualityAssessment.antiPatterns,
+                    (item) =>
+                      path.isAbsolute(item.location.file)
+                        ? path.relative(workspaceRoot, item.location.file)
+                        : item.location.file,
+                    (item) => ({
+                      ...item,
+                      message: REMOTE_FILE_REFUSAL_MESSAGE,
+                    }),
+                  ),
+                },
+              }
+            : intelligence,
           fromCache,
         };
       } catch (error) {

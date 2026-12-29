@@ -611,3 +611,129 @@ describe('FileLinkRootPolicy', () => {
     });
   });
 });
+
+describe('remote-scope entries keep local policy results', () => {
+  const names = [
+    '.git/config',
+    '.ptah/other.md',
+    'example.kdbx',
+    'secrets.json',
+    'example.jks',
+    'example.keystore',
+    '.vault-token',
+    '.terraformrc',
+    '.htpasswd',
+    '.yarnrc.yml',
+  ];
+  it.each(['linux', 'darwin', 'win32'] as const)(
+    'keeps credential classification on %s',
+    (platform) => {
+      for (const name of names)
+        expect(
+          isCredentialPath(path.resolve('example-root', name), platform),
+        ).toBe(false);
+    },
+  );
+  it('covers every remote directory and basename entry', () => {
+    for (const entry of CREDENTIAL_DENY_LIST.directories.filter(
+      (entry) => entry.scope === 'remote',
+    )) {
+      expect(names.some((name) => name.startsWith(`${entry.value}/`))).toBe(
+        true,
+      );
+    }
+    for (const entry of CREDENTIAL_DENY_LIST.basenames.filter(
+      (entry) => entry.scope === 'remote',
+    )) {
+      expect(names.some((name) => entry.value.test(name))).toBe(true);
+    }
+  });
+  it.each(names)(
+    'allows local external open and host reveal for %s',
+    async (name) => {
+      const directory = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'local-policy-'),
+      );
+      try {
+        const target = path.join(directory, name);
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, 'example-token-value');
+        const policy = new FileLinkRootPolicy(
+          { getWorkspaceFolders: () => [] } as never,
+          { getWorktrees: async () => [] } as never,
+        );
+        expect(
+          await policy.resolveForExternalOpen({ path: target }),
+        ).toMatchObject({ kind: 'file' });
+        expect(await policy.resolveForHostReveal(target)).toMatchObject({
+          kind: 'file',
+        });
+      } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe('resolveForGuardedTask', () => {
+  it('evaluates lexical and real checks against the open workspace folders and returns them as realRegisteredRoots', async () => {
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'guarded-task-policy-')),
+    );
+    try {
+      const openRoot = path.join(base, 'open-workspace');
+      const codexRoot = path.join(openRoot, '.codex');
+      const nestedWt = path.join(openRoot, '.claude-worktrees', 'wt');
+      await fs.mkdir(codexRoot, { recursive: true });
+      await fs.writeFile(path.join(codexRoot, 'auth.json'), 'example-token');
+      await fs.mkdir(path.join(nestedWt, '.ptah', 'specs', 'T'), {
+        recursive: true,
+      });
+      await fs.writeFile(
+        path.join(nestedWt, '.ptah', 'specs', 'T', 'context.md'),
+        'example-context',
+      );
+
+      const policy = new FileLinkRootPolicy(
+        { getWorkspaceFolders: () => [openRoot] } as never,
+        { getWorktrees: async () => [] } as never,
+        { verifyTaskRootRegistration: async () => 'ordinary' } as never,
+      );
+
+      const lexicalCheck = jest.fn(() => true);
+      const realCheck = jest.fn(() => true);
+      const { resolution } = await policy.resolveForGuardedTask(
+        { path: 'auth.json', workspaceRoot: codexRoot },
+        1024,
+        { lexicalCheck, realCheck },
+      );
+
+      expect(resolution).toMatchObject({
+        kind: 'file',
+        realRegisteredRoots: [openRoot],
+      });
+      expect(lexicalCheck).toHaveBeenCalledWith(
+        path.join(codexRoot, 'auth.json'),
+        codexRoot,
+        [openRoot],
+      );
+      expect(realCheck).toHaveBeenCalledWith(
+        path.join(codexRoot, 'auth.json'),
+        codexRoot,
+        [openRoot],
+      );
+
+      const nested = await policy.resolveForGuardedTask(
+        { path: '.ptah/specs/T/context.md', workspaceRoot: nestedWt },
+        1024,
+        { lexicalCheck, realCheck },
+      );
+      expect(nested.resolution).toMatchObject({
+        kind: 'file',
+        realRegisteredRoots: [openRoot],
+      });
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+});

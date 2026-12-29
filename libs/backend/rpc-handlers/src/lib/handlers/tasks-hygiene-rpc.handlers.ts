@@ -16,9 +16,15 @@
  * `{ ok: false, error }`; anything unexpected is logged here and surfaced as a
  * generic error with no path in it.
  */
+import * as path from 'node:path';
+import { remoteTaskFolderDocumentsReadable } from '../remote-access/remote-task-documents';
 import { injectable, inject } from 'tsyringe';
 import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
-import type { Logger, RpcHandler, WebviewManager } from '@ptah-extension/vscode-core';
+import type {
+  Logger,
+  RpcHandler,
+  WebviewManager,
+} from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
@@ -34,6 +40,8 @@ import {
   TasksHygienePlanParamsSchema,
   TasksHygieneRestoreParamsSchema,
   TasksHygieneUndoParamsSchema,
+  type DoctorBatchEvidence,
+  type DoctorBatchRow,
   type RpcMethodName,
   type TasksHygieneApplyParams,
   type TasksHygieneApplyResult,
@@ -47,7 +55,78 @@ import {
   type TasksHygieneUndoParams,
   type TasksHygieneUndoResult,
 } from '@ptah-extension/shared';
-import { findOpenWorkspaceRoot, isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import {
+  findOpenWorkspaceRoot,
+  isAuthorizedWorkspace,
+} from '../utils/workspace-authorization';
+import {
+  checkRemoteReadable,
+  checkRemoteRoot,
+  isRemoteCaller,
+  isRemoteRestrictedPath,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+} from '../remote-access/remote-file-access-policy';
+
+/** Every path a patch section names: its own path and any rename or copy source. */
+function hygienePatchPaths(file: { path: string; patch: string }): string[] {
+  const sources = [
+    ...file.patch.matchAll(/^(?:rename|copy) (?:from|to) (.+)$/gm),
+    ...file.patch.matchAll(/^(?:---|\+\+\+) [ab]\/(.+)$/gm),
+  ].map((match) => match[1].trim());
+  return [file.path, ...sources];
+}
+
+/** Absolute paths are judged relative to the batch root, like the other filters. */
+function toRootRelative(root: string, name: string): string {
+  return path.isAbsolute(name) ? path.relative(root, name) : name;
+}
+
+async function taskTitleDocumentsReadable(
+  root: string,
+  row: DoctorBatchRow,
+  registeredFolders: readonly string[],
+): Promise<boolean> {
+  if (row.kind !== 'adopt') {
+    const carrier = `.ptah/specs/${row.taskId}/task.md`;
+    return (
+      await checkRemoteReadable(root, [carrier], undefined, registeredFolders)
+    ).ok;
+  }
+  return remoteTaskFolderDocumentsReadable(root, row.taskId, registeredFolders);
+}
+
+function sanitizeHygieneChanges(changes: readonly string[]): string[] {
+  return changes.filter(
+    (entry) => !entry.startsWith('+ title: ') && !entry.startsWith('status: '),
+  );
+}
+
+async function sanitizeHygieneEvidence(
+  root: string,
+  rowReadable: boolean,
+  evidence: DoctorBatchEvidence,
+  registeredFolders: readonly string[],
+): Promise<DoctorBatchEvidence> {
+  if (!rowReadable && evidence.kind === 'carrier-defects') {
+    return { ...evidence, declaredStatus: null };
+  }
+  if (evidence.kind === 'superseded') {
+    const successorReadable =
+      rowReadable &&
+      (
+        await checkRemoteReadable(
+          root,
+          [`.ptah/specs/${evidence.supersededBy}/task.md`],
+          undefined,
+          registeredFolders,
+        )
+      ).ok;
+    if (!successorReadable) {
+      return { ...evidence, supersededByTitle: evidence.supersededBy };
+    }
+  }
+  return evidence;
+}
 
 @injectable()
 export class TasksHygieneRpcHandlers {
@@ -72,90 +151,157 @@ export class TasksHygieneRpcHandlers {
   ) {}
 
   register(): void {
-    this.rpcHandler.registerMethod<TasksHygienePlanParams, TasksHygienePlanResult>(
-      'tasks:hygienePlan',
-      async (params) => {
-        const parsed = this.parse(TasksHygienePlanParamsSchema, params);
-        const root = this.resolveRoot(parsed.workspaceRoot);
-        return this.guard('tasks:hygienePlan', async () =>
-          this.toWire(await this.hygiene.plan(root), (plan) => ({ ok: true as const, plan })),
-        );
-      },
-    );
-
-    this.rpcHandler.registerMethod<TasksHygieneApplyParams, TasksHygieneApplyResult>(
-      'tasks:hygieneApply',
-      async (params) => {
-        const parsed = this.parse(TasksHygieneApplyParamsSchema, params);
-        const root = this.resolveRoot(parsed.workspaceRoot);
-        return this.guard('tasks:hygieneApply', async () => {
-          const outcome = await this.hygiene.apply(root, parsed.planId, parsed.rowIds, (p) => {
-            void this.broadcastProgress(p);
-          });
-          return this.toWire(outcome, (result) => ({ ok: true as const, result }));
-        });
-      },
-    );
-
-    this.rpcHandler.registerMethod<TasksHygieneUndoParams, TasksHygieneUndoResult>(
-      'tasks:hygieneUndo',
-      async (params) => {
-        const parsed = this.parse(TasksHygieneUndoParamsSchema, params);
-        const root = this.resolveRoot(parsed.workspaceRoot);
-        return this.guard('tasks:hygieneUndo', async () =>
-          this.toWire(await this.hygiene.undo(root, parsed.batchId), (value) => ({
+    this.rpcHandler.registerMethod<
+      TasksHygienePlanParams,
+      TasksHygienePlanResult
+    >('tasks:hygienePlan', async (params) => {
+      const remote = isRemoteCaller();
+      const parsed = this.parse(TasksHygienePlanParamsSchema, params);
+      const root = this.resolveRoot(parsed.workspaceRoot);
+      return this.guard('tasks:hygienePlan', async () => {
+        const registeredFolders = this.workspace.getWorkspaceFolders();
+        if (remote && !(await checkRemoteRoot(root, registeredFolders))) {
+          throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
+        }
+        const outcome = await this.hygiene.plan(root);
+        if (!remote || !outcome.ok) {
+          return this.toWire(outcome, (plan) => ({
             ok: true as const,
-            batchId: value.batchId,
-            commitSha: value.commitSha,
-          })),
-        );
-      },
-    );
-
-    this.rpcHandler.registerMethod<TasksHygieneDiffParams, TasksHygieneDiffResult>(
-      'tasks:hygieneDiff',
-      async (params) => {
-        const parsed = this.parse(TasksHygieneDiffParamsSchema, params);
-        const root = this.resolveRoot(parsed.workspaceRoot);
-        return this.guard('tasks:hygieneDiff', async () =>
-          this.toWire(await this.hygiene.diff(root, parsed.batchId), (value) => ({
-            ok: true as const,
-            files: value.files,
-            truncated: value.truncated,
-          })),
-        );
-      },
-    );
-
-    this.rpcHandler.registerMethod<TasksHygieneRestoreParams, TasksHygieneRestoreResult>(
-      'tasks:hygieneRestore',
-      async (params) => {
-        const parsed = this.parse(TasksHygieneRestoreParamsSchema, params);
-        const root = this.resolveOpenRoot(parsed.workspaceRoot);
-        return this.guard('tasks:hygieneRestore', async () => {
-          const outcome =
-            parsed.requestId !== undefined
-              ? await this.hygiene.restore(root, parsed.taskId, parsed.requestId)
-              : await this.hygiene.restore(root, parsed.taskId);
-          return this.toWire(outcome, (value) => ({
-            ok: true as const,
-            taskId: value.taskId,
-            status: value.status,
-            statusInferred: value.statusInferred,
-            targetBranch: value.targetBranch,
-            targetWorktree: value.targetWorktree,
-            commitSha: value.commitSha,
+            plan,
           }));
-        });
-      },
-    );
+        }
+        const rows = await Promise.all(
+          outcome.value.rows.map(async (row) => {
+            const readable = await taskTitleDocumentsReadable(
+              root,
+              row,
+              registeredFolders,
+            );
+            const evidence = await sanitizeHygieneEvidence(
+              root,
+              readable,
+              row.evidence,
+              registeredFolders,
+            );
+            if (readable) {
+              return evidence === row.evidence ? row : { ...row, evidence };
+            }
+            const sanitized: DoctorBatchRow = {
+              ...row,
+              title: row.taskId,
+              evidence,
+              changes: sanitizeHygieneChanges(row.changes),
+            };
+            return row.proposedText === null
+              ? sanitized
+              : {
+                  ...sanitized,
+                  proposedText: '',
+                  contentHidden: true as const,
+                };
+          }),
+        );
+        return {
+          ok: true as const,
+          plan: { ...outcome.value, rows },
+        };
+      });
+    });
+
+    this.rpcHandler.registerMethod<
+      TasksHygieneApplyParams,
+      TasksHygieneApplyResult
+    >('tasks:hygieneApply', async (params) => {
+      const parsed = this.parse(TasksHygieneApplyParamsSchema, params);
+      const root = this.resolveRoot(parsed.workspaceRoot);
+      return this.guard('tasks:hygieneApply', async () => {
+        const outcome = await this.hygiene.apply(
+          root,
+          parsed.planId,
+          parsed.rowIds,
+          (p) => {
+            void this.broadcastProgress(p);
+          },
+        );
+        return this.toWire(outcome, (result) => ({
+          ok: true as const,
+          result,
+        }));
+      });
+    });
+
+    this.rpcHandler.registerMethod<
+      TasksHygieneUndoParams,
+      TasksHygieneUndoResult
+    >('tasks:hygieneUndo', async (params) => {
+      const parsed = this.parse(TasksHygieneUndoParamsSchema, params);
+      const root = this.resolveRoot(parsed.workspaceRoot);
+      return this.guard('tasks:hygieneUndo', async () =>
+        this.toWire(await this.hygiene.undo(root, parsed.batchId), (value) => ({
+          ok: true as const,
+          batchId: value.batchId,
+          commitSha: value.commitSha,
+        })),
+      );
+    });
+
+    this.rpcHandler.registerMethod<
+      TasksHygieneDiffParams,
+      TasksHygieneDiffResult
+    >('tasks:hygieneDiff', async (params) => {
+      const remote = isRemoteCaller();
+      const parsed = this.parse(TasksHygieneDiffParamsSchema, params);
+      const root = this.resolveRoot(parsed.workspaceRoot);
+      return this.guard('tasks:hygieneDiff', async () =>
+        this.toWire(await this.hygiene.diff(root, parsed.batchId), (value) => ({
+          ok: true as const,
+          files: remote
+            ? value.files.map((file) =>
+                hygienePatchPaths(file).some((name) =>
+                  isRemoteRestrictedPath(toRootRelative(root, name)),
+                )
+                  ? { ...file, patch: '', contentHidden: true as const }
+                  : file,
+              )
+            : value.files,
+          truncated: value.truncated,
+        })),
+      );
+    });
+
+    this.rpcHandler.registerMethod<
+      TasksHygieneRestoreParams,
+      TasksHygieneRestoreResult
+    >('tasks:hygieneRestore', async (params) => {
+      const parsed = this.parse(TasksHygieneRestoreParamsSchema, params);
+      const root = this.resolveOpenRoot(parsed.workspaceRoot);
+      return this.guard('tasks:hygieneRestore', async () => {
+        const outcome =
+          parsed.requestId !== undefined
+            ? await this.hygiene.restore(root, parsed.taskId, parsed.requestId)
+            : await this.hygiene.restore(root, parsed.taskId);
+        return this.toWire(outcome, (value) => ({
+          ok: true as const,
+          taskId: value.taskId,
+          status: value.status,
+          statusInferred: value.statusInferred,
+          targetBranch: value.targetBranch,
+          targetWorktree: value.targetWorktree,
+          commitSha: value.commitSha,
+        }));
+      });
+    });
   }
 
   private toWire<T, W>(
     outcome: HygieneOutcome<T>,
     onOk: (value: T) => W,
-  ): W | { ok: false; error: Extract<HygieneOutcome<T>, { ok: false }>['error'] } {
-    return outcome.ok ? onOk(outcome.value) : { ok: false, error: outcome.error };
+  ):
+    | W
+    | { ok: false; error: Extract<HygieneOutcome<T>, { ok: false }>['error'] } {
+    return outcome.ok
+      ? onOk(outcome.value)
+      : { ok: false, error: outcome.error };
   }
 
   /** Progress is advisory; a failed push is logged and the batch continues. */
@@ -179,7 +325,10 @@ export class TasksHygieneRpcHandlers {
     if (requested === undefined) {
       const root = this.workspace.getWorkspaceRoot();
       if (!root) {
-        throw new RpcUserError('No workspace folder open.', 'WORKSPACE_NOT_OPEN');
+        throw new RpcUserError(
+          'No workspace folder open.',
+          'WORKSPACE_NOT_OPEN',
+        );
       }
       return normalizeWorkspaceRoot(root);
     }
@@ -199,7 +348,10 @@ export class TasksHygieneRpcHandlers {
     if (!root) {
       throw new RpcUserError('No workspace folder open.', 'WORKSPACE_NOT_OPEN');
     }
-    if (requested !== undefined && !isAuthorizedWorkspace(requested, this.workspace)) {
+    if (
+      requested !== undefined &&
+      !isAuthorizedWorkspace(requested, this.workspace)
+    ) {
       throw new RpcUserError(
         'Access denied: workspace path is not an open folder.',
         'UNAUTHORIZED_WORKSPACE',
@@ -214,7 +366,10 @@ export class TasksHygieneRpcHandlers {
   ): T {
     const result = schema.safeParse(params ?? {});
     if (!result.success || result.data === undefined) {
-      throw new RpcUserError('Invalid task hygiene request parameters.', 'INVALID_PARAMS');
+      throw new RpcUserError(
+        'Invalid task hygiene request parameters.',
+        'INVALID_PARAMS',
+      );
     }
     return result.data;
   }
@@ -229,7 +384,9 @@ export class TasksHygieneRpcHandlers {
         `[TasksHygieneRpc] ${method} failed`,
         error instanceof Error ? error : new Error(String(error)),
       );
-      throw new Error('The task hygiene batch failed unexpectedly.', { cause: error });
+      throw new Error('The task hygiene batch failed unexpectedly.', {
+        cause: error,
+      });
     }
   }
 }

@@ -105,6 +105,7 @@ describe('FileViewReaderService', () => {
     'no-base-root',
     'root-not-open',
     'outside-roots',
+    'not-available-remotely',
   ] satisfies FileViewFailureReason[])(
     'maps authorization reason %s to blocked and clears stale bytes',
     async (reason) => {

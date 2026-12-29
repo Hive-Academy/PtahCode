@@ -53,11 +53,24 @@
  * every input and throws for none. A parity failure therefore cannot roll back,
  * block, or alter the selection — structurally, not by convention.
  */
+import * as path from 'node:path';
+import { lstat } from 'node:fs/promises';
+import {
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
+import {
+  isRemoteCaller,
+  checkRemoteReadable,
+  checkRemoteRoot,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+} from '../remote-access/remote-file-access-policy';
 import { injectable, inject } from 'tsyringe';
 import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import {
   OUTPUT_STYLE_TOKENS,
+  outputStyleDirectoryFor,
   normalizeOutputStyleSelection,
   readOutputStyleSelection,
   readVisualReportsEnabled,
@@ -82,6 +95,7 @@ import {
 import { includesUserSettingSource } from '@ptah-extension/shared';
 import type {
   ActivationDecision,
+  InvalidOutputStyle,
   OutputStyleDetail,
   OutputStyleEntry,
   OutputStyleTier,
@@ -162,6 +176,8 @@ export class OutputStyleRpcHandlers {
       isOptional: true,
     })
     private readonly activeAuthView?: ActiveAuthEnvView,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly workspace?: IWorkspaceProvider,
   ) {}
 
   register(): void {
@@ -180,17 +196,31 @@ export class OutputStyleRpcHandlers {
       OutputStyleListParams,
       OutputStyleListResult
     >('outputStyle:list', async (params) => {
+      const remote = isRemoteCaller();
       const parsed = this.parse(OutputStyleListParamsSchema, params);
       try {
+        if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
         const listed = await this.discovery.discover({
           workspaceRoot: parsed.workspaceRoot,
           activeName: this.readSelectedName(),
         });
+        const visualReports = {
+          enabled: readVisualReportsEnabled(this.selectionContext),
+        };
+        if (!remote) return { ...listed, visualReports };
         return {
           ...listed,
-          visualReports: {
-            enabled: readVisualReportsEnabled(this.selectionContext),
-          },
+          styles: await Promise.all(
+            listed.styles.map((style) =>
+              this.remoteStyle(style, parsed.workspaceRoot),
+            ),
+          ),
+          invalid: await Promise.all(
+            listed.invalid.map((entry) =>
+              this.remoteInvalidStyle(entry, parsed.workspaceRoot),
+            ),
+          ),
+          visualReports,
         };
       } catch (error: unknown) {
         throw this.sanitize(
@@ -218,8 +248,10 @@ export class OutputStyleRpcHandlers {
     this.rpcHandler.registerMethod<OutputStyleGetParams, OutputStyleGetResult>(
       'outputStyle:get',
       async (params) => {
+        const remote = isRemoteCaller();
         const parsed = this.parse(OutputStyleGetParamsSchema, params);
         try {
+          if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
           const { styles } = await this.discovery.discover({
             workspaceRoot: parsed.workspaceRoot,
             activeName: this.readSelectedName(),
@@ -240,14 +272,17 @@ export class OutputStyleRpcHandlers {
             workspaceRoot: parsed.workspaceRoot,
           });
 
+          const style = stamped.ok
+            ? {
+                ...entry,
+                mtime: stamped.stamp.mtime,
+                byteLength: stamped.stamp.byteLength,
+              }
+            : entry;
           return {
-            style: stamped.ok
-              ? {
-                  ...entry,
-                  mtime: stamped.stamp.mtime,
-                  byteLength: stamped.stamp.byteLength,
-                }
-              : entry,
+            style: remote
+              ? await this.remoteStyle(style, parsed.workspaceRoot)
+              : style,
           };
         } catch (error: unknown) {
           throw this.sanitize(
@@ -258,6 +293,103 @@ export class OutputStyleRpcHandlers {
         }
       },
     );
+  }
+
+  private async checkRemoteStyleRoots(explicitRoot?: string): Promise<void> {
+    const workspaceRoot = this.discovery.resolveWorkspaceRoot(explicitRoot);
+    const userRoot = outputStyleDirectoryFor('user', workspaceRoot);
+    for (const [root, registered] of [
+      [workspaceRoot, this.workspace?.getWorkspaceFolders() ?? []],
+      [userRoot, []],
+    ] as const) {
+      if (!root) continue;
+      try {
+        await lstat(root);
+      } catch (error) {
+        if (
+          ['ENOENT', 'ENOTDIR'].includes(
+            (error as NodeJS.ErrnoException).code ?? '',
+          )
+        )
+          continue;
+        throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
+      }
+      if (!(await checkRemoteRoot(root, registered)))
+        throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
+    }
+  }
+
+  private async isRemoteStyleFileReadable(
+    tier: OutputStyleTier,
+    fileName: string | undefined,
+    explicitRoot?: string,
+  ): Promise<boolean> {
+    if (tier !== 'project' && tier !== 'user') return true;
+    const workspaceRoot = this.discovery.resolveWorkspaceRoot(explicitRoot);
+    const directory = outputStyleDirectoryFor(tier, workspaceRoot);
+    const root = tier === 'project' ? workspaceRoot : directory;
+    const registeredFolders =
+      tier === 'project' ? (this.workspace?.getWorkspaceFolders() ?? []) : [];
+    return Boolean(
+      root &&
+      directory &&
+      fileName &&
+      (
+        await checkRemoteReadable(
+          root,
+          [path.join(directory, fileName)],
+          undefined,
+          registeredFolders,
+        )
+      ).ok,
+    );
+  }
+
+  private async remoteStyle<T extends OutputStyleEntry>(
+    entry: T,
+    explicitRoot?: string,
+  ): Promise<T> {
+    if (
+      await this.isRemoteStyleFileReadable(
+        entry.tier,
+        entry.fileName,
+        explicitRoot,
+      )
+    )
+      return entry;
+    return { ...entry, body: '', description: '', contentHidden: true };
+  }
+
+  private async remoteInvalidStyle(
+    entry: InvalidOutputStyle,
+    explicitRoot?: string,
+  ): Promise<InvalidOutputStyle> {
+    if (
+      await this.isRemoteStyleFileReadable(
+        entry.tier,
+        entry.fileName,
+        explicitRoot,
+      )
+    )
+      return entry;
+    return {
+      ...entry,
+      error: {
+        code: 'READ_FAILED',
+        message: REMOTE_FILE_REFUSAL_MESSAGE,
+      },
+      openable: false,
+    };
+  }
+
+  private async remoteDecision(
+    decision: ActivationDecision,
+    winner: OutputStyleEntry,
+    explicitRoot?: string,
+  ): Promise<ActivationDecision> {
+    if (decision.path !== 'inject') return decision;
+    const checked = await this.remoteStyle(winner, explicitRoot);
+    return checked.contentHidden ? { ...decision, body: '' } : decision;
   }
 
   /**
@@ -282,12 +414,17 @@ export class OutputStyleRpcHandlers {
       OutputStyleActivateParams,
       OutputStyleActivateResult
     >('outputStyle:activate', async (params) => {
+      const remote = isRemoteCaller();
       const parsed = this.parse(OutputStyleActivateParamsSchema, params);
       const requested = this.normalizeSelection(parsed.name);
 
       let selection: OutputStyleActivateResult;
       try {
-        selection = await this.applySelection(requested, parsed.workspaceRoot);
+        selection = await this.applySelection(
+          requested,
+          parsed.workspaceRoot,
+          remote,
+        );
       } catch (error: unknown) {
         throw this.sanitize(
           error,
@@ -319,12 +456,14 @@ export class OutputStyleRpcHandlers {
   private async applySelection(
     requested: string | null,
     workspaceRoot: string | undefined,
+    remote: boolean,
   ): Promise<OutputStyleActivateResult> {
     if (requested === null) {
       await this.writeSelectedName(null);
       return { success: true, decision: { path: 'none' } };
     }
 
+    if (remote) await this.checkRemoteStyleRoots(workspaceRoot);
     const { styles } = await this.discovery.discover({
       workspaceRoot,
       activeName: requested,
@@ -346,7 +485,13 @@ export class OutputStyleRpcHandlers {
 
     await this.writeSelectedName(requested);
 
-    return { success: true, decision: this.decisionFor(winner) };
+    const decision = this.decisionFor(winner);
+    return {
+      success: true,
+      decision: remote
+        ? await this.remoteDecision(decision, winner, workspaceRoot)
+        : decision,
+    };
   }
 
   /**
@@ -511,10 +656,12 @@ export class OutputStyleRpcHandlers {
       OutputStyleDiagnoseParams,
       OutputStyleDiagnoseResult
     >('outputStyle:diagnose', async (params) => {
+      const remote = isRemoteCaller();
       const parsed = this.parse(OutputStyleDiagnoseParamsSchema, params);
       const activeName = this.readSelectedName();
 
       try {
+        if (remote) await this.checkRemoteStyleRoots(parsed.workspaceRoot);
         const { styles } = await this.discovery.discover({
           workspaceRoot: parsed.workspaceRoot,
           activeName,
@@ -522,9 +669,17 @@ export class OutputStyleRpcHandlers {
 
         const winner =
           activeName === null ? null : this.winnerFor(styles, activeName);
+        const decision = this.decisionFor(winner);
 
         return {
-          decision: this.decisionFor(winner),
+          decision:
+            remote && winner !== null
+              ? await this.remoteDecision(
+                  decision,
+                  winner,
+                  parsed.workspaceRoot,
+                )
+              : decision,
           visibleTiers: this.visibleTiers(),
           activeName,
           activeMissing: activeName !== null && winner === null,
