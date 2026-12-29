@@ -101,9 +101,13 @@ function indexingServiceStub(
   } as unknown as Partial<WorkspaceIndexingService>;
 }
 
-function vscodeServiceStub(isElectron: boolean): Partial<VSCodeService> {
+function vscodeServiceStub(
+  isElectron: boolean,
+  isRemoteClient = false,
+): Partial<VSCodeService> {
   return {
     config: signal({ isElectron }),
+    isRemoteClient,
     postMessage: jest.fn(),
   } as unknown as Partial<VSCodeService>;
 }
@@ -1202,6 +1206,7 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
       isNonGit: false,
     },
     actionMessage: IndexingActionMessage | null = null,
+    isRemoteClient = false,
   ) {
     TestBed.resetTestingModule();
     const state = buildStateMock();
@@ -1221,7 +1226,10 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
             timeline: jest.fn().mockResolvedValue({ rows: [], anchorIndex: 0 }),
           },
         },
-        { provide: VSCodeService, useValue: vscodeServiceStub(true) },
+        {
+          provide: VSCodeService,
+          useValue: vscodeServiceStub(true, isRemoteClient),
+        },
         {
           provide: MemoryDiagnosticsStateService,
           useValue: diagnosticsStateStub(),
@@ -1360,6 +1368,26 @@ describe('MemoryCuratorTabComponent — rebuild state and banner action message'
     ) as HTMLButtonElement;
     button.click();
     expect(indexing.start).toHaveBeenCalledWith('/ws', false);
+  });
+
+  it('offers no Dismiss on the stale banner of a remote client', () => {
+    const { fixture } = render(
+      {
+        kind: 'stale',
+        prevSha: 'a',
+        currentSha: 'b',
+        lastDismissedSha: null,
+      },
+      null,
+      true,
+    );
+    const banner = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="memory-banner-stale"]',
+    );
+    const labels = Array.from(banner?.querySelectorAll('button') ?? []).map(
+      (b) => b.textContent?.trim(),
+    );
+    expect(labels).toEqual(['Re-index']);
   });
 
   it('stale banner Dismiss calls dismissStale on the indexing service', () => {

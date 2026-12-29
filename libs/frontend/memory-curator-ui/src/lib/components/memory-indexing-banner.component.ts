@@ -185,17 +185,19 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
               >
                 Re-index
               </button>
-              <button
-                type="button"
-                ptahButton
-                variant="ghost"
-                size="xs"
-                class="!text-sm"
-                [disabled]="!hasWorkspace() || busy()"
-                (click)="dismissStale.emit()"
-              >
-                Dismiss
-              </button>
+              @if (canDismissStale()) {
+                <button
+                  type="button"
+                  ptahButton
+                  variant="ghost"
+                  size="xs"
+                  class="!text-sm"
+                  [disabled]="!hasWorkspace() || busy()"
+                  (click)="dismissStale.emit()"
+                >
+                  Dismiss
+                </button>
+              }
             </div>
           </div>
         }
@@ -235,6 +237,8 @@ export class MemoryIndexingBannerComponent {
   public readonly busy = input<boolean>(false);
   public readonly actionMessage = input<IndexingActionMessage | null>(null);
   public readonly showStateBanner = input<boolean>(true);
+  /** Dismissing the out-of-date notice is host-only; a remote client has no button. */
+  public readonly canDismissStale = input<boolean>(true);
 
   public readonly indexNow = output<void>();
   public readonly resumeIndex = output<void>();

@@ -1,4 +1,11 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import {
+  Injectable,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import { AppStateManager } from '@ptah-extension/core';
 import type {
   MemoryIndexRow,
@@ -45,6 +52,33 @@ export class TimelineStateService {
   private readonly _exhausted = signal<boolean>(false);
   private readonly _loading = signal<boolean>(false);
   private readonly _error = signal<string | null>(null);
+
+  /**
+   * Counts every read and every reset. An answer applies only while its read
+   * is still the newest, so a late answer for the previous workspace is dropped.
+   */
+  private generation = 0;
+  private readonly _workspaceEpoch = signal<number>(0);
+  /** Counts workspace changes. A view that is open reads again when it moves. */
+  public readonly workspaceEpoch = this._workspaceEpoch.asReadonly();
+  private lastWorkspaceRoot: string | null;
+
+  public constructor() {
+    this.lastWorkspaceRoot = this.getWorkspaceRoot();
+    // The service is a root singleton, so it outlives a workspace switch. What
+    // it holds was read for the previous workspace: drop it, show nothing until
+    // the new workspace is read.
+    effect(() => {
+      const root = this.getWorkspaceRoot();
+      const prev = this.lastWorkspaceRoot;
+      this.lastWorkspaceRoot = root;
+      if (prev === root) return;
+      untracked(() => {
+        this.reset();
+        this._workspaceEpoch.update((n) => n + 1);
+      });
+    });
+  }
 
   public readonly query = this._query.asReadonly();
   public readonly typeFilter = this._typeFilter.asReadonly();
@@ -103,6 +137,8 @@ export class TimelineStateService {
   }
 
   public reset(): void {
+    this.generation++;
+    this._loading.set(false);
     this._query.set('');
     this._typeFilter.set([]);
     this._conceptFilter.set([]);
@@ -138,6 +174,7 @@ export class TimelineStateService {
    */
   public async drillToTimeline(anchorId: string): Promise<void> {
     this._anchorId.set(anchorId);
+    const generation = ++this.generation;
     this._loading.set(true);
     this._error.set(null);
     try {
@@ -148,28 +185,31 @@ export class TimelineStateService {
         after: 5,
         ...(workspaceRoot !== null ? { workspaceRoot } : {}),
       });
+      if (generation !== this.generation) return;
       this._rows.set(result.rows);
       this._exhausted.set(true);
     } catch (err) {
-      this._error.set(toErrorMessage(err));
+      if (generation === this.generation) this._error.set(toErrorMessage(err));
     } finally {
-      this._loading.set(false);
+      if (generation === this.generation) this._loading.set(false);
     }
   }
 
   private async runSearch(topK: number): Promise<void> {
+    const generation = ++this.generation;
     this._loading.set(true);
     this._error.set(null);
     try {
       const params = this.buildParams(topK);
       const result = await this.rpc.searchIndex(params);
+      if (generation !== this.generation) return;
       this._rows.set(result.rows);
       this._bm25Only.set(result.bm25Only);
       this._exhausted.set(result.rows.length < topK);
     } catch (err) {
-      this._error.set(toErrorMessage(err));
+      if (generation === this.generation) this._error.set(toErrorMessage(err));
     } finally {
-      this._loading.set(false);
+      if (generation === this.generation) this._loading.set(false);
     }
   }
 

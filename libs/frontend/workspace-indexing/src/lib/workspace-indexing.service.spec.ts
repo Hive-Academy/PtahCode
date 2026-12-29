@@ -362,11 +362,7 @@ describe('WorkspaceIndexingService — running state, action messages, failed pu
   });
 
   it.each([
-    [
-      'already-running',
-      'info',
-      'A full index is already running.',
-    ],
+    ['already-running', 'info', 'A full index is already running.'],
     [
       'indexer-not-ready',
       'error',
@@ -433,6 +429,26 @@ describe('WorkspaceIndexingService — running state, action messages, failed pu
       tone: 'error',
       text: 'Could not start indexing. See the logs.',
     });
+  });
+
+  it('a refused dismissStale (host-only RPC) sets the fixed error and skips the status read', async () => {
+    const refused = makeRpcResult(false, undefined);
+    refused.error = 'Not available for remote clients /home/secret';
+    rpcCall.mockResolvedValue(refused);
+    await service.dismissStale('/ws');
+    expect(service.actionMessage()).toEqual({
+      tone: 'error',
+      text: 'Could not dismiss the notice. See the logs.',
+    });
+    expect(rpcCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('dismissStale never rejects when the transport throws', async () => {
+    rpcCall.mockRejectedValue(new Error('boom'));
+    await expect(service.dismissStale('/ws')).resolves.toBeUndefined();
+    expect(service.actionMessage()?.text).toBe(
+      'Could not dismiss the notice. See the logs.',
+    );
   });
 
   it('start, pause and cancel never reject when the transport throws', async () => {

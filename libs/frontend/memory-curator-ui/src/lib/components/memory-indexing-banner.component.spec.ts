@@ -103,6 +103,22 @@ describe('MemoryIndexingBannerComponent', () => {
     expect(dismissSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('hides Dismiss on the stale banner when dismissing is not offered', () => {
+    const { root, fixture } = setup({
+      kind: 'stale',
+      prevSha: 'abc',
+      currentSha: 'def',
+      lastDismissedSha: null,
+    });
+    fixture.componentRef.setInput('canDismissStale', false);
+    fixture.detectChanges();
+    const banner = root.querySelector('[data-testid="memory-banner-stale"]');
+    const labels = Array.from(banner?.querySelectorAll('button') ?? []).map(
+      (b) => b.textContent?.trim(),
+    );
+    expect(labels).toEqual(['Re-index']);
+  });
+
   it('renders error banner with fixed copy (never raw backend text) and Index now', () => {
     const { root, component } = setup({
       kind: 'error',
