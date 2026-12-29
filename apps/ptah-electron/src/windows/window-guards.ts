@@ -18,6 +18,7 @@ import {
   isAllowedPdfViewerFrameUrl,
   isAllowedRendererBlobFrameUrl,
 } from './artifact-frame-guard';
+import type { SpaceFrameGuard } from '../spaces/space-frame-guard';
 
 /** Saved window bounds shape for type-safe persistence. */
 export interface WindowBounds {
@@ -76,9 +77,16 @@ function openExternalSafely(targetUrl: string): void {
  * `loadFile` and `webContents.reload()` do not emit `will-navigate`, so the
  * app's own startup load is unaffected.
  */
-export function installNavigationGuard(window: BrowserWindow): void {
+export function installNavigationGuard(
+  window: BrowserWindow,
+  spaceFrames?: SpaceFrameGuard,
+): void {
   window.webContents.on('will-frame-navigate', (event) => {
-    if (
+    const space = spaceFrames?.decide(event) ?? 'pass';
+    if (space === 'deny') {
+      event.preventDefault();
+    } else if (
+      space === 'pass' &&
       !event.isMainFrame &&
       !isAllowedArtifactFrameUrl(event.url) &&
       !isAllowedRendererBlobFrameUrl(event.url) &&

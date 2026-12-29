@@ -69,6 +69,23 @@ describe('session store migrations', () => {
     expect(turns.all()).toEqual(originalTurns);
   });
 
+  it('S0016 preserves populated v15 usage rows and totals on upgrade and rerun', async () => {
+    await applyUpTo(15);
+    db.exec(`INSERT INTO session_usage_turns
+      (session_id, producer, run_id, turn_id, model_id, event_key, occurred_at_ms, provider_id,
+       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, known_cost_micro_usd,
+       cost_authority, source, revision, workspace_key, native_thread_id)
+      VALUES ('legacy-session', 'transcript-replay', 'thread', 'turn', 'gpt-5', 'codex:thread:0:42',
+        100, 'openai-codex', 100, 20, 10, 0, 42, 'model-priced', 'replay', 1, '/work/a', 'thread')`);
+    const turns = db.prepare('SELECT rowid, * FROM session_usage_turns');
+    const before = turns.all();
+    expect((await applyUpTo(16)).appliedVersions).toEqual([16]);
+    db.exec('INSERT INTO session_first_call_metrics (input_tokens) VALUES (999)');
+    expect((await applyUpTo(16)).appliedVersions).toEqual([]);
+    expect(turns.all()).toEqual(before);
+    expect(db.prepare('SELECT SUM(input_tokens) AS total FROM session_usage_turns').get()).toEqual({ total: 100 });
+  });
+
   it('S0015 adds the coverage column to an existing version 14 store without a backfill', async () => {
     await applyUpTo(14);
     db.exec(`INSERT INTO usage_import_status

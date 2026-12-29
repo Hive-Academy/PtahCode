@@ -217,8 +217,8 @@ export class TaskColumnComponent {
   /** Flex-item sizing: growing lane (min 240px) or a fixed, non-growing rail. */
   protected readonly hostClass = computed(() =>
     this.collapsed()
-      ? 'flex h-full min-h-0 flex-none'
-      : 'flex h-full min-h-0 min-w-[240px] flex-1 basis-0',
+      ? 'flex h-full min-h-0 flex-none compact:snap-start'
+      : 'flex h-full min-h-0 min-w-[240px] flex-1 basis-0 compact:min-w-0 compact:w-[88%] compact:flex-none compact:snap-start',
   );
 
   /**

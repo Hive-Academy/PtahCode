@@ -28,6 +28,7 @@
 
 import {
   bootWorkspaceWatchHost,
+  readInotifyWatchBudget,
   workspaceWatchListDirectoryFor,
   type WorkspaceWatchHostOutbound,
 } from '@ptah-extension/platform-core';
@@ -74,5 +75,8 @@ const core = bootWorkspaceWatchHost({
   loadEngine: loadParcelWatcherEngine,
   env: process.env,
   listDirectory: workspaceWatchListDirectoryFor(process.platform),
+  // Linux only: reports what each root costs in inotify watches, and warns
+  // before the kernel's ceiling (TASK_2026_2502 F4).
+  readWatchBudget: readInotifyWatchBudget,
 });
 if (core) listen((message) => core.handleMessage(message));

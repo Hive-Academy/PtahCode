@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_638_7a8e
-status: backlog
+status: in_progress
 type: REFACTORING
 title: "Memory code health: hygiene, boundary decision and file-size limits"
 depends_on: []

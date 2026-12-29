@@ -43,9 +43,23 @@ describe('ComposerInputController', () => {
     clearRemoteResults: jest.fn(),
     ensureFilesLoaded: jest.fn().mockResolvedValue(undefined),
   };
+  let invalidationCallbacks: Array<
+    (payload: { sessionId: string; providerId?: string }) => void
+  >;
   const discovery = {
     searchCommands: jest.fn(() => [command('compact'), command('review')]),
     fetchCommands: jest.fn().mockResolvedValue(undefined),
+    clearCache: jest.fn(),
+    onInvalidated: jest.fn(
+      (cb: (payload: { sessionId: string; providerId?: string }) => void) => {
+        invalidationCallbacks.push(cb);
+        return () => {
+          invalidationCallbacks = invalidationCallbacks.filter(
+            (item) => item !== cb,
+          );
+        };
+      },
+    ),
   };
   const attachments = {
     files: signal<Array<{ path: string }>>([]),
@@ -64,6 +78,13 @@ describe('ComposerInputController', () => {
   let submit: jest.Mock;
   let submitNow: jest.Mock | undefined;
 
+  let commandScope: ReturnType<
+    typeof signal<
+      | { sessionId?: string; workspaceRoot?: string; providerId?: string }
+      | undefined
+    >
+  >;
+
   function setup(
     opts: {
       cache?: boolean;
@@ -72,6 +93,7 @@ describe('ComposerInputController', () => {
       withoutTextarea?: boolean;
     } = {},
   ): void {
+    invalidationCallbacks = [];
     jest.clearAllMocks();
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
@@ -80,12 +102,16 @@ describe('ComposerInputController', () => {
         { provide: FilePickerService, useValue: filePicker },
         { provide: CommandDiscoveryFacade, useValue: discovery },
         { provide: ComposerAttachmentsService, useValue: attachments },
-        { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: opts.cache ?? false },
+        {
+          provide: COMPOSER_TRIGGER_CACHE_ENABLED,
+          useValue: opts.cache ?? false,
+        },
       ],
     });
     controller = TestBed.inject(ComposerInputController);
     text = signal('');
     commands = signal<ComposerCommandSource>({ state: 'discovery' });
+    commandScope = signal(undefined);
     fileMode = signal<ComposerFileMode>('reference');
     dropdown = signal<ComposerSuggestionsPanel | undefined>(undefined);
     textarea = document.createElement('textarea');
@@ -98,6 +124,7 @@ describe('ComposerInputController', () => {
       ),
       dropdown,
       commands,
+      commandScope,
       fileMode,
       prompts: opts.prompts ?? true,
       submit,
@@ -130,11 +157,25 @@ describe('ComposerInputController', () => {
       expect(controller.suggestionNotice()).toBeNull();
     });
 
+    it('tells the triggers that a sent draft is gone', () => {
+      typeText('/usage');
+      controller.handleSlashActivated({ query: 'usage', cursorPosition: 6 });
+      const seen: string[] = [];
+      textarea.addEventListener('input', () => seen.push(textarea.value));
+
+      controller.resetTriggers();
+
+      expect(seen).toEqual(['']);
+      expect(controller.showSuggestions()).toBe(false);
+    });
+
     it('leaves the prompt catalogue out when the owner offers none', () => {
       setup({ prompts: false });
       controller.handleSlashActivated({ query: '', cursorPosition: 1 });
       expect(
-        controller.filteredSuggestions().every((item) => item.type === 'command'),
+        controller
+          .filteredSuggestions()
+          .every((item) => item.type === 'command'),
       ).toBe(true);
     });
 
@@ -183,6 +224,25 @@ describe('ComposerInputController', () => {
       expect(discovery.fetchCommands).not.toHaveBeenCalled();
     });
 
+    it.each(['closeSuggestions', 'handleSlashClosed'] as const)(
+      'stops the loading state when %s runs during a fetch',
+      async (close) => {
+        let finish!: () => void;
+        discovery.fetchCommands.mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+        );
+        controller.handleSlashActivated({ query: '', cursorPosition: 1 });
+        expect(controller.isLoadingSuggestions()).toBe(true);
+        controller[close]();
+        expect(controller.isLoadingSuggestions()).toBe(false);
+        finish();
+        await Promise.resolve();
+        expect(controller.isLoadingSuggestions()).toBe(false);
+      },
+    );
+
     it('drops an older list while the source is loading', async () => {
       controller.handleSlashActivated({ query: '', cursorPosition: 1 });
       await Promise.resolve();
@@ -207,16 +267,19 @@ describe('ComposerInputController', () => {
       controller.handleSlashActivated({ query: '', cursorPosition: 1 });
       controller.handleQueryChanged('rev');
       expect(
-        controller.filteredSuggestions().map((item) =>
-          item.type === 'command' ? item.name : item.type,
-        ),
+        controller
+          .filteredSuggestions()
+          .map((item) => (item.type === 'command' ? item.name : item.type)),
       ).toEqual(['review']);
     });
 
     it('replaces the trigger with the chosen command', () => {
       typeText('/rev');
       controller.handleSlashActivated({ query: 'rev', cursorPosition: 4 });
-      controller.handleSuggestionSelected({ type: 'command', ...command('review') });
+      controller.handleSuggestionSelected({
+        type: 'command',
+        ...command('review'),
+      });
 
       expect(text()).toBe('/review ');
       expect(controller.showSuggestions()).toBe(false);
@@ -325,7 +388,9 @@ describe('ComposerInputController', () => {
 
     it('ignores an Enter that commits IME composition, open dropdown or not', () => {
       controller.handleKeyDown(key({ key: 'Enter', isComposing: true }));
-      controller.handleKeyDown(key({ key: 'Enter', keyCode: 229 } as KeyboardEventInit));
+      controller.handleKeyDown(
+        key({ key: 'Enter', keyCode: 229 } as KeyboardEventInit),
+      );
       expect(submit).not.toHaveBeenCalled();
 
       const onKeyDown = jest.fn(() => true);
@@ -378,6 +443,90 @@ describe('ComposerInputController', () => {
       );
     });
   });
+
+  describe('scoped command discovery and invalidation', () => {
+    it('forwards commandScope to fetchCommands and clears/re-fetches on scope switch', async () => {
+      setup({ prompts: false });
+      commandScope.set({
+        sessionId: 'sess-1',
+        workspaceRoot: '/ws-a',
+        providerId: 'antigravity-cli',
+      });
+      TestBed.flushEffects();
+
+      controller.handleSlashActivated({ query: '', cursorPosition: 1 });
+      await Promise.resolve();
+
+      expect(discovery.fetchCommands).toHaveBeenCalledWith({
+        sessionId: 'sess-1',
+        workspaceRoot: '/ws-a',
+        providerId: 'antigravity-cli',
+      });
+
+      discovery.searchCommands.mockReturnValueOnce([command('usage')]);
+      commandScope.set({
+        sessionId: 'sess-2',
+        workspaceRoot: '/ws-b',
+        providerId: 'antigravity-cli',
+      });
+      TestBed.flushEffects();
+      await Promise.resolve();
+
+      expect(discovery.clearCache).toHaveBeenCalled();
+      expect(discovery.fetchCommands).toHaveBeenLastCalledWith({
+        sessionId: 'sess-2',
+        workspaceRoot: '/ws-b',
+        providerId: 'antigravity-cli',
+      });
+    });
+
+    it('re-fetches open matching slash menu on invalidation including in-flight races and ignores other sessions', async () => {
+      setup({ prompts: false });
+      commandScope.set({
+        sessionId: 'sess-1',
+        workspaceRoot: '/ws-a',
+        providerId: 'antigravity-cli',
+      });
+      TestBed.flushEffects();
+
+      // Re-open with a known resolver so TS tracks it cleanly without non-null assertions.
+      let resolveFirst: () => void = () => undefined;
+      discovery.fetchCommands.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      );
+      controller.handleSlashActivated({ query: '', cursorPosition: 1 });
+      expect(discovery.fetchCommands).toHaveBeenCalledTimes(1);
+
+      // Different session invalidation must not re-fetch.
+      invalidationCallbacks.forEach((cb) =>
+        cb({ sessionId: 'sess-other', providerId: 'antigravity-cli' }),
+      );
+      expect(discovery.fetchCommands).toHaveBeenCalledTimes(1);
+
+      // Matching session invalidation while fetch #1 is still in flight triggers fetch #2.
+      discovery.searchCommands.mockReturnValueOnce([command('fresh-cmd')]);
+      discovery.fetchCommands.mockResolvedValueOnce(undefined);
+      invalidationCallbacks.forEach((cb) =>
+        cb({ sessionId: 'sess-1', providerId: 'antigravity-cli' }),
+      );
+      expect(discovery.fetchCommands).toHaveBeenCalledTimes(2);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(controller.filteredSuggestions().map((s) => s.name)).toEqual([
+        'fresh-cmd',
+      ]);
+
+      // Resolving stale fetch #1 must not overwrite fresh suggestions.
+      discovery.searchCommands.mockReturnValueOnce([command('stale-cmd')]);
+      resolveFirst();
+      await Promise.resolve();
+      expect(controller.filteredSuggestions().map((s) => s.name)).toEqual([
+        'fresh-cmd',
+      ]);
+    });
+  });
 });
 
 describe('rankCommandMatches (F4)', () => {
@@ -389,13 +538,23 @@ describe('rankCommandMatches (F4)', () => {
   ];
 
   it('puts the exact name first, so /context + Enter picks context, not compact', () => {
-    expect(rankCommandMatches(list, 'context').map((item) => item.name)).toEqual(['context', 'clear-context', 'compact']);
+    expect(
+      rankCommandMatches(list, 'context').map((item) => item.name),
+    ).toEqual(['context', 'clear-context', 'compact']);
     expect(rankCommandMatches(list, '/context')[0].name).toBe('context');
   });
 
   it('ranks prefix matches before contains, description and fuzzy matches', () => {
-    expect(rankCommandMatches(list, 'co').map((item) => item.name)).toEqual(['compact', 'cost', 'context', 'clear-context']);
-    expect(rankCommandMatches(list, 'cntx').map((item) => item.name)).toEqual(['context', 'clear-context']);
+    expect(rankCommandMatches(list, 'co').map((item) => item.name)).toEqual([
+      'compact',
+      'cost',
+      'context',
+      'clear-context',
+    ]);
+    expect(rankCommandMatches(list, 'cntx').map((item) => item.name)).toEqual([
+      'context',
+      'clear-context',
+    ]);
   });
 
   it('keeps every command for an empty query', () => {

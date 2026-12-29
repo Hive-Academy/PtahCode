@@ -243,6 +243,7 @@ export class AppsSessionService {
       const effort = this.effortState.currentEffort();
       const result = await this.rpc.call('chat:start', {
         prompt,
+        clientMessageId: crypto.randomUUID(),
         tabId: conversation.routingId,
         name: APPS_SESSION_NAME,
         ...(conversation.workspacePath !== null
@@ -279,6 +280,7 @@ export class AppsSessionService {
         }
       }
     } catch (error: unknown) {
+      // degradation-audit: reported — roll back the conversation and expose the start failure.
       if (conversation !== null) {
         this.rollBackFailedStart(
           key,
@@ -342,6 +344,7 @@ export class AppsSessionService {
         );
       }
     } catch (error: unknown) {
+      // degradation-audit: reported — failTurn exposes the failed send to the conversation.
       this.failTurn(
         key,
         conversation.routingId,
@@ -428,6 +431,7 @@ export class AppsSessionService {
       if (!this._slices().has(workspaceKey)) return;
       this.patch(workspaceKey, (slice) => recordAppsFocusKey(slice, key));
     } catch (error: unknown) {
+      // degradation-audit: reported — log focus persistence failure without disrupting the conversation.
       console.warn(
         `${LOG_PREFIX} focus key could not be recorded: ${error instanceof Error ? error.name : 'unknown error'}`,
       );
@@ -518,6 +522,7 @@ export class AppsSessionService {
         return surfaces === slice.surfaces ? slice : { ...slice, surfaces };
       });
     } catch (error: unknown) {
+      // degradation-audit: reported — log overlay update failure and retain the last surface state.
       console.warn(
         `${LOG_PREFIX} overlays not updated: ${failureText(error, 'unknown error')}`,
       );
@@ -626,6 +631,7 @@ export class AppsSessionService {
       this.teardown(readAppsSlice(this._slices(), key));
       this.patch(key, () => createAppsWorkspaceSlice());
     } catch (error: unknown) {
+      // degradation-audit: reported — log discard failure so teardown does not escape a UI event.
       console.warn(
         `${LOG_PREFIX} discard failed: ${failureText(error, 'unknown error')}`,
       );
@@ -637,6 +643,7 @@ export class AppsSessionService {
       this.teardown(readAppsSlice(this._slices(), key));
       this._slices.update((slices) => removeAppsSlice(slices, key));
     } catch (error: unknown) {
+      // degradation-audit: reported — log teardown failure and retain the slice for a later retry.
       console.warn(
         `${LOG_PREFIX} workspace slice not dropped: ${failureText(error, 'unknown error')}`,
       );
@@ -676,6 +683,7 @@ export class AppsSessionService {
         return surfaces === slice.surfaces ? slice : { ...slice, surfaces };
       });
     } catch (error: unknown) {
+      // degradation-audit: reported — log state update failure and retain the previous surface state.
       console.warn(
         `${LOG_PREFIX} ${what} not stored: ${failureText(error, 'unknown error')}`,
       );

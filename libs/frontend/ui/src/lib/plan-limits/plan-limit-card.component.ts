@@ -15,6 +15,7 @@ import {
 import { ChevronDown, Info, LucideAngularModule } from 'lucide-angular';
 import { PtahButtonDirective } from '../button/button.directive';
 import { PtahTooltipDirective } from '../button/tooltip.directive';
+import { PtahStatePanelComponent } from '../foundation/state-panel.component';
 import { NativePopoverComponent } from '../native/popover/native-popover.component';
 import { ProviderMarkComponent } from '../native/provider-mark/provider-mark.component';
 import { PtahDescriptionListComponent } from '../patterns/description-list/description-list.component';
@@ -43,6 +44,7 @@ const DENSE_DETAIL_ITEMS = 8;
     ProviderMarkComponent,
     PtahButtonDirective,
     PtahDescriptionListComponent,
+    PtahStatePanelComponent,
     PtahTooltipDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -178,6 +180,14 @@ const DENSE_DETAIL_ITEMS = 8;
       @if (c.usageOnly || c.pools.length > 0 || c.notice) {
         <div class="plan-limit-body">
           @if (c.usageOnly; as usage) {
+            @if (emptyApiUsage()) {
+              <ptah-state-panel
+                data-testid="plan-limit-usage-empty"
+                state="empty"
+                density="compact"
+                body="No usage recorded yet"
+              />
+            }
             <ptah-plan-limit-usage-rows
               [usage]="usage"
               [cardTitle]="c.title"
@@ -364,16 +374,23 @@ export class PlanLimitCardComponent {
     return total + (pool.readableRows.length ? real : Number(!!pool.unreadable));
   }, 0));
 
+  protected readonly emptyApiUsage = computed(() => {
+    const { primary, usageOnly, pools } = this.vm();
+    return !pools.length && usageOnly?.emptyState === 'no-usage' &&
+      !usageOnly.cells.length && !usageOnly.spendRows?.length && (!primary || primary.muted);
+  });
   private readonly hasRealUsageEvidence = computed(() => {
     const primary = this.vm().primary;
     const usage = this.vm().usageOnly;
     // A muted 'Not priced' can still be today's promoted spend alongside older periods.
-    return primary !== null && (!primary.muted || !!usage?.spendRows?.length || !!usage?.cells.length);
+    return this.emptyApiUsage() ||
+      (primary !== null && (!primary.muted || !!usage?.spendRows?.length || !!usage?.cells.length));
   });
   protected readonly quiet = computed(() => this.rings() && !!this.vm().usageOnly &&
     !this.vm().pools.length && this.hasRealUsageEvidence());
   protected readonly showMetric = computed(() => {
     const card = this.vm();
+    if (this.emptyApiUsage()) return false;
     if (this.railEmpty()) return !!card.primary || !!card.status;
     if (card.pools.length) {
       return !this.dense() && !(this.rings() && card.pools.some(pool => pool.readableRows.length));
@@ -382,9 +399,8 @@ export class PlanLimitCardComponent {
   });
   protected readonly headerStatus = computed(() => {
     // The metric zone shows its own status badge (`statusBadge()` below) once
-    // it renders, so the header must not repeat it: a quiet tile always shows
-    // the metric (`quiet()` implies `hasRealUsageEvidence()`, which makes
-    // `showMetric()` true), and repeating its badge here duplicated both
+    // it renders, so the header must not repeat it. Empty API tiles keep
+    // the badge here instead. Repeating the badge duplicated both
     // `plan-limit-primary` and `plan-limit-status` test ids
     // (code-logic-review.md finding 11).
     if (this.showMetric() || (this.dense() && this.vm().pools.length)) return null;

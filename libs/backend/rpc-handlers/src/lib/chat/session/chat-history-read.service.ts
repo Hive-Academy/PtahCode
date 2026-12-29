@@ -27,30 +27,67 @@ import {
   type SubagentRegistryService,
 } from '@ptah-extension/vscode-core';
 
+import { PiHistoryReadError } from '../provider-session-host/provider-session-history-port';
 import { resolveSessionFolder } from './session-folder';
 
 /** Keep host errors and native text out of both resume and page responses. */
 export function nativeHistoryRpcError(error: unknown): RpcUserError | null {
   let code: string | undefined;
-  if (error instanceof SessionHistoryRouteError) code = error.code;
-  else if (
+  if (error instanceof SessionHistoryRouteError) {
+    if (error.cause instanceof PiHistoryReadError)
+      return new RpcUserError(
+        error.cause.busy
+          ? 'Pi history is busy. Try again.'
+          : 'Pi history is missing, damaged, or belongs to another chat or workspace.',
+        'HISTORY_UNAVAILABLE',
+      );
+    code = error.code;
+  } else if (
     error instanceof Error &&
     error.name === 'ElectronCodexHistoryError' &&
     'code' in error &&
     typeof error.code === 'string'
-  ) code = error.code;
+  )
+    code = error.code;
   if (code === undefined) return null;
 
   const mapped: Record<string, [RpcUserErrorCode, string]> = {
-    nativePortUnavailable: ['HISTORY_UNAVAILABLE', 'Session history is unavailable in this host.'],
-    invalidNativeIdentity: ['HISTORY_UNAVAILABLE', 'Saved session identity is incomplete.'],
-    invalidIdentity: ['HISTORY_UNAVAILABLE', 'Saved session identity is incomplete.'],
-    homeMismatch: ['HISTORY_UNAVAILABLE', 'The saved session belongs to a different home.'],
-    binaryUnavailable: ['HISTORY_UNAVAILABLE', 'The history reader is unavailable.'],
-    pathUnavailable: ['HISTORY_UNAVAILABLE', 'The saved session location is unavailable.'],
-    threadNotFound: ['HISTORY_NOT_FOUND', 'The saved session history could not be found.'],
-    busy: ['HISTORY_BUSY', 'Too many history reads are in progress. Try again.'],
-    timeout: ['HISTORY_TIMEOUT', 'Reading session history timed out. Try again.'],
+    nativePortUnavailable: [
+      'HISTORY_UNAVAILABLE',
+      'Session history is unavailable in this host.',
+    ],
+    invalidNativeIdentity: [
+      'HISTORY_UNAVAILABLE',
+      'Saved session identity is incomplete.',
+    ],
+    invalidIdentity: [
+      'HISTORY_UNAVAILABLE',
+      'Saved session identity is incomplete.',
+    ],
+    homeMismatch: [
+      'HISTORY_UNAVAILABLE',
+      'The saved session belongs to a different home.',
+    ],
+    binaryUnavailable: [
+      'HISTORY_UNAVAILABLE',
+      'The history reader is unavailable.',
+    ],
+    pathUnavailable: [
+      'HISTORY_UNAVAILABLE',
+      'The saved session location is unavailable.',
+    ],
+    threadNotFound: [
+      'HISTORY_NOT_FOUND',
+      'The saved session history could not be found.',
+    ],
+    busy: [
+      'HISTORY_BUSY',
+      'Too many history reads are in progress. Try again.',
+    ],
+    timeout: [
+      'HISTORY_TIMEOUT',
+      'Reading session history timed out. Try again.',
+    ],
     cancelled: ['HISTORY_CANCELLED', 'Reading session history was cancelled.'],
     malformedPage: [
       'HISTORY_MALFORMED',
@@ -74,7 +111,10 @@ export class ChatHistoryReadService {
     @inject(SDK_TOKENS.SDK_SESSION_METADATA_STORE)
     private readonly sessionMetadataStore: Pick<SessionMetadataStore, 'get'>,
     @inject(TOKENS.SUBAGENT_REGISTRY_SERVICE)
-    private readonly subagentRegistry: Pick<SubagentRegistryService, 'getResumableBySession'>,
+    private readonly subagentRegistry: Pick<
+      SubagentRegistryService,
+      'getResumableBySession'
+    >,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
     @inject(PLATFORM_TOKENS.PLATFORM_INFO)
@@ -102,10 +142,15 @@ export class ChatHistoryReadService {
 
   async readForResume(
     sessionId: SessionId,
-    options?: { includeBlockOwners?: boolean; includeCompactedEvents?: boolean },
+    options?: {
+      includeBlockOwners?: boolean;
+      includeCompactedEvents?: boolean;
+    },
   ) {
     const resolvedWorkspacePath = await this.resolveSessionFolder(sessionId);
-    let history: Awaited<ReturnType<SessionHistoryRouter['readSessionHistory']>>;
+    let history: Awaited<
+      ReturnType<SessionHistoryRouter['readSessionHistory']>
+    >;
     try {
       history = await this.historyRouter.readSessionHistory(
         sessionId,

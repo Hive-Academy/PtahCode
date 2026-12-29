@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import { OUTCOME_TASK_KINDS } from '@ptah-extension/shared';
 import { CAPABILITY_MATRIX_CELL_SOURCES } from '@ptah-extension/shared';
+import { SourceRegistrySchema } from '@ptah-extension/shared/schemas';
 
 export const CapabilityMatrixParamsSchema = z.object({}).strict();
 export const RotationPicksSchema = z.array(z.object({
@@ -58,12 +59,25 @@ const profileSchema = z
   })
   .strict();
 
+/** Parse independently so missing or malformed metadata cannot hide the matrix. */
+export const BenchmarkSnapshotSchema = z.object({
+  benchmarkSources: SourceRegistrySchema,
+  unmatchedBySource: z.record(z.string(), z.int().nonnegative()),
+  hasSeedOverride: z.boolean(),
+  staleBeforeMs: z.number().finite(),
+  packagedRows: z.array(
+    z.object({
+      asOf: z.union([z.iso.date(), z.iso.datetime({ offset: true })]),
+      modelId: z.string().min(1),
+      taskKind: z.enum(OUTCOME_TASK_KINDS),
+    }),
+  ),
+});
+
 /** Accepts the view document (`version` ignored) or `{ profiles }`. */
-export const CapabilityMatrixViewSchema = z
-  .object({
-    profiles: z.array(profileSchema),
-  })
-  .passthrough();
+export const CapabilityMatrixViewSchema = z.object({
+  profiles: z.array(profileSchema),
+});
 
 export type ParsedCapabilityMatrixView = z.infer<
   typeof CapabilityMatrixViewSchema

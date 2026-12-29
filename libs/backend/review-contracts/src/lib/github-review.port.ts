@@ -54,7 +54,34 @@ export interface GitHubInlineComment {
   line: number;
   body: string;
 }
+export interface GitHubMentionComment {
+  id: number;
+  body: string;
+  authorLogin: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IGitHubMentionPort {
+  getBotLogin(signal: AbortSignal): Promise<string>;
+  listIssueCommentsSince(
+    repo: RepoIdentity,
+    number: number,
+    since: string,
+    page: number,
+    signal: AbortSignal,
+  ): Promise<GitHubPage<GitHubMentionComment>>;
+  /** A definitive decision only. Unresolved lookups reject with a typed error. */
+  getCollaboratorPermission(
+    repo: RepoIdentity,
+    login: string,
+    signal: AbortSignal,
+  ): Promise<'allowed' | 'denied'>;
+  addEyesReaction(repo: RepoIdentity, commentId: number, signal: AbortSignal): Promise<void>;
+}
+
 export interface IGitHubReviewPort {
+  readonly mentions?: IGitHubMentionPort;
   listOpenPulls(
     repo: RepoIdentity,
     etag?: string,

@@ -14,6 +14,7 @@
  * eagerly by the facade.
  */
 
+import { resolveSdkPermissionMode } from '../../permission/sdk-permission-mode';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
@@ -36,9 +37,9 @@ import type {
 import { recordAbortSafely, type AbortDiagnostic } from './false-cancellation-guard';
 import { isRootBusy } from './root-quiet';
 import {
-  PERMISSION_MODE_MAP,
   LEVEL_FROM_SDK_MODE,
 } from './permission-mode-map';
+import { narrowerChildLevel } from '../../permission/child-limit-record';
 import type { SessionEndCallbackRegistry } from '../session-end-callback-registry';
 import type { SessionEndCause, SessionEndPayload } from '../session-end-callback-registry';
 import type { SdkAdapterEvents } from '../sdk-adapter-events.service';
@@ -72,11 +73,19 @@ function authWorkspaceOf(rec: SessionRecord): string | undefined {
   return rec.config.workspaceId?.trim() || rec.config.projectPath;
 }
 
+/** The shared port, and the option the end of a handed-over tab needs. */
+type SessionPermissionHandler = ISdkPermissionHandler & {
+  cleanupPendingPermissions(
+    sessionId?: string,
+    options?: { readonly keepPlanMode?: boolean },
+  ): void;
+};
+
 export class SessionControl {
   constructor(
     private readonly logger: Logger,
     private readonly registry: SessionRegistry,
-    private readonly permissionHandler: ISdkPermissionHandler,
+    private readonly permissionHandler: SessionPermissionHandler,
     private readonly subagentRegistry: SubagentRegistryService,
     private readonly modelResolver: IModelResolver,
     private readonly sessionEndRegistry: SessionEndCallbackRegistry,
@@ -92,6 +101,12 @@ export class SessionControl {
       ((sessionId: SessionId, preserveStopCause?: boolean) => void) | null = null,
     private readonly revokeMcpSubject: ((tabId: string) => void) | null = null,
     private readonly adapterEvents: SdkAdapterEvents | null = null,
+    /**
+     * True when the session is a limited child (or a lane of one) in the
+     * unattended policy registry. Such a session never runs in `acceptEdits`.
+     */
+    private readonly isLimitedSession:
+      ((tabId: string, sessionId: string) => boolean) | null = null,
   ) {}
 
   /**
@@ -464,7 +479,13 @@ export class SessionControl {
     };
 
     try {
-      this.permissionHandler.cleanupPendingPermissions(rec.tabId);
+      if (rec.tabHandedOver && rec.realSessionId) {
+        this.permissionHandler.cleanupPendingPermissions(rec.realSessionId, {
+          keepPlanMode: true,
+        });
+      } else {
+        this.permissionHandler.cleanupPendingPermissions(rec.tabId);
+      }
       this.subagentRegistry.beginSessionTeardown(registrySessionId);
       try {
         this.subagentRegistry.markAllInterrupted(registrySessionId);
@@ -792,10 +813,14 @@ export class SessionControl {
     this.logger.info(
       `[SessionLifecycle] Setting permission level for ${sessionId}: ${level}`,
     );
-    const sdkMode = PERMISSION_MODE_MAP[level] || level;
+    const sdkMode = resolveSdkPermissionMode(level, {
+      limited: this.isLimitedSession?.(session.tabId, sessionId as string) ?? false,
+    });
     // Update the per-session level the canUseTool callback reads (normalized
     // to the frontend naming) so a live toggle re-gates THIS session only.
-    session.permissionLevel = LEVEL_FROM_SDK_MODE[level] ?? 'ask';
+    const previous = session.permissionLevel;
+    const applied = LEVEL_FROM_SDK_MODE[level] ?? 'ask';
+    session.permissionLevel = applied;
 
     try {
       await session.query.setPermissionMode(sdkMode);
@@ -803,6 +828,10 @@ export class SessionControl {
         `[SessionLifecycle] Permission level set for ${sessionId}`,
       );
     } catch (error) {
+      // A failed raise must not leave the wider level on the record. A failed
+      // lower keeps the stricter one, and a newer change keeps its own.
+      if (session.permissionLevel === applied)
+        session.permissionLevel = narrowerChildLevel(previous, applied) ?? 'ask';
       this.logger.error(
         `[SessionLifecycle] Failed to set permission for ${sessionId}`,
         error instanceof Error ? error : new Error(String(error)),

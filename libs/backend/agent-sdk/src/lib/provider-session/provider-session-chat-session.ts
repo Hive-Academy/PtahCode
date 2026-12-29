@@ -60,9 +60,15 @@ export function createProviderSessionChatSession(
     projector: createSessionProjector(id),
     abort: new AbortController(),
     ...(title ? { title } : {}),
+    ...(config.questionCards ? { questionCards: config.questionCards } : {}),
     nativeSessionId: prepared.resume?.nativeSessionId ?? '',
     contextId: '',
-    settings: permission ? { permission } : {},
+    settings: {
+      ...(permission ? { permission } : {}),
+      ...(prepared.seed.profile === 'pi' && config.effort
+        ? { effort: config.effort }
+        : {}),
+    },
     ...(!permission && prepared.permission
       ? { inheritedPermission: prepared.permission }
       : {}),
@@ -99,6 +105,12 @@ export function providerSessionBinding(
       },
     },
     thread: {
+      ...(seed.profile === 'pi' &&
+      !session.prepared.open?.workspaceAlias &&
+      session.prepared.open?.piCwd &&
+      session.prepared.open.piCwd !== seed.workspacePath
+        ? { piCwd: session.prepared.open.piCwd }
+        : {}),
       nativeSessionId: live.nativeSessionId,
       processGeneration: live.processGeneration,
     },

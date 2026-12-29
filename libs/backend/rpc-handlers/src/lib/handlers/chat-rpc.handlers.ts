@@ -44,9 +44,11 @@ import {
   type ISessionAttachmentGuard,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
+import { currentRpcSource } from '../remote-access';
 import {
   ModelNotAvailableError,
   SDK_TOKENS,
+  SlashCommandInterceptor,
   type SdkPermissionHandler,
 } from '@ptah-extension/agent-sdk';
 import {
@@ -72,6 +74,8 @@ import type {
   ChatAgentSessionsResult,
   ChatCancelQueuedStartParams,
   ChatCancelQueuedStartResult,
+  ChatDismissFailedStartParams,
+  ChatDismissFailedStartResult,
   ChatResumeParams,
   ChatResumeResult,
   ChatHistoryPageParams,
@@ -160,6 +164,7 @@ export class ChatRpcHandlers {
     'chat:running-agents',
     'chat:agent-sessions',
     'chat:cancel-queued-start',
+    'chat:dismiss-failed-start',
     'agent:backgroundList',
     'chat:carry-over-check',
     'chat:carry-over',
@@ -309,6 +314,32 @@ export class ChatRpcHandlers {
     );
   }
 
+  private assertSpaceTurn(params: ChatStartParams | ChatContinueParams): void {
+    if (params.spaceTurn === undefined) return;
+    if (currentRpcSource().kind !== 'desktop') {
+      throw new RpcUserError(
+        'Space chat is available in the desktop app only.',
+        'REMOTE_FORBIDDEN',
+      );
+    }
+    if (
+      params.surfaceMode !== true ||
+      params.mcpToolProfile !== 'apps' ||
+      ('ptahCliId' in params && params.ptahCliId)
+    ) {
+      throw new RpcUserError('Invalid Space chat request.', 'INVALID_PARAMS');
+    }
+    if (
+      params.prompt &&
+      SlashCommandInterceptor.isSlashCommand(params.prompt)
+    ) {
+      throw new RpcUserError(
+        'Slash commands are unavailable in Space chat.',
+        'INVALID_PARAMS',
+      );
+    }
+  }
+
   /** Register all chat RPC methods. */
   register(): void {
     this.wire<ChatStartParams, ChatStartResult>(
@@ -316,6 +347,7 @@ export class ChatRpcHandlers {
       'registerChatStart',
       (params) => {
         ChatStartParamsSchema.parse(params);
+        this.assertSpaceTurn(params);
         return this.session.startSession(params);
       },
     );
@@ -324,6 +356,7 @@ export class ChatRpcHandlers {
       'registerChatContinue',
       (params) => {
         ChatContinueParamsSchema.parse(params);
+        this.assertSpaceTurn(params);
         return this.session.continueSession(params);
       },
     );
@@ -480,6 +513,26 @@ export class ChatRpcHandlers {
           ?? { kind: 'unavailable' };
       },
     );
+    this.wire<ChatDismissFailedStartParams, ChatDismissFailedStartResult>(
+      'chat:dismiss-failed-start',
+      'registerDismissFailedStart',
+      async (params) => {
+        if (!params || typeof params !== 'object' || Array.isArray(params) ||
+            !isWorkspacePath(params.workspaceRoot) || typeof params.childSessionId !== 'string' ||
+            !SessionId.safeParse(params.childSessionId)) {
+          throw new RpcUserError('Invalid failed start dismissal request', 'INVALID_PARAMS');
+        }
+        const activeRoot = this.workspace?.getWorkspaceRoot();
+        const { workspaceRoot, childSessionId } = params;
+        if (!activeRoot || !this.isOpenWorkspacePath(workspaceRoot) ||
+            !isPathWithinRoots(workspaceRoot, [activeRoot]) ||
+            !isPathWithinRoots(activeRoot, [workspaceRoot])) {
+          return { kind: 'unavailable' };
+        }
+        return this.sessionSpawner?.dismissFailedStart?.(workspaceRoot, childSessionId)
+          ?? { kind: 'unavailable' };
+      },
+    );
     this.unsubscribeStartup ??= this.webviewManager
       ? this.sessionSpawner?.onStartupChanged?.((update) => this.publishStartupUpdate(update))
       : undefined;
@@ -535,6 +588,7 @@ export class ChatRpcHandlers {
         'chat:running-agents',
         'chat:agent-sessions',
         'chat:cancel-queued-start',
+        'chat:dismiss-failed-start',
         'agent:backgroundList',
         'agent:backgroundStop',
         'chat:carry-over-check',

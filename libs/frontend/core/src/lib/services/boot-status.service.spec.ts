@@ -156,14 +156,24 @@ describe('BootStatusService', () => {
 
     it('does not let a replayed stale push rewind a newer pulled snapshot', async () => {
       const rpc: RpcStub = {
-        call: jest.fn().mockResolvedValue(
-          new RpcResult(true, { readiness: 'ready', phase: 'settled', startedAt: 10 }),
-        ),
+        call: jest
+          .fn()
+          .mockResolvedValue(
+            new RpcResult(true, {
+              readiness: 'ready',
+              phase: 'settled',
+              startedAt: 10,
+            }),
+          ),
       };
       const { service } = configure({ isElectron: true, rpc });
       await flushMicrotasks();
 
-      replay(service, { readiness: 'warming', phase: 'database', startedAt: 10 });
+      replay(service, {
+        readiness: 'warming',
+        phase: 'database',
+        startedAt: 10,
+      });
 
       expect(service.readiness()).toBe('ready');
       expect(service.isBooting()).toBe(false);
@@ -175,7 +185,11 @@ describe('BootStatusService', () => {
         rpc: { call: jest.fn().mockReturnValue(new Promise(() => undefined)) },
       });
 
-      replay(service, { readiness: 'warming', phase: 'database', startedAt: 10 });
+      replay(service, {
+        readiness: 'warming',
+        phase: 'database',
+        startedAt: 10,
+      });
 
       expect(service.isBooting()).toBe(true);
       expect(service.phase()).toBe('database');
@@ -183,9 +197,15 @@ describe('BootStatusService', () => {
 
     it('still lets a live push move the state backwards', async () => {
       const rpc: RpcStub = {
-        call: jest.fn().mockResolvedValue(
-          new RpcResult(true, { readiness: 'ready', phase: 'settled', startedAt: 10 }),
-        ),
+        call: jest
+          .fn()
+          .mockResolvedValue(
+            new RpcResult(true, {
+              readiness: 'ready',
+              phase: 'settled',
+              startedAt: 10,
+            }),
+          ),
       };
       const { service } = configure({ isElectron: true, rpc });
       await flushMicrotasks();
@@ -284,6 +304,7 @@ describe('BootStatusService', () => {
     expect(service.handledMessageTypes).toEqual([
       'boot:readinessChanged',
       'boot:progress',
+      'remote:reconnected',
     ]);
   });
 
@@ -388,7 +409,11 @@ describe('BootStatusService', () => {
           }),
       )
       .mockResolvedValue(
-        new RpcResult(true, { readiness: 'ready', phase: 'settled', startedAt: 1 }),
+        new RpcResult(true, {
+          readiness: 'ready',
+          phase: 'settled',
+          startedAt: 1,
+        }),
       );
     configure({ isElectron: true, rpc: { call } });
 
@@ -756,9 +781,10 @@ describe('BootStatusService', () => {
         startedAt: 1,
         steps: [step('agents', 'active')],
       });
-      const timeout = () => new Promise((_resolve, reject) => {
-        setTimeout(() => reject(new Error('RPC timeout')), 15_000);
-      });
+      const timeout = () =>
+        new Promise((_resolve, reject) => {
+          setTimeout(() => reject(new Error('RPC timeout')), 15_000);
+        });
       const call = jest.fn().mockResolvedValue(active);
       const { service } = configure({ isElectron: true, rpc: { call } });
       await jest.advanceTimersByTimeAsync(56_000);
@@ -771,9 +797,14 @@ describe('BootStatusService', () => {
 
       await jest.advanceTimersByTimeAsync(1_000);
       expect(call).toHaveBeenCalledTimes(beforeDeadline + 1);
-      expect(call).toHaveBeenLastCalledWith('boot:getReadiness', {}, { timeout: 15_000 });
-      expect(service.hostSteps()?.find(({ stepId }) => stepId === 'agents')?.state)
-        .toBe('active');
+      expect(call).toHaveBeenLastCalledWith(
+        'boot:getReadiness',
+        {},
+        { timeout: 15_000 },
+      );
+      expect(
+        service.hostSteps()?.find(({ stepId }) => stepId === 'agents')?.state,
+      ).toBe('active');
 
       await jest.advanceTimersByTimeAsync(30_000);
       expect(call).toHaveBeenCalledTimes(beforeDeadline + 1);
@@ -781,19 +812,24 @@ describe('BootStatusService', () => {
 
     it('retries a pull that times out between the deadline and the next tick', async () => {
       jest.useFakeTimers();
-      const call = jest.fn().mockResolvedValue(new RpcResult(true, {
-        readiness: 'warming',
-        phase: 'database',
-        startedAt: 1,
-        steps: [step('agents', 'active')],
-      }));
+      const call = jest.fn().mockResolvedValue(
+        new RpcResult(true, {
+          readiness: 'warming',
+          phase: 'database',
+          startedAt: 1,
+          steps: [step('agents', 'active')],
+        }),
+      );
       const { service } = configure({ isElectron: true, rpc: { call } });
       await jest.advanceTimersByTimeAsync(500);
       push(service, { readiness: 'ready', phase: 'settled', startedAt: 1 });
       await jest.advanceTimersByTimeAsync(44_500);
-      call.mockImplementationOnce(() => new Promise((_resolve, reject) => {
-        setTimeout(() => reject(new Error('RPC timeout')), 15_000);
-      }));
+      call.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            setTimeout(() => reject(new Error('RPC timeout')), 15_000);
+          }),
+      );
 
       // The pull at 46s times out at 61s, between the 60.5s deadline and the 62s tick.
       await jest.advanceTimersByTimeAsync(16_000);
@@ -805,9 +841,15 @@ describe('BootStatusService', () => {
 
     it('does not re-pull after ready when no host step is known', async () => {
       jest.useFakeTimers();
-      const call = jest.fn().mockResolvedValue(
-        new RpcResult(true, { readiness: 'ready', phase: 'settled', startedAt: 1 }),
-      );
+      const call = jest
+        .fn()
+        .mockResolvedValue(
+          new RpcResult(true, {
+            readiness: 'ready',
+            phase: 'settled',
+            startedAt: 1,
+          }),
+        );
       configure({ isElectron: true, rpc: { call } });
       await flushMicrotasks();
 
@@ -833,6 +875,35 @@ describe('BootStatusService', () => {
       await flushMicrotasks();
 
       expect(service.hostSteps()).toBeNull();
+    });
+
+    it('re-pulls boot:getReadiness on REMOTE_RECONNECTED while still booting or unsettled, and skips when settled', async () => {
+      const call = jest
+        .fn()
+        .mockResolvedValueOnce(
+          new RpcResult(false, undefined, 'Remote connection lost'),
+        )
+        .mockResolvedValueOnce(
+          new RpcResult(true, {
+            readiness: 'ready',
+            phase: 'settled',
+            startedAt: 1,
+          }),
+        );
+      const { service } = configure({ isElectron: true, rpc: { call } });
+      await flushMicrotasks();
+      expect(call).toHaveBeenCalledTimes(1);
+
+      // Initial pull failed (no snapshot yet): reconnect must re-pull.
+      service.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      await flushMicrotasks();
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(service.isBooting()).toBe(false);
+
+      // Once settled with no unsettled steps, another reconnect does not re-pull.
+      service.handleMessage({ type: MESSAGE_TYPES.REMOTE_RECONNECTED });
+      await flushMicrotasks();
+      expect(call).toHaveBeenCalledTimes(2);
     });
   });
 });

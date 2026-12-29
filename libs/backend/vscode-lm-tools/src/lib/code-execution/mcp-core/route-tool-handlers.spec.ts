@@ -6,6 +6,7 @@ import {
   DecisionBriefSchema,
   DecisionGuard,
   RouteDecideArgsSchema,
+  ROUTE_DEADLINE_MS,
   RouteDecideService,
   RouteDecideWireSchema,
   toPreflightWire,
@@ -354,7 +355,7 @@ describe('handleRouteToolCall', () => {
     expect(api.decide.mock.calls[0]?.[0]).toMatchObject({ detail: 'trace' });
   });
 
-  it('forwards the eight-second gate deadline', async () => {
+  it('forwards the gate deadline', async () => {
     const api = route(jest.fn().mockResolvedValue(BRIEF));
     const started = performance.now();
     await handleRouteToolCall({
@@ -363,8 +364,8 @@ describe('handleRouteToolCall', () => {
     expect(api.decide).toHaveBeenCalledWith(expect.anything(), {
       sessionKey: 'gate-session', deadlineAtMs: expect.any(Number),
     });
-    expect(api.decide.mock.calls[0]?.[1].deadlineAtMs).toBeGreaterThanOrEqual(started + 8000);
-    expect(api.decide.mock.calls[0]?.[1].deadlineAtMs).toBeLessThanOrEqual(performance.now() + 8000);
+    expect(api.decide.mock.calls[0]?.[1].deadlineAtMs).toBeGreaterThanOrEqual(started + ROUTE_DEADLINE_MS['gate-0.1']);
+    expect(api.decide.mock.calls[0]?.[1].deadlineAtMs).toBeLessThanOrEqual(performance.now() + ROUTE_DEADLINE_MS['gate-0.1']);
   });
 
   describe('token-dense results (P6 re-review N-1)', () => {

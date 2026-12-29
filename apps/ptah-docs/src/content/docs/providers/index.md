@@ -17,19 +17,20 @@ Ptah works with many AI providers. You connect the services that you want to use
 
 ## Supported providers
 
-| Provider                              | How you connect                          |
-| ------------------------------------- | ---------------------------------------- |
-| [Claude](/providers/claude/)          | Claude Code sign-in, or an API key       |
-| [OpenAI Codex](/providers/codex/)     | Sign-in with a ChatGPT plan              |
-| [GitHub Copilot](/providers/copilot/) | Copilot CLI sign-in                       |
-| Kimi Code                            | Kimi Code CLI sign-in                      |
-| [Z.AI (GLM)](/providers/z-ai/)        | API key                                  |
-| [OpenRouter](/providers/openrouter/)  | API key                                  |
-| [Requesty](/providers/requesty/)      | API key                                  |
-| [Sakana (Fugu)](/providers/sakana/)   | API key                                  |
-| [Ollama](/providers/ollama/)          | Local server; Ollama Cloud with a key    |
-| [LM Studio](/providers/lm-studio/)    | Local server, no key                     |
-| OpenCode Zen, OpenCode Go             | API key                                  |
+| Provider                              | How you connect                       |
+| ------------------------------------- | ------------------------------------- |
+| [Claude](/providers/claude/)          | Claude Code sign-in, or an API key    |
+| [OpenAI Codex](/providers/codex/)     | Sign-in with a ChatGPT plan           |
+| [GitHub Copilot](/providers/copilot/) | Copilot CLI sign-in                   |
+| Kimi Code                             | Kimi Code CLI sign-in                 |
+| [Z.AI (GLM)](/providers/z-ai/)        | API key                               |
+| [OpenRouter](/providers/openrouter/)  | API key                               |
+| [Requesty](/providers/requesty/)      | API key                               |
+| [Sakana (Fugu)](/providers/sakana/)   | API key                               |
+| [Ollama](/providers/ollama/)          | Local server; Ollama Cloud with a key |
+| [LM Studio](/providers/lm-studio/)    | Local server, no key                  |
+| [Unsloth](/providers/unsloth/)        | Local server, API key                 |
+| OpenCode Zen, OpenCode Go             | API key                               |
 
 ### Custom endpoint
 
@@ -57,12 +58,12 @@ In the desktop app, Setup, Memory curator, and Enhancement can use OpenAI Codex,
 
 Provider support for the Decision model, skill-synthesis lanes, scheduled jobs, harness actions, and commit messages is unchanged.
 
-| Background role or step | Claude and existing providers | OpenAI Codex | Kimi and Antigravity | GitHub Copilot | Grok and OpenCode CLI |
-| --- | --- | --- | --- | --- | --- |
-| Setup steps that use tools | Default tools | Workspace tools | CLI tools | CLI tools (unverified) | Unavailable |
-| Setup steps that run without tools on Claude | No tools | No tools | Read-only CLI tools | Read-only CLI tools (unverified) | Unavailable |
-| Memory curator | Default tools | Workspace tools | CLI tools | CLI tools (unverified) | Unavailable |
-| Enhancement | No tools | No tools | Read-only CLI tools | Read-only CLI tools (unverified) | Unavailable |
+| Background role or step                      | Claude and existing providers | OpenAI Codex    | Kimi and Antigravity | GitHub Copilot                   | Grok and OpenCode CLI |
+| -------------------------------------------- | ----------------------------- | --------------- | -------------------- | -------------------------------- | --------------------- |
+| Setup steps that use tools                   | Default tools                 | Workspace tools | CLI tools            | CLI tools (unverified)           | Unavailable           |
+| Setup steps that run without tools on Claude | No tools                      | No tools        | Read-only CLI tools  | Read-only CLI tools (unverified) | Unavailable           |
+| Memory curator                               | Default tools                 | Workspace tools | CLI tools            | CLI tools (unverified)           | Unavailable           |
+| Enhancement                                  | No tools                      | No tools        | Read-only CLI tools  | Read-only CLI tools (unverified) | Unavailable           |
 
 Codex, Kimi, Antigravity, and Copilot background jobs that use tools run unattended in automatic mode, and Ptah approves the permission requests it receives. Steps that run without tools, including Enhancement, run in a mode that asks first, and Ptah refuses every request. If Ptah cannot confirm the mode in a CLI session, the job stops before Ptah sends a prompt. GitHub Copilot is enabled without a verification run and may fail at runtime. Claude keeps its existing behavior and default tools.
 

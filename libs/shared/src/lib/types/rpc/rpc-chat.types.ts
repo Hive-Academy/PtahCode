@@ -1,3 +1,4 @@
+import type { SpaceTurnContext } from './rpc-space.types';
 /**
  * Chat RPC Type Definitions
  *
@@ -11,6 +12,7 @@ import type {
   EffortLevel,
   McpToolProfile,
   ChatSessionRole,
+  ChatQuestionCards,
 } from '../ai-provider.types';
 import type { FlatStreamEventUnion } from '../execution';
 import type { AskUserQuestionRequest } from '../permission.types';
@@ -40,6 +42,13 @@ import type {
  * once it passes (D72, D73). Each step also keeps its own per-step deadline.
  */
 export const NAMED_ACCOUNT_ADMISSION_BUDGET_MS = 90_000;
+
+/**
+ * Format of the client id of a prompt bubble on `chat:start` and
+ * `chat:continue`. The desktop composer mints `msg_<ts>_<rand>`; other clients
+ * send a UUID. The host schema and the composer spec both use this pattern.
+ */
+export const CLIENT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
  * How long the renderer keeps waiting after the host deadline: the IPC round
@@ -79,7 +88,15 @@ export interface InlineImageAttachment {
   mediaType: string;
 }
 
-export interface ChatStartParams {
+export interface ChatPromptProvenance {
+  /** Generated actions leave the session's last authored submission unchanged. */
+  readonly origin?: 'generated';
+  /** User input before formatting. Empty when the authored fragment is unavailable. */
+  readonly authoredText?: string;
+}
+
+export interface ChatStartParams extends ChatPromptProvenance {
+  readonly spaceTurn?: SpaceTurnContext;
   /** Initial prompt to send (optional) */
   prompt?: string;
   /**
@@ -95,6 +112,12 @@ export interface ChatStartParams {
   /** Ptah CLI agent instance ID (routes to Ptah CLI agent adapter) */
   ptahCliId?: string;
   /**
+   * Opaque client id of the start's first prompt
+   * (`CLIENT_MESSAGE_ID_PATTERN`). When present, the turn that consumes it reports the id as `consumedClientMessageId` on its terminal
+   * `turn_state`. Absent keeps today's behaviour.
+   */
+  readonly clientMessageId?: string;
+  /**
    * When `true`, this session drives an in-surface workflow (setup wizard /
    * harness builder) rather than the standard chat surface. Threaded through
    * streaming payloads so the consuming surface can route events to its own UI.
@@ -104,6 +127,12 @@ export interface ChatStartParams {
   mcpToolProfile?: McpToolProfile;
   /** Session role. Absent means an ordinary chat session. */
   sessionRole?: ChatSessionRole;
+  /**
+   * `page`: the project page shows this session's questions, so the host
+   * removes the `AskUserQuestion` tool. `cards`: keep the question cards, even
+   * if the session stored `page`. Absent uses the stored mode, else the cards.
+   */
+  questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /** Additional options */
@@ -175,9 +204,19 @@ export interface ChatStartResult {
    * tools, so the role is prompt-only and the UI must show a warning.
    */
   sessionRoleEnforced?: boolean;
+  /** The request finished without starting a turn (for example `/clear`). */
+  settled?: boolean;
+  /**
+   * `success: false` only: the turn was refused before the SDK session ever
+   * started, so no attachment this call carried was used. Read by the remote
+   * gateway (`dispatchOutcome`) to return claimed files/images to pending
+   * instead of the normal post-dispatch release (P2 round 7).
+   */
+  attachmentsNeverAdmitted?: true;
 }
 
-export interface ChatContinueParams {
+export interface ChatContinueParams extends ChatPromptProvenance {
+  readonly spaceTurn?: SpaceTurnContext;
   /** Opaque client id of the prompt bubble. */
   readonly clientMessageId?: string;
   /** Per-tab persona for an inactive SDK resume; ignored by an active turn. */
@@ -221,6 +260,8 @@ export interface ChatContinueParams {
    * that differs from the role of the live session restarts it (Hands-on).
    */
   sessionRole?: ChatSessionRole;
+  /** Same contract as `ChatStartParams.questionCards`; re-sent each turn so a resumed session keeps it. */
+  questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /** Account route for this turn; same contract as `ChatStartParams.accountSelection`. */
@@ -253,6 +294,11 @@ export interface ChatContinueResult {
   sessionId?: SessionId;
   /** The request finished before this RPC replied; do not re-arm the renderer. */
   settled?: boolean;
+  /**
+   * A retry of an already accepted follow-up: this call dispatched nothing,
+   * and the original admission keeps its own lifecycle.
+   */
+  readonly deduplicated?: true;
   error?: string;
   /** Structured error code for recoverable failures (e.g. 'AUTH_REQUIRED'). */
   errorCode?: RpcUserErrorCode;
@@ -275,6 +321,8 @@ export interface ChatContinueResult {
    * idle send. Absent otherwise.
    */
   readonly sessionRolePending?: boolean;
+  /** Same contract as `ChatStartResult.attachmentsNeverAdmitted`. */
+  attachmentsNeverAdmitted?: true;
 }
 
 /** Parameters for chat:queued-list RPC method (TASK_2026_884). */
@@ -359,6 +407,10 @@ export interface ChatAbortParams {
   sessionId: SessionId;
   /** Caller of the abort. A missing source records `internal-abort`. */
   source?: ChatAbortSource;
+  /** Closing or resetting tab, which may differ from the stream owner. */
+  tabId?: string;
+  /** Whether another renderer view still shows this session. */
+  stillDisplayed?: boolean;
 }
 
 /** Response from chat:abort RPC method */
@@ -455,6 +507,18 @@ export type ChatCancelQueuedStartResult =
   | { readonly kind: 'already-advanced' }
   | { readonly kind: 'unavailable' };
 
+/** Remove a failed child session start from the startup list. */
+export interface ChatDismissFailedStartParams {
+  workspaceRoot: string;
+  childSessionId: string;
+}
+
+export type ChatDismissFailedStartResult =
+  | { readonly kind: 'dismissed' }
+  /** The start is not failed, or a completion or succession still needs it. */
+  | { readonly kind: 'not-dismissable' }
+  | { readonly kind: 'unavailable' };
+
 /** Parameters for chat:pending-questions RPC method */
 export interface ChatPendingQuestionsParams {
   /** Session whose still-unanswered AskUserQuestion requests to list */
@@ -501,6 +565,8 @@ export interface ChatResumeParams {
   activate?: boolean;
   /** Session role for an activating resume; same contract as `ChatContinueParams.sessionRole`. Applies only with activate: true. */
   sessionRole?: ChatSessionRole;
+  /** Same contract as `ChatStartParams.questionCards`. Applies only with activate: true. */
+  questionCards?: ChatQuestionCards;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /**
@@ -651,9 +717,18 @@ export interface ChatHistoryPageResult {
 export interface ChatCarryOverCheckParams {
   sessionId: SessionId;
   workspacePath: string;
+  /**
+   * Checks only that the old chat can be carried over, before the workspace
+   * provider changes: no comparison with the active provider and no check of a
+   * new session. `chat:carry-over` always runs the full check.
+   */
+  sourceOnly?: true;
 }
 
-/** Response from chat:carry-over-check RPC method. */
+/**
+ * Response from chat:carry-over-check RPC method. The provider is the one the
+ * new chat runs with, or with `sourceOnly` the old chat's own.
+ */
 export type ChatCarryOverCheckResult =
   | { eligible: true; providerId: string; providerName: string }
   | { eligible: false };
@@ -672,7 +747,20 @@ export interface ChatCarryOverParams {
    * Optional: a launch without it keeps the untagged resolution.
    */
   requestId?: string;
+  /**
+   * The prose the tab shows, oldest first. The host uses it when its own read
+   * of the old session fails or times out, and to add the turns a provider
+   * session's read misses. Bounded by {@link CARRY_OVER_VISIBLE_TURNS_LIMITS}.
+   */
+  visibleTurns?: readonly { role: 'user' | 'assistant'; text: string }[];
 }
+
+/** The bounds of `visibleTurns`; the host refuses a launch past any of them. */
+export const CARRY_OVER_VISIBLE_TURNS_LIMITS = {
+  maxTurns: 400,
+  maxCharsPerTurn: 200_000,
+  maxTotalChars: 2_000_000,
+} as const;
 
 /**
  * How long a launch the host accepted keeps its tab while it waits for the
@@ -709,7 +797,13 @@ export type ChatCarryOverFailureReason =
 
 /** Response from chat:carry-over RPC method. */
 export type ChatCarryOverResult =
-  | { success: true; providerId: string; providerName: string }
+  | {
+      success: true;
+      providerId: string;
+      providerName: string;
+      /** False when neither the saved copy nor the prompt holds the whole old chat. */
+      historyComplete: boolean;
+    }
   | {
       success: false;
       reason: ChatCarryOverFailureReason;

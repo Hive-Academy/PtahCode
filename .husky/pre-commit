@@ -18,6 +18,15 @@ echo "🔍 Running pre-commit checks..."
 # commits the edit too. Verify `git diff -- <paths>` is empty first.
 npx lint-staged --concurrent false
 
+# Avoid starting Node unless the index contains spec changes.
+if git diff --cached --quiet -- .ptah/specs/; then
+  :
+elif [ "$?" -eq 1 ]; then
+  node scripts/check-staged-task-carriers.mjs || exit 1
+else
+  echo "Warning: cannot inspect staged specs. CI will check task.md files." >&2
+fi
+
 # Check if orchestration skill files were changed
 SKILL_FILES_CHANGED=$(git diff --cached --name-only | grep -E "^(\.claude/skills/|plugins/ptah-core/skills/orchestration/)" || true)
 

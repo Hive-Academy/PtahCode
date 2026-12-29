@@ -50,10 +50,10 @@ Record facts you checked, not intentions. Leave out what the next session can re
 ## 3. Hand off
 
 Compose the continuation prompt. It must stand on its own: the goal in one or two sentences,
-the ABSOLUTE path of HANDOFF.md, this session's ID as `predecessorSessionId`, an instruction
-to read that file first and continue from Next steps,
-the repository rules that matter, and a note that it can run `/session-handoff` itself when its
-own budget runs low.
+the ABSOLUTE path of HANDOFF.md, an instruction to read that file first and continue from Next
+steps, the repository rules that matter, and a note that it can run `/session-handoff` itself
+when its own budget runs low. Do not add `predecessorSessionId` yourself: the host appends it,
+with `handoffPath`, to the successor's first prompt.
 
 Call `ptah_session_handoff` exactly once with `handoffPath` (absolute path of HANDOFF.md),
 `prompt` (the continuation prompt) and optionally a short `label`.
@@ -76,12 +76,13 @@ Do no further work here.
 Read the exact HANDOFF.md path supplied in the continuation prompt, and no other handoff file.
 Take over the adopted work and continue from its Next steps. A successor child session does not
 call `ptah_session_handoff_ack`: the host retires its predecessor. The successor of a top-level
-session calls `ptah_session_handoff_ack`
-once with the predecessorSessionId and handoffPath supplied by the handoff. If it returns
-`retryable-failure`, retry at most twice more, a few seconds apart. After the last failure,
-tell the user the old session stays open and they can close it by hand. If it returns `refused`,
-do not retry; tell the user its reason. If the tool is absent (CLI host or older build), skip the
-acknowledgement and tell the user the old session stays open and can be closed by hand.
+session finds a `<system-reminder>` block in its own first prompt, written by the host and never
+shown to the user, naming `predecessorSessionId` and `handoffPath`. Call
+`ptah_session_handoff_ack` once with those exact values. If it returns `retryable-failure`, retry
+at most twice more, a few seconds apart. After the last failure, tell the user the old session
+stays open and they can close it by hand. If it returns `refused`, do not retry; tell the user its
+reason. If the tool is absent (CLI host or older build), skip the acknowledgement and tell the
+user the old session stays open and can be closed by hand.
 
 ## Fallback
 

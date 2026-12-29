@@ -1,3 +1,16 @@
+---
+id: setup-wizard-compact-cards
+status: done
+type: FEATURE
+title: "Compact provider cards with vendor logos on the Get ready step"
+depends_on: [claude-cli-auth-scope]
+created: "2026-12-11T21:20:36+02:00"
+updated: "2026-12-11T21:29:32+02:00"
+description: "Show compact provider cards with vendor logos and expand details on click."
+---
+
+<!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
+
 # Task: Compact provider cards with vendor logos on the Get ready step
 
 **Status:** in_review  

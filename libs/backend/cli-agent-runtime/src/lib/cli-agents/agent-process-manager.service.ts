@@ -14,6 +14,7 @@ import type { ExternalCompletionRecorder } from './external-delivery';
 import { SpawnStepTiming } from './spawn-step-timing';
 import {
   laneMcpTokenCapability,
+  limitedChildLaneRefusal,
   laneMcpUsesSdkAssembly,
 } from './lane-mcp-token-rule';
 import { worktreeMainRoot } from './git-main-checkout-root';
@@ -116,8 +117,12 @@ import {
   blockedLaneCommandReason,
   isRawCommandDelivery,
 } from './cli-adapters/lane-command-filter';
-import { LaneTurnInputRefusal, LaneTurnSettingRefusal } from './cli-adapters/cli-adapter.interface';
+import {
+  LaneTurnInputRefusal,
+  LaneTurnSettingRefusal,
+} from './cli-adapters/cli-adapter.interface';
 import type {
+  CliAdapter,
   CliCommandOptions,
   SdkHandle,
   LaneToolGate,
@@ -137,14 +142,24 @@ import {
   capStreamEvents,
 } from './agent-process-manager-helpers';
 import { LaneInstructionFileStore } from './lane-instruction-file-store';
+import {
+  PTAH_CLI_PERMISSION_CAPABILITIES,
+  resolveCliLaneDefaultPair,
+} from '@ptah-extension/shared';
 import { AgentSpawnEnvironment } from './agent-spawn-environment.service';
+import type { PiInstruction, PiLaneOptions } from './cli-lane-policy-resolver';
 import { LaneCompletionNotifier } from './lane-completion-notifier.service';
 import { ParentDeliveryDrainerService } from './parent-delivery/parent-delivery-drainer.service';
 import { recordLaneUsageOutcome } from './lane-completion-outcome';
 import { LaneUsageNormalizer } from './lane-usage-normalizer';
 import { AgentOutputBuffer } from './agent-output-buffer.service';
 import { cloneToolCallSummary } from './tool-call-summary';
-import { laneNativeConnection } from './messaging/agent-lane-resume.service';
+import {
+  checkCodexResumeRecord,
+  CodexProviderResumeError,
+  isCodexLane,
+  laneNativeConnection,
+} from './messaging/agent-lane-resume.service';
 import {
   buildLaneHandoffTask,
   collectHandoffCarryOver,
@@ -180,8 +195,14 @@ import {
   laneRecordsForSession,
   previousResumeRecord,
 } from './lane-restore';
-import { findBlockedLaneModel, type TrustedSpawnRouteFacts } from './lane-spawn-policy';
-import { copilotPromptLimit, type CopilotPromptLimit } from '@ptah-extension/acp-runtime';
+import {
+  findBlockedLaneModel,
+  type TrustedSpawnRouteFacts,
+} from './lane-spawn-policy';
+import {
+  copilotPromptLimit,
+  type CopilotPromptLimit,
+} from '@ptah-extension/acp-runtime';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import { MCP_ATTACHMENT_TIMEOUT_MS } from './mcp-attachment-probe.port';
 import {
@@ -192,7 +213,11 @@ import {
   type LaneAdmissionSource,
   type TrackedAgent,
 } from './tracked-agent';
-import { startingAgent, armSpawnAdmissionWatchdog, type SpawnAdmission } from './agent-spawn-admission';
+import {
+  startingAgent,
+  armSpawnAdmissionWatchdog,
+  type SpawnAdmission,
+} from './agent-spawn-admission';
 import { AgentSpawnMemoryGate } from './agent-spawn-memory-gate';
 import {
   observedModelFrom,
@@ -203,11 +228,13 @@ import {
 import {
   classifyLaneLimit,
   classifyAntigravityQuotaNotice,
+  GROK_WEEKLY_LIMIT_ERROR,
   laneLimitEvidence,
   laneLimitWording,
   laneWindowDescriptor,
   type LaneLimitClassification,
 } from './limits/lane-limit-classifier';
+import { PROVIDER_CONNECTION_REFUSED_ERROR } from './limits/lane-failure-class';
 import {
   upgradeQuotaOwner,
   type LaneOwnerResolver,
@@ -216,6 +243,28 @@ import { matchesAuthFailure } from './limits/lane-auth-classifier';
 import { matchesApiRateLimit } from './limits/lane-rate-limit-classifier';
 import { laneRouteFingerprint } from './limits/lane-limit-lookup.service';
 import { CodexLaneResumeIdentityError } from './cli-adapters/codex/codex-app-server-lane.adapter';
+
+// Session references store the lane and provider. The adapter owns the durable
+// thread identity and can check it even when the manager's records have expired.
+type CodexResumeAdapter = CliAdapter & {
+  readCodexResumeIdentity?(threadId: string): Promise<
+    | {
+        readonly threadId: string;
+        readonly providerId: string;
+        readonly apiTransport?: string;
+      }
+    | undefined
+  >;
+};
+
+function isCodexApiRun(info: AgentProcessInfo): boolean {
+  return (
+    info.cli === 'codex-api' ||
+    info.providerId === 'codex-api' ||
+    (info.cli === 'codex' && info.quotaOwner?.providerId === 'codex-api')
+  );
+}
+
 const DEFAULT_AGENT_READ_TAIL_LINES = 200;
 /** How deep {@link isPreTurnRefusal} follows an error's `cause` chain. */
 const PRE_TURN_REFUSAL_CAUSE_DEPTH = 8;
@@ -226,7 +275,11 @@ const PRE_TURN_REFUSAL_CAUSE_DEPTH = 8;
 function isPreTurnRefusal(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < PRE_TURN_REFUSAL_CAUSE_DEPTH; depth++) {
-    if (current instanceof CodexLaneResumeIdentityError) return true;
+    if (
+      current instanceof CodexLaneResumeIdentityError ||
+      current instanceof CodexProviderResumeError
+    )
+      return true;
     if (!(current instanceof Error)) return false;
     current = current.cause;
   }
@@ -257,7 +310,10 @@ const LANE_SUCCESS_BILLING: Partial<Record<CliType, PlanLimitBilling>> = {
 /** The ledger writes a lane makes. */
 type LanePlanLimitLedger = Pick<
   PlanLimitLedgerService,
-  'recordWindowEvidence' | 'recordOwnerEvidence' | 'recordCooldown' | 'recordSuccess'
+  | 'recordWindowEvidence'
+  | 'recordOwnerEvidence'
+  | 'recordCooldown'
+  | 'recordSuccess'
 > &
   Partial<Pick<PlanLimitLedgerService, 'snapshotFor'>>;
 
@@ -437,6 +493,8 @@ export class AgentContinueError extends Error {
   }
 }
 
+export class AgentCapacityError extends Error {}
+
 /**
  * Thrown by a spawn whose resolved model is on the lane block list
  * (TASK_2026_597, R9.5). Raised before the adapter's `runSdk`, so nothing is
@@ -456,6 +514,167 @@ export class AgentProcessManager {
   private readonly spawnLaunchTimes = new WeakMap<TrackedAgent, string>();
   private readonly laneUsageNormalizer = new LaneUsageNormalizer();
   private readonly agents = new Map<string, TrackedAgent>();
+  private readonly piMessageChecks = new WeakMap<
+    LaneTurnRequest,
+    (text: string) => void
+  >();
+  private readonly piSpawnCalls = new WeakMap<
+    TrackedAgent,
+    NonNullable<typeof AgentSpawnEnvironment.piCall>
+  >();
+
+  /** Resolve host facts for PiGate before it presents an instruction card. */
+  async previewPiLane(
+    owner: string,
+    request: PiLaneOptions & {
+      action: 'spawn' | 'resume' | 'message';
+      targetId?: string;
+      cli?: CliType;
+      ptahCliId?: string;
+      folder?: string;
+      instruction: string;
+      permission?: EffectiveLanePolicy['permission'];
+      network?: EffectiveLanePolicy['network'];
+    },
+  ): Promise<PiInstruction> {
+    AgentSpawnEnvironment.rejectPiHostChoices(request);
+    if (!owner || !request.instruction)
+      throw new Error('Missing Pi instruction or owner');
+    AgentSpawnEnvironment.checkPiRegistryTarget(
+      request.cli,
+      request.ptahCliId,
+      request.action === 'spawn',
+    );
+    if ((request.action !== 'spawn') !== Boolean(request.targetId))
+      throw new Error('Invalid Pi lane target');
+    const record =
+      request.targetId &&
+      (request.action === 'message'
+        ? this.agents.get(request.targetId)
+        : laneRecordsForSession(this.agents.values(), request.targetId).at(-1));
+    if (request.targetId && (!record || record.info.parentSessionId !== owner))
+      throw new Error('Unknown Pi lane target or policy');
+    const info = record ? record.info : undefined;
+    AgentSpawnEnvironment.checkPiRegistryTarget(info?.cli, info?.ptahCliId);
+    if (
+      info &&
+      (!info.effectivePolicy?.permission || !info.effectivePolicy.network)
+    )
+      throw new Error('Unknown Pi lane target or policy');
+    const cli = request.ptahCliId ? 'ptah-cli' : (info?.cli ?? request.cli);
+    const manifest = request.ptahCliId
+      ? PTAH_CLI_PERMISSION_CAPABILITIES
+      : cli && this.cliDetection.getAdapter(cli)?.capabilities();
+    const mode = info?.effectivePolicy?.permission ?? request.permission;
+    if (!cli || !manifest)
+      throw new Error('Pi lane requires an available adapter');
+    const folder = AgentSpawnEnvironment.piFolder(
+      info?.workingDirectory ??
+        request.folder ??
+        this.spawnEnvironment.workspaceRoot(),
+    );
+    if (
+      (request.cli && cli !== request.cli) ||
+      (request.folder &&
+        AgentSpawnEnvironment.piFolder(request.folder) !== folder) ||
+      (request.permission && mode !== request.permission) ||
+      (info &&
+        request.network &&
+        request.network !== info.effectivePolicy?.network)
+    )
+      throw new Error('Requested Pi lane differs from the owned target');
+    const network = info?.effectivePolicy?.network ?? request.network;
+    const pair = resolveCliLaneDefaultPair(manifest, {
+      permission: mode,
+      network,
+    });
+    if (
+      !mode ||
+      'unsupported' in pair ||
+      pair.permission !== mode ||
+      !pair.network ||
+      (network !== undefined && pair.network !== network)
+    ) {
+      const options = Object.entries(manifest.permissionModes)
+        .filter(([, value]) => value?.state === 'supported')
+        .map(
+          ([name, value]) => name + ' (' + value?.networkModes.join(', ') + ')',
+        );
+      throw new Error(
+        'Unsupported Pi lane policy. Supported options: ' + options.join(', '),
+      );
+    }
+    if (request.action === 'resume' && request.targetId) {
+      await this.gateResume(request.instruction, request.targetId, cli, true);
+    }
+    return {
+      action: request.action,
+      target: cli,
+      targetId: request.ptahCliId ?? request.targetId,
+      ...(request.ptahCliId && {
+        configuredAgent: AgentSpawnEnvironment.piConfiguredAgent(
+          this.configuredLanes?.loadConfigs() ?? [],
+          request.ptahCliId,
+          request,
+          this.configuredModels,
+        ),
+      }),
+      folder,
+      options: AgentSpawnEnvironment.piOptions(request),
+      instruction: request.instruction,
+      effectiveMode: mode,
+      network: pair.network === 'allow',
+      ...(request.action === 'spawn' && { proposedMode: mode }),
+      separateLaneSpending: true,
+    };
+  }
+
+  private checkPiAdmission(request: SpawnAgentRequest, force?: boolean) {
+    const pi = AgentSpawnEnvironment.piCall;
+    if (!pi) return;
+    AgentSpawnEnvironment.rejectPiHostChoices(request, true);
+    if (force !== undefined) throw new Error('Pi cannot set force on a lane');
+    if (pi.card) AgentSpawnEnvironment.checkPiOptions(pi.card, request);
+    AgentSpawnEnvironment.checkPiRegistryTarget(
+      request.cli,
+      request.ptahCliId,
+      !request.resumeSessionId,
+    );
+    if (request.resumedFromAgentId)
+      throw new Error('Pi lane target is ambiguous');
+    if (request.resumeSessionId) {
+      const latest = laneRecordsForSession(
+        this.agents.values(),
+        request.resumeSessionId,
+      ).at(-1)?.info;
+      AgentSpawnEnvironment.checkPiTarget(pi, {
+        action: 'resume',
+        targetId: request.resumeSessionId,
+        owner: latest?.parentSessionId,
+        target: latest?.cli,
+        folder: latest?.workingDirectory,
+        instruction: request.task,
+        permission: latest?.effectivePolicy?.permission,
+        network: latest?.effectivePolicy?.network,
+      });
+    }
+    AgentSpawnEnvironment.checkPiTarget(pi, {
+      action: request.resumeSessionId ? 'resume' : 'spawn',
+      owner: request.parentSessionId,
+      target: request.ptahCliId ? 'ptah-cli' : request.cli,
+      targetId: request.ptahCliId ?? request.resumeSessionId,
+      folder:
+        request.workingDirectory ??
+        (request.resumeSessionId
+          ? pi.card?.folder
+          : this.spawnEnvironment.workspaceRoot()),
+      instruction: request.task,
+      permission:
+        request.permission ??
+        (request.resumeSessionId ? pi.card?.effectiveMode : undefined),
+      network: request.network ?? (pi.card?.network ? 'allow' : 'deny'),
+    });
+  }
   /** Lanes a restore skipped because another live host run owns them. */
   private readonly foreignLiveAgentIds = new Set<string>();
   /** Recent tab resolutions cover lanes spawned after session open. */
@@ -474,7 +693,10 @@ export class AgentProcessManager {
    */
   private readonly pendingAdoptions = new Map<
     string,
-    { readonly previousParent: string; completions: Array<(parentSessionId?: string) => void> }
+    {
+      readonly previousParent: string;
+      completions: Array<(parentSessionId?: string) => void>;
+    }
   >();
   /**
    * One tool-call counter per running lane (TASK_2026_597, component 16),
@@ -573,21 +795,38 @@ export class AgentProcessManager {
     private readonly outputJournal?: AgentOutputJournal,
     @inject(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { isOptional: true })
     private readonly usageReconciliationTrigger?: import('@ptah-extension/platform-core').UsageReconciliationTrigger,
-    @inject(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_RECORDER, { isOptional: true })
+    @inject(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_RECORDER, {
+      isOptional: true,
+    })
     private readonly externalCompletions?: ExternalCompletionRecorder,
+    @inject(CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_CONFIG_PERSISTENCE, {
+      isOptional: true,
+    })
+    private readonly configuredLanes?: Pick<
+      import('../ptah-cli/helpers/ptah-cli-config-persistence.service').PtahCliConfigPersistence,
+      'loadConfigs'
+    >,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS, { isOptional: true })
+    private readonly configuredModels?: import('@ptah-extension/auth-providers').ProviderModelsService,
   ) {
     // Lane state and failure callbacks are adapted to the shared admission queue.
     const hasOtherActiveLane = (waiting: TrackedAgent) =>
-      Array.from(this.agents.values()).some((agent) =>
-        agent !== waiting && !agent.info.waitingForMemory &&
-        (agent.info.status === 'running' || agent.info.status === 'starting'));
+      Array.from(this.agents.values()).some(
+        (agent) =>
+          agent !== waiting &&
+          !agent.info.waitingForMemory &&
+          (agent.info.status === 'running' || agent.info.status === 'starting'),
+      );
     this.memoryGate = new AgentSpawnMemoryGate(
       () => this.spawnEnvironment.freeMemory(),
       () => this.spawnEnvironment.minFreeMemoryGb(),
       () => this.spawnEnvironment.spawnQueueTimeoutMs(),
       hasOtherActiveLane,
-      (waiting, error) => this.failSpawn(
-        { agentId: waiting.info.agentId, startedAt: waiting.info.startedAt }, error),
+      (waiting, error) =>
+        this.failSpawn(
+          { agentId: waiting.info.agentId, startedAt: waiting.info.startedAt },
+          error,
+        ),
     );
     this.events.on('agent:exited', () => this.memoryGate.wake());
     this.budgetTelemetry = new LaneBudgetTelemetry(
@@ -660,7 +899,11 @@ export class AgentProcessManager {
     const inactivityAsk = notice.reason === 'lane-inactive';
     void this.deliverLaneAsk(agentId, text, !inactivityAsk)
       .then((outcome) => {
-        if (!inactivityAsk && outcome.mode === 'held' && this.agents.get(agentId) === tracked)
+        if (
+          !inactivityAsk &&
+          outcome.mode === 'held' &&
+          this.agents.get(agentId) === tracked
+        )
           tracked.heldBudgetWarning = text;
         this.logger.info('[AgentProcessManager] Lane handoff ask', {
           agentId,
@@ -704,7 +947,13 @@ export class AgentProcessManager {
       notice,
       text: parentText,
     });
-    void this.deliverLaneNoticeToParent(agentId, tracked, source, notice, parentText);
+    void this.deliverLaneNoticeToParent(
+      agentId,
+      tracked,
+      source,
+      notice,
+      parentText,
+    );
     return true;
   }
 
@@ -718,13 +967,21 @@ export class AgentProcessManager {
   ): Promise<void> {
     const stillCurrent = () => {
       const current = tracked.laneAdmission?.[source];
-      return !this.disposing && this.agents.get(agentId) === tracked &&
+      return (
+        !this.disposing &&
+        this.agents.get(agentId) === tracked &&
         tracked.info.status !== 'stopped' &&
-        current?.action === notice.action && current.reason === notice.reason;
+        current?.action === notice.action &&
+        current.reason === notice.reason
+      );
     };
     if (!stillCurrent()) return;
     try {
-      const result = await this.laneCompletion.notifyActionNotice(tracked.info, notice, text);
+      const result = await this.laneCompletion.notifyActionNotice(
+        tracked.info,
+        notice,
+        text,
+      );
       if (result !== 'failed') return;
     } catch (error: unknown) {
       this.logger.error(
@@ -734,10 +991,19 @@ export class AgentProcessManager {
     }
     const delay = LANE_NOTICE_RETRY_DELAYS_MS[attempt];
     if (delay === undefined || !stillCurrent()) return;
-    const timer = this.unrefTimer(setTimeout(() => {
-      this.laneNoticeRetryTimers.delete(timer);
-      void this.deliverLaneNoticeToParent(agentId, tracked, source, notice, text, attempt + 1);
-    }, delay));
+    const timer = this.unrefTimer(
+      setTimeout(() => {
+        this.laneNoticeRetryTimers.delete(timer);
+        void this.deliverLaneNoticeToParent(
+          agentId,
+          tracked,
+          source,
+          notice,
+          text,
+          attempt + 1,
+        );
+      }, delay),
+    );
     this.laneNoticeRetryTimers.add(timer);
   }
 
@@ -778,16 +1044,20 @@ export class AgentProcessManager {
    * Synchronous admission installs the starting record before detection,
    * validation, preflight, and the SDK launch yield to asynchronous work.
    */
-  async spawn(request: SpawnAgentRequest, force?: boolean): Promise<SpawnAgentResult> {
+  async spawn(
+    request: SpawnAgentRequest,
+    force?: boolean,
+  ): Promise<SpawnAgentResult> {
     const ticket = this.beginSpawn(request);
     return this.executeSpawn(ticket, request, force);
   }
 
   beginSpawn(request: SpawnAgentRequest): SpawnAdmission {
+    this.checkPiAdmission(request);
     laneNativeConnection(request);
     const maxConcurrent = this.spawnEnvironment.maxConcurrentAgents();
     if (this.getRunningCount() + this.spawning >= maxConcurrent) {
-      throw new Error(
+      throw new AgentCapacityError(
         `Maximum concurrent agent limit reached (${maxConcurrent}). ` +
           `Stop a running agent before spawning a new one. ` +
           `Running agents: ${this.getRunningAgentIds().join(', ')}`,
@@ -802,29 +1072,64 @@ export class AgentProcessManager {
       cli: request.cli ?? 'codex',
       cliDetectionPending: !request.cli && !request.ptahCliId,
       task: request.task,
-      workingDirectory: request.workingDirectory ?? this.spawnEnvironment.workspaceRoot(),
+      workingDirectory:
+        AgentSpawnEnvironment.piCall?.card?.folder ??
+        request.workingDirectory ??
+        this.spawnEnvironment.workspaceRoot(),
       taskFolder: request.taskFolder,
       deliverables: request.deliverables,
       parentSessionId: request.parentSessionId,
       status: 'starting',
       startedAt,
     });
+    const pi = AgentSpawnEnvironment.piCall;
+    if (pi) this.piSpawnCalls.set(tracked, pi);
     tracked.provisionalCli = !request.cli && !request.ptahCliId;
     tracked.externalOwner = request.externalOwner;
     this.agents.set(agentId, tracked);
-    armSpawnAdmissionWatchdog(tracked, () => {
-      this.failSpawn({ agentId, startedAt }, new Error('Lane did not start within 120 s'));
+    this.events.emit('agent:lane-run-started', {
+      agentId,
+      turnSeq: 1,
+      workingDirectory: tracked.info.workingDirectory,
+      phaseKind: request.phase?.kind,
+      taskKind: request.taskKind,
     });
-    return { agentId, startedAt };
+    AgentSpawnEnvironment.outsidePiCall(() =>
+      armSpawnAdmissionWatchdog(tracked, () => {
+        this.failSpawn(
+          { agentId, startedAt },
+          new Error('Lane did not start within 120 s'),
+        );
+      }),
+    );
+    const ticket: SpawnAdmission = { agentId, startedAt };
+    AgentSpawnEnvironment.captureSpawnAdmission(ticket);
+    return ticket;
   }
 
   markSpawnReplied(ticket: SpawnAdmission): boolean {
     const tracked = this.agents.get(ticket.agentId);
-    if (tracked?.info.status === 'starting' && tracked.info.startedAt === ticket.startedAt) {
+    if (
+      tracked?.info.status === 'starting' &&
+      tracked.info.startedAt === ticket.startedAt
+    ) {
       tracked.spawnReplied = true;
       return true;
     }
     return false;
+  }
+
+  /** Throws once `ticket` no longer awaits its launch, e.g. after stop(). */
+  assertSpawnActive(ticket: SpawnAdmission): void {
+    const tracked = this.agents.get(ticket.agentId);
+    if (
+      tracked?.info.status === 'starting' &&
+      tracked.info.startedAt === ticket.startedAt
+    )
+      return;
+    // Setup can issue a lane token after stop() revoked the subject.
+    this.mcpCredentials?.revokeSubject(ticket.agentId);
+    throw new Error(`Spawn stopped before launch: ${ticket.agentId}`);
   }
 
   async executeSpawn(
@@ -837,16 +1142,34 @@ export class AgentProcessManager {
       throw new Error(`Spawn admission not found: ${ticket.agentId}`);
     }
     try {
-      await this.memoryGate.wait(tracked, force);
-      ticket.waitingForMemory = (tracked as any)._enteredQueue ?? false;
-      if (tracked.info.status !== 'starting') {
-        throw new Error('Lane stopped before spawn');
-      }
-      this.spawnLaunchTimes.set(tracked, new Date().toISOString());
-      armSpawnAdmissionWatchdog(tracked, () => {
-        this.failSpawn(ticket, new Error('Lane did not start within 120 s'));
-      });
-      return await this.doSpawn(request, ticket);
+      return await AgentSpawnEnvironment.withSpawnAdmission(
+        ticket,
+        async () => {
+          if (this.piSpawnCalls.get(tracked) !== AgentSpawnEnvironment.piCall)
+            throw new Error('Pi lane admission context changed');
+          this.checkPiAdmission(request, force);
+          await AgentSpawnEnvironment.outsidePiCall(() =>
+            this.memoryGate.wait(tracked, force),
+          );
+          this.checkPiAdmission(request, force);
+          ticket.waitingForMemory =
+            (tracked as TrackedAgent & { _enteredQueue?: boolean })
+              ._enteredQueue ?? false;
+          if (tracked.info.status !== 'starting') {
+            throw new Error('Lane stopped before spawn');
+          }
+          this.spawnLaunchTimes.set(tracked, new Date().toISOString());
+          AgentSpawnEnvironment.outsidePiCall(() =>
+            armSpawnAdmissionWatchdog(tracked, () => {
+              this.failSpawn(
+                ticket,
+                new Error('Lane did not start within 120 s'),
+              );
+            }),
+          );
+          return this.doSpawn(request, ticket);
+        },
+      );
     } catch (error: unknown) {
       this.failSpawn(ticket, error);
       throw error;
@@ -854,24 +1177,51 @@ export class AgentProcessManager {
   }
 
   failSpawn(ticket: SpawnAdmission, error: unknown): void {
+    if (AgentSpawnEnvironment.piCall)
+      return AgentSpawnEnvironment.outsidePiCall(() =>
+        this.failSpawn(ticket, error),
+      );
     const tracked = this.agents.get(ticket.agentId);
-    if (!tracked || tracked.info.status !== 'starting' ||
-        tracked.info.startedAt !== ticket.startedAt) return;
+    if (
+      !tracked ||
+      tracked.info.status !== 'starting' ||
+      tracked.info.startedAt !== ticket.startedAt
+    )
+      return;
     clearTimeout(tracked.admissionTimer);
     tracked.info.waitingForMemory = false;
     this.mcpCredentials?.revokeSubject(ticket.agentId);
     this.outputBuffer.discard(ticket.agentId);
     if (!tracked.spawnReplied) {
       const completedAt = new Date().toISOString();
-      tracked.info = { ...tracked.info, status: 'failed', completedAt, lastActivityAt: completedAt };
-      tracked.stderrBuffer = error instanceof Error ? error.message : String(error);
+      tracked.info = {
+        ...tracked.info,
+        status: 'failed',
+        completedAt,
+        lastActivityAt: completedAt,
+      };
+      tracked.stderrBuffer =
+        error instanceof Error ? error.message : String(error);
       tracked.hasExited = true;
       this.agents.delete(ticket.agentId);
       return;
     }
     const completedAt = new Date().toISOString();
-    tracked.info = { ...tracked.info, status: 'failed', completedAt, lastActivityAt: completedAt };
-    tracked.stderrBuffer = error instanceof Error ? error.message : String(error);
+    const failure =
+      this.piSpawnCalls.has(tracked) &&
+      error instanceof Error &&
+      error.name === 'PiLaneLeaseError'
+        ? { lastError: error.message }
+        : {};
+    tracked.info = {
+      ...tracked.info,
+      ...failure,
+      status: 'failed',
+      completedAt,
+      lastActivityAt: completedAt,
+    };
+    tracked.stderrBuffer =
+      error instanceof Error ? error.message : String(error);
     tracked.hasExited = true;
     // The spawn already replied with an acknowledgement (the caller's
     // ptah_agent_spawn result carries no error), so a push-only parent has
@@ -892,164 +1242,288 @@ export class AgentProcessManager {
    * Runs UNLOCKED and does NOT re-check the concurrent limit — the caller
    * already owns the reserved starting record from {@link beginSpawn}.
    */
-  private async doSpawn(request: SpawnAgentRequest, ticket: SpawnAdmission): Promise<SpawnAgentResult> {
+  private async doSpawn(
+    request: SpawnAgentRequest,
+    ticket: SpawnAdmission,
+  ): Promise<SpawnAgentResult> {
     const timing = new SpawnStepTiming();
     let timedCli: CliType | null = request.cli ?? null;
     let timedAgentId: string | null = null;
     let outcome: 'ok' | 'error' = 'error';
     try {
-    this.logger.info('[AgentProcessManager] Spawn request received', {
-      requestedCli: request.cli ?? 'auto-detect',
-      task:
-        request.task.substring(0, 120) +
-        (request.task.length > 120 ? '...' : ''),
-      model: request.model,
-      timeout: request.timeout,
-      files: request.files?.length ?? 0,
-      taskFolder: request.taskFolder,
-    });
-    const cli = request.cli ?? (await this.spawnEnvironment.preferredCli());
-    timedCli = cli;
-    if (!cli) {
-      throw new Error(
-        'No CLI agent available. Install Codex CLI, Copilot, or Ptah CLI ' +
-          'and authenticate before using agent orchestration.',
-      );
-    }
-
-    laneNativeConnection(request);
-    const nativeConnectionId = this.resolveLaneConnection({ ...request, cli });
-    this.logger.info('[AgentProcessManager] CLI resolved', {
-      resolvedCli: cli,
-      source: request.cli ? 'user-specified' : 'auto-detected',
-    });
-    const detection = await this.cliDetection.getDetection(cli);
-    timing.mark('detectionMs');
-    if (!detection || !detection.installed) {
-      this.logger.error('[AgentProcessManager] CLI not installed', {
-        cli,
-        detection: detection
-          ? {
-              installed: detection.installed,
-              path: detection.path,
-              version: detection.version,
-            }
-          : 'no detection result',
+      this.logger.info('[AgentProcessManager] Spawn request received', {
+        requestedCli: request.cli ?? 'auto-detect',
+        task:
+          request.task.substring(0, 120) +
+          (request.task.length > 120 ? '...' : ''),
+        model: request.model,
+        timeout: request.timeout,
+        files: request.files?.length ?? 0,
+        taskFolder: request.taskFolder,
       });
-      throw new Error(
-        `${cli} CLI is not installed. Install it and run authentication before using.`,
-      );
-    }
-    const adapter = this.cliDetection.getAdapter(cli);
-    if (!adapter) {
-      throw new Error(`No adapter registered for CLI: ${cli}`);
-    }
-    // Images reach a resumed first turn only where the adapter declares it;
-    // any other adapter would drop them silently.
-    if (request.turnImages?.length && adapter.capabilities().turnInput?.images.onResume !== true) {
-      throw new Error(`${adapter.displayName} cannot take images when it resumes.`);
-    }
-    // Validate explicit policy before any adapter process or SDK run exists.
-    const effectivePolicy = this.spawnEnvironment.resolveLanePolicy(
-      adapter,
-      request,
-    );
-    // The resolved EFFECTIVE permission, not just the raw request: a parent
-    // ceiling, a saved lane default, or the legacy Codex sandbox setting can
-    // resolve to 'plan' even when the request itself never said so. The MCP
-    // schema and execute_code boundaries already refuse an explicit
-    // `permission: 'plan'` request with deliverables; this is the
-    // authoritative check that also catches a plan resolved indirectly,
-    // before any adapter process or SDK handle starts.
-    const effectiveDeliverablesRefusal = laneDeliverablesPlanRefusal({
-      permission: effectivePolicy.requested?.permission,
-      deliverables: request.deliverables,
-    });
-    if (effectiveDeliverablesRefusal !== undefined) {
-      throw new Error(effectiveDeliverablesRefusal);
-    }
+      const cli = request.cli ?? (await this.spawnEnvironment.preferredCli());
+      timedCli = cli;
+      if (!cli) {
+        throw new Error(
+          'No CLI agent available. Install Codex CLI, Copilot, or Ptah CLI ' +
+            'and authenticate before using agent orchestration.',
+        );
+      }
 
-    this.logger.info('[AgentProcessManager] Adapter resolved', {
-      cli,
-      detectedVersion: detection.version,
-      detectedPath: detection.path,
-    });
-    // D-016's visible diagnostic: the user's own gateway reaches the lane
-    // base. Reported, never removed.
-    const ambientRouting = laneAmbientRoutingNotice();
-    const routingScope = `${cli} lane base`;
-    if (ambientRouting && shouldReportAmbientRouting(ambientRouting, routingScope)) {
-      this.logger.warn(
-        `[AgentProcessManager] ${describeAmbientRouting(ambientRouting, routingScope)}`,
-        { cli, host: ambientRouting.host, source: ambientRouting.source },
-      );
-    }
-    const workingDirectory =
-      request.workingDirectory ?? this.spawnEnvironment.workspaceRoot();
-    await this.spawnEnvironment.validateWorkingDirectory(workingDirectory);
-    // Resolved before the preflight so a refused route leaves nothing behind.
-    const accountAdmission = await this.laneAccountAdmission(
-      request,
-      cli,
-      workingDirectory,
-    );
-    timing.mark('validationMs');
-    // AFTER validation, BEFORE the process exists. `workingDirectory` may be a
-    // sub-package of a monorepo (E14) — the preflight resolves it to the
-    // workspace root, which is where every CLI-discoverable directory lives.
-    await this.spawnEnvironment.runHarnessPreflight(workingDirectory);
-    timing.mark('preflightMs');
-    const mcpPort =
-      request.attachMcp !== false && adapter.supportsMcp !== false
-        ? await this.spawnEnvironment.mcpPort()
-        : undefined;
-    timing.mark('mcpPortMs');
-    const gated = request.resumeSessionId
-      ? await this.gateResume(request.task, request.resumeSessionId, cli)
-      : undefined;
-    timing.mark('resumeGateMs');
-    const result = await this.doSpawnSdk({
-      // Only a real resume keeps the stored run and its reference. A fresh
-      // handoff is a new run, so the old reference is not forwarded (the
-      // binding checkpoint would refuse the new run as `invalid-bound`).
-      accountReference: gated?.resumeSessionId
-        ? gated.accountReference
-        : undefined,
-      accountAdmission:
-        this.boundLaneAdmission(request, cli, gated, workingDirectory) ??
-        accountAdmission,
-      accountBindings: adapter.accountBindings,
-      resumeDecision: gated?.resumeDecision,
-      originalTask: gated?.originalTask,
-      checkResumeOwner: gated?.checkResumeOwner,
-      runSdk: adapter.runSdk.bind(adapter),
-      request: {
+      laneNativeConnection(request);
+      const nativeConnectionId = this.resolveLaneConnection({
         ...request,
-        ...(nativeConnectionId && { nativeConnectionId }),
-        ...(gated ? { resumeSessionId: gated.resumeSessionId } : {}),
+        cli,
+      });
+      if (request.resumeSessionId && isCodexLane(cli)) {
+        await this.assertCodexResume(cli, request.resumeSessionId);
+      }
+      this.logger.info('[AgentProcessManager] CLI resolved', {
+        resolvedCli: cli,
+        source: request.cli ? 'user-specified' : 'auto-detected',
+      });
+      const detection = await this.cliDetection.getDetection(cli);
+      timing.mark('detectionMs');
+      if (!detection || !detection.installed) {
+        this.logger.error('[AgentProcessManager] CLI not installed', {
+          cli,
+          detection: detection
+            ? {
+                installed: detection.installed,
+                path: detection.path,
+                version: detection.version,
+              }
+            : 'no detection result',
+        });
+        throw new Error(
+          `${cli} CLI is not installed. Install it and run authentication before using.`,
+        );
+      }
+      const adapter = this.cliDetection.getAdapter(cli);
+      if (!adapter) {
+        throw new Error(`No adapter registered for CLI: ${cli}`);
+      }
+      const limitedLaneRefusal = limitedChildLaneRefusal(
+        cli,
+        request.limitedByChild === true ||
+          previousResumeRecord(
+            this.agents.values(),
+            cli,
+            request.resumeSessionId,
+          )?.limitedByChild === true,
+        request.permission,
+      );
+      if (limitedLaneRefusal) throw new Error(limitedLaneRefusal);
+      // Images reach a resumed first turn only where the adapter declares it;
+      // any other adapter would drop them silently.
+      if (
+        request.turnImages?.length &&
+        adapter.capabilities().turnInput?.images.onResume !== true
+      ) {
+        throw new Error(
+          `${adapter.displayName} cannot take images when it resumes.`,
+        );
+      }
+      // Validate explicit policy before any adapter process or SDK run exists.
+      const effectivePolicy = this.spawnEnvironment.resolveLanePolicy(
+        adapter,
+        request,
+      );
+      // The resolved EFFECTIVE permission, not just the raw request: a parent
+      // ceiling, a saved lane default, or the legacy Codex sandbox setting can
+      // resolve to 'plan' even when the request itself never said so. The MCP
+      // schema and execute_code boundaries already refuse an explicit
+      // `permission: 'plan'` request with deliverables; this is the
+      // authoritative check that also catches a plan resolved indirectly,
+      // before any adapter process or SDK handle starts.
+      const effectiveDeliverablesRefusal = laneDeliverablesPlanRefusal({
         permission: effectivePolicy.requested?.permission,
-        network: effectivePolicy.requested?.network,
-      },
-      task: gated?.task ?? request.task,
-      workingDirectory,
-      cli,
-      displayName: adapter.displayName,
-      roleChannel: adapter.roleChannel,
-      binaryPath: detection.path,
-      mcpPort,
-      expectsMcp: request.attachMcp !== false && adapter.supportsMcp !== false,
-      cliVersion: detection.version,
-      effectivePolicy,
-      requestedPolicy: {
-        permission: request.permission,
-        network: request.network,
-      },
-    }, timing, (id) => { timedAgentId = id; }, ticket);
-    outcome = 'ok';
-    return result;
+        deliverables: request.deliverables,
+      });
+      if (effectiveDeliverablesRefusal !== undefined) {
+        throw new Error(effectiveDeliverablesRefusal);
+      }
+
+      this.logger.info('[AgentProcessManager] Adapter resolved', {
+        cli,
+        detectedVersion: detection.version,
+        detectedPath: detection.path,
+      });
+      // D-016's visible diagnostic: the user's own gateway reaches the lane
+      // base. Reported, never removed.
+      const ambientRouting = laneAmbientRoutingNotice();
+      const routingScope = `${cli} lane base`;
+      if (
+        ambientRouting &&
+        shouldReportAmbientRouting(ambientRouting, routingScope)
+      ) {
+        this.logger.warn(
+          `[AgentProcessManager] ${describeAmbientRouting(ambientRouting, routingScope)}`,
+          { cli, host: ambientRouting.host, source: ambientRouting.source },
+        );
+      }
+      const workingDirectory =
+        AgentSpawnEnvironment.piCall?.card?.folder ??
+        request.workingDirectory ??
+        this.spawnEnvironment.workspaceRoot();
+      await this.spawnEnvironment.validateWorkingDirectory(workingDirectory);
+      // Resolved before the preflight so a refused route leaves nothing behind.
+      const accountAdmission = await this.laneAccountAdmission(
+        request,
+        cli,
+        workingDirectory,
+      );
+      timing.mark('validationMs');
+      // AFTER validation, BEFORE the process exists. `workingDirectory` may be a
+      // sub-package of a monorepo (E14) — the preflight resolves it to the
+      // workspace root, which is where every CLI-discoverable directory lives.
+      await this.spawnEnvironment.runHarnessPreflight(workingDirectory);
+      timing.mark('preflightMs');
+      const mcpPort =
+        request.attachMcp !== false && adapter.supportsMcp !== false
+          ? await this.spawnEnvironment.mcpPort()
+          : undefined;
+      timing.mark('mcpPortMs');
+      // A gate that turns the resume into a fresh handoff drops the session id, so
+      // the mark of the previous lane is read first and travels with the request.
+      const previousLimited = request.resumeSessionId
+        ? previousResumeRecord(
+            this.agents.values(),
+            cli,
+            request.resumeSessionId,
+          )?.limitedByChild === true
+        : false;
+      const gated = request.resumeSessionId
+        ? await this.gateResume(request.task, request.resumeSessionId, cli)
+        : undefined;
+      timing.mark('resumeGateMs');
+      const pi = AgentSpawnEnvironment.piCall;
+      const checkPiLaunch = () => {
+        if (!pi) return;
+        AgentSpawnEnvironment.rejectPiHostChoices(request, true);
+        if (pi.card) AgentSpawnEnvironment.checkPiOptions(pi.card, request);
+        const targetId = gated?.resumeSessionId;
+        if (request.resumeSessionId !== targetId)
+          throw new Error('Pi resume target changed');
+        const actual = {
+          action: targetId ? ('resume' as const) : ('spawn' as const),
+          owner: request.parentSessionId,
+          target: adapter.name,
+          targetId,
+          folder: workingDirectory,
+          instruction: gated?.task ?? request.task,
+          permission: effectivePolicy.requested?.permission,
+          network: effectivePolicy.requested?.network,
+        };
+        AgentSpawnEnvironment.checkPiTarget(pi, actual);
+        if (targetId) {
+          const latest = laneRecordsForSession(
+            this.agents.values(),
+            targetId,
+          ).at(-1)?.info;
+          AgentSpawnEnvironment.checkPiTarget(pi, {
+            ...actual,
+            owner: latest?.parentSessionId,
+            target: latest?.cli,
+            folder: latest?.workingDirectory,
+            permission: latest?.effectivePolicy?.permission,
+            network: latest?.effectivePolicy?.network,
+          });
+        }
+      };
+      checkPiLaunch();
+      const result = await this.doSpawnSdk(
+        {
+          // Only a real resume keeps the stored run and its reference. A fresh
+          // handoff is a new run, so the old reference is not forwarded (the
+          // binding checkpoint would refuse the new run as `invalid-bound`).
+          accountReference: gated?.resumeSessionId
+            ? gated.accountReference
+            : undefined,
+          accountAdmission:
+            this.boundLaneAdmission(request, cli, gated, workingDirectory) ??
+            accountAdmission,
+          accountBindings: adapter.accountBindings,
+          resumeDecision: gated?.resumeDecision,
+          originalTask: gated?.originalTask,
+          checkResumeOwner: gated?.checkResumeOwner,
+          runSdk: (options) => {
+            checkPiLaunch();
+            if (pi) {
+              if (
+                !pi.card ||
+                options.permission !== pi.card.effectiveMode ||
+                options.network !== (pi.card.network ? 'allow' : 'deny') ||
+                options.task !==
+                  withLanePlanModeInstruction(
+                    pi.card.instruction,
+                    pi.card.effectiveMode,
+                  ) ||
+                AgentSpawnEnvironment.piFolder(options.workingDirectory) !==
+                  pi.card.folder ||
+                options.resumeSessionId !== pi.card.targetId ||
+                this.cliDetection.getAdapter(cli) !== adapter
+              )
+                throw new Error('Pi adapter launch parameters changed');
+              AgentSpawnEnvironment.checkPiOptions(pi.card, {
+                model: request.model === undefined ? undefined : options.model,
+                modelTier: request.modelTier,
+                effort:
+                  request.effort === undefined
+                    ? undefined
+                    : options.reasoningEffort,
+                role: options.role?.name,
+                files: options.files,
+                deliverables: options.deliverables,
+                taskFolder: options.taskFolder,
+                timeout: request.timeout,
+              });
+              this.spawnEnvironment.resolveLanePolicy(adapter, request);
+              AgentSpawnEnvironment.consumePiInstruction(pi);
+              return AgentSpawnEnvironment.outsidePiCall(() =>
+                adapter.runSdk(options),
+              );
+            }
+            return adapter.runSdk(options);
+          },
+          request: {
+            ...request,
+            ...(nativeConnectionId && { nativeConnectionId }),
+            ...(gated ? { resumeSessionId: gated.resumeSessionId } : {}),
+            ...(previousLimited ? { limitedByChild: true as const } : {}),
+            permission: effectivePolicy.requested?.permission,
+            network: effectivePolicy.requested?.network,
+          },
+          task: gated?.task ?? request.task,
+          workingDirectory,
+          cli,
+          displayName: adapter.displayName,
+          roleChannel: adapter.roleChannel,
+          binaryPath: detection.path,
+          mcpPort,
+          expectsMcp:
+            request.attachMcp !== false && adapter.supportsMcp !== false,
+          cliVersion: detection.version,
+          effectivePolicy,
+          requestedPolicy: {
+            permission: request.permission,
+            network: request.network,
+          },
+        },
+        timing,
+        (id) => {
+          timedAgentId = id;
+        },
+        ticket,
+      );
+      outcome = 'ok';
+      return result;
     } finally {
       this.logger.info('[AgentProcessManager] spawn step timing', {
-        cli: timedCli, agentId: timedAgentId, outcome, ...timing.result(),
+        cli: timedCli,
+        agentId: timedAgentId,
+        outcome,
+        ...timing.result(),
       });
     }
   }
@@ -1167,12 +1641,17 @@ export class AgentProcessManager {
     };
   }
 
-  private assertResumeOwnerNotPaused(cli: CliType, resumeSessionId: string): void {
+  private assertResumeOwnerNotPaused(
+    cli: CliType,
+    resumeSessionId: string,
+  ): void {
     for (const tracked of this.agents.values()) {
       const { info } = tracked;
       if (info.cli !== cli || info.cliSessionId !== resumeSessionId) continue;
       if (info.status !== 'running' && info.status !== 'starting') continue;
-      const notice = isLanePaused(tracked) ? currentLaneNotice(tracked) : undefined;
+      const notice = isLanePaused(tracked)
+        ? currentLaneNotice(tracked)
+        : undefined;
       if (notice)
         throw new AgentLanePausedError(
           `${formatBudgetPauseNotice(notice, info.agentId)} Resume is refused while that lane is paused.`,
@@ -1180,41 +1659,115 @@ export class AgentProcessManager {
     }
   }
 
+  /** Check before detection and before the resume gate can create a fresh handoff. */
+  async assertCodexResume(
+    cli: 'codex' | 'codex-api',
+    threadId: string,
+  ): Promise<void> {
+    for (const { info } of laneRecordsForSession(
+      this.agents.values(),
+      threadId,
+    )) {
+      checkCodexResumeRecord(cli, info);
+    }
+    const adapter: CodexResumeAdapter | undefined =
+      this.cliDetection.getAdapter(cli);
+    if (!adapter?.readCodexResumeIdentity) {
+      if (cli === 'codex-api') throw new CodexProviderResumeError();
+      return;
+    }
+    // degradation-audit: reported - an unreadable identity is refused below with the fixed provider message.
+    const identity = await adapter
+      .readCodexResumeIdentity(threadId)
+      .catch(() => undefined);
+    if (
+      !identity ||
+      identity.threadId !== threadId ||
+      (cli === 'codex-api'
+        ? identity.providerId !== 'codex-api' ||
+          identity.apiTransport !== 'env-key'
+        : identity.providerId !== 'openai-codex' ||
+          identity.apiTransport !== undefined)
+    ) {
+      throw new CodexProviderResumeError();
+    }
+  }
+
   /** Check the session even when a caller supplies a separate source agent or a model. */
-  private resolveLaneConnection(input: Pick<SpawnAgentRequest,
-    'nativeConnectionId' | 'resumeSessionId' | 'resumedFromAgentId' | 'ptahCliId'
-  > & { cli: CliType }): AgentProcessInfo['nativeConnectionId'] {
+  private resolveLaneConnection(
+    input: Pick<
+      SpawnAgentRequest,
+      | 'nativeConnectionId'
+      | 'resumeSessionId'
+      | 'resumedFromAgentId'
+      | 'ptahCliId'
+    > & { cli: CliType },
+  ): AgentProcessInfo['nativeConnectionId'] {
     const { cli, resumeSessionId, resumedFromAgentId } = input;
-    const previous = previousResumeRecord(this.agents.values(), cli, resumeSessionId);
-    const source = resumedFromAgentId ? this.findAgentInfo(resumedFromAgentId) : undefined;
+    const previous = previousResumeRecord(
+      this.agents.values(),
+      cli,
+      resumeSessionId,
+    );
+    const source = resumedFromAgentId
+      ? this.findAgentInfo(resumedFromAgentId)
+      : undefined;
+    if (resumeSessionId && source && isCodexLane(cli))
+      checkCodexResumeRecord(cli, source);
     const id = laneNativeConnection(input, previous ?? source);
-    if (previous && source) laneNativeConnection({ cli, nativeConnectionId: id }, source);
+    if (previous && source)
+      laneNativeConnection({ cli, nativeConnectionId: id }, source);
     if (resumeSessionId && !previous) {
-      const other = laneRecordsForSession(this.agents.values(), resumeSessionId).at(-1)?.info;
-      if (id === 'gemini-api' || other?.cli === 'antigravity' || (other && cli === 'antigravity')) {
-        throw new Error('Cannot verify the native connection for this session.');
+      const other = laneRecordsForSession(
+        this.agents.values(),
+        resumeSessionId,
+      ).at(-1)?.info;
+      if (
+        id === 'gemini-api' ||
+        other?.cli === 'antigravity' ||
+        (other && cli === 'antigravity')
+      ) {
+        throw new Error(
+          'Cannot verify the native connection for this session.',
+        );
       }
     }
     return id;
   }
 
   resumeRecord(resumeSessionId: string, cli?: CliType) {
-    const records = laneRecordsForSession(this.agents.values(), resumeSessionId);
-    const latest = (cli ? records.filter(record => record.info.cli === cli) : records).at(-1)?.info;
-    return latest ? {
-      cli: latest.cli,
-      ...(latest.nativeConnectionId && { nativeConnectionId: latest.nativeConnectionId }),
-      ...(latest.ptahCliId && { ptahCliId: latest.ptahCliId }),
-      routeFacts: latest.routeFacts ?? null,
-    } : null;
+    const records = laneRecordsForSession(
+      this.agents.values(),
+      resumeSessionId,
+    );
+    const latest = (
+      cli ? records.filter((record) => record.info.cli === cli) : records
+    ).at(-1)?.info;
+    return latest
+      ? {
+          cli: latest.cli,
+          ...(latest.nativeConnectionId && {
+            nativeConnectionId: latest.nativeConnectionId,
+          }),
+          ...(latest.ptahCliId && { ptahCliId: latest.ptahCliId }),
+          ...(latest.limitedByChild && { limitedByChild: true as const }),
+          ...(latest.unrestrictedByChild && {
+            unrestrictedByChild: true as const,
+          }),
+          ...(latest.model && { model: latest.model }),
+          routeFacts: latest.routeFacts ?? null,
+        }
+      : null;
   }
 
   private async gateResume(
     task: string,
     resumeSessionId: string,
     cli: CliType,
+    piPreview = false,
   ): Promise<GatedResume> {
-    const checkResumeOwner = () => this.assertResumeOwnerNotPaused(cli, resumeSessionId);
+    const checkResumeOwner = () =>
+      this.assertResumeOwnerNotPaused(cli, resumeSessionId);
     checkResumeOwner();
     const lane = laneRecordsForSession(this.agents.values(), resumeSessionId);
     const latest = lane[lane.length - 1];
@@ -1271,6 +1824,10 @@ export class AgentProcessManager {
       };
     }
 
+    if (piPreview || AgentSpawnEnvironment.piCall)
+      throw new Error(
+        'Pi cannot resume this lane. A new spawn is needed with fresh approval.',
+      );
     // A checkpoint older than the output the lane holds is never carried. An
     // equal time is the checkpoint the lane was restored from, so it is kept.
     const checkpoint = latest
@@ -1347,6 +1904,8 @@ export class AgentProcessManager {
     );
     this.assertLaneModelAllowed(input.cli, laneModel.model);
     if (!input.resumeSessionId) return { task: input.task };
+    if (isCodexLane(input.cli))
+      await this.assertCodexResume(input.cli, input.resumeSessionId);
     return this.gateResume(input.task, input.resumeSessionId, input.cli);
   }
 
@@ -1451,15 +2010,20 @@ export class AgentProcessManager {
     const routeFacts: TrustedSpawnRouteFacts | undefined = request.routeFacts;
     const laneEffort = this.spawnEnvironment.resolveReasoningEffort(cli, {
       effort: request.effort,
-      routedEffort: routeFacts?.spawnRoutingPolicy === 'off'
-        ? undefined
-        : routeFacts?.routedEffort,
+      // A routed effort belongs to the routed model, not to a replacement.
+      routedEffort:
+        routeFacts?.spawnRoutingPolicy === 'off' ||
+        (request.model !== undefined && request.model !== routeFacts?.model)
+          ? undefined
+          : routeFacts?.routedEffort,
       roleName: roleDefinition?.name,
       phaseKind,
       nativeEfforts: this.cliDetection.nativeEfforts(cli, resolvedModel),
     });
     const spawnSettings = {
-      ...(request.nativeConnectionId === 'gemini-api' && { nativeConnectionId: request.nativeConnectionId }),
+      ...(request.nativeConnectionId === 'gemini-api' && {
+        nativeConnectionId: request.nativeConnectionId,
+      }),
       model: resolvedModel,
       modelSource: laneModel.source,
       spawnEffort: {
@@ -1473,8 +2037,12 @@ export class AgentProcessManager {
       },
       ...(routeFacts && { routeFacts }),
     };
-    const laneBudgets =
-      cli === 'codex' ? this.spawnEnvironment.resolveLaneBudgets() : undefined;
+    // A resume keeps the limit of the lane record it continues.
+    const limitedByChild =
+      request.limitedByChild === true || previous?.limitedByChild === true;
+    const laneBudgets = isCodexLane(cli)
+      ? this.spawnEnvironment.resolveLaneBudgets()
+      : undefined;
     const roleStamp: AgentRoleStamp | undefined = roleDefinition
       ? { role: roleDefinition.name, roleDelivery: 'preamble', roleChannel }
       : undefined;
@@ -1495,6 +2063,12 @@ export class AgentProcessManager {
         cli,
         agentId,
       ),
+      ...(limitedByChild ? { limitedByChild: true } : {}),
+      ...(!limitedByChild &&
+      (request.unrestrictedByChild === true ||
+        previous?.unrestrictedByChild === true)
+        ? { unrestrictedByChild: true }
+        : {}),
       ...this.resumedFromField(request.resumedFromAgentId, cli, previous),
       displayName,
       ...spawnSettings,
@@ -1552,7 +2126,7 @@ export class AgentProcessManager {
             ),
           }
         : {}),
-      ...(cli === 'codex'
+      ...(isCodexLane(cli)
         ? {
             detectedCliVersion: cliVersion ?? 'unknown',
             prefixKeys: 'applied',
@@ -1565,7 +2139,11 @@ export class AgentProcessManager {
     let admittedSdkSessionId: string | undefined;
     let sdkHandle: SdkHandle;
     let issuedMcpToken: string | undefined;
-    const laneMcpCapability = laneMcpTokenCapability(cli);
+    const laneMcpCapability = laneMcpTokenCapability(
+      cli,
+      options.effectivePolicy?.requested?.permission,
+      limitedByChild,
+    );
     const startupAbort = new AbortController();
     try {
       if (ticket) {
@@ -1597,7 +2175,9 @@ export class AgentProcessManager {
       issuedMcpToken = mcpToken || undefined;
       options.checkResumeOwner?.();
       sdkHandle = await runSdk({
-        ...(request.nativeConnectionId && { nativeConnectionId: request.nativeConnectionId }),
+        ...(request.nativeConnectionId && {
+          nativeConnectionId: request.nativeConnectionId,
+        }),
         laneToolGate: this.laneToolGateFor(agentId),
         ...options.accountReference,
         ...(info.parentSessionId
@@ -1607,6 +2187,8 @@ export class AgentProcessManager {
         ...(options.accountAdmission
           ? { accountAdmission: options.accountAdmission }
           : {}),
+        // Claude adapter field: a lane that a limited child starts follows its table.
+        ...(limitedByChild ? { limitedByChild: true } : {}),
         // Claude adapter field: images of a cold resume's first turn.
         ...(request.turnImages?.length
           ? { turnImages: request.turnImages }
@@ -1666,8 +2248,11 @@ export class AgentProcessManager {
         instructionFileStore: this.instructionFiles,
         ...(request.phase ? { phase: request.phase } : {}),
       });
-      if ((sdkHandle.nativeConnectionId ?? (cli === 'antigravity' ? 'antigravity-cli' : undefined))
-          !== request.nativeConnectionId) {
+      if (
+        (sdkHandle.nativeConnectionId ??
+          (cli === 'antigravity' ? 'antigravity-cli' : undefined)) !==
+        request.nativeConnectionId
+      ) {
         sdkHandle.abort.abort();
         throw new Error('Adapter did not confirm the native connection.');
       }
@@ -1687,10 +2272,11 @@ export class AgentProcessManager {
     } catch (error: unknown) {
       // A Node `spawn EINVAL` error carries the code `EINVAL`, so the wording
       // is checked even when a code is present.
-      if (error instanceof Error && (
-        ('code' in error && error.code === 'ENOENT') ||
-        /ENOENT|spawn EINVAL/i.test(error.message)
-      )) {
+      if (
+        error instanceof Error &&
+        (('code' in error && error.code === 'ENOENT') ||
+          /ENOENT|spawn EINVAL/i.test(error.message))
+      ) {
         this.cliDetection.dropDetection(cli);
       }
       // The spawn failure is the error the caller needs; the cleanup behind
@@ -1734,25 +2320,27 @@ export class AgentProcessManager {
       ? { ...effectiveInfo, cliSessionId: initialCliSessionId }
       : effectiveInfo;
 
-    const spawned = this.trackSdkHandle(
-      sdkHandle,
-      infoWithSession,
-      request.timeout,
-      () => sdkHandle.getSessionId?.(),
-      {
-        mcpPort,
-        expectsMcp,
-        missingCredential: !laneMcpUsesSdkAssembly(cli) && !issuedMcpToken,
-      },
-      {
-        requestedModel: requestedModelForLog(request.model),
-        selectedModel: resolvedModel ?? 'cli-default',
-        modelSource: laneModel.source,
-        selectedEffort: laneEffort.effort ?? 'none',
-      },
-      ticket?.agentId,
-      undefined,
-      request.usageWorkspaceRoot,
+    const spawned = AgentSpawnEnvironment.outsidePiCall(() =>
+      this.trackSdkHandle(
+        sdkHandle,
+        infoWithSession,
+        request.timeout,
+        () => sdkHandle.getSessionId?.(),
+        {
+          mcpPort,
+          expectsMcp,
+          missingCredential: !laneMcpUsesSdkAssembly(cli) && !issuedMcpToken,
+        },
+        {
+          requestedModel: requestedModelForLog(request.model),
+          selectedModel: resolvedModel ?? 'cli-default',
+          modelSource: laneModel.source,
+          selectedEffort: laneEffort.effort ?? 'none',
+        },
+        ticket?.agentId,
+        undefined,
+        request.usageWorkspaceRoot,
+      ),
     );
     timing?.mark('trackMs');
     return resumeDecision ? { ...spawned, resumeDecision } : spawned;
@@ -1772,6 +2360,7 @@ export class AgentProcessManager {
       task: string;
       cli: CliType;
       workingDirectory: string;
+      usageWorkspaceRoot?: string;
       taskFolder?: string;
       /**
        * Files the lane must write. Carried onto the record so the completion
@@ -1780,6 +2369,8 @@ export class AgentProcessManager {
        */
       deliverables?: readonly string[];
       parentSessionId?: string;
+      /** The caller is a child session at yolo; the record keeps that. */
+      unrestrictedByChild?: boolean;
       externalOwner?: ExternalOwnerKey;
       ptahCliName?: string;
       ptahCliId?: string;
@@ -1829,15 +2420,23 @@ export class AgentProcessManager {
       routeFacts?: TrustedSpawnRouteFacts;
     },
   ): Promise<SpawnAgentResult> {
-    if (!meta.admission) await this.reserveSpawnSlot();
+    let reserved = false;
     try {
+      if (!meta.admission) {
+        await this.reserveSpawnSlot();
+        reserved = true;
+      }
       await this.spawnEnvironment.validateWorkingDirectory(
         meta.workingDirectory,
       );
 
-      const agentId = meta.admission?.agentId ?? meta.agentId ?? AgentId.create();
+      const agentId =
+        meta.admission?.agentId ?? meta.agentId ?? AgentId.create();
       const startedAt = meta.admission?.startedAt ?? new Date().toISOString();
-      if (meta.admission && this.agents.get(agentId)?.info.status !== 'starting') {
+      if (
+        meta.admission &&
+        this.agents.get(agentId)?.info.status !== 'starting'
+      ) {
         sdkHandle.abort.abort();
         throw new Error(`Spawn stopped before handle registration: ${agentId}`);
       }
@@ -1849,14 +2448,27 @@ export class AgentProcessManager {
       let nativeConnectionId: AgentProcessInfo['nativeConnectionId'];
       try {
         laneNativeConnection(meta);
+        if (meta.resumeSessionId && isCodexLane(meta.cli)) {
+          await this.assertCodexResume(meta.cli, meta.resumeSessionId);
+        }
         const provider = sdkHandle.providerId;
-        if (meta.cli === 'ptah-cli' && (isGeminiConnectionId(provider) ||
-            provider === 'openai-codex' || provider === 'codex-api')) {
+        if (
+          meta.cli === 'ptah-cli' &&
+          (isGeminiConnectionId(provider) ||
+            provider === 'openai-codex' ||
+            provider === 'codex-api')
+        ) {
           throw new Error('Native providers cannot run as Ptah CLI agents.');
         }
-        nativeConnectionId = this.resolveLaneConnection({ ...meta, nativeConnectionId: sdkHandle.nativeConnectionId });
-        if (nativeConnectionId === 'gemini-api' && (!Object.hasOwn(sdkHandle, 'nativeConnectionId') ||
-            sdkHandle.nativeConnectionId !== nativeConnectionId)) {
+        nativeConnectionId = this.resolveLaneConnection({
+          ...meta,
+          nativeConnectionId: sdkHandle.nativeConnectionId,
+        });
+        if (
+          nativeConnectionId === 'gemini-api' &&
+          (!Object.hasOwn(sdkHandle, 'nativeConnectionId') ||
+            sdkHandle.nativeConnectionId !== nativeConnectionId)
+        ) {
           throw new Error('Adapter did not confirm the native connection.');
         }
       } catch (error) {
@@ -1887,12 +2499,15 @@ export class AgentProcessManager {
           meta.cli,
           agentId,
         ),
+        ...(meta.unrestrictedByChild ? { unrestrictedByChild: true } : {}),
         displayName: meta.ptahCliName,
         ptahCliName: meta.ptahCliName,
         ptahCliId: meta.ptahCliId,
         ...(meta.model ? { model: meta.model } : {}),
         ...(meta.modelSource ? { modelSource: meta.modelSource } : {}),
-        ...(meta.reasoningEffort ? { reasoningEffort: meta.reasoningEffort } : {}),
+        ...(meta.reasoningEffort
+          ? { reasoningEffort: meta.reasoningEffort }
+          : {}),
         ...(meta.spawnEffort ? { spawnEffort: meta.spawnEffort } : {}),
         ...(meta.routeFacts && { routeFacts: meta.routeFacts }),
         providerId: sdkHandle.providerId,
@@ -1938,21 +2553,28 @@ export class AgentProcessManager {
       });
 
       // No model log: Ptah CLI lanes resolve the model in the provider tier mapping.
-      const spawned = this.trackSdkHandle(
-        sdkHandle,
-        infoWithSession,
-        meta.timeout,
-        () => sdkHandle.getSessionId?.(),
-        { mcpPort: meta.mcpPort, expectsMcp: meta.expectsMcp },
-        undefined,
-        meta.admission?.agentId,
-        meta.externalOwner,
+      const spawned = AgentSpawnEnvironment.outsidePiCall(() =>
+        this.trackSdkHandle(
+          sdkHandle,
+          infoWithSession,
+          meta.timeout,
+          () => sdkHandle.getSessionId?.(),
+          { mcpPort: meta.mcpPort, expectsMcp: meta.expectsMcp },
+          undefined,
+          meta.admission?.agentId,
+          meta.externalOwner,
+          meta.usageWorkspaceRoot,
+        ),
       );
       return meta.resumeDecision
         ? { ...spawned, resumeDecision: meta.resumeDecision }
         : spawned;
+    } catch (error) {
+      // The handle already runs and nothing else can stop it.
+      if (!sdkHandle.abort.signal.aborted) sdkHandle.abort.abort();
+      throw error;
     } finally {
-      if (!meta.admission) this.spawning--;
+      if (reserved) this.spawning--;
     }
   }
 
@@ -2035,16 +2657,26 @@ export class AgentProcessManager {
       AgentProcessManager.resolveInactivityTimeout(requestedTimeout);
     const supportsContinuation = sdkHandle.supportsContinuation?.() === true;
     // Recorded at spawn so the `agent:spawned` reference already carries it.
-    // The host confirms Codex on the handle. Spawn input only selects Gemini.
-    const codexApi = info.cli === 'codex' && sdkHandle.providerId === 'codex-api';
+    if (info.cli === 'codex-api' && sdkHandle.providerId !== 'codex-api') {
+      sdkHandle.abort.abort();
+      throw new Error('Adapter did not confirm the Codex API provider.');
+    }
+    const codexApi =
+      info.cli === 'codex-api' ||
+      (info.cli === 'codex' && sdkHandle.providerId === 'codex-api');
     const quotaOwner = codexApi
-      ? this.laneOwners.ownerForLane('codex', info.model, 'codex-api')
-      : upgradeQuotaOwner(
-        info.quotaOwner,
-        info.nativeConnectionId
-          ? this.laneOwners.ownerForLane(info.cli, info.model, info.nativeConnectionId, sdkHandle.launchOwner)
-          : this.laneOwners.ownerForLane(info.cli, info.model),
-      ) ?? info.quotaOwner;
+      ? this.laneOwners.ownerForLane(info.cli, info.model, 'codex-api')
+      : (upgradeQuotaOwner(
+          info.quotaOwner,
+          info.nativeConnectionId
+            ? this.laneOwners.ownerForLane(
+                info.cli,
+                info.model,
+                info.nativeConnectionId,
+                sdkHandle.launchOwner,
+              )
+            : this.laneOwners.ownerForLane(info.cli, info.model),
+        ) ?? info.quotaOwner);
     const modelScope = resolveModelScope(info.cli, info.model);
     const trackedInfo: AgentProcessInfo = {
       ...info,
@@ -2092,7 +2724,10 @@ export class AgentProcessManager {
     if (externalOwner) tracked.externalOwner = externalOwner;
 
     const previousBudget = previousResumeRecord(
-      this.agents.values(), info.cli, info.cliSessionId, agentId,
+      this.agents.values(),
+      info.cli,
+      info.cliSessionId,
+      agentId,
     )?.agentBudget;
     const budget = createLaneBudget(
       this.spawnEnvironment.resolveAgentBudgetSettings(),
@@ -2107,7 +2742,9 @@ export class AgentProcessManager {
       this.events.emit('agent:action-notice-cleared', {
         info: tracked.info,
         notice: current ?? null,
-        text: current ? this.laneNoticeParentText(agentId, tracked, current) : '',
+        text: current
+          ? this.laneNoticeParentText(agentId, tracked, current)
+          : '',
       });
     };
     this.agents.set(agentId, tracked);
@@ -2143,6 +2780,10 @@ export class AgentProcessManager {
       const current = this.agents.get(agentId);
       if (current !== tracked) return;
       if (data.length > 0) this.recordInactivityActivity(agentId, tracked);
+      // Keep one extra character to identify a line split by the cap.
+      tracked.turnAdapterStdoutTail = (
+        (tracked.turnAdapterStdoutTail ?? '') + data
+      ).slice(-(LIMIT_CLASSIFIER_TAIL_CHARS + 1));
       this.outputBuffer.appendOutput(
         agentId,
         current,
@@ -2193,8 +2834,7 @@ export class AgentProcessManager {
       tracked.info = { ...tracked.info, mcpAttachment: 'not-configured' };
     else if (!mcp.mcpPort) warnMcp('no-port');
     else if (mcp.missingCredential) warnMcp('no-credential');
-    else if (sdkHandle.mcpConfigWriteFailed)
-      warnMcp('config-write-failed');
+    else if (sdkHandle.mcpConfigWriteFailed) warnMcp('config-write-failed');
     if (
       mcp?.expectsMcp &&
       mcp.mcpPort &&
@@ -2257,7 +2897,11 @@ export class AgentProcessManager {
     }
     sdkHandle.onSessionUsage?.(({ sessionId, processGeneration, usage }) => {
       if (this.agents.get(agentId) !== tracked) return;
-      tracked.info.sessionUsageEvidence = { sessionId, processGeneration, usage };
+      tracked.info.sessionUsageEvidence = {
+        sessionId,
+        processGeneration,
+        usage,
+      };
     });
     if (sdkHandle.onSegment) {
       // Only a handle that streams segments can show its tool calls, so only
@@ -2275,9 +2919,13 @@ export class AgentProcessManager {
             segment.usageScope ?? sdkHandle.usageScope ?? 'turn',
             segment.usage,
           );
-          if (sdkHandle.outcomeUsageIsTurnTotal) tracked.outcomeUsage = step.turnTotal;
+          if (sdkHandle.outcomeUsageIsTurnTotal)
+            tracked.outcomeUsage = step.turnTotal;
           if (hasNegativeCounter(step.increment))
-            this.logger.debug('[AgentProcessManager] Lane usage correction below the running sum', { agentId });
+            this.logger.debug(
+              '[AgentProcessManager] Lane usage correction below the running sum',
+              { agentId },
+            );
           shown = { ...segment, usage: step.increment };
         }
         if (segment.turnTelemetry) {
@@ -2346,7 +2994,9 @@ export class AgentProcessManager {
     );
 
     const spawnResult: SpawnAgentResult = {
-      ...(info.routeFacts && { routing: { facts: info.routeFacts, alternative: null } }),
+      ...(info.routeFacts && {
+        routing: { facts: info.routeFacts, alternative: null },
+      }),
       agentId,
       cli: info.cli,
       status: 'running',
@@ -2381,7 +3031,13 @@ export class AgentProcessManager {
    */
   recordQuotaOwner(agentId: string, owner: QuotaOwnerRef): boolean {
     const tracked = this.agents.get(agentId);
-    if (!tracked || tracked.restored || tracked.info.nativeConnectionId === 'gemini-api' || tracked.info.providerId === 'codex-api') return false;
+    if (
+      !tracked ||
+      tracked.restored ||
+      tracked.info.nativeConnectionId === 'gemini-api' ||
+      isCodexApiRun(tracked.info)
+    )
+      return false;
     const upgraded = upgradeQuotaOwner(tracked.info.quotaOwner, owner);
     if (!upgraded) return false;
     tracked.info = { ...tracked.info, quotaOwner: upgraded };
@@ -2550,7 +3206,15 @@ export class AgentProcessManager {
         ...restoreLaneIdentity(ref, parentSessionId),
         agentId: ref.agentId,
         cli: ref.cli,
-        ...(ref.nativeConnectionId !== undefined && { nativeConnectionId: ref.nativeConnectionId }),
+        ...(isCodexLane(ref.cli) &&
+          ref.providerId && { providerId: ref.providerId }),
+        ...(isCodexLane(ref.cli) &&
+          'apiTransport' in ref && {
+            apiTransport: ref.apiTransport === 'env-key' ? 'env-key' : null,
+          }),
+        ...(ref.nativeConnectionId !== undefined && {
+          nativeConnectionId: ref.nativeConnectionId,
+        }),
         task: ref.task,
         workingDirectory,
         startedAt: ref.startedAt,
@@ -2708,11 +3372,15 @@ export class AgentProcessManager {
    * workspace therefore gets an error saying exactly that.
    */
   getStatus(agentId?: string): AgentProcessInfo | AgentProcessInfo[] {
+    const pi = AgentSpawnEnvironment.piCall;
+    pi?.check();
     const scopeRoot = this.spawnEnvironment.scopedWorkspaceRoot();
     const scopeKey =
       scopeRoot === undefined ? undefined : normalizeWorkspaceRoot(scopeRoot);
     if (agentId) {
       const tracked = this.agents.get(agentId);
+      if (pi && tracked?.info.parentSessionId !== pi.ownerId)
+        throw new Error('Agent not found: ' + agentId);
       if (!tracked) {
         throw new Error(this.noSuchAgentMessage(agentId));
       }
@@ -2736,8 +3404,13 @@ export class AgentProcessManager {
     }
 
     return Array.from(this.agents.values())
-      .filter((t) =>
-        this.spawnEnvironment.isWithinScope(t.info.workingDirectory, scopeKey),
+      .filter(
+        (t) =>
+          (!pi || t.info.parentSessionId === pi.ownerId) &&
+          this.spawnEnvironment.isWithinScope(
+            t.info.workingDirectory,
+            scopeKey,
+          ),
       )
       .map((t) => ({
         ...t.info,
@@ -2794,7 +3467,10 @@ export class AgentProcessManager {
         )
       ) {
         unseen.set(id, 'other_workspace');
-      } else if (tracked.info.status === 'running' || tracked.info.status === 'starting') {
+      } else if (
+        tracked.info.status === 'running' ||
+        tracked.info.status === 'starting'
+      ) {
         pending.add(id);
       } else {
         ended.set(id, { ...tracked.info });
@@ -2856,7 +3532,10 @@ export class AgentProcessManager {
       const info = { ...current.info };
       return {
         agentId,
-        state: info.status === 'running' || info.status === 'starting' ? 'running' : 'exited',
+        state:
+          info.status === 'running' || info.status === 'starting'
+            ? 'running'
+            : 'exited',
         info,
       };
     });
@@ -3123,7 +3802,12 @@ export class AgentProcessManager {
     const adopted: string[] = [];
     for (const tracked of this.agents.values()) {
       const parent = tracked.info.parentSessionId;
-      if ((tracked.info.status !== 'running' && tracked.info.status !== 'starting') || !parent || !from.has(parent)) {
+      if (
+        (tracked.info.status !== 'running' &&
+          tracked.info.status !== 'starting') ||
+        !parent ||
+        !from.has(parent)
+      ) {
         continue;
       }
       this.pendingAdoptions.set(tracked.info.agentId, {
@@ -3170,7 +3854,8 @@ export class AgentProcessManager {
           kept.set(parentSessionId, ids);
         }
       }
-      for (const deliver of pending.completions) deliver(tracked.info.parentSessionId);
+      for (const deliver of pending.completions)
+        deliver(tracked.info.parentSessionId);
     }
     if (outcome !== 'kept') return;
     for (const [parentSessionId, keptIds] of kept) {
@@ -3260,7 +3945,18 @@ export class AgentProcessManager {
     allowPartialTurnLoss = false,
     input: RouteTurnInput = {},
   ): Promise<AgentMessageOutcome> {
+    const pi = AgentSpawnEnvironment.piCall;
+    pi?.check();
     const tracked = this.agents.get(agentId);
+    if (
+      pi &&
+      (!pi.card ||
+        pi.card.action !== 'message' ||
+        pi.card.targetId !== agentId ||
+        tracked?.info.parentSessionId !== pi.ownerId)
+    ) {
+      throw new AgentMessageError('not_found', 'No approved Pi message target');
+    }
     if (!tracked) {
       throw new AgentMessageError(
         'not_found',
@@ -3300,18 +3996,66 @@ export class AgentProcessManager {
     // A raw provider `/command` (`noSteer`, set only for one) must reach the
     // CLI as typed: text before it would turn it into plain prose (D6). A held
     // warning waits for the next ordinary message instead.
-    const warning = input.noSteer ? undefined : tracked.heldBudgetWarning;
-    const routedMessage = input.noSteer ? message : takeHeldBudgetWarning(tracked, message);
+    if (pi) {
+      AgentSpawnEnvironment.checkPiRegistryTarget(
+        tracked.info.cli,
+        tracked.info.ptahCliId,
+      );
+      const sessionId = tracked.info.cliSessionId;
+      const handle = tracked.sdkHandle;
+      const check = (text: string) => {
+        const current = this.agents.get(agentId);
+        if (
+          current !== tracked ||
+          current.sdkHandle !== handle ||
+          current.info.cliSessionId !== sessionId
+        )
+          throw new Error('Pi message target changed');
+        AgentSpawnEnvironment.checkPiTarget(pi, {
+          action: 'message',
+          owner: current.info.parentSessionId,
+          target: current.info.cli,
+          targetId: agentId,
+          folder: current.info.workingDirectory,
+          instruction: text,
+          permission: current.info.effectivePolicy?.permission,
+          network: current.info.effectivePolicy?.network,
+        });
+      };
+      check(message);
+      AgentSpawnEnvironment.consumePiInstruction(pi);
+      const turn = { ...input.turn };
+      this.piMessageChecks.set(turn, (text) => {
+        try {
+          check(text);
+        } catch (error) {
+          if (error instanceof Error && error.name === 'PiLaneLeaseError') {
+            throw new AgentContinueError(
+              'unsupported',
+              error.message,
+              'turn-input-unsupported',
+            );
+          }
+          throw error;
+        }
+      });
+      input = { ...input, turn };
+    }
+    const warning = input.noSteer || pi ? undefined : tracked.heldBudgetWarning;
+    const routedMessage =
+      input.noSteer || pi ? message : takeHeldBudgetWarning(tracked, message);
     try {
-      const outcome = await this.messageRouter.route(
-        agentId,
-        tracked,
-        routedMessage,
-        this,
-        delivery,
-        messageId,
-        allowPartialTurnLoss,
-        input,
+      const outcome = await AgentSpawnEnvironment.outsidePiCall(() =>
+        this.messageRouter.route(
+          agentId,
+          tracked,
+          routedMessage,
+          this,
+          delivery,
+          messageId,
+          pi ? false : allowPartialTurnLoss,
+          input,
+        ),
       );
       if (warning && outcome.mode === 'unsupported')
         tracked.heldBudgetWarning = warning;
@@ -3351,28 +4095,44 @@ export class AgentProcessManager {
     rawBody: string | undefined,
     beforeInterrupt = false,
   ): Promise<LaneTurnContent | undefined> {
-    const manifest = tracked.info.potentialCapabilities ??
+    const manifest =
+      tracked.info.potentialCapabilities ??
       this.cliDetection
         .getAdapter(tracked.info.cli)
         ?.capabilities(tracked.info.effectivePolicy?.permission);
     const input = manifest
-      ? resolveEffectiveLaneCapabilities(tracked.info, manifest, sdkHandle).turnInput
+      ? resolveEffectiveLaneCapabilities(tracked.info, manifest, sdkHandle)
+          .turnInput
       : undefined;
     const blocked = blockedLaneCommand(
       rawBody ?? message,
       input?.commands.blocked ?? manifest?.turnInput?.commands.blocked ?? [],
     );
     if (blocked)
-      throw new AgentContinueError('unsupported', blockedLaneCommandReason(blocked), 'turn-input-unsupported');
+      throw new AgentContinueError(
+        'unsupported',
+        blockedLaneCommandReason(blocked),
+        'turn-input-unsupported',
+      );
     const content = turnContentOf(turnRequest);
-    const model = turnRequest?.model !== undefined && turnRequest.model !== tracked.info.model
-      ? turnRequest.model : undefined;
-    const effort = turnRequest?.reasoningEffort !== undefined &&
+    const model =
+      turnRequest?.model !== undefined &&
+      turnRequest.model !== tracked.info.model
+        ? turnRequest.model
+        : undefined;
+    const effort =
+      turnRequest?.reasoningEffort !== undefined &&
       turnRequest.reasoningEffort !== tracked.info.reasoningEffort
-      ? turnRequest.reasoningEffort : undefined;
-    if (!content && model === undefined && effort === undefined) return undefined;
+        ? turnRequest.reasoningEffort
+        : undefined;
+    if (!content && model === undefined && effort === undefined)
+      return undefined;
     const refuse = (reason: string | undefined, fallback: string): never => {
-      throw new AgentContinueError('unsupported', reason ?? fallback, 'turn-input-unsupported');
+      throw new AgentContinueError(
+        'unsupported',
+        reason ?? fallback,
+        'turn-input-unsupported',
+      );
     };
     if (!input) refuse(TURN_INPUT_NOT_REPORTED, TURN_INPUT_NOT_REPORTED);
     if (content?.images && input?.images.state !== 'supported')
@@ -3380,27 +4140,43 @@ export class AgentProcessManager {
     if (content?.files && input?.files.state !== 'supported')
       refuse(input?.files.reason, 'This lane cannot take attached files.');
     if (model !== undefined && input?.model.state !== 'supported')
-      refuse(input?.model.reason, 'This lane cannot change its model per turn.');
+      refuse(
+        input?.model.reason,
+        'This lane cannot change its model per turn.',
+      );
     if (effort !== undefined && input?.effort.state !== 'supported')
-      refuse(input?.effort.reason, 'This lane cannot change its reasoning effort per turn.');
-    if ((model !== undefined || effort !== undefined) && sdkHandle.applyTurnSettings) {
+      refuse(
+        input?.effort.reason,
+        'This lane cannot change its reasoning effort per turn.',
+      );
+    if (
+      (model !== undefined || effort !== undefined) &&
+      sdkHandle.applyTurnSettings
+    ) {
       // Two continuations racing on one idle lane: only one applies settings.
       if (this.applyingTurnSettings.has(tracked))
-        throw new AgentContinueError('busy', `Agent ${agentId} is applying turn settings for another message.`);
+        throw new AgentContinueError(
+          'busy',
+          `Agent ${agentId} is applying turn settings for another message.`,
+        );
       this.applyingTurnSettings.add(tracked);
-      let applied: Awaited<ReturnType<NonNullable<SdkHandle['applyTurnSettings']>>>;
+      let applied: Awaited<
+        ReturnType<NonNullable<SdkHandle['applyTurnSettings']>>
+      >;
       try {
         applied = await sdkHandle.applyTurnSettings({
           ...(model !== undefined ? { model } : {}),
           ...(effort !== undefined ? { reasoningEffort: effort } : {}),
         });
       } catch (error: unknown) {
-        const reason = error instanceof LaneTurnSettingRefusal
-          ? error.reason
-          : `${tracked.info.displayName ?? tracked.info.cli} could not apply the requested model or effort.`;
+        const reason =
+          error instanceof LaneTurnSettingRefusal
+            ? error.reason
+            : `${tracked.info.displayName ?? tracked.info.cli} could not apply the requested model or effort.`;
         this.logger.warn('[AgentProcessManager] Lane refused turn settings', {
           agentId,
-          field: error instanceof LaneTurnSettingRefusal ? error.field : 'unknown',
+          field:
+            error instanceof LaneTurnSettingRefusal ? error.field : 'unknown',
         });
         throw new AgentContinueError('turn-options-refused', reason);
       } finally {
@@ -3408,13 +4184,25 @@ export class AgentProcessManager {
       }
       // The await let other work run: the record must still be this idle lane.
       if (this.agents.get(agentId) !== tracked)
-        throw new AgentContinueError('released', 'Lane was replaced while applying turn settings.');
-      if (!beforeInterrupt && (tracked.info.status === 'running' || tracked.info.status === 'starting'))
-        throw new AgentContinueError('busy', `Agent ${agentId} is busy (status: ${tracked.info.status})`);
+        throw new AgentContinueError(
+          'released',
+          'Lane was replaced while applying turn settings.',
+        );
+      if (
+        !beforeInterrupt &&
+        (tracked.info.status === 'running' ||
+          tracked.info.status === 'starting')
+      )
+        throw new AgentContinueError(
+          'busy',
+          `Agent ${agentId} is busy (status: ${tracked.info.status})`,
+        );
       tracked.info = {
         ...tracked.info,
         ...(model !== undefined ? { model: applied.model ?? model } : {}),
-        ...(effort !== undefined ? { reasoningEffort: applied.reasoningEffort ?? effort } : {}),
+        ...(effort !== undefined
+          ? { reasoningEffort: applied.reasoningEffort ?? effort }
+          : {}),
       };
     }
     return content;
@@ -3425,6 +4213,15 @@ export class AgentProcessManager {
       agentId,
       this.agents.get(agentId),
       messageId,
+    );
+  }
+
+  /** Cancel a queued message that a Pi chat sent; false when it is not queued. */
+  cancelPendingAgentMessage(agentId: string, messageId: string): boolean {
+    const tracked = this.agents.get(agentId);
+    return (
+      tracked !== undefined &&
+      this.messageRouter.cancelPending(agentId, tracked, messageId)
     );
   }
 
@@ -3475,11 +4272,23 @@ export class AgentProcessManager {
     rawBody: string | undefined,
   ): Promise<void> {
     const tracked = this.agents.get(agentId);
-    if (!tracked) throw new AgentContinueError('not_found', `Agent not found: ${agentId}`);
+    if (!tracked)
+      throw new AgentContinueError('not_found', `Agent not found: ${agentId}`);
     const sdkHandle = tracked.sdkHandle;
     if (!sdkHandle || tracked.subprocessReleased)
-      throw new AgentContinueError('released', `Agent ${agentId} has no live handle to interrupt.`);
-    await this.applyContinuationTurnInput(agentId, tracked, sdkHandle, message, turnRequest, rawBody, true);
+      throw new AgentContinueError(
+        'released',
+        `Agent ${agentId} has no live handle to interrupt.`,
+      );
+    await this.applyContinuationTurnInput(
+      agentId,
+      tracked,
+      sdkHandle,
+      message,
+      turnRequest,
+      rawBody,
+      true,
+    );
   }
 
   /**
@@ -3508,15 +4317,19 @@ export class AgentProcessManager {
 
     const currentPause = currentLaneNotice(tracked);
     if (currentPause?.action === 'paused')
-      throw new AgentLanePausedError(formatBudgetPauseNotice(currentPause, agentId));
+      throw new AgentLanePausedError(
+        formatBudgetPauseNotice(currentPause, agentId),
+      );
 
-    if (tracked.info.status === 'running' || tracked.info.status === 'starting') {
+    if (
+      tracked.info.status === 'running' ||
+      tracked.info.status === 'starting'
+    ) {
       throw new AgentContinueError(
         'busy',
         `Agent ${agentId} is busy (status: ${tracked.info.status})`,
       );
     }
-
   }
 
   async continueConversation(
@@ -3530,6 +4343,8 @@ export class AgentProcessManager {
     if (!tracked) {
       throw new AgentContinueError('not_found', `Agent not found: ${agentId}`);
     }
+    const checkPiMessage = turnRequest && this.piMessageChecks.get(turnRequest);
+    checkPiMessage?.(message);
     const accountReference = laneAccountFields(tracked.info);
     const accountScoped =
       String(tracked.info.cli) === 'claude' ||
@@ -3580,7 +4395,10 @@ export class AgentProcessManager {
     // (even a text-only one yields), and a second continuation in that
     // window must be refused before it writes any turn state.
     if (this.continuationsInFlight.has(tracked))
-      throw new AgentContinueError('busy', `Agent ${agentId} is starting another turn.`);
+      throw new AgentContinueError(
+        'busy',
+        `Agent ${agentId} is starting another turn.`,
+      );
     this.continuationsInFlight.add(tracked);
     let content: LaneTurnContent | undefined;
     let preparedContinuation: (() => { done: Promise<number> }) | undefined;
@@ -3588,18 +4406,35 @@ export class AgentProcessManager {
       // Turn input pre-flight, before `turnSeq` or `status` change: a refusal
       // leaves the record exactly as it was.
       content = await this.applyContinuationTurnInput(
-        agentId, tracked, sdkHandle, message, turnRequest, rawBody,
+        agentId,
+        tracked,
+        sdkHandle,
+        message,
+        turnRequest,
+        rawBody,
       );
+      checkPiMessage?.(message);
       if (sdkHandle.prepareContinuation)
-        preparedContinuation = await sdkHandle.prepareContinuation(message, content);
+        preparedContinuation = await sdkHandle.prepareContinuation(
+          message,
+          content,
+        );
       // The await may let another action change the lane. Check admission
       // again before the record turns `running`.
       if (this.agents.get(agentId) !== tracked)
-        throw new AgentContinueError('released', 'Lane was replaced while preparing the turn.');
+        throw new AgentContinueError(
+          'released',
+          'Lane was replaced while preparing the turn.',
+        );
       this.assertLaneAdmitsTurn(agentId, tracked);
+      checkPiMessage?.(message);
     } catch (error) {
       if (error instanceof LaneTurnInputRefusal)
-        throw new AgentContinueError('unsupported', error.reason, 'turn-input-unsupported');
+        throw new AgentContinueError(
+          'unsupported',
+          error.reason,
+          'turn-input-unsupported',
+        );
       throw error;
     } finally {
       this.continuationsInFlight.delete(tracked);
@@ -3619,6 +4454,8 @@ export class AgentProcessManager {
     tracked.outcomeUsage = undefined;
     this.laneUsageNormalizer.settleTurn(String(agentId));
     tracked.rateLimitMatched = undefined;
+    tracked.infrastructureMatched = undefined;
+    tracked.turnAdapterStdoutTail = undefined;
     // A stop or timeout of this turn never re-reads auth wording, so an
     // earlier turn's match must not label it `auth`.
     tracked.authMatched = undefined;
@@ -3666,6 +4503,7 @@ export class AgentProcessManager {
       // flush window. Stamp the edge BEFORE the continuation can emit, so the
       // flush-time merge never fuses the two turns (TASK_2026_466 defect 5).
       this.outputBuffer.markTurnBoundary(agentId);
+      checkPiMessage?.(message);
       outcome = preparedContinuation
         ? preparedContinuation()
         : content
@@ -3673,6 +4511,10 @@ export class AgentProcessManager {
           : await sdkHandle.continue(message);
     } catch (error: unknown) {
       if (!this.isCurrentTurn(tracked, turn)) throw error;
+      if (checkPiMessage && error instanceof AgentContinueError) {
+        this.handleExit(agentId, 1, null);
+        throw error;
+      }
       if (accountScoped) {
         this.handleExit(agentId, 1, null);
         throw new LaneAccountResumeError(
@@ -3756,7 +4598,12 @@ export class AgentProcessManager {
       this.mcpCredentials?.revokeSubject(agentId);
       this.outputBuffer.discard(agentId);
       const completedAt = new Date().toISOString();
-      tracked.info = { ...tracked.info, status, completedAt, lastActivityAt: completedAt };
+      tracked.info = {
+        ...tracked.info,
+        status,
+        completedAt,
+        lastActivityAt: completedAt,
+      };
       this.memoryGate.wake();
       tracked.hasExited = true;
       if (tracked.spawnReplied) {
@@ -3850,7 +4697,9 @@ export class AgentProcessManager {
     for (const [, tracked] of entries) this.clearInactivityTimers(tracked);
     this.logger.info('[AgentProcessManager] Disposing all agents...', {
       agents: entries.length,
-      running: entries.filter(([, t]) => t.info.status === 'running' || t.info.status === 'starting').length,
+      running: entries.filter(
+        ([, t]) => t.info.status === 'running' || t.info.status === 'starting',
+      ).length,
     });
 
     const releases = entries.map(([id, tracked]) =>
@@ -3926,7 +4775,7 @@ export class AgentProcessManager {
       const maxConcurrent = this.spawnEnvironment.maxConcurrentAgents();
       const runningCount = this.getRunningCount();
       if (runningCount + this.spawning >= maxConcurrent) {
-        throw new Error(
+        throw new AgentCapacityError(
           `Maximum concurrent agent limit reached (${maxConcurrent}). ` +
             `Stop a running agent before spawning a new one. ` +
             `Running agents: ${this.getRunningAgentIds().join(', ')}`,
@@ -4017,7 +4866,10 @@ export class AgentProcessManager {
    * ends; both produce output, so the throttled flush carries the change and
    * the composer refetches its preview. Handles without steer never stamp.
    */
-  private withSteerChange(tracked: TrackedAgent, delta: AgentOutputDelta): AgentOutputDelta {
+  private withSteerChange(
+    tracked: TrackedAgent,
+    delta: AgentOutputDelta,
+  ): AgentOutputDelta {
     const handle = tracked.sdkHandle;
     if (typeof handle?.steer !== 'function') return delta;
     const available =
@@ -4047,7 +4899,10 @@ export class AgentProcessManager {
   }
 
   /** Record adapter activity before the output buffer's throttled flush. */
-  private recordInactivityActivity(agentId: string, tracked: TrackedAgent): void {
+  private recordInactivityActivity(
+    agentId: string,
+    tracked: TrackedAgent,
+  ): void {
     if (tracked.inactivitySinceMs === undefined) return;
     tracked.inactivitySinceMs = Date.now();
     if (!tracked.laneAdmission?.inactivity) return;
@@ -4060,7 +4915,13 @@ export class AgentProcessManager {
     const window = tracked.inactivityTimeoutMs;
     if (window === undefined || this.disposing) return;
     tracked.inactivitySinceMs = Date.now();
-    this.scheduleInactivityStep(agentId, tracked, 'asked-handoff', window, window);
+    this.scheduleInactivityStep(
+      agentId,
+      tracked,
+      'asked-handoff',
+      window,
+      window,
+    );
   }
 
   private scheduleInactivityStep(
@@ -4070,20 +4931,43 @@ export class AgentProcessManager {
     silenceRequired: number,
     delay: number,
   ): void {
-    const timer = this.unrefTimer(setTimeout(() => {
-      if (this.agents.get(agentId) !== tracked || tracked.timeoutHandle !== timer ||
-          tracked.inactivitySinceMs === undefined) return;
-      const remaining = silenceRequired - (Date.now() - tracked.inactivitySinceMs);
-      if (remaining > 0) {
-        this.scheduleInactivityStep(agentId, tracked, phase, silenceRequired, remaining);
-        return;
-      }
-      this.handleTimeout(agentId, phase);
-      if (phase === 'asked-handoff' && tracked.timeoutHandle === timer) {
-        const remainingToPause = 2 * silenceRequired - (Date.now() - tracked.inactivitySinceMs);
-        this.scheduleInactivityStep(agentId, tracked, 'paused', 2 * silenceRequired, remainingToPause);
-      }
-    }, Math.max(1, Math.min(delay, MAX_INACTIVITY_TIMER_MS))));
+    const timer = this.unrefTimer(
+      setTimeout(
+        () => {
+          if (
+            this.agents.get(agentId) !== tracked ||
+            tracked.timeoutHandle !== timer ||
+            tracked.inactivitySinceMs === undefined
+          )
+            return;
+          const remaining =
+            silenceRequired - (Date.now() - tracked.inactivitySinceMs);
+          if (remaining > 0) {
+            this.scheduleInactivityStep(
+              agentId,
+              tracked,
+              phase,
+              silenceRequired,
+              remaining,
+            );
+            return;
+          }
+          this.handleTimeout(agentId, phase);
+          if (phase === 'asked-handoff' && tracked.timeoutHandle === timer) {
+            const remainingToPause =
+              2 * silenceRequired - (Date.now() - tracked.inactivitySinceMs);
+            this.scheduleInactivityStep(
+              agentId,
+              tracked,
+              'paused',
+              2 * silenceRequired,
+              remainingToPause,
+            );
+          }
+        },
+        Math.max(1, Math.min(delay, MAX_INACTIVITY_TIMER_MS)),
+      ),
+    );
     tracked.timeoutHandle = timer;
   }
 
@@ -4118,7 +5002,10 @@ export class AgentProcessManager {
       unit: 'milliseconds',
     };
     this.publishLaneNotice(agentId, 'inactivity', notice);
-    if (phase === 'asked-handoff' && tracked.laneAdmission?.inactivity === notice)
+    if (
+      phase === 'asked-handoff' &&
+      tracked.laneAdmission?.inactivity === notice
+    )
       this.askLaneForHandoff(agentId, tracked, notice);
   }
 
@@ -4150,7 +5037,8 @@ export class AgentProcessManager {
           return;
         }
         if (tracked.sdkHandle?.isRootBusy?.()) {
-          if (!deferred) this.logBusyRelease(tracked, 'idle-release', 'deferred');
+          if (!deferred)
+            this.logBusyRelease(tracked, 'idle-release', 'deferred');
           this.scheduleIdleRelease(agentId, true);
           return;
         }
@@ -4160,7 +5048,10 @@ export class AgentProcessManager {
   }
 
   private holdsQueuedWork(agentId: string, tracked: TrackedAgent): boolean {
-    return isLanePaused(tracked) && this.messageRouter.hasPendingWork(agentId, tracked);
+    return (
+      isLanePaused(tracked) &&
+      this.messageRouter.hasPendingWork(agentId, tracked)
+    );
   }
 
   private clearIdleRelease(tracked: TrackedAgent): void {
@@ -4175,13 +5066,21 @@ export class AgentProcessManager {
   async releaseIdleForResume(agentId: string): Promise<void> {
     const tracked = this.agents.get(agentId);
     if (!tracked || tracked.subprocessReleased || tracked.restored) return;
-    const active = tracked.info.status === 'running' || tracked.info.status === 'starting';
+    const active =
+      tracked.info.status === 'running' || tracked.info.status === 'starting';
     if (active && tracked.info.cliSessionId)
-      this.assertResumeOwnerNotPaused(tracked.info.cli, tracked.info.cliSessionId);
-    if (active) throw new AgentContinueError('busy', 'The lane is still running.');
+      this.assertResumeOwnerNotPaused(
+        tracked.info.cli,
+        tracked.info.cliSessionId,
+      );
+    if (active)
+      throw new AgentContinueError('busy', 'The lane is still running.');
     if (this.holdsQueuedWork(agentId, tracked)) {
       const notice = currentLaneNotice(tracked);
-      if (notice) throw new AgentLanePausedError(formatBudgetPauseNotice(notice, agentId));
+      if (notice)
+        throw new AgentLanePausedError(
+          formatBudgetPauseNotice(notice, agentId),
+        );
     }
     if (tracked.sdkHandle?.isRootBusy?.()) {
       this.logBusyRelease(tracked, 'cold-resume', 'refused');
@@ -4190,10 +5089,19 @@ export class AgentProcessManager {
     await this.releaseTracked(agentId, 'idle');
   }
 
-  private logBusyRelease(tracked: TrackedAgent, origin: string, disposition: string): void {
-    this.logger.info('[AgentProcessManager] Automatic action deferred or refused', {
-      origin, sessionId: tracked.info.cliSessionId ?? tracked.info.agentId, disposition,
-    });
+  private logBusyRelease(
+    tracked: TrackedAgent,
+    origin: string,
+    disposition: string,
+  ): void {
+    this.logger.info(
+      '[AgentProcessManager] Automatic action deferred or refused',
+      {
+        origin,
+        sessionId: tracked.info.cliSessionId ?? tracked.info.agentId,
+        disposition,
+      },
+    );
   }
 
   /** Look up an agent and release it. No-op for an id that is already gone. */
@@ -4345,23 +5253,67 @@ export class AgentProcessManager {
       // Classified here, BEFORE `outputBuffer.discard` below, while the output
       // is still held. A timeout or a stop never reaches this branch: its
       // status is no longer `running`, so it is never read as a quota failure.
-      const failureTexts = code === 0 ? [] : this.laneFailureTexts(tracked);
+      const turnErrors = this.turnErrorTexts(tracked);
+      const stdoutTail = this.turnStdoutTail(tracked);
+      const stdoutEnd = stdoutTail.trimEnd();
+      const terminalStdoutLine = stdoutEnd.slice(
+        stdoutEnd.lastIndexOf('\n') + 1,
+      );
+      const failureTexts = code === 0 ? [] : [...turnErrors, stdoutTail];
+      const isGrok = tracked.info.cli === 'grok';
       const structuredLimitTexts = isCopilot
         ? []
         : code === 0
-          ? this.turnErrorTexts(tracked).filter((text) =>
-              STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
+          ? turnErrors.filter(
+              (text) =>
+                STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text) ||
+                (isGrok && GROK_WEEKLY_LIMIT_ERROR.test(text)),
             )
           : failureTexts;
-      const agyNotice = code === 0 && tracked.info.cli === 'antigravity'
-        ? this.classifyLaneFailure(tracked, observedAt, this.turnErrorTexts(tracked)) ?? classifyAntigravityQuotaNotice(tracked.accumulatedSegments
-            .slice(tracked.turnSegmentStart ?? 0).filter((segment) => segment.type === 'text' || segment.type === 'info')
-            .map((segment) => segment.content).join(''), observedAt)
-        : null;
-      const limit = agyNotice ?? this.classifyLaneFailure(
-        tracked, observedAt, structuredLimitTexts,
-      );
+      if (
+        code === 0 &&
+        isGrok &&
+        GROK_WEEKLY_LIMIT_ERROR.test(terminalStdoutLine)
+      ) {
+        structuredLimitTexts.push(terminalStdoutLine);
+      }
+      const agyNotice =
+        code === 0 && tracked.info.cli === 'antigravity'
+          ? (this.classifyLaneFailure(tracked, observedAt, turnErrors) ??
+            classifyAntigravityQuotaNotice(
+              tracked.accumulatedSegments
+                .slice(tracked.turnSegmentStart ?? 0)
+                .filter(
+                  (segment) =>
+                    segment.type === 'text' || segment.type === 'info',
+                )
+                .map((segment) => segment.content)
+                .join(''),
+              observedAt,
+            ))
+          : null;
+      const limit =
+        agyNotice ??
+        this.classifyLaneFailure(tracked, observedAt, structuredLimitTexts);
       if (limit) status = 'failed';
+      const toolCalls =
+        this.laneCounters.get(agentId)?.toolCallCount ?? tracked.guardToolCalls;
+      tracked.infrastructureMatched =
+        toolCalls === 0 &&
+        (turnErrors.some((text) =>
+          PROVIDER_CONNECTION_REFUSED_ERROR.test(text),
+        ) ||
+          (tracked.info.cli !== 'ptah-cli' &&
+            !tracked.segmentsTruncated &&
+            PROVIDER_CONNECTION_REFUSED_ERROR.test(
+              tracked.accumulatedSegments
+                .slice(tracked.turnSegmentStart ?? 0)
+                .filter((segment) => segment.type === 'text')
+                .map((segment) => segment.content)
+                .join('')
+                .trim(),
+            )));
+      if (tracked.infrastructureMatched) status = 'failed';
       const rateLimited =
         (isCopilot || code !== 0 || structuredLimitTexts.length > 0) &&
         this.matchLaneRateLimit(tracked, code, copilotLimit);
@@ -4370,15 +5322,13 @@ export class AgentProcessManager {
       );
       const authMatched =
         code === 0
-          ? this.turnErrorTexts(tracked).some((text) =>
+          ? turnErrors.some((text) =>
               STRUCTURED_EXIT_ZERO_AUTH_ERROR.test(text),
             )
           : matchesAuthFailure(failureTexts);
       const sessionMismatch =
         code !== 0 &&
-        this.turnErrorTexts(tracked).some((text) =>
-          text.startsWith('session-mismatch:'),
-        );
+        turnErrors.some((text) => text.startsWith('session-mismatch:'));
       const stopReason = sessionMismatch
         ? 'session-mismatch'
         : limit || copilotLimit || rateLimited || usageMatched
@@ -4388,22 +5338,32 @@ export class AgentProcessManager {
             : undefined;
       const owner = tracked.info.quotaOwner;
       let snapshot: ReturnType<PlanLimitLedgerService['snapshotFor']>;
-      if (stopReason === 'usage-limit' && owner) {
+      if (
+        stopReason === 'usage-limit' &&
+        owner &&
+        !isCodexApiRun(tracked.info)
+      ) {
         try {
           snapshot = this.planLimits.snapshotFor?.(owner.key);
         } catch (error: unknown) {
-          this.logger.warn('[AgentProcessManager] Plan-limit ledger read failed', {
-            agentId,
-            errorName: error instanceof Error ? error.name : typeof error,
-          });
+          this.logger.warn(
+            '[AgentProcessManager] Plan-limit ledger read failed',
+            {
+              agentId,
+              errorName: error instanceof Error ? error.name : typeof error,
+            },
+          );
         }
       }
       const providerId = owner?.providerId ?? tracked.info.cli;
       const usesPools = modelPoolKeys(providerId).length > 0;
       const resetPool = modelPoolKeyForModel(providerId, tracked.info.model);
       const appliesToPool = (scope: string | undefined): boolean =>
-        !usesPools || !scope || (resetPool !== undefined &&
-          (modelPoolKeyForScope(providerId, scope) ?? modelPoolKeyForModel(providerId, scope)) === resetPool);
+        !usesPools ||
+        !scope ||
+        (resetPool !== undefined &&
+          (modelPoolKeyForScope(providerId, scope) ??
+            modelPoolKeyForModel(providerId, scope)) === resetPool);
       const registeredResets = [
         snapshot?.cooldown?.until,
         ...(snapshot?.ownerEvidence
@@ -4411,9 +5371,14 @@ export class AgentProcessManager {
           .map((entry) => entry.resetsAt) ?? []),
         ...(snapshot?.windows
           .map((window) => normalizeModelPoolWindow(providerId, window))
-          .filter((window) => window.exhaustion &&
-            (!usesPools || !window.group || window.modelScope !== undefined) &&
-            appliesToPool(window.modelScope ?? window.exhaustion.modelScope))
+          .filter(
+            (window) =>
+              window.exhaustion &&
+              (!usesPools ||
+                !window.group ||
+                window.modelScope !== undefined) &&
+              appliesToPool(window.modelScope ?? window.exhaustion.modelScope),
+          )
           .map((window) => window.exhaustion?.resetsAt ?? window.resetsAt) ??
           []),
       ].filter(
@@ -4424,9 +5389,8 @@ export class AgentProcessManager {
         rawParsedResetAt !== undefined && Number.isFinite(rawParsedResetAt)
           ? Math.round(rawParsedResetAt)
           : undefined;
-      const ledgerResetAt = registeredResets.length > 0
-        ? Math.min(...registeredResets)
-        : undefined;
+      const ledgerResetAt =
+        registeredResets.length > 0 ? Math.min(...registeredResets) : undefined;
       const usageLimitStop = stopReason === 'usage-limit';
       // Provenance and window kind belong to a usage-limit stop only: a
       // session-mismatch exit that also matched a limit carries neither.
@@ -4437,9 +5401,10 @@ export class AgentProcessManager {
           : ledgerResetAt !== undefined
             ? 'ledger'
             : undefined;
-      const stopWindowKind = usageLimitStop && limit?.windowKey
-        ? laneWindowDescriptor(limit.windowKey, limit.modelScope).kind
-        : undefined;
+      const stopWindowKind =
+        usageLimitStop && limit?.windowKey
+          ? laneWindowDescriptor(limit.windowKey, limit.modelScope).kind
+          : undefined;
       tracked.info = {
         ...tracked.info,
         status,
@@ -4449,21 +5414,26 @@ export class AgentProcessManager {
         // A structured provider quota line (402-shaped) that no CLI wording
         // claims is still quota, not a plain failure; a transient 429
         // (`rateLimited`) or any 429-shaped line keeps its undefined kind.
-        failureKind: copilotLimit?.kind === 'quota'
-          ? 'quota'
-          : (limit?.failureKind ??
-            (usageMatched && !rateLimited && !structuredLimitTexts.some(
-              (text) => STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text) && /\b429\b/.test(text),
-            )
-              ? 'quota'
-              : undefined)),
+        failureKind:
+          copilotLimit?.kind === 'quota'
+            ? 'quota'
+            : (limit?.failureKind ??
+              (usageMatched &&
+              !rateLimited &&
+              !structuredLimitTexts.some(
+                (text) =>
+                  STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text) &&
+                  /\b429\b/.test(text),
+              )
+                ? 'quota'
+                : undefined)),
         stopReason,
         stopResetAt: parsedResetAt ?? ledgerResetAt,
         stopWindowKind,
         stopResetSource,
       };
+      tracked.authMatched = authMatched;
       if (status === 'failed') {
-        tracked.authMatched = authMatched;
         void Promise.resolve(
           this.hostAttention?.presentLaneFailure(
             agentId,
@@ -4476,8 +5446,6 @@ export class AgentProcessManager {
             error instanceof Error ? error : new Error('Failure notice failed'),
           );
         });
-      } else {
-        tracked.authMatched = false;
       }
       // A transient 429 is reported separately from quota exhaustion. A
       // structured Copilot 429 can additionally supply a ledger cooldown.
@@ -4497,9 +5465,12 @@ export class AgentProcessManager {
       tracked.info = {
         ...tracked.info,
         ...(code !== null ? { exitCode: code } : {}),
-        ...(tracked.info.completedAt ? {} : { completedAt, lastActivityAt: completedAt }),
+        ...(tracked.info.completedAt
+          ? {}
+          : { completedAt, lastActivityAt: completedAt }),
       };
     }
+    tracked.turnAdapterStdoutTail = undefined;
     this.events.emit('agent:turn-settled', {
       ...tracked.info,
       turnSeq: tracked.info.turnSeq,
@@ -4558,11 +5529,13 @@ export class AgentProcessManager {
             messageId,
           );
           return status.status === 'failed'
-            ? [{
-                messageId,
-                reason: status.reason,
-                ...(status.lastError ? { lastError: status.lastError } : {}),
-              }]
+            ? [
+                {
+                  messageId,
+                  reason: status.reason,
+                  ...(status.lastError ? { lastError: status.lastError } : {}),
+                },
+              ]
             : [];
         });
         this.events.emit('agent:queue-updated', { agentId, failures });
@@ -4578,8 +5551,7 @@ export class AgentProcessManager {
   }
 
   /**
-   * Whether a failed run hit its plan quota, read from its newest error
-   * segments and the last 16 KB of its output. Runs once per failed exit.
+   * Whether a run hit its plan quota, read from its bounded turn output.
    * A Ptah CLI lane is read with its owner provider's wordings when the owner
    * names one, never with the Ollama wording while the provider is unknown.
    */
@@ -4623,12 +5595,11 @@ export class AgentProcessManager {
     code: number | null,
     copilotLimit?: CopilotPromptLimit,
   ): boolean {
-    if (tracked.info.cli === 'copilot') return copilotLimit?.kind === 'rate-limit';
+    if (tracked.info.cli === 'copilot')
+      return copilotLimit?.kind === 'rate-limit';
     const errors = this.turnErrorTexts(tracked);
     const texts =
-      code === 0
-        ? errors
-        : [...errors, tracked.stdoutBuffer.slice(-LIMIT_CLASSIFIER_TAIL_CHARS)];
+      code === 0 ? errors : [...errors, this.turnStdoutTail(tracked)];
     const matched = matchesApiRateLimit(texts);
     if (matched) {
       this.logger.debug(
@@ -4653,16 +5624,12 @@ export class AgentProcessManager {
       .map((segment) => segment.content.slice(-LIMIT_CLASSIFIER_SEGMENT_CHARS));
   }
 
-  private laneFailureTexts(tracked: TrackedAgent): readonly string[] {
-    const errors = tracked.accumulatedSegments
-      .filter((segment) => segment.type === 'error')
-      .slice(-LIMIT_CLASSIFIER_ERROR_SEGMENTS)
-      .reverse()
-      .map((segment) => segment.content.slice(-LIMIT_CLASSIFIER_SEGMENT_CHARS));
-    return [
-      ...errors,
-      tracked.stdoutBuffer.slice(-LIMIT_CLASSIFIER_TAIL_CHARS),
-    ];
+  private turnStdoutTail(tracked: TrackedAgent): string {
+    const tail = tracked.turnAdapterStdoutTail ?? '';
+    // A clipped line has lost its prefix, so it cannot establish provider evidence.
+    if (tail.length <= LIMIT_CLASSIFIER_TAIL_CHARS) return tail;
+    const firstLineEnd = tail.indexOf('\n');
+    return firstLineEnd === -1 ? '' : tail.slice(firstLineEnd + 1);
   }
 
   /**
@@ -4680,7 +5647,7 @@ export class AgentProcessManager {
     copilotLimit?: CopilotPromptLimit,
   ): void {
     // API home spend never becomes ChatGPT plan evidence on exit.
-    if (tracked.info.providerId === 'codex-api') return;
+    if (isCodexApiRun(tracked.info)) return;
     const current = tracked.info.quotaOwner;
     // A cli-store owner is re-resolved too: the account it serves may have
     // been read while the lane ran, and `upgradeQuotaOwner` moves the run to
@@ -4694,7 +5661,10 @@ export class AgentProcessManager {
         current,
         tracked.info.nativeConnectionId
           ? this.laneOwners.ownerForLane(
-              tracked.info.cli, tracked.info.model, tracked.info.nativeConnectionId, tracked.sdkHandle?.launchOwner,
+              tracked.info.cli,
+              tracked.info.model,
+              tracked.info.nativeConnectionId,
+              tracked.sdkHandle?.launchOwner,
             )
           : this.laneOwners.ownerForLane(tracked.info.cli, tracked.info.model),
       );
@@ -4715,18 +5685,33 @@ export class AgentProcessManager {
     if (!runOwner || tracked.info.nativeConnectionId === 'gemini-api') return;
     try {
       if (copilotLimit) {
-        const owner = runOwner.identityKind === 'unknown'
-          ? quotaOwnerRefFromKey(unknownOwnerKey('copilot-cli', `lane:${agentId}:${tracked.info.turnSeq ?? 0}`))
-          : runOwner;
+        const owner =
+          runOwner.identityKind === 'unknown'
+            ? quotaOwnerRefFromKey(
+                unknownOwnerKey(
+                  'copilot-cli',
+                  `lane:${agentId}:${tracked.info.turnSeq ?? 0}`,
+                ),
+              )
+            : runOwner;
         const { kind, resetsAt } = copilotLimit;
-        if (kind === 'quota' || (owner.identityKind === 'unknown' && resetsAt === undefined)) {
+        if (
+          kind === 'quota' ||
+          (owner.identityKind === 'unknown' && resetsAt === undefined)
+        ) {
           this.planLimits.recordOwnerEvidence(owner, {
             observedAt,
             source: 'error-derived',
-            ...(resetsAt !== undefined && { resetsAt, resetSource: 'error-derived' }),
+            ...(resetsAt !== undefined && {
+              resetsAt,
+              resetSource: 'error-derived',
+            }),
           });
         } else if (resetsAt !== undefined && resetsAt > observedAt) {
-          this.planLimits.recordCooldown(owner, { observedAt, until: resetsAt });
+          this.planLimits.recordCooldown(owner, {
+            observedAt,
+            until: resetsAt,
+          });
         }
         return;
       }
@@ -4741,7 +5726,8 @@ export class AgentProcessManager {
               runOwner)
             : runOwner;
         const pool = modelPoolKeyForModel(owner.providerId, model);
-        if (modelPoolKeys(owner.providerId).length > 0 && pool === undefined) return;
+        if (modelPoolKeys(owner.providerId).length > 0 && pool === undefined)
+          return;
         const evidence = laneLimitEvidence(
           limit,
           observedAt,
@@ -4761,10 +5747,17 @@ export class AgentProcessManager {
       const reset = tracked.info.stopResetAt;
       const usesPools = modelPoolKeys(runOwner.providerId).length > 0;
       const pool = modelPoolKeyForModel(runOwner.providerId, model);
-      if (tracked.info.stopReason === 'usage-limit' && reset !== undefined &&
-          reset > observedAt && (!usesPools || pool !== undefined)) {
+      if (
+        tracked.info.stopReason === 'usage-limit' &&
+        reset !== undefined &&
+        reset > observedAt &&
+        (!usesPools || pool !== undefined)
+      ) {
         this.planLimits.recordOwnerEvidence(runOwner, {
-          observedAt, source: 'error-derived', resetsAt: reset, resetSource: 'error-derived',
+          observedAt,
+          source: 'error-derived',
+          resetsAt: reset,
+          resetSource: 'error-derived',
           ...(pool && { modelScope: pool }),
         });
         return;
@@ -4774,16 +5767,23 @@ export class AgentProcessManager {
       // proves nothing about any allowance (F65).
       if (
         status !== 'completed' ||
+        tracked.infrastructureMatched ||
         !billing ||
         runOwner.identityKind === 'unknown'
       ) {
         return;
       }
-      const legacyPool = cli === 'antigravity' ? antigravityModelPool(model) : undefined;
-      const successScope = usesPools && pool === undefined ? undefined : modelScope;
-      const modelScopes = [...new Set([successScope, pool, legacyPool].filter(
-        (scope): scope is string => typeof scope === 'string',
-      ))];
+      const legacyPool =
+        cli === 'antigravity' ? antigravityModelPool(model) : undefined;
+      const successScope =
+        usesPools && pool === undefined ? undefined : modelScope;
+      const modelScopes = [
+        ...new Set(
+          [successScope, pool, legacyPool].filter(
+            (scope): scope is string => typeof scope === 'string',
+          ),
+        ),
+      ];
       this.planLimits.recordSuccess({
         ownerKey: runOwner.key,
         modelScopes,
@@ -4806,7 +5806,12 @@ export class AgentProcessManager {
    * whose binding is unreadable is not remembered at all (fail closed).
    */
   private rememberLaneOwner(info: AgentProcessInfo): void {
-    if (!info.quotaOwner || info.nativeConnectionId === 'gemini-api' || info.providerId === 'codex-api') return;
+    if (
+      !info.quotaOwner ||
+      info.nativeConnectionId === 'gemini-api' ||
+      isCodexApiRun(info)
+    )
+      return;
     const fingerprint = laneRouteFingerprint(info);
     if (fingerprint === null) return;
     this.laneOwners.rememberLaneOwner(
@@ -4877,17 +5882,32 @@ export class AgentProcessManager {
       // agent id and completion stamp the notifier's duplicate guard uses,
       // so a repeated terminal call converges to the same rows.
       const usageRef = tracked.sdkHandle?.codexUsageRef;
-      if (!tracked.provisionalCli) recordLaneUsageOutcome(
-        this.usageSink,
-        this.logger,
-        usageRef === undefined ? info : { ...info, codexAccount: { route: { usageRef } } },
-        info.completedAt ?? new Date().toISOString(),
-        tracked.outcomeUsage,
-        tracked.sdkHandle?.getObservedNativeThreadId?.() ?? null,
-        this.usageReconciliationTrigger,
-        tracked.turnStartedAt,
-        tracked.usageWorkspaceRoot,
-      );
+      const sink = this.usageSink;
+      const usageSink: SessionUsageSink | null | undefined =
+        sink && isCodexApiRun(info)
+          ? {
+              recordUsage: (row) =>
+                sink.recordUsage({
+                  ...row,
+                  billingMode: 'api-key',
+                  ownerKey: this.laneOwners.codexApiSpendOwnerKey(),
+                }),
+            }
+          : sink;
+      if (!tracked.provisionalCli)
+        recordLaneUsageOutcome(
+          usageSink,
+          this.logger,
+          usageRef === undefined
+            ? info
+            : { ...info, codexAccount: { route: { usageRef } } },
+          info.completedAt ?? new Date().toISOString(),
+          tracked.outcomeUsage,
+          tracked.sdkHandle?.getObservedNativeThreadId?.() ?? null,
+          this.usageReconciliationTrigger,
+          tracked.turnStartedAt,
+          tracked.usageWorkspaceRoot,
+        );
     }
     const context = {
       reportsDelivered,
@@ -4898,6 +5918,7 @@ export class AgentProcessManager {
       ...(tracked.outcomeUsage ? { usage: tracked.outcomeUsage } : {}),
       authMatched: tracked.authMatched ?? false,
       ...(tracked.rateLimitMatched ? { rateLimited: true } : {}),
+      ...(tracked.infrastructureMatched ? { infrastructureMatched: true } : {}),
       ...(toolCalls !== undefined ? { toolCalls } : {}),
       ...(tracked.queuedMessagesDropped
         ? { queuedMessagesDropped: tracked.queuedMessagesDropped }
@@ -4907,20 +5928,31 @@ export class AgentProcessManager {
     // work the parent assigned: no completion envelope, no outcome row. Its
     // usage was recorded above. A failed or stopped one still reports.
     if (tracked.rawCommandTurn && info.status === 'completed') {
-      this.logger.debug('[AgentProcessManager] Command turn settled without a parent completion', {
-        agentId: info.agentId,
-      });
+      this.logger.debug(
+        '[AgentProcessManager] Command turn settled without a parent completion',
+        {
+          agentId: info.agentId,
+        },
+      );
       return;
     }
     const externalOwner = tracked.externalOwner;
     const deliver = (parentSessionId?: string) => {
       const completion = { ...info, parentSessionId };
       void Promise.resolve(this.laneCompletion.signal(completion, context))
-        .then((result) => this.externalCompletions?.recordFromSignal(completion, externalOwner, result))
+        .then((result) =>
+          this.externalCompletions?.recordFromSignal(
+            completion,
+            externalOwner,
+            result,
+          ),
+        )
         .catch((error: unknown) => {
           this.logger.error(
             '[AgentProcessManager] Completion signal failed',
-            error instanceof Error ? error : new Error('Completion signal failed'),
+            error instanceof Error
+              ? error
+              : new Error('Completion signal failed'),
           );
         });
     };
@@ -5083,7 +6115,9 @@ export class AgentProcessManager {
 
   private getRunningAgentIds(): string[] {
     return Array.from(this.agents.entries())
-      .filter(([, t]) => t.info.status === 'running' || t.info.status === 'starting')
+      .filter(
+        ([, t]) => t.info.status === 'running' || t.info.status === 'starting',
+      )
       .map(([id]) => id);
   }
 
@@ -5145,7 +6179,14 @@ function resolveModelScope(
 }
 
 /** True when a usage increment carries a negative counter (a `turn` correction). */
-function hasNegativeCounter(usage: NonNullable<CliOutputSegment['usage']>): boolean {
-  return [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens,
-    usage.totalTokens].some((value) => typeof value === 'number' && value < 0);
+function hasNegativeCounter(
+  usage: NonNullable<CliOutputSegment['usage']>,
+): boolean {
+  return [
+    usage.inputTokens,
+    usage.outputTokens,
+    usage.cacheReadTokens,
+    usage.cacheWriteTokens,
+    usage.totalTokens,
+  ].some((value) => typeof value === 'number' && value < 0);
 }

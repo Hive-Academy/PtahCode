@@ -49,6 +49,10 @@ describe('lane policy reporting', () => {
     const text = formatAgentSpawn({ ...base, requestedPolicy: { permission: 'yolo' }, effectivePolicy: { permission: 'yolo', permissionSource: 'spawn' } });
     expect(text).toContain('effective yolo (source: Spawn request) (Codex sandbox danger-full-access, approvals never)');
   });
+  it('names the same native sandbox behavior for a Codex API lane', () => {
+    const text = formatAgentSpawn({ ...base, cli: 'codex-api', requestedPolicy: { permission: 'auto-edit' }, effectivePolicy: { permission: 'auto-edit', permissionSource: 'spawn' } });
+    expect(text).toContain('effective auto-edit (source: Spawn request) (Codex sandbox workspace-write, approvals never)');
+  });
   it('shows requested and effective network with its source', () => {
     const text = formatAgentSpawn({ ...base, requestedPolicy: { permission: 'auto-edit', network: 'allow' }, effectivePolicy: { permission: 'plan', network: 'deny', permissionSource: 'parent-plan', networkSource: 'parent-plan' } });
     expect(text).toContain('**Network:** requested allow -> effective deny (source: Parent session level)');
@@ -319,16 +323,19 @@ describe('mcp-response-formatter › workspace analysis tree bounds', () => {
   });
 
   it('keeps a wide, deep tree within the character budget', () => {
-    const wide = (depth: number): FixtureDir =>
-      depth === 0
-        ? fixtureDir([], fixtureFiles(500))
-        : fixtureDir(
-            Array.from({ length: 40 }, (_, i) => ({
-              name: `dir-${depth}-${i}-${'x'.repeat(120)}`,
-              structure: wide(depth - 1),
-            })),
-            fixtureFiles(500),
-          );
+    const wide = (depth: number): FixtureDir => {
+      if (depth === 0) return fixtureDir([], fixtureFiles(500));
+
+      // Share the read-only subtree so siblings don't allocate identical descendants.
+      const structure = wide(depth - 1);
+      return fixtureDir(
+        Array.from({ length: 40 }, (_, i) => ({
+          name: `dir-${depth}-${i}-${'x'.repeat(120)}`,
+          structure,
+        })),
+        fixtureFiles(500),
+      );
+    };
 
     const section = treeSection(analysisWithTree(wide(3)));
 

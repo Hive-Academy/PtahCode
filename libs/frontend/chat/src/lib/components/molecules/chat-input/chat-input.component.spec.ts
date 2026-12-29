@@ -18,6 +18,7 @@
 // `ngx-markdown` (an ESM-only bundle that Jest cannot parse out of the box).
 import {
   Component,
+  CUSTOM_ELEMENTS_SCHEMA,
   Input,
   NgModule,
   ChangeDetectionStrategy,
@@ -66,14 +67,21 @@ import { ChatInputComponent } from './chat-input.component';
 import { readFileSync } from 'node:fs';
 import { ComposerDraftStore } from '../../../services/composer-draft.store';
 import { ComposerCompactStore } from '../../../services/composer-compact.store';
+import { PeerSessionSendState } from '../peer-session-send/peer-session-send-state';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
 import { COMPOSER_TRIGGER_CACHE_ENABLED } from '../../../services/composer-trigger-scheduler';
 import { ChatStore } from '../../../services/chat.store';
-import type { SendOutcome } from '../../../services/message-sender.service';
+import {
+  SESSION_FOLDER_UNAVAILABLE_CODE,
+  SESSION_FOLDER_UNAVAILABLE_TEXT,
+  SessionFolderUnavailableStore,
+  type SendOutcome,
+} from '../../../services/message-sender.service';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { PROMPT_CATALOGUE } from '@ptah-extension/chat-ui';
 import { FilePickerService } from '../../../services/file-picker.service';
 import {
+  AuthStateService,
   AutopilotStateService,
   AppStateManager,
   CommandDiscoveryFacade,
@@ -92,9 +100,11 @@ import {
 import { CompactionLifecycleService } from '../../../services/chat-store/compaction-lifecycle.service';
 import { SessionLoaderService } from '../../../services/chat-store/session-loader.service';
 import {
+  CommandCenterSendLockService,
   ConversationRegistry,
   TabSessionBinding,
 } from '@ptah-extension/chat-state';
+import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
 import {
   ExecutionTreeBuilderService,
   SessionManager,
@@ -108,6 +118,30 @@ describe('ChatInputComponent', () => {
     const source = readFileSync(__dirname + '/chat-input.component.ts', 'utf8');
     const template = source.replace(/<!--[\s\S]*?-->/g, '');
     expect(template).toMatch(/<textarea[^>]*\bdir="auto"/);
+  });
+
+  it('applies compact geometry to the composer and preserves the desktop textarea and send sizes', () => {
+    const source = readFileSync(__dirname + '/chat-input.component.ts', 'utf8');
+    const textarea = source.match(/<textarea[\s\S]*?<\/textarea>/)?.[0];
+    expect(textarea).toContain('compact:text-base');
+    expect(textarea).toContain('text-[13px]');
+    expect(textarea).toContain('compact:max-h-[clamp(60px,20dvh,96px)]');
+    expect(textarea).toContain('max-h-[calc(8lh+1rem)]');
+    expect(textarea).toContain('overflow-y-auto');
+    expect(source).toContain(
+      'compact:pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))]',
+    );
+    expect(source.match(/<ptah-composer-attach-menu[^>]*>/)?.[0]).toContain(
+      'compact:[&_button]:min-w-11',
+    );
+    const buttons = [...source.matchAll(/<button[\s\S]*?<\/button>/g)];
+    for (const id of ['chat-send-btn', 'chat-stop-btn']) {
+      const button = buttons.find(([match]) =>
+        match.includes(`data-testid="${id}"`),
+      )?.[0];
+      expect(button).toContain('h-7 w-7');
+      expect(button).toContain('compact:size-11');
+    }
   });
 
   // Mock services
@@ -128,6 +162,8 @@ describe('ChatInputComponent', () => {
     Array<{
       id: string;
       status: string;
+      claudeSessionId?: string;
+      providerId?: string;
       streamingState?: { currentMessageId: string | null } | null;
     }>
   >([]);
@@ -230,6 +266,7 @@ describe('ChatInputComponent', () => {
         provideZonelessChangeDetection(),
         // Component-level in production; the class is built directly here.
         ComposerCompactStore,
+        PeerSessionSendState,
         ComposerAttachmentsService,
         ComposerInputController,
         { provide: ChangeDetectorRef, useValue: mockChangeDetector },
@@ -304,6 +341,20 @@ describe('ChatInputComponent', () => {
 
   it('should be created', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('closes the command list on send', async () => {
+    component.handleInput({ target: { value: '/usage' } } as unknown as Event);
+    component.composerInput.handleSlashActivated({
+      query: 'usage',
+      cursorPosition: 6,
+    });
+    expect(component.composerInput.showSuggestions()).toBe(true);
+
+    await component.handleSend();
+
+    expect(component.currentMessage()).toBe('');
+    expect(component.composerInput.showSuggestions()).toBe(false);
   });
 
   it('keeps the canvas draft and attachments when nine other sessions run', async () => {
@@ -546,8 +597,18 @@ describe('ChatInputComponent', () => {
   it('restores attachments and clears the draft when its tab closes', () => {
     createComponent({ sessionContextTabId: 'tile-A' });
     tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
-    (component as any)._selectedFiles.set([{ path: '/project/a.ts' }]);
-    (component as any)._pastedImages.set([
+    const attachments = TestBed.inject(ComposerAttachmentsService);
+    attachments.files.set([
+      {
+        path: '/project/a.ts',
+        name: 'a.ts',
+        size: 0,
+        type: 'text',
+        isLarge: false,
+        tokenEstimate: 0,
+      },
+    ]);
+    attachments.images.set([
       {
         id: 'image-1',
         data: 'abc',
@@ -806,6 +867,7 @@ describe('ChatInputComponent', () => {
         providers: [
           provideZonelessChangeDetection(),
           ComposerCompactStore,
+          PeerSessionSendState,
           ComposerAttachmentsService,
           ComposerInputController,
           { provide: ChangeDetectorRef, useValue: mockChangeDetector },
@@ -860,7 +922,9 @@ describe('ChatInputComponent', () => {
     });
 
     it('agree through the PostCompact advisory fallback', async () => {
-      const debug = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+      const debug = jest
+        .spyOn(console, 'debug')
+        .mockImplementation(() => undefined);
       try {
         lifecycle.handleCompactionStart(SESS);
         expect(component.resolvedIsCompacting()).toBe(banner());
@@ -877,9 +941,17 @@ describe('ChatInputComponent', () => {
         expect(switchSession).toHaveBeenCalledTimes(1);
         expect(component.resolvedIsCompacting()).toBe(false);
         expect(banner()).toBe(false);
-        expect(debug).toHaveBeenCalledTimes(1);
+        expect(debug).toHaveBeenCalledTimes(2);
         expect(debug).toHaveBeenCalledWith(
-          expect.stringContaining('[ChatStore] PostCompact advisory received; waiting briefly for real compact_boundary'),
+          expect.stringContaining(
+            'PostCompact advisory fallback applying one targeted reload',
+          ),
+          expect.objectContaining({ sessionId: SESS }),
+        );
+        expect(debug).toHaveBeenCalledWith(
+          expect.stringContaining(
+            '[ChatStore] PostCompact advisory received; waiting briefly for real compact_boundary',
+          ),
           { sessionId: SESS },
         );
       } finally {
@@ -888,7 +960,9 @@ describe('ChatInputComponent', () => {
     });
 
     it('agree through the safety timeout', () => {
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
       try {
         lifecycle.handleCompactionStart(SESS);
         expect(component.resolvedIsCompacting()).toBe(true);
@@ -898,7 +972,9 @@ describe('ChatInputComponent', () => {
         expect(banner()).toBe(false);
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith(
-          expect.stringContaining('[ChatStore] Compaction safety timeout reached'),
+          expect.stringContaining(
+            '[ChatStore] Compaction safety timeout reached',
+          ),
         );
       } finally {
         warn.mockRestore();
@@ -1053,7 +1129,12 @@ describe('ChatInputComponent', () => {
       mockFilePicker.searchFiles.mockClear();
       mockFilePicker.searchFilesRemote.mockClear();
 
-      component.handleInput({ target: { value: 'keep typing' } } as Event);
+      const input = document.createElement('textarea');
+      input.value = 'keep typing';
+      input.addEventListener('input', (event) => component.handleInput(event), {
+        once: true,
+      });
+      input.dispatchEvent(new Event('input'));
 
       expect(component.currentMessage()).toBe('keep typing');
       expect(mockFilePicker.searchFiles).not.toHaveBeenCalled();
@@ -1177,6 +1258,29 @@ describe('ChatInputComponent', () => {
       });
 
       expect(mockCommandDiscovery.fetchCommands).toHaveBeenCalled();
+    });
+
+    it('scopes command discovery to the active tab session, workspaceRoot, and provider', () => {
+      activeTabIdSignal.set('tab-1');
+      tabsSignal.set([
+        {
+          id: 'tab-1',
+          status: 'loaded',
+          claudeSessionId: 'sess-tab-1',
+          providerId: 'antigravity-cli',
+        },
+      ]);
+
+      component.composerInput.handleSlashActivated({
+        query: '',
+        cursorPosition: 1,
+      });
+
+      expect(mockCommandDiscovery.fetchCommands).toHaveBeenCalledWith({
+        sessionId: 'sess-tab-1',
+        workspaceRoot: '/ws',
+        providerId: 'antigravity-cli',
+      });
     });
   });
 
@@ -1316,7 +1420,10 @@ describe('ChatInputComponent', () => {
     });
 
     it('lists the whole catalogue after the commands when / activates', () => {
-      component.composerInput.handleSlashActivated({ query: '', cursorPosition: 1 });
+      component.composerInput.handleSlashActivated({
+        query: '',
+        cursorPosition: 1,
+      });
 
       const results = component.composerInput.filteredSuggestions();
 
@@ -1340,8 +1447,8 @@ describe('ChatInputComponent', () => {
         cursorPosition: query.length + 1,
       });
 
-      const prompts = component
-        .composerInput.filteredSuggestions()
+      const prompts = component.composerInput
+        .filteredSuggestions()
         .filter((s) => s.type === 'prompt');
 
       expect(
@@ -1350,10 +1457,13 @@ describe('ChatInputComponent', () => {
     });
 
     it('exposes the category label with the matched prompt', () => {
-      component.composerInput.handleSlashActivated({ query: 'security', cursorPosition: 9 });
+      component.composerInput.handleSlashActivated({
+        query: 'security',
+        cursorPosition: 9,
+      });
 
-      const prompts = component
-        .composerInput.filteredSuggestions()
+      const prompts = component.composerInput
+        .filteredSuggestions()
         .filter((s) => s.type === 'prompt');
 
       expect(prompts).toEqual([
@@ -1368,9 +1478,12 @@ describe('ChatInputComponent', () => {
     });
 
     it('prefills the composer with the prompt text when a prompt is selected', () => {
-      component.composerInput.handleSlashActivated({ query: 'security', cursorPosition: 9 });
-      const prompts = component
-        .composerInput.filteredSuggestions()
+      component.composerInput.handleSlashActivated({
+        query: 'security',
+        cursorPosition: 9,
+      });
+      const prompts = component.composerInput
+        .filteredSuggestions()
         .filter((s) => s.type === 'prompt');
       expect(prompts.length).toBe(1);
 
@@ -1701,6 +1814,131 @@ describe('ChatInputComponent', () => {
       expect(component.currentMessage()).toBe('a');
       component.handleInput({ target: { value: 'ab' } } as unknown as Event);
       expect(component.currentMessage()).toBe('ab');
+    });
+  });
+
+  describe('session folder unavailable inline state', () => {
+    it('renders the alert, blocks sends and preserves the draft for retry', async () => {
+      const sendOrQueueMessage = jest.fn().mockResolvedValue({ success: true });
+      activeTabIdSignal.set('tab-1');
+      tabsSignal.set([{ id: 'tab-1', status: 'loaded' }]);
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [ChatInputComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          {
+            provide: ChatStore,
+            useValue: {
+              ...mockChatStore,
+              currentSessionId: signal('sess-1'),
+              sendOrQueueMessage,
+            },
+          },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: AutopilotStateService, useValue: mockAutopilotState },
+          { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
+          {
+            provide: FilePickerService,
+            useValue: { ...mockFilePicker, fetchError: signal(null) },
+          },
+          { provide: CommandDiscoveryFacade, useValue: mockCommandDiscovery },
+          { provide: ClaudeRpcService, useValue: mockRpcService },
+          {
+            provide: VSCodeService,
+            useValue: {
+              ...mockVSCodeService,
+              config: () => ({ workspaceRoot: '/ws' }),
+            },
+          },
+          { provide: VoiceInputService, useValue: mockVoiceInput },
+          {
+            provide: CommandCenterSendLockService,
+            useValue: { state: signal(null), isHeld: () => false },
+          },
+          {
+            provide: AuthStateService,
+            useValue: {
+              authMethodLabel: signal(null),
+              loadAuthStatus: jest.fn(),
+            },
+          },
+          { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
+          ComposerCompactStore,
+          PeerSessionSendState,
+        ],
+      })
+        .overrideComponent(ChatInputComponent, {
+          set: {
+            imports: [ComposerTypeToExpandDirective],
+            providers: [ComposerAttachmentsService, ComposerInputController],
+            schemas: [CUSTOM_ELEMENTS_SCHEMA],
+          },
+        })
+        .compileComponents();
+
+      const fixture = TestBed.createComponent(ChatInputComponent);
+      const store = TestBed.inject(SessionFolderUnavailableStore);
+      store.mark('tab-1', store.key('tab-1'), SESSION_FOLDER_UNAVAILABLE_TEXT);
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      const alert = root.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain(SESSION_FOLDER_UNAVAILABLE_TEXT);
+
+      const textarea = root.querySelector('textarea') as HTMLTextAreaElement;
+      textarea.value = 'Draft while folder missing';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+
+      const sendBtn = root.querySelector<HTMLButtonElement>(
+        '[data-testid="chat-send-btn"]',
+      );
+      expect(sendBtn?.disabled).toBe(true);
+      await fixture.componentInstance.handleSend();
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+      expect(sendOrQueueMessage).not.toHaveBeenCalled();
+
+      const retryBtn = root.querySelector<HTMLButtonElement>(
+        '[data-testid="chat-folder-retry-btn"]',
+      );
+      expect(retryBtn).not.toBeNull();
+      retryBtn?.click();
+      fixture.detectChanges();
+
+      expect(store.forTab('tab-1')).toBeNull();
+      expect(
+        root.querySelector('[data-testid="chat-folder-unavailable-notice"]'),
+      ).toBeNull();
+      expect(sendBtn?.disabled).toBe(false);
+
+      // If a retry hits SESSION_FOLDER_UNAVAILABLE, keep the draft text intact.
+      sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+        error: SESSION_FOLDER_UNAVAILABLE_TEXT,
+        errorAlreadyShown: true,
+      });
+      await fixture.componentInstance.handleSend();
+      expect(sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      expect(fixture.componentInstance.currentMessage()).toBe(
+        'Draft while folder missing',
+      );
+
+      // A send refused while the tab moves to a new chat left no bubble.
+      sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        error: 'A new chat is starting in this tab.',
+        keepDraft: true,
+      });
+      await fixture.componentInstance.handleSend();
+      expect(fixture.componentInstance.currentMessage()).toBe(
+        'Draft while folder missing',
+      );
+
+      fixture.destroy();
     });
   });
 });

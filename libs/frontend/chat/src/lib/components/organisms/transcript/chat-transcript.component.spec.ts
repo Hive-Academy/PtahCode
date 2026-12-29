@@ -54,17 +54,30 @@ jest.mock('ngx-markdown', () => {
 describe('ChatTranscriptComponent — lane event slots', () => {
   it('renders one lane row for peer envelopes and keeps merged slots empty', () => {
     const h = makeHarness(signal(true));
-    const peer = (id: string, tag: string) => createExecutionChatMessage({
-      id, role: 'user', timestamp: Number(id.slice(1)), inboundPeer: { label: 'codex · Glm' },
-      rawContent: `<${tag} agent-id="lane-1" agent="Glm" cli="codex">Body</${tag}>`,
-    });
-    h.messagesSig.set([peer('m1', 'agent-report'), peer('m2', 'agent-lane-completed')]);
+    const peer = (id: string, tag: string) =>
+      createExecutionChatMessage({
+        id,
+        role: 'user',
+        timestamp: Number(id.slice(1)),
+        inboundPeer: { label: 'codex · Glm' },
+        rawContent: `<${tag} agent-id="lane-1" agent="Glm" cli="codex">Body</${tag}>`,
+      });
+    h.messagesSig.set([
+      peer('m1', 'agent-report'),
+      peer('m2', 'agent-lane-completed'),
+    ]);
     h.fixture.detectChanges();
     const element = h.fixture.nativeElement as HTMLElement;
-    expect(element.querySelectorAll('[data-testid="lane-event"]')).toHaveLength(1);
-    expect(element.querySelectorAll('[data-testid="chat-peer-message"]')).toHaveLength(0);
+    expect(element.querySelectorAll('[data-testid="lane-event"]')).toHaveLength(
+      1,
+    );
+    expect(
+      element.querySelectorAll('[data-testid="chat-peer-message"]'),
+    ).toHaveLength(0);
     expect(h.slots()).toHaveLength(2);
-    expect(h.slots()[1].querySelector('ptah-message-bubble, ptah-lane-event')).toBeNull();
+    expect(
+      h.slots()[1].querySelector('ptah-message-bubble, ptah-lane-event'),
+    ).toBeNull();
   });
 });
 
@@ -89,6 +102,7 @@ import {
 } from '../../../tokens/session-context.token';
 import { STREAM_PRESENTATION_RECORDS_ENABLED } from '../../../services/stream-presentation-store.service';
 import { DisplayDockState } from '../../../services/display-dock/display-dock.state';
+import { renderRows, steeredTurnRows } from '../../../testing/steered-turn';
 import {
   createExecutionNode,
   createExecutionChatMessage,
@@ -102,7 +116,10 @@ import {
   SubagentExecutionStore,
   type SubagentExecutionEntry,
 } from '@ptah-extension/chat-streaming';
-import { SessionAgentRosterService } from '../../../services/session-agents/session-agent-roster.service';
+import {
+  SessionAgentRosterService,
+  type SessionAgent,
+} from '../../../services/session-agents/session-agent-roster.service';
 import { SingleChatSubagentViewComponent } from './single-chat-subagent-view.component';
 import {
   configureTranscriptTestBed,
@@ -220,7 +237,8 @@ describe('ChatTranscriptComponent — hidden-transcript reactivity pause', () =>
       h.buildTreeMock.mockReturnValue([makeTree('live', 98_000)]);
       h.fixture.detectChanges();
 
-      const liveBubble = () => h.bubbleComponents().find((bubble) => bubble.turnLive);
+      const liveBubble = () =>
+        h.bubbleComponents().find((bubble) => bubble.turnLive);
       expect(liveBubble()?.now).toBe(100_000);
       jest.advanceTimersByTime(1_000);
       h.fixture.detectChanges();
@@ -303,6 +321,24 @@ describe('ChatTranscriptComponent — hidden-transcript reactivity pause', () =>
     surfaceActive.set(true);
     h.fixture.detectChanges();
     expect(container.scrollTop).toBe(300);
+  });
+
+  it('shows split Antigravity usage only on the last eligible assistant root', () => {
+    const { state, trees } = renderRows(steeredTurnRows().flat());
+    const h = makeHarness();
+    h.streamingStateSig.set({
+      ...state,
+      pendingStats: {
+        tokens: { input: 37000, output: 867 },
+        cost: null,
+        duration: 1,
+      },
+    });
+    h.buildTreeMock.mockReturnValue([...trees]);
+    h.fixture.detectChanges();
+    expect(
+      h.component.streamingMessages().map((message) => message.tokens),
+    ).toEqual([undefined, { input: 37000, output: 867 }]);
   });
 
   it('freezes the DOM and skips buildTree while hidden, then catches up on activation', () => {
@@ -1267,7 +1303,10 @@ describe('ChatTranscriptComponent — single chat sub-agent view (R9n)', () => {
     configureTranscriptTestBed({ tabs, buildTree: jest.fn(() => []) });
     TestBed.configureTestingModule({
       providers: [
-        { provide: SessionHistoryReplayer, useValue: { replayingTabIds: () => new Set<string>() } },
+        {
+          provide: SessionHistoryReplayer,
+          useValue: { replayingTabIds: () => new Set<string>() },
+        },
         {
           provide: SubagentExecutionStore,
           useValue: {
@@ -1478,11 +1517,26 @@ describe('ChatTranscriptComponent — single chat sub-agent view (R9n)', () => {
 
   it('opens a known cli lane in the monitor, expands it once, and clears the notice', () => {
     configure();
-    const agents = signal([{ agentId: 'agent-1', parentSessionId: 'session-1', expanded: false, status: 'running' as const,
-      model: null, usageTotals: null, startedAt: 0, completedAt: undefined }]);
+    const agents = signal([
+      {
+        agentId: 'agent-1',
+        parentSessionId: 'session-1',
+        expanded: false,
+        status: 'running' as const,
+        model: null,
+        usageTotals: null,
+        startedAt: 0,
+        completedAt: undefined,
+      },
+    ]);
     const toggleAgentExpanded = jest.fn((agentId: string) => {
-      agents.update((current) => current.map((agent) =>
-        agent.agentId === agentId ? { ...agent, expanded: !agent.expanded } : agent));
+      agents.update((current) =>
+        current.map((agent) =>
+          agent.agentId === agentId
+            ? { ...agent, expanded: !agent.expanded }
+            : agent,
+        ),
+      );
     });
     const requestPanelOpen = jest.fn();
     TestBed.overrideProvider(AgentMonitorStore, {
@@ -1513,10 +1567,25 @@ describe('ChatTranscriptComponent — single chat sub-agent view (R9n)', () => {
     TestBed.overrideProvider(AgentMonitorStore, {
       useValue: {
         agents: () => [
-          { agentId: 'agent-1', parentSessionId: 'session-1', status: 'stopped', model: null, usageTotals: null,
-            startedAt: 0, completedAt: 1, outputLostAfter: lostAt },
-          { agentId: 'agent-2', parentSessionId: 'session-1', status: 'completed', model: null, usageTotals: null,
-            startedAt: 0, completedAt: 1 },
+          {
+            agentId: 'agent-1',
+            parentSessionId: 'session-1',
+            status: 'stopped',
+            model: null,
+            usageTotals: null,
+            startedAt: 0,
+            completedAt: 1,
+            outputLostAfter: lostAt,
+          },
+          {
+            agentId: 'agent-2',
+            parentSessionId: 'session-1',
+            status: 'completed',
+            model: null,
+            usageTotals: null,
+            startedAt: 0,
+            completedAt: 1,
+          },
         ],
         requestPanelOpen: jest.fn(),
       },
@@ -1531,14 +1600,19 @@ describe('ChatTranscriptComponent — single chat sub-agent view (R9n)', () => {
     configure();
     const requestPanelOpen = jest.fn();
     TestBed.overrideProvider(AgentMonitorStore, {
-      useValue: { agents: () => [{ agentId: 'agent-1', parentSessionId: 'session-2' }], requestPanelOpen },
+      useValue: {
+        agents: () => [{ agentId: 'agent-1', parentSessionId: 'session-2' }],
+        requestPanelOpen,
+      },
     });
     const fixture = mountHost(SingleChatHost);
     const t = transcriptOf(fixture);
     t.descendantActions()?.openLane('cli:agent-1');
     fixture.detectChanges();
     expect(requestPanelOpen).not.toHaveBeenCalled();
-    expect(t.notice()).toBe('This agent is not available in this conversation.');
+    expect(t.notice()).toBe(
+      'This agent is not available in this conversation.',
+    );
   });
 
   it('offers no CLI lane action when the Electron dock cannot render a CLI card', () => {
@@ -1546,9 +1620,17 @@ describe('ChatTranscriptComponent — single chat sub-agent view (R9n)', () => {
     const requestPanelOpen = jest.fn();
     const toggleAgentExpanded = jest.fn();
     TestBed.overrideProvider(AgentMonitorStore, {
-      useValue: { agents: () => [{ agentId: 'agent-1', parentSessionId: 'session-1', expanded: false }], requestPanelOpen, toggleAgentExpanded },
+      useValue: {
+        agents: () => [
+          { agentId: 'agent-1', parentSessionId: 'session-1', expanded: false },
+        ],
+        requestPanelOpen,
+        toggleAgentExpanded,
+      },
     });
-    TestBed.overrideProvider(DisplayDockState, { useValue: new DisplayDockState() });
+    TestBed.overrideProvider(DisplayDockState, {
+      useValue: new DisplayDockState(),
+    });
     const fixture = mountHost(SingleChatHost);
     const t = transcriptOf(fixture);
     expect(t.descendantActions()?.canOpenLane?.('cli:agent-1')).toBe(false);
@@ -1722,5 +1804,302 @@ describe('ChatTranscriptComponent — single chat sub-agent view (R9n)', () => {
     t.view()?.back.emit();
     fixture.detectChanges();
     expect(document.activeElement).toBe(badge);
+  });
+});
+
+describe('ChatTranscriptComponent — Antigravity generating status (B4b-2)', () => {
+  let observersInstalled = false;
+
+  beforeEach(() => {
+    installFakeIntersectionObserver();
+    observersInstalled = true;
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    if (observersInstalled) {
+      removeFakeIntersectionObserver();
+      observersInstalled = false;
+    }
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  function setupAntigravityTranscript(
+    tabOverrides: Record<string, unknown> = {},
+  ) {
+    const tabSig = signal({
+      id: 'tab-1',
+      claudeSessionId: 'session-1',
+      providerId: 'antigravity-cli',
+      status: 'streaming',
+      messages: [] as readonly ExecutionChatMessage[],
+      streamingState: null as unknown,
+      generatingStartedAt: 100_000,
+      backgroundWorking: false,
+      stallNotice: null as {
+        reason: 'reply-unsettled' | 'inactive';
+        silentMs: number;
+      } | null,
+      ...tabOverrides,
+    });
+    const buildTreeMock = jest.fn(() => [] as ExecutionNode[]);
+    const tabsSig = computed(() => [tabSig()]);
+
+    configureTranscriptTestBed({
+      tabs: tabsSig,
+      buildTree: buildTreeMock,
+    });
+
+    const fixture = TestBed.createComponent(ChatTranscriptComponent);
+    fixture.componentRef.setInput('tabId', 'tab-1');
+    fixture.componentRef.setInput('active', true);
+    fixture.detectChanges();
+
+    return {
+      fixture,
+      tabSig,
+      buildTreeMock,
+      bubbles: () =>
+        fixture.debugElement
+          .queryAll(By.directive(TranscriptMessageBubbleStub))
+          .map((d) => d.componentInstance as TranscriptMessageBubbleStub),
+    };
+  }
+
+  it('ticks liveNow and renders noninteractive status row + Assistant alt during pre-chunk silence', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(104_000);
+
+    const { fixture, tabSig } = setupAntigravityTranscript();
+    const root = fixture.nativeElement as HTMLElement;
+
+    expect(root.querySelector('img[alt="Assistant"]')).not.toBeNull();
+    expect(root.querySelector('img[alt="Claude"]')).toBeNull();
+    const status = root.querySelector<HTMLElement>(
+      'div[role="status"][data-test="turn-disclosure-row"]',
+    );
+    expect(status).not.toBeNull();
+    expect(status?.textContent).toContain('Working');
+    expect(status?.textContent).toContain('4s');
+
+    jest.advanceTimersByTime(1_000);
+    tabSig.update((t) => ({
+      ...t,
+      backgroundWorking: true,
+      stallNotice: { reason: 'inactive', silentMs: 900_000 },
+    }));
+    fixture.detectChanges();
+
+    const updated = root.querySelector<HTMLElement>(
+      'div[role="status"][data-test="turn-disclosure-row"]',
+    );
+    expect(updated?.textContent).toContain('Working in background');
+    expect(updated?.textContent).toContain('5s');
+    expect(
+      updated?.querySelector('[data-test="turn-disclosure-meta"]')?.textContent,
+    ).toBe('No updates for 15m · click Stop to end');
+    fixture.destroy();
+  });
+
+  it('leaves non-Antigravity pre-chunk skeleton markup and clock unchanged', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(104_000);
+
+    const { fixture } = setupAntigravityTranscript({
+      providerId: 'claude-cli',
+      generatingStartedAt: null,
+    });
+    const clock = TestBed.inject(WallClockService);
+    const initialNow = clock.now('second')();
+    const root = fixture.nativeElement as HTMLElement;
+
+    expect(root.querySelector('img[alt="Claude"]')).not.toBeNull();
+    expect(root.querySelector('img[alt="Assistant"]')).toBeNull();
+    expect(root.querySelector('[data-test="turn-disclosure-row"]')).toBeNull();
+
+    jest.advanceTimersByTime(2_000);
+    expect(clock.now('second')()).toBe(initialNow);
+    fixture.destroy();
+  });
+
+  it('renders one current status row across a steer even when earlier streaming trees remain', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(110_000);
+
+    const u1 = makeMessage('u1', 'user', 100_000);
+    const u2 = makeMessage('u2', 'user', 105_000);
+    const a1Tree = makeTree('a1', 100_000);
+    const { fixture, tabSig, buildTreeMock, bubbles } =
+      setupAntigravityTranscript({
+        messages: [u1, u2],
+        streamingState: { pendingStats: null },
+      });
+    // Earlier tree still in streamingMessages while u2 has no assistant yet
+    buildTreeMock.mockReturnValue([a1Tree]);
+    tabSig.update((t) => ({
+      ...t,
+      messages: [u1],
+      streamingState: { pendingStats: null },
+    }));
+    fixture.detectChanges();
+
+    // Now simulate steer user message appended after a1Tree (ordered via finalized/messages or streaming)
+    const a1Final = makeMessage('a1', 'assistant', 100_000);
+    buildTreeMock.mockReturnValue([]);
+    tabSig.update((t) => ({
+      ...t,
+      messages: [u1, a1Final, u2],
+      streamingState: null,
+    }));
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(
+      root.querySelectorAll('[data-test="turn-disclosure-row"]'),
+    ).toHaveLength(1);
+    expect(bubbles().every((b) => !b.turnLive)).toBe(true);
+
+    // Once new assistant a2 arrives after u2, pending disappears and only a2 gets generatingStatus
+    const a2Tree = makeTree('a2', 106_000);
+    buildTreeMock.mockReturnValue([a2Tree]);
+    tabSig.update((t) => ({
+      ...t,
+      streamingState: { pendingStats: null },
+      backgroundWorking: true,
+    }));
+    fixture.detectChanges();
+
+    expect(
+      root.querySelectorAll('[data-testid="antigravity-pending-status"]'),
+    ).toHaveLength(0);
+    const b1 = bubbles().find((b) => b.message.id === 'a1');
+    const b2 = bubbles().find((b) => b.message.id === 'a2');
+    expect(b1?.turnLive).toBe(false);
+    expect(b1?.turn?.generatingStatus).toBeUndefined();
+    expect(b2?.turnLive).toBe(true);
+    expect(b2?.turn?.generatingStatus).toEqual({
+      startedAt: 100_000,
+      backgroundWorking: true,
+      stallNotice: null,
+    });
+    fixture.destroy();
+  });
+
+  it('reconciles hidden tab status on reactivation and preserves admitted generatingStartedAt', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(120_000);
+
+    const { fixture, tabSig } = setupAntigravityTranscript({
+      generatingStartedAt: 90_000,
+    });
+    fixture.componentRef.setInput('active', false);
+    fixture.detectChanges();
+
+    tabSig.update((t) => ({
+      ...t,
+      backgroundWorking: true,
+      stallNotice: { reason: 'reply-unsettled', silentMs: 30_000 },
+    }));
+    fixture.detectChanges();
+
+    // Still frozen while hidden
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-test="turn-disclosure-meta"]')).toBeNull();
+
+    // Activation catches up with admitted timestamp and warning meta
+    fixture.componentRef.setInput('active', true);
+    fixture.detectChanges();
+    const status = root.querySelector<HTMLElement>(
+      'div[role="status"][data-test="turn-disclosure-row"]',
+    );
+    expect(status?.textContent).toContain('Working in background');
+    expect(status?.textContent).toContain('30s');
+    expect(
+      status?.querySelector('[data-test="turn-disclosure-meta"]')?.textContent,
+    ).toBe('Waiting for turn to finish · click Stop to end');
+    fixture.destroy();
+  });
+
+  it('keeps earlier turn agent activity live without duplicating generatingStatus onto it', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(110_000);
+
+    const u1 = makeMessage('u1', 'user', 90_000);
+    const a1 = makeMessage('a1', 'assistant', 91_000, {
+      id: 'root-1',
+      type: 'message',
+      status: 'complete',
+      children: [
+        {
+          id: 'agent-node',
+          type: 'agent',
+          status: 'complete',
+          toolCallId: 'call-1',
+          children: [],
+        },
+      ],
+    });
+    const u2 = makeMessage('u2', 'user', 100_000);
+    const a2 = makeMessage('a2', 'assistant', 101_000);
+    const agent: SessionAgent = {
+      key: 'sub:call-1',
+      kind: 'subagent',
+      name: 'Explorer',
+      cliId: null,
+      agentType: 'Explore',
+      status: 'running',
+      startedAt: 91_000,
+      endedAt: null,
+      activity: null,
+      openRequestIds: [],
+    };
+
+    const tabSig = signal({
+      id: 'tab-1',
+      claudeSessionId: 'session-1',
+      providerId: 'antigravity-cli',
+      status: 'streaming',
+      messages: [u1, a1, u2, a2] as readonly ExecutionChatMessage[],
+      streamingState: null as unknown,
+      generatingStartedAt: 100_000,
+      backgroundWorking: false,
+      stallNotice: null,
+    });
+    configureTranscriptTestBed({
+      tabs: computed(() => [tabSig()]),
+      buildTree: () => [],
+    });
+    TestBed.overrideProvider(TabManagerService, {
+      useValue: {
+        tabs: computed(() => [tabSig()]),
+        activeTabId: () => 'tab-1',
+        visibleTabIds: () => new Set(['tab-1']),
+      },
+    });
+    TestBed.overrideProvider(SessionAgentRosterService, {
+      useValue: { roster: () => [agent] },
+    });
+
+    const fixture = TestBed.createComponent(ChatTranscriptComponent);
+    fixture.componentRef.setInput('tabId', 'tab-1');
+    fixture.componentRef.setInput('active', true);
+    fixture.detectChanges();
+
+    const bubbles = fixture.debugElement
+      .queryAll(By.directive(TranscriptMessageBubbleStub))
+      .map((d) => d.componentInstance as TranscriptMessageBubbleStub);
+    const b1 = bubbles.find((b) => b.message.id === 'a1');
+    const b2 = bubbles.find((b) => b.message.id === 'a2');
+
+    expect(b1?.turnLive).toBe(true);
+    expect(b1?.turn?.generatingStatus).toBeUndefined();
+    expect(b2?.turnLive).toBe(true);
+    expect(b2?.turn?.generatingStatus).toEqual({
+      startedAt: 100_000,
+      backgroundWorking: false,
+      stallNotice: null,
+    });
+    fixture.destroy();
   });
 });

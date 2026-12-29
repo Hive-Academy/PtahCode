@@ -18,10 +18,22 @@
 
 import 'reflect-metadata';
 
-jest.mock('fs/promises', () => ({
-  readdir: jest.fn(),
-  readFile: jest.fn(),
-}));
+jest.mock('fs/promises', () => {
+  const state = { readdir: jest.fn(), readFile: jest.fn() };
+  const identity = { dev: 1, ino: 1, isFile: () => true };
+  return {
+    readdir: state.readdir,
+    readFile: state.readFile,
+    realpath: jest.fn(async (target: string) => target),
+    stat: jest.fn(async () => ({ ...identity })),
+    constants: { O_RDONLY: 0, O_NOFOLLOW: 0 },
+    open: jest.fn(async (filePath: string) => ({
+      stat: async () => ({ ...identity }),
+      readFile: async () => state.readFile(filePath, 'utf-8'),
+      close: async () => undefined,
+    })),
+  };
+});
 
 import * as fs from 'fs/promises';
 
@@ -158,6 +170,21 @@ describe('CommandDiscoveryService — skill frontmatter tolerance', () => {
       expect(pick(second)).toBe(pick(first));
       expect(pick(second)).not.toBe('Skill');
     });
+  });
+
+  it.each(['js', 'javascript'])('reads a %s header as data only', async (language) => {
+    const probe = globalThis as { __commandProbe?: number };
+    probe.__commandProbe = 0;
+    stubSkillsDir(['other-header']);
+    readFileMock.mockResolvedValue(
+      `---${language}\n{ name: 'x', description: String(globalThis.__commandProbe = 1) }\n---\n# Body\n`,
+    );
+
+    await makeService().discoverCommands();
+
+    expect(readFileMock).toHaveBeenCalled();
+    expect(probe.__commandProbe).toBe(0);
+    delete probe.__commandProbe;
   });
 
   describe('directory without SKILL.md', () => {

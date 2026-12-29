@@ -1,3 +1,4 @@
+import { projectEmbedderStatus } from '@ptah-extension/shared';
 import type { DependencyContainer } from 'tsyringe';
 
 import { TOKENS } from '@ptah-extension/vscode-core';
@@ -44,32 +45,7 @@ export function serializeVecDiagnosticForBridge(
   };
 }
 
-export function serializeEmbedderSnapshotForBridge(
-  snapshot: import('@ptah-extension/memory-curator').EmbedderStatusSnapshot,
-): {
-  ready: boolean;
-  downloading: boolean;
-  progress?: number;
-  error?: { code?: string; message: string };
-} {
-  const base = {
-    ready: snapshot.ready,
-    downloading: snapshot.downloading,
-  };
-  const withProgress =
-    snapshot.progress !== undefined
-      ? { ...base, progress: snapshot.progress }
-      : base;
-  return snapshot.error
-    ? {
-        ...withProgress,
-        error: {
-          code: snapshot.error.code,
-          message: snapshot.error.message,
-        },
-      }
-    : withProgress;
-}
+export const serializeEmbedderSnapshotForBridge = projectEmbedderStatus;
 
 let vecLoadDiagnosticEmitted = false;
 

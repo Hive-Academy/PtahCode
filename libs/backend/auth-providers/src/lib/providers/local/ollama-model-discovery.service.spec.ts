@@ -57,6 +57,22 @@ function harness(
 }
 
 describe('Ollama local discovery', () => {
+  // Reproduces the doubled "/v1/v1" path found while setting up a custom
+  // local provider: a base URL override the user saved WITH a trailing
+  // `/v1` (Ollama also exposes an OpenAI-compatible /v1 surface, so a user
+  // could plausibly copy that form) must not reach Ollama's NATIVE
+  // /api/version under that same wrong root.
+  it('strips a trailing /v1 segment from a custom base URL before checking the version', async () => {
+    const { service, get } = harness({
+      configGet: jest.fn(() => 'http://my-ollama:11434/v1'),
+    });
+    get.mockResolvedValueOnce({ version: '0.14.5' });
+    await service.checkVersion('ollama');
+    expect(get).toHaveBeenCalledWith(
+      'http://my-ollama:11434/api/version',
+    );
+  });
+
   it.each([200000, undefined, 0, -1, NaN, Infinity])(
     'certifies only a valid /api/show window (%s), including cached reads',
     async (value) => {

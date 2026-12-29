@@ -343,7 +343,8 @@ export class SessionAutoHandoffCoordinatorService {
     const key = `${sessionId}:${reason}`;
     if (this.loggedSkips.has(key)) return;
     this.loggedSkips.add(key);
-    this.logger.info(LOG_CONTEXT, `automatic hand-off skipped: ${reason}`, {
+    const level = reason === 'already claimed' ? 'debug' : 'info';
+    this.logger[level](LOG_CONTEXT, `automatic hand-off skipped: ${reason}`, {
       sessionId,
       tabId,
     });

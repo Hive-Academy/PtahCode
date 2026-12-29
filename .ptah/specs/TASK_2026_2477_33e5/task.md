@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2477_33e5
-status: backlog
+status: done
 type: BUGFIX
 title: "Tool-use summary is misleading when a model's tool-use support is unknown"
 depends_on: []

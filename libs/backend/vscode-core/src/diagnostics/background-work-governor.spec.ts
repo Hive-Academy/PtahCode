@@ -446,7 +446,7 @@ describe('BackgroundWorkGovernor — whenClear', () => {
     );
     expect(ceilingLines).toEqual([
       [
-        '[background-work] deferral ceiling reached — proceeding',
+        '[background-work] deferral ceiling reached',
         {
           lane: 'memory-curator',
           maxDeferMs: DEFAULT_MAX_DEFER_MS,

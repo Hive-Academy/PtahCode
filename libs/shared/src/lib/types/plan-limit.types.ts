@@ -109,6 +109,13 @@ export interface PlanLimitWindow {
   /** Instant the current window began; absent when it cannot be determined. */
   readonly lastResetAt?: number;
   readonly exhaustion?: OwnerLimitEvidence;
+  /**
+   * The source reports that use continues past this window's limit (paid
+   * overage), or reports no mode that blocks at the limit. A full window then
+   * shows its percent but does not count as a limit: no derived exhaustion,
+   * no full-window lane block.
+   */
+  readonly overageAllowed?: boolean;
   readonly observedAt: number;
 }
 
