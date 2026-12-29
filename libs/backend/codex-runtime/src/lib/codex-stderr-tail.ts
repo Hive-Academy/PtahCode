@@ -3,8 +3,12 @@ import { StringDecoder } from 'node:string_decoder';
 const MAX_BYTES = 8 * 1024;
 const MAX_LINES = 50;
 
-export function redactCodexDiagnostics(text: string): string {
-  return text
+export function scrubActiveSecret(text: string, activeSecret?: string): string {
+  return activeSecret ? text.replaceAll(activeSecret, '[REDACTED]') : text;
+}
+
+export function redactCodexDiagnostics(text: string, activeSecret?: string): string {
+  return scrubActiveSecret(text, activeSecret)
     .replace(/\bAuthorization\s*:[^\r\n]*/gi, 'Authorization: [REDACTED]')
     .replace(/\bBearer\s+[^\s"',;]+/gi, 'Bearer [REDACTED]')
     .replace(/\bsk-[\w-]+/gi, '[REDACTED]')
@@ -28,8 +32,36 @@ export class CodexStderrTail {
   private lines: string[] = [''];
   private droppingLine = false;
 
+  #activeSecret?: string;
+  #pending = '';
+
+  constructor(activeSecret?: string) {
+    this.#activeSecret = activeSecret;
+  }
+
+  /** Call before the first stderr chunk when the spawn env is materialized. */
+  setActiveSecret(secret: string): void {
+    this.#activeSecret = secret;
+    this.#pending = '';
+  }
+
   append(chunk: Buffer | string): void {
     const text = typeof chunk === 'string' ? chunk : this.decoder.write(chunk);
+    const secret = this.#activeSecret;
+    if (!secret) return this.appendScrubbed(text);
+
+    // Withhold a possible partial match even if tail() is called mid-write.
+    const joined = this.#pending + text;
+    const lastMatch = joined.lastIndexOf(secret);
+    const unmatchedStart = lastMatch < 0 ? 0 : lastMatch + secret.length;
+    let keep = Math.min(secret.length - 1, joined.length - unmatchedStart);
+    while (keep && !joined.endsWith(secret.slice(0, keep))) keep--;
+    const end = joined.length - keep;
+    this.#pending = joined.slice(end);
+    this.appendScrubbed(scrubActiveSecret(joined.slice(0, end), secret));
+  }
+
+  private appendScrubbed(text: string): void {
     let offset = 0;
     while (offset < text.length) {
       const newline = text.indexOf('\n', offset);

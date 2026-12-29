@@ -1,3 +1,4 @@
+import { MACHINE_CAPABILITIES } from '@ptah-extension/shared';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import { reportEffectOf } from '../write/report-effect';
 import {
@@ -59,6 +60,39 @@ function freezeDate(nowMs: number): void {
 }
 
 describe('KeyValueLaneOutcomeStore', () => {
+  it('round-trips run and PR facts, protects CI and defaults legacy fields to null', async () => {
+    const { state } = storage();
+    await state.update(LANE_OUTCOME_RECORDS_KEY, {
+      rows: [outcomeRow('legacy')], receipts: [], held: [], budgetStopped: [],
+    });
+    const store = new KeyValueLaneOutcomeStore(state, testLogger());
+    const facts = {
+      hostVersion: '1.2.3',
+      decisionSnapshot: {
+        decidedAt: 100, chosenIndex: 0,
+        candidates: [{
+          lane: 'lane', model: 'model', effort: 'high', contextTokens: 8000,
+          machineCapabilities: [MACHINE_CAPABILITIES[0]], limitState: 'available',
+          usedPct: 25, hoursToReset: 1.5, billing: 'plan', score: 0.8,
+        }],
+      },
+      phaseKindOrigin: 'agent', machineCapabilities: [MACHINE_CAPABILITIES[0]],
+      machineCapabilitiesOrigin: 'host', plannedTokens: 400, plannedTokensOrigin: 'agent',
+      userVerifiedPin: false, overlapped: true, baseCommit: 'a'.repeat(40), headSha: 'b'.repeat(40),
+      skillsDelivered: [], skillDelivery: 'inline', prKey: 'owner/repo#1',
+      firstCiCommit: 'c'.repeat(40), firstCiResult: 'fail', firstCiStartedAt: 101,
+      firstCiCompletedAt: 102, firstCiContradictedAt: 103, unclaimedShare: 0.2,
+      filesChanged: 3, linesChanged: 40, rework: true,
+    } as const;
+    await store.insertIfAbsent({ ...outcomeRow('facts'), ...facts });
+    await store.update('facts', { finalReview: 'approved', firstCiResult: 'pass', firstCiCommit: null });
+    const reader = new KeyValueLaneOutcomeStore(state, testLogger());
+    expect(await reader.get('facts')).toMatchObject({ ...facts, finalReview: 'approved' });
+    expect(await reader.get('legacy')).toMatchObject(
+      Object.fromEntries(Object.keys(facts).map((key) => [key, null])),
+    );
+  });
+
   it('persists guarded classification and null-only joins across reload', async () => {
     const memory = storage();
     const store = new KeyValueLaneOutcomeStore(memory.state, testLogger());

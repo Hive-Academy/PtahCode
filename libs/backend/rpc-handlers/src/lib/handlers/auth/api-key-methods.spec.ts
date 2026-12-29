@@ -21,12 +21,10 @@ import {
   CustomProviderEntrySchema,
   setCustomProviderEntries,
 } from '@ptah-extension/agent-sdk';
-import { CodexHomeAuthService, NativeApiKeyAccess } from '@ptah-extension/auth-providers';
+import { NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import type {
-  ICodexLoginService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
-import { resolveCodexHome, type CodexAccountProbeResult } from '@ptah-extension/codex-runtime';
 import {
   createMockLogger,
   type MockLogger,
@@ -38,33 +36,11 @@ import type {
 } from '@ptah-extension/shared';
 
 import { ConnectionCheckRecorder } from '../../utils/connection-check-recorder';
-import type { CodexCommandResult } from '@ptah-extension/shared';
 import { ApiKeyMethods, CODEX_API_KEY_PROVIDER_ID } from './api-key-methods';
 import { ConnectionSettingsMethods } from './connection-settings-methods';
 import type { ConnectionChecker } from '../connection-check';
 
-type CodexLoginResult = { success: true } | { success: false; error: string };
-
-interface MockCodexLogin {
-  loginWithApiKey: jest.Mock<Promise<CodexLoginResult>, [string, string]>;
-  logout: jest.Mock<Promise<CodexLoginResult>, [string]>;
-}
-
-function createMockCodexLogin(): MockCodexLogin {
-  return {
-    loginWithApiKey: jest.fn<Promise<CodexLoginResult>, [string, string]>(
-      async () => ({ success: true }),
-    ),
-    logout: jest.fn<Promise<CodexLoginResult>, [string]>(async () => ({
-      success: true,
-    })),
-  };
-}
-
-type Kind = 'apiKey' | 'chatgpt' | 'signedOut' | 'unknown' | 'homeMissing';
 interface Harness {
-  auth: CodexHomeAuthService;
-  account: { kind: Kind };
   probe: jest.Mock;
   update: jest.Mock;
   fence: jest.Mock;
@@ -77,13 +53,13 @@ interface Harness {
   authSecrets: MockAuthSecretsService;
   providerModels: { clearCache: jest.Mock };
   invalidateAuthStatusCache: jest.Mock;
-  codexLogin: MockCodexLogin;
+  codexLogin: { loginWithApiKey: jest.Mock; logout: jest.Mock };
   /** AuthManager's ambient-capture invalidation, narrowed (#1715). */
   ambientCredentials: { forgetAmbientCredential: jest.Mock };
 }
 
 function makeHarness(
-  opts: { withCodexLogin?: boolean; providerKeysSeed?: Record<string, string> } = {},
+  opts: { providerKeysSeed?: Record<string, string> } = {},
 ): Harness {
   const logger = createMockLogger();
   const rpcHandler = createMockRpcHandler();
@@ -92,44 +68,22 @@ function makeHarness(
   });
   const providerModels = { clearCache: jest.fn() };
   const invalidateAuthStatusCache = jest.fn();
-  const codexLogin = createMockCodexLogin();
+  const codexLogin = { loginWithApiKey: jest.fn(), logout: jest.fn() };
   /** AuthManager's ambient-capture invalidation, narrowed (#1715). */
   const ambientCredentials = { forgetAmbientCredential: jest.fn() };
 
   const nativeKeys = new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService);
-  const account: { kind: Kind } = { kind: 'chatgpt' };
-  const probe = jest.fn(async (): Promise<CodexAccountProbeResult> => {
-    const meta = { source: 'provider-cli', checkedAt: 1 } as const;
-    if (account.kind === 'unknown') return { ...meta, status: 'timeout' };
-    if (account.kind === 'homeMissing')
-      return { ...meta, status: 'unavailable', stage: 'home', homeMissing: true };
-    if (account.kind === 'signedOut') return { ...meta, status: 'signed-out' };
-    return { ...meta, status: 'signed-in', account: { type: account.kind } };
-  });
-  let data: unknown;
-  const update = jest.fn(async (_key: string, value: unknown) => { data = value; });
-  const auth = new CodexHomeAuthService(
-    () => ({ probe, watch: () => ({ dispose: jest.fn() }), clearCache: jest.fn() }),
-    { get: <T>() => data as T, update, keys: () => [] }, () => nativeKeys,
-  );
-  codexLogin.loginWithApiKey.mockImplementation(async () => {
-    account.kind = 'apiKey';
-    return { success: true };
-  });
-  codexLogin.logout.mockImplementation(async () => {
-    account.kind = 'signedOut';
-    return { success: true };
-  });
+  // Detect any accidental return to the legacy home and login ports.
+  const probe = jest.fn();
+  const update = jest.fn();
   const fence = jest.fn();
   const connectionChecks = new ConnectionCheckRecorder();
   const sentry = createMockSentryService();
   const write = jest.fn();
   const deps = {
-    codexHomeAuth: auth,
-    statusCache: { duringCodexTransition: <T>(command: () => Promise<T>) => {
-      fence();
-      return command();
-    } },
+    codexHomeAuth: { snapshot: probe, transition: update },
+    statusCache: { duringCodexTransition: fence },
+    codexLogin,
     logger: logger as unknown as Logger,
     rpcHandler: rpcHandler as unknown as RpcHandler,
     sentryService: sentry as unknown as SentryService,
@@ -142,9 +96,6 @@ function makeHarness(
     connectionChecks,
     invalidateAuthStatusCache,
     ambientCredentials,
-    ...(opts.withCodexLogin !== false && {
-      codexLogin: codexLogin as unknown as ICodexLoginService,
-    }),
   };
   const methods = new ApiKeyMethods(deps);
   new ConnectionSettingsMethods({
@@ -157,7 +108,7 @@ function makeHarness(
   methods.registerGetApiKeyStatus();
 
   return {
-    auth, account, probe, update, fence,
+    probe, update, fence,
     nativeKeys,
     connectionChecks,
     sentry,
@@ -311,13 +262,12 @@ describe('Gemini key RPCs', () => {
 });
 
 const sentinel = 'sentinel-codex-only';
-const home = resolveCodexHome();
 const save = 'auth:setApiKey';
 const remove = 'auth:deleteStoredKey';
 const activate = 'auth:activateSavedCodexKey';
 const consent = 'auth:setCodexActiveAccountConsent';
-const store = { provider: 'codex', apiKey: '  ' + sentinel + ' ', intent: 'store-and-activate' };
-const del = { providerId: 'codex' };
+const store = { provider: 'codex', apiKey: '  ' + sentinel + ' ', expectedKeyRevision: 0 };
+const del = { providerId: 'codex', expectedKeyRevision: 1 };
 const seeded = { providerKeysSeed: { codex: sentinel } };
 
 async function invoke(h: Harness, method: string, params: Record<string, unknown>) {
@@ -328,216 +278,97 @@ async function invoke(h: Harness, method: string, params: Record<string, unknown
   ])).not.toContain(sentinel);
   expect(h.sentry.captureException).not.toHaveBeenCalled();
   expect(h.write).not.toHaveBeenCalled();
-  return response.data as CodexCommandResult;
+  expect(h.probe).not.toHaveBeenCalled();
+  expect(h.update).not.toHaveBeenCalled();
+  expect(h.fence).not.toHaveBeenCalled();
+  expect(h.codexLogin.loginWithApiKey).not.toHaveBeenCalled();
+  expect(h.codexLogin.logout).not.toHaveBeenCalled();
+  return response.data;
 }
 
-async function command(h: Harness, method: string, params: Record<string, unknown>) {
-  const { revision } = await h.auth.snapshot(home);
-  return invoke(h, method, { expectedRevision: revision, ...params });
-}
-
-describe('Codex shared-home commands', () => {
-  it.each([['chatgpt', 'A'], ['apiKey', 'F'], ['signedOut', 'H']] as const)(
-    'saves once and activates only the host-read slot on %s', async (kind, confirmation) => {
-      const h = makeHarness();
-      h.account.kind = kind;
-      const read = jest.spyOn(h.nativeKeys, 'forCodexActivation');
-      expect(await command(h, save, { ...store, confirmation })).toMatchObject({
-        success: true, storage: 'saved', activation: 'activated', codexHome: { ptahActivated: true },
-      });
-      expect(h.authSecrets.setProviderKey).toHaveBeenCalledTimes(1);
-      expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith(CODEX_API_KEY_PROVIDER_ID, sentinel);
-      expect(read).toHaveBeenCalledWith(1);
-      expect(h.codexLogin.loginWithApiKey.mock.calls).toEqual([[home, sentinel]]);
-      expect(h.fence).toHaveBeenCalledTimes(1);
-      expect((await command(h, activate, { confirmation: 'F' })).success).toBe(false);
-      expect(h.codexLogin.loginWithApiKey).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each([['chatgpt', 'A'], ['apiKey', 'F'], ['signedOut', 'H']] as const)(
-    'activates without resaving on %s', async (kind, confirmation) => {
-      const h = makeHarness(seeded);
-      h.account.kind = kind;
-      expect((await command(h, activate, { confirmation })).activation).toBe('activated');
-      expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
-      expect(h.codexLogin.loginWithApiKey.mock.calls).toEqual([[home, sentinel]]);
-    },
-  );
-
-  // review follow-up: a missing home takes the same safe store-only path as
-  // an unreadable ('unknown') home (TASK_2026_2459_fd52's S1).
-  it.each(['unknown', 'homeMissing', 'chatgpt'] as const)('stores without switching %s', async kind => {
+describe('Codex API key commands', () => {
+  it('saves and deletes only the physical key and clears only API caches', async () => {
     const h = makeHarness();
-    h.account.kind = kind;
-    expect(await command(h, save, { ...store, intent: 'store-only' })).toMatchObject({
-      storage: 'saved', activation: 'unchanged', success: true,
-    });
-    expect(h.codexLogin.loginWithApiKey).not.toHaveBeenCalled();
+    const clear = jest.spyOn(h.connectionChecks, 'clear');
+    expect(await invoke(h, save, store)).toEqual({ success: true });
+    expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith(CODEX_API_KEY_PROVIDER_ID, sentinel);
+    expect(h.nativeKeys.revision('codex-api')).toBe(1);
+    expect(await invoke(h, remove, del)).toEqual({ success: true });
+    expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('codex');
+    expect(h.nativeKeys.revision('codex-api')).toBe(2);
+    expect(clear.mock.calls).toEqual([['codex-api'], ['codex-api']]);
+    expect(h.providerModels.clearCache.mock.calls).toEqual(clear.mock.calls);
+    expect(h.invalidateAuthStatusCache).toHaveBeenCalledTimes(2);
   });
 
-  it.each([
-    [save, store], [save, { ...store, confirmation: 'F' }],
-    [save, { ...store, confirmation: 'A', apiKey: ' ' }],
-    [save, { ...store, confirmation: 'A', expectedRevision: 0 }],
-    [activate, { confirmation: 'H' }], [activate, { confirmation: 'A', apiKey: sentinel }],
-    [remove, del], [remove, { ...del, confirmation: 'C' }],
-    [consent, { use: true, confirmation: 'E' }], [consent, { use: false }],
-  ] as const)('refuses stale or forged %s', async (method, params) => {
-    const h = makeHarness(seeded);
-    expect((await command(h, method, params)).reason).toBe('confirmation-required');
-    expect(h.update).not.toHaveBeenCalled();
-    expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
-    expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
-    expect(h.codexLogin.loginWithApiKey).not.toHaveBeenCalled();
-    expect(h.codexLogin.logout).not.toHaveBeenCalled();
-  });
-
-  it.each(['apiKey', 'signedOut'] as const)('refuses store-only on %s', async kind => {
+  it('continues cache invalidation after a failure without leaking its details', async () => {
     const h = makeHarness();
-    h.account.kind = kind;
-    expect((await command(h, save, { ...store, intent: 'store-only' })).reason)
-      .toBe('confirmation-required');
-    expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
+    jest.spyOn(h.connectionChecks, 'clear').mockImplementationOnce(() => {
+      throw new Error(sentinel);
+    });
+    expect(await invoke(h, save, store)).toEqual({ success: true });
+    expect(h.invalidateAuthStatusCache).toHaveBeenCalledTimes(1);
+    expect(h.providerModels.clearCache).toHaveBeenCalledWith('codex-api');
   });
 
-  it('refuses missing, unreadable and unknown activation without login', async () => {
+  it('rejects stale and concurrent writers without touching the slot again', async () => {
     const h = makeHarness();
-    expect((await command(h, activate, { confirmation: 'A' })).reason).toBe('key-missing');
-    (h.authSecrets.getProviderKey as jest.Mock).mockRejectedValue(new Error(sentinel));
-    expect((await command(h, activate, { confirmation: 'A' })).reason).toBe('key-unreadable');
-    h.account.kind = 'unknown';
-    expect((await command(h, activate, { confirmation: 'A' })).reason).toBe('confirmation-required');
-    expect(h.codexLogin.loginWithApiKey).not.toHaveBeenCalled();
-  });
-
-  it('blocks a forged E when a saved key exists', async () => {
-    const h = makeHarness(seeded);
-    h.account.kind = 'apiKey';
-    expect((await command(h, consent, { use: true, confirmation: 'E' })).reason)
-      .toBe('confirmation-required');
-    expect(h.update).not.toHaveBeenCalled();
-  });
-
-  it('refuses unconfirmed deletion of an owned key and skips logout if deletion fails', async () => {
-    const h = makeHarness(seeded);
-    await command(h, activate, { confirmation: 'A' });
-    expect((await command(h, remove, { ...del, confirmation: 'I' })).reason)
-      .toBe('confirmation-required');
-    expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
-    (h.authSecrets.deleteProviderKey as jest.Mock).mockRejectedValueOnce(new Error(sentinel));
-    expect((await command(h, remove, { ...del, confirmation: 'C' })).storage).toBe('failed');
-    expect(h.codexLogin.logout).not.toHaveBeenCalled();
-  });
-
-  it('warns and preserves deletion when the account changes during removal', async () => {
-    const h = makeHarness(seeded);
-    await command(h, activate, { confirmation: 'A' });
-    const original = h.nativeKeys.delete.bind(h.nativeKeys);
-    jest.spyOn(h.nativeKeys, 'delete').mockImplementationOnce(async slot => {
-      const deleted = await original(slot);
-      h.account.kind = 'chatgpt';
-      return deleted;
-    });
-    expect(await command(h, remove, { ...del, confirmation: 'C' })).toMatchObject({
-      success: true, storage: 'deleted', logout: 'skipped', reason: 'ownership-unconfirmed',
-    });
-    expect(h.codexLogin.logout).not.toHaveBeenCalled();
-  });
-
-  it.each([save, activate])('serializes duplicate %s on one revision', async method => {
-    const h = makeHarness(seeded);
-    const { revision } = await h.auth.snapshot(home);
-    const run = () => invoke(h, method, {
-      ...(method === save ? store : {}), expectedRevision: revision, confirmation: 'A',
-    });
-    const results = await Promise.all([run(), run()]);
-    expect(results.filter(r => r.success)).toHaveLength(1);
-    expect(h.authSecrets.setProviderKey).toHaveBeenCalledTimes(method === save ? 1 : 0);
-    expect(h.codexLogin.loginWithApiKey).toHaveBeenCalledTimes(1);
-  });
-
-  it('blocks the old payer on failed replacement and permits explicit retry', async () => {
-    const h = makeHarness(seeded);
-    await command(h, activate, { confirmation: 'A' });
-    h.codexLogin.loginWithApiKey.mockRejectedValueOnce(new Error(sentinel));
-    expect(await command(h, save, { ...store, confirmation: 'F' })).toMatchObject({
-      success: true, storage: 'saved', activation: 'failed', reason: 'activation-failed',
-    });
-    expect(await h.auth.admit(home, 'codex-api')).toBe(false);
-    expect((await command(h, activate, { confirmation: 'F' })).success).toBe(true);
+    const results = await Promise.all([invoke(h, save, store), invoke(h, save, store)]);
+    expect(results).toContainEqual({ success: true });
+    const stale = expect.objectContaining({ success: false, reason: 'stale-revision' });
+    expect(results).toContainEqual(stale);
+    expect(await invoke(h, save, store)).toEqual(stale);
+    expect(await invoke(h, remove, { ...del, expectedKeyRevision: 0 })).toEqual(stale);
     expect(h.authSecrets.setProviderKey).toHaveBeenCalledTimes(1);
+    expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
+    expect(h.invalidateAuthStatusCache).toHaveBeenCalledTimes(1);
   });
 
-  it('reports unconfirmed ownership after marker write failure', async () => {
-    const h = makeHarness();
-    h.codexLogin.loginWithApiKey.mockImplementationOnce(async () => {
-      h.account.kind = 'apiKey';
-      h.update.mockRejectedValueOnce(new Error(sentinel));
-      return { success: true };
-    });
-    expect(await command(h, save, { ...store, confirmation: 'A' })).toMatchObject({
-      success: true, storage: 'saved', activation: 'unconfirmed', reason: 'ownership-unconfirmed',
-    });
-    expect(await h.auth.admit(home, 'codex-api')).toBe(false);
-  });
-
-  it('stores with no native login capability and refuses standalone activation', async () => {
-    const h = makeHarness({ withCodexLogin: false });
-    expect(await command(h, save, { ...store, confirmation: 'A' })).toMatchObject({
-      success: true, storage: 'saved', activation: 'failed', reason: 'unavailable',
-    });
-    expect((await command(h, activate, { confirmation: 'A' })).reason).toBe('unavailable');
-  });
-
-  it.each([save, remove])('stops after an uncertain %s write', async method => {
+  it('rejects home revisions and blank saves without mutating the slot', async () => {
     const h = makeHarness(seeded);
-    (h.authSecrets[method === save ? 'setProviderKey' : 'deleteProviderKey'] as jest.Mock)
-      .mockRejectedValueOnce(new Error(sentinel));
-    const result = await command(h, method, method === save
-      ? { ...store, confirmation: 'A' } : { ...del, confirmation: 'D' });
-    expect(result).toMatchObject({ success: false, storage: 'failed', reason: 'storage-failed' });
-    expect(h.codexLogin.loginWithApiKey).not.toHaveBeenCalled();
-    expect(h.codexLogin.logout).not.toHaveBeenCalled();
-  });
-
-  it.each(['ok', 'failed', 'throws'])('deletes before owned logout (%s)', async outcome => {
-    const h = makeHarness(seeded);
-    await command(h, activate, { confirmation: 'A' });
-    if (outcome === 'throws') h.codexLogin.logout.mockRejectedValueOnce(new Error(sentinel));
-    if (outcome === 'failed') h.codexLogin.logout.mockResolvedValueOnce({ success: false, error: sentinel });
-    expect(await command(h, remove, { ...del, confirmation: 'C' })).toMatchObject({
-      success: true, storage: 'deleted', logout: outcome === 'ok' ? 'signed-out' : 'failed',
-    });
-    expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledTimes(1);
-    expect(h.codexLogin.logout.mock.calls).toEqual([[home]]);
-  });
-
-  it.each([['apiKey', 'I'], ['unknown', 'I'], ['chatgpt', 'D'], ['signedOut', 'D'], ['homeMissing', 'D']] as const)(
-    'deletes locally on %s', async (kind, confirmation) => {
-      const h = makeHarness(seeded);
-      h.account.kind = kind;
-      expect(await command(h, remove, { ...del, confirmation })).toMatchObject({
-        storage: 'deleted', logout: confirmation === 'I' ? 'skipped' : 'unchanged',
-      });
-      expect(h.codexLogin.logout).not.toHaveBeenCalled();
-    },
-  );
-
-  it('confirms and stops external billing without sign-in or secret mutation', async () => {
-    const h = makeHarness();
-    h.account.kind = 'apiKey';
-    expect((await command(h, consent, { use: true, confirmation: 'E' })).success).toBe(true);
-    expect(await h.auth.admit(home, 'codex-api')).toBe(true);
-    expect((await command(h, consent, { use: false })).success).toBe(true);
-    expect(await h.auth.admit(home, 'codex-api')).toBe(false);
-    h.update.mockRejectedValueOnce(new Error(sentinel));
-    expect((await command(h, consent, { use: true, confirmation: 'E' })).reason).toBe('consent-failed');
-    expect(await h.auth.admit(home, 'codex-api')).toBe(false);
+    const invalid = { success: false, error: 'Invalid API key parameters.' };
+    expect(await invoke(h, save, { ...store, apiKey: ' ' })).toEqual(invalid);
+    expect(await invoke(h, save, {
+      provider: 'codex', apiKey: sentinel, expectedRevision: 0, intent: 'store-only',
+    })).toEqual(invalid);
+    expect(await invoke(h, remove, {
+      providerId: 'codex', expectedRevision: 0, confirmation: 'D',
+    })).toEqual(invalid);
     expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
     expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
-    expect(h.codexLogin.loginWithApiKey).not.toHaveBeenCalled();
-    expect(h.codexLogin.logout).not.toHaveBeenCalled();
+    expect(h.invalidateAuthStatusCache).not.toHaveBeenCalled();
+  });
+
+  it('refuses legacy activation and consent without probing or mutating', async () => {
+    const h = makeHarness(seeded);
+    for (const method of [activate, consent]) {
+      for (const params of [
+        { expectedRevision: 1, confirmation: 'A' },
+        { expectedRevision: 1, use: true, confirmation: 'E' },
+        { expectedRevision: 1, use: false },
+        { apiKey: sentinel },
+      ]) {
+        expect(await invoke(h, method, params)).toMatchObject({
+          success: false, reason: 'unavailable', storage: 'unchanged',
+          activation: 'unchanged', logout: 'unchanged',
+        });
+      }
+    }
+    expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
+    expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
+    expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
+    expect(h.invalidateAuthStatusCache).not.toHaveBeenCalled();
+    expect(h.providerModels.clearCache).not.toHaveBeenCalled();
+  });
+
+  it('discards sensitive store exceptions on both write paths', async () => {
+    const h = makeHarness();
+    const failure = Object.assign(new Error(sentinel), { name: sentinel });
+    jest.spyOn(h.nativeKeys, 'save').mockRejectedValueOnce(failure);
+    h.authSecrets.deleteProviderKey.mockRejectedValueOnce(failure);
+    const refused = { success: false, reason: 'storage-failed' };
+    expect(await invoke(h, save, store)).toMatchObject(refused);
+    expect(await invoke(h, remove, { ...del, expectedKeyRevision: 0 })).toMatchObject(refused);
   });
 
   it.each(['antigravity', 'openrouter'])('preserves %s with and without unrelated consent', async provider => {

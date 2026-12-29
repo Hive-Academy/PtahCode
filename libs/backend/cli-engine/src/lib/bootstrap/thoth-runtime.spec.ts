@@ -232,6 +232,23 @@ describe('activateThoth — runtime tier', () => {
     resetVecDiagnosticForTest();
   });
 
+  it('starts vector maintenance only on the runtime tier and stops it on disposal', async () => {
+    const coordinator = { start: jest.fn(), dispose: jest.fn() };
+    const token = MEMORY_TOKENS.REEMBED_COORDINATOR;
+    const container = makeRuntimeContainer(
+      makeRuntimeDoubles(),
+      new Set([...ALL_RUNTIME_TOKENS, token]),
+      new Map([[token, coordinator]]),
+    );
+    const logger = makeLogger() as never;
+    await activateThoth(container as never, 'oneshot', logger);
+    expect(coordinator.start).not.toHaveBeenCalled();
+    const refs = await activateThoth(container as never, 'runtime', logger);
+    expect(coordinator.start).toHaveBeenCalledWith(5000);
+    await disposeThoth(refs, logger);
+    expect(coordinator.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it('opens sqlite then starts every long-running subsystem in order', async () => {
     const doubles = makeRuntimeDoubles();
     const container = makeRuntimeContainer(doubles, ALL_RUNTIME_TOKENS);
@@ -327,7 +344,9 @@ describe('activateThoth — runtime tier', () => {
     const container = makeRuntimeContainer(doubles, ALL_RUNTIME_TOKENS);
     await activateThoth(container as never, 'runtime', makeLogger() as never);
 
-    expect(doubles.backupService.resumeInterruptedDaily).toHaveBeenCalledTimes(1);
+    expect(doubles.backupService.resumeInterruptedDaily).toHaveBeenCalledTimes(
+      1,
+    );
     expect(doubles.backupService.backup).not.toHaveBeenCalled();
   });
 

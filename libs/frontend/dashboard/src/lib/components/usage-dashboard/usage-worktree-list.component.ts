@@ -1,12 +1,26 @@
 /** Collapsed worktree count of a repository card that expands into a paged, cost-sorted list. */
 import {
-  ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, inject, input,
-  linkedSignal, signal, viewChild,
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  signal,
+  viewChild,
 } from '@angular/core';
 import { ChevronLeft, ChevronRight, LucideAngularModule } from 'lucide-angular';
 import { PtahButtonDirective, PtahTooltipDirective } from '@ptah-extension/ui';
 import { type WorktreeRow } from './usage-summary.view-model';
-import { formatCompactTokens, formatCostCell, formatCount, formatTokenCount } from './usage-formatting';
+import {
+  formatCompactTokens,
+  formatCostCell,
+  formatCount,
+  formatTokenCount,
+} from './usage-formatting';
 
 /** Rows per page of the expanded list. */
 export const WORKTREE_PAGE_SIZE = 10;
@@ -20,11 +34,14 @@ let nextListId = 0;
   imports: [LucideAngularModule, PtahButtonDirective, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="flex min-w-0 flex-col gap-ptah-label" data-testid="usage-worktrees">
+    <div
+      class="flex min-w-0 flex-col gap-ptah-label"
+      data-testid="usage-worktrees"
+    >
       <!-- min-h-6 gives a 24 px target; -my-1 keeps the line's layout height. -->
       <button
         type="button"
-        class="-my-1 flex min-h-6 w-fit flex-wrap items-center gap-x-1 rounded-md py-1 pr-1 text-left text-xs text-base-content-muted hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        class="-my-1 flex min-h-6 compact:min-h-11 w-fit flex-wrap items-center gap-x-1 rounded-md py-1 pr-1 text-left text-xs text-base-content-muted hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         [attr.aria-expanded]="expanded()"
         [attr.aria-controls]="listId"
         (click)="toggle()"
@@ -39,19 +56,33 @@ let nextListId = 0;
         <span>{{ countLabel() }}</span>
         @if (countNote(); as note) {
           <!-- The leading space keeps the accessible name "28 worktrees (…)" readable. -->
-          <span data-testid="usage-worktrees-count-note">&#32;({{ note }})</span>
+          <span data-testid="usage-worktrees-count-note"
+            >&#32;({{ note }})</span
+          >
         }
       </button>
 
       @if (expanded()) {
-        <div [id]="listId" class="flex min-w-0 flex-col gap-ptah-label" data-testid="usage-worktrees-panel">
+        <div
+          [id]="listId"
+          class="flex min-w-0 flex-col gap-ptah-label"
+          data-testid="usage-worktrees-panel"
+        >
           @if (unavailableReason(); as reason) {
-            <p class="text-xs text-base-content-muted" data-testid="usage-worktrees-unavailable">
+            <p
+              class="text-xs text-base-content-muted"
+              data-testid="usage-worktrees-unavailable"
+            >
               Worktree totals unavailable: {{ reason }}
             </p>
           }
           @if (capped()) {
-            <p class="text-xs text-base-content-muted" data-testid="usage-worktrees-capped">{{ cappedNote() }}</p>
+            <p
+              class="text-xs text-base-content-muted"
+              data-testid="usage-worktrees-capped"
+            >
+              {{ cappedNote() }}
+            </p>
           }
           @if (rows().length > 0) {
             <ul
@@ -73,18 +104,35 @@ let nextListId = 0;
                       tabindex="0"
                       [ptahTooltip]="row.path"
                       data-testid="usage-worktree-name"
-                    >{{ row.label }}</span>
+                      >{{ row.label }}</span
+                    >
                     @if (row.detail; as detail) {
-                      <span class="truncate text-[11px] text-base-content-muted" data-testid="usage-worktree-detail">{{ detail }}</span>
+                      <span
+                        class="truncate text-[11px] text-base-content-muted"
+                        data-testid="usage-worktree-detail"
+                        >{{ detail }}</span
+                      >
                     }
-                    <span class="sr-only" data-testid="usage-worktree-path">, {{ row.path }}</span>
+                    <span class="sr-only" data-testid="usage-worktree-path"
+                      >, {{ row.path }}</span
+                    >
                   </span>
                   @if (row.tokens !== null) {
-                    <span class="tabular-nums text-base-content-muted" [attr.title]="formatTokenCount(row.tokens)">{{ formatCompactTokens(row.tokens) }}</span>
-                    <span class="font-semibold tabular-nums" [attr.title]="costTitle(row)" data-testid="usage-worktree-cost">
+                    <span
+                      class="tabular-nums text-base-content-muted"
+                      [attr.title]="formatTokenCount(row.tokens)"
+                      >{{ formatCompactTokens(row.tokens) }}</span
+                    >
+                    <span
+                      class="font-semibold tabular-nums"
+                      [attr.title]="costTitle(row)"
+                      data-testid="usage-worktree-cost"
+                    >
                       {{ costLabel(row) }}
                       @if (row.hasUnknownTokens && row.knownCostUsd !== null) {
-                        <span class="sr-only"> (partial: some usage unpriced)</span>
+                        <span class="sr-only">
+                          (partial: some usage unpriced)</span
+                        >
                       }
                     </span>
                   }
@@ -93,7 +141,14 @@ let nextListId = 0;
             </ul>
             @if (pageCount() > 1) {
               <div class="flex items-center justify-between gap-ptah-controls">
-                <p class="text-xs text-base-content-muted tabular-nums" aria-live="polite" aria-atomic="true" data-testid="usage-worktrees-range">{{ rangeLabel() }}</p>
+                <p
+                  class="text-xs text-base-content-muted tabular-nums"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  data-testid="usage-worktrees-range"
+                >
+                  {{ rangeLabel() }}
+                </p>
                 <div class="flex items-center gap-1">
                   <button
                     #prevButton
@@ -107,7 +162,11 @@ let nextListId = 0;
                     (click)="previousPage()"
                     data-testid="usage-worktrees-prev"
                   >
-                    <lucide-angular [img]="prevIcon" class="h-3.5 w-3.5" aria-hidden="true" />
+                    <lucide-angular
+                      [img]="prevIcon"
+                      class="h-3.5 w-3.5"
+                      aria-hidden="true"
+                    />
                   </button>
                   <button
                     #nextButton
@@ -121,12 +180,21 @@ let nextListId = 0;
                     (click)="nextPage()"
                     data-testid="usage-worktrees-next"
                   >
-                    <lucide-angular [img]="chevronIcon" class="h-3.5 w-3.5" aria-hidden="true" />
+                    <lucide-angular
+                      [img]="chevronIcon"
+                      class="h-3.5 w-3.5"
+                      aria-hidden="true"
+                    />
                   </button>
                 </div>
               </div>
             } @else {
-              <p class="text-xs text-base-content-muted tabular-nums" data-testid="usage-worktrees-range">{{ rangeLabel() }}</p>
+              <p
+                class="text-xs text-base-content-muted tabular-nums"
+                data-testid="usage-worktrees-range"
+              >
+                {{ rangeLabel() }}
+              </p>
             }
           }
         </div>
@@ -153,8 +221,10 @@ export class UsageWorktreeListComponent {
   protected readonly formatTokenCount = formatTokenCount;
 
   private readonly injector = inject(Injector);
-  private readonly prevButton = viewChild<ElementRef<HTMLButtonElement>>('prevButton');
-  private readonly nextButton = viewChild<ElementRef<HTMLButtonElement>>('nextButton');
+  private readonly prevButton =
+    viewChild<ElementRef<HTMLButtonElement>>('prevButton');
+  private readonly nextButton =
+    viewChild<ElementRef<HTMLButtonElement>>('nextButton');
   private readonly list = viewChild<ElementRef<HTMLElement>>('list');
 
   /** Collapsed by default; kept across collapse, re-expand and refreshes. */
@@ -164,14 +234,26 @@ export class UsageWorktreeListComponent {
    * The set of worktrees listed. A refresh with the same worktrees keeps it
    * (string equality), so the chosen page survives; a changed set does not.
    */
-  private readonly rowSet = computed(() => this.rows().map((row) => row.key).sort().join('\n'));
+  private readonly rowSet = computed(() =>
+    this.rows()
+      .map((row) => row.key)
+      .sort()
+      .join('\n'),
+  );
 
   /** Page the user chose; back to the first page whenever the listed worktrees change. */
-  private readonly pageIndex = linkedSignal({ source: this.rowSet, computation: () => 0 });
+  private readonly pageIndex = linkedSignal({
+    source: this.rowSet,
+    computation: () => 0,
+  });
 
-  readonly pageCount = computed(() => Math.max(1, Math.ceil(this.rows().length / WORKTREE_PAGE_SIZE)));
+  readonly pageCount = computed(() =>
+    Math.max(1, Math.ceil(this.rows().length / WORKTREE_PAGE_SIZE)),
+  );
 
-  readonly currentPage = computed(() => Math.min(this.pageIndex(), this.pageCount() - 1));
+  readonly currentPage = computed(() =>
+    Math.min(this.pageIndex(), this.pageCount() - 1),
+  );
 
   readonly pageRows = computed(() => {
     const start = this.currentPage() * WORKTREE_PAGE_SIZE;
@@ -191,14 +273,18 @@ export class UsageWorktreeListComponent {
     return `${formatCount(count)} ${count === 1 ? 'worktree' : 'worktrees'}`;
   });
 
-  private readonly hasTotals = computed(() => this.rows().some((row) => row.tokens !== null));
+  private readonly hasTotals = computed(() =>
+    this.rows().some((row) => row.tokens !== null),
+  );
 
   /** Collapsed summary of the capped and unavailable notes, e.g. "top 50 listed, totals unavailable". */
   readonly countNote = computed(() => {
     const parts: string[] = [];
     if (this.capped()) {
       const listed = formatCount(this.rows().length);
-      parts.push(this.hasTotals() ? `top ${listed} listed` : `${listed} listed`);
+      parts.push(
+        this.hasTotals() ? `top ${listed} listed` : `${listed} listed`,
+      );
     }
     if (this.unavailableReason()) parts.push('totals unavailable');
     return parts.join(', ');
@@ -231,11 +317,16 @@ export class UsageWorktreeListComponent {
 
   protected nextPage(): void {
     this.goToPage(this.currentPage() + 1);
-    if (this.currentPage() === this.pageCount() - 1) this.focusAfterRender(this.prevButton);
+    if (this.currentPage() === this.pageCount() - 1)
+      this.focusAfterRender(this.prevButton);
   }
 
-  private focusAfterRender(target: () => ElementRef<HTMLElement> | undefined): void {
-    afterNextRender(() => (target() ?? this.list())?.nativeElement.focus(), { injector: this.injector });
+  private focusAfterRender(
+    target: () => ElementRef<HTMLElement> | undefined,
+  ): void {
+    afterNextRender(() => (target() ?? this.list())?.nativeElement.focus(), {
+      injector: this.injector,
+    });
   }
 
   protected costLabel(row: WorktreeRow): string {
@@ -244,6 +335,8 @@ export class UsageWorktreeListComponent {
 
   protected costTitle(row: WorktreeRow): string | null {
     if (row.knownCostUsd === null) return 'No price for this worktree';
-    return row.hasUnknownTokens ? 'Partial cost (known priced rows only)' : null;
+    return row.hasUnknownTokens
+      ? 'Partial cost (known priced rows only)'
+      : null;
   }
 }

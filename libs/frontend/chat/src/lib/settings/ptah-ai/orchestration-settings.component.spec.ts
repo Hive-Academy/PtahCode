@@ -339,6 +339,7 @@ describe('OrchestrationSettingsComponent', () => {
     expect(groupIds()).toEqual([
       'group-context-budgets',
       'group-background-queries',
+      'group-canvas',
     ]);
     const first = element.querySelector(
       '[data-testid="group-context-budgets"]',

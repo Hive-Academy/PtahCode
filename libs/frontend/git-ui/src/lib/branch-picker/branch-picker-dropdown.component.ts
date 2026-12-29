@@ -50,12 +50,18 @@ type SwitchMode = Pick<GitCheckoutParams, 'stash' | 'force'>;
 @Component({
   selector: 'ptah-branch-picker-dropdown',
   standalone: true,
-  imports: [PtahButtonDirective, PtahInputDirective, FormsModule, LucideAngularModule],
+  imports: [
+    PtahButtonDirective,
+    PtahInputDirective,
+    FormsModule,
+    LucideAngularModule,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'relative',
     '(document:click)': 'onDocumentClick($event)',
-    '(document:keydown.escape)': 'close()',
+    '(keydown.escape)': 'onEscape($event)',
+    '(document:keydown.escape)': 'onEscape($event)',
   },
   template: `
     @if (isOpen()) {
@@ -511,6 +517,13 @@ export class BranchPickerDropdownComponent {
   private recordSwitch(branch: string): void {
     this.gitBranches.recordVisitedBranch(branch);
     this.branchCheckedOut.emit(branch);
+  }
+
+  protected onEscape(event: Event): void {
+    if (!this.isOpen() || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.close();
   }
 
   close(): void {

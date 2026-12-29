@@ -828,4 +828,116 @@ describe('AgentMessageEnvelopeStore', () => {
     await expect(envelopes.get(envelope.id)).resolves.toMatchObject({ bodyBytes: 0 });
     expect(storage.has(bodyKey)).toBe(false);
   });
+
+  describe('lifecycle listeners', () => {
+    /** The coordinator's Retry write (`agent:retry`): a terminal envelope back to `not-started`. */
+    function retry(
+      envelopes: AgentMessageEnvelopeStore,
+      id: string,
+      from: AgentMessageEnvelope['state'],
+    ): Promise<AgentMessageEnvelope | undefined> {
+      return envelopes.transition(id, { state: 'not-started', reason: undefined, nextRetryAt: undefined },
+        [from]);
+    }
+
+    function idsAndStates(listener: jest.Mock): Array<[string, string]> {
+      return listener.mock.calls.map(([e]: [AgentMessageEnvelope]) => [e.id, e.state]);
+    }
+
+    it('delivers every terminal event to each subscriber', async () => {
+      const envelopes = store();
+      const first = jest.fn();
+      const second = jest.fn();
+      envelopes.subscribe({ terminal: first });
+      envelopes.subscribe({ terminal: second });
+
+      const settled = await settle(envelopes, 'done');
+      const { envelope } = await envelopes.put(input(), 'cancel me');
+      await envelopes.transition(envelope.id, { state: 'cancelled', reason: 'cancelled-by-user' });
+
+      const expected = [[settled.id, 'settled'], [envelope.id, 'cancelled']];
+      expect(idsAndStates(first)).toEqual(expected);
+      expect(idsAndStates(second)).toEqual(expected);
+    });
+
+    it('stops delivering to a listener after its remover runs', async () => {
+      const envelopes = store();
+      const removed = jest.fn();
+      const kept = jest.fn();
+      const remove = envelopes.subscribe({ terminal: removed });
+      envelopes.subscribe({ terminal: kept });
+
+      await settle(envelopes, 'one');
+      remove();
+      remove();
+      await settle(envelopes, 'two');
+
+      expect(removed).toHaveBeenCalledTimes(1);
+      expect(kept).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps notifying the other subscribers when one throws', async () => {
+      const logger = createLogger();
+      const envelopes = store(logger);
+      const after = jest.fn();
+      envelopes.subscribe({ terminal: () => { throw new Error('release failed'); } });
+      envelopes.subscribe({ terminal: after });
+
+      const settled = await settle(envelopes, 'done');
+
+      expect(after).toHaveBeenCalledWith(expect.objectContaining({ id: settled.id }));
+      expect(logger.error).toHaveBeenCalledWith(
+        '[AgentMessageEnvelopeStore] Envelope terminal listener failed', expect.any(Error));
+    });
+
+    it.each(['failed', 'expired'] as const)(
+      'reports a %s envelope reopened by Retry exactly once', async (state) => {
+        const envelopes = store();
+        const terminal = jest.fn();
+        const reopened = jest.fn();
+        envelopes.subscribe({ terminal, reopened });
+        const { envelope } = await envelopes.put(input(), 'retry me');
+        await envelopes.transition(envelope.id, { state, reason: 'continuation_transient' });
+        expect(reopened).not.toHaveBeenCalled();
+
+        await retry(envelopes, envelope.id, state);
+        // The reopened envelope moving on through live states is not another reopen.
+        await envelopes.markDispatching(envelope.id);
+        await envelopes.transition(envelope.id, { state: 'started', turnSeq: 1 });
+
+        expect(idsAndStates(reopened)).toEqual([[envelope.id, 'not-started']]);
+        expect(idsAndStates(terminal)).toEqual([[envelope.id, state]]);
+      },
+    );
+
+    it('does not report a reopen for a fresh envelope, live-state changes or a terminal rewrite',
+      async () => {
+        const envelopes = store();
+        const reopened = jest.fn();
+        envelopes.subscribe({ reopened });
+        const { envelope } = await envelopes.put(input(), 'body');
+        await envelopes.transition(envelope.id, { state: 'blocked-retryable', reason: 'continuation_transient' });
+        await envelopes.transition(envelope.id, { state: 'not-started', reason: undefined });
+        await envelopes.markDispatching(envelope.id);
+        await envelopes.transition(envelope.id, { state: 'outcome-unknown' });
+        await envelopes.transition(envelope.id, { state: 'failed', reason: 'continuation_transient' });
+        // A failed envelope that only loses its body stays terminal.
+        await envelopes.transition(envelope.id, { state: 'failed', reason: 'body-unavailable', bodyBytes: 0 });
+
+        expect(reopened).not.toHaveBeenCalled();
+      });
+
+    it('does not report a reopen when the Retry write rolls back', async () => {
+      const envelopes = store(createLogger());
+      const reopened = jest.fn();
+      envelopes.subscribe({ reopened });
+      const { envelope } = await envelopes.put(input(), 'retry me');
+      await envelopes.transition(envelope.id, { state: 'failed', reason: 'continuation_transient' });
+      storage.failIndexWrites = 2;
+
+      await expect(retry(envelopes, envelope.id, 'failed')).resolves.toMatchObject({ state: 'failed' });
+
+      expect(reopened).not.toHaveBeenCalled();
+    });
+  });
 });

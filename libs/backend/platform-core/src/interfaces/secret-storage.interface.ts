@@ -17,6 +17,9 @@ export interface ISecretStorage {
     key: string,
   ): 'protected' | 'plaintext' | 'unknown' | 'missing';
 
+  /** Durable opaque revision of the stored entry, when available without decrypting. */
+  getValueRevision?(key: string): string | undefined;
+
   /** Recheck backend protection at write time and reject without plaintext fallback. */
   storeProtected?(key: string, value: string): Promise<void>;
   /**

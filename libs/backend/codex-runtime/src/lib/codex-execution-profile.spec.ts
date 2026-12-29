@@ -33,6 +33,23 @@ function input(): CodexExecutionProfileInput {
 }
 
 describe('buildCodexExecutionProfile', () => {
+  it('preserves the subscription fingerprint and distinguishes API transport', () => {
+    const source = input();
+    const build = (providerId: string) => buildCodexExecutionProfile({
+      ...source, session: { ...source.session, providerId },
+    });
+    const subscription = build('openai-codex');
+    expect(subscription.profileFingerprint).toBe('sha256:cb2d22140c8785620c9e2815f59746fdf4fa9a27bfbbc12d0bcf738c176d0313');
+    expect(subscription).not.toHaveProperty('apiProvider');
+    const api = build('codex-api');
+    expect(api.profileFingerprint).not.toBe(subscription.profileFingerprint);
+    expect(api.profileFingerprint).toBe(codexProfileFingerprint(api));
+    expect(api.apiProvider).toEqual({
+      id: 'ptah-api', envKey: 'PTAH_CODEX_API_KEY', baseUrl: 'https://api.openai.com/v1',
+    });
+    expect(Object.isFrozen(api.apiProvider)).toBe(true);
+  });
+
   it.each([
     ['default', { mode: 'workspace-write', networkAccess: false, writableRoots: ['/real/work'] }],
     ['none', { mode: 'read-only', networkAccess: false, writableRoots: [] }],

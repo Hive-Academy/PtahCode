@@ -7,6 +7,7 @@
  * sweep. The chat adapter, the history port and per-tab close all go
  * through it.
  */
+import { resolve } from 'node:path';
 import {
   ProviderSessionChatAdapterError,
   type ProviderSessionReleaseReason,
@@ -17,9 +18,11 @@ import {
   type McpCallerToolProfile,
 } from '@ptah-extension/platform-core';
 import {
-  createFlatStreamProjector,
+  type ProviderAvailableCommand,
   type ProviderSession,
   type ProviderSessionAttach,
+  type AcpProviderSessionOpenRequest,
+  type PiProviderSessionOpenRequest,
   type ProviderSessionOpenRequest,
   type ProviderSessionRuntime,
   type ProviderSessionSpawnedProcess,
@@ -30,6 +33,8 @@ import type {
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { ProviderSessionPidLedger } from './provider-session-pid-ledger';
+import { ProviderLiveHistory } from './provider-live-history';
+import { sameWorkspaceRoot } from '../../utils/workspace-authorization';
 
 /** Host-wide live process cap (agy unpacks about 1 GB per process). */
 export const PROVIDER_SESSION_MAX_LIVE = 3;
@@ -41,9 +46,41 @@ export const PROVIDER_SESSION_SWEEP_INTERVAL_MS = 60 * 1000;
 export const PROVIDER_SESSION_HISTORY_TIMEOUT_MS = 90 * 1000;
 /** Bound of one entry's close. */
 export const PROVIDER_SESSION_CLOSE_TIMEOUT_MS = 5 * 1000;
+const SEND_LOAD_TIMEOUT_MS = 20_000;
+
+/** Only the runtime load, never admission, build or prompt, can trigger resume. */
+class SendLoadFailed extends Error {}
+
+function canRetryLoad(error: unknown, timedOut: boolean): boolean {
+  if (error instanceof ProviderSessionChatAdapterError) return false;
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? error.code
+      : undefined;
+  if (
+    code === 'auth-required' ||
+    code === 'server-auth-failed' ||
+    code === 'binary-missing' ||
+    code === 'ENOENT' ||
+    (code === 'cancelled' && !timedOut)
+  )
+    return false;
+  // ACP also reports authentication failures under generic setup codes.
+  // Match its fixed diagnostics locally, without forwarding the message.
+  if (!(error instanceof Error)) return true;
+  return !(
+    error.message.includes(' is not signed in:') ||
+    error.message.includes(' authentication unavailable. Retry.') ||
+    error.message.includes(
+      'does not advertise gemini-api-key authentication.',
+    ) ||
+    error.message.startsWith('Gemini API key required.')
+  );
+}
 
 /** The runtime a profile opens through, with what its agent advertises. */
 export interface ProviderSessionPoolRuntime {
+  readonly profile?: ProviderSessionProfileId;
   readonly runtime: ProviderSessionRuntime;
   /** The agent advertises `session/load` (native history replay). */
   readonly load: boolean;
@@ -57,15 +94,14 @@ export interface ProviderSessionPoolOpenContext {
   readonly attach?: ProviderSessionAttach;
 }
 
-export interface ProviderSessionPoolRequest {
+interface PoolRequestBase {
   readonly providerId?: string;
   readonly keyRevision?: number;
   /** Recheck after waiting on the lock or a process slot. */
   assertCurrent?(): void;
-  readonly profile: ProviderSessionProfileId;
   /** Workspace the credential is bound to. */
   readonly workspaceRoot: string;
-  /** Stored native id; attaches with `resume` (send) or `load` (history). */
+  /** Stored native id. Antigravity tries to collect replay before sending. */
   readonly nativeSessionId?: string;
   /** False: the session attaches no Ptah MCP, so no credential is minted. */
   readonly ptahMcp?: boolean;
@@ -79,15 +115,32 @@ export interface ProviderSessionPoolRequest {
    * history read's open, adopted by a send) is reopened by `acquire`.
    */
   readonly openOptionsKey?: string;
-  /**
-   * Builds the runtime request; called once per open, inside the mutex and
-   * before a cap slot is taken. A reused live entry never builds, so a send
-   * to a live process never re-runs CLI detection.
-   */
-  build(
-    context: ProviderSessionPoolOpenContext,
-  ): ProviderSessionOpenRequest | Promise<ProviderSessionOpenRequest>;
 }
+
+/** Build only on open, under the session lock and before reserving a slot. */
+type BuiltRequest<P extends ProviderSessionOpenRequest> = P | Promise<P>;
+
+export type ProviderSessionPoolRequest = PoolRequestBase &
+  (
+    | {
+        readonly profile: Exclude<ProviderSessionProfileId, 'pi'>;
+        build(
+          context: ProviderSessionPoolOpenContext,
+        ): BuiltRequest<AcpProviderSessionOpenRequest>;
+      }
+    | {
+        readonly profile: 'pi';
+        readonly ptahMcp?: never;
+        readonly requirePtahMcp?: never;
+        readonly toolProfile?: never;
+        readonly providerId: 'ptah-pi';
+        readonly openOptionsKey: string;
+        assertCurrent(): void;
+        build(
+          context: Pick<ProviderSessionPoolOpenContext, 'attach'>,
+        ): BuiltRequest<PiProviderSessionOpenRequest>;
+      }
+  );
 
 export interface ProviderSessionPoolHistory {
   readonly events: FlatStreamEventUnion[];
@@ -99,9 +152,7 @@ export interface ProviderSessionPoolHistory {
  * `deleted` (session:delete) and `crashed` (the process exited).
  */
 export type ProviderSessionPoolReleaseReason =
-  | ProviderSessionReleaseReason
-  | 'deleted'
-  | 'crashed';
+  ProviderSessionReleaseReason | 'deleted' | 'crashed';
 
 type CloseReason =
   | ProviderSessionPoolReleaseReason
@@ -113,9 +164,7 @@ type CloseReason =
   | 'shutdown';
 
 export type ProviderSessionHistoryErrorReason =
-  | 'history-unavailable'
-  | 'busy'
-  | 'timeout';
+  'history-unavailable' | 'busy' | 'timeout';
 
 /**
  * A history read the pool refused or could not finish. The history router
@@ -132,6 +181,18 @@ export class ProviderSessionHistoryError extends Error {
 }
 
 export interface ProviderSessionPoolDeps {
+  readonly antigravityTemplates?: (
+    scope: {
+      workspaceRoot: string;
+      providerId: string | undefined;
+      sessionId: string;
+    },
+    fresh: boolean,
+  ) => AcpProviderSessionOpenRequest['antigravityTemplates'];
+  readonly invalidateCommands?: (scope: {
+    sessionId: string;
+    providerId?: string;
+  }) => void;
   /** The runtime injected for a profile; `undefined` when not bound in this host. */
   readonly runtimeFor: (
     profile: ProviderSessionProfileId,
@@ -143,17 +204,20 @@ export interface ProviderSessionPoolDeps {
 }
 
 interface PoolEntry {
+  readonly workspaceRoot: string;
+  readonly entryGeneration: number;
+  detachCommands?: () => void;
   readonly providerId: string | undefined;
   readonly keyRevision: number | undefined;
   readonly sessionId: string;
   readonly profile: ProviderSessionProfileId;
   readonly session: ProviderSession;
-  readonly method: 'new' | 'resume' | 'load';
+  readonly history?: ProviderLiveHistory;
   readonly initialPermission: ProviderSessionOpenRequest['policy']['permission'];
   /** What this process actually received, which may differ from requested options. */
   readonly ptahAttached: boolean;
   /** Revoke key of this process's MCP credential; unique per open. */
-  readonly credentialSubject: string;
+  readonly credentialSubject: string | undefined;
   /** The open options it started with (`ProviderSessionPoolRequest.openOptionsKey`). */
   readonly openOptionsKey: string | undefined;
   readonly row: LedgerRow;
@@ -170,6 +234,7 @@ interface PoolEntry {
 interface LedgerRow {
   pid: number | undefined;
   watched: boolean;
+  exited?: Promise<void>;
 }
 
 /** One open in flight; `dispose` aborts it and waits (bounded) for it to settle. */
@@ -180,6 +245,7 @@ interface OpenInFlight {
 
 export class ProviderSessionPool {
   /** Insertion order is LRU order: a touch re-inserts the entry. */
+  private generation = 0;
   private readonly entries = new Map<string, PoolEntry>();
   private readonly locks = new Map<string, Promise<void>>();
   /** Opens in flight; they hold a cap slot before they own an entry. */
@@ -192,6 +258,46 @@ export class ProviderSessionPool {
   private openSequence = 0;
 
   constructor(private readonly deps: ProviderSessionPoolDeps) {}
+  peekAvailableCommands(scope: {
+    sessionId: string;
+    providerId: string;
+    profile: ProviderSessionProfileId;
+    workspaceRoot: string;
+  }): readonly ProviderAvailableCommand[] | undefined {
+    const entry = this.entries.get(scope.sessionId);
+    if (
+      !entry ||
+      entry.profile !== 'antigravity' ||
+      entry.profile !== scope.profile ||
+      entry.providerId !== scope.providerId ||
+      !sameWorkspaceRoot(entry.workspaceRoot, scope.workspaceRoot)
+    )
+      return undefined;
+    return entry.session.getAvailableCommands?.();
+  }
+
+  private watchCommands(entry: PoolEntry): void {
+    if (entry.profile !== 'antigravity') return;
+    const { sessionId, entryGeneration, session } = entry;
+    const notify = () => {
+      const current = this.entries.get(sessionId);
+      if (current === entry && current.entryGeneration === entryGeneration)
+        this.invalidateCommands(entry);
+    };
+    entry.detachCommands = session.onCommandsUpdated?.(notify);
+    if (session.getAvailableCommands?.() !== undefined) notify();
+  }
+
+  private invalidateCommands({ sessionId, providerId }: PoolEntry): void {
+    try {
+      this.deps.invalidateCommands?.({ sessionId, providerId });
+    } catch (error) {
+      this.deps.logger.warn('Command invalidation failed.', {
+        sessionId,
+        error,
+      });
+    }
+  }
 
   /**
    * The live session for `sessionId`, opening (or resuming) one when none is
@@ -210,22 +316,81 @@ export class ProviderSessionPool {
       const changed = live && !sameConnection(live, request);
       if (changed && live.session.isTurnRunning())
         throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
-      if (live && request.requirePtahMcp && !live.ptahAttached && live.session.isTurnRunning())
-        throw new ProviderSessionChatAdapterError('unavailable', 'mcp-attachment');
-      if (live && !changed && (!request.requirePtahMcp || live.ptahAttached) && !mustReopen(live, request))
+      if (
+        live &&
+        request.requirePtahMcp &&
+        !live.ptahAttached &&
+        live.session.isTurnRunning()
+      )
+        throw new ProviderSessionChatAdapterError(
+          'unavailable',
+          'mcp-attachment',
+        );
+      if (
+        live &&
+        !changed &&
+        (!request.requirePtahMcp || live.ptahAttached) &&
+        !mustReopen(live, request)
+      )
         return this.touch(live).session;
       // The runtime is checked before the close: an unbound profile keeps
       // the live entry rather than leaving the tab with nothing.
       const runtime = this.runtimeOf(request, 'acquire');
-      if (live) await this.closeEntry(live, 'options-changed');
-      const attach: ProviderSessionAttach | undefined = request.nativeSessionId
-        ? {
-            nativeSessionId: request.nativeSessionId,
-            method: 'resume',
-            onFailure: 'error',
-          }
+      if (live) {
+        // Model switches and warm options changes on the same Pi chat keep its
+        // background jobs alive, whereas switching to another native session or
+        // another provider closes the prior entry without idle preservation.
+        const samePi = request.profile === 'pi' && live.profile === 'pi';
+        const resumePi =
+          samePi && request.nativeSessionId === live.session.nativeSessionId;
+        const closeReason: CloseReason = resumePi
+          ? 'idle'
+          : samePi && request.nativeSessionId === undefined
+            ? 'options-changed'
+            : live.profile === 'pi'
+              ? 'session-ended'
+              : 'options-changed';
+        await this.closeEntry(live, closeReason);
+      }
+      const { nativeSessionId, profile, providerId, keyRevision } = request;
+      const attach: ProviderSessionAttach | undefined = nativeSessionId
+        ? { nativeSessionId, method: 'resume', onFailure: 'error' }
         : undefined;
-      const entry = await this.open(sessionId, request, runtime, attach, signal);
+      if (attach && profile === 'antigravity' && runtime.load) {
+        try {
+          const loaded = await this.open(
+            sessionId,
+            request,
+            runtime,
+            { ...attach, method: 'load' },
+            signal,
+            true,
+          );
+          return loaded.session;
+        } catch (error) {
+          if (!(error instanceof SendLoadFailed)) throw error;
+          signal?.throwIfAborted();
+          request.assertCurrent?.();
+          if (
+            this.disposed ||
+            request.providerId !== providerId ||
+            request.profile !== profile ||
+            request.keyRevision !== keyRevision ||
+            request.nativeSessionId !== nativeSessionId
+          )
+            throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+          this.deps.logger.warn(
+            'Antigravity history load failed. Retrying with resume.',
+          );
+        }
+      }
+      const entry = await this.open(
+        sessionId,
+        request,
+        runtime,
+        attach,
+        signal,
+      );
       return entry.session;
     });
   }
@@ -242,13 +407,23 @@ export class ProviderSessionPool {
   ): Promise<ProviderSessionPoolHistory> {
     return this.withLock(sessionId, async () => {
       const live = this.entries.get(sessionId);
-      // The renderer already holds the live scrollback of a load-opened entry.
+      signal?.throwIfAborted();
       request.assertCurrent?.();
-      if (live?.method === 'load' && sameConnection(live, request))
-        return project(sessionId, this.touch(live).session);
+      if (
+        live?.history &&
+        sameConnection(live, request) &&
+        request.nativeSessionId === live.session.nativeSessionId &&
+        (!live.history.incomplete || live.session.isTurnRunning())
+      ) {
+        this.touch(live);
+        return { events: live.history.snapshot() };
+      }
       if (live?.session.isTurnRunning())
         throw new ProviderSessionHistoryError('busy');
-      const runtime = this.deps.runtimeFor(request.profile, request.keyRevision);
+      const runtime = this.deps.runtimeFor(
+        request.profile,
+        request.keyRevision,
+      );
       if (this.disposed || !runtime?.load || !request.nativeSessionId)
         throw new ProviderSessionHistoryError('history-unavailable');
       if (live) await this.closeEntry(live, 'history-reopen');
@@ -270,7 +445,9 @@ export class ProviderSessionPool {
           },
           timeout.signal,
         );
-        return project(sessionId, entry.session);
+        if (!entry.history)
+          throw new ProviderSessionHistoryError('history-unavailable');
+        return { events: entry.history.snapshot() };
       } finally {
         clearTimeout(timer);
         unlink();
@@ -283,13 +460,19 @@ export class ProviderSessionPool {
     return this.entries.get(sessionId)?.session === session;
   }
 
-  initialPermission(sessionId: string, session: ProviderSession): PoolEntry['initialPermission'] | undefined {
+  initialPermission(
+    sessionId: string,
+    session: ProviderSession,
+  ): PoolEntry['initialPermission'] | undefined {
     const entry = this.entries.get(sessionId);
     return entry?.session === session ? entry.initialPermission : undefined;
   }
 
   /** Close one entry; a no-op when `sessionId` is not live. */
-  release(sessionId: string, reason: ProviderSessionPoolReleaseReason): Promise<void> {
+  release(
+    sessionId: string,
+    reason: ProviderSessionPoolReleaseReason,
+  ): Promise<void> {
     return this.withLock(sessionId, async () => {
       const entry = this.entries.get(sessionId);
       if (entry) await this.closeEntry(entry, reason);
@@ -297,17 +480,37 @@ export class ProviderSessionPool {
   }
 
   /** Retire only the processes observed at notification time, never their replacements. */
-  async retireStaleKeys(providerId: string, currentRevision: number | undefined): Promise<void> {
+  async retireStaleKeys(
+    providerId: string,
+    currentRevision: number | undefined,
+  ): Promise<void> {
     if (this.disposed) return;
-    const stale = [...this.entries.values()].filter(entry =>
-      entry.providerId === providerId && entry.keyRevision !== undefined &&
-      entry.keyRevision !== currentRevision,
+    const stale = [...this.entries.values()].filter(
+      (entry) =>
+        entry.providerId === providerId &&
+        entry.keyRevision !== undefined &&
+        entry.keyRevision !== currentRevision,
     );
-    await Promise.all(stale.map(entry => this.withLock(entry.sessionId, async () => {
-      if (this.disposed || this.entries.get(entry.sessionId) !== entry) return;
-      if (entry.session.isTurnRunning()) entry.retireAfterTurn = true;
-      else await this.closeEntry(entry, 'key-changed');
-    })));
+    await Promise.all(
+      stale.map((entry) =>
+        this.withLock(entry.sessionId, async () => {
+          if (this.disposed || this.entries.get(entry.sessionId) !== entry)
+            return;
+          if (entry.session.isTurnRunning()) entry.retireAfterTurn = true;
+          else await this.closeEntry(entry, 'key-changed');
+        }),
+      ),
+    );
+  }
+
+  /** Disable removes even busy Pi entries synchronously before a new generation can open. */
+  async retirePi(sessionId?: string): Promise<void> {
+    const entries = [...this.entries.values()].filter(
+      (entry) =>
+        entry.profile === 'pi' &&
+        (sessionId === undefined || entry.sessionId === sessionId),
+    );
+    await Promise.all(entries.map((entry) => this.closeEntry(entry, 'reset')));
   }
 
   /** Close every live entry; the pool stays usable. */
@@ -325,7 +528,9 @@ export class ProviderSessionPool {
     this.stopSweep();
     const opens = [...this.inFlight];
     for (const open of opens)
-      open.abort.abort(new ProviderSessionChatAdapterError('unavailable', 'acquire'));
+      open.abort.abort(
+        new ProviderSessionChatAdapterError('unavailable', 'acquire'),
+      );
     await Promise.all([
       this.closeAll('shutdown'),
       withinBound(
@@ -344,8 +549,11 @@ export class ProviderSessionPool {
     request: ProviderSessionPoolRequest,
     operation: string,
   ): ProviderSessionPoolRuntime {
-    const runtime = this.disposed ? undefined : this.deps.runtimeFor(request.profile, request.keyRevision);
-    if (!runtime) throw new ProviderSessionChatAdapterError('unavailable', operation);
+    const runtime = this.disposed
+      ? undefined
+      : this.deps.runtimeFor(request.profile, request.keyRevision);
+    if (!runtime)
+      throw new ProviderSessionChatAdapterError('unavailable', operation);
     return runtime;
   }
 
@@ -359,11 +567,19 @@ export class ProviderSessionPool {
     runtime: ProviderSessionPoolRuntime,
     attach: ProviderSessionAttach | undefined,
     callerSignal: AbortSignal | undefined,
+    sendLoad = false,
   ): Promise<PoolEntry> {
     // Aborted by the caller or by `dispose`; the runtime stops the process.
     const abort = new AbortController();
     const unlink = linkAbort(callerSignal, abort);
-    const opening = this.openTracked(sessionId, request, runtime, attach, abort.signal);
+    const opening = this.openTracked(
+      sessionId,
+      request,
+      runtime,
+      attach,
+      abort.signal,
+      sendLoad,
+    );
     const tracked: OpenInFlight = { abort, settled: opening };
     this.inFlight.add(tracked);
     try {
@@ -377,55 +593,139 @@ export class ProviderSessionPool {
   private async openTracked(
     sessionId: string,
     request: ProviderSessionPoolRequest,
-    { runtime }: ProviderSessionPoolRuntime,
+    binding: ProviderSessionPoolRuntime,
     attach: ProviderSessionAttach | undefined,
     signal: AbortSignal,
+    sendLoad: boolean,
   ): Promise<PoolEntry> {
+    const { runtime } = binding;
+    if (
+      (binding.profile !== undefined && binding.profile !== request.profile) ||
+      (request.profile === 'pi' &&
+        (binding.profile !== 'pi' || request.providerId !== 'ptah-pi'))
+    )
+      throw new ProviderSessionChatAdapterError(
+        'unavailable',
+        'provider-profile-mismatch',
+      );
     let session: ProviderSession | undefined;
     let opening: Promise<ProviderSession> | undefined;
     let reserved = false;
     // One subject per open, so an older process's close (idle, eviction,
     // history reopen; not under this id's lock) never revokes a newer token.
-    const credentialSubject = `${sessionId}#${++this.openSequence}`;
+    const credentialSubject =
+      request.profile === 'pi'
+        ? undefined
+        : `${sessionId}#${++this.openSequence}`;
     const row: LedgerRow = { pid: undefined, watched: false };
     const onSpawn = (spawned: ProviderSessionSpawnedProcess): void =>
       this.watchSpawn(request.profile, row, spawned);
     try {
       // Built before a slot is taken: a refused build (CLI not installed)
       // evicts nobody.
-      const openRequest = await raceAbort(
+      const built = await raceAbort(
         Promise.resolve().then(() =>
-          request.build({
-            mcpToken:
-              request.ptahMcp === false
-                ? undefined
-                : this.issueCredential(sessionId, credentialSubject, request),
-            attach,
-          }),
+          request.profile === 'pi'
+            ? request.build({ attach })
+            : request.build({
+                mcpToken:
+                  !credentialSubject || request.ptahMcp === false
+                    ? undefined
+                    : this.issueCredential(
+                        sessionId,
+                        credentialSubject,
+                        request,
+                      ),
+                attach,
+              }),
         ),
         signal,
       );
-      const ptahAttached = openRequest.mcp.some((server) => server.name === 'ptah');
+      const openRequest =
+        built.profile === 'antigravity' &&
+        built.consumer === 'chat' &&
+        this.deps.antigravityTemplates
+          ? {
+              ...built,
+              antigravityTemplates: this.deps.antigravityTemplates(
+                {
+                  workspaceRoot: built.policy.cwd,
+                  providerId: request.providerId,
+                  sessionId,
+                },
+                !attach,
+              ),
+            }
+          : built;
+      if (
+        openRequest.profile !== request.profile ||
+        (openRequest.profile === 'pi' && openRequest.runId !== sessionId)
+      )
+        throw new ProviderSessionChatAdapterError(
+          'unavailable',
+          'provider-profile-mismatch',
+        );
+      const ptahAttached =
+        openRequest.profile !== 'pi' &&
+        openRequest.mcp.some((server) => server.name === 'ptah');
       if (request.requirePtahMcp && !ptahAttached) {
-        throw new ProviderSessionChatAdapterError('unavailable', 'mcp-attachment');
+        throw new ProviderSessionChatAdapterError(
+          'unavailable',
+          'mcp-attachment',
+        );
       }
       await this.reserveSlot();
       reserved = true;
       opening = Promise.resolve().then(() => {
         request.assertCurrent?.();
-        return runtime.open({ ...openRequest, onSpawn }, signal);
+        signal.throwIfAborted();
+        if (sendLoad && openRequest.profile !== 'pi') {
+          return this.loadBeforeSend(
+            runtime,
+            { ...openRequest, onSpawn, waitForProcessExit: true },
+            signal,
+            row,
+          );
+        }
+        return runtime.open(
+          openRequest.profile === 'pi'
+            ? openRequest
+            : { ...openRequest, onSpawn },
+          signal,
+        );
       });
       session = await raceAbort(opening, signal);
       request.assertCurrent?.();
+      if (
+        request.profile === 'pi' &&
+        attach &&
+        session.nativeSessionId !== attach.nativeSessionId
+      )
+        throw new ProviderSessionChatAdapterError(
+          'unavailable',
+          'pi-resume-mismatch',
+        );
       if (this.disposed)
         throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
       const entry: PoolEntry = {
+        workspaceRoot: resolve(request.workspaceRoot),
+        entryGeneration: ++this.generation,
         sessionId,
         profile: request.profile,
         providerId: request.providerId,
         keyRevision: request.keyRevision,
         session,
-        method: attach?.method ?? 'new',
+        history:
+          binding.load &&
+          request.profile !== 'pi' &&
+          (request.profile === 'antigravity' || attach?.method === 'load')
+            ? new ProviderLiveHistory(
+                sessionId,
+                session,
+                this.deps.logger,
+                attach?.method === 'resume',
+              )
+            : undefined,
         initialPermission: openRequest.policy.permission,
         ptahAttached,
         credentialSubject,
@@ -434,6 +734,7 @@ export class ProviderSessionPool {
         lastActiveAt: Date.now(),
       };
       this.entries.set(sessionId, entry);
+      this.watchCommands(entry);
       this.recordPid(entry);
       this.startSweep();
       return entry;
@@ -444,10 +745,56 @@ export class ProviderSessionPool {
       // A watched row goes with the process exit; nothing else was recorded.
       if (session) void this.closeProcess(session);
       else
-        void opening?.then((late) => this.closeProcess(late), () => undefined);
+        void opening?.then(
+          (late) => this.closeProcess(late),
+          () => undefined,
+        );
       throw error;
     } finally {
       if (reserved) this.opening -= 1;
+    }
+  }
+
+  /** The runtime stops its child on abort. Wait for teardown before releasing
+   * the slot, including a late success that raced the deadline. */
+  private async loadBeforeSend(
+    runtime: ProviderSessionRuntime,
+    request: AcpProviderSessionOpenRequest,
+    signal: AbortSignal,
+    row: LedgerRow,
+  ): Promise<ProviderSession> {
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), SEND_LOAD_TIMEOUT_MS);
+    try {
+      let session: ProviderSession;
+      try {
+        session = await runtime.open(
+          request,
+          AbortSignal.any([signal, deadline.signal]),
+        );
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!canRetryLoad(error, deadline.signal.aborted)) throw error;
+        deadline.abort();
+        await this.confirmLoadExit(row);
+        throw new SendLoadFailed();
+      }
+      if (!deadline.signal.aborted) return session;
+      if (!(await this.closeProcess(session)))
+        throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+      await this.confirmLoadExit(row);
+      throw new SendLoadFailed();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async confirmLoadExit(row: LedgerRow): Promise<void> {
+    // A failure before spawn has no process to wait for. A watched PID
+    // stays in the ledger until its real exit, including after timeout.
+    const exit = row.exited;
+    if (exit && !(await this.waitForClose(() => exit))) {
+      throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
     }
   }
 
@@ -461,13 +808,18 @@ export class ProviderSessionPool {
     row: LedgerRow,
     { pid, exited }: ProviderSessionSpawnedProcess,
   ): void {
-    if (row.watched) return;
+    if (profile === 'pi' || row.watched) return;
     row.watched = true;
     row.pid = pid;
     this.ledger(() =>
-      this.deps.pidLedger.record({ pid, profile, startedAt: Date.now(), atSpawn: true }),
+      this.deps.pidLedger.record({
+        pid,
+        profile,
+        startedAt: Date.now(),
+        atSpawn: true,
+      }),
     );
-    void exited.then(() => {
+    row.exited = exited.then(() => {
       this.ledger(() => this.deps.pidLedger.remove(pid));
       row.pid = undefined;
     });
@@ -478,7 +830,10 @@ export class ProviderSessionPool {
     try {
       update();
     } catch (error: unknown) {
-      this.deps.logger.error('Provider-session pid ledger update failed.', toError(error));
+      this.deps.logger.error(
+        'Provider-session pid ledger update failed.',
+        toError(error),
+      );
     }
   }
 
@@ -486,7 +841,8 @@ export class ProviderSessionPool {
   private async reserveSlot(): Promise<void> {
     if (this.entries.size + this.opening >= PROVIDER_SESSION_MAX_LIVE) {
       const victim = this.lruIdle();
-      if (!victim) throw new ProviderSessionChatAdapterError('limit', 'acquire');
+      if (!victim)
+        throw new ProviderSessionChatAdapterError('limit', 'acquire');
       this.opening += 1;
       try {
         await this.closeEntry(victim, 'evicted');
@@ -520,7 +876,8 @@ export class ProviderSessionPool {
    * respawned process replaces the old one. A watched row is left alone.
    */
   private recordPid(entry: PoolEntry): void {
-    const { row } = entry;
+    const { profile, row } = entry;
+    if (profile === 'pi') return;
     if (row.watched) return;
     const pid = entry.session.getPid();
     if (pid === row.pid) return;
@@ -528,7 +885,7 @@ export class ProviderSessionPool {
     this.ledger(() => {
       if (previous !== undefined) this.deps.pidLedger.remove(previous);
       if (pid !== undefined)
-        this.deps.pidLedger.record({ pid, profile: entry.profile, startedAt: Date.now() });
+        this.deps.pidLedger.record({ pid, profile, startedAt: Date.now() });
     });
     row.pid = pid;
   }
@@ -538,16 +895,32 @@ export class ProviderSessionPool {
    * ledger row outlives a close whose exit is not confirmed (failed, or past
    * the bound), so the next start's orphan sweep can still stop the process.
    */
-  private async closeEntry(entry: PoolEntry, reason: CloseReason): Promise<void> {
+  private async closeEntry(
+    entry: PoolEntry,
+    reason: CloseReason,
+  ): Promise<void> {
     if (this.entries.get(entry.sessionId) !== entry) return;
     this.entries.delete(entry.sessionId);
+    entry.detachCommands?.();
+    if (entry.profile === 'antigravity') this.invalidateCommands(entry);
+    entry.history?.dispose();
     if (this.entries.size === 0) this.stopSweep();
     this.deps.logger.debug('Closing provider session.', {
       profile: entry.profile,
       reason,
     });
-    const confirmed = await this.closeSession(entry.credentialSubject, entry.session);
-    const { row } = entry;
+    const idle =
+      entry.profile === 'pi' &&
+      (reason === 'idle' ||
+        reason === 'evicted' ||
+        reason === 'options-changed');
+    const confirmed = await this.closeSession(
+      entry.credentialSubject,
+      entry.session,
+      idle,
+    );
+    const { profile, row } = entry;
+    if (profile === 'pi') return;
     // A watched row goes when the exit is observed (`watchSpawn`).
     if (row.watched || row.pid === undefined) return;
     if (!confirmed) {
@@ -564,11 +937,12 @@ export class ProviderSessionPool {
 
   /** Bounded close; the credential is revoked whatever the close does. */
   private async closeSession(
-    credentialSubject: string,
+    credentialSubject: string | undefined,
     session: ProviderSession,
+    idle = false,
   ): Promise<boolean> {
     try {
-      return await this.closeProcess(session);
+      return await this.closeProcess(session, idle);
     } finally {
       this.revokeCredential(credentialSubject);
     }
@@ -578,11 +952,20 @@ export class ProviderSessionPool {
    * Closes one process within the bound. True when the close settled in
    * time; a failure or the timeout is logged and answers false.
    */
-  private async closeProcess(session: ProviderSession): Promise<boolean> {
+  private async closeProcess(
+    session: ProviderSession,
+    idle = false,
+  ): Promise<boolean> {
+    return this.waitForClose(() =>
+      idle ? session.close({ idle: true }) : session.close(),
+    );
+  }
+
+  private async waitForClose(close: () => Promise<void>): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        session.close(),
+        close(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error('Provider-session close timed out')),
@@ -638,17 +1021,24 @@ export class ProviderSessionPool {
     }
   }
 
-  private revokeCredential(credentialSubject: string): void {
+  private revokeCredential(credentialSubject: string | undefined): void {
+    if (!credentialSubject) return;
     try {
       this.deps.credentials?.revokeSubject(credentialSubject);
     } catch (error: unknown) {
-      this.deps.logger.error('Provider-session credential revoke failed.', toError(error));
+      this.deps.logger.error(
+        'Provider-session credential revoke failed.',
+        toError(error),
+      );
     }
   }
 
   private startSweep(): void {
     if (this.sweepTimer) return;
-    this.sweepTimer = setInterval(() => this.sweep(), PROVIDER_SESSION_SWEEP_INTERVAL_MS);
+    this.sweepTimer = setInterval(
+      () => this.sweep(),
+      PROVIDER_SESSION_SWEEP_INTERVAL_MS,
+    );
     this.sweepTimer.unref?.();
   }
 
@@ -674,7 +1064,10 @@ export class ProviderSessionPool {
   }
 
   /** Per-id async mutex: each call waits for the previous one on the same id. */
-  private async withLock<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+  private async withLock<T>(
+    sessionId: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
     const previous = this.locks.get(sessionId) ?? Promise.resolve();
     let unlock!: () => void;
     const held = new Promise<void>((resolve) => (unlock = resolve));
@@ -691,8 +1084,21 @@ export class ProviderSessionPool {
 }
 
 /** Credential changes invalidate even a warm process with no native id. */
-function sameConnection(entry: PoolEntry, request: ProviderSessionPoolRequest): boolean {
-  return entry.providerId === request.providerId && entry.keyRevision === request.keyRevision;
+function sameConnection(
+  entry: PoolEntry,
+  request: ProviderSessionPoolRequest,
+): boolean {
+  return (
+    entry.profile === request.profile &&
+    (entry.profile !== 'antigravity' ||
+      sameWorkspaceRoot(entry.workspaceRoot, request.workspaceRoot)) &&
+    (request.profile !== 'pi' ||
+      (entry.openOptionsKey === request.openOptionsKey &&
+        (!request.nativeSessionId ||
+          request.nativeSessionId === entry.session.nativeSessionId))) &&
+    entry.providerId === request.providerId &&
+    entry.keyRevision === request.keyRevision
+  );
 }
 
 /**
@@ -700,7 +1106,10 @@ function sameConnection(entry: PoolEntry, request: ProviderSessionPoolRequest): 
  * and they differ, no turn runs on it, and the request can resume the same
  * native session (so the conversation carries over).
  */
-function mustReopen(entry: PoolEntry, request: ProviderSessionPoolRequest): boolean {
+function mustReopen(
+  entry: PoolEntry,
+  request: ProviderSessionPoolRequest,
+): boolean {
   return (
     request.openOptionsKey !== undefined &&
     entry.openOptionsKey !== undefined &&
@@ -710,13 +1119,11 @@ function mustReopen(entry: PoolEntry, request: ProviderSessionPoolRequest): bool
   );
 }
 
-function project(sessionId: string, session: ProviderSession): ProviderSessionPoolHistory {
-  const projector = createFlatStreamProjector({ sessionId });
-  return { events: session.replay.flatMap((event) => projector.project(event)) };
-}
-
 /** Rejects with the signal's reason when it aborts before `promise` settles. */
-function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) return Promise.reject(abortReason(signal));
   return new Promise<T>((resolve, reject) => {
@@ -736,11 +1143,16 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Pro
 }
 
 function abortReason(signal: AbortSignal): unknown {
-  return signal.reason ?? new ProviderSessionChatAdapterError('cancelled', 'acquire');
+  return (
+    signal.reason ?? new ProviderSessionChatAdapterError('cancelled', 'acquire')
+  );
 }
 
 /** Waits for `promise` at most `ms`; never rejects. */
-async function withinBound(promise: Promise<unknown>, ms: number): Promise<void> {
+async function withinBound(
+  promise: Promise<unknown>,
+  ms: number,
+): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
@@ -758,7 +1170,10 @@ async function withinBound(promise: Promise<unknown>, ms: number): Promise<void>
 }
 
 /** Forwards the caller's abort to `target`; returns the release of the listener. */
-function linkAbort(source: AbortSignal | undefined, target: AbortController): () => void {
+function linkAbort(
+  source: AbortSignal | undefined,
+  target: AbortController,
+): () => void {
   if (!source) return () => undefined;
   if (source.aborted) {
     target.abort(source.reason);

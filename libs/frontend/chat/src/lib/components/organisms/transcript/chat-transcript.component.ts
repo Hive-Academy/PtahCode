@@ -32,8 +32,11 @@ import {
   QueuedFollowUpStore,
   TabManagerService,
 } from '@ptah-extension/chat-state';
-import type { TabViewMode } from '@ptah-extension/chat-types';
-import { DOCUMENT } from '@angular/common';
+import {
+  isAntigravityGeneratingTab,
+  type TabViewMode,
+} from '@ptah-extension/chat-types';
+import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
 import {
   SESSION_CARD_ACTIONS,
   SESSION_CONTEXT,
@@ -43,7 +46,11 @@ import {
 import { parseLaneKey } from '../../molecules/compact-session/compact-lane-rows';
 import { DisplayDockState } from '../../../services/display-dock/display-dock.state';
 import { SingleChatSubagentViewComponent } from './single-chat-subagent-view.component';
-import { injectWallClock, SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
+import {
+  injectWallClock,
+  SURFACE_ACTIVE,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   createExecutionChatMessage,
   ExecutionChatMessage,
@@ -53,7 +60,10 @@ import type { ExecutionNode, TurnChangeSet } from '@ptah-extension/shared';
 // all uses are inside @defer, and esbuild splits files with no eager import.
 // The model builder is loaded
 // through `TRANSCRIPT_TURN_RECAP_LOADER`, never imported as a value here.
-import { TurnSummaryChipComponent, type TurnSummaryModel } from '@ptah-extension/chat-ui/turn-recap';
+import {
+  TurnSummaryChipComponent,
+  type TurnSummaryModel,
+} from '@ptah-extension/chat-ui/turn-recap';
 // Same contract (see `libs/frontend/chat-ui/src/display-panel.ts`).
 import { DisplaySurfaceSyncComponent } from '@ptah-extension/chat-ui/display-panel';
 import {
@@ -61,10 +71,11 @@ import {
   PTAH_UI_HOST_SOURCES,
   PtahUiLiveWindow,
 } from '@ptah-extension/chat-ui';
+import { ChangeSetStore } from '../../../services/change-set/change-set.store';
 import {
-  ChangeSetStore,
-} from '../../../services/change-set/change-set.store';
-import { ChangeSetActionsService } from '../../../services/change-set/change-set-actions.service';
+  ChangeSetActionsService,
+  StaleReviewRequestError,
+} from '../../../services/change-set/change-set-actions.service';
 import {
   anchorChangeSets,
   NO_CHANGE_SET_ANCHORS,
@@ -88,11 +99,19 @@ import {
   STREAM_PRESENTATION_RECORDS_ENABLED,
   StreamPresentationStore,
 } from '../../../services/stream-presentation-store.service';
+import { showsPendingStatsOnLastRootOnly } from '../../../services/steered-turn-stats';
 import { SessionAgentRosterService } from '../../../services/session-agents/session-agent-roster.service';
 import type { SessionAgent } from '../../../services/session-agents/session-agent-roster';
-import type { TurnContext } from '../../../utils/turn-facts.utils';
+import {
+  formatLiveTurnLabel,
+  formatTurnStallNotice,
+  type TurnContext,
+  type TurnGeneratingStatus,
+} from '../../../utils/turn-facts.utils';
+import { TurnDisclosureRowComponent } from '../../molecules/turn/turn-disclosure-row.component';
 import {
   liveTurnIdsOf,
+  resolveCurrentAssistantTurn,
   streamingTurnIdsOf,
   NO_SESSION_AGENTS,
   NO_TURN_AGENTS,
@@ -105,12 +124,26 @@ import {
   type TurnContexts,
 } from './transcript-turn-contexts';
 import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
-import { groupLaneEvents, laneMetricsForRow, laneRowsBeforeCompletion, newestLaneRowKeys, sameLaneMonitorSnapshot, type LaneMonitorSnapshot } from './transcript-lane-events';
+import {
+  groupLaneEvents,
+  laneMetricsForRow,
+  laneRowsBeforeCompletion,
+  newestLaneRowKeys,
+  sameLaneMonitorSnapshot,
+  type LaneMonitorSnapshot,
+} from './transcript-lane-events';
 import type { LaneSlot } from '../../molecules/lane-event/lane-event-row.types';
 import { LaneEventRowComponent } from '../../molecules/lane-event/lane-event-row.component';
 
 import { PtahButtonDirective } from '@ptah-extension/ui';
 import { mergeTranscriptMessages } from './transcript-message-order';
+import {
+  KnowledgeInjectionStore,
+  type KnowledgeInjectionRecord,
+} from '../../../services/knowledge-injection.store';
+
+/** One shared empty list, so a turn without knowledge changes no input. */
+const EMPTY_KNOWLEDGE: readonly KnowledgeInjectionRecord[] = Object.freeze([]);
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
 const EMPTY_MESSAGES: readonly ExecutionChatMessage[] = [];
 const EMPTY_TREES: readonly ExecutionNode[] = [];
@@ -214,6 +247,7 @@ function findAgentNode(
 @Component({
   selector: 'ptah-chat-transcript',
   imports: [
+    NgTemplateOutlet,
     LucideAngularModule,
     MessageBubbleComponent,
     LaneEventRowComponent,
@@ -231,6 +265,7 @@ function findAgentNode(
     SingleChatSubagentViewComponent,
     PtahButtonDirective,
     QueuedFollowUpsComponent,
+    TurnDisclosureRowComponent,
   ],
   providers: [
     TranscriptRenderWindow,
@@ -280,6 +315,8 @@ export class ChatTranscriptComponent {
   private readonly vscodeService = inject(VSCodeService);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
+  private pendingChangeSetOpener: HTMLElement | null = null;
   private readonly _tabManager = inject(TabManagerService);
   private readonly _queuedFollowUps = inject(QueuedFollowUpStore);
   private readonly _treeBuilder = inject(ExecutionTreeBuilderService);
@@ -298,6 +335,7 @@ export class ChatTranscriptComponent {
   });
   private readonly ngZone = inject(NgZone);
   private readonly changeSetStore = inject(ChangeSetStore);
+  private readonly knowledgeInjections = inject(KnowledgeInjectionStore);
   private readonly changeSetActions = inject(ChangeSetActionsService);
 
   /**
@@ -501,17 +539,21 @@ export class ChatTranscriptComponent {
     );
     if (nonFinalizedTrees.length === 0) return [];
 
-    return nonFinalizedTrees.map((tree) =>
+    const splitSteer = showsPendingStatsOnLastRootOnly(streamingState);
+    return nonFinalizedTrees.map((tree, index) =>
       createExecutionChatMessage({
         id: tree.id,
         role: 'assistant',
         streamingState: tree,
+        // The default is now, which would add the duration to the end time.
+        ...(tree.startTime !== undefined && { timestamp: tree.startTime }),
         sessionId: this.sessionId() ?? undefined,
-        ...(pendingStats && {
-          tokens: pendingStats.tokens,
-          cost: pendingStats.cost,
-          duration: pendingStats.duration,
-        }),
+        ...(pendingStats &&
+          (!splitSteer || index === nonFinalizedTrees.length - 1) && {
+            tokens: pendingStats.tokens,
+            cost: pendingStats.cost,
+            duration: pendingStats.duration,
+          }),
       }),
     );
   });
@@ -727,8 +769,12 @@ export class ChatTranscriptComponent {
     },
   });
 
-  protected readonly newestLaneRows = computed(() => newestLaneRowKeys(this.laneSlots()));
-  protected readonly laneRowsBeforeCompletion = computed(() => laneRowsBeforeCompletion(this.laneSlots()));
+  protected readonly newestLaneRows = computed(() =>
+    newestLaneRowKeys(this.laneSlots()),
+  );
+  protected readonly laneRowsBeforeCompletion = computed(() =>
+    laneRowsBeforeCompletion(this.laneSlots()),
+  );
   private monitorSnapshots = new Map<string, LaneMonitorSnapshot>();
   protected readonly laneMetricsForRow = laneMetricsForRow;
 
@@ -740,16 +786,29 @@ export class ChatTranscriptComponent {
       const usage = agent.usageTotals;
       const snapshot: LaneMonitorSnapshot = {
         agentId: agent.agentId,
-        model: agent.model, usageTotals: usage ? {
-          model: usage.model, totalTokens: usage.totalTokens,
-          inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd,
-        } : null,
-        status: agent.status, startedAt: agent.startedAt, completedAt: agent.completedAt,
-        ...(agent.outputLostAfter ? { outputLostAfter: agent.outputLostAfter } : {}),
+        model: agent.model,
+        usageTotals: usage
+          ? {
+              model: usage.model,
+              totalTokens: usage.totalTokens,
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              costUsd: usage.costUsd,
+            }
+          : null,
+        status: agent.status,
+        startedAt: agent.startedAt,
+        completedAt: agent.completedAt,
+        ...(agent.outputLostAfter
+          ? { outputLostAfter: agent.outputLostAfter }
+          : {}),
         ...(agent.providerId ? { providerId: agent.providerId } : {}),
       };
       const old = previous.get(agent.agentId);
-      next.set(agent.agentId, old && sameLaneMonitorSnapshot(old, snapshot) ? old : snapshot);
+      next.set(
+        agent.agentId,
+        old && sameLaneMonitorSnapshot(old, snapshot) ? old : snapshot,
+      );
     }
     this.monitorSnapshots = next;
     return next;
@@ -757,12 +816,47 @@ export class ChatTranscriptComponent {
 
   private readonly turnContextBuilder = new TranscriptTurnContexts();
 
+  private _frozenAntigravityStatus: TurnGeneratingStatus | null = null;
+
+  /**
+   * Generating status for an Antigravity chat in `generating` state, gated
+   * on `workActive` so hidden tabs freeze until reactivated.
+   */
+  private readonly antigravityStatus = computed<TurnGeneratingStatus | null>(
+    () => {
+      if (!this.workActive()) return this._frozenAntigravityStatus;
+      const tab = this._tab();
+      const next: TurnGeneratingStatus | null = isAntigravityGeneratingTab(tab)
+        ? {
+            startedAt: tab?.generatingStartedAt ?? null,
+            backgroundWorking: tab?.backgroundWorking === true,
+            stallNotice: tab?.stallNotice ?? null,
+          }
+        : null;
+      this._frozenAntigravityStatus = next;
+      return next;
+    },
+  );
+
+  protected readonly antigravityGenerating = computed(
+    () => this.antigravityStatus() !== null,
+  );
+
+  private readonly antigravityGeneratingStatus =
+    computed<TurnGeneratingStatus | null>(() => {
+      const status = this.antigravityStatus();
+      return status && this.vm().isStreaming ? status : null;
+    });
+
   /**
    * Turn facts per assistant message id (A1 §2): the bubble's `turn` input.
    * Unchanged turns keep their context objects while another turn streams.
    */
   protected readonly turnContexts = computed<TurnContexts>(() =>
-    this.turnContextBuilder.compute(this.turnMessages()),
+    this.turnContextBuilder.compute(
+      this.turnMessages(),
+      this.antigravityGeneratingStatus(),
+    ),
   );
 
   /** The tab's density preference (design-spec §3.8); `full` when unset. */
@@ -820,14 +914,34 @@ export class ChatTranscriptComponent {
     return next;
   });
 
+  private readonly currentAntigravityTurn = computed(() => {
+    if (!this.antigravityGeneratingStatus()) {
+      return { currentTurnId: null, hasPendingAssistant: false };
+    }
+    return resolveCurrentAssistantTurn(
+      this.turnMessages(),
+      this.turnContexts(),
+    );
+  });
+
+  private readonly antigravityPending = computed(
+    () =>
+      this.antigravityGeneratingStatus() !== null &&
+      this.currentAntigravityTurn().hasPendingAssistant,
+  );
+
   /** Turns with a message still streaming. */
-  private readonly streamingTurnIds = computed<ReadonlySet<string>>(() =>
-    streamingTurnIdsOf(
+  private readonly streamingTurnIds = computed<ReadonlySet<string>>(() => {
+    if (this.antigravityGeneratingStatus()) {
+      const currentId = this.currentAntigravityTurn().currentTurnId;
+      return currentId ? new Set([currentId]) : EMPTY_STRING_SET;
+    }
+    return streamingTurnIdsOf(
       this.turnMessages(),
       this.vm().streamingBoundary,
       this.turnContexts(),
-    ),
-  );
+    );
+  });
 
   /** Turns still streaming, or with an agent still running. */
   protected readonly liveTurnIds = computed<ReadonlySet<string>>(() =>
@@ -836,11 +950,39 @@ export class ChatTranscriptComponent {
 
   private readonly hasLiveTurn = computed(() => this.liveTurnIds().size > 0);
 
-  /** Share the root clock while a live turn is shown. */
+  /** Every turn's start, ascending; the bound `knowledgeFor` falls back to. */
+  private readonly turnStarts = computed<readonly number[]>(() =>
+    [
+      ...new Set(
+        [...this.turnContexts().values()]
+          .map((context) => context.startTs)
+          .filter((start): start is number => start !== null),
+      ),
+    ].sort((a, b) => a - b),
+  );
+
+  /** Share the root clock while a live turn or Antigravity pending status is shown. */
   protected readonly liveNow = injectWallClock(
     'second',
-    () => this.hasLiveTurn() && this.workActive(),
+    () =>
+      (this.hasLiveTurn() || this.antigravityPending()) && this.workActive(),
   );
+
+  /** Pre-assistant noninteractive status row for an Antigravity generating turn. */
+  protected readonly antigravityPendingStatus = computed(() => {
+    const status = this.antigravityGeneratingStatus();
+    if (!status || !this.antigravityPending()) return null;
+    return {
+      label: formatLiveTurnLabel(
+        status.backgroundWorking ? 'Working in background' : 'Working',
+        status.startedAt,
+        this.liveNow(),
+      ),
+      extraMeta: formatTurnStallNotice(status.stallNotice),
+      metaTone: (status.stallNotice ? 'warning' : 'muted') as
+        'muted' | 'warning',
+    };
+  });
 
   /**
    * The display-panel feed (TASK_2026_623, component 7): host sources,
@@ -964,6 +1106,41 @@ export class ChatTranscriptComponent {
    * so every message of a streaming turn agrees with its disclosure row.
    * `null` leaves the bubble's own auto rule (closed once settled).
    */
+  /**
+   * What the host injected into one turn from the user's own knowledge
+   * (U9 limit 5).
+   *
+   * Attributed by arrival time: the `knowledge:injected` payload carries
+   * `injectedAt` and no turn id, because the host injects from a hook that
+   * knows nothing about the renderer's turn grouping.
+   *
+   * A live turn has no settled end, so its window stays open. `settledEndTs` is
+   * ALSO `null` for a settled turn whose last message carries no duration — a
+   * replayed history turn, for instance — and leaving that window open would
+   * show a later turn's passages against it. Such a turn is therefore bounded
+   * by the start of the turn that follows it, and only stays open while it is
+   * the last one, when there is no later turn to take anything from.
+   */
+  protected knowledgeFor(
+    turn: TurnContext | null,
+  ): readonly KnowledgeInjectionRecord[] {
+    if (!turn) return EMPTY_KNOWLEDGE;
+    const live = this.liveTurnIds().has(turn.turnId);
+    const end =
+      turn.settledEndTs ?? (live ? null : this.nextTurnStart(turn.startTs));
+    return this.knowledgeInjections.forTurn(
+      this.sessionId(),
+      turn.startTs,
+      end,
+    );
+  }
+
+  /** The start of the first turn after `from`, or `null` when there is none. */
+  private nextTurnStart(from: number | null): number | null {
+    if (from === null) return null;
+    return this.turnStarts().find((start) => start > from) ?? null;
+  }
+
   protected logOpenFor(turn: TurnContext | null): boolean | null {
     if (!turn) return null;
     return turnLogOpenOf(
@@ -985,8 +1162,13 @@ export class ChatTranscriptComponent {
     if (lane?.kind === 'cli') {
       // No surface here (see canOpenLaneHere): the UI offers no action.
       if (!this.canOpenLaneHere(key)) return;
-      const agent = this.laneMonitor?.agents().find((item) =>
-        item.agentId === lane.id && item.parentSessionId === this.sessionId());
+      const agent = this.laneMonitor
+        ?.agents()
+        .find(
+          (item) =>
+            item.agentId === lane.id &&
+            item.parentSessionId === this.sessionId(),
+        );
       if (!agent) {
         this.subagentNotice.set(
           'This agent is not available in this conversation.',
@@ -998,8 +1180,7 @@ export class ChatTranscriptComponent {
       this.laneMonitor?.requestPanelOpen(this.sessionContext?.() ?? null);
       return;
     }
-    const target =
-      lane ? this.findSubagent(lane.id) : null;
+    const target = lane ? this.findSubagent(lane.id) : null;
     if (!lane || !target) {
       // Never route to another session: keep the transcript, say why.
       this.subagentNotice.set(
@@ -1087,22 +1268,74 @@ export class ChatTranscriptComponent {
   }
 
   protected onTurnSummaryReview(summary: TurnSummaryModel): void {
-    if (summary.files !== null) this.onChangeSetReview(summary.files.changeSet);
+    if (summary.files !== null) {
+      this.onChangeSetReview(
+        summary.files.changeSet,
+        this.consumeChangeSetOpener(),
+      );
+    } else {
+      this.pendingChangeSetOpener = null;
+    }
   }
 
-  protected onTurnSummaryOpenFile(summary: TurnSummaryModel, path: string): void {
-    if (summary.files !== null) this.onChangeSetOpenFile(summary.files.changeSet, path);
+  protected onTurnSummaryOpenFile(
+    summary: TurnSummaryModel,
+    path: string,
+  ): void {
+    if (summary.files !== null) {
+      this.onChangeSetOpenFile(
+        summary.files.changeSet,
+        path,
+        this.consumeChangeSetOpener(),
+      );
+    } else {
+      this.pendingChangeSetOpener = null;
+    }
   }
 
-  protected onChangeSetReview(changeSet: TurnChangeSet): void {
+  private consumeChangeSetOpener(): HTMLElement | null {
+    const captured = this.pendingChangeSetOpener;
+    this.pendingChangeSetOpener = null;
+    if (captured?.isConnected) return captured;
+    const active = this.hostRef.nativeElement.ownerDocument.activeElement;
+    return active instanceof HTMLElement &&
+      this.hostRef.nativeElement.contains(active)
+      ? active
+      : null;
+  }
+
+  /**
+   * Whether the user still sees this transcript. A retained transcript stays
+   * mounted after a session or lane switch, so being alive is not enough.
+   */
+  private readonly isOnScreen = (): boolean =>
+    !this.destroyRef.destroyed && this.workActive();
+
+  protected onChangeSetReview(
+    changeSet: TurnChangeSet,
+    opener?: HTMLElement | null,
+  ): void {
     void this.runChangeSetAction(changeSet, () =>
-      this.changeSetActions.review(changeSet),
+      this.changeSetActions.review(
+        changeSet,
+        opener ?? undefined,
+        this.isOnScreen,
+      ),
     );
   }
 
-  protected onChangeSetOpenFile(changeSet: TurnChangeSet, path: string): void {
+  protected onChangeSetOpenFile(
+    changeSet: TurnChangeSet,
+    path: string,
+    opener?: HTMLElement | null,
+  ): void {
     void this.runChangeSetAction(changeSet, () =>
-      this.changeSetActions.openFile(changeSet, path),
+      this.changeSetActions.openFile(
+        changeSet,
+        path,
+        opener ?? undefined,
+        this.isOnScreen,
+      ),
     );
   }
 
@@ -1119,12 +1352,15 @@ export class ChatTranscriptComponent {
     try {
       await action();
     } catch (error: unknown) {
-      this.setChangeSetError(
-        key,
-        error instanceof Error && error.message
-          ? error.message
-          : 'The review action failed.',
-      );
+      // A stale request is the user moving on, not a failure to report.
+      if (!(error instanceof StaleReviewRequestError)) {
+        this.setChangeSetError(
+          key,
+          error instanceof Error && error.message
+            ? error.message
+            : 'The review action failed.',
+        );
+      }
     }
   }
 
@@ -1139,6 +1375,20 @@ export class ChatTranscriptComponent {
   }
 
   constructor() {
+    const hostEl = this.hostRef.nativeElement;
+    const onCaptureClick = (event: Event) => {
+      const target = event.target;
+      this.pendingChangeSetOpener =
+        target instanceof Element
+          ? target.closest<HTMLElement>(
+              '[data-testid="turn-summary-review-all"], [data-testid="turn-summary-file-action"]',
+            )
+          : null;
+    };
+    hostEl.addEventListener('click', onCaptureClick, { capture: true });
+    this.destroyRef.onDestroy(() =>
+      hostEl.removeEventListener('click', onCaptureClick, { capture: true }),
+    );
     // A pane that became active before its history was ready enters later.
     // Restore its offset then, so the entrance notification still fires and
     // the previous pane stops covering it. Same-pass activation is handled by

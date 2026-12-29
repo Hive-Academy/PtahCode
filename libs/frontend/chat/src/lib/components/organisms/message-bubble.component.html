@@ -5,15 +5,25 @@
        inputs of its root 'message' case (decisions row 32). -->
   <article
     aria-label="Assistant"
-    class="cs-turn block"
+    class="cs-turn block compact:min-w-0 medium:min-w-0"
     [class.cs-compact]="viewMode() === 'compact'"
     data-testid="chat-tool-output"
   >
-    @if ((turn()?.isFirstAssistant ?? true) && (!agentTileMode() || userActions()) && (message().rawContent?.trim() || (message().streamingState?.children?.length ?? 0) > 0)) {
-      <div class="mb-2 flex items-center gap-2 text-xs text-base-content-muted" data-testid="assistant-turn-header">
+    @if (
+      (turn()?.isFirstAssistant ?? true) &&
+      (!agentTileMode() || userActions()) &&
+      (message().rawContent?.trim() ||
+        (message().streamingState?.children?.length ?? 0) > 0)
+    ) {
+      <div
+        class="mb-2 flex items-center gap-2 text-xs text-base-content-muted"
+        data-testid="assistant-turn-header"
+      >
         <ptah-agent-avatar kind="orchestrator" [size]="24" />
         <span class="font-semibold text-base-content">Ptah</span>
-        <time [attr.datetime]="formatDateTime(message().timestamp)">{{ formatTime(message().timestamp) }}</time>
+        <time [attr.datetime]="formatDateTime(message().timestamp)">{{
+          formatTime(message().timestamp)
+        }}</time>
       </div>
     }
     @if (disclosureLabel(); as label) {
@@ -21,10 +31,15 @@
         [open]="logExpanded()"
         [label]="label.text"
         [live]="label.live"
+        [collapsible]="turn()?.hasActivity ?? true"
         [toolCount]="turnCounts().tools"
         [filesChanged]="turnCounts().files"
         [peek]="disclosurePeek()"
-        [controlsId]="'turn-log-' + turn()!.turnId"
+        [extraMeta]="disclosureExtraMeta()"
+        [metaTone]="disclosureMetaTone()"
+        [controlsId]="
+          (turn()?.hasActivity ?? true) ? 'turn-log-' + turn()!.turnId : null
+        "
         [viewMode]="viewMode()"
         (toggled)="onLogToggled($event)"
       />
@@ -40,14 +55,16 @@
           class="bubble-collapse-wrapper"
           [class.bubble-collapsed]="turn() !== null && !logExpanded()"
         >
-          <div class="bubble-collapse-inner">
+          <div class="bubble-collapse-inner compact:min-w-0 medium:min-w-0">
             <ol
               [attr.id]="logDomId()"
               aria-label="Work log"
               class="cs-log ml-1.5 mt-3.5 flex flex-col gap-0.5 border-l border-[var(--surface-border-strong)] pl-3.5"
             >
               @for (child of parts.log; track child.id; let last = $last) {
-                <li class="min-w-0">
+                <li
+                  class="min-w-0 compact:overflow-x-auto medium:overflow-x-auto"
+                >
                   <ptah-execution-node
                     [node]="child"
                     [depth]="1"
@@ -82,7 +99,7 @@
 
       @if (parts.answer.length > 0) {
         <div
-          class="cs-answer max-w-[600px] text-[13px] leading-[1.6]"
+          class="cs-answer max-w-[600px] compact:max-w-full medium:max-w-full text-[13px] leading-[1.6]"
           #answerBody
           [attr.id]="railChrome ? answerDomId() : null"
           [class.cs-rail-clamped]="answerClamped()"
@@ -110,7 +127,7 @@
     } @else {
       <!-- No tree (raw, system or error text): the raw text is the answer. -->
       <div
-        class="cs-answer max-w-[600px] text-[13px] leading-[1.6]"
+        class="cs-answer max-w-[600px] compact:max-w-full medium:max-w-full text-[13px] leading-[1.6]"
         #answerBody
         [attr.id]="railChrome ? answerDomId() : null"
         [class.cs-rail-clamped]="answerClamped()"
@@ -167,11 +184,29 @@
     }
 
     @if (message().isInterrupted && interruptedLabel()) {
-      <div class="mt-2 text-[11px] text-base-content-muted" data-testid="chat-turn-interrupted">{{ interruptedLabel() }}</div>
+      <div
+        class="mt-2 text-[11px] text-base-content-muted"
+        data-testid="chat-turn-interrupted"
+      >
+        {{ interruptedLabel() }}
+      </div>
+    }
+
+    <!-- U9 limit 5: what the host put into this turn from the user's own
+         knowledge, with its sources. On the turn's LAST message, so a
+         multi-message turn shows one strip, not one per message. -->
+    @if (isLastOfTurn() && knowledgeInjections().length > 0) {
+      <ptah-knowledge-used-strip
+        [injections]="knowledgeInjections()"
+        [panelId]="knowledgePanelId()"
+      />
     }
 
     @if (showActions()) {
-      <div class="mt-2 -ml-1.5 flex gap-0.5" data-testid="turn-action-row">
+      <div
+        class="mt-2 -ml-1.5 flex gap-0.5 compact:[&_button]:!min-h-11 compact:[&_button]:!min-w-11 compact:[&_a]:!min-h-11 compact:[&_a]:!min-w-11"
+        data-testid="turn-action-row"
+      >
         <ptah-copy-button [message]="message()" [turnActionSize]="true" />
         <ptah-report-response-button
           [message]="message()"
@@ -180,7 +215,7 @@
         @if (canShowActivity()) {
           <button
             type="button"
-            class="inline-grid h-7 w-7 place-items-center rounded-md text-base-content-muted hover:bg-base-content/[.08] hover:text-base-content"
+            class="inline-grid h-7 w-7 compact:size-11 place-items-center rounded-md text-base-content-muted hover:bg-base-content/[.08] hover:text-base-content"
             aria-label="Show activity"
             title="Show activity"
             data-testid="turn-show-activity"
@@ -228,13 +263,16 @@
 } @else {
   <!-- User message is anchored to the right edge of the shared column. -->
   <article aria-label="You" class="block">
-    <div class="chat chat-end cs-user-chat group" [class.cs-peer-chat]="!!inboundPeerLabel()">
+    <div
+      class="chat chat-end cs-user-chat group"
+      [class.cs-peer-chat]="!!inboundPeerLabel()"
+    >
       <!-- Message bubble - same surface as the assistant bubble. A turn injected
            by another session keeps the layout and takes a non-text accent (a
            left border + the icon above) so the two are distinguishable without
            relying on colour alone. -->
       <div
-        class="chat-bubble cs-user-bubble text-base-content"
+        class="chat-bubble cs-user-bubble text-base-content compact:min-w-0 medium:min-w-0"
         [class.cs-own-user-bubble]="!inboundPeerLabel()"
         [class.border-l-4]="!!inboundPeerLabel()"
         [class.border-secondary]="!!inboundPeerLabel()"
@@ -242,52 +280,62 @@
           inboundPeerLabel() ? 'chat-peer-message' : 'chat-user-message'
         "
       >
-      <!-- Header -->
-      <div
-        class="cs-user-header flex items-center w-full gap-1 text-[11px] text-base-content-muted"
-      >
-        <time
-          class="mr-2 opacity-60"
-          [attr.datetime]="formatDateTime(message().timestamp)"
+        <!-- Header -->
+        <div
+          class="cs-user-header flex items-center w-full gap-1 text-[11px] text-base-content-muted"
         >
-          {{ formatTime(message().timestamp) }}
-        </time>
-        @if (inboundPeerLabel(); as peerLabel) {
-          <lucide-angular
-            [img]="UsersIcon"
-            class="w-3 h-3 inline-block align-[-1px] mr-1"
-            aria-hidden="true"
-          />
-          <span data-testid="chat-peer-label">{{ peerLabel }}</span>
-        } @else {
-          You
-        }
-        @if (userActions()) {
-          <!-- Keep actions on the header row so they reserve no space below the bubble. -->
-          <div
-            class="ml-auto flex h-4 gap-1 items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200"
+          <time
+            class="mr-2 opacity-60"
+            [attr.datetime]="formatDateTime(message().timestamp)"
           >
-            <button
-              type="button"
-              ptahIconButton size="xs" label="Branch conversation from this message"
-              data-testid="user-branch-button"
-              (click)="onBranchClick()"
+            {{ formatTime(message().timestamp) }}
+          </time>
+          @if (inboundPeerLabel(); as peerLabel) {
+            <lucide-angular
+              [img]="UsersIcon"
+              class="w-3 h-3 inline-block align-[-1px] mr-1"
+              aria-hidden="true"
+            />
+            <span data-testid="chat-peer-label">{{ peerLabel }}</span>
+          } @else {
+            You
+          }
+          @if (userActions()) {
+            <!-- Keep actions on the header row so they reserve no space below the bubble. -->
+            <div
+              class="cs-user-actions ml-auto flex h-4 compact:h-auto gap-1 items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200"
             >
-              <lucide-angular [img]="GitBranchIcon" class="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              ptahIconButton size="xs" [label]="isSessionActive() ? 'Rewind file changes to this message' : 'Rewind unavailable — session is not active'"
-              [disabled]="!isSessionActive()"
-              [attr.aria-disabled]="!isSessionActive()"
-              data-testid="user-rewind-button"
-              (click)="onRewindClick()"
-            >
-              <lucide-angular [img]="Undo2Icon" class="w-3.5 h-3.5" />
-            </button>
-          </div>
-        }
-      </div>
+              <button
+                type="button"
+                ptahIconButton
+                size="xs"
+                label="Branch conversation from this message"
+                class="compact:!min-h-11 compact:!min-w-11"
+                data-testid="user-branch-button"
+                (click)="onBranchClick()"
+              >
+                <lucide-angular [img]="GitBranchIcon" class="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                ptahIconButton
+                size="xs"
+                [label]="
+                  isSessionActive()
+                    ? 'Rewind file changes to this message'
+                    : 'Rewind unavailable — session is not active'
+                "
+                [disabled]="!isSessionActive()"
+                [attr.aria-disabled]="!isSessionActive()"
+                class="compact:!min-h-11 compact:!min-w-11"
+                data-testid="user-rewind-button"
+                (click)="onRewindClick()"
+              >
+                <lucide-angular [img]="Undo2Icon" class="w-3.5 h-3.5" />
+              </button>
+            </div>
+          }
+        </div>
         @if (inboundPeerLabel()) {
           <p
             class="text-xs text-base-content-muted mb-1.5"
@@ -343,7 +391,8 @@
                 class="w-3 h-3 text-base-content-muted"
               />
               @for (filePath of message().files; track filePath) {
-                <span ptahBadge
+                <span
+                  ptahBadge
                   class="flex bg-base-content/10 text-base-content gap-1 py-2.5 border-0"
                   [title]="filePath"
                 >
@@ -364,7 +413,8 @@
         @if (imageCountLabel(); as label) {
           <div [class.mt-1]="!message().files?.length">
             <div class="flex items-center gap-1.5">
-              <span ptahBadge
+              <span
+                ptahBadge
                 class="flex bg-base-content/10 text-base-content gap-1 py-2.5 border-0"
               >
                 <lucide-angular [img]="ImageIcon" class="w-3 h-3" />
@@ -374,7 +424,6 @@
           </div>
         }
       </div>
-
     </div>
   </article>
 }

@@ -141,6 +141,7 @@ function makeHarness(
     turnInFlight?: boolean;
     rootSessionState?: 'running' | 'requires_action';
     readLiveWork?: () => readonly string[] | undefined;
+    liveQuestionCards?: 'page' | 'cards';
     backgroundTasks?: { id: string; description: string }[];
   },
 ): Harness {
@@ -199,6 +200,7 @@ function makeHarness(
     );
   const handoffRecord = session?.readLiveWork && {
     tabId: TAB_ID, realSessionId: SESSION_ID, query: {},
+    config: session.liveQuestionCards ? { questionCards: session.liveQuestionCards } : {},
     turnInFlight: session?.turnInFlight,
     rootSessionState: session?.rootSessionState,
     abortController: new AbortController(), messageQueue: [],
@@ -612,6 +614,7 @@ describe('chat:continue — inactive session + plain text (unchanged)', () => {
       success: false,
       sessionId: SESSION_ID,
       error: 'boom: resume rejected',
+      attachmentsNeverAdmitted: true,
     });
     expect(h.routeFollowUpSlashCommand).not.toHaveBeenCalled();
   });
@@ -839,7 +842,55 @@ it('returns the typed Codex refusal for an unsupported first-message command', a
       success: false,
       errorCode: 'CODEX_UNSUPPORTED_OPTION',
       error: 'Codex app-server does not support /review in Ptah chat.',
+      attachmentsNeverAdmitted: true,
     });
+});
+
+describe('question mode of a live query', () => {
+  const stored = { questionCards: 'page' };
+
+  it.each([
+    ['page', 'cards'],
+    ['cards', 'page'],
+    [undefined, 'page'],
+  ] as const)('rebuilds an idle query built with %s for a turn that asks for %s', async (built, asked) => {
+    const h = makeHarness(LIVE, false, {
+      metadata: stored, readLiveWork: () => [], liveQuestionCards: built,
+    });
+    const result = await h.service.continueSession({ ...params('next'), questionCards: asked });
+    expect(result.success).toBe(true);
+    expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, 'stream-exit');
+    expect(h.resumeSession).toHaveBeenCalledTimes(1);
+    expect(h.resumeSession.mock.calls[0][1].questionCards).toBe(asked);
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['page', 'page'],
+    ['cards', 'cards'],
+    [undefined, 'cards'],
+    ['page', undefined],
+    ['cards', undefined],
+  ] as const)('reuses a live query built with %s for a turn that asks for %s', async (built, asked) => {
+    const h = makeHarness(LIVE, false, {
+      metadata: stored, readLiveWork: () => [], liveQuestionCards: built,
+    });
+    await h.service.continueSession({ ...params('next'), ...(asked ? { questionCards: asked } : {}) });
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.resumeSession).not.toHaveBeenCalled();
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('never ends a busy query: the turn goes to it with the requested mode', async () => {
+    const h = makeHarness(LIVE, false, {
+      metadata: stored, readLiveWork: () => ['agent'], liveQuestionCards: 'page',
+    });
+    await h.service.continueSession({ ...params('next'), questionCards: 'cards' });
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.sendMessageToSession).toHaveBeenCalledWith(
+      SESSION_ID, 'next', expect.objectContaining({ questionCards: 'cards' }),
+    );
+  });
 });
 
 describe('Command Center query policy', () => {

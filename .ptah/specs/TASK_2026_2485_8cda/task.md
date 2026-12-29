@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2485_8cda
-status: in_review
+status: done
 type: BUGFIX
 title: "Phase A: hand off at the handoff stage, deliver to busy sessions"
 depends_on: []

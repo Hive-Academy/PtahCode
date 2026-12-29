@@ -146,7 +146,11 @@ server.listen(0, 'localhost', () => {
   }
   const home = mode === 'lie-home' ? process.env.FIXTURE_FAKE_HOME : os.homedir();
   process.stdout.write('some log line that is not the wire\n');
+  // The fixture server ignores the Authorization header; the token only has to
+  // satisfy the ready-line contract the launcher checks.
+  const token = 'f'.repeat(43);
   process.stdout.write(JSON.stringify({ benchHost: 'ready', port: server.address().port, workspaceRoot: workspace,
+    mcpToken: token, mcpTokens: { [workspace]: token },
     homedir: home, userDataPath: process.env.PTAH_CONFIG_PATH, dbPath: process.env.PTAH_DB_PATH }) + '\n');
   if (mode !== 'hang') {
     process.stdin.on('end', () => {
@@ -596,16 +600,25 @@ describe('launchBenchHost', () => {
         process.env['FIXTURE_REAL_FILE'] = realFile();
         const release = join(root, 'release');
         process.env['FIXTURE_RELEASE_FILE'] = release;
-        // Count completed tree samples, so the release follows one of them.
+        // Wait for a sample that actually saw the handle: sampling starts at
+        // spawn, so an earlier sample can complete before the host opened it,
+        // and releasing then would race the only sample that could catch it.
         const real = platformHandleProbe();
         if (real === null) throw new Error('itWithProbe ran without a probe');
-        let treeSamples = 0;
+        const wanted = realFile();
+        const isWanted = (path: string): boolean =>
+          process.platform === 'win32'
+            ? path.toLowerCase() === wanted.toLowerCase()
+            : path === wanted;
+        let sawRealPath = false;
         const probe: HandleProbe = {
           platform: real.platform,
           holders: (paths) => real.holders(paths),
           treeOpenPaths: async (pid) => {
             const result = await real.treeOpenPaths(pid);
-            treeSamples += 1;
+            if (result.open.some(({ path }) => isWanted(path))) {
+              sawRealPath = true;
+            }
             return result;
           },
         };
@@ -616,7 +629,7 @@ describe('launchBenchHost', () => {
           probe,
         });
 
-        await waitFor(() => treeSamples >= 1);
+        await waitFor(() => sawRealPath);
         await writeFile(release, '');
         await waitFor(() => existsSync(`${release}.done`));
         // Released: only a sample taken during the run can have seen it.
@@ -856,6 +869,38 @@ describe('launchBenchHost', () => {
       expect(answer.final.errorClass).toBe('transport');
       expect(answer.final.text).toMatch(/^ECONNREFUSED/);
     });
+  });
+});
+
+describe('isolatedEnv attach secrets', () => {
+  // Both isolated launchers build their child environment here, so neither
+  // can pass an attach credential from the runner's shell to a child.
+  it('removes the attach credential and URL of the desktop app', () => {
+    const env = isolatedEnv(
+      '/tmp/home',
+      {
+        PATH: '/usr/bin',
+        PTAH_BENCH_ELECTRON_TOKEN: 'desktop-credential',
+        PTAH_BENCH_ELECTRON_URL: 'http://localhost:51820',
+      },
+      'linux',
+    );
+
+    expect(env['PTAH_BENCH_ELECTRON_TOKEN']).toBeUndefined();
+    expect(env['PTAH_BENCH_ELECTRON_URL']).toBeUndefined();
+    expect(env['PATH']).toBe('/usr/bin');
+    expect(env['HOME']).toBe('/tmp/home');
+  });
+
+  it('removes a case variant on win32 only, where names fold', () => {
+    const parent = { ptah_bench_electron_token: 'desktop-credential' };
+
+    expect(
+      isolatedEnv('/tmp/home', parent, 'win32')['ptah_bench_electron_token'],
+    ).toBeUndefined();
+    expect(
+      isolatedEnv('/tmp/home', parent, 'linux')['ptah_bench_electron_token'],
+    ).toBe('desktop-credential');
   });
 });
 

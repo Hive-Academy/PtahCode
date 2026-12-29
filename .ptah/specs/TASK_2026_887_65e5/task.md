@@ -7,7 +7,7 @@ description: >-
   Remaining PENDING batches of TASK_2026_714_c8a2 with no code on main: 11c Codex
   named roles, 13a-13b turn-start shadow-tree checkpoint and file rewind, and a live
   Electron check. The 14a parity-gate ledger is obsolete (gate removed in 3736b79d5).
-depends_on: [TASK_2026_714_c8a2]
+depends_on: []
 created: 2026-11-07T00:00:00.000Z
 updated: 2026-11-07T00:00:00.000Z
 ---

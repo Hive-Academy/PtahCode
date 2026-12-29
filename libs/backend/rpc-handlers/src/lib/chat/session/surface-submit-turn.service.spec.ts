@@ -74,7 +74,14 @@ describe('SurfaceSubmitTurnService', () => {
   let logger: jest.Mocked<Logger>;
   let service: SurfaceSubmitTurnService;
 
+  const undo = jest.fn();
+  const accept = jest.fn();
+  const note = jest.fn(() => ({ accept, undo }));
+
   beforeEach(() => {
+    note.mockClear();
+    undo.mockClear();
+    accept.mockClear();
     record = {
       tabId: TAB,
       realSessionId: REAL,
@@ -111,6 +118,8 @@ describe('SurfaceSubmitTurnService', () => {
       adapter,
       lifecycle,
       broadcaster,
+      undefined,
+      { note },
     );
   });
 
@@ -119,6 +128,9 @@ describe('SurfaceSubmitTurnService', () => {
       const outcome = await service.dispatch(TAB, CONTENT);
 
       expect(outcome).toEqual({ status: 'applied' });
+      expect(accept).toHaveBeenCalledTimes(1);
+      expect(note).toHaveBeenCalledWith({ tabId: TAB, sessionId: REAL, text: '' });
+      expect(note.mock.invocationCallOrder[0]).toBeLessThan(sendMessageToSession.mock.invocationCallOrder[0]);
       expect(sendMessageToSession).toHaveBeenCalledTimes(1);
       expect(sendMessageToSession).toHaveBeenCalledWith(TAB, CONTENT, {
         admission: 'require-idle',
@@ -178,6 +190,7 @@ describe('SurfaceSubmitTurnService', () => {
         status: 'rejected',
         reason: 'session-unavailable',
       });
+      expect(note).not.toHaveBeenCalled();
       expect(sendMessageToSession).not.toHaveBeenCalled();
     });
 
@@ -286,6 +299,8 @@ describe('SurfaceSubmitTurnService', () => {
       const outcome = await service.dispatch(TAB, CONTENT);
 
       expect(outcome).toMatchObject({ status: 'rejected', reason: 'busy' });
+      expect(undo).toHaveBeenCalledTimes(1);
+      expect(accept).not.toHaveBeenCalled();
       expect(sendMessageToSession).toHaveBeenCalledTimes(1);
     });
 
@@ -323,6 +338,8 @@ describe('SurfaceSubmitTurnService', () => {
         status: 'indeterminate',
         detail: SURFACE_SUBMIT_INDETERMINATE_DETAIL,
       });
+      expect(undo).not.toHaveBeenCalled();
+      expect(accept).toHaveBeenCalledTimes(1);
       expect(sendMessageToSession).toHaveBeenCalledTimes(1);
     });
 

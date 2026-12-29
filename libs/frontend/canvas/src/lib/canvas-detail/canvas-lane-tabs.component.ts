@@ -50,7 +50,8 @@ const DOCK_KINDS: readonly AgentKind[] = [
   'background',
 ];
 /** Unselected chip in an inline roster: avatar plus a truncated name. */
-const NAMED_CHIP_CLASS = 'h-8 max-w-[140px] gap-1.5 px-1 text-xs text-base-content-muted';
+const NAMED_CHIP_CLASS =
+  'h-8 max-w-[140px] gap-1.5 px-1 text-xs text-base-content-muted';
 /** Unselected chip beside the overflow menu: a bare avatar circle. */
 const CIRCLE_CHIP_CLASS = 'size-8 justify-center';
 /** Rail chip in the stats sidebar: the larger avatar circle. */
@@ -112,7 +113,11 @@ interface DockLayout {
     `
       /* Theme ink at low opacity shades the left edge behind the chips. */
       :host > [role='tablist']:not(.flex-col) {
-        background-image: linear-gradient(to right, oklch(var(--bc) / 0.07), transparent 80%);
+        background-image: linear-gradient(
+          to right,
+          oklch(var(--bc) / 0.07),
+          transparent 80%
+        );
       }
       /* Glass on (any theme): the dock strip is part of the chat column's one
          glass surface (styles.css "Ptah chat column"): no fill, no rule and no
@@ -136,11 +141,22 @@ interface DockLayout {
          outline is separate and stays. The contrast and forced-colours
          settings keep the solid ring. */
       @media (forced-colors: none) and (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) {
-        :host-context([data-theme][data-glass='on']) [role='tab'][aria-selected='true'] {
+        :host-context([data-theme][data-glass='on'])
+          [role='tab'][aria-selected='true'] {
           border-color: transparent;
           box-shadow:
-            0 0 0 1px color-mix(in oklch, oklch(var(--s)) var(--glass-glow-ring, 40%), transparent),
-            0 0 var(--glass-glow-blur, 12px) -2px color-mix(in oklch, oklch(var(--s)) var(--glass-glow-halo, 45%), transparent);
+            0 0 0 1px
+              color-mix(
+                in oklch,
+                oklch(var(--s)) var(--glass-glow-ring, 40%),
+                transparent
+              ),
+            0 0 var(--glass-glow-blur, 12px) -2px
+              color-mix(
+                in oklch,
+                oklch(var(--s)) var(--glass-glow-halo, 45%),
+                transparent
+              );
         }
       }
     `,
@@ -163,91 +179,110 @@ interface DockLayout {
       class="relative z-10 flex min-w-0 items-center gap-1 flex-wrap border-b border-surface-border bg-surface-1 px-2 pb-0.5 shadow-[0_6px_8px_-6px_rgb(0_0_0/0.45)]"
     >
       @for (chip of view.chips; track chip.key) {
-          @if (chip.groupStart; as group) {
-            <!-- Group marker: decoration only, not a tab; the chips carry their own status labels. -->
-            <span
-              role="presentation"
-              aria-hidden="true"
-              class="inline-flex shrink-0 items-center gap-1 text-base-content-muted"
-              [attr.data-testid]="'dock-group-' + group"
-              [title]="group === 'active' ? 'Active agents' : 'Finished agents'"
-            >
-              <span class="h-4 w-px bg-surface-border"></span>
-              <lucide-angular
-                [img]="group === 'active' ? activeGroupIcon : finishedGroupIcon"
-                class="h-3.5 w-3.5"
-              />
-            </span>
-          }
-          @if (!rail() && chip.selected) {
-            <button
-              type="button"
-              role="tab"
-              [id]="chip.tabDomId"
-              class="inline-flex h-8 max-w-[190px] shrink-0 items-center gap-1.5 rounded-full border border-secondary pl-0.5 pr-2 text-xs text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
-              [attr.aria-selected]="chip.selected"
-              [attr.aria-controls]="panelId()"
-              [attr.aria-label]="chip.label"
-              [attr.aria-describedby]="cardKey() === chip.key ? view.cardId : null"
-              [tabIndex]="dockTabStop() === chip.key ? 0 : -1"
-              (click)="onTabClick(chip.key)"
-              (keydown)="onKeydown($event, chip.key)"
-              (pointerenter)="onPointerEnter($event, chip.key)"
-              (pointerleave)="onPointerLeave(chip.key)"
-              (focus)="onTabFocus($event, chip.key)"
-              (blur)="onTabBlur(chip.key)"
-            >
-              <ptah-agent-avatar
-                [kind]="chip.agent.kind"
-                [status]="chip.agent.status"
-                [size]="28"
-                [cliId]="chip.agent.cliId"
-                [providerId]="chip.agent.providerId ?? null"
-                [agentType]="chip.agent.agentType"
-              />
-              <span class="min-w-0 truncate" data-testid="dock-chip-name">{{ chip.agent.name }}</span>
-              @if (chip.agent.status) {
-                <span class="shrink-0 {{ chip.statusInk }}" data-testid="dock-chip-status">{{
-                  chip.statusText
-                }}</span>
-              }
-              @if (chip.durationText; as duration) {
-                <span class="shrink-0 tabular-nums text-base-content-muted">{{
-                  duration
-                }}</span>
-              }
-            </button>
-          } @else {
-            <button
-              type="button"
-              role="tab"
-              [id]="chip.tabDomId"
-              [class]="'inline-flex shrink-0 items-center rounded-full hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] ' + (rail() ? railChipClass : view.named ? namedChipClass : circleChipClass)"
-              [attr.aria-selected]="chip.selected"
-              [attr.aria-controls]="panelId()"
-              [attr.aria-label]="chip.label"
-              [attr.aria-describedby]="cardKey() === chip.key ? view.cardId : null"
-              [tabIndex]="(rail() ? railTabStop() : dockTabStop()) === chip.key ? 0 : -1"
-              (click)="onTabClick(chip.key)"
-              (keydown)="onKeydown($event, chip.key)"
-              (pointerenter)="onPointerEnter($event, chip.key)"
-              (pointerleave)="onPointerLeave(chip.key)"
-              (focus)="onTabFocus($event, chip.key)"
-              (blur)="onTabBlur(chip.key)"
-            >
-              <ptah-agent-avatar
-                [kind]="chip.agent.kind"
-                [status]="chip.agent.status"
-                [size]="28"
-                [cliId]="chip.agent.cliId"
-                [providerId]="chip.agent.providerId ?? null"
-                [agentType]="chip.agent.agentType"
-              />
-              @if (view.named) {
-                <span class="min-w-0 truncate" data-testid="dock-chip-name">{{ chip.agent.name }}</span>
-              }
-            </button>
-          }
+        @if (chip.groupStart; as group) {
+          <!-- Group marker: decoration only, not a tab; the chips carry their own status labels. -->
+          <span
+            role="presentation"
+            aria-hidden="true"
+            class="inline-flex shrink-0 items-center gap-1 text-base-content-muted"
+            [attr.data-testid]="'dock-group-' + group"
+            [title]="group === 'active' ? 'Active agents' : 'Finished agents'"
+          >
+            <span class="h-4 w-px bg-surface-border"></span>
+            <lucide-angular
+              [img]="group === 'active' ? activeGroupIcon : finishedGroupIcon"
+              class="h-3.5 w-3.5"
+            />
+          </span>
+        }
+        @if (!rail() && chip.selected) {
+          <button
+            type="button"
+            role="tab"
+            [id]="chip.tabDomId"
+            class="inline-flex h-8 max-w-[190px] shrink-0 items-center gap-1.5 rounded-full border border-secondary pl-0.5 pr-2 text-xs text-base-content compact:min-h-11 compact:min-w-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
+            [attr.aria-selected]="chip.selected"
+            [attr.aria-controls]="panelId()"
+            [attr.aria-label]="chip.label"
+            [attr.aria-describedby]="
+              cardKey() === chip.key ? view.cardId : null
+            "
+            [tabIndex]="dockTabStop() === chip.key ? 0 : -1"
+            (click)="onTabClick(chip.key)"
+            (keydown)="onKeydown($event, chip.key)"
+            (pointerenter)="onPointerEnter($event, chip.key)"
+            (pointerleave)="onPointerLeave(chip.key)"
+            (focus)="onTabFocus($event, chip.key)"
+            (blur)="onTabBlur(chip.key)"
+          >
+            <ptah-agent-avatar
+              [kind]="chip.agent.kind"
+              [status]="chip.agent.status"
+              [size]="28"
+              [cliId]="chip.agent.cliId"
+              [providerId]="chip.agent.providerId ?? null"
+              [agentType]="chip.agent.agentType"
+            />
+            <span class="min-w-0 truncate" data-testid="dock-chip-name">{{
+              chip.agent.name
+            }}</span>
+            @if (chip.agent.status) {
+              <span
+                class="shrink-0 {{ chip.statusInk }}"
+                data-testid="dock-chip-status"
+                >{{ chip.statusText }}</span
+              >
+            }
+            @if (chip.durationText; as duration) {
+              <span class="shrink-0 tabular-nums text-base-content-muted">{{
+                duration
+              }}</span>
+            }
+          </button>
+        } @else {
+          <button
+            type="button"
+            role="tab"
+            [id]="chip.tabDomId"
+            [class]="
+              'inline-flex shrink-0 items-center rounded-full compact:min-h-11 compact:min-w-11 hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))] ' +
+              (rail()
+                ? railChipClass
+                : view.named
+                  ? namedChipClass
+                  : circleChipClass)
+            "
+            [attr.aria-selected]="chip.selected"
+            [attr.aria-controls]="panelId()"
+            [attr.aria-label]="chip.label"
+            [attr.aria-describedby]="
+              cardKey() === chip.key ? view.cardId : null
+            "
+            [tabIndex]="
+              (rail() ? railTabStop() : dockTabStop()) === chip.key ? 0 : -1
+            "
+            (click)="onTabClick(chip.key)"
+            (keydown)="onKeydown($event, chip.key)"
+            (pointerenter)="onPointerEnter($event, chip.key)"
+            (pointerleave)="onPointerLeave(chip.key)"
+            (focus)="onTabFocus($event, chip.key)"
+            (blur)="onTabBlur(chip.key)"
+          >
+            <ptah-agent-avatar
+              [kind]="chip.agent.kind"
+              [status]="chip.agent.status"
+              [size]="28"
+              [cliId]="chip.agent.cliId"
+              [providerId]="chip.agent.providerId ?? null"
+              [agentType]="chip.agent.agentType"
+            />
+            @if (view.named) {
+              <span class="min-w-0 truncate" data-testid="dock-chip-name">{{
+                chip.agent.name
+              }}</span>
+            }
+          </button>
+        }
       }
       @if (!rail() && view.hidden.length > 0) {
         <ptah-agent-dock-menu
@@ -271,9 +306,17 @@ interface DockLayout {
     <!-- Outside the tablist: it expands the sidebar, it is not a tab. -->
     @if (rail() && view.hidden.length > 0) {
       <!-- Keep size-7: this overflow control needs 28 px width; owner xs has no fixed width. -->
-      <button ptahButton variant="ghost" size="xs" type="button" class="size-7"
+      <button
+        ptahButton
+        variant="ghost"
+        size="xs"
+        type="button"
+        class="size-7"
         [attr.aria-label]="'Show ' + view.hidden.length + ' more active agents'"
-        (click)="expandRequested.emit()">+{{ view.hidden.length }}</button>
+        (click)="expandRequested.emit()"
+      >
+        +{{ view.hidden.length }}
+      </button>
     }
   `,
 })
@@ -318,8 +361,7 @@ export class CanvasLaneTabsComponent {
   private readonly ticking = computed(() =>
     this.agents().some(
       (agent) =>
-        isRunningAgentWord(agent.status) &&
-        typeof agent.startedAt === 'number',
+        isRunningAgentWord(agent.status) && typeof agent.startedAt === 'number',
     ),
   );
   protected readonly now = injectWallClock('second', () => this.ticking());
@@ -333,7 +375,9 @@ export class CanvasLaneTabsComponent {
       : key.startsWith('bg:')
         ? `sub:${key.slice(3)}`
         : null;
-    return alternateKey && keys.includes(alternateKey) ? alternateKey : 'orchestrator';
+    return alternateKey && keys.includes(alternateKey)
+      ? alternateKey
+      : 'orchestrator';
   });
 
   /**
@@ -354,11 +398,18 @@ export class CanvasLaneTabsComponent {
     // A frozen order can draw a third marker; reserve its width so the
     // chips and the overflow trigger stay on one line.
     const frozenMarkers = frozenKeys
-      ? dockMarkerCount(this.agents().filter((agent) => frozenKeys.includes(agent.key))
-        .sort((a, b) => frozenKeys.indexOf(a.key) - frozenKeys.indexOf(b.key)))
+      ? dockMarkerCount(
+          this.agents()
+            .filter((agent) => frozenKeys.includes(agent.key))
+            .sort(
+              (a, b) => frozenKeys.indexOf(a.key) - frozenKeys.indexOf(b.key),
+            ),
+        )
       : undefined;
     let { visible, hidden } = planDockOverflow(
-      this.agents(), selected, dockCapacity(width, frozenMarkers),
+      this.agents(),
+      selected,
+      dockCapacity(width, frozenMarkers),
       frozenKeys,
       this.focusedChipKey(),
     );
@@ -367,14 +418,20 @@ export class CanvasLaneTabsComponent {
         (agent) =>
           // A lane that is stopping still runs until its process exits: it
           // keeps its rail chip; a stopped lane does not (PR 1512 review).
-          isRunningAgentWord(agent.status) || agent.status === 'waiting' || agent.status === 'stopping',
+          isRunningAgentWord(agent.status) ||
+          agent.status === 'waiting' ||
+          agent.status === 'stopping',
       );
-      const candidates = active.length ? active : this.agents().filter(agent => agent.kind === 'orchestrator');
+      const candidates = active.length
+        ? active
+        : this.agents().filter((agent) => agent.kind === 'orchestrator');
       visible = candidates.slice(0, 5);
       hidden = candidates.slice(5);
     }
     const railOrder = this.rail()
-      ? DOCK_KINDS.flatMap((kind) => visible.filter((agent) => agent.kind === kind))
+      ? DOCK_KINDS.flatMap((kind) =>
+          visible.filter((agent) => agent.kind === kind),
+        )
       : visible;
     const chips: DockChipModel[] = [];
     let markers = 0;
@@ -383,8 +440,10 @@ export class CanvasLaneTabsComponent {
       const group = dockGroup(agent);
       // A marker at every transition stays truthful while a keyboard freeze
       // keeps an agent that just finished in its old place.
-      const groupStart = !this.rail() && group !== 'orchestrator' && group !== previousGroup
-        ? group : null;
+      const groupStart =
+        !this.rail() && group !== 'orchestrator' && group !== previousGroup
+          ? group
+          : null;
       previousGroup = group;
       if (groupStart) markers++;
       const durationMs = agentDurationMs(agent, now);
@@ -398,9 +457,10 @@ export class CanvasLaneTabsComponent {
         key: agent.key,
         agent,
         selected: agent.key === selected,
-        label: this.rail() || group === 'orchestrator'
-          ? accessible
-          : `${accessible}, ${group === 'active' ? 'active agents' : 'finished agents'}`,
+        label:
+          this.rail() || group === 'orchestrator'
+            ? accessible
+            : `${accessible}, ${group === 'active' ? 'active agents' : 'finished agents'}`,
         durationText: agentDurationText(agent, now),
         statusText: agentStatusText(agent.status),
         statusInk: agentStatusInk(agent.status),
@@ -414,10 +474,16 @@ export class CanvasLaneTabsComponent {
       hidden,
       compact: Number.isFinite(width) && width < 480,
       cardId: `${idPrefix}-agent-card`,
-      named: !this.rail() && hidden.length === 0 &&
-        (visible.length <= 1 || (Number.isFinite(width) &&
-          width >= 16 + PILL_RESERVE_PX + markers * GROUP_MARKER_PX +
-            (visible.length - 1) * NAMED_CHIP_STEP_PX)),
+      named:
+        !this.rail() &&
+        hidden.length === 0 &&
+        (visible.length <= 1 ||
+          (Number.isFinite(width) &&
+            width >=
+              16 +
+                PILL_RESERVE_PX +
+                markers * GROUP_MARKER_PX +
+                (visible.length - 1) * NAMED_CHIP_STEP_PX)),
     };
   });
 
@@ -457,14 +523,18 @@ export class CanvasLaneTabsComponent {
   constructor() {
     effect(() => {
       const key = this.cardKey();
-      if (key !== null && (this.isNamedChip(key) || !this.visibleKeys().includes(key))) {
+      if (
+        key !== null &&
+        (this.isNamedChip(key) || !this.visibleKeys().includes(key))
+      ) {
         this.closeCard();
       }
     });
     // restoreDockFocus() registers afterNextRender(); keep that out of the effect's reactive context.
     effect(() => {
       const focused = this.focusedChipKey();
-      if (focused && !this.visibleKeys().includes(focused)) untracked(() => this.restoreDockFocus(true));
+      if (focused && !this.visibleKeys().includes(focused))
+        untracked(() => this.restoreDockFocus(true));
     });
     effect(() => {
       if (this.layout().hidden.length > 0) return;
@@ -564,7 +634,8 @@ export class CanvasLaneTabsComponent {
     if (this.rail()) this.railFocusKey.set(key);
     if (this.isNamedChip(key)) return;
     const target = event.currentTarget;
-    if (!(target instanceof HTMLElement) || !target.matches(':focus-visible')) return;
+    if (!(target instanceof HTMLElement) || !target.matches(':focus-visible'))
+      return;
     this.clearCardTimer();
     this.openCard(key);
   }
@@ -582,18 +653,29 @@ export class CanvasLaneTabsComponent {
     this.lastInputModality = 'keyboard';
     const target = document.activeElement;
     if (
-      this.rail() || this.frozenVisibleKeys() || !(target instanceof HTMLElement) ||
-      target.getAttribute('role') !== 'tab' || !this.dock().nativeElement.contains(target)
-    ) return;
+      this.rail() ||
+      this.frozenVisibleKeys() ||
+      !(target instanceof HTMLElement) ||
+      target.getAttribute('role') !== 'tab' ||
+      !this.dock().nativeElement.contains(target)
+    )
+      return;
     this.frozenVisibleKeys.set(this.visibleKeys());
   }
 
   protected onDockFocusIn(event: FocusEvent): void {
-    if (!this.rail() && !this.frozenVisibleKeys() && this.lastInputModality === 'keyboard') {
+    if (
+      !this.rail() &&
+      !this.frozenVisibleKeys() &&
+      this.lastInputModality === 'keyboard'
+    ) {
       this.frozenVisibleKeys.set(this.visibleKeys());
     }
     const target = event.target;
-    if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'tab') {
+    if (
+      !(target instanceof HTMLElement) ||
+      target.getAttribute('role') !== 'tab'
+    ) {
       this.focusedChipKey.set(null);
       return;
     }
@@ -601,7 +683,8 @@ export class CanvasLaneTabsComponent {
 
   protected onDockFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget;
-    if (next instanceof Node && this.dock().nativeElement.contains(next)) return;
+    if (next instanceof Node && this.dock().nativeElement.contains(next))
+      return;
     if (this.pendingTabFocusKey !== null) return;
     const focused = this.focusedChipKey();
     if (focused && !this.visibleKeys().includes(focused)) {
@@ -659,11 +742,20 @@ export class CanvasLaneTabsComponent {
       () => {
         this.focusRecoveryPending = false;
         const root = this.dock().nativeElement;
-        if (root.contains(document.activeElement) || document.activeElement !== document.body) return;
+        if (
+          root.contains(document.activeElement) ||
+          document.activeElement !== document.body
+        )
+          return;
         const keys = this.visibleKeys();
-        const overflow = root.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
-        const key = keys.includes(this.selectedKey()) ? this.selectedKey() : keys[0];
-        const target = (preferOverflow ? overflow : null) ??
+        const overflow = root.querySelector<HTMLButtonElement>(
+          '[aria-haspopup="menu"]',
+        );
+        const key = keys.includes(this.selectedKey())
+          ? this.selectedKey()
+          : keys[0];
+        const target =
+          (preferOverflow ? overflow : null) ??
           (key ? document.getElementById(this.tabDomId(key)) : overflow);
         target?.focus();
       },
@@ -684,7 +776,9 @@ export class CanvasLaneTabsComponent {
         const tab = document.getElementById(this.tabDomId(key));
         const card = document.getElementById(`${this.idPrefix()}-agent-card`);
         if (!tab || !card) return;
-        const boundary = this.dock().nativeElement.closest<HTMLElement>('[data-inspector-dock]');
+        const boundary = this.dock().nativeElement.closest<HTMLElement>(
+          '[data-inspector-dock]',
+        );
         void this.floatingUI.position(tab, card, {
           placement: this.rail() ? 'left-start' : 'bottom-start',
           offset: 0,
@@ -705,7 +799,12 @@ export class CanvasLaneTabsComponent {
   }
 
   private closeCardIfIdle(key: string): void {
-    if (this.cardKey() !== key || this.cardHovered || this.tabHoveredKey === key) return;
+    if (
+      this.cardKey() !== key ||
+      this.cardHovered ||
+      this.tabHoveredKey === key
+    )
+      return;
     const tab = document.getElementById(this.tabDomId(key));
     if (tab?.matches(':focus-visible')) return;
     this.closeCard();

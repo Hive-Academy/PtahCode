@@ -4,7 +4,11 @@ import {
   INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
   type IStateStorage,
 } from '@ptah-extension/platform-core';
-import { MCP_CREDENTIAL_INVALID_MESSAGE } from '../mcp-core/mcp-caller-auth.types';
+import {
+  MCP_AUTH_REQUIRED_CODE,
+  MCP_AUTH_REQUIRED_MESSAGE,
+  MCP_CREDENTIAL_INVALID_MESSAGE,
+} from '../mcp-core/mcp-caller-auth.types';
 import {
   McpCallerTokenRegistry,
   type McpCredentialLogger,
@@ -278,6 +282,110 @@ describe('McpCallerTokenRegistry', () => {
     });
   });
 
+  // TASK_2026_2498: a lane token is issued once at spawn and revoked when the
+  // lane exits. A fixed 4-hour deadline cut off a lane that was still running.
+  it('restarts the window of an agent token on every use, and only for agent', () => {
+    const FOUR_HOURS = 4 * 60 * 60 * 1000;
+    const clock = { now: 5_000 };
+    const registry = new McpCallerTokenRegistry({
+      logger: logger(),
+      now: () => clock.now,
+    });
+    const lane = registry.issue(
+      { kind: 'agent', agentId: 'lane-a', capability: 'privileged' },
+      'lane-a',
+      FOUR_HOURS,
+    );
+    const laneInput = { token: lane, agentId: 'lane-a' };
+    // A lane that keeps calling tools outlives several windows.
+    for (let hour = 0; hour < 15; hour += 1) {
+      clock.now += 60 * 60 * 1000;
+      expect(registry.authorize(laneInput).ok).toBe(true);
+    }
+    // An idle lane still loses the token one window after its last call.
+    clock.now += FOUR_HOURS + 1;
+    expect(registry.authorize(laneInput)).toMatchObject({
+      ok: false,
+      failure: { httpStatus: 401, message: MCP_CREDENTIAL_INVALID_MESSAGE },
+    });
+
+    // An internal-query window is a deliberate bound and does not slide.
+    clock.now = 5_000;
+    const query = registry.issue(
+      { kind: 'internal-query', workspaceRoot: '/ws', capability: 'privileged' },
+      'query-1',
+      15 * 60 * 1000,
+    );
+    const queryInput = { token: query, workspaceRoot: '/ws' };
+    clock.now += 10 * 60 * 1000;
+    expect(registry.authorize(queryInput).ok).toBe(true);
+    clock.now += 10 * 60 * 1000;
+    expect(registry.authorize(queryInput).ok).toBe(false);
+  });
+
+  // TASK_2026_2498: exit revocation is the primary control, but a hung lane
+  // never fires it, so polling must not keep a leaked token alive without end.
+  it('stops the idle window of an agent token at 24 hours from issue', () => {
+    const HOUR = 60 * 60 * 1000;
+    const clock = { now: 5_000 };
+    const registry = new McpCallerTokenRegistry({
+      logger: logger(),
+      now: () => clock.now,
+    });
+    const lane = registry.issue(
+      { kind: 'agent', agentId: 'lane-a', capability: 'privileged' },
+      'lane-a',
+      4 * HOUR,
+    );
+    const laneInput = { token: lane, agentId: 'lane-a' };
+    // Poll every hour. The slide keeps the token live up to the ceiling.
+    for (let hour = 1; hour <= 23; hour += 1) {
+      clock.now = 5_000 + hour * HOUR;
+      expect(registry.authorize(laneInput).ok).toBe(true);
+    }
+    // At 24 hours from issue, no amount of polling helps. Expiry is inclusive,
+    // as it is for a record that never slid.
+    clock.now = 5_000 + 24 * HOUR;
+    expect(registry.authorize(laneInput)).toMatchObject({
+      ok: false,
+      failure: { httpStatus: 401, message: MCP_CREDENTIAL_INVALID_MESSAGE },
+    });
+  });
+
+  it('never shortens a token whose own TTL is longer than the ceiling', () => {
+    const clock = { now: 5_000 };
+    const registry = new McpCallerTokenRegistry({
+      logger: logger(),
+      now: () => clock.now,
+    });
+    const token = registry.issue(
+      { kind: 'session', sessionId: 'tab-1', capability: 'privileged' },
+      'tab-1',
+      INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
+    );
+    clock.now = 5_000 + INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS - 1;
+    expect(registry.authorize({ token, sessionId: 'tab-1' }).ok).toBe(true);
+  });
+
+  it('revokes a slid agent token with its subject', () => {
+    const clock = { now: 5_000 };
+    const registry = new McpCallerTokenRegistry({
+      logger: logger(),
+      now: () => clock.now,
+    });
+    const lane = registry.issue(
+      { kind: 'agent', agentId: 'lane-a', capability: 'privileged' },
+      'lane-a',
+      4 * 60 * 60 * 1000,
+    );
+    clock.now += 3 * 60 * 60 * 1000;
+    expect(registry.authorize({ token: lane, agentId: 'lane-a' }).ok).toBe(true);
+    registry.revokeSubject('lane-a');
+    expect(registry.authorize({ token: lane, agentId: 'lane-a' }).ok).toBe(
+      false,
+    );
+  });
+
   it('returns 403 when a valid token is presented on another identity', () => {
     const registry = new McpCallerTokenRegistry({ logger: logger() });
     const token = registry.issue(
@@ -438,37 +546,13 @@ describe('McpCallerTokenRegistry', () => {
     expect(registry.authorize({ token, sessionId: 'tab-1' }).ok).toBe(false);
   });
 
-  it('warns once for an unmapped legacy caller and notices once', () => {
-    const warnings = logger();
-    const notices: string[] = [];
-    const registry = new McpCallerTokenRegistry({
-      logger: warnings,
-      notice: {
-        showInformationMessage(message: string): Promise<string | undefined> {
-          notices.push(message);
-          return Promise.resolve(undefined);
-        },
-      },
-    });
-    registry.authorize({ workspaceRoot: '/ws' });
-    registry.authorize({ workspaceRoot: '/ws' });
-    registry.authorize({});
-    expect(warnings.warnings).toHaveLength(1);
-    expect(warnings.warnings[0]).toContain('unmapped');
-    expect(warnings.warnings.join('\n')).not.toContain('http://');
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).not.toMatch(/[/\\]/);
-    const legacy = registry.authorize({ agentId: 'lane-a' });
-    expect(legacy).toMatchObject({
-      ok: true,
-      legacy: true,
-      binding: { capability: 'read-only', kind: 'agent', agentId: 'lane-a' },
-    });
-  });
-
-  it('warns once for each stored slot that matches the legacy workspace', async () => {
+  // TASK_2026_2498: the untokened grace path is closed. An untokened request
+  // is refused on every URL shape, it issues no read-only binding, and it logs
+  // and notices nothing — a refused caller must not prompt the user.
+  it('refuses an untokened caller on every URL shape, silently', async () => {
     const state = new MemoryState();
     const warnings = logger();
+    const notices: string[] = [];
     await seedPersistent(state, [
       WS_SLOT,
       {
@@ -477,12 +561,33 @@ describe('McpCallerTokenRegistry', () => {
         workspaceRoot: '/ws',
       },
     ]);
-    const registry = new McpCallerTokenRegistry({ state, logger: warnings });
-    registry.authorize({ workspaceRoot: '/ws' });
-    registry.authorize({ workspaceRoot: '/ws' });
-    expect(warnings.warnings).toHaveLength(2);
-    expect(warnings.warnings.join('\n')).toContain('/ws/.mcp.json');
-    expect(warnings.warnings.join('\n')).toContain('/ws/.cursor/mcp.json');
+    const registry = new McpCallerTokenRegistry({
+      state,
+      logger: warnings,
+      notice: {
+        showInformationMessage(message: string): Promise<string | undefined> {
+          notices.push(message);
+          return Promise.resolve(undefined);
+        },
+      },
+    });
+    for (const url of [
+      {},
+      { workspaceRoot: '/ws' },
+      { agentId: 'lane-a' },
+      { sessionId: 'tab-1' },
+    ]) {
+      expect(registry.authorize(url)).toEqual({
+        ok: false,
+        failure: {
+          httpStatus: 401,
+          jsonRpcCode: MCP_AUTH_REQUIRED_CODE,
+          message: MCP_AUTH_REQUIRED_MESSAGE,
+        },
+      });
+    }
+    expect(warnings.warnings).toEqual([]);
+    expect(notices).toEqual([]);
   });
 
   it('fails closed on a downgrade write failure and after a restart', async () => {

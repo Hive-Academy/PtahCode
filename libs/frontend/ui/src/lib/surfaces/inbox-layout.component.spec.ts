@@ -1,5 +1,7 @@
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { InboxLayoutComponent } from './inbox-layout.component';
 
 @Component({
@@ -40,6 +42,16 @@ class TogglingHost {
 }
 
 describe('InboxLayoutComponent', () => {
+  it('keeps its single-pane media styles aligned with the core compact breakpoint', () => {
+    const breakpointSource = readFileSync(join(__dirname, '../../../../core/src/lib/layout/layout-breakpoints.ts'), 'utf8');
+    const source = readFileSync(join(__dirname, 'inbox-layout.component.ts'), 'utf8');
+    const compactQuery = breakpointSource.match(/compact:\s*'([^']+)'/)?.[1];
+    expect(compactQuery).toBeDefined();
+    expect(source).toContain(`@media ${compactQuery} {`);
+    expect(source).toContain('section.hidden { display: none !important; }');
+    expect(source).toContain('section:not(.hidden) { flex: 1 1 0% !important; width: auto !important; }');
+  });
+
   it('projects each slot into its labelled glass pane', async () => {
     await TestBed.configureTestingModule({ imports: [StaticHost] }).compileComponents();
     const f = TestBed.createComponent(StaticHost);
@@ -49,6 +61,7 @@ describe('InboxLayoutComponent', () => {
     expect(host.className).toContain('flex min-h-0 min-w-0 flex-1');
     const row = host.firstElementChild as HTMLElement;
     expect(row.className).toContain('flex min-h-0 min-w-0 flex-1 gap-4');
+    expect(row.classList.contains('compact:gap-3')).toBe(true);
     const leading = host.querySelector('[data-testid="inbox-layout-leading"]') as HTMLElement;
     const list = host.querySelector('[data-testid="inbox-layout-list"]') as HTMLElement;
     const detail = host.querySelector('[data-testid="inbox-layout-detail"]') as HTMLElement;
@@ -63,6 +76,7 @@ describe('InboxLayoutComponent', () => {
       expect(pane.className).toContain('surface-1');
       expect(pane.className).toContain('rounded-2xl');
       expect(pane.className).toContain('overflow-y-auto');
+      expect(pane.classList.contains('compact:p-3')).toBe(true);
     }
   });
 

@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  DestroyRef,
   Injector,
   afterNextRender,
   computed,
@@ -11,637 +12,497 @@ import {
   output,
   signal,
 } from '@angular/core';
+import { CommandCopyRowComponent } from './command-copy-row.component';
 import { RouterLink } from '@angular/router';
-import { NgTemplateOutlet } from '@angular/common';
 import {
-  CLAUDE_CODE_SETUP_DOCS_URL,
-  CLAUDE_CODE_SIGN_IN_COMMAND,
-  CODEX_SETUP_DOCS_URL,
+  CliSetupService,
+  CodexSignInService,
   codexTerminalLoginCommand,
   onboardingReadyTarget,
 } from '@ptah-extension/core';
+import { CodexSignInBlockComponent } from '@ptah-extension/chat';
 import {
+  CliSetupActionComponent,
   CliSetupGuideComponent,
-  CodexSignInBlockComponent,
-} from '@ptah-extension/chat';
+  type CliSetupGuidePhase,
+  CliInstallStateStore,
+} from '@ptah-extension/chat/settings-embed';
+import { isCliSetupPlatform } from '@ptah-extension/shared';
+import { ProviderMarkComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import {
+  Check,
   ChevronDown,
-  CircleAlert,
   CircleCheck,
-  CircleMinus,
-  Clock,
-  Download,
-  ExternalLink,
-  Info,
-  ListChecks,
+  CircleDashed,
   Loader,
   LogIn,
+  TriangleAlert,
   LucideAngularModule,
-  Package,
-  PackageCheck,
-  PackageX,
-  RefreshCw,
-  Tag,
-  User,
-  UserCheck,
-  UserX,
-  type LucideIconData,
 } from 'lucide-angular';
-import { CommandCopyRowComponent } from './command-copy-row.component';
-import { ConnectionOptionHeadingComponent } from './connection-option-heading.component';
 import type { ConnectionOption, ConnectionRole } from './connection-options';
-import { InstallGuideModalComponent } from './install-guide-modal.component';
-import type {
-  ProviderReadinessView,
-  ProviderReadinessState,
-} from './provider-readiness.derive';
-import { PtahButtonDirective } from '@ptah-extension/ui';
-import { isCliSetupPlatform } from '@ptah-extension/shared';
-
-const CHIP: Record<
-  ProviderReadinessState,
-  { label: string; icon: LucideIconData; tone: string }
-> = {
-  checking: { label: 'Checking', icon: Loader, tone: 'text-state-run' },
-  slow: { label: 'Taking longer', icon: Clock, tone: 'text-state-run' },
-  ready: { label: 'Ready', icon: CircleCheck, tone: 'text-state-done' },
-  unverified: { label: 'Not verified', icon: LogIn, tone: 'text-state-need' },
-  missing: { label: 'Not installed', icon: Download, tone: 'text-state-need' },
-  'signed-out': {
-    label: 'Not signed in',
-    icon: LogIn,
-    tone: 'text-state-need',
-  },
-  stale: { label: 'Sign in again', icon: LogIn, tone: 'text-state-need' },
-  error: {
-    label: 'Could not check',
-    icon: CircleAlert,
-    tone: 'text-state-err',
-  },
-};
-
-/** One at-a-glance fact on the compact card. */
-export interface PanelFact {
-  readonly id: 'installed' | 'version' | 'signed-in';
-  readonly icon: LucideIconData;
-  readonly label: string;
-  /** True when the fact is good news; it is drawn in the "done" colour. */
-  readonly ok: boolean;
-}
+import type { ProviderReadinessView } from './provider-readiness.derive';
 
 let nextPanelId = 0;
-
-/**
- * The compact card's facts. None while the check runs: the status chip
- * already says "Checking", and a guess here would be wrong.
- */
-export function panelFacts(view: ProviderReadinessView): readonly PanelFact[] {
-  if (view.state === 'checking' || view.state === 'slow') return [];
-  const facts: PanelFact[] = [];
-  if (view.state === 'missing') {
-    facts.push({
-      id: 'installed',
-      icon: PackageX,
-      label: 'Not installed',
-      ok: false,
-    });
-    return facts;
-  }
-  // A failed binary check may still carry a path from an older read; that is
-  // not evidence the provider is installed now.
-  const installed =
-    view.failedFact !== 'binary' &&
-    (view.path !== null || view.source !== null);
-  facts.push({
-    id: 'installed',
-    icon: installed ? PackageCheck : Package,
-    label: installed
-      ? view.source === 'bundled'
-        ? 'Bundled'
-        : 'Installed'
-      : 'Install unknown',
-    ok: installed,
-  });
-  if (view.version) {
-    facts.push({ id: 'version', icon: Tag, label: view.version, ok: false });
-  }
-  if (view.authenticationCheckedOnOpen) {
-    facts.push({
-      id: 'signed-in',
-      icon: User,
-      label: 'Sign-in not verified',
-      ok: false,
-    });
-  } else if (view.state === 'ready') {
-    facts.push({
-      id: 'signed-in',
-      icon: UserCheck,
-      label: 'Signed in',
-      ok: true,
-    });
-  } else if (view.state === 'signed-out' || view.state === 'stale') {
-    facts.push({
-      id: 'signed-in',
-      icon: UserX,
-      label: 'Not signed in',
-      ok: false,
-    });
-  } else {
-    facts.push({
-      id: 'signed-in',
-      icon: User,
-      label: 'Sign-in unknown',
-      ok: false,
-    });
-  }
-  return facts;
-}
-
 @Component({
   selector: 'ptah-provider-panel',
   standalone: true,
   imports: [
-    RouterLink,
-    NgTemplateOutlet,
-    LucideAngularModule,
     CommandCopyRowComponent,
+    RouterLink,
+    LucideAngularModule,
+    ProviderMarkComponent,
+    PtahButtonDirective,
+    CliSetupActionComponent,
     CliSetupGuideComponent,
     CodexSignInBlockComponent,
-    ConnectionOptionHeadingComponent,
-    InstallGuideModalComponent,
-    PtahButtonDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block' },
+  host: { class: 'block min-w-0' },
+  styles: [
+    `
+      :host {
+        container: provider-panel / inline-size;
+      }
+      .panel-name {
+        flex: 1 1 10rem;
+      }
+      .panel-state {
+        flex: none;
+      }
+      /* Under the name, before the widest state, action and Details stop fitting beside it. */
+      @container provider-panel (max-width: 36rem) {
+        .panel-name {
+          flex-basis: calc(100% - 3.5rem);
+        }
+      }
+      /* The state takes a line that only Details fits on, so Details stays beside an action. */
+      @container provider-panel (max-width: 23.5rem) {
+        .panel-state {
+          flex: 1 0 calc(100% - 3.75rem);
+        }
+      }
+      .secondary-action {
+        --ptah-btn-primary-bg: var(--ptah-btn-secondary-bg);
+        --ptah-btn-primary-bg-hover: var(--ptah-btn-secondary-bg-hover);
+        --ptah-btn-primary-bg-active: var(--ptah-btn-secondary-bg-active);
+        --ptah-btn-primary-fg: var(--ptah-btn-secondary-fg);
+      }
+    `,
+  ],
   template: `
     <section
-      [class]="
-        embedded()
-          ? ''
-          : role() === 'main'
-            ? 'rounded-[22px] border p-4 border-primary bg-base-200'
-            : 'rounded-[22px] border p-4 border-base-300 bg-base-100'
-      "
       [attr.data-testid]="option().panelTestId"
       [attr.data-state]="view().state"
       [attr.data-expanded]="expanded()"
-      [attr.aria-busy]="view().state === 'checking' || view().state === 'slow'"
+      [attr.aria-busy]="checking()"
+      (focusin)="onPanelFocusIn($event)"
     >
       <header
-        class="flex cursor-pointer flex-col gap-3"
+        class="flex flex-wrap items-center gap-2"
         data-testid="ready-panel-header"
-        (click)="toggle()"
       >
-        <div class="flex items-start gap-[var(--ptah-gap-controls)]">
-          <ptah-connection-option-heading
-            [option]="option()"
-            [connectionRole]="role()"
-            [headingLevel]="2"
-          />
-          <button
-            type="button"
-            class="grid size-8 flex-none place-items-center rounded-lg text-base-content-muted hover:bg-base-300 hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
-            [attr.aria-expanded]="expanded()"
-            [attr.aria-controls]="detailsId"
-            [attr.aria-label]="'Details for ' + name()"
-            data-testid="ready-panel-toggle"
+        <ptah-provider-mark
+          [providerId]="option().id"
+          fallback="Terminal"
+          data-testid="connection-option-mark"
+        />
+        <div class="panel-name min-w-0 [overflow-wrap:anywhere]">
+          <label
+            [attr.for]="'connect-radio-' + option().id"
+            class="cursor-pointer text-sm font-semibold leading-5"
+            data-testid="connection-option-name"
+            >{{ name() }}</label
           >
-            <lucide-angular
-              [img]="icons.chevron"
-              class="size-4 transition-transform motion-reduce:transition-none"
-              [class.rotate-180]="expanded()"
-              aria-hidden="true"
-            />
-          </button>
+          @if (role() === 'main') {
+            <span class="ml-1 inline-flex items-center gap-1 text-xs"
+              ><lucide-angular
+                [img]="checkIcon"
+                class="size-3"
+                aria-hidden="true"
+              />Main</span
+            >
+          }
+          <p class="text-xs leading-4 text-base-content-muted">
+            {{ option().description }}
+          </p>
         </div>
-        <div
-          class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]"
-          data-testid="ready-panel-status-row"
-        >
+        <span class="panel-state">
           <span
-            class="inline-flex items-center gap-1.5 rounded-full border border-base-300 px-2.5 py-0.5 text-xs font-medium"
-            [class]="
-              role() === 'information' && view().state !== 'ready'
-                ? 'text-base-content-muted border-dashed'
-                : chip().tone
-            "
-            data-glass-surface="tile"
+            class="inline-flex items-center gap-1 rounded-full border border-base-300 bg-[var(--glass-scrim-text)] px-2 text-xs leading-4"
+            [class.text-state-done]="chip() === 'Ready'"
+            [class.text-state-need]="needsCheck() || phase() === 'signed-out'"
+            [class.text-state-err]="failedInstall()"
             data-testid="ready-panel-status"
           >
             <lucide-angular
-              [img]="
-                role() === 'information' && view().state !== 'ready'
-                  ? view().state === 'error'
-                    ? icons.info
-                    : icons.minus
-                  : chip().icon
-              "
-              class="size-4"
+              [img]="chipIcon()"
+              class="size-3"
               aria-hidden="true"
-            />{{ chip().label }}
+            />{{ chip() }}
           </span>
-          @if (installVisible()) {
-            <button
-              ptahButton
-              [variant]="role() === 'information' ? 'ghost' : 'outline'"
-              type="button"
-              aria-haspopup="dialog"
-              data-testid="ready-install-open"
-              (click)="$event.stopPropagation(); installOpen.set(true)"
-            >
-              <lucide-angular
-                [img]="icons.install"
-                class="size-4"
-                aria-hidden="true"
-              />How to install
-            </button>
-          }
-          @if (!expanded() && facts().length > 0) {
-            <ul
-              class="contents"
-              [attr.aria-label]="'Summary of ' + name()"
-              data-testid="ready-panel-facts"
-            >
-              @for (fact of facts(); track fact.id) {
-                <li
-                  class="inline-flex min-w-0 items-center gap-1 text-xs"
-                  [class]="fact.ok ? 'text-state-done' : 'text-base-content-muted'"
-                  [attr.data-fact]="fact.id"
-                >
-                  <lucide-angular
-                    [img]="fact.icon"
-                    class="size-4 flex-none"
-                    aria-hidden="true"
-                  /><span class="truncate" [class.font-mono]="fact.id === 'version'">{{
-                    fact.label
-                  }}</span>
-                </li>
-              }
-            </ul>
-          }
-        </div>
-      </header>
-      @if (expanded()) {
-      <div [id]="detailsId" data-testid="ready-panel-details">
-      <dl
-        class="mt-4 grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm max-[480px]:grid-cols-1 max-[480px]:gap-y-1"
-      >
-        <dt class="text-base-content-muted">Installed</dt>
-        <dd class="min-w-0 [overflow-wrap:anywhere]">
-          @if (view().state === 'checking' || view().state === 'slow') {
-            <span
-              class="skeleton inline-block h-3.5 w-40"
-              aria-hidden="true"
-            ></span
-            ><span class="sr-only">Checking</span>
-          } @else if (view().state === 'missing') {
-            No <span class="font-mono">{{ commandName() }}</span> command was
-            found.
-          } @else if (view().path && view().source === 'bundled') {
-            <span class="font-mono">Ptah bundled copy: {{ view().path }}</span
-            ><br />Yes. Ptah's bundled copy is used.
-          } @else if (view().path) {
-            <span class="font-mono">{{ view().path }}</span>
-          } @else if (view().source === 'installed') {
-            Yes. <span class="font-mono">{{ commandName() }}</span> is on your
-            PATH.
-          } @else {
-            Unknown
-          }
-        </dd>
-        <dt class="text-base-content-muted">Version</dt>
-        <dd>
-          @if (view().state === 'checking' || view().state === 'slow') {
-            <span
-              class="skeleton inline-block h-3.5 w-16"
-              aria-hidden="true"
-            ></span>
-          } @else {
-            <span class="font-mono">{{
-              view().version ?? 'Not available'
-            }}</span>
-          }
-        </dd>
-        <dt class="text-base-content-muted">Signed in</dt>
-        <dd>{{ signedInText() }}</dd>
-      </dl>
-      @if (helpVisible()) {
-        @if (role() === 'information') {
-          <details class="mt-5 border-t border-base-300 pt-4">
-            <summary class="cursor-pointer text-sm">
-              Help with {{ name() }}
-            </summary>
-            <ng-container [ngTemplateOutlet]="help" />
-          </details>
-        } @else {
-          <ng-container [ngTemplateOutlet]="help" />
-        }
-      }
-      </div>
-      }
-      <ng-template #help>
-        @if (view().state === 'missing') {
-          <div
-            class="mt-5 border-t border-base-300 pt-4"
-            data-testid="ready-install-guide"
+        </span>
+        @if (codexRunning() && !watching()) {
+          <button
+            ptahButton
+            type="button"
+            variant="outline"
+            aria-label="Cancel signing in to Codex"
+            (click)="codex.cancel()"
           >
-            <h3 class="font-semibold">Install {{ name() }}</h3>
-            <ptah-cli-setup-guide
-              [platform]="setupPlatform()"
-              class="mt-2 block"
-              [providerId]="view().provider"
-              phase="missing"
-              (recheck)="recheck.emit()"
-            />
-          </div>
-        } @else if (view().provider === 'claude-cli') {
-          @switch (view().state) {
-            @case ('signed-out') {
-              <div
-                class="mt-5 border-t border-base-300 pt-4"
-                data-testid="ready-sign-in-block"
-              >
-                <h3 class="font-semibold">Sign in to Claude Code</h3>
-                <ptah-cli-setup-guide
-                  [platform]="setupPlatform()"
-                  class="mt-2 block"
-                  providerId="claude-cli"
-                  phase="signed-out"
-                  [signInCheck]="signInCheck()"
-                  (recheck)="recheck.emit()"
-                />
-                <p class="mt-3 text-sm text-base-content-muted">
-                  Prefer to do it yourself? Run this in a terminal and follow
-                  the browser prompts. Then press Re-check.
-                </p>
-                <ptah-command-copy-row
-                  class="mt-1"
-                  [command]="signInCommand"
-                  copyLabel="Copy sign-in command"
-                />
-                <p class="mt-4 text-sm text-base-content-muted">
-                  Prefer a separate Claude account for Ptah?
-                  <a
-                    class="link"
-                    [routerLink]="accountsLink.commands"
-                    [queryParams]="accountsLink.queryParams"
-                    data-testid="ready-named-account-link"
-                    >Add a named account in Providers</a
-                  >. The check above still reads your main Claude Code login.
-                </p>
-              </div>
-            }
-            @case ('error') {
-              <div
-                class="mt-5 border-t border-base-300 pt-4"
-                data-testid="ready-error-block"
-              >
-                <h3 class="font-semibold">Ptah could not read Claude Code</h3>
-                <p class="mt-1 text-sm text-base-content-muted">
-                  @if (view().errorCause === 'timeout') {
-                    The check timed out.
-                  }
-                  This is not the same as being signed out. Press Re-check. If
-                  it keeps failing, run
-                  <span class="font-mono">claude doctor</span>
-                  in a terminal.
-                </p>
-                <ng-container [ngTemplateOutlet]="recheckButton" />
-                <details class="mt-3 text-sm">
-                  <summary class="cursor-pointer">
-                    Install or sign in by hand
-                  </summary>
-                  <p class="mt-2 text-base-content-muted">
-                    Install guide and sign-in steps are in the official docs.
-                  </p>
-                  <a
-                    ptahButton
-                    variant="ghost"
-                    class="mt-1"
-                    [href]="docsUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="ready-docs-link"
-                  >
-                    Open the official install guide
-                    <lucide-angular
-                      [img]="icons.externalLink"
-                      class="size-4"
-                      aria-hidden="true"
-                    />
-                  </a>
-                </details>
-              </div>
-            }
-          }
-        } @else if (view().provider !== 'openai-codex') {
-          @if (view().state === 'signed-out') {
-            <div
-              class="mt-5 border-t border-base-300 pt-4"
-              data-testid="ready-sign-in-block"
-            >
-              <h3 class="font-semibold">Sign in to {{ name() }}</h3>
-              <ptah-cli-setup-guide
-                [platform]="setupPlatform()"
-                class="mt-2 block"
-                [providerId]="view().provider"
-                phase="signed-out"
-                [signInCheck]="signInCheck()"
-                (recheck)="recheck.emit()"
-              />
-              <p class="mt-3 text-sm text-base-content-muted">
-                Prefer to do it yourself? Run this once in a terminal and follow
-                the prompts. Then press Re-check.
-              </p>
-              <ptah-command-copy-row
-                class="mt-1"
-                [command]="commandName()"
-                [copyLabel]="'Copy ' + name() + ' sign-in command'"
-              />
-            </div>
-          } @else if (view().state === 'error') {
-            <div
-              class="mt-5 border-t border-base-300 pt-4"
-              data-testid="ready-error-block"
-            >
-              <h3 class="font-semibold">Ptah could not check {{ name() }}</h3>
-              <p class="text-sm text-base-content-muted">
-                This is not the same as being signed out. Press Re-check.
-              </p>
-              <ng-container [ngTemplateOutlet]="recheckButton" />
-            </div>
-          }
-        } @else {
-          @if (showCodexSignIn()) {
-            <div
-              class="mt-5 border-t border-base-300 pt-4"
-              data-testid="ready-sign-in-block"
-            >
-              <h3 class="font-semibold">
-                {{
-                  view().state === 'stale'
-                    ? 'Sign in to Codex again'
-                    : 'Sign in to Codex'
-                }}
-              </h3>
-              <ptah-codex-sign-in-block
-                layout="panel"
-                [connectionRole]="role() === 'main' ? 'chosen' : 'information'"
-                [terminalCommand]="terminalCommand()"
-                [bundledNote]="view().source === 'bundled'"
-                [executablePath]="view().path"
-              />
-              <ptah-cli-setup-guide
-                [platform]="setupPlatform()"
-                class="mt-3 block"
-                providerId="openai-codex"
-                phase="signed-out"
-                [signInCheck]="signInCheck()"
-                (recheck)="recheck.emit()"
-              />
-            </div>
-          } @else if (view().state === 'error') {
-            <div
-              class="mt-5 border-t border-base-300 pt-4"
-              data-testid="ready-error-block"
-            >
-              <h3 class="font-semibold">
-                {{
-                  view().errorCause === 'home'
-                    ? 'Ptah could not read the Codex home folder'
-                    : 'Ptah could not check Codex'
-                }}
-              </h3>
-              <p class="text-sm text-base-content-muted">
-                This is not the same as being signed out. Press Re-check.
-              </p>
-              <ng-container [ngTemplateOutlet]="recheckButton" />
-              <a
-                class="link text-sm"
-                [href]="codexDocsUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-                >Open the official Codex guide</a
-              >
-            </div>
-          }
-        }
-      </ng-template>
-      <ng-template #recheckButton>
-        <div class="mt-3">
+            Cancel
+          </button>
+        } @else if (phase(); as actionPhase) {
+          <ptah-cli-setup-action
+            [manualLabel]="manualLabel()"
+            class="contents [&>p]:order-1 [&>p]:basis-full [&>progress]:order-2 [&>[role=log]]:order-3 [&>button[aria-controls]]:order-2"
+            [class.secondary-action]="!primary()"
+            [providerId]="option().id"
+            [phase]="actionPhase"
+            [primary]="primary()"
+            [platform]="setupPlatform()"
+            [signInCheck]="signInCheck()"
+            [checking]="rechecking()"
+            (inAppSignIn)="codex.start()"
+            (recheck)="recheck.emit()"
+            (manualRecheck)="recheck.emit()"
+            (refused)="onActionRefused()"
+          />
+        } @else if (needsCheck()) {
           <button
             ptahButton
             variant="outline"
             type="button"
             data-testid="ready-error-recheck"
-            [attr.aria-label]="(rechecking() ? 'Checking ' : 'Re-check ') + name()"
-            [attr.aria-disabled]="rechecking() ? 'true' : null"
+            [attr.aria-label]="'Check ' + name() + ' again'"
+            [attr.aria-disabled]="rechecking()"
             (click)="onRecheckProvider()"
           >
-            <lucide-angular
-              [img]="icons.refresh"
-              class="size-4"
-              aria-hidden="true"
-            />{{ rechecking() ? 'Checking...' : 'Re-check' }}
+            {{ rechecking() ? 'Checking...' : 'Check again' }}
           </button>
+        }
+        <button
+          ptahButton
+          variant="ghost"
+          type="button"
+          [attr.aria-expanded]="expanded()"
+          [attr.aria-controls]="detailsId"
+          [attr.aria-label]="'Details for ' + name()"
+          title="Details"
+          data-testid="ready-panel-toggle"
+          (click)="expanded.set(!expanded())"
+        >
+          <lucide-angular
+            [img]="chevron"
+            class="size-4"
+            [class.rotate-180]="expanded()"
+            aria-hidden="true"
+          />
+        </button>
+      </header>
+      @if (
+        option().id === 'openai-codex' &&
+        view().state !== 'ready' &&
+        !watching() &&
+        (codex.state() || codex.pendingSwitch() || codex.signInIssue())
+      ) {
+        <ptah-codex-sign-in-block
+          layout="compact"
+          [connectionRole]="role() === 'main' ? 'chosen' : 'information'"
+          [terminalCommand]="terminalCommand()"
+          [bundledNote]="view().source === 'bundled'"
+          [executablePath]="view().path"
+        />
+      }
+      @if (codexRunning() && !watching()) {
+        <div class="mt-2 text-sm">
+          <button
+            type="button"
+            class="link inline-flex min-h-6 items-center"
+            [disabled]="openingTerminal()"
+            (click)="openCodexTerminal()"
+          >
+            Use a terminal instead
+          </button>
+          @if (terminalFailed()) {
+            <p role="status">
+              Could not open the terminal. Run the command yourself.
+            </p>
+          }
+          @if (terminalCommand(); as command) {
+            <ptah-command-copy-row
+              [command]="command"
+              copyLabel="Copy Codex sign-in command"
+            />
+          }
+          @if (view().source === 'bundled') {
+            <p>
+              Ptah's bundled copy is used. A plain codex login command needs
+              Codex installed.
+            </p>
+          }
         </div>
-      </ng-template>
-      @if (installVisible()) {
-        <ptah-install-guide-modal
-          [option]="option()"
-          [open]="installOpen()"
-          (closed)="installOpen.set(false)"
-          (recheck)="onInstallRecheck()"
+      }
+      @if (expanded()) {
+        <div [id]="detailsId" data-testid="ready-panel-details">
+          <dl
+            class="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm leading-5"
+          >
+            <dt>Installed</dt>
+            <dd class="break-all">
+              {{
+                checking()
+                  ? 'Checking'
+                  : unknownFacts()
+                    ? 'Not known'
+                    : view().state === 'missing'
+                      ? 'No'
+                      : view().path || (view().source ? 'Yes' : 'Not known')
+              }}
+            </dd>
+            <dt>Version</dt>
+            <dd class="font-mono">
+              {{
+                checking()
+                  ? 'Checking'
+                  : unknownFacts()
+                    ? 'Not known'
+                    : view().version || 'None'
+              }}{{
+                !unknownFacts() && view().source === 'bundled'
+                  ? ' (Ptah bundled copy)'
+                  : ''
+              }}
+            </dd>
+            <dt>Signed in</dt>
+            <dd>{{ signedInText() }}</dd>
+          </dl>
+          @if (
+            view().state === 'stale' &&
+            option().id === 'openai-codex' &&
+            !codexRunning() &&
+            !codex.state()
+          ) {
+            <button
+              ptahButton
+              variant="outline"
+              type="button"
+              (click)="codex.start()"
+            >
+              Sign in to Codex again
+            </button>
+          }
+          @if (view().state === 'signed-out' && option().id === 'claude-cli') {
+            <p class="mt-2 text-sm">
+              Sign in to Claude Code in your terminal to use your ambient
+              account.
+            </p>
+          }
+          <div class="mt-2 flex flex-wrap gap-3 text-xs">
+            @if (!failedInstall()) {
+              <button
+                type="button"
+                class="link inline-flex min-h-6 items-center"
+                [attr.aria-expanded]="manual()"
+                [attr.aria-controls]="manualId"
+                (click)="toggleManual.emit()"
+              >
+                Do it myself
+              </button>
+            }
+            @if (!needsCheck() && !watching()) {
+              <button
+                type="button"
+                class="link inline-flex min-h-6 items-center"
+                [attr.aria-disabled]="rechecking()"
+                (click)="onRecheckProvider()"
+              >
+                {{ rechecking() ? 'Checking...' : 'Check again' }}
+              </button>
+            }
+            @if (view().provider === 'claude-cli') {
+              <a
+                class="link inline-flex min-h-6 items-center"
+                [routerLink]="accountsLink.commands"
+                [queryParams]="accountsLink.queryParams"
+                data-testid="ready-named-account-link"
+                >Add a named account</a
+              >
+            }
+          </div>
+        </div>
+      }
+      @if (failedInstall()) {
+        <button
+          type="button"
+          class="link inline-flex min-h-6 items-center text-xs"
+          [attr.aria-expanded]="manual()"
+          [attr.aria-controls]="manualId"
+          (click)="toggleManual.emit()"
+        >
+          Do it myself
+        </button>
+      }
+      @if (manual() && (expanded() || failedInstall())) {
+        <ptah-cli-setup-guide
+          class="mt-2 block"
+          [id]="manualId"
+          mode="manual"
+          [headingLevel]="2"
+          [besideAction]="phase() === 'missing' && !codexRunning()"
+          [phase]="phase() ?? 'ready'"
+          [providerId]="option().id"
+          [platform]="setupPlatform()"
         />
       }
     </section>
   `,
 })
 export class ProviderPanelComponent {
-  readonly option = input.required<ConnectionOption>();
-  readonly view = input.required<ProviderReadinessView>();
-  readonly role = input.required<ConnectionRole>();
-  readonly platform = input.required<string>();
-  /**
-   * The card sits inside another card (the main-connection radio card), which
-   * draws the border, the background and the padding.
-   */
-  readonly embedded = input(false);
-  /**
-   * Re-reads this provider and resolves true once it is signed in; the CLI
-   * setup guide polls it after "Sign in" opens a terminal.
-   */
-  readonly signInCheck = input<(() => Promise<boolean>) | undefined>(undefined);
-  /**
-   * Re-check was pressed inside the install dialog, or the setup guide
-   * finished an install or saw the sign-in complete.
-   */
-  readonly recheck = output<void>();
-  /** A Re-check is running; the card's own Re-check button shows it is busy. */
-  readonly rechecking = input(false);
-  /** The card's own Re-check (in its "could not check" block) was pressed. */
-  readonly recheckProvider = output<void>();
-  protected readonly icons = {
-    refresh: RefreshCw,
-    externalLink: ExternalLink,
-    info: Info,
-    minus: CircleMinus,
-    install: ListChecks,
-    chevron: ChevronDown,
-  } as const;
-  /** Id of the details region the toggle button controls. */
-  protected readonly detailsId = `ready-panel-details-${++nextPanelId}`;
-  /**
-   * The user's own choice, with the automatic state it was made under. It
-   * stops applying once that automatic state changes, so a main card the user
-   * closed while it was ready opens again when it later needs a sign-in.
-   */
-  private readonly userChoice = signal<{
-    readonly open: boolean;
-    readonly auto: boolean;
-  } | null>(null);
-  /**
-   * The card opens by itself only when its help asks the user to act: on the
-   * main connection, or (before a main connection is chosen) on a provider
-   * that is installed but cannot be used. A missing provider stays compact
-   * there, because its header already offers "How to install".
-   */
-  private readonly opensByItself = computed(() => {
-    if (!this.helpVisible()) return false;
-    const role = this.role();
-    if (role === 'main') return true;
-    return role === 'neutral' && this.view().state !== 'missing';
-  });
-  /** The details below the header are shown. */
-  protected readonly expanded = computed(() => {
-    const auto = this.opensByItself();
-    const choice = this.userChoice();
-    return choice !== null && choice.auto === auto ? choice.open : auto;
-  });
-  /** Installed, version and sign-in at a glance, for the compact card. */
-  protected readonly facts = computed(() => panelFacts(this.view()));
-  protected toggle(): void {
-    this.userChoice.set({
-      open: !this.expanded(),
-      auto: this.opensByItself(),
-    });
+  public readonly option = input.required<ConnectionOption>();
+  public readonly view = input.required<ProviderReadinessView>();
+  public readonly role = input.required<ConnectionRole>();
+  public readonly platform = input.required<string>();
+  public readonly primary = input(false);
+  public readonly signInCheck = input<(() => Promise<boolean>) | undefined>();
+  public readonly manual = input(false);
+  public readonly toggleManual = output<void>();
+  public readonly recheck = output<void>();
+  public readonly rechecking = input(false);
+  public readonly recheckProvider = output<void>();
+  public readonly settledFocus = output<void>();
+  protected readonly codex = inject(CodexSignInService);
+  private readonly setup = inject(CliSetupService);
+  private readonly stops = inject(CliInstallStateStore);
+  private readonly destroyRef = inject(DestroyRef);
+  protected readonly openingTerminal = signal(false);
+  protected readonly terminalFailed = signal(false);
+  protected async openCodexTerminal(): Promise<void> {
+    if (this.openingTerminal()) return;
+    this.openingTerminal.set(true);
+    this.terminalFailed.set(false);
+    try {
+      const result = await this.setup.openSignIn('openai-codex');
+      if (this.destroyRef.destroyed) return;
+      if (!result.ok) {
+        this.terminalFailed.set(true);
+        return;
+      }
+      const check = this.signInCheck();
+      if (check) this.setup.watchSignIn('openai-codex', check);
+      await this.codex.cancel();
+    } finally {
+      this.openingTerminal.set(false);
+    }
   }
-  protected readonly chip = computed(() => CHIP[this.view().state]);
-  /** The host OS for the setup guide; undefined lets the guide read it itself. */
-  protected readonly setupPlatform = computed(() => {
-    const platform = this.platform();
-    return isCliSetupPlatform(platform) ? platform : undefined;
+  protected readonly expanded = signal(false);
+  protected readonly detailsId = 'ready-panel-details-' + ++nextPanelId;
+  protected readonly manualId = this.detailsId + '-manual';
+  protected readonly chevron = ChevronDown;
+  protected readonly checkIcon = Check;
+  protected readonly codexRunning = computed(
+    () =>
+      this.option().id === 'openai-codex' &&
+      ['starting', 'running', 'awaiting-user'].includes(
+        this.codex.state()?.status ?? '',
+      ),
+  );
+  protected readonly chipIcon = computed(() => {
+    switch (this.chip()) {
+      case 'Ready':
+        return CircleCheck;
+      case 'Not installed':
+        return CircleDashed;
+      case 'Needs sign-in':
+        return LogIn;
+      case 'Checking':
+      case 'Waiting for sign-in':
+      case 'Installing':
+      case 'Stopping':
+        return Loader;
+      default:
+        return TriangleAlert;
+    }
   });
   protected readonly name = computed(() => this.option().name);
-  protected readonly commandName = computed(() => this.option().commandName);
-  /** The install dialog is open. */
-  protected readonly installOpen = signal(false);
-  /** The provider is not installed, so "How to install" is offered. */
-  protected readonly installVisible = computed(
-    () => this.view().state === 'missing' && this.view().source !== 'bundled',
+  protected readonly setupPlatform = computed(() => {
+    const os = this.platform();
+    return isCliSetupPlatform(os) ? os : undefined;
+  });
+  private readonly run = computed(() =>
+    this.setup.installState(this.option().id)(),
   );
-  protected readonly docsUrl = CLAUDE_CODE_SETUP_DOCS_URL;
-  protected readonly signInCommand = CLAUDE_CODE_SIGN_IN_COMMAND;
+  private readonly stop = computed(() => {
+    const run = this.run();
+    return run?.status === 'running' ? this.stops.stateOf(run.runId) : null;
+  });
+  private readonly uncertainStop = computed(() => {
+    const run = this.run();
+    if (!run) return false;
+    if (run.status === 'running') return this.stop() === 'unconfirmed';
+    if (run.errorCode !== 'kill-failed') return false;
+    const state = this.view().state;
+    if (
+      state === 'ready' ||
+      state === 'signed-out' ||
+      state === 'unverified'
+    ) {
+      return false;
+    }
+    return !this.stops.isKillFailedChecked(run.runId);
+  });
+  protected readonly watching = computed(
+    () => this.setup.signInWatch(this.option().id)() === 'watching',
+  );
+  protected readonly checking = computed(() =>
+    ['checking', 'slow'].includes(this.view().state),
+  );
+  protected readonly needsCheck = computed(() =>
+    ['error', 'stale', 'unverified'].includes(this.view().state),
+  );
+  protected readonly unknownFacts = computed(
+    () => this.needsCheck() || this.uncertainStop(),
+  );
+  /** The control that opens the commands is in Details until an install fails. */
+  protected readonly manualLabel = computed(() =>
+    this.failedInstall() || this.expanded()
+      ? 'Do it myself'
+      : 'Do it myself in Details',
+  );
+  protected readonly failedInstall = computed(
+    () =>
+      this.phase() === 'missing' &&
+      ['failed', 'timeout'].includes(this.run()?.status ?? ''),
+  );
+  protected readonly phase = computed<CliSetupGuidePhase | null>(() => {
+    if (
+      this.run()?.status === 'running' ||
+      (this.view().state === 'missing' && this.view().source !== 'bundled')
+    )
+      return 'missing';
+    if (this.view().state === 'signed-out' || this.watching())
+      return 'signed-out';
+    return null;
+  });
+  protected readonly chip = computed(() => {
+    const run = this.run();
+    if (this.phase() === 'missing') {
+      if (this.uncertainStop()) return 'May still be running';
+      if (this.stop() === 'stopping') return 'Stopping';
+      if (run?.status === 'running') return 'Installing';
+      if (this.failedInstall()) return 'Install failed';
+    }
+    if (this.watching() || this.codexRunning()) return 'Waiting for sign-in';
+    return {
+      checking: 'Checking',
+      slow: 'Checking',
+      missing: 'Not installed',
+      ready: 'Ready',
+      stale: 'Not verified',
+      unverified: 'Not verified',
+      'signed-out': 'Needs sign-in',
+      error: 'Could not check',
+    }[this.view().state];
+  });
   protected readonly accountsLink = {
     commands: [
       '/onboarding',
@@ -654,7 +515,6 @@ export class ProviderPanelComponent {
       'claude-accounts',
     ).queryParams,
   };
-  protected readonly codexDocsUrl = CODEX_SETUP_DOCS_URL;
   protected readonly terminalCommand = computed(() => {
     const view = this.view();
     return view.path && view.source
@@ -664,19 +524,6 @@ export class ProviderPanelComponent {
         )
       : null;
   });
-  protected readonly showCodexSignIn = computed(
-    () =>
-      (this.view().state === 'signed-out' || this.view().state === 'stale') &&
-      this.view().errorCause !== 'home' &&
-      this.view().errorCause !== 'unreadable',
-  );
-  protected readonly helpVisible = computed(
-    () =>
-      this.installVisible() ||
-      this.view().state === 'signed-out' ||
-      this.view().state === 'stale' ||
-      this.view().state === 'error',
-  );
   protected readonly signedInText = computed(() => {
     const v = this.view(),
       name = this.name();
@@ -708,14 +555,87 @@ export class ProviderPanelComponent {
     if (this.rechecking()) return;
     this.focusAfterRecheck = true;
     this.sawRechecking = false;
+    if (this.uncertainStop()) {
+      void this.refreshThenRecheck();
+      return;
+    }
     this.recheckProvider.emit();
+  }
+
+  private async refreshThenRecheck(): Promise<void> {
+    await this.setup.refreshState(this.option().id);
+    if (!this.destroyRef.destroyed) this.recheckProvider.emit();
   }
 
   /** The user pressed this card's Re-check and its outcome is not known yet. */
   private focusAfterRecheck = false;
   private sawRechecking = false;
+  private actionOwnedFocus = false;
+  private prevPhase: CliSetupGuidePhase | null = null;
+  private prevCodexRunning = false;
+  private prevChecking = false;
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
+
+  protected onPanelFocusIn(event: FocusEvent): void {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const inAction =
+      Boolean(target.closest('ptah-cli-setup-action')) &&
+      !target.closest('button[aria-controls]');
+    const inCodexCancel = Boolean(
+      target.closest('button[aria-label="Cancel signing in to Codex"]'),
+    );
+    this.actionOwnedFocus = inAction || inCodexCancel;
+  }
+
+  protected onActionRefused(): void {
+    if (!this.actionOwnedFocus) return;
+    this.actionOwnedFocus = false;
+    this.scheduleSettledFocus(false);
+  }
+
+  private readonly settleActionFocus = effect(() => {
+    const checking = this.checking();
+    const phase = this.phase();
+    const codexRunning = this.codexRunning();
+    if (checking) {
+      this.prevChecking = true;
+      return;
+    }
+    const settled =
+      (this.prevPhase !== null && phase === null) ||
+      (this.prevCodexRunning && !codexRunning && phase === null);
+    const checkEndedWithPhase = this.prevChecking && phase !== null;
+    this.prevChecking = false;
+    this.prevPhase = phase;
+    this.prevCodexRunning = codexRunning;
+    if ((!settled && !checkEndedWithPhase) || !this.actionOwnedFocus) return;
+    this.actionOwnedFocus = false;
+    this.scheduleSettledFocus(phase !== null);
+  });
+
+  private scheduleSettledFocus(preferActionButton: boolean): void {
+    afterNextRender(
+      () => {
+        const doc = this.host.nativeElement.ownerDocument;
+        const active = doc.activeElement;
+        if (active && active !== doc.body) return;
+        if (preferActionButton && this.phase() !== null) {
+          const actionButton =
+            this.host.nativeElement.querySelector<HTMLButtonElement>(
+              'ptah-cli-setup-action button:not([aria-controls])',
+            );
+          if (actionButton) {
+            actionButton.focus();
+            return;
+          }
+        }
+        this.settledFocus.emit();
+      },
+      { injector: this.injector },
+    );
+  }
 
   /**
    * The error block, and the Re-check button inside it, leave the DOM once the
@@ -747,9 +667,4 @@ export class ProviderPanelComponent {
       { injector: this.injector },
     );
   });
-  /** Close the dialog first, so focus returns to its opener, then re-read. */
-  protected onInstallRecheck(): void {
-    this.installOpen.set(false);
-    this.recheck.emit();
-  }
 }

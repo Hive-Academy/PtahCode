@@ -288,6 +288,8 @@ describe('AppsSessionService', () => {
       const routingId = service.routingId();
       expect(start.inboxClaimed).toBe(true);
       expect(start.params['tabId']).toBe(routingId);
+      expect(start.params['clientMessageId']).toEqual(expect.any(String));
+      expect(start.params['clientMessageId']).not.toBe(routingId);
       expect(start.params['name']).toBe(APPS_SESSION_NAME);
       expect(start.params['workspacePath']).toBe('/ws-a');
       expect(start.params['surfaceMode']).toBe(true);

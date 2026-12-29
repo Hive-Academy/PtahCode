@@ -64,6 +64,9 @@ const SYNC_COPY: Record<SyncAction, { done: string; failed: string }> = {
     StashPopoverComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '(keydown.escape)': 'onEscape($event)',
+  },
   template: `@if (gitStatus.isGitRepo()) {
     <!-- Two groups that wrap rather than clip (TASK_2026_576 V-1): the
          branch group shrinks first (its label truncates, V-2); once it is
@@ -289,6 +292,7 @@ export class GitDockHeaderComponent {
   protected readonly launchers = inject(EditorLauncherService);
   protected readonly review = inject(GitReviewService);
   protected readonly layout = inject(ElectronLayoutService);
+  private readonly openInButton = viewChild(OpenInButtonComponent);
   private readonly zone = inject(NgZone);
   protected readonly BranchIcon = GitBranch;
   protected readonly InfoIcon = Info;
@@ -382,6 +386,28 @@ export class GitDockHeaderComponent {
     const root = this.gitStatus.activeWorkspacePath();
     if (root) void this.launchers.openWorkspace(request.target, root);
   }
+  protected onEscape(event: Event): void {
+    if (event.defaultPrevented) return;
+    if (this.openInButton()?.dismissMenu(event)) return;
+    if (this.pickerOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closePicker();
+      return;
+    }
+    if (this.detailsOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeDetails();
+      return;
+    }
+    if (this.stashOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeStash();
+    }
+  }
+
   protected closePicker(): void {
     this.pickerOpen.set(false);
     this.branchTrigger()?.nativeElement.focus();

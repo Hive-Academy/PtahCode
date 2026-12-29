@@ -118,7 +118,7 @@ describe('RetentionRunBudget', () => {
   });
 
   it.each([1_000, 59_500])(
-    'uses a fixed governor ceiling independent of remaining budget at %i ms',
+    'caps governor deferral at remaining budget at %i ms',
     async (elapsed) => {
       const governor = {
         isClear: () => false,
@@ -129,12 +129,15 @@ describe('RetentionRunBudget', () => {
       expect(governor.whenClear).toHaveBeenCalledWith({
         signal: expect.any(AbortSignal),
         lane: GOVERNOR_LANE,
-        maxDeferMs: MEMORY_RETENTION_LIMITS.governorMaxDeferMs,
+        maxDeferMs: Math.min(
+          MEMORY_RETENTION_LIMITS.governorMaxDeferMs,
+          MEMORY_RETENTION_LIMITS.maxRunMs - elapsed,
+        ),
       });
     },
   );
 
-  it('allows one minimum batch then stops when a timeout leaves the governor busy', async () => {
+  it('paces successive minimum batches when a timeout leaves the governor busy', async () => {
     const governor = {
       isClear: () => false,
       whenClear: jest.fn(async () => 'timeout' as const),
@@ -148,20 +151,42 @@ describe('RetentionRunBudget', () => {
     expect(budget.batchSize('archive')).toBe(400);
     expect(budget.batchSize('delete')).toBe(200);
 
-    await expect(budget.waitForGovernor('queue')).resolves.toBe(
-      'governor-busy',
+    await expect(budget.waitForGovernor('queue')).resolves.toBeNull();
+    expect(governor.whenClear).toHaveBeenCalledTimes(2);
+    expect(governor.whenClear).toHaveBeenLastCalledWith(
+      expect.objectContaining({ maxDeferMs: 250 }),
     );
-    expect(governor.whenClear).toHaveBeenCalledTimes(1);
   });
 
-  it('stops without dispatch permission when a busy timeout cannot shrink the step', async () => {
+  it('backs off after slow work and clips the wait to the paced deadline', async () => {
+    const governor = {
+      isClear: () => false,
+      whenClear: jest.fn(async () => 'timeout' as const),
+    };
+    const { budget, clock } = makeBudget({ governor });
+    await budget.waitForGovernor('queue');
+    budget.observe('queue', 1_673);
+    await budget.waitForGovernor('queue');
+    expect(governor.whenClear).toHaveBeenLastCalledWith(
+      expect.objectContaining({ maxDeferMs: 1_673 }),
+    );
+    clock.value = 9_900;
+    await budget.waitForGovernor();
+    expect(governor.whenClear).toHaveBeenLastCalledWith(
+      expect.objectContaining({ maxDeferMs: 100 }),
+    );
+    clock.value = 10_000;
+    await expect(budget.waitForGovernor()).resolves.toBe('governor-busy');
+  });
+
+  it('admits independently bounded maintenance after a busy timeout', async () => {
     const governor = {
       isClear: () => false,
       whenClear: jest.fn(async () => 'timeout' as const),
     };
     const { budget } = makeBudget({ governor });
 
-    await expect(budget.waitForGovernor()).resolves.toBe('governor-busy');
+    await expect(budget.waitForGovernor()).resolves.toBeNull();
     expect(budget.batchSize('queue')).toBe(500);
   });
 

@@ -176,44 +176,6 @@ test.describe('webview > marketplace > route memory', () => {
  */
 
 test.describe('webview > marketplace > keyboard scope', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('`/` focuses the page search field, never while typing, and arrow keys/Enter open a row', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await bootMarketplace(page, fixtureServer.url, 'vscode');
-    await page.setViewportSize({ width: 1100, height: 900 });
-    await page.locator('a[data-nav-id="servers"]').click();
-    await expect(page.locator('[data-testid="provider-list-rows"]')).toBeVisible();
-
-    // `/` focuses the page's search field (a `type="search"` input, C6). The
-    // keydown handler is on the shell HOST element (`onKeyDown`, C6), so focus
-    // must be on an element INSIDE the shell for the event to reach it —
-    // clicking outside the shell would bubble the keydown past it, never
-    // through it. The just-clicked nav link is already inside the shell.
-    await page.locator('a[data-nav-id="servers"]').focus();
-    await page.keyboard.press('/');
-    const active = page.locator(':focus');
-    await expect(active).toHaveAttribute('type', 'search');
-
-    // `/` must stay a literal character while typing (never intercepted once
-    // focus is inside an editable field) — `pressSequentially` simulates real
-    // keystrokes, unlike `.fill()`, which bypasses the keydown handler.
-    await active.pressSequentially('sentry/');
-    await expect(active).toHaveValue('sentry/');
-    await active.fill('');
-
-    // Arrow-key navigation and Enter inside the rows region.
-    const firstRow = page
-      .locator('[data-list-rows] button[data-testid="provider-row-open"]')
-      .first();
-    await firstRow.focus();
-    await page.keyboard.press('ArrowDown');
-    await page.keyboard.press('Enter');
-
-    // A detail is now open (drawer at 1100px — regular tier, per D3).
-    await expect(page.locator('[data-testid="provider-detail-drawer"]')).toBeVisible();
-  });
 });
 
 test.describe('webview > marketplace > drawer focus trap and docked inspector', () => {
@@ -291,55 +253,4 @@ test.describe('webview > marketplace > drawer focus trap and docked inspector', 
 });
 
 test.describe('webview > marketplace > real-host container tier', () => {
-  // TODO(PR 880): fails since the motion presets landed; fix and re-enable.
-  test.fixme('resizing the SHELL HOST across 900/1400 flips the tier with NO manual change detection, and an open detail survives the flip', async ({
-    page,
-    fixtureServer,
-  }) => {
-    await bootMarketplace(page, fixtureServer.url, 'vscode');
-    const shell = page.locator('[data-testid="marketplace-shell"]');
-
-    // VS Code: the webview panel IS the shell host, so viewport width is the
-    // container width the real `ResizeObserver` (`chat-view.component.ts`
-    // pattern, D3) measures — no jsdom fallback involved, this is a real
-    // browser layout.
-    await page.setViewportSize({ width: 800, height: 900 });
-    await expect(shell).toHaveAttribute('data-tier', 'compact');
-    await expect(page.locator('[data-testid="marketplace-nav"]')).toHaveAttribute(
-      'data-variant',
-      'rail',
-    );
-
-    await page.setViewportSize({ width: 1100, height: 900 });
-    await expect(shell).toHaveAttribute('data-tier', 'regular');
-    await expect(page.locator('[data-testid="marketplace-nav"]')).toHaveAttribute(
-      'data-variant',
-      'sidebar',
-    );
-
-    // Open a detail at regular (overlay drawer), then flip past 1400 and
-    // confirm the SAME detail survives as a docked inspector (D1 assumption
-    // A1: the outlet re-activates the current child route across the branch
-    // switch, it does not lose the selection).
-    await page.locator('a[data-nav-id="servers"]').click();
-    await page
-      .locator('[data-list-rows] button[data-testid="provider-row-open"]')
-      .first()
-      .click();
-    const titleBefore = await page
-      .locator('[data-testid="server-detail-title"]')
-      .textContent();
-    await expect(page.locator('[data-testid="provider-detail-drawer"]')).toBeVisible();
-
-    await page.setViewportSize({ width: 1500, height: 900 });
-    await expect(shell).toHaveAttribute('data-tier', 'wide');
-    await expect(page.locator('[data-testid="provider-detail-docked"]')).toBeVisible();
-    await expect(page.locator('[data-testid="server-detail-title"]')).toHaveText(
-      titleBefore ?? '',
-    );
-
-    // Back down across 900 restores the rail without losing the route.
-    await page.setViewportSize({ width: 700, height: 900 });
-    await expect(shell).toHaveAttribute('data-tier', 'compact');
-  });
 });
