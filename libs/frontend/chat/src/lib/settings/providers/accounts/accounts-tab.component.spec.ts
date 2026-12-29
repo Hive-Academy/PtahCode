@@ -1,3 +1,4 @@
+import { VSCodeService } from '@ptah-extension/core';
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -30,31 +31,62 @@ function dropFocusToBody(): void {
 }
 
 /** Raw spacing utilities. The tab's layout uses tokens instead (pattern-spec 0.2). */
-const RAW_SPACING = /(?:^|\s)(?:gap(?:-[xy])?|p[xytblr]?|m[xytblr]?|space-[xy])-\d/;
+const RAW_SPACING =
+  /(?:^|\s)(?:gap(?:-[xy])?|p[xytblr]?|m[xytblr]?|space-[xy])-\d/;
 
-type StatusReadOutcome = Awaited<ReturnType<ProviderAccountsStateService['refreshAccountStatus']>>;
+type StatusReadOutcome = Awaited<
+  ReturnType<ProviderAccountsStateService['refreshAccountStatus']>
+>;
 
-const account = (profileId: string, label: string, state: ProviderAccountState = 'signed-in'): ProviderAccountSummary => ({
-  profileId, label, provider: 'claude', state, owner: 'unknown', revision: 1, activeRunCount: 0,
+const account = (
+  profileId: string,
+  label: string,
+  state: ProviderAccountState = 'signed-in',
+): ProviderAccountSummary => ({
+  profileId,
+  label,
+  provider: 'claude',
+  state,
+  owner: 'unknown',
+  revision: 1,
+  activeRunCount: 0,
 });
 const snapshot = (
   accounts: readonly ProviderAccountSummary[],
   main: ProviderAccountSelection = { kind: 'omitted' },
   lane: ProviderAccountSelection = { kind: 'omitted' },
 ): ProviderAccountsSnapshot => ({
-  provider: 'claude', workspaceRoot: 'workspace', revision: 3, accounts,
-  selections: { main: { scope: 'main', selection: main, revision: 1 }, lane: { scope: 'lane', selection: lane, revision: 1 } },
+  provider: 'claude',
+  workspaceRoot: 'workspace',
+  revision: 3,
+  accounts,
+  selections: {
+    main: { scope: 'main', selection: main, revision: 1 },
+    lane: { scope: 'lane', selection: lane, revision: 1 },
+  },
 });
-const ready = (snap: ProviderAccountsSnapshot | null): ProviderAccountsView => ({ status: 'ready', snapshot: snap, stale: false, error: null });
+const ready = (
+  snap: ProviderAccountsSnapshot | null,
+): ProviderAccountsView => ({
+  status: 'ready',
+  snapshot: snap,
+  stale: false,
+  error: null,
+});
 
 const WORK = account('p-work-0001', 'Work');
 const TEAM = account('p-team-0002', 'Team plan', 'not-signed-in');
 const CONNECTED: ClaudeAmbientStatusView = {
-  status: 'ready', result: { state: 'connected', checkedAt: '2026-10-26T10:00:00.000Z' }, localFailure: false,
+  status: 'ready',
+  result: { state: 'connected', checkedAt: '2026-10-26T10:00:00.000Z' },
+  localFailure: false,
   transportTimeout: false,
 };
 
-interface Deferred<T> { readonly promise: Promise<T>; resolve(value: T): void }
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  resolve(value: T): void;
+}
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((r) => (resolve = r));
@@ -96,8 +128,14 @@ class FakeAmbient {
 describe('AccountsTabComponent', () => {
   beforeAll(() => {
     // jsdom has no modal dialog API; the detail's remove dialog (ptah-native-modal) calls it.
-    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
-    HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false; };
+    HTMLDialogElement.prototype.showModal ??= function (
+      this: HTMLDialogElement,
+    ) {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+      this.open = false;
+    };
   });
 
   let fixture: ComponentFixture<AccountsTabComponent>;
@@ -141,17 +179,28 @@ describe('AccountsTabComponent', () => {
   });
 
   const root = () => fixture.nativeElement as HTMLElement;
-  const accountsHeading = () => byTestId('accounts-tab-header')?.querySelector<HTMLElement>('h3') ?? null;
-  const byTestId = (id: string) => root().querySelector<HTMLElement>(`[data-testid="${id}"]`);
-  const all = (id: string) => Array.from(root().querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
+  const accountsHeading = () =>
+    byTestId('accounts-tab-header')?.querySelector<HTMLElement>('h3') ?? null;
+  const byTestId = (id: string) =>
+    root().querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const all = (id: string) =>
+    Array.from(root().querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
   const rowOf = (label: string) =>
-    all('accounts-tab-row').find((row) => row.querySelector('[data-testid="accounts-tab-row-name"]')?.textContent?.trim() === label);
-  const detail = () => fixture.debugElement.query(By.directive(AccountDetailViewComponent))?.componentInstance as
-    AccountDetailViewComponent | undefined;
-  const addForm = () => fixture.debugElement.query(By.directive(AddAccountFormComponent))?.componentInstance as
-    AddAccountFormComponent | undefined;
+    all('accounts-tab-row').find(
+      (row) =>
+        row
+          .querySelector('[data-testid="accounts-tab-row-name"]')
+          ?.textContent?.trim() === label,
+    );
+  const detail = () =>
+    fixture.debugElement.query(By.directive(AccountDetailViewComponent))
+      ?.componentInstance as AccountDetailViewComponent | undefined;
+  const addForm = () =>
+    fixture.debugElement.query(By.directive(AddAccountFormComponent))
+      ?.componentInstance as AddAccountFormComponent | undefined;
   const busy = () => fixture.componentInstance['busy']();
-  const detailHeading = () => root().querySelector<HTMLElement>('[data-testid="account-detail-heading"]');
+  const detailHeading = () =>
+    root().querySelector<HTMLElement>('[data-testid="account-detail-heading"]');
   async function settle(): Promise<void> {
     for (let i = 0; i < 3; i++) {
       await Promise.resolve();
@@ -165,9 +214,33 @@ describe('AccountsTabComponent', () => {
     fixture.detectChanges();
   }
   async function openDetailOf(label: string): Promise<void> {
-    root().querySelector<HTMLElement>(`[aria-label="Manage ${label}"]`)?.click();
+    root()
+      .querySelector<HTMLElement>(`[aria-label="Manage ${label}"]`)
+      ?.click();
     await settle();
   }
+
+  it('keeps the remote accounts list readable but hides Add and Sign in', () => {
+    fixture.destroy();
+    (fixture.nativeElement as HTMLElement).remove();
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isAvailableRemotely')
+      .mockReturnValue(false);
+    create();
+    expect(
+      root().querySelector('[data-testid="accounts-desktop-only"]'),
+    ).not.toBeNull();
+    expect(root().querySelector('[data-testid="accounts-tab-add"]')).toBeNull();
+    expect(
+      root().querySelector('[data-testid="accounts-tab-row-sign-in"]'),
+    ).toBeNull();
+    expect(
+      root().querySelectorAll('[data-testid="accounts-tab-row"]'),
+    ).toHaveLength(2);
+    expect(accounts.addAccount).not.toHaveBeenCalled();
+    expect(accounts.startSignIn).not.toHaveBeenCalled();
+    expect(accounts.setSelection).not.toHaveBeenCalled();
+  });
 
   it('starts the account list and a fresh ambient read when the tab opens', () => {
     expect(accounts.open).toHaveBeenCalledWith('claude');
@@ -184,7 +257,9 @@ describe('AccountsTabComponent', () => {
       expect(region?.className).toContain('text-sm');
       expect(region?.getAttribute('aria-busy')).toBe('false');
       expect(root().querySelector('[aria-live]')).toBeNull();
-      expect(root().querySelectorAll('[role="status"], [role="alert"]')).toHaveLength(0);
+      expect(
+        root().querySelectorAll('[role="status"], [role="alert"]'),
+      ).toHaveLength(0);
       expect(root().querySelector('select')).toBeNull();
       setView({ ...ready(snapshot([WORK])), status: 'loading' });
       expect(region?.getAttribute('aria-busy')).toBe('true');
@@ -194,7 +269,9 @@ describe('AccountsTabComponent', () => {
       const heading = accountsHeading();
       expect(heading?.tagName).toBe('H3');
       expect(heading?.textContent?.trim()).toBe('Accounts');
-      expect(heading?.closest('ptah-form-section')).toBe(byTestId('accounts-tab-header'));
+      expect(heading?.closest('ptah-form-section')).toBe(
+        byTestId('accounts-tab-header'),
+      );
       expect(heading?.getAttribute('tabindex')).toBe('-1');
       const add = byTestId('accounts-tab-add');
       expect(add?.textContent?.trim()).toBe('Add account');
@@ -204,13 +281,19 @@ describe('AccountsTabComponent', () => {
       // No second, visible list heading under "Accounts"; the list keeps its accessible name.
       expect(root().querySelector('h4')).toBeNull();
       expect(root().textContent).not.toContain('Account list');
-      expect(byTestId('accounts-tab-list')?.getAttribute('aria-label')).toBe('Claude accounts');
+      expect(byTestId('accounts-tab-list')?.getAttribute('aria-label')).toBe(
+        'Claude accounts',
+      );
     });
 
     it('loading: busy list with a "Loading…" row; Add aria-disabled and inert', () => {
       setView({ status: 'loading', snapshot: null, stale: false, error: null });
-      expect(byTestId('accounts-tab-loading')?.textContent?.trim()).toBe('Loading…');
-      expect(byTestId('accounts-tab-list')?.getAttribute('aria-busy')).toBe('true');
+      expect(byTestId('accounts-tab-loading')?.textContent?.trim()).toBe(
+        'Loading…',
+      );
+      expect(byTestId('accounts-tab-list')?.getAttribute('aria-busy')).toBe(
+        'true',
+      );
       const add = byTestId('accounts-tab-add');
       expect(add?.getAttribute('aria-disabled')).toBe('true');
       add?.click();
@@ -220,16 +303,26 @@ describe('AccountsTabComponent', () => {
 
     it('no workspace: the same row reads "Open a workspace"', () => {
       setView({ status: 'idle', snapshot: null, stale: false, error: null });
-      expect(byTestId('accounts-tab-loading')?.textContent?.trim()).toBe('Open a workspace');
+      expect(byTestId('accounts-tab-loading')?.textContent?.trim()).toBe(
+        'Open a workspace',
+      );
     });
 
     it('first-load failure: the form section error alert with Try again below it', () => {
-      setView({ status: 'error', snapshot: null, stale: false, error: 'Could not load accounts. Retry.' });
-      const alert = byTestId('form-section-error')?.querySelector('[role="alert"]');
+      setView({
+        status: 'error',
+        snapshot: null,
+        stale: false,
+        error: 'Could not load accounts. Retry.',
+      });
+      const alert =
+        byTestId('form-section-error')?.querySelector('[role="alert"]');
       expect(alert?.getAttribute('role')).toBe('alert');
       expect(alert?.textContent).toContain('Could not load accounts');
       const error = byTestId('accounts-tab-error');
-      expect(error?.querySelector('button')?.textContent?.trim()).toBe('Try again');
+      expect(error?.querySelector('button')?.textContent?.trim()).toBe(
+        'Try again',
+      );
       error?.querySelector('button')?.click();
       expect(accounts.refresh).toHaveBeenCalledWith('claude');
     });
@@ -240,9 +333,11 @@ describe('AccountsTabComponent', () => {
       expect(badge?.getAttribute('role')).toBe('status');
       expect(badge?.textContent?.trim()).toBe('Out of date');
       // Add account and the stale badge share the section aside.
-      expect(byTestId('accounts-tab-add')?.closest('[data-testid="accounts-tab-aside"]')).toBe(
-        badge?.closest('[data-testid="accounts-tab-aside"]'),
-      );
+      expect(
+        byTestId('accounts-tab-add')?.closest(
+          '[data-testid="accounts-tab-aside"]',
+        ),
+      ).toBe(badge?.closest('[data-testid="accounts-tab-aside"]'));
       expect(all('accounts-tab-row')).toHaveLength(2);
       byTestId('accounts-tab-stale-retry')?.click();
       expect(accounts.refresh).toHaveBeenCalledWith('claude');
@@ -251,10 +346,14 @@ describe('AccountsTabComponent', () => {
 
     it('empty: the ambient row and Add only, no paragraph', () => {
       setView(ready(snapshot([])));
-      expect(fixture.debugElement.query(By.directive(AmbientAccountRowComponent))).not.toBeNull();
+      expect(
+        fixture.debugElement.query(By.directive(AmbientAccountRowComponent)),
+      ).not.toBeNull();
       expect(all('accounts-tab-row')).toHaveLength(0);
       // The tab's own markup has no helper paragraph (the ambient row's markup belongs to component 8).
-      const ownParagraphs = Array.from(root().querySelectorAll('p')).filter((p) => !p.closest('ptah-ambient-account-row'));
+      const ownParagraphs = Array.from(root().querySelectorAll('p')).filter(
+        (p) => !p.closest('ptah-ambient-account-row'),
+      );
       expect(ownParagraphs).toHaveLength(0);
     });
   });
@@ -264,53 +363,112 @@ describe('AccountsTabComponent', () => {
       const list = byTestId('accounts-tab-list');
       expect(list?.getAttribute('aria-label')).toBe('Claude accounts');
       // D4: the account list stays a list, in the default slot of the "Accounts" form section.
-      expect(list?.closest('[data-testid="form-section-fields"]')).not.toBeNull();
+      expect(
+        list?.closest('[data-testid="form-section-fields"]'),
+      ).not.toBeNull();
       expect(list?.className).toContain('gap-[var(--ptah-gap-heading)]');
       expect(list?.className).not.toMatch(/\bm[tby]?-/);
-      for (const id of ['accounts-tab-list', 'accounts-tab-row', 'accounts-tab-row-actions', 'accounts-tab-row-used-by']) {
-        for (const node of all(id)) expect(node.className).not.toMatch(RAW_SPACING);
+      for (const id of [
+        'accounts-tab-list',
+        'accounts-tab-row',
+        'accounts-tab-row-actions',
+        'accounts-tab-row-used-by',
+      ]) {
+        for (const node of all(id))
+          expect(node.className).not.toMatch(RAW_SPACING);
       }
       const names = all('accounts-tab-row-name');
-      expect(names.map((name) => name.textContent?.trim())).toEqual(['Work', 'Team plan']);
+      expect(names.map((name) => name.textContent?.trim())).toEqual([
+        'Work',
+        'Team plan',
+      ]);
       expect(names[0].getAttribute('title')).toBe('Work');
       expect(names[0].className).toContain('truncate');
-      expect(all('accounts-tab-row')[0].className).toContain('px-[var(--ptah-surface-pad)] py-[var(--ptah-gap-heading)]');
+      expect(all('accounts-tab-row')[0].className).toContain(
+        'px-[var(--ptah-surface-pad)] py-[var(--ptah-gap-heading)]',
+      );
     });
 
     it('Manage chevron on every named row; Sign in only for not-signed-in, failed and cancelled; no row button', () => {
-      setView(ready(snapshot([
-        WORK, TEAM, account('p-fail-0003', 'Broken', 'failed'), account('p-out-0004', 'Out', 'signed-out'),
-        account('p-can-0005', 'Stopped', 'cancelled'),
-      ])));
+      setView(
+        ready(
+          snapshot([
+            WORK,
+            TEAM,
+            account('p-fail-0003', 'Broken', 'failed'),
+            account('p-out-0004', 'Out', 'signed-out'),
+            account('p-can-0005', 'Stopped', 'cancelled'),
+          ]),
+        ),
+      );
       expect(root().querySelector('[role="button"]')).toBeNull();
       for (const label of ['Work', 'Team plan', 'Broken', 'Out', 'Stopped']) {
-        const manage = rowOf(label)?.querySelector<HTMLElement>('[data-testid="accounts-tab-row-manage"]');
+        const manage = rowOf(label)?.querySelector<HTMLElement>(
+          '[data-testid="accounts-tab-row-manage"]',
+        );
         expect(manage?.getAttribute('aria-label')).toBe(`Manage ${label}`);
       }
-      const signIns = (label: string) => rowOf(label)?.querySelectorAll('[data-testid="accounts-tab-row-sign-in"]').length;
-      expect([signIns('Work'), signIns('Team plan'), signIns('Broken'), signIns('Out'), signIns('Stopped')])
-        .toEqual([0, 1, 1, 0, 1]);
+      const signIns = (label: string) =>
+        rowOf(label)?.querySelectorAll(
+          '[data-testid="accounts-tab-row-sign-in"]',
+        ).length;
+      expect([
+        signIns('Work'),
+        signIns('Team plan'),
+        signIns('Broken'),
+        signIns('Out'),
+        signIns('Stopped'),
+      ]).toEqual([0, 1, 1, 0, 1]);
       expect(rowOf('Broken')?.className).toContain('border-l-state-err');
     });
 
     it('pending: spinner and "Signing in…", no Sign in, Manage still there', () => {
       setView(ready(snapshot([account('p-pend-0006', 'Waiting', 'pending')])));
       const row = rowOf('Waiting');
-      expect(row?.querySelector('[data-testid="accounts-tab-row-spinner"]')).not.toBeNull();
-      expect(row?.querySelector('[data-testid="accounts-tab-row-state"]')?.textContent?.trim()).toBe('Signing in…');
-      expect(row?.querySelector('[data-testid="accounts-tab-row-sign-in"]')).toBeNull();
-      expect(row?.querySelector('[data-testid="accounts-tab-row-manage"]')).not.toBeNull();
+      expect(
+        row?.querySelector('[data-testid="accounts-tab-row-spinner"]'),
+      ).not.toBeNull();
+      expect(
+        row
+          ?.querySelector('[data-testid="accounts-tab-row-state"]')
+          ?.textContent?.trim(),
+      ).toBe('Signing in…');
+      expect(
+        row?.querySelector('[data-testid="accounts-tab-row-sign-in"]'),
+      ).toBeNull();
+      expect(
+        row?.querySelector('[data-testid="accounts-tab-row-manage"]'),
+      ).not.toBeNull();
     });
 
     it('"Used by" chips come from the host snapshot; unused rows have no label; the ambient row gets its chips', () => {
-      setView(ready(snapshot([WORK, TEAM], { kind: 'named', profileId: WORK.profileId }, { kind: 'omitted' })));
-      const usedBy = rowOf('Work')?.querySelector('[data-testid="accounts-tab-row-used-by"]');
+      setView(
+        ready(
+          snapshot(
+            [WORK, TEAM],
+            { kind: 'named', profileId: WORK.profileId },
+            { kind: 'omitted' },
+          ),
+        ),
+      );
+      const usedBy = rowOf('Work')?.querySelector(
+        '[data-testid="accounts-tab-row-used-by"]',
+      );
       expect(usedBy?.textContent).toContain('Used by');
-      expect(Array.from(usedBy?.querySelectorAll('[data-testid="accounts-tab-row-chip"]') ?? []).map((c) => c.textContent?.trim()))
-        .toEqual(['Chat']);
-      expect(rowOf('Team plan')?.querySelector('[data-testid="accounts-tab-row-used-by"]')).toBeNull();
-      const ambientRow = fixture.debugElement.query(By.directive(AmbientAccountRowComponent)).componentInstance as
-        AmbientAccountRowComponent;
+      expect(
+        Array.from(
+          usedBy?.querySelectorAll('[data-testid="accounts-tab-row-chip"]') ??
+            [],
+        ).map((c) => c.textContent?.trim()),
+      ).toEqual(['Chat']);
+      expect(
+        rowOf('Team plan')?.querySelector(
+          '[data-testid="accounts-tab-row-used-by"]',
+        ),
+      ).toBeNull();
+      const ambientRow = fixture.debugElement.query(
+        By.directive(AmbientAccountRowComponent),
+      ).componentInstance as AmbientAccountRowComponent;
       expect(ambientRow.chips()).toEqual(['Lanes']);
       expect(root().textContent).not.toContain('Run binding');
     });
@@ -330,12 +488,20 @@ describe('AccountsTabComponent', () => {
       await openDetailOf('Team plan');
       detail()?.back.emit();
       await settle();
-      expect(document.activeElement).toBe(rowOf('Team plan')?.querySelector('[data-testid="accounts-tab-row-manage"]'));
+      expect(document.activeElement).toBe(
+        rowOf('Team plan')?.querySelector(
+          '[data-testid="accounts-tab-row-manage"]',
+        ),
+      );
     });
 
     it('a push that removes the open account: back to the list, status toast, heading focus as focus was inside', async () => {
       await openDetailOf('Team plan');
-      expect(root().querySelector('[data-testid="accounts-tab-detail"]')?.contains(document.activeElement)).toBe(true);
+      expect(
+        root()
+          .querySelector('[data-testid="accounts-tab-detail"]')
+          ?.contains(document.activeElement),
+      ).toBe(true);
       setView(ready(snapshot([WORK])));
       await settle();
       expect(detail()).toBeUndefined();
@@ -355,7 +521,9 @@ describe('AccountsTabComponent', () => {
 
   describe('account actions', () => {
     it('row Sign in: busy in the same handler, focusable while busy, a repeat is ignored', () => {
-      const signIn = rowOf('Team plan')?.querySelector<HTMLButtonElement>('[data-testid="accounts-tab-row-sign-in"]');
+      const signIn = rowOf('Team plan')?.querySelector<HTMLButtonElement>(
+        '[data-testid="accounts-tab-row-sign-in"]',
+      );
       signIn?.click();
       expect(busy().get(TEAM.profileId)).toBe('sign-in');
       fixture.detectChanges();
@@ -366,7 +534,11 @@ describe('AccountsTabComponent', () => {
     });
 
     it('a started sign-in announces the host state word', async () => {
-      rowOf('Team plan')?.querySelector<HTMLButtonElement>('[data-testid="accounts-tab-row-sign-in"]')?.click();
+      rowOf('Team plan')
+        ?.querySelector<HTMLButtonElement>(
+          '[data-testid="accounts-tab-row-sign-in"]',
+        )
+        ?.click();
       accounts.commit(snapshot([WORK, { ...TEAM, state: 'pending' }]));
       await settle();
       expect(announce).toHaveBeenCalledWith('Signing in…', 'status');
@@ -375,14 +547,22 @@ describe('AccountsTabComponent', () => {
 
     describe('a later push that ends a pending sign-in', () => {
       const PENDING_TEAM = { ...TEAM, state: 'pending' as const };
-      const calls = (message: string) => announce.mock.calls.filter(([text]) => text === message);
+      const calls = (message: string) =>
+        announce.mock.calls.filter(([text]) => text === message);
       async function startPending(): Promise<void> {
-        rowOf('Team plan')?.querySelector<HTMLButtonElement>('[data-testid="accounts-tab-row-sign-in"]')?.click();
+        rowOf('Team plan')
+          ?.querySelector<HTMLButtonElement>(
+            '[data-testid="accounts-tab-row-sign-in"]',
+          )
+          ?.click();
         accounts.commit(snapshot([WORK, PENDING_TEAM]));
         await settle();
         expect(announce).toHaveBeenLastCalledWith('Signing in…', 'status');
       }
-      async function push(state: ProviderAccountState, revision = 1): Promise<void> {
+      async function push(
+        state: ProviderAccountState,
+        revision = 1,
+      ): Promise<void> {
         setView(ready(snapshot([WORK, { ...TEAM, state, revision }])));
         await settle();
       }
@@ -390,7 +570,10 @@ describe('AccountsTabComponent', () => {
       it('announces "Signed in" once, ignoring a duplicate push', async () => {
         await startPending();
         await push('signed-in');
-        expect(announce).toHaveBeenLastCalledWith(ACCOUNT_COPY.signedIn, 'status');
+        expect(announce).toHaveBeenLastCalledWith(
+          ACCOUNT_COPY.signedIn,
+          'status',
+        );
         await push('signed-in', 2);
         expect(calls(ACCOUNT_COPY.signedIn)).toHaveLength(1);
       });
@@ -398,30 +581,47 @@ describe('AccountsTabComponent', () => {
       it.each([
         ['signed-in', ACCOUNT_COPY.signedIn, 'status'],
         ['failed', ACCOUNT_COPY.actionFailed, 'alert'],
-      ] as const)('a %s push that lands before a late pending response is announced once', async (state, message, tone) => {
-        rowOf('Team plan')?.querySelector<HTMLButtonElement>('[data-testid="accounts-tab-row-sign-in"]')?.click();
-        await push('pending');
-        await push(state, 2);
-        // The state service rejected the older start snapshot but still returns it as the outcome.
-        accounts.pending.resolve({ status: 'saved', snapshot: snapshot([WORK, PENDING_TEAM]) });
-        await settle();
-        expect(calls(message)).toEqual([[message, tone]]);
-        expect(calls('Signing in…')).toHaveLength(0);
-        await push(state, 3);
-        expect(calls(message)).toHaveLength(1);
-      });
+      ] as const)(
+        'a %s push that lands before a late pending response is announced once',
+        async (state, message, tone) => {
+          rowOf('Team plan')
+            ?.querySelector<HTMLButtonElement>(
+              '[data-testid="accounts-tab-row-sign-in"]',
+            )
+            ?.click();
+          await push('pending');
+          await push(state, 2);
+          // The state service rejected the older start snapshot but still returns it as the outcome.
+          accounts.pending.resolve({
+            status: 'saved',
+            snapshot: snapshot([WORK, PENDING_TEAM]),
+          });
+          await settle();
+          expect(calls(message)).toEqual([[message, tone]]);
+          expect(calls('Signing in…')).toHaveLength(0);
+          await push(state, 3);
+          expect(calls(message)).toHaveLength(1);
+        },
+      );
 
       it('announces a failure once as the fixed alert, ignoring a duplicate push', async () => {
         await startPending();
         await push('failed');
-        expect(announce).toHaveBeenLastCalledWith(ACCOUNT_COPY.actionFailed, 'alert');
+        expect(announce).toHaveBeenLastCalledWith(
+          ACCOUNT_COPY.actionFailed,
+          'alert',
+        );
         await push('failed', 2);
         expect(calls(ACCOUNT_COPY.actionFailed)).toHaveLength(1);
         expect(calls(ACCOUNT_COPY.signedIn)).toHaveLength(0);
       });
 
       it('a start whose response is already signed in is announced once, by the response', async () => {
-        rowOf('Team plan')?.querySelector<HTMLButtonElement>('[data-testid="accounts-tab-row-sign-in"]')?.click();
+        rowOf('Team plan')
+          ?.querySelector<HTMLButtonElement>(
+            '[data-testid="accounts-tab-row-sign-in"]',
+          )
+          ?.click();
         accounts.commit(snapshot([WORK, { ...TEAM, state: 'signed-in' }]));
         await settle();
         await push('signed-in', 2);
@@ -443,7 +643,10 @@ describe('AccountsTabComponent', () => {
           // The Cancel response still reads pending; the terminal state arrives in a later push.
           accounts.commit(snapshot([WORK, PENDING_TEAM]));
           await settle();
-          expect(announce).toHaveBeenLastCalledWith(ACCOUNT_COPY.signInCancelled, 'status');
+          expect(announce).toHaveBeenLastCalledWith(
+            ACCOUNT_COPY.signInCancelled,
+            'status',
+          );
           await push(state, 2);
           await push(state, 3);
           expect(calls(ACCOUNT_COPY.signInCancelled)).toHaveLength(1);
@@ -454,9 +657,15 @@ describe('AccountsTabComponent', () => {
       it('focus on Cancel sign-in moves to the detail heading when the push removes it', async () => {
         await push('pending');
         await openDetailOf('Team plan');
-        root().querySelector<HTMLButtonElement>('[data-testid="account-detail-cancel-sign-in"]')?.focus();
+        root()
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="account-detail-cancel-sign-in"]',
+          )
+          ?.focus();
         await push('signed-in', 2);
-        expect(root().querySelector('[data-testid="account-detail-cancel-sign-in"]')).toBeNull();
+        expect(
+          root().querySelector('[data-testid="account-detail-cancel-sign-in"]'),
+        ).toBeNull();
         expect(document.activeElement).toBe(detailHeading());
       });
 
@@ -466,27 +675,37 @@ describe('AccountsTabComponent', () => {
         const away = focusOutside();
         await push('failed', 2);
         expect(document.activeElement).toBe(away);
-        expect(announce).toHaveBeenLastCalledWith(ACCOUNT_COPY.actionFailed, 'alert');
+        expect(announce).toHaveBeenLastCalledWith(
+          ACCOUNT_COPY.actionFailed,
+          'alert',
+        );
       });
     });
 
     it.each([
       ['signOut', 'signOut', ACCOUNT_COPY.signedOut],
       ['cancelSignIn', 'cancelSignIn', ACCOUNT_COPY.signInCancelled],
-    ] as const)('detail %s saved announces its toast', async (output, method, message) => {
-      await openDetailOf('Work');
-      detail()?.[output].emit(WORK.profileId);
-      expect(accounts[method]).toHaveBeenCalledWith('claude', WORK.profileId);
-      expect(busy().has(WORK.profileId)).toBe(true);
-      accounts.commit(snapshot([WORK, TEAM]));
-      await settle();
-      expect(announce).toHaveBeenCalledWith(message, 'status');
-    });
+    ] as const)(
+      'detail %s saved announces its toast',
+      async (output, method, message) => {
+        await openDetailOf('Work');
+        detail()?.[output].emit(WORK.profileId);
+        expect(accounts[method]).toHaveBeenCalledWith('claude', WORK.profileId);
+        expect(busy().has(WORK.profileId)).toBe(true);
+        accounts.commit(snapshot([WORK, TEAM]));
+        await settle();
+        expect(announce).toHaveBeenCalledWith(message, 'status');
+      },
+    );
 
     it('a saved rename announces "Name saved"', async () => {
       await openDetailOf('Work');
       detail()?.rename.emit({ profileId: WORK.profileId, label: 'Job' });
-      expect(accounts.renameAccount).toHaveBeenCalledWith('claude', WORK.profileId, 'Job');
+      expect(accounts.renameAccount).toHaveBeenCalledWith(
+        'claude',
+        WORK.profileId,
+        'Job',
+      );
       accounts.commit(snapshot([{ ...WORK, label: 'Job' }, TEAM]));
       await settle();
       expect(announce).toHaveBeenCalledWith(ACCOUNT_COPY.nameSaved, 'status');
@@ -495,17 +714,29 @@ describe('AccountsTabComponent', () => {
     it('a refusal announces the safe host sentence as an alert, else the fixed alert', async () => {
       await openDetailOf('Work');
       detail()?.signOut.emit(WORK.profileId);
-      accounts.pending.resolve({ status: 'failed', result: { code: 'busy', summary: 'Another sign-in is running.' } });
+      accounts.pending.resolve({
+        status: 'failed',
+        result: { code: 'busy', summary: 'Another sign-in is running.' },
+      });
       await settle();
-      expect(announce).toHaveBeenLastCalledWith('Another sign-in is running.', 'alert');
+      expect(announce).toHaveBeenLastCalledWith(
+        'Another sign-in is running.',
+        'alert',
+      );
     });
 
     it('an unsafe host sentence is replaced by the fixed alert', async () => {
       await openDetailOf('Work');
       detail()?.signOut.emit(WORK.profileId);
-      accounts.pending.resolve({ status: 'failed', result: { code: 'busy', summary: 'C:\\Users\\me\\.claude failed' } });
+      accounts.pending.resolve({
+        status: 'failed',
+        result: { code: 'busy', summary: 'C:\\Users\\me\\.claude failed' },
+      });
       await settle();
-      expect(announce).toHaveBeenLastCalledWith(ACCOUNT_COPY.actionFailed, 'alert');
+      expect(announce).toHaveBeenLastCalledWith(
+        ACCOUNT_COPY.actionFailed,
+        'alert',
+      );
     });
 
     it('unconfirmed never reads "not saved"', async () => {
@@ -513,7 +744,10 @@ describe('AccountsTabComponent', () => {
       detail()?.signOut.emit(WORK.profileId);
       accounts.pending.resolve({ status: 'unconfirmed' });
       await settle();
-      expect(announce).toHaveBeenLastCalledWith(ACCOUNT_COPY.unconfirmed, 'alert');
+      expect(announce).toHaveBeenLastCalledWith(
+        ACCOUNT_COPY.unconfirmed,
+        'alert',
+      );
     });
 
     it('B-2: a detail action keeps focus where the user moved it', async () => {
@@ -543,9 +777,15 @@ describe('AccountsTabComponent', () => {
     it('after a release-held refusal Add is aria-disabled with a title and activating it announces the host sentence', async () => {
       await openDetailOf('Work');
       detail()?.signOut.emit(WORK.profileId);
-      accounts.pending.resolve({ status: 'failed', result: { code: 'release-held', summary: 'C:\\unsafe' } });
+      accounts.pending.resolve({
+        status: 'failed',
+        result: { code: 'release-held', summary: 'C:\\unsafe' },
+      });
       await settle();
-      expect(announce).toHaveBeenLastCalledWith(ACCOUNT_COPY.hostUnsupported, 'alert');
+      expect(announce).toHaveBeenLastCalledWith(
+        ACCOUNT_COPY.hostUnsupported,
+        'alert',
+      );
       detail()?.back.emit();
       await settle();
       const add = byTestId('accounts-tab-add');
@@ -555,7 +795,10 @@ describe('AccountsTabComponent', () => {
       add?.click();
       fixture.detectChanges();
       expect(addForm()).toBeUndefined();
-      expect(announce).toHaveBeenCalledWith(ACCOUNT_COPY.hostUnsupported, 'alert');
+      expect(announce).toHaveBeenCalledWith(
+        ACCOUNT_COPY.hostUnsupported,
+        'alert',
+      );
     });
   });
 
@@ -569,7 +812,10 @@ describe('AccountsTabComponent', () => {
       accounts.statusRead.resolve({ status: 'read' });
       await settle();
       expect(busy().size).toBe(0);
-      expect(announce).toHaveBeenCalledWith(ACCOUNT_COPY.statusChecked, 'status');
+      expect(announce).toHaveBeenCalledWith(
+        ACCOUNT_COPY.statusChecked,
+        'status',
+      );
     });
 
     it('a transport failure announces the fixed alert', async () => {
@@ -582,12 +828,16 @@ describe('AccountsTabComponent', () => {
 
     it('the ambient row Check requests a fresh read and announces "Status checked"', async () => {
       ambient.read.mockClear();
-      const row = fixture.debugElement.query(By.directive(AmbientAccountRowComponent)).componentInstance as
-        AmbientAccountRowComponent;
+      const row = fixture.debugElement.query(
+        By.directive(AmbientAccountRowComponent),
+      ).componentInstance as AmbientAccountRowComponent;
       row.checkRequested.emit();
       expect(ambient.read).toHaveBeenCalledWith(true);
       await settle();
-      expect(announce).toHaveBeenCalledWith(ACCOUNT_COPY.statusChecked, 'status');
+      expect(announce).toHaveBeenCalledWith(
+        ACCOUNT_COPY.statusChecked,
+        'status',
+      );
     });
   });
 
@@ -598,8 +848,14 @@ describe('AccountsTabComponent', () => {
       accounts.commit(snapshot([TEAM]));
       await settle();
       expect(accounts.setSelection).not.toHaveBeenCalled();
-      expect(announce).toHaveBeenCalledWith(ACCOUNT_COPY.accountRemoved, 'status');
-      expect(announce).not.toHaveBeenCalledWith(ACCOUNT_COPY.accountGone, 'status');
+      expect(announce).toHaveBeenCalledWith(
+        ACCOUNT_COPY.accountRemoved,
+        'status',
+      );
+      expect(announce).not.toHaveBeenCalledWith(
+        ACCOUNT_COPY.accountGone,
+        'status',
+      );
       expect(detail()).toBeUndefined();
     });
 
@@ -657,7 +913,10 @@ describe('AccountsTabComponent', () => {
       expect(form.pending()).toBe(true);
       accounts.commit(snapshot([WORK, TEAM, NEW]));
       await settle();
-      expect(announce).toHaveBeenCalledWith(ACCOUNT_COPY.accountAdded, 'status');
+      expect(announce).toHaveBeenCalledWith(
+        ACCOUNT_COPY.accountAdded,
+        'status',
+      );
       expect(accounts.setSelection).not.toHaveBeenCalled();
       expect(detail()?.account().profileId).toBe(NEW.profileId);
       expect(document.activeElement).toBe(detailHeading());
@@ -683,7 +942,10 @@ describe('AccountsTabComponent', () => {
       const away = focusOutside();
       accounts.commit(snapshot([WORK, TEAM, NEW]));
       await settle();
-      expect(announce).toHaveBeenCalledWith(ACCOUNT_COPY.accountAdded, 'status');
+      expect(announce).toHaveBeenCalledWith(
+        ACCOUNT_COPY.accountAdded,
+        'status',
+      );
       expect(detail()).toBeUndefined();
       expect(byTestId('accounts-tab-list')).not.toBeNull();
       expect(document.activeElement).toBe(away);
@@ -692,10 +954,16 @@ describe('AccountsTabComponent', () => {
     it('a refusal keeps the form open and announces the safe host sentence', async () => {
       const form = await openAdd();
       form.submitted.emit('Side');
-      accounts.pending.resolve({ status: 'failed', result: { code: 'busy', summary: 'That name is already used.' } });
+      accounts.pending.resolve({
+        status: 'failed',
+        result: { code: 'busy', summary: 'That name is already used.' },
+      });
       await settle();
       expect(addForm()).toBeDefined();
-      expect(announce).toHaveBeenCalledWith('That name is already used.', 'alert');
+      expect(announce).toHaveBeenCalledWith(
+        'That name is already used.',
+        'alert',
+      );
     });
 
     it('Cancel closes the form and focuses Add account', async () => {
