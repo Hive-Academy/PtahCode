@@ -10,7 +10,9 @@
  * - one host-wide interval, running only while a lane runs; each tick writes
  *   only lanes whose output changed since their last checkpoint;
  * - one write on exit, before the completion persist;
- * - never a write per output delta.
+ * - never a write per output delta;
+ * - never for a lane without a parent session. Restore reads a checkpoint only
+ *   through the lane reference, and that reference is keyed by the parent.
  *
  * The checkpoint is output only. Lane activity time stays with the lane
  * reference (`laneLastActivityAt`); this journal adds no activity clock.
@@ -130,6 +132,11 @@ export class AgentOutputJournal {
   private readonly seqs = new Map<string, number>();
   /** Per-lane write chain: a delete never overtakes the write before it. */
   private readonly chains = new Map<string, Promise<unknown>>();
+  /**
+   * The newest write or discard of each lane, until it settles. `remove` is
+   * not one: it only acknowledges an older turn.
+   */
+  private readonly latest = new Map<string, Promise<unknown>>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly intervalMs: number;
   private readonly now: () => number;
@@ -202,6 +209,29 @@ export class AgentOutputJournal {
     });
   }
 
+  /**
+   * Drop a lane's checkpoint and its pending write. For an exited lane whose
+   * output no reference will ever hold. Writes nothing when none is stored.
+   */
+  discard(agentId: string): Promise<void> {
+    this.dirty.delete(agentId);
+    if (this.dirty.size === 0 && !this.source().hasRunningLanes()) this.stop();
+    const own = this.enqueue(agentId, async () => {
+      const key = checkpointKey(agentId);
+      try {
+        if (this.storage.get<unknown>(key) === undefined) return;
+        await this.storage.update(key, undefined);
+      } catch (error: unknown) {
+        this.logger.error(
+          '[AgentOutputJournal] Checkpoint discard failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    });
+    this.supersede(agentId, own);
+    return own;
+  }
+
   /** The latest complete checkpoint; a malformed or unreadable one is ignored. */
   read(agentId: string): AgentOutputCheckpoint | undefined {
     let raw: unknown;
@@ -226,20 +256,25 @@ export class AgentOutputJournal {
     return parsed.data;
   }
 
-  /** Remove expired and malformed checkpoints (record expiry). Never rejects. */
+  /**
+   * Remove expired and malformed checkpoints (record expiry). Never rejects.
+   * No count limit: one can be the only output of an interrupted lane. The
+   * deletes start together, so the store commits them in one write instead of
+   * one whole-file rewrite each.
+   */
   async pruneExpired(): Promise<number> {
     try {
       if (hasStateStorageReadiness(this.storage)) await this.storage.whenReady();
       const cutoff = this.now() - AGENT_OUTPUT_CHECKPOINT_RETENTION_MS;
-      let removed = 0;
+      const stale: string[] = [];
       for (const key of this.storage.keys()) {
         if (!key.startsWith(AGENT_OUTPUT_CHECKPOINT_KEY_PREFIX)) continue;
         const parsed = AgentOutputCheckpointSchema.safeParse(this.storage.get(key));
         if (parsed.success && Date.parse(parsed.data.at) >= cutoff) continue;
-        await this.storage.update(key, undefined);
-        removed++;
+        stale.push(key);
       }
-      return removed;
+      await Promise.all(stale.map((key) => this.storage.update(key, undefined)));
+      return stale.length;
     } catch (error: unknown) {
       this.logger.error(
         '[AgentOutputJournal] Checkpoint expiry sweep failed',
@@ -261,7 +296,7 @@ export class AgentOutputJournal {
   }
 
   private write(agentId: string, retryOnFailure: boolean): Promise<number | undefined> {
-    return this.enqueue(agentId, async () => {
+    const own = this.enqueue(agentId, async () => {
       try {
         const output = this.source().readOutput(agentId);
         if (!output) return undefined;
@@ -284,10 +319,22 @@ export class AgentOutputJournal {
           '[AgentOutputJournal] Checkpoint write failed; retrying next tick',
           error instanceof Error ? error : new Error(String(error)),
         );
-        if (retryOnFailure) this.markDirty(agentId);
+        // A later write carries newer output, and a retry after a discard
+        // would undo it. A queued `remove` does not cancel the retry.
+        if (retryOnFailure && this.latest.get(agentId) === own) this.markDirty(agentId);
         return undefined;
       }
     });
+    this.supersede(agentId, own);
+    return own;
+  }
+
+  private supersede(agentId: string, own: Promise<unknown>): void {
+    this.latest.set(agentId, own);
+    const release = (): void => {
+      if (this.latest.get(agentId) === own) this.latest.delete(agentId);
+    };
+    void own.then(release, release);
   }
 
   private enqueue<T>(agentId: string, operation: () => Promise<T>): Promise<T> {

@@ -525,4 +525,88 @@ describe('auth races and the admin proof (revise round 1)', () => {
     await settle();
     expect(replay.socket.code).toBe(4401);
   });
+
+  it('filters removed workspaces from pair.exchange grant on protocol 2 while keeping protocol 1 unchanged', async () => {
+    const live = new Set(['w1', 'w2']);
+    const runExchange = async (max: 1 | 2) => {
+      const socket = new FakeSocket();
+      let issueEntered!: () => void;
+      const entered = new Promise<void>((done) => {
+        issueEntered = done;
+      });
+      let releaseIssue!: () => void;
+      const issueGate = new Promise<void>((done) => {
+        releaseIssue = done;
+      });
+      const pairing = {
+        exchange: jest.fn().mockResolvedValue({
+          ok: true,
+          grant: { machineId: 'm', workspaceIds: ['w1', 'w2'] },
+        }),
+      } as unknown as PairingWindow;
+      const tokens = {
+        issue: jest.fn(async () => {
+          issueEntered();
+          await issueGate;
+          return { token: 'ptw1.AAAAAAAAAAAA.secret', tokenId: 'tok-1' };
+        }),
+      } as unknown as TokenStore;
+      const connection = new WorkerConnection(socket as unknown as WebSocket, {
+        identity: { machineId: 'm', displayName: 'machine', ptahVersion: '1' },
+        pairing,
+        tokens,
+        registry: { has: (id: string) => live.has(id) },
+        ...(max === 2
+          ? {
+              profile2: {
+                workspaces: { has: (id: string) => live.has(id) },
+              } as never,
+            }
+          : {}),
+        handle: jest.fn(),
+      });
+      socket.emit(
+        'message',
+        frame('h', 'hello', {
+          protocol: { min: 1, max },
+          client: { name: 'c', version: String(max) },
+        }),
+        false,
+      );
+      await settle();
+      socket.emit(
+        'message',
+        frame('p', 'pair.exchange', { code: 'AAAA-AAAA', clientName: 'c' }),
+        false,
+      );
+      await entered;
+      live.delete('w1');
+      releaseIssue();
+      await settle();
+      const reply = socket.frames.find(
+        (item) => (item as { id?: string }).id === 'p',
+      ) as { ok: boolean; result: { tokenId: string; grant: unknown } };
+      connection.close();
+      return reply;
+    };
+
+    const v2Reply = await runExchange(2);
+    expect(v2Reply).toMatchObject({
+      ok: true,
+      result: {
+        tokenId: 'tok-1',
+        grant: { machineId: 'm', workspaceIds: ['w2'] },
+      },
+    });
+
+    live.add('w1');
+    const v1Reply = await runExchange(1);
+    expect(v1Reply).toMatchObject({
+      ok: true,
+      result: {
+        tokenId: 'tok-1',
+        grant: { machineId: 'm', workspaceIds: ['w1', 'w2'] },
+      },
+    });
+  });
 });

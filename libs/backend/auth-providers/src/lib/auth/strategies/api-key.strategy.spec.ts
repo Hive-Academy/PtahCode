@@ -1487,6 +1487,30 @@ describe('ApiKeyStrategy', () => {
       );
     });
 
+    // Reproduces the doubled "/v1/v1" path found while setting up a custom
+    // "Unsloth Local" provider: the Claude Agent SDK always appends
+    // `/v1/messages` to `ANTHROPIC_BASE_URL`, so an entry base URL the user
+    // saved WITH a trailing `/v1` must have that segment stripped before it
+    // reaches the SDK.
+    it('strips a trailing /v1 segment from the entry base URL', async () => {
+      defineCustomProvider({
+        id: 'unsloth-local',
+        name: 'Unsloth Local',
+        baseUrl: 'http://127.0.0.1:8888/v1',
+        lane: 'anthropic',
+      });
+      const harness = makeStrategy({
+        providerKeys: { 'unsloth-local': 'local-key' },
+      });
+
+      const ctx = makeContext('unsloth-local');
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:8888',
+      );
+    });
+
     it('stops a running built-in proxy when switching to a custom passthrough entry', async () => {
       defineCustomProvider({
         id: REQUESTY_ID,

@@ -1,0 +1,11 @@
+{
+  "_note": "Fixed benchmark dataset for the intern settings comparison. Five rows, two states, one row with no reading. Never change it: every run must face the same task.",
+  "sectionLabel": "BENCH ROWS",
+  "rows": [
+    { "key": "alpha", "label": "Alpha", "state": "ok", "percent": 18, "tooltip": "Alpha is healthy. 18 percent used. Resets in 2 hours." },
+    { "key": "bravo", "label": "Bravo", "state": "near-limit", "percent": 78, "tooltip": "Bravo is near the limit. 78 percent used. Resets Thursday." },
+    { "key": "charlie", "label": "Charlie", "state": "limit-reached", "percent": 100, "tooltip": "Charlie reached its limit. The provider refused the last request." },
+    { "key": "delta", "label": "Delta", "state": "not-confirmed", "percent": 23, "tooltip": "Delta is not confirmed. The last reset is unknown." },
+    { "key": "echo", "label": "Echo", "state": "no-source", "percent": null, "tooltip": "Echo has no usage source. The reading is unknown, not zero." }
+  ]
+}

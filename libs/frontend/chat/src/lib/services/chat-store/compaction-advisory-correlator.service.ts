@@ -216,7 +216,7 @@ export class CompactionAdvisoryCorrelator {
       }
 
       advisory.fallbackApplied = true;
-      console.info(
+      console.debug(
         '[ChatStore] PostCompact advisory fallback applying one targeted reload without boundary metrics',
         { sessionId: advisory.incomingSessionId, tabId: origin.id },
       );

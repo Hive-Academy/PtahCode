@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>How ranking works</title>
+    <meta name="date" content="2026-05-09" />
+  </head>
+  <body>
+    <header class="masthead">
+      <a class="logo" href="index.html">Widget</a>
+      <form class="search"><input type="search" name="q" /></form>
+    </header>
+    <nav class="breadcrumbs"><a href="index.html">Home</a> / Ranking</nav>
+    <aside class="related">
+      <h3>Related</h3>
+      <ul>
+        <li><a href="index.html">Handbook</a></li>
+        <li><a href="#">Changelog</a></li>
+      </ul>
+    </aside>
+    <article>
+      <h1>How ranking works</h1>
+      <p>
+        Ranking fuses a lexical match and a vector match. Each list is ranked
+        independently and the two ranks are combined, so a row that appears in
+        both lists can outrank a row that tops only one.
+      </p>
+      <h2>Why rank and not score</h2>
+      <p>
+        Scores from the two engines are not comparable: one is a BM25 value that
+        depends on the corpus, the other a distance. Ranks are.
+      </p>
+    </article>
+    <script>
+      document.querySelector('.search').addEventListener('submit', (e) => e.preventDefault());
+    </script>
+    <footer><p>Synthetic fixture content.</p></footer>
+  </body>
+</html>

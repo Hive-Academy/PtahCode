@@ -577,4 +577,152 @@ describe('CommandDiscoveryFacade', () => {
     expect(mockRpc.call).toHaveBeenCalledTimes(2);
     expect(facade.commands()[0].name).toBe('cmd2');
   });
+
+  describe('Antigravity session/root scoping and invalidation', () => {
+    it('bypasses indefinite cache for antigravity-cli and gemini-api and forwards sessionId', async () => {
+      for (const id of ['antigravity-cli', 'gemini-api']) {
+        providerId.set(id);
+        mockRpc.call.mockResolvedValueOnce(
+          rpcSuccess({
+            commands: [{ name: 'usage', description: 'Usage', scope: 'builtin' }],
+          }),
+        );
+        await facade.fetchCommands({
+          sessionId: 'sess-1',
+          workspaceRoot: '/ws/one',
+          providerId: id,
+        });
+        expect(mockRpc.call).toHaveBeenLastCalledWith('autocomplete:commands', {
+          query: '',
+          maxResults: 100,
+          providerId: id,
+          sessionId: 'sess-1',
+          workspaceRoot: '/ws/one',
+        });
+
+        mockRpc.call.mockResolvedValueOnce(
+          rpcSuccess({
+            commands: [{ name: 'compact', description: 'Compact', scope: 'builtin' }],
+          }),
+        );
+        await facade.fetchCommands({
+          sessionId: 'sess-1',
+          workspaceRoot: '/ws/one',
+          providerId: id,
+        });
+        expect(facade.commands().map((c) => c.name)).toEqual(['compact']);
+      }
+    });
+
+    it.each([
+      ['anthropic', 'ptah-cli'],
+      ['antigravity-cli', 'antigravity-cli'],
+    ])(
+      'with a selected Ptah CLI agent, a %s tab reads the %s catalog',
+      async (tabProvider, expected) => {
+        ptahCliId.set('selected-agent');
+        mockRpc.call.mockResolvedValueOnce(
+          rpcSuccess({
+            commands: [{ name: 'one', description: 'One', scope: 'builtin' }],
+          }),
+        );
+        await facade.fetchCommands({ providerId: tabProvider });
+        expect(mockRpc.call).toHaveBeenCalledWith(
+          'autocomplete:commands',
+          expect.objectContaining({ providerId: expected }),
+        );
+        expect(facade.commands().map((c) => c.name)).toEqual(['one']);
+      },
+    );
+
+    it('lets a second caller wait for the running request', async () => {
+      let finish: (value: unknown) => void = () => undefined;
+      mockRpc.call.mockReturnValueOnce(
+        new Promise((resolve) => { finish = resolve; }) as never,
+      );
+      const first = facade.fetchCommands();
+      let settled = false;
+      const second = facade.fetchCommands().then(() => { settled = true; });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      finish(
+        rpcSuccess({
+          commands: [{ name: 'usage', description: 'Usage', scope: 'builtin' }],
+        }),
+      );
+      await Promise.all([first, second]);
+      expect(mockRpc.call).toHaveBeenCalledTimes(1);
+      expect(facade.commands().map((c) => c.name)).toEqual(['usage']);
+    });
+
+    it('clears on scope switch and discards reverse-order responses across sessions and roots', async () => {
+      let resolveFirst!: (v: RpcResult<{ commands: unknown[] }>) => void;
+      mockRpc.call.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+      );
+      const first = facade.fetchCommands({
+        sessionId: 'sess-a',
+        workspaceRoot: '/ws/a',
+        providerId: 'antigravity-cli',
+      });
+
+      mockRpc.call.mockResolvedValueOnce(
+        rpcSuccess({
+          commands: [{ name: 'cmd-b', description: 'B', scope: 'project' }],
+        }),
+      );
+      await facade.fetchCommands({
+        sessionId: 'sess-b',
+        workspaceRoot: '/ws/b',
+        providerId: 'antigravity-cli',
+      });
+      expect(facade.commands().map((c) => c.name)).toEqual(['cmd-b']);
+
+      resolveFirst(
+        rpcSuccess({
+          commands: [{ name: 'cmd-a', description: 'A', scope: 'project' }],
+        }),
+      );
+      await first;
+      expect(facade.commands().map((c) => c.name)).toEqual(['cmd-b']);
+    });
+
+    it('drops in-flight fetch for matching session and notifies listeners on invalidateCommands', async () => {
+      let resolveStale!: (v: RpcResult<{ commands: unknown[] }>) => void;
+      mockRpc.call.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveStale = resolve;
+        }),
+      );
+      const listener = jest.fn();
+      const off = facade.onInvalidated(listener);
+
+      const pending = facade.fetchCommands({
+        sessionId: 'sess-1',
+        workspaceRoot: '/ws/a',
+        providerId: 'antigravity-cli',
+      });
+
+      facade.invalidateCommands({
+        sessionId: 'sess-1',
+        providerId: 'antigravity-cli',
+      });
+      expect(listener).toHaveBeenCalledWith({
+        sessionId: 'sess-1',
+        providerId: 'antigravity-cli',
+      });
+      expect(facade.isLoading()).toBe(false);
+
+      resolveStale(
+        rpcSuccess({
+          commands: [{ name: 'stale-cmd', description: 'Old', scope: 'builtin' }],
+        }),
+      );
+      await pending;
+      expect(facade.commands()).toEqual([]);
+      off();
+    });
+  });
 });

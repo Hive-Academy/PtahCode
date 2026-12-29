@@ -2,9 +2,10 @@ import { z } from 'zod';
 
 import { SessionId } from './branded.types';
 import { PROVIDER_SESSION_PROFILE_IDS } from './provider-session-profile.types';
-import type {
-  SessionCredentialKind,
-  SessionRuntimeIdentity,
+import {
+  hasConsistentPiSessionPair,
+  type SessionCredentialKind,
+  type SessionRuntimeIdentity,
 } from './session-runtime.types';
 
 /** Lexical fixed point of normalizeCodexHomeKey, without a Node dependency. */
@@ -39,8 +40,8 @@ const identityFields = {
   workspaceId: z.string().min(1),
 };
 
-export const SessionRuntimeIdentitySchema: z.ZodType<SessionRuntimeIdentity> =
-  z.discriminatedUnion('runtime', [
+export const SessionRuntimeIdentitySchema: z.ZodType<SessionRuntimeIdentity> = z
+  .discriminatedUnion('runtime', [
     z.object({ ...identityFields, runtime: z.literal('claude-sdk') }).strict(),
     z
       .object({
@@ -69,7 +70,15 @@ export const SessionRuntimeIdentitySchema: z.ZodType<SessionRuntimeIdentity> =
           .strict(),
       })
       .strict(),
-  ]);
+  ])
+  .refine((identity) =>
+    hasConsistentPiSessionPair(
+      identity.providerId,
+      identity.runtime === 'provider-session'
+        ? identity.providerSession.profile
+        : undefined,
+    ),
+  );
 
 export const SessionCredentialKindSchema: z.ZodType<SessionCredentialKind> =
   z.enum(['cli-sign-in', 'api-key']);

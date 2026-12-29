@@ -28,6 +28,7 @@ import { readFile, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import matter from 'gray-matter';
+import { YAML_FRONTMATTER_OPTIONS } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { yamlLineScalar } from './claude-skill-name-discovery';
@@ -59,7 +60,7 @@ const ABSENT_CODES: ReadonlySet<string> = new Set(['ENOENT', 'ENOTDIR']);
  * keeps a half-parsed entry after a YAML error (same note as
  * `claude-skill-name-discovery.ts`).
  */
-const MATTER_OPTIONS = { language: 'yaml' } as const;
+const MATTER_OPTIONS = YAML_FRONTMATTER_OPTIONS;
 
 /** A read or parse failure that turns the whole result into `[]`. */
 class SyncedSkillsReadError extends Error {

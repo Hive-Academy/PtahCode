@@ -40,6 +40,7 @@ export interface ReviewLaneChooseInput {
   usedFamilies?: readonly string[];
   /** Lenses that start after this one; their available pins count towards diversity now. */
   laterLenses?: readonly Lens[];
+  usedLanes?: readonly string[];
   failoverFrom?: ReviewLaneFailoverFrom;
   /** Verifier only: merged candidates per author family. */
   authorFamilyCounts?: Readonly<Record<string, number>>;
@@ -73,12 +74,17 @@ export function catalogLaneIds(settings: ReviewLaneSettings): string[] {
  * for every role (requirement 2.8). Not a DI service: `ReviewLaneSelectionService` creates one per attempt.
  */
 export class ReviewLaneAttempt {
+  private readonly unavailableLanes = new Set<string>();
   private settingsRead: Promise<ReviewLaneSettings> | null = null;
   private catalogRead: Promise<ReviewLaneCatalogs> | null = null;
   private readonly observedStops: Map<string, number>;
 
   constructor(private readonly deps: ReviewLaneAttemptDeps) {
     this.observedStops = deps.observedStops ?? new Map();
+  }
+
+  excludeUnavailableLane(laneId: string): void {
+    this.unavailableLanes.add(laneId);
   }
 
   recordLaneStop(laneId: string, reason: string): void {
@@ -103,7 +109,7 @@ export class ReviewLaneAttempt {
     for (const [laneId, resetAt] of this.observedStops) {
       if (resetAt <= now) this.observedStops.delete(laneId);
     }
-    let lanes = listing.lanes.map((lane) => this.observedStops.has(lane.id)
+    let lanes = listing.lanes.filter((lane) => !this.unavailableLanes.has(lane.id)).map((lane) => this.observedStops.has(lane.id)
       ? { ...lane, limitState: 'at-limit' as const } : lane);
     const blocked = (model: string): boolean => this.deps.source.modelBlocked(model);
     const avoidFamilies = new Set(input.usedFamilies ?? []);
@@ -113,7 +119,8 @@ export class ReviewLaneAttempt {
       const availability = reviewLaneEntryAvailability(pin, lanes, catalog, blocked);
       if (availability.available) avoidFamilies.add(availability.lane.family);
     }
-    let selection = selectReviewLane({
+    const choose = () => selectReviewLane({
+      usedFamilies: input.usedFamilies, usedLanes: input.usedLanes,
       kind: input.kind,
       lanes,
       settings,
@@ -123,6 +130,7 @@ export class ReviewLaneAttempt {
       ...(input.failoverFrom ? { failoverFrom: input.failoverFrom } : {}),
       ...(input.authorFamilyCounts ? { authorFamilyCounts: new Map(Object.entries(input.authorFamilyCounts)) } : {}),
     });
+    let selection = choose();
     while (selection.choice && this.deps.source.resolveAvailableModel) {
       const { lane, model } = selection.choice;
       const available = await this.deps.source.resolveAvailableModel(lane.id, model, this.deps.signal);
@@ -131,9 +139,7 @@ export class ReviewLaneAttempt {
         break;
       }
       lanes = lanes.map((candidate) => candidate.id === lane.id ? { ...candidate, limitState: 'at-limit' as const } : candidate);
-      selection = selectReviewLane({ kind: input.kind, lanes, settings, catalog, blocked, avoidFamilies,
-        ...(input.failoverFrom ? { failoverFrom: input.failoverFrom } : {}),
-        ...(input.authorFamilyCounts ? { authorFamilyCounts: new Map(Object.entries(input.authorFamilyCounts)) } : {}) });
+      selection = choose();
     }
     return { ...selection, maxConcurrentAgents: listing.maxConcurrentAgents };
   }

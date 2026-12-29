@@ -6,12 +6,16 @@ import { PtahTooltipPanelComponent } from './tooltip-panel.component';
 
 const SHOW_DELAY_MS = 250;
 const LEAVE_GRACE_MS = 100;
+/** Marks a host that already has an in-page tooltip. */
+export const TOOLTIP_HOST_ATTRIBUTE = 'data-ptah-tooltip';
 let nextTooltipId = 0;
 
 @Directive({
   selector: '[ptahTooltip]',
+  exportAs: 'ptahTooltip',
   standalone: true,
   host: {
+    '[attr.data-ptah-tooltip]': "ptahTooltip().trim() ? '' : null",
     '(pointerenter)': 'onPointerEnter($event)',
     '(pointerleave)': 'onPointerLeave()',
     '(focus)': 'onFocus()',
@@ -105,10 +109,9 @@ export class PtahTooltipDirective {
     ref.overlayElement.addEventListener('pointerenter', this.panelEnter);
     ref.overlayElement.addEventListener('pointerleave', this.panelLeave);
     ref.keydownEvents().subscribe((event) => {
-      if (event.key !== 'Escape' || !this.overlayRef) return;
+      if (event.key !== 'Escape' || !this.dismiss()) return;
       event.preventDefault();
       event.stopPropagation();
-      this.hide();
     });
     this.syncDescription(value);
   }
@@ -125,6 +128,17 @@ export class PtahTooltipDirective {
     this.clearTimer();
     if (!this.openedByFocus) this.timer = setTimeout(() => this.hide(), LEAVE_GRACE_MS);
   };
+
+  /**
+   * Closes an open tooltip. Returns `true` when one was open, so a host can
+   * keep that Escape press for the tooltip and let the next one reach its
+   * own ancestors.
+   */
+  dismiss(): boolean {
+    if (!this.overlayRef) return false;
+    this.hide();
+    return true;
+  }
 
   private syncDescription(value: string): void {
     this.removeDescription();

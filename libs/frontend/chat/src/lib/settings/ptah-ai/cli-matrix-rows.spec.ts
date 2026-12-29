@@ -20,6 +20,7 @@ import {
 describe('systemCliDisplayName', () => {
   it('uses the existing system labels and leaves unknown IDs unresolved', () => {
     expect(systemCliDisplayName('codex')).toBe('Codex');
+    expect(systemCliDisplayName('codex-api')).toBe('Codex (API)');
     expect(systemCliDisplayName('opencode')).toBe('OpenCode');
     expect(systemCliDisplayName('missing')).toBeNull();
   });
@@ -119,16 +120,110 @@ const PROTOTYPE: CliMatrixSources = {
 
 describe('cliMatrixRows', () => {
   it('is empty while nothing has loaded', () => {
-    expect(cliMatrixRows(EMPTY)).toEqual({ installed: [], uninstalled: [], missing: [] });
+    expect(cliMatrixRows(EMPTY)).toEqual({
+      installed: [],
+      uninstalled: [],
+      missing: [],
+    });
+  });
+
+  it.each([
+    ['needs-key', 'needs-key', true],
+    ['unsupported', 'not-installed', false],
+    [undefined, 'not-installed', false],
+  ] as const)(
+    'maps Codex API detection reason %s',
+    (codexReason, kind, credentialAction) => {
+      const rows = cliMatrixRows({
+        ...EMPTY,
+        orchestration: orchestration({
+          detectedClis: [detected('codex-api', false, { codexReason })],
+        }),
+      });
+      expect(rows.uninstalled[0]).toMatchObject({
+        status: { kind },
+        credentialAction,
+      });
+    },
+  );
+
+  it.each([
+    ['v0.160.0', 'update-codex', false],
+    ['codex-cli 0.177.2', 'update-codex', false],
+    ['0.177.3', 'needs-key', true],
+    ['1.0.0', 'needs-key', true],
+  ] as const)(
+    'prioritizes the Codex version gate at %s',
+    (version, kind, credentialAction) => {
+      const result = cliMatrixRows({
+        ...EMPTY,
+        orchestration: orchestration({
+          detectedClis: [
+            detected('codex-api', false, { codexReason: 'needs-key' }),
+            detected('codex', true, { version }),
+          ],
+        }),
+      });
+      expect(result.uninstalled[0]).toMatchObject({
+        status: { kind },
+        credentialAction,
+      });
+    },
+  );
+
+  it('shares the missing executable between both Codex lanes', () => {
+    const result = cliMatrixRows({
+      ...EMPTY,
+      orchestration: orchestration({
+        detectedClis: [detected('codex-api', false), detected('codex', false)],
+      }),
+    });
+    expect(ids(result.uninstalled)).toEqual(['codex']);
+  });
+
+  it('groups detected Codex lanes with shared settings and independent enablement', () => {
+    const rows = cliMatrixRows({
+      ...EMPTY,
+      orchestration: orchestration({
+        detectedClis: [
+          detected('codex', true),
+          detected('pi', true),
+          detected('codex-api', true, {
+            version: '0.177.3',
+            codexSource: 'installed',
+          }),
+        ],
+        disabledClis: ['codex'],
+        codexModel: 'gpt-5.5-codex',
+        codexReasoningEffort: 'medium',
+      }),
+    });
+    expect(ids(rows.installed)).toEqual(['codex', 'codex-api', 'pi']);
+    expect(rows.installed[1]).toMatchObject({
+      name: 'Codex (API)',
+      status: { kind: 'ready' },
+      credentialAction: false,
+      provider: 'Codex (API)',
+      enabled: true,
+      codexStatusLine: 'Installed Codex 0.177.3',
+      model: { key: 'codexModel', value: 'gpt-5.5-codex' },
+      effort: { key: 'codexReasoningEffort', value: 'medium' },
+    });
   });
 
   it('shows the selected Codex executable and safe bundled reason', () => {
     const rows = cliMatrixRows({
       ...EMPTY,
-      orchestration: orchestration({ detectedClis: [detected('codex', true, {
-        version: '0.165.0', codexSource: 'bundled',
-        codexReason: 'Installed Codex 0.160.0 is below the supported minimum 0.165.0; using bundled Codex 0.165.0.',
-      })] }),
+      orchestration: orchestration({
+        detectedClis: [
+          detected('codex', true, {
+            version: '0.165.0',
+            codexSource: 'bundled',
+            codexReason:
+              'Installed Codex 0.160.0 is below the supported minimum 0.165.0; using bundled Codex 0.165.0.',
+          }),
+        ],
+      }),
     });
     expect(system(rows.installed[0]).codexStatusLine).toBe(
       'Bundled Codex 0.165.0 — Installed Codex 0.160.0 is below the supported minimum 0.165.0',
@@ -258,12 +353,19 @@ describe('cliMatrixRows', () => {
       const selected = jest.fn();
       fixture.componentInstance.selected.subscribe(selected);
       const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-      const writeText = jest.fn().mockResolvedValueOnce(undefined)
+      const writeText = jest
+        .fn()
+        .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(new Error('sentinel-clipboard-error'));
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
       try {
         fixture.detectChanges();
-        fixture.nativeElement.querySelector('[aria-label^="Run payer"]').click();
+        fixture.nativeElement
+          .querySelector('[aria-label^="Run payer"]')
+          .click();
         fixture.detectChanges();
         await fixture.whenStable();
         for (const choice of AGY_SPAWN_CHOICES) {
@@ -274,10 +376,14 @@ describe('cliMatrixRows', () => {
           button?.click();
           await fixture.whenStable();
           fixture.detectChanges();
-          expect(writeText).toHaveBeenLastCalledWith(JSON.stringify(choice.args));
+          expect(writeText).toHaveBeenLastCalledWith(
+            JSON.stringify(choice.args),
+          );
         }
         expect(document.body.textContent).toContain('Clipboard unavailable');
-        expect(document.body.textContent).not.toContain('sentinel-clipboard-error');
+        expect(document.body.textContent).not.toContain(
+          'sentinel-clipboard-error',
+        );
         expect(selected).not.toHaveBeenCalled();
       } finally {
         fixture.destroy();
@@ -288,12 +394,19 @@ describe('cliMatrixRows', () => {
 
     it('never guesses or echoes an unknown payer in a run header', () => {
       const sentinel = 'sentinel-invalid-key';
-      for (const nativeConnectionId of [undefined, sentinel, 'codex-api', 'antigravity']) {
+      for (const nativeConnectionId of [
+        undefined,
+        sentinel,
+        'codex-api',
+        'antigravity',
+      ]) {
         const text = lanePayerText({ cli: 'antigravity', nativeConnectionId });
         expect(text).toBe('Payer unavailable · No verified connection');
         expect(text).not.toContain(sentinel);
       }
-      expect(lanePayerText({ cli: 'codex', nativeConnectionId: 'gemini-api' })).toBeNull();
+      expect(
+        lanePayerText({ cli: 'codex', nativeConnectionId: 'gemini-api' }),
+      ).toBeNull();
     });
 
     it('shows Installed for an installed, enabled CLI with its model, effort and version', () => {
@@ -453,12 +566,21 @@ describe('cliMatrixRows', () => {
         }).installed.find((row) => row.kind === 'instance'),
       );
 
-    it.each(['available', 'error', 'initializing', 'unconfigured'] as const)('shows install state for runtime %s', (status) => {
-      expect(glm({ status }).status).toEqual({ kind: 'ready', label: 'Installed', tone: 'success' });
-    });
+    it.each(['available', 'error', 'initializing', 'unconfigured'] as const)(
+      'shows install state for runtime %s',
+      (status) => {
+        expect(glm({ status }).status).toEqual({
+          kind: 'ready',
+          label: 'Installed',
+          tone: 'success',
+        });
+      },
+    );
     it('preserves error and initializing runtime states beside install status', () => {
       expect(glm({ status: 'error' }).runtimeStatus).toBe('Error');
-      expect(glm({ status: 'initializing' }).runtimeStatus).toBe('Initializing');
+      expect(glm({ status: 'initializing' }).runtimeStatus).toBe(
+        'Initializing',
+      );
       expect(glm({ status: 'available' }).runtimeStatus).toBeNull();
     });
 
@@ -631,24 +753,35 @@ describe('Batch 52: live CLI values', () => {
   });
 });
 
-
 describe('partial orchestration arrays', () => {
-  it.each([undefined, null, {}, 'codex'])('keeps instance rows for detectedClis=%p', value => {
-    const malformed = { ...PROTOTYPE_ORCHESTRATION };
-    Object.defineProperty(malformed, 'detectedClis', { value });
-    const rows = cliMatrixRows({ ...PROTOTYPE, orchestration: malformed });
-    expect(rows.installed.map(row => row.id)).toContain('glm-1');
-    expect(rows.missing).toContain('detectedClis');
-  });
-  it.each(['disabledClis', 'preferredAgentOrder'] as const)('guards %s and keeps system rows', field => {
-    const malformed = { ...PROTOTYPE_ORCHESTRATION };
-    Object.defineProperty(malformed, field, { value: {} });
-    const rows = cliMatrixRows({ ...PROTOTYPE, orchestration: malformed });
-    expect(rows.installed.map(row => row.id)).toContain('codex');
-    expect(rows.missing).toContain(field);
-  });
+  it.each([undefined, null, {}, 'codex'])(
+    'keeps instance rows for detectedClis=%p',
+    (value) => {
+      const malformed = { ...PROTOTYPE_ORCHESTRATION };
+      Object.defineProperty(malformed, 'detectedClis', { value });
+      const rows = cliMatrixRows({ ...PROTOTYPE, orchestration: malformed });
+      expect(rows.installed.map((row) => row.id)).toContain('glm-1');
+      expect(rows.missing).toContain('detectedClis');
+    },
+  );
+  it.each(['disabledClis', 'preferredAgentOrder'] as const)(
+    'guards %s and keeps system rows',
+    (field) => {
+      const malformed = { ...PROTOTYPE_ORCHESTRATION };
+      Object.defineProperty(malformed, field, { value: {} });
+      const rows = cliMatrixRows({ ...PROTOTYPE, orchestration: malformed });
+      expect(rows.installed.map((row) => row.id)).toContain('codex');
+      expect(rows.missing).toContain(field);
+    },
+  );
   it('includes boundary validation failures without duplicate fields', () => {
-    const rows = cliMatrixRows({ ...PROTOTYPE, orchestration: { ...PROTOTYPE_ORCHESTRATION, missingFields: ['detectedClis', 'codexModel'] } });
+    const rows = cliMatrixRows({
+      ...PROTOTYPE,
+      orchestration: {
+        ...PROTOTYPE_ORCHESTRATION,
+        missingFields: ['detectedClis', 'codexModel'],
+      },
+    });
     expect(rows.missing).toEqual(['detectedClis', 'codexModel']);
   });
 });
@@ -663,9 +796,13 @@ describe('partial CLI summaries', () => {
     expect(rows.missing).toEqual(['cliAgents']);
   });
   it('keeps system and retained instance rows when the boundary reports rejected summaries', () => {
-    const cliAgents = Object.assign([agent()], { missingFields: ['cliAgents'] });
+    const cliAgents = Object.assign([agent()], {
+      missingFields: ['cliAgents'],
+    });
     const rows = cliMatrixRows({ ...PROTOTYPE, cliAgents });
-    expect(ids(rows.installed)).toEqual(expect.arrayContaining(['codex', 'glm-1']));
+    expect(ids(rows.installed)).toEqual(
+      expect.arrayContaining(['codex', 'glm-1']),
+    );
     expect(rows.missing).toEqual(['cliAgents']);
   });
 });

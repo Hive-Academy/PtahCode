@@ -280,7 +280,9 @@ describe(CompactSessionCardComponent.name, () => {
     fixture.componentRef.setInput('railNameId', 'tree-name');
     fixture.detectChanges();
 
-    const view = fixture.debugElement.query(By.directive(chatUi.CompactRailCardComponent));
+    const view = fixture.debugElement.query(
+      By.directive(chatUi.CompactRailCardComponent),
+    );
     const card = view.componentInstance as chatUi.CompactRailCardComponent;
     expect(card.relation()).toBe(childRelation);
     expect(card.nameId()).toBe('tree-name');
@@ -288,7 +290,9 @@ describe(CompactSessionCardComponent.name, () => {
     expect(card.childCount()).toBe(0);
     expect(card.childRunning()).toBe(0);
     expect(legacyRelation).not.toHaveBeenCalled();
-    expect((view.nativeElement as HTMLElement).querySelector('#tree-name[hidden]')).not.toBeNull();
+    expect(
+      (view.nativeElement as HTMLElement).querySelector('#tree-name[hidden]'),
+    ).not.toBeNull();
   });
 
   it('uses the resolved tint for pointer and row focus, ignores descendant focus, and clears on destroy', () => {
@@ -300,7 +304,9 @@ describe(CompactSessionCardComponent.name, () => {
     fixture.componentRef.setInput('railTintParentId', 'successor');
     fixture.componentRef.setInput('railRowFocused', false);
     fixture.detectChanges();
-    const card = fixture.debugElement.query(By.directive(chatUi.CompactRailCardComponent));
+    const card = fixture.debugElement.query(
+      By.directive(chatUi.CompactRailCardComponent),
+    );
     const target = card.nativeElement as HTMLElement;
 
     target.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
@@ -790,6 +796,142 @@ describe(CompactSessionCardComponent.name, () => {
     expect(stale).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { toolName: 'ptah_browser_evaluate', toolInput: {} },
+    {
+      toolName: 'file',
+      toolInput: {
+        target: '/repo/a.ts',
+        diff: { before: '', after: 'hello' },
+        chatMode: 'ask',
+      },
+      canAlwaysAllow: false,
+    },
+  ])('opens the full card before allowing $toolName', (request) => {
+    permissions.set([permission(request)]);
+    const fixture = render();
+    const expanded = jest.fn();
+    fixture.componentInstance.expandToFull.subscribe(expanded);
+    const shown =
+      fixture.componentInstance.callout() as chatUi.CompactPermissionCallout;
+    expect(shown.needsFullCard).toBe(true);
+    const buttons = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+      (button) => button.textContent?.trim(),
+    );
+    expect(buttons).toContain('Open to read');
+    expect(buttons).not.toContain('Allow');
+    expect(buttons).not.toContain('Always allow in session');
+    if (request.toolName === 'file') {
+      expect(shown.text).toContain('.../repo/a.ts');
+      expect(shown.text).not.toContain('chatMode');
+    }
+    fixture.componentInstance.respond(shown, 'allow');
+    expect(respondSession).not.toHaveBeenCalled();
+    expect(expanded).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes shortened targetId in Pi session and lane compact callouts', () => {
+    permissions.set([
+      permission({
+        id: 'stop-a',
+        toolName: 'session',
+        description: 'stop',
+        toolInput: {
+          action: 'stop',
+          target: 'ptah-pi',
+          targetId: 'child-session-alpha-1111111111',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const fixtureA = render();
+    const textA = (
+      fixtureA.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+
+    permissions.set([
+      permission({
+        id: 'stop-b',
+        toolName: 'session',
+        description: 'stop',
+        toolInput: {
+          action: 'stop',
+          target: 'ptah-pi',
+          targetId: 'child-session-beta-22222222222',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const fixtureB = render();
+    const textB = (
+      fixtureB.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+
+    expect(textA).toBe('stop · ptah-pi · child-se...111111');
+    expect(textB).toBe('stop · ptah-pi · child-se...222222');
+    expect(textA).not.toBe(textB);
+  });
+
+  it('marks hidden/bidi characters in Pi compact targets and includes a shortened command for Pi bash', () => {
+    permissions.set([
+      permission({
+        id: 'bidi-target',
+        toolName: 'file',
+        description: 'write',
+        toolInput: {
+          target: '/repo/safe\u202E\u200Bevil.ts',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const bidiFixture = render();
+    const bidiText = (
+      bidiFixture.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+    expect(bidiText).toBe('write · .../repo/safe[U+202E][U+200B]evil.ts');
+    expect(bidiText).not.toContain('\u202E');
+    expect(bidiText).not.toContain('\u200B');
+
+    permissions.set([
+      permission({
+        id: 'bash-long',
+        toolName: 'shell',
+        description: 'shell',
+        toolInput: {
+          command:
+            'echo "very safe prefix that exceeds forty characters" && rm -rf build',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const bashFixture = render();
+    const bashText = (
+      bashFixture.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+    expect(bashText).toBe(
+      'shell · echo "very safe prefix that exceeds fort...',
+    );
+
+    permissions.set([
+      permission({
+        id: 'bash-other',
+        toolName: 'shell',
+        description: 'shell',
+        toolInput: {
+          command: 'git status\r\n--short',
+          chatMode: 'ask',
+        },
+      }),
+    ]);
+    const otherFixture = render();
+    const otherText = (
+      otherFixture.componentInstance.callout() as chatUi.CompactPermissionCallout
+    ).text;
+    expect(otherText).toBe('shell · git status[U+000D] --short');
+    expect(otherText).not.toBe(bashText);
+  });
+
   it('rejects a replaced session permission and stale shown navigation id', () => {
     permissions.set([permission({ id: 'old' })]);
     const fixture = render();
@@ -851,14 +993,27 @@ describe(CompactSessionCardComponent.name, () => {
       TestBed.inject(BackgroundTaskStore).replace({
         eventType: 'background_tasks_snapshot',
         sessionId: 'session-1',
-        tasks: [{ taskId: 'bg-1', taskType, description: 'npm test', status: 'running' }],
+        tasks: [
+          {
+            taskId: 'bg-1',
+            taskType,
+            description: 'npm test',
+            status: 'running',
+          },
+        ],
       } as Parameters<BackgroundTaskStore['replace']>[0]);
     }
 
     it('is running only while the main turn is live, even with running lanes', () => {
       agents.set([lane()]);
-      expect(render(tab({ status: 'streaming' })).componentInstance.railStateValue()).toBe('running');
-      expect(render(tab({ id: 'tab-2', status: 'resuming' })).componentInstance.railStateValue()).toBe('running');
+      expect(
+        render(tab({ status: 'streaming' })).componentInstance.railStateValue(),
+      ).toBe('running');
+      expect(
+        render(
+          tab({ id: 'tab-2', status: 'resuming' }),
+        ).componentInstance.railStateValue(),
+      ).toBe('running');
     });
 
     it('is background when the turn ended but a lane still runs', () => {
@@ -1384,7 +1539,9 @@ describe(CompactSessionCardComponent.name, () => {
       ) as HTMLElement;
 
       expect(route).not.toBeNull();
-      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain(`${longModel} · high`);
+      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain(
+        `${longModel} · high`,
+      );
       expect(modelEl.className).toContain('truncate');
       expect(modelEl.getAttribute('title')).toBe(
         `${longModel} (set by parent)`,
@@ -1421,7 +1578,9 @@ describe(CompactSessionCardComponent.name, () => {
         '[data-testid="compact-session-child-effort"]',
       ) as HTMLElement;
 
-      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain('default model · low');
+      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain(
+        'default model · low',
+      );
       expect(modelEl.getAttribute('title')).toBe(
         'default model (host default)',
       );
@@ -1446,7 +1605,9 @@ describe(CompactSessionCardComponent.name, () => {
       );
       fixture.detectChanges();
 
-      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain('default model · default effort');
+      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain(
+        'default model · default effort',
+      );
       expect(effortEl.getAttribute('title')).toBe(
         'default effort (host default)',
       );
@@ -1874,8 +2035,13 @@ describe(CompactSessionCardComponent.name, () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.railStateValue()).toBe('running');
     const states: chatUi.CompactRailState[] = [];
-    fixture.componentInstance.railState.subscribe((state) => states.push(state));
-    fixture.componentRef.setInput('tab', { ...fixture.componentInstance.tab(), status: 'loaded' });
+    fixture.componentInstance.railState.subscribe((state) =>
+      states.push(state),
+    );
+    fixture.componentRef.setInput('tab', {
+      ...fixture.componentInstance.tab(),
+      status: 'loaded',
+    });
     fixture.detectChanges();
     expect(fixture.componentInstance.laneSummary().counts.running).toBe(1);
     expect(states).not.toContain('done');

@@ -41,22 +41,24 @@ function display(value: unknown): string {
       </p>
       <p>Different fields: {{ changedLabels() || 'None' }}.</p>
       <div class="flex flex-wrap gap-2 mt-3">
-        <button
-          type="button"
-          ptahButton
-          [disabled]="busy()"
-          (click)="compare.emit()"
-        >
-          Compare with revision {{ c.latest.revision }}
-        </button>
-        <button
-          type="button"
-          ptahButton
-          [disabled]="busy()"
-          (click)="resubmit.emit()"
-        >
-          Save mine as revision {{ c.latest.revision + 1 }}
-        </button>
+        @if (canSave()) {
+          <button
+            type="button"
+            ptahButton
+            [disabled]="busy()"
+            (click)="compare.emit()"
+          >
+            Compare with revision {{ c.latest.revision }}
+          </button>
+          <button
+            type="button"
+            ptahButton
+            [disabled]="busy()"
+            (click)="resubmit.emit()"
+          >
+            Save mine as revision {{ c.latest.revision + 1 }}
+          </button>
+        }
         <button
           type="button"
           ptahButton
@@ -66,15 +68,17 @@ function display(value: unknown): string {
         >
           Discard mine and load revision {{ c.latest.revision }}
         </button>
-        <button
-          type="button"
-          ptahButton
-          variant="ghost"
-          [disabled]="busy()"
-          (click)="editMine.emit()"
-        >
-          Edit mine
-        </button>
+        @if (canSave()) {
+          <button
+            type="button"
+            ptahButton
+            variant="ghost"
+            [disabled]="busy()"
+            (click)="editMine.emit()"
+          >
+            Edit mine
+          </button>
+        }
       </div>
     </div>
     <ptah-native-drawer
@@ -121,6 +125,8 @@ export class BotConflictDrawerComponent {
   public readonly conflict = input<BotConflict | null>(null);
   public readonly isOpen = input(false);
   public readonly busy = input(false);
+  /** False on a client that cannot save: only "load latest" stays. */
+  public readonly canSave = input(true);
   public readonly compare = output<void>();
   public readonly editMine = output<void>();
   public readonly resubmit = output<void>();

@@ -106,9 +106,8 @@ export const RETENTION_FOREGROUND_BACKOFF_MS = 5 * 60 * 1000;
  * A busy governor may defer one batch for at most this long. The live failure
  * consumed 59,997 ms of a 60,000 ms run before its first batch. The measured
  * worst event-loop block on that host was 2,912.9 ms, so 5 seconds gives the
- * governor another ~2.1 seconds to observe clearance while preserving 55
- * seconds of the run wall budget. A still-busy timeout is handled separately
- * by `RetentionRunBudget`; it never unlocks repeated full-size batches.
+ * governor another ~2.1 seconds to observe clearance. Sustained contention
+ * allows up to ten seconds of paced minimum batches before governor-busy.
  */
 export const RETENTION_GOVERNOR_MAX_DEFER_MS = 5_000;
 /**

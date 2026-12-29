@@ -6,7 +6,7 @@
  * The Electron main connection runs with `wal_autocheckpoint = 0`, so SQLite
  * no longer copies WAL frames into the database file (and fsyncs it) inside a
  * COMMIT on the main thread. This process does that work instead, one
- * `PRAGMA wal_checkpoint(PASSIVE)` per request from `WalCheckpointScheduler`.
+ * `PRAGMA wal_checkpoint(PASSIVE)` and occasionally a bounded TRUNCATE.
  * It writes nothing but checkpointed pages and has no logger: every outcome,
  * failures included, goes back to the host in the reply.
  */
@@ -31,6 +31,10 @@ function openReadWrite(dbPath: string): CheckpointDatabase {
   return new Database(dbPath, { fileMustExist: true });
 }
 
+const throttle = { nextAttemptAt: 0 };
+
 port.on('message', (event) => {
-  port.postMessage(runWalCheckpoint(event.data, openReadWrite));
+  port.postMessage(
+    runWalCheckpoint(event.data, openReadWrite, Date.now, throttle),
+  );
 });

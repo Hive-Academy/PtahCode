@@ -1,0 +1,6 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": { "module": "Node16" },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/lib/__fixtures__/synthetic/corpus/**"]
+}

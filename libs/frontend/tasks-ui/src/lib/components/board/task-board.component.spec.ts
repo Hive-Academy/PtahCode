@@ -67,6 +67,16 @@ describe('TaskBoardComponent', () => {
   const host = (fixture: ComponentFixture<TaskBoardComponent>) =>
     fixture.nativeElement as HTMLElement;
 
+  it('keeps the compact snap scroller inside the board viewport', () => {
+    const fixture = render();
+    const lanes = host(fixture).querySelector(
+      '[aria-label="Task board lanes"]',
+    );
+    expect(lanes?.classList.contains('compact:overflow-x-auto')).toBe(true);
+    expect(lanes?.classList.contains('compact:overflow-y-hidden')).toBe(true);
+    expect(lanes?.classList.contains('compact:snap-mandatory')).toBe(true);
+  });
+
   /** Every element a Tab press could land on, in document order. */
   function tabStops(fixture: ComponentFixture<TaskBoardComponent>): Element[] {
     return Array.from(

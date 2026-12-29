@@ -134,6 +134,7 @@ export class BootStatusService implements MessageHandler {
   readonly handledMessageTypes = [
     MESSAGE_TYPES.BOOT_READINESS_CHANGED,
     MESSAGE_TYPES.BOOT_PROGRESS,
+    MESSAGE_TYPES.REMOTE_RECONNECTED,
   ] as const;
 
   private readonly _status = signal<BootReadinessChangedPayload>(READY_DEFAULT);
@@ -232,6 +233,15 @@ export class BootStatusService implements MessageHandler {
     payload?: unknown;
     replayed?: unknown;
   }): void {
+    if (message.type === MESSAGE_TYPES.REMOTE_RECONNECTED) {
+      if (
+        this.isElectron &&
+        (!this.hasSnapshot || this.isBooting() || this.hasUnsettledHostSteps())
+      ) {
+        void this.pullReadiness();
+      }
+      return;
+    }
     if (message.type === MESSAGE_TYPES.BOOT_PROGRESS) {
       this.foldHostSteps([message.payload]);
       return;
@@ -343,10 +353,7 @@ export class BootStatusService implements MessageHandler {
       this.startWatchdog();
       return;
     }
-    const steps = this._hostSteps();
-    const unsettled =
-      steps?.some((s) => s.state === 'pending' || s.state === 'active') ??
-      false;
+    const unsettled = this.hasUnsettledHostSteps();
     if (!unsettled) {
       this.stopWatchdog();
       return;
@@ -362,6 +369,13 @@ export class BootStatusService implements MessageHandler {
       return;
     }
     this.startWatchdog();
+  }
+
+  private hasUnsettledHostSteps(): boolean {
+    const steps = this._hostSteps();
+    return (
+      steps?.some((s) => s.state === 'pending' || s.state === 'active') ?? false
+    );
   }
 
   private startWatchdog(): void {
@@ -412,7 +426,9 @@ function mergeHostStep(
     ...(payload.done === undefined || payload.count === undefined
       ? {}
       : { done: payload.done, count: payload.count }),
-    ...(payload.elapsedMs === undefined ? {} : { elapsedMs: payload.elapsedMs }),
+    ...(payload.elapsedMs === undefined
+      ? {}
+      : { elapsedMs: payload.elapsedMs }),
     startedAt: payload.startedAt,
   };
 }

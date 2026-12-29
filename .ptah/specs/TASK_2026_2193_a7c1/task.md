@@ -8,8 +8,6 @@ created: "2026-11-15T19:40:00.000Z"
 updated: '2026-12-14T00:00:00.000Z'
 description: "Analyze current project: remove the dead Choose agents and Generate agents steps; recommend and install skills by tech stack, frameworks and design patterns"
 estimate: M
-relates_to:
-  - TASK_2026_977_0876
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2460_0bf2
-status: in_review
+status: done
 type: REFACTORING
 title: Redesign provider plan-limit cards for visual elegance
 depends_on: []

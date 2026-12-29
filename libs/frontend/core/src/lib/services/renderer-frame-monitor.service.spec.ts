@@ -62,6 +62,34 @@ describe('RendererFrameMonitorService', () => {
     report = undefined;
   });
 
+  it.each(['longtask', 'long-animation-frame'] as const)(
+    'skips hidden and hidden-spanning %s entries without throttling the next visible frame',
+    (type) => {
+      const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      start(type);
+      send(frame(500));
+      expect(warn).not.toHaveBeenCalled();
+
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      send(frame(500, { startTime: 19_800 }));
+      expect(warn).not.toHaveBeenCalled();
+
+      send(frame(300, { startTime: 20_000 }));
+      expect(warn).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('removes the visibilitychange listener on destroy', () => {
+    const add = jest.spyOn(document, 'addEventListener');
+    const remove = jest.spyOn(document, 'removeEventListener');
+    start();
+    const listener = add.mock.calls.find(([type]) => type === 'visibilitychange')?.[1];
+    expect(listener).toBeDefined();
+    TestBed.resetTestingModule();
+    expect(remove).toHaveBeenCalledWith('visibilitychange', listener);
+  });
+
   it('logs one frame summary, respects threshold and spacing, and disconnects', () => {
     start();
     send(frame(200), frame(250), frame(300));

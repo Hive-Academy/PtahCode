@@ -39,7 +39,7 @@ export function laneDefaultOperations(
                     : { network: choice.network }),
               };
         if (
-          cli === 'codex' &&
+          (cli === 'codex' || cli === 'codex-api') &&
           expected?.permission === undefined &&
           expected?.network === undefined
         )

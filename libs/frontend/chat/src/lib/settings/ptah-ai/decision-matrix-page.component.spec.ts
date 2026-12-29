@@ -41,8 +41,8 @@ describe('DecisionMatrixPageComponent', () => {
       providers: [
         {
           provide: ClaudeRpcService,
-          useValue: { call: (method: string) => method === 'settings:get'
-            ? Promise.resolve(rpcSuccess({ success: true, value: true }))
+          useValue: { call: (method: string, params?: { key?: string }) => method === 'settings:get'
+            ? Promise.resolve(rpcSuccess({ success: true, value: params?.key === 'agentOrchestration.benchmarkSources' ? undefined : true }))
             : call(method) },
         },
         SettingsSaveFeedbackService,
@@ -90,6 +90,11 @@ describe('DecisionMatrixPageComponent', () => {
     expect(toolbar?.querySelector('button[aria-label="Refresh decision matrix"]')).not.toBeNull();
     expect(toolbar?.textContent).toContain('Routing model: Unknown');
     expect(toolbar?.textContent).toContain('Updated');
+    await settle();
+    const sources = toolbar?.nextElementSibling;
+    expect(sources?.matches('ptah-benchmark-sources')).toBe(true);
+    expect(sources?.textContent).toContain('No local sources imported yet');
+    expect(sources?.textContent).toContain('Status unavailable');
     const rings = root().querySelectorAll('[data-testid="decision-matrix-kpis"] ptah-ring');
     expect(Array.from(rings, (ring) => ring.textContent?.trim())).toEqual(['67%', '70%', '17%', '100%']);
     const decisions = root().querySelector('details:has(> summary)');
@@ -167,7 +172,7 @@ describe('DecisionMatrixPageComponent', () => {
   });
 
   it('renders loading and a retryable evidence error, then shows empty evidence', async () => {
-    call.mockResolvedValueOnce(rpcError('Unable to load'));
+    call.mockResolvedValueOnce(rpcError<typeof evidence>('Unable to load'));
     call.mockResolvedValueOnce(rpcSuccess(ratings));
     call.mockResolvedValueOnce(rpcSuccess({ ...evidence, lanes: [], laneFunnels: [] }));
     fixture.detectChanges();
@@ -184,7 +189,7 @@ describe('DecisionMatrixPageComponent', () => {
 
   it('retries ratings independently and refreshes both datasets from the header', async () => {
     call.mockResolvedValueOnce(rpcSuccess(evidence));
-    call.mockResolvedValueOnce(rpcError('Unable to load'));
+    call.mockResolvedValueOnce(rpcError<typeof ratings>('Unable to load'));
     await settle();
     click('Model ratings');
     expect(root().textContent).toContain('Ratings could not be loaded.');
@@ -214,7 +219,7 @@ describe('DecisionMatrixPageComponent', () => {
     expect(call.mock.calls.map(([method]) => method)).toEqual([
       'agent:getRoutingEvidence', 'agent:getCapabilityMatrix',
     ]);
-    call.mockResolvedValueOnce(rpcError('Unable to refresh evidence'));
+    call.mockResolvedValueOnce(rpcError<typeof evidence>('Unable to refresh evidence'));
     call.mockResolvedValueOnce(rpcSuccess({
       ...ratings, lastPicks: [{ key: 'plan|plan', candidateId: 'beta' }],
     }));

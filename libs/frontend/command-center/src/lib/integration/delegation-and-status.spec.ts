@@ -1,34 +1,74 @@
 import { VSCodeService } from '@ptah-extension/core';
 import { TestBed } from '@angular/core/testing';
-import { createHarness } from './integration-harness.testing';
+import {
+  LOCAL_PROVIDER_CONFIG_ANSWER,
+  createHarness,
+} from './integration-harness.testing';
 
 describe('Command Center delegation and status integration', () => {
   afterEach(() => TestBed.resetTestingModule());
 
   it('uses identical Electron start params for voice and typed drafts', async () => {
     const { fixture, tabs, rpc } = createHarness({ realSender: true });
-    jest.spyOn(TestBed.inject(VSCodeService), 'isElectron', 'get').mockReturnValue(true);
+    jest
+      .spyOn(TestBed.inject(VSCodeService), 'isElectron', 'get')
+      .mockReturnValue(true);
     const page = fixture.componentInstance.page;
     await page.open();
-    tabs.update(items => items.map(tab => ({ ...tab, claudeSessionId: '', messages: [] })));
+    tabs.update((items) =>
+      items.map((tab) => ({ ...tab, claudeSessionId: '', messages: [] })),
+    );
     page.coordinator.chooseCurrentTab();
     for (const source of ['voice', 'text'] as const) {
       expect(await page.submitDraft('Delegate the fix', source)).toBe('sent');
     }
-    const starts = rpc.call.mock.calls.filter(([method]) => method === 'chat:start');
+    const starts = rpc.call.mock.calls.filter(
+      ([method]) => method === 'chat:start',
+    );
     expect(starts).toHaveLength(2);
-    expect(starts[0][1]).toMatchObject({ sessionRole: 'command-center', ptahUiFence: true, prompt: 'Delegate the fix' });
-    expect(starts[1][1]).toEqual(starts[0][1]);
+    expect(starts[0][1]).toMatchObject({
+      sessionRole: 'command-center',
+      ptahUiFence: true,
+      prompt: 'Delegate the fix',
+    });
+    const firstParams = starts[0][1] as Record<string, unknown>;
+    const secondParams = starts[1][1] as Record<string, unknown>;
+    expect(firstParams?.clientMessageId).toEqual(
+      expect.stringMatching(/^msg_.+/),
+    );
+    expect(secondParams?.clientMessageId).toEqual(
+      expect.stringMatching(/^msg_.+/),
+    );
+    expect(secondParams?.clientMessageId).not.toBe(
+      firstParams?.clientMessageId,
+    );
+    expect(secondParams).toEqual({
+      ...firstParams,
+      clientMessageId: secondParams?.clientMessageId,
+    });
 
     fixture.detectChanges();
-    const toggle = fixture.nativeElement.querySelector('[aria-label="Hands-on"]') as HTMLButtonElement;
+    const toggle = fixture.nativeElement.querySelector(
+      '[aria-label="Hands-on"]',
+    ) as HTMLButtonElement;
     for (const enabled of [true, false]) {
       toggle.click();
       fixture.detectChanges();
       expect(await page.submitDraft('Delegate the fix', 'text')).toBe('sent');
-      const params = rpc.call.mock.calls.filter(([method]) => method === 'chat:start').at(-1)?.[1];
+      const params = rpc.call.mock.calls
+        .filter(([method]) => method === 'chat:start')
+        .at(-1)?.[1] as Record<string, unknown>;
       if (enabled) expect(params).not.toHaveProperty('sessionRole');
-      else expect(params).toEqual(starts[0][1]);
+      else {
+        expect(params?.clientMessageId).toEqual(
+          expect.stringMatching(/^msg_.+/),
+        );
+        expect(params?.clientMessageId).not.toBe(firstParams?.clientMessageId);
+        expect(params).toEqual({
+          ...firstParams,
+          clientMessageId: params?.clientMessageId,
+        });
+      }
     }
     fixture.destroy();
   });
@@ -39,11 +79,15 @@ describe('Command Center delegation and status integration', () => {
     await page.open();
     page.coordinator.chooseCurrentTab();
     fixture.detectChanges();
-    const toggle = fixture.nativeElement.querySelector('[aria-label="Hands-on"]') as HTMLButtonElement;
+    const toggle = fixture.nativeElement.querySelector(
+      '[aria-label="Hands-on"]',
+    ) as HTMLButtonElement;
     toggle.click();
     fixture.detectChanges();
     expect(tabs()[0]).toHaveProperty('commandCenterHandsOn', true);
-    tabs.update(items => items.map(tab => ({ ...tab, status: 'streaming' })));
+    tabs.update((items) =>
+      items.map((tab) => ({ ...tab, status: 'streaming' })),
+    );
     fixture.detectChanges();
     expect(toggle.disabled).toBe(true);
     fixture.destroy();
@@ -218,14 +262,23 @@ describe('Command Center delegation and status integration', () => {
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
+    expect(
+      await page.voice['port'].beforeOpenCapture({
+        valid: () => true,
+        session: { valid: () => true },
+      }),
+    ).toBe(true);
     page.voice['active'] = true;
-    rpc.call.mockImplementation(async (method: string) => ({
-      success: method === 'voice:transcribe',
-      data:
-        method === 'voice:transcribe'
-          ? { ok: true, transcript: 'Status' }
-          : null,
-    }));
+    let transcript = 'Status';
+    rpc.call.mockImplementation(async (method: string) => {
+      // The consent check reads the provider setup before a clip or a reply leaves.
+      if (method === 'voice:getProviderConfig')
+        return LOCAL_PROVIDER_CONFIG_ANSWER;
+      return {
+        success: method === 'voice:transcribe',
+        data: method === 'voice:transcribe' ? { ok: true, transcript } : null,
+      };
+    });
     const rootSessionId = page.store.sessionId() ?? '';
     const advance = async (
       state: 'starting' | 'running' | 'completed',
@@ -262,14 +315,30 @@ describe('Command Center delegation and status integration', () => {
         },
       ]);
       fixture.detectChanges();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     };
     await advance('starting', 1);
     await advance('running', 2);
     await advance('completed', 3);
+    // Positive control: with this setup an ordinary reply is sent for speech,
+    // so an empty list of spoken text below is not a pass by default.
+    transcript = 'Summarize the result.';
+    await page.voice['onClip']({ audioBase64: 'AA==', mimeType: 'audio/wav' });
+    expect(await page.voice.finishDraft()).toBe('sent');
+    pulses.set([
+      {
+        tabId: page.store.markedTabId() ?? '',
+        seq: 4,
+        classification: 'success',
+        lastAssistantMessage: 'The change is ready.',
+      },
+    ]);
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     const spoken = rpc.call.mock.calls
       .filter(([method]) => method === 'voice:synthesize')
       .map(([, request]) => JSON.stringify(request));
+    expect(spoken.join(' ')).toContain('The change is ready');
     expect(spoken.join(' ')).not.toContain('owned-lane');
     expect(spoken.join(' ')).not.toContain('foreign-lane');
     expect(
@@ -280,5 +349,4 @@ describe('Command Center delegation and status integration', () => {
     ).toBe(false);
     fixture.destroy();
   });
-
 });

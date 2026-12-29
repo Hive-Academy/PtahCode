@@ -23,6 +23,7 @@ import {
   CARRY_OVER_RECOVERY_MS,
   CARRY_OVER_START_FAILED_TEXT,
   CARRY_OVER_UNREADABLE_TEXT,
+  carryOverNotice,
   type CarryOverCompactOrigin,
   type CarryOverCompactResult,
   type CarryOverLaunchContext,
@@ -30,6 +31,10 @@ import {
   type CarryOverOffer,
   type PendingCarryOver,
 } from './provider-carry-over.service';
+import {
+  visibleTurnsOf,
+  type CarryOverVisibleTurns,
+} from './carry-over-visible-turns';
 
 /**
  * `ClaudeRpcService.call` reports its own give-up (timeout, abort) as a failed
@@ -103,9 +108,11 @@ export async function start(
     },
     bannerProviderId: ctx.authState.authRequiredBanner()?.providerId ?? null,
     bannerErrorCode: ctx.authState.authRequiredBanner()?.errorCode ?? null,
+    providerId: offer.providerId,
     providerName: offer.providerName,
     trigger: 'button',
     rpcSettled: false,
+    historyComplete: null,
   };
   ctx.setPending(offer.tabId, entry);
   await launch(ctx, offer.tabId, entry, lookup.tab.name);
@@ -132,6 +139,7 @@ export async function tryCompact(
   }
   if (!result.isSuccess()) return 'check-failed';
   if (!result.data.eligible) return 'not-eligible';
+  if (origin.canLaunch && !origin.canLaunch()) return 'busy';
   return startFromCompact(ctx, {
     ...origin,
     providerId: result.data.providerId,
@@ -170,12 +178,26 @@ export async function startFromCompact(
     },
     bannerProviderId: ownsBanner ? banner.providerId : null,
     bannerErrorCode: ownsBanner ? banner.errorCode : null,
+    providerId: request.providerId,
     providerName: request.providerName,
     trigger: 'compact',
     rpcSettled: false,
+    historyComplete: null,
   };
   ctx.setPending(request.tabId, entry);
-  return launch(ctx, request.tabId, entry, request.name);
+  return launch(ctx, request.tabId, entry, request.name, request.visibleTurns);
+}
+
+/** The refused chat's prose, read before the new chat can take the tab. */
+function visibleTurnsOfTab(
+  ctx: CarryOverLaunchContext,
+  tabId: string,
+  entry: PendingCarryOver,
+): CarryOverVisibleTurns {
+  const tab = ctx.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
+  return tab?.claudeSessionId === entry.sessionId
+    ? visibleTurnsOf(tab.messages, ctx.isDelivered)
+    : [];
 }
 
 async function launch(
@@ -183,7 +205,9 @@ async function launch(
   tabId: string,
   entry: PendingCarryOver,
   name: string | undefined,
+  captured?: CarryOverVisibleTurns,
 ): Promise<CarryOverCompactResult> {
+  const visibleTurns = captured ?? visibleTurnsOfTab(ctx, tabId, entry);
   let result;
   try {
     result = await ctx.rpc.call(
@@ -195,6 +219,7 @@ async function launch(
         ...(name ? { name } : {}),
         ...(ctx.vscode.isElectron ? { ptahUiFence: true } : {}),
         requestId: entry.requestId,
+        ...(visibleTurns.length > 0 ? { visibleTurns } : {}),
       },
       { timeout: CHAT_ADMISSION_RPC_TIMEOUT_MS },
     );
@@ -221,12 +246,28 @@ async function launch(
 
   const data = result.data;
   if (data.success) {
+    const { historyComplete } = data;
     if (ctx.pending().get(tabId) === entry) {
       // The host started the session; its resolution should follow in
       // seconds. A lost one must not hold the tab forever (R2).
-      const accepted: PendingCarryOver = { ...entry, rpcSettled: true };
+      const accepted: PendingCarryOver = {
+        ...entry,
+        rpcSettled: true,
+        historyComplete,
+      };
       ctx.setPending(tabId, accepted);
       armDeadline(ctx, tabId, accepted, CARRY_OVER_RESOLUTION_DEADLINE_MS);
+    } else {
+      // The new chat was bound before this answer, so its notice could not
+      // say whether older messages stayed behind. Replace it.
+      const bound = ctx.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab;
+      if (bound?.claudeSessionId && bound.claudeSessionId !== entry.sessionId) {
+        ctx.actionBanner.showInfo(
+          carryOverNotice(entry.providerName, historyComplete),
+          tabId,
+          CARRY_OVER_NOTICE_MS,
+        );
+      }
     }
     return { success: true };
   }
@@ -251,8 +292,8 @@ function mapFailure(
       }
       return { success: false, errorAlreadyShown: true };
     case 'IN_FLIGHT':
-      // The host still holds an earlier launch of this tab (or session) that
-      // may yet start. The offer stays; the button gets a short notice.
+      // The old chat still runs a turn, or the host holds an earlier launch
+      // that may yet start. The offer stays; the button gets a short notice.
       if (!compact && owns) {
         ctx.actionBanner.showInfo(
           CARRY_OVER_IN_FLIGHT_TEXT,
@@ -260,7 +301,7 @@ function mapFailure(
           CARRY_OVER_NOTICE_MS,
         );
       }
-      return { success: false, error: CARRY_OVER_BUSY_TEXT };
+      return { success: false, error: CARRY_OVER_IN_FLIGHT_TEXT };
     case 'HISTORY_UNREADABLE':
       if (owns && entry.generation !== null) {
         ctx.authState.flagAuthRequired(

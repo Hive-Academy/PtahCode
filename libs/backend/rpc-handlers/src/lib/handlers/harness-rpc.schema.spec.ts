@@ -19,7 +19,10 @@ import {
 } from '@ptah-extension/shared';
 import type { NewProjectIntake } from '@ptah-extension/shared';
 import {
+  HarnessExtractFactsParamsSchema,
+  HarnessGetProjectStateParamsSchema,
   HarnessRepairBlockedParamsSchema,
+  HarnessStartNewProjectParamsSchema,
   HarnessWorkflowPromptParamsSchema,
   NewProjectIntakeSchema,
 } from './harness-rpc.schema';
@@ -259,5 +262,123 @@ describe('HarnessRepairBlockedParamsSchema', () => {
 
   it('rejects a missing `paths` — a caller that sends nothing is a bug, not a decline', () => {
     expect(() => HarnessRepairBlockedParamsSchema.parse({})).toThrow();
+  });
+});
+
+describe('HarnessStartNewProjectParamsSchema', () => {
+  const ROOT = process.platform === 'win32' ? 'C:\\work\\demo' : '/work/demo';
+
+  it('accepts an old payload with no workspaceRoot and no optional answers', () => {
+    const parsed = HarnessStartNewProjectParamsSchema.parse({
+      intake: { what: 'A booking tool', audience: 'b2b', stack: 'recommend' },
+    });
+    expect(parsed.workspaceRoot).toBeUndefined();
+    expect(parsed.intake.audience).toBe('b2b');
+  });
+
+  it('accepts a new payload: facts, groups, unknown, blueprint, pinned root', () => {
+    const parsed = HarnessStartNewProjectParamsSchema.parse({
+      workspaceRoot: ROOT,
+      intake: {
+        what: 'A paid community',
+        facts: [
+          {
+            id: 'what',
+            label: 'What',
+            value: 'A paid community',
+            source: 'text',
+          },
+        ],
+        groups: [{ id: 'creators', label: 'Creators', source: 'text' }],
+        unknown: [{ id: 'deadline', label: 'When you need it' }],
+        blueprint: { id: 'paid-community', version: '1' },
+      },
+    });
+    expect(parsed.intake.audience).toBeUndefined();
+    expect(parsed.intake.stack).toBeUndefined();
+    expect(parsed.intake.unknown).toHaveLength(1);
+    expect(parsed.workspaceRoot).toBeDefined();
+  });
+
+  it('accepts a blueprint start input and refuses a malformed one', () => {
+    const intake = {
+      what: 'A paid community',
+      blueprint: { id: 'paid-community', version: '0.1.0' },
+    };
+    const parsed = HarnessStartNewProjectParamsSchema.parse({
+      intake: {
+        ...intake,
+        blueprintInput: {
+          name: ' Club ',
+          groups: ['Members'],
+          featureChoices: { courses: true },
+          gapAnswers: { price: '10', tools: ['a', 'b'] },
+          deadlineWeeks: 8,
+        },
+      },
+    });
+    expect(parsed.intake.blueprintInput?.name).toBe('Club');
+    for (const blueprintInput of [
+      { name: '' },
+      { name: 'x', extra: 1 },
+      { name: 'x', featureChoices: { courses: 'yes' } },
+      { name: 'x', gapAnswers: { price: 5 } },
+      { name: 'x', deadlineWeeks: 0 },
+      { name: 'x', deadlineWeeks: 1.5 },
+    ]) {
+      expect(() =>
+        HarnessStartNewProjectParamsSchema.parse({
+          intake: { ...intake, blueprintInput },
+        }),
+      ).toThrow();
+    }
+  });
+
+  it('refuses a relative or traversing workspaceRoot', () => {
+    for (const workspaceRoot of ['relative/dir', `${ROOT}/../etc`]) {
+      expect(() =>
+        HarnessStartNewProjectParamsSchema.parse({
+          workspaceRoot,
+          intake: { what: 'x' },
+        }),
+      ).toThrow();
+    }
+  });
+
+  it('refuses a malformed fact or an empty description', () => {
+    expect(() =>
+      HarnessStartNewProjectParamsSchema.parse({
+        intake: { what: ' ' },
+      }),
+    ).toThrow();
+    expect(() =>
+      HarnessStartNewProjectParamsSchema.parse({
+        intake: {
+          what: 'x',
+          facts: [{ id: 'bad id!', label: 'L', value: null, source: 'text' }],
+        },
+      }),
+    ).toThrow();
+  });
+});
+
+describe('HarnessGetProjectStateParamsSchema and HarnessExtractFactsParamsSchema', () => {
+  it('requires an absolute workspaceRoot', () => {
+    expect(() => HarnessGetProjectStateParamsSchema.parse({})).toThrow();
+    expect(() =>
+      HarnessGetProjectStateParamsSchema.parse({ workspaceRoot: 'rel' }),
+    ).toThrow();
+  });
+
+  it('caps the extraction text at 4,000 characters and refuses empty text', () => {
+    expect(
+      HarnessExtractFactsParamsSchema.parse({ text: ' hello ' }).text,
+    ).toBe('hello');
+    expect(() =>
+      HarnessExtractFactsParamsSchema.parse({ text: 'a'.repeat(4001) }),
+    ).toThrow();
+    expect(() =>
+      HarnessExtractFactsParamsSchema.parse({ text: '  ' }),
+    ).toThrow();
   });
 });

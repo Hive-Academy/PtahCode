@@ -11,6 +11,7 @@
  * (Req 7.6) — the sanitiser below is what enforces that.
  */
 import matter from 'gray-matter';
+import { YAML_FRONTMATTER_OPTIONS } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import type {
   OutputStyleValidationError,
@@ -25,9 +26,9 @@ import {
 import { sanitizeDiagnostic } from './sanitize-diagnostic';
 
 /**
- * Options handed to EVERY `matter()` call in this file. The option itself is
- * gray-matter's own default; passing ANY options object is the point, because
- * `index.js:36` takes its module-global cache branch only `if (!options)`.
+ * Options handed to EVERY `matter()` call in this file. They parse the
+ * header as data only. Passing ANY options object also matters, because `index.js:36` takes
+ * its module-global cache branch only `if (!options)`.
  *
  * That cache stores the file object BEFORE parsing and then throws out of the
  * YAML engine, so the half-built entry survives with an empty `data` and the
@@ -37,7 +38,7 @@ import { sanitizeDiagnostic } from './sanitize-diagnostic';
  * `libs/backend/task-specs/src/lib/task-frontmatter.ts` (MATTER_OPTIONS) after
  * the same bug was observed live there.
  */
-const MATTER_OPTIONS = { language: 'yaml' } as const;
+const MATTER_OPTIONS = YAML_FRONTMATTER_OPTIONS;
 
 /** Longest derived description we will emit (Req 1.4). */
 const DERIVED_DESCRIPTION_MAX = 160;

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2437_229f
-status: in_review
+status: done
 type: REFACTORING
 title: One provider id per connection (flatten anthropic)
 depends_on: []

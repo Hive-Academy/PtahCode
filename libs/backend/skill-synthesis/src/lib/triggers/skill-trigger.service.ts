@@ -1,7 +1,11 @@
 import { inject, injectable } from 'tsyringe';
 import { blankToUndefined } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { PLATFORM_TOKENS, type IFileSystemProvider, type IWorkspaceProvider } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type IFileSystemProvider,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import {
   SDK_TOKENS,
   type SubagentStopCallbackRegistry,
@@ -11,10 +15,14 @@ import {
   type UserPromptExpansionCallbackRegistry,
   type UserPromptExpansionPayload,
 } from '@ptah-extension/agent-sdk';
+import { subagentRunId } from '@ptah-extension/lane-outcomes';
 import { deriveWorkspaceFingerprint } from '@ptah-extension/memory-curator';
 import { SKILL_SYNTHESIS_TOKENS } from '../di/tokens';
 import { SkillInvocationRecorder } from '../skill-invocation-recorder';
-import type { SubagentMetricsExtractor, ExtractedSubagentRun } from '../subagent-metrics-extractor';
+import type {
+  SubagentMetricsExtractor,
+  ExtractedSubagentRun,
+} from '../subagent-metrics-extractor';
 import type { SubagentRunMetrics } from '../types';
 
 @injectable()
@@ -45,9 +53,11 @@ export class SkillTriggerService {
   start(): void {
     if (this.started) return;
     this.started = true;
-    this.subagentStopDisposer = this.subagentStopRegistry.register((payload) => {
-      this.onSubagentStop(payload);
-    });
+    this.subagentStopDisposer = this.subagentStopRegistry.register(
+      (payload) => {
+        this.onSubagentStop(payload);
+      },
+    );
     this.postToolUseDisposer = this.postToolUseRegistry.register((payload) => {
       this.onPostToolUse(payload);
     });
@@ -85,7 +95,11 @@ export class SkillTriggerService {
         isError: false,
         invokedAt: payload.timestamp,
         source: 'subagent',
-        runId: payload.agentId,
+        // The lane recorder writes this run as `subagentRunId(agentId)`
+        // (`lane-outcome-recorder.service.ts`), so the bare agent id never
+        // joined to its lane row and every subagent event stayed ungraded
+        // (TASK_2026_2554). Use the one shared helper on both sides.
+        runId: subagentRunId(payload.agentId),
         transcriptPath: payload.transcriptPath,
       });
     }
@@ -96,24 +110,28 @@ export class SkillTriggerService {
     if (blankToUndefined(payload.sessionId) === undefined) return;
     if (payload.toolName === 'Skill') {
       const slug = this.extractSkillSlug(payload.toolInput);
-      if (slug) void this.recordInvocation({
-        slug,
-        sessionId: payload.sessionId,
-        workspaceRoot: payload.workspaceRoot,
-        isError: !payload.success,
-        invokedAt: payload.timestamp,
-        source: 'tool-use',
-      });
+      if (slug)
+        void this.recordInvocation({
+          slug,
+          sessionId: payload.sessionId,
+          workspaceRoot: payload.workspaceRoot,
+          isError: !payload.success,
+          invokedAt: payload.timestamp,
+          source: 'tool-use',
+          toolUseId: payload.toolUseId,
+        });
     } else if (payload.toolName === 'Task') {
       const slug = this.extractSubagentType(payload.toolInput);
-      if (slug) void this.recordInvocation({
-        slug,
-        sessionId: payload.sessionId,
-        workspaceRoot: payload.workspaceRoot,
-        isError: !payload.success,
-        invokedAt: payload.timestamp,
-        source: 'subagent',
-      });
+      if (slug)
+        void this.recordInvocation({
+          slug,
+          sessionId: payload.sessionId,
+          workspaceRoot: payload.workspaceRoot,
+          isError: !payload.success,
+          invokedAt: payload.timestamp,
+          source: 'subagent',
+          toolUseId: payload.toolUseId,
+        });
     }
   }
   private onUserPromptExpansion(payload: UserPromptExpansionPayload): void {
@@ -126,7 +144,10 @@ export class SkillTriggerService {
       workspaceRoot: payload.workspaceRoot,
       isError: false,
       invokedAt: payload.timestamp,
-      source: payload.expansionType === 'slash_command' ? 'slash-command' : 'prompt-expansion',
+      source:
+        payload.expansionType === 'slash_command'
+          ? 'slash-command'
+          : 'prompt-expansion',
     });
   }
 
@@ -138,6 +159,8 @@ export class SkillTriggerService {
     invokedAt: number;
     source: 'tool-use' | 'slash-command' | 'prompt-expansion' | 'subagent';
     runId?: string;
+    /** The hook's `toolUseId`, forwarded so the recorder can key one exact call. */
+    toolUseId?: string;
     /**
      * Subagent transcript path (SubagentStop only). When present, per-invocation
      * metrics + exact task_id are derived here â€” off the hot path. Extraction
@@ -182,6 +205,7 @@ export class SkillTriggerService {
       this.recorder.recordSkillEvent({
         slug: input.slug,
         runId: input.runId ?? null,
+        toolUseId: input.toolUseId ?? null,
         sessionId: input.sessionId,
         workspaceRoot: input.workspaceRoot,
         contextId,
@@ -200,15 +224,31 @@ export class SkillTriggerService {
     }
   }
 
+  /**
+   * The slug of a `Skill` tool call.
+   *
+   * The tool input is `{ skill, args? }`. It is NOT a slash command: reading
+   * `command` here recorded nothing for the whole life of this hook, because
+   * the key never exists. The memory curator registers on the same
+   * `PostToolUseCallbackRegistry` and stores the unmodified payload, so
+   * `observation_queue` holds the proof — every `tool_name = 'Skill'` row
+   * carries `$.skill` and none carries `$.command` (TASK_2026_2554).
+   *
+   * `command` stays as a fallback for a host that still delivers the
+   * slash-command form, and ONLY that branch strips a leading `/` and takes
+   * the first word. A `skill` value is used as given, because a slug may
+   * legitimately contain `:` (`plugin:skill`, `apps/web:deploy`).
+   */
   private extractSkillSlug(toolInput: unknown): string | null {
-    if (
-      typeof toolInput !== 'object' ||
-      toolInput === null ||
-      !('command' in toolInput)
-    ) {
-      return null;
+    if (typeof toolInput !== 'object' || toolInput === null) return null;
+    const { skill, command } = toolInput as {
+      skill?: unknown;
+      command?: unknown;
+    };
+    if (typeof skill === 'string') {
+      const slug = skill.trim();
+      return slug.length > 0 ? slug : null;
     }
-    const command = (toolInput as { command?: unknown }).command;
     if (typeof command !== 'string') return null;
     const first = command.trim().split(/\s+/)[0] ?? '';
     const slug = first.startsWith('/') ? first.slice(1) : first;

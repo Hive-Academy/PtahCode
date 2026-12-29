@@ -1,11 +1,11 @@
-import { CAPABILITY_SEED_ASSET } from './seed/capability-seed.asset';
-import { matchSeedToCatalog } from './seed-catalog-match';
-import { parseSeedDocument } from './seed-document';
+import { formatUnmatchedSeedCatalog, impliedSuffixEffort, matchSeedToCatalog } from './seed-catalog-match';
+import { defaultSeedProfiles, packagedMeasurements } from './seed-layer';
 
 const now = Date.UTC(2026, 10, 29);
-const parsed = parseSeedDocument(CAPABILITY_SEED_ASSET, 'packaged', now);
-const profile = parsed.matrix.profiles[0];
-const matrix = { ...parsed.matrix, profiles: [profile] };
+const measured = packagedMeasurements(now);
+const profile = measured.profiles.find(({ family }) => family === 'codex');
+if (!profile) throw new Error('Missing packaged Codex measurement');
+const matrix = { ...measured, profiles: [profile] };
 const lane = {
   family: profile.family,
   modelIds: [profile.model],
@@ -13,6 +13,13 @@ const lane = {
 };
 
 describe('matchSeedToCatalog', () => {
+  it('matches a Codex summary even when max is unavailable', () => {
+    const lowOnly = { ...lane, effortsByModel: new Map([[profile.model, ['low']]]) };
+    const summaries = defaultSeedProfiles(now).filter(({ effort }) => effort === undefined);
+    expect(matchSeedToCatalog({ ...matrix, profiles: summaries }, [lowOnly], now).matched)
+      .toContainEqual(expect.objectContaining({ model: profile.model }));
+  });
+
   it('matches exact family, model and effort', () => {
     const result = matchSeedToCatalog(matrix, [lane], now);
     expect(result.unmatchedProfiles).toEqual([]);
@@ -28,6 +35,41 @@ describe('matchSeedToCatalog', () => {
   });
 
   it.each([
+    ['antigravity', 'gemini-4-hydrogen-high', [], true],
+    ['antigravity', 'gemini-4-hydrogen-low', [], false],
+    ['z-ai', 'gemini-4-hydrogen-high', [], false],
+    ['antigravity', 'gemini-4-hydrogen-high', ['low'], false],
+    ['antigravity', 'gemini-4-hydrogen-low', ['high'], true],
+    ['antigravity', 'gemini-4-hydrogen-low', undefined, true],
+  ] as const)('matches the high seed for %s/%s with efforts %j: %s', (family, model, efforts, matches) => {
+    const hydrogen = measured.profiles.find(profile => profile.model === 'gemini-4-hydrogen-high');
+    if (hydrogen === undefined) throw new Error('Missing packaged Hydrogen seed');
+    const seed = { ...measured, profiles: [{ ...hydrogen, family, model }] };
+    const lanes = [{ family, modelIds: [model], effortsByModel: new Map(efforts ? [[model, efforts]] : []) }];
+    expect(matchSeedToCatalog(seed, lanes, now).matched).toEqual(matches
+      ? [{ family, model, taskKind: 'implement', stale: false }] : []);
+    expect(formatUnmatchedSeedCatalog(seed, lanes, now)?.identifiers).toEqual(matches
+      ? undefined : [`${family}/${model}`]);
+  });
+
+  it('lists each unmatched native id once in first-seen seed order across efforts', () => {
+    const profiles = [
+      { ...profile, model: 'second', effort: 'high' as const },
+      { ...profile, model: 'first', effort: 'max' as const },
+      { ...profile, model: 'second', effort: 'max' as const },
+    ];
+    expect(formatUnmatchedSeedCatalog({ ...matrix, profiles }, [], now)).toEqual({
+      identifiers: ['codex/second', 'codex/first'],
+      reason: 'seed-catalog-unmatched: codex/second, codex/first',
+    });
+  });
+
+  it('requires a model stem and recognizes max as an Antigravity effort', () => {
+    expect(impliedSuffixEffort('antigravity', '-high')).toBeUndefined();
+    expect(impliedSuffixEffort('antigravity', 'gemini-4-hydrogen-max')).toBe('max');
+  });
+
+  it.each([
     [{ ...lane, modelIds: ['different'] }],
     [{ ...lane, family: 'different' }],
     [{ ...lane, effortsByModel: new Map([[profile.model, ['low']]]) }],
@@ -39,7 +81,7 @@ describe('matchSeedToCatalog', () => {
   });
 
   it('retains stale flags even when evaluated at an earlier date', () => {
-    const aged = parseSeedDocument(CAPABILITY_SEED_ASSET, 'packaged', Date.UTC(2028, 0, 1)).matrix;
+    const aged = packagedMeasurements(Date.UTC(2028, 0, 1));
     const result = matchSeedToCatalog(aged, [lane], now);
     expect(result.matched.length).toBeGreaterThan(0);
     expect(result.matched.every(cell => cell.stale)).toBe(true);
