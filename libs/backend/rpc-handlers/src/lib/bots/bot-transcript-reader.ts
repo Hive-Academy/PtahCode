@@ -176,13 +176,22 @@ function alignSessionRunsToTurns(
   const matched = new Map<string, SessionTurn>();
   const usedTurnIndices = new Set<number>();
 
-  // 1. Exact clientMessageId correlation when available.
+  // 1. Exact clientMessageId correlation when available. Turn indices are
+  //    grouped by id in history order, so each run reads only its own turns
+  //    instead of scanning every turn of the session.
+  const turnIndicesByClientId = new Map<string, number[]>();
+  turns.forEach((turn, i) => {
+    if (turn.clientMessageId === undefined) return;
+    const indices = turnIndicesByClientId.get(turn.clientMessageId);
+    if (indices) indices.push(i);
+    else turnIndicesByClientId.set(turn.clientMessageId, [i]);
+  });
   for (const run of runsAsc) {
     if (run.startedAt === null) continue;
-    const idx = turns.findIndex(
-      (turn, i) => !usedTurnIndices.has(i) && turn.clientMessageId === run.id,
+    const idx = (turnIndicesByClientId.get(run.id) ?? []).find(
+      (i) => !usedTurnIndices.has(i),
     );
-    if (idx !== -1) {
+    if (idx !== undefined) {
       matched.set(run.id, turns[idx]);
       usedTurnIndices.add(idx);
     }
