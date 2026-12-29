@@ -149,6 +149,7 @@ test('tool card of a desktop text tool shows no typed text', async ({
   }
   await expect(area.locator('ptah-tool-input-display')).toHaveCount(2);
   await expect(area).toContainText('ls src');
+  await expect(cards.first()).toContainText('[redacted]');
   await expect(area).not.toContainText(TYPED);
 
   for (const theme of ['dark', 'light'] as const) {
