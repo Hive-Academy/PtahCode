@@ -929,12 +929,32 @@ describe('MemoryGraphCanvasComponent', () => {
 
     it('drops a pending pan for a memory that never arrives', async () => {
       const fixture = await create();
+      fake.emit('layoutState', { running: true });
       fixture.componentInstance.panToNode('zzz');
       fixture.componentRef.setInput('model', withC);
       fixture.detectChanges();
       fake.emit('layoutState', { running: false });
+      expect(focused()).toEqual([]);
+      // The memory shows up much later: the old pan must not fire.
+      fake.emit('layoutState', { running: true });
+      fixture.componentRef.setInput('model', {
+        ...withC,
+        nodes: [...withC.nodes, { ...model.nodes[0], id: 'zzz', label: 'Z' }],
+      });
+      fixture.detectChanges();
+      fake.emit('layoutState', { running: false });
+      expect(focused()).toEqual([]);
+    });
+
+    it('drops the pending pan on a press on the canvas', async () => {
+      const fixture = await create();
       fixture.componentInstance.panToNode('c');
-      expect(focused()).toEqual(['c']);
+      (fixture.nativeElement as HTMLElement).dispatchEvent(
+        new Event('pointerdown', { bubbles: true }),
+      );
+      fixture.componentRef.setInput('model', withC);
+      fixture.detectChanges();
+      expect(focused()).toEqual([]);
     });
 
     it('drops the pending pan when another memory is panned to', async () => {
@@ -970,5 +990,30 @@ describe('MemoryGraphCanvasComponent', () => {
     fixture.componentRef.setInput('openGroupId', null);
     fixture.detectChanges();
     expect(live()).toBe('Group closed');
+  });
+
+  it('waits for the group name before it announces an open group', async () => {
+    const fixture = await create();
+    const live = () =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="memory-graph-live"]')
+        ?.textContent?.trim();
+    const group = (groupId: string, cluster: string): GraphModel => ({
+      ...model,
+      nodes: model.nodes.map((node) => ({ ...node, cluster, groupId })),
+    });
+
+    fixture.componentRef.setInput('openGroupId', 'g1');
+    fixture.detectChanges();
+    expect(live()).toBe('Graph loaded, 2 memories');
+
+    fixture.componentRef.setInput('model', group('g1', 'Billing'));
+    fixture.detectChanges();
+    expect(live()).toBe('Opened group Billing');
+
+    fixture.componentRef.setInput('model', group('g2', 'Search'));
+    fixture.componentRef.setInput('openGroupId', 'g2');
+    fixture.detectChanges();
+    expect(live()).toBe('Opened group Search');
   });
 });
