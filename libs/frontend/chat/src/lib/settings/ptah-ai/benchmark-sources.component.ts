@@ -16,7 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-angular';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   DEFAULT_BENCHMARK_SOURCES,
   type SourceDocument,
@@ -48,6 +48,7 @@ import {
   SettingsSaveFeedbackService,
   type SettingsGenericWriteResult,
 } from '../feedback/settings-save-feedback.service';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import { DecisionMatrixDashboardStore } from './decision-matrix-dashboard.store';
 
 const key = 'agentOrchestration.benchmarkSources';
@@ -175,6 +176,7 @@ function buildPreview(
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    DesktopOnlyNoticeComponent,
     LucideAngularModule,
     PtahAlertComponent,
     PtahBadgeDirective,
@@ -195,6 +197,11 @@ export class BenchmarkSourcesComponent implements OnInit {
   private readonly store = inject(DecisionMatrixDashboardStore);
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly vscode = inject(VSCodeService);
+  /** A paired phone can neither read nor write the stored sources. */
+  protected readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('settings:set'),
+  );
   private readonly registry = signal<SourceRegistry | null>(null);
   private readonly selection = signal<Selection | null>(null);
   private readonly fileErrors = signal<string[]>([]);
@@ -274,6 +281,10 @@ export class BenchmarkSourcesComponent implements OnInit {
   }
 
   protected async reload(): Promise<void> {
+    if (!this.canChange()) {
+      this.loading.set(false);
+      return;
+    }
     this.loading.set(true);
     const stored = await this.read();
     if (stored) {

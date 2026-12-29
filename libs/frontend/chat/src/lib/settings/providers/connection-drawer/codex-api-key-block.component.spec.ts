@@ -1,28 +1,59 @@
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { ClaudeRpcService, ProvidersSettingsStateService, RpcResult, VSCodeService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  ProvidersSettingsStateService,
+  RpcResult,
+  VSCodeService,
+} from '@ptah-extension/core';
 import type { CodexHomeSnapshot } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { CodexApiKeyBlockComponent } from './codex-api-key-block.component';
 
 const sentinel = 'DRAFT_SENTINEL';
 const home: CodexHomeSnapshot = {
-  homeAccount: 'chatgpt', installed: true, revision: 7, busy: false, ptahActivated: false, activeAccountConfirmed: false,
+  homeAccount: 'chatgpt',
+  installed: true,
+  revision: 7,
+  busy: false,
+  ptahActivated: false,
+  activeAccountConfirmed: false,
 };
 describe('CodexApiKeyBlockComponent', () => {
   let fixture: ComponentFixture<CodexApiKeyBlockComponent>;
   let element: HTMLElement;
   let feedback: SettingsSaveFeedbackService;
-  const connections = signal({ status: 'ready', data: [] as {
-    id: string; hasKey: boolean; keyRevision?: number; keyUnreadable: boolean; codexHome: CodexHomeSnapshot; nativeUnavailable?: boolean;
-  }[] });
+  const connections = signal({
+    status: 'ready',
+    data: [] as {
+      id: string;
+      hasKey: boolean;
+      keyRevision?: number;
+      keyUnreadable: boolean;
+      codexHome: CodexHomeSnapshot;
+      nativeUnavailable?: boolean;
+    }[],
+  });
   const refresh = jest.fn();
   const redetectClis = jest.fn();
-  function setKey(hasKey: boolean, keyRevision: number | undefined,
-    homeAccount: CodexHomeSnapshot['homeAccount'] = 'chatgpt', keyUnreadable = false) {
-    connections.set({ status: 'ready', data: [{
-      id: 'codex-api', hasKey, keyRevision, keyUnreadable, codexHome: { ...home, homeAccount },
-    }] });
+  function setKey(
+    hasKey: boolean,
+    keyRevision: number | undefined,
+    homeAccount: CodexHomeSnapshot['homeAccount'] = 'chatgpt',
+    keyUnreadable = false,
+  ) {
+    connections.set({
+      status: 'ready',
+      data: [
+        {
+          id: 'codex-api',
+          hasKey,
+          keyRevision,
+          keyUnreadable,
+          codexHome: { ...home, homeAccount },
+        },
+      ],
+    });
   }
   const refreshConnections = jest.fn();
   const call = jest.fn();
@@ -30,13 +61,19 @@ describe('CodexApiKeyBlockComponent', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    for (const method of ['error', 'warn', 'log', 'info', 'debug'] as const) jest.spyOn(console, method).mockImplementation(log);
+    for (const method of ['error', 'warn', 'log', 'info', 'debug'] as const)
+      jest.spyOn(console, method).mockImplementation(log);
     call.mockReset();
   });
 
   afterEach(() => {
-    const outputs = [element?.textContent, feedback?.toast(), log.mock.calls, refresh.mock.calls,
-      call.mock.calls.filter(([method]) => method !== 'auth:setApiKey')];
+    const outputs = [
+      element?.textContent,
+      feedback?.toast(),
+      log.mock.calls,
+      refresh.mock.calls,
+      call.mock.calls.filter(([method]) => method !== 'auth:setApiKey'),
+    ];
     jest.restoreAllMocks();
     feedback?.dismiss();
     fixture?.destroy();
@@ -55,10 +92,24 @@ describe('CodexApiKeyBlockComponent', () => {
       imports: [CodexApiKeyBlockComponent],
       providers: [
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: ProvidersSettingsStateService, useValue: {
-          commit: signal({ status: 'idle' }), connections, refresh, refreshConnections, redetectClis,
-        } },
-        { provide: VSCodeService, useValue: { isElectron: true, config: signal({}) } },
+        {
+          provide: ProvidersSettingsStateService,
+          useValue: {
+            commit: signal({ status: 'idle' }),
+            connections,
+            refresh,
+            refreshConnections,
+            redetectClis,
+          },
+        },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: () => true,
+            isElectron: true,
+            config: signal({}),
+          },
+        },
         SettingsSaveFeedbackService,
       ],
     });
@@ -70,7 +121,10 @@ describe('CodexApiKeyBlockComponent', () => {
   }
 
   const field = () => element.querySelector('input') as HTMLInputElement;
-  const button = (label: string) => Array.from(element.querySelectorAll('button')).find(b => b.textContent?.trim() === label);
+  const button = (label: string) =>
+    Array.from(element.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === label,
+    );
   const click = (label: string) => {
     const target = button(label);
     if (!target) throw new Error('Missing button ' + label);
@@ -88,7 +142,9 @@ describe('CodexApiKeyBlockComponent', () => {
     await render();
     expect(element.textContent).toContain('Saved encrypted on this machine.');
     typeKey();
-    const toggle = element.querySelector<HTMLButtonElement>('[data-testid="codex-api-key-visibility"]');
+    const toggle = element.querySelector<HTMLButtonElement>(
+      '[data-testid="codex-api-key-visibility"]',
+    );
     if (!toggle) throw new Error('Missing key visibility toggle');
     expect(toggle.getAttribute('aria-label')).toBe('Show API key');
     toggle.click();
@@ -109,8 +165,9 @@ describe('CodexApiKeyBlockComponent', () => {
 
   it('explains disabled storage without a read error or retries', async () => {
     setKey(false, undefined);
-    connections.update(section => ({
-      ...section, data: [{ ...section.data[0], nativeUnavailable: true }],
+    connections.update((section) => ({
+      ...section,
+      data: [{ ...section.data[0], nativeUnavailable: true }],
     }));
     await render();
     expect(element.textContent).toContain('Secure storage is unavailable');
@@ -121,28 +178,43 @@ describe('CodexApiKeyBlockComponent', () => {
   });
 
   it.each([
-    ['apiKey', true], ['apiKey', false], ['signedOut', false], ['chatgpt', false],
-  ] as const)('maps home %s and saved=%s without blocking writes', async (homeAccount, hasKey) => {
-    setKey(hasKey, 0, homeAccount);
-    await render();
-    expect(element.textContent).toContain('Only Codex (API) uses it.');
-    expect(element.textContent).toContain('token spend only');
-    expect(element.textContent?.includes('codex logout')).toBe(homeAccount === 'apiKey');
-    expect(element.textContent).not.toMatch(/Activate key|Use active account|signs.*out of ChatGPT/i);
-    expect(button('codex logout')).toBeUndefined();
-    if (hasKey) click('Replace key');
-    expect(field().type).toBe('password');
-    expect(button('Save key')?.disabled).toBe(true);
-    typeKey();
-    expect(element.innerHTML).not.toContain(sentinel);
-    call.mockResolvedValueOnce(new RpcResult(true, { success: true }));
-    click('Save key');
-    await settle();
-    expect(call.mock.calls).toEqual([['auth:setApiKey', { provider: 'codex', apiKey: sentinel, expectedKeyRevision: 0 }]]);
-    expect(refresh).toHaveBeenCalledTimes(1);
-    expect(redetectClis).toHaveBeenCalledTimes(1);
-    expect(field()?.value ?? '').toBe('');
-  });
+    ['apiKey', true],
+    ['apiKey', false],
+    ['signedOut', false],
+    ['chatgpt', false],
+  ] as const)(
+    'maps home %s and saved=%s without blocking writes',
+    async (homeAccount, hasKey) => {
+      setKey(hasKey, 0, homeAccount);
+      await render();
+      expect(element.textContent).toContain('Only Codex (API) uses it.');
+      expect(element.textContent).toContain('token spend only');
+      expect(element.textContent?.includes('codex logout')).toBe(
+        homeAccount === 'apiKey',
+      );
+      expect(element.textContent).not.toMatch(
+        /Activate key|Use active account|signs.*out of ChatGPT/i,
+      );
+      expect(button('codex logout')).toBeUndefined();
+      if (hasKey) click('Replace key');
+      expect(field().type).toBe('password');
+      expect(button('Save key')?.disabled).toBe(true);
+      typeKey();
+      expect(element.innerHTML).not.toContain(sentinel);
+      call.mockResolvedValueOnce(new RpcResult(true, { success: true }));
+      click('Save key');
+      await settle();
+      expect(call.mock.calls).toEqual([
+        [
+          'auth:setApiKey',
+          { provider: 'codex', apiKey: sentinel, expectedKeyRevision: 0 },
+        ],
+      ]);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(redetectClis).toHaveBeenCalledTimes(1);
+      expect(field()?.value ?? '').toBe('');
+    },
+  );
 
   it('requires explicit removal and sends the key revision, never the home revision', async () => {
     setKey(true, 8);
@@ -150,7 +222,9 @@ describe('CodexApiKeyBlockComponent', () => {
     expect(element.textContent).toContain('Key saved in Ptah.');
     click('Remove key');
     expect(element.textContent).not.toContain('Key saved in Ptah.');
-    expect(element.querySelector('[role="group"] p.text-xs')?.textContent).toContain('Remove this key from Ptah?');
+    expect(
+      element.querySelector('[role="group"] p.text-xs')?.textContent,
+    ).toContain('Remove this key from Ptah?');
     click('Cancel');
     expect(element.textContent).toContain('Key saved in Ptah.');
     expect(redetectClis).not.toHaveBeenCalled();
@@ -159,27 +233,38 @@ describe('CodexApiKeyBlockComponent', () => {
     call.mockResolvedValueOnce(new RpcResult(true, { success: true }));
     click('Remove key');
     await settle();
-    expect(call.mock.calls).toEqual([['auth:deleteStoredKey', { providerId: 'codex', expectedKeyRevision: 8 }]]);
+    expect(call.mock.calls).toEqual([
+      ['auth:deleteStoredKey', { providerId: 'codex', expectedKeyRevision: 8 }],
+    ]);
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(redetectClis).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['save', 'remove'])('refreshes a stale %s and discards its draft or confirmation', async action => {
-    setKey(true, 8);
-    await render();
-    if (action === 'save') {
-      click('Replace key');
-      typeKey();
-    } else click('Remove key');
-    call.mockResolvedValueOnce(new RpcResult(true, { success: false, reason: 'stale-revision', error: sentinel }));
-    click(action === 'save' ? 'Save key' : 'Remove key');
-    await settle();
-    expect(refresh).toHaveBeenCalledTimes(1);
-    expect(redetectClis).not.toHaveBeenCalled();
-    expect(element.textContent).toContain('The saved key changed.');
-    expect(field()).toBeNull();
-    expect(button('Cancel')).toBeUndefined();
-  });
+  it.each(['save', 'remove'])(
+    'refreshes a stale %s and discards its draft or confirmation',
+    async (action) => {
+      setKey(true, 8);
+      await render();
+      if (action === 'save') {
+        click('Replace key');
+        typeKey();
+      } else click('Remove key');
+      call.mockResolvedValueOnce(
+        new RpcResult(true, {
+          success: false,
+          reason: 'stale-revision',
+          error: sentinel,
+        }),
+      );
+      click(action === 'save' ? 'Save key' : 'Remove key');
+      await settle();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(redetectClis).not.toHaveBeenCalled();
+      expect(element.textContent).toContain('The saved key changed.');
+      expect(field()).toBeNull();
+      expect(button('Cancel')).toBeUndefined();
+    },
+  );
 
   it('cannot retarget a confirmation when another writer changes the key', async () => {
     setKey(true, 3);
@@ -219,9 +304,12 @@ describe('CodexApiKeyBlockComponent', () => {
     await render();
     typeKey();
     let finish!: () => void;
-    call.mockImplementationOnce(() => new Promise(resolve => {
-      finish = () => resolve(new RpcResult(true, { success: true }));
-    }));
+    call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(new RpcResult(true, { success: true }));
+        }),
+    );
     click('Save key');
     field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     expect(call).toHaveBeenCalledTimes(1);

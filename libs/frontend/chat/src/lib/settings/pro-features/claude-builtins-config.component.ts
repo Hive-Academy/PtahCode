@@ -57,7 +57,7 @@ import {
   X,
   Zap,
 } from 'lucide-angular';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import type {
   AgentGetClaudeBuiltinsResult,
   ClaudeBuiltinSkillDto,
@@ -68,6 +68,7 @@ import {
   settingNotConfirmedMessage,
   type SettingsGenericWriteResult,
 } from '../feedback/settings-save-feedback.service';
+import { DesktopOnlyNoticeComponent } from '../shared/desktop-only-notice.component';
 import {
   PtahAlertComponent,
   PtahButtonDirective,
@@ -81,7 +82,10 @@ import {
   type BuiltinGroupId,
   type BuiltinGroupSwitchState,
 } from './claude-builtins-group.component';
-import { ClaudeBuiltinsRowComponent, type BuiltinKind } from './claude-builtins-row.component';
+import {
+  ClaudeBuiltinsRowComponent,
+  type BuiltinKind,
+} from './claude-builtins-row.component';
 import { ClaudeBuiltinsSyncService } from './claude-builtins-sync.service';
 
 export const COULD_NOT_LOAD_CLAUDE_BUILTINS =
@@ -129,23 +133,34 @@ const GROUP_HEADINGS: Readonly<Record<BuiltinGroupId, string>> = {
   terminal: 'Terminal-only skills',
   synced: 'Synced from claude.ai',
 };
-const GROUP_KINDS: Readonly<Record<BuiltinGroupId, BuiltinKind>> = { tools: 'tool', terminal: 'skill', synced: 'skill' };
+const GROUP_KINDS: Readonly<Record<BuiltinGroupId, BuiltinKind>> = {
+  tools: 'tool',
+  terminal: 'skill',
+  synced: 'skill',
+};
 
 /** The toast of an Undo that sent no write: its verification read was not the newest one, or was not verified. */
 export const CLAUDE_BUILTINS_UNDO_POLICY_UNVERIFIED =
   "Could not verify this workspace's capability policy, so nothing was undone. Try Undo again.";
 /** "Restored Built-in tools (4 turned off)." - the toast of an Undo of a group switch: its own count and direction. */
-export const claudeBuiltinsGroupRestored = (heading: string, count: number, on: boolean): string =>
-  `Restored ${heading} (${count} turned ${on ? 'on' : 'off'}).`;
+export const claudeBuiltinsGroupRestored = (
+  heading: string,
+  count: number,
+  on: boolean,
+): string => `Restored ${heading} (${count} turned ${on ? 'on' : 'off'}).`;
 
 const RETRY_SELECTOR = '[data-testid="claude-tools-load-retry"]';
 
 /** "2 of 6 changes were not saved." - the toast of a group switch that did not save every row. */
-export const claudeBuiltinsGroupNotSaved = (failed: number, total: number): string =>
-  `${failed} of ${total} changes were not saved.`;
+export const claudeBuiltinsGroupNotSaved = (
+  failed: number,
+  total: number,
+): string => `${failed} of ${total} changes were not saved.`;
 /** "1 of 6 changes could not be confirmed." - writes whose answer was lost and that no re-read could settle. */
-export const claudeBuiltinsGroupNotConfirmed = (unconfirmed: number, total: number): string =>
-  `${unconfirmed} of ${total} changes could not be confirmed.`;
+export const claudeBuiltinsGroupNotConfirmed = (
+  unconfirmed: number,
+  total: number,
+): string => `${unconfirmed} of ${total} changes could not be confirmed.`;
 
 /** Rounds to at most two significant digits ("~2,000", "~850", "~25"), as the design asks for each cost. */
 export function formatApproxTokens(tokens: number): string {
@@ -165,6 +180,7 @@ function withItem(list: readonly string[], id: string, on: boolean): string[] {
   standalone: true,
   imports: [
     LucideAngularModule,
+    DesktopOnlyNoticeComponent,
     PtahAlertComponent,
     PtahButtonDirective,
     PtahFormSectionComponent,
@@ -181,7 +197,7 @@ function withItem(list: readonly string[], id: string, on: boolean): string[] {
     <ptah-form-section
       id="advanced-claude-tools"
       flushInGlass
-        class="[[data-glass=on]_&>section]:[border-bottom:0]"
+      class="[[data-glass=on]_&>section]:[border-bottom:0]"
       [level]="2"
       [wide]="true"
       [divider]="true"
@@ -191,20 +207,53 @@ function withItem(list: readonly string[], id: string, on: boolean): string[] {
       data-glass-surface="content"
       [attr.aria-busy]="loadState() === 'loading' ? 'true' : null"
     >
-      <ptah-alert tone="info" [compact]="true" role="note" data-testid="claude-tools-applies-note">
-        <lucide-angular [img]="InfoIcon" class="mr-[var(--ptah-gap-label)] inline-block size-[var(--ptah-icon-sm)] align-text-bottom" aria-hidden="true" />
-        Changes apply to <strong>new sessions</strong>. Sessions that are already open keep what they started with.
-        These settings apply to all your workspaces. A skill that needs a tool works only when the skill and the tool
-        are on.
+      @if (!canChange()) {
+        <ptah-desktop-only-notice data-testid="claude-tools-desktop-only" />
+      }
+      <ptah-alert
+        tone="info"
+        [compact]="true"
+        role="note"
+        data-testid="claude-tools-applies-note"
+      >
+        <lucide-angular
+          [img]="InfoIcon"
+          class="mr-[var(--ptah-gap-label)] inline-block size-[var(--ptah-icon-sm)] align-text-bottom"
+          aria-hidden="true"
+        />
+        Changes apply to <strong>new sessions</strong>. Sessions that are
+        already open keep what they started with. These settings apply to all
+        your workspaces. A skill that needs a tool works only when the skill and
+        the tool are on.
       </ptah-alert>
 
       @if (errorMessage(); as message) {
-        <ptah-alert tone="error" role="alert" data-testid="claude-tools-load-error" [attr.data-state]="loadState()">
-          <lucide-angular [img]="AlertCircleIcon" class="mr-[var(--ptah-gap-label)] inline-block size-[var(--ptah-icon-sm)] align-text-bottom text-error" aria-hidden="true" />
+        <ptah-alert
+          tone="error"
+          role="alert"
+          data-testid="claude-tools-load-error"
+          [attr.data-state]="loadState()"
+        >
+          <lucide-angular
+            [img]="AlertCircleIcon"
+            class="mr-[var(--ptah-gap-label)] inline-block size-[var(--ptah-icon-sm)] align-text-bottom text-error"
+            aria-hidden="true"
+          />
           <span>{{ message }}</span>
-          <button alertAction type="button" ptahButton variant="ghost" size="xs" (click)="load()"
-            data-testid="claude-tools-load-retry">
-            <lucide-angular [img]="RotateCcwIcon" class="size-[var(--ptah-icon-xs)]" aria-hidden="true" />
+          <button
+            alertAction
+            type="button"
+            ptahButton
+            variant="ghost"
+            size="xs"
+            (click)="load()"
+            data-testid="claude-tools-load-retry"
+          >
+            <lucide-angular
+              [img]="RotateCcwIcon"
+              class="size-[var(--ptah-icon-xs)]"
+              aria-hidden="true"
+            />
             Retry
           </button>
         </ptah-alert>
@@ -217,46 +266,94 @@ function withItem(list: readonly string[], id: string, on: boolean): string[] {
           aria-label="Savings summary and filter"
           data-testid="claude-tools-summary"
         >
-          <div class="flex items-center gap-[var(--ptah-gap-label)] text-sm font-semibold text-base-content" aria-live="polite" data-testid="claude-tools-savings">
-            <lucide-angular [img]="ZapIcon" class="size-[var(--ptah-icon-md)] shrink-0 text-primary" aria-hidden="true" />
-            <span>Saved per turn <span class="tabular-nums">~{{ savingsLabel() }}</span> tokens</span>
+          <div
+            class="flex items-center gap-[var(--ptah-gap-label)] text-sm font-semibold text-base-content"
+            aria-live="polite"
+            data-testid="claude-tools-savings"
+          >
+            <lucide-angular
+              [img]="ZapIcon"
+              class="size-[var(--ptah-icon-md)] shrink-0 text-primary"
+              aria-hidden="true"
+            />
+            <span
+              >Saved per turn
+              <span class="tabular-nums">~{{ savingsLabel() }}</span>
+              tokens</span
+            >
           </div>
-          <span class="text-[length:var(--ptah-text-hint-size)] tabular-nums text-base-content-muted" data-testid="claude-tools-on-count">{{ onCount() }} of {{ totalCount() }} on</span>
+          <span
+            class="text-[length:var(--ptah-text-hint-size)] tabular-nums text-base-content-muted"
+            data-testid="claude-tools-on-count"
+            >{{ onCount() }} of {{ totalCount() }} on</span
+          >
           <!-- The live region is in the accessibility tree before its first message, so that message is announced.
                The visible copy is separate and hidden from assistive technology. -->
-          <span role="status" class="sr-only" data-testid="claude-tools-group-progress">@if (groupProgress(); as progress) {Saving {{ progress.done }} of {{ progress.total }}}</span>
+          <span
+            role="status"
+            class="sr-only"
+            data-testid="claude-tools-group-progress"
+          >
+            @if (groupProgress(); as progress) {
+              Saving {{ progress.done }} of {{ progress.total }}
+            }
+          </span>
           @if (groupProgress(); as progress) {
-            <span aria-hidden="true" class="text-[length:var(--ptah-text-hint-size)] tabular-nums text-base-content-muted" data-testid="claude-tools-group-progress-visual">Saving {{ progress.done }} of {{ progress.total }}</span>
+            <span
+              aria-hidden="true"
+              class="text-[length:var(--ptah-text-hint-size)] tabular-nums text-base-content-muted"
+              data-testid="claude-tools-group-progress-visual"
+              >Saving {{ progress.done }} of {{ progress.total }}</span
+            >
           }
           <!-- The wrapper takes the free width of the bar and holds the filter at its right end. -->
           <div class="flex min-w-40 flex-1 justify-end">
             <div class="relative flex w-full max-w-64 items-center">
-            <lucide-angular [img]="SearchIcon" class="pointer-events-none absolute left-2 size-[var(--ptah-icon-sm)] text-base-content-muted" aria-hidden="true" />
-            <input
-              ptahInput
-              size="xs"
-              type="text"
-              role="searchbox"
-              class="w-full pl-[calc(var(--ptah-space-6)_+_var(--ptah-space-1))] pr-[calc(var(--ptah-space-6)_+_var(--ptah-space-1))]"
-              placeholder="Filter tools and skills"
-              aria-label="Filter tools and skills"
-              autocomplete="off"
-              [value]="filter()"
-              (input)="onFilterInput($event)"
-              (keydown.escape)="onFilterEscape($event)"
-              data-testid="claude-tools-filter"
-            />
-            @if (filter()) {
-              <button type="button" ptahIconButton label="Clear filter" size="xs" density="compact" class="absolute right-0.5"
-                (click)="clearFilter()" data-testid="claude-tools-filter-clear">
-                <lucide-angular [img]="XIcon" class="size-[var(--ptah-icon-xs)]" aria-hidden="true" />
-              </button>
-            }
+              <lucide-angular
+                [img]="SearchIcon"
+                class="pointer-events-none absolute left-2 size-[var(--ptah-icon-sm)] text-base-content-muted"
+                aria-hidden="true"
+              />
+              <input
+                ptahInput
+                size="xs"
+                type="text"
+                role="searchbox"
+                class="w-full pl-[calc(var(--ptah-space-6)_+_var(--ptah-space-1))] pr-[calc(var(--ptah-space-6)_+_var(--ptah-space-1))]"
+                placeholder="Filter tools and skills"
+                aria-label="Filter tools and skills"
+                autocomplete="off"
+                [value]="filter()"
+                (input)="onFilterInput($event)"
+                (keydown.escape)="onFilterEscape($event)"
+                data-testid="claude-tools-filter"
+              />
+              @if (filter()) {
+                <button
+                  type="button"
+                  ptahIconButton
+                  label="Clear filter"
+                  size="xs"
+                  density="compact"
+                  class="absolute right-0.5"
+                  (click)="clearFilter()"
+                  data-testid="claude-tools-filter-clear"
+                >
+                  <lucide-angular
+                    [img]="XIcon"
+                    class="size-[var(--ptah-icon-xs)]"
+                    aria-hidden="true"
+                  />
+                </button>
+              }
             </div>
           </div>
         </div>
 
-        <div class="flex flex-col gap-[var(--ptah-gap-controls)]" data-testid="claude-tools-groups">
+        <div
+          class="flex flex-col gap-[var(--ptah-gap-controls)]"
+          data-testid="claude-tools-groups"
+        >
           @if (groups.tools.shown) {
             <ptah-claude-builtins-group
               groupId="tools"
@@ -357,15 +454,26 @@ function withItem(list: readonly string[], id: string, on: boolean): string[] {
                     [on]="isSkillOn(skill.id)"
                     [disabled]="busy()"
                     [blockedReason]="blockedReason(skill)"
-                    (toggled)="toggle('skill', skill.id, $event, skillName(skill))"
+                    (toggled)="
+                      toggle('skill', skill.id, $event, skillName(skill))
+                    "
                   />
                 } @empty {
-                  <div class="col-span-full flex flex-col items-center gap-[var(--ptah-gap-label)] py-[var(--ptah-gap-field)] text-center text-xs"
-                    data-testid="claude-tools-synced-empty">
-                    <lucide-angular [img]="InboxIcon" class="size-[var(--ptah-icon-md)] text-base-content-muted" aria-hidden="true" />
-                    <strong class="text-base-content">No claude.ai skills found</strong>
+                  <div
+                    class="col-span-full flex flex-col items-center gap-[var(--ptah-gap-label)] py-[var(--ptah-gap-field)] text-center text-xs"
+                    data-testid="claude-tools-synced-empty"
+                  >
+                    <lucide-angular
+                      [img]="InboxIcon"
+                      class="size-[var(--ptah-icon-md)] text-base-content-muted"
+                      aria-hidden="true"
+                    />
+                    <strong class="text-base-content"
+                      >No claude.ai skills found</strong
+                    >
                     <span class="text-base-content-muted">
-                      If you sync skills from your claude.ai account, they will be listed here.
+                      If you sync skills from your claude.ai account, they will
+                      be listed here.
                     </span>
                   </div>
                 }
@@ -374,25 +482,47 @@ function withItem(list: readonly string[], id: string, on: boolean): string[] {
           }
 
           @if (noMatch()) {
-            <div role="status" class="flex flex-col items-center gap-[var(--ptah-gap-controls)] py-[var(--ptah-gap-group)] text-center text-xs text-base-content-muted"
-              data-testid="claude-tools-no-match">
-              <lucide-angular [img]="InboxIcon" class="size-[var(--ptah-icon-md)]" aria-hidden="true" />
+            <div
+              role="status"
+              class="flex flex-col items-center gap-[var(--ptah-gap-controls)] py-[var(--ptah-gap-group)] text-center text-xs text-base-content-muted"
+              data-testid="claude-tools-no-match"
+            >
+              <lucide-angular
+                [img]="InboxIcon"
+                class="size-[var(--ptah-icon-md)]"
+                aria-hidden="true"
+              />
               <span>No tools or skills match "{{ query() }}"</span>
-              <button type="button" ptahButton variant="ghost" size="xs" (click)="clearFilter()" data-testid="claude-tools-no-match-clear">
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                (click)="clearFilter()"
+                data-testid="claude-tools-no-match-clear"
+              >
                 Clear filter
               </button>
             </div>
           }
         </div>
       } @else if (loadState() === 'loading') {
-        <div class="flex flex-col gap-[var(--ptah-gap-controls)]" data-testid="claude-tools-skeleton">
+        <div
+          class="flex flex-col gap-[var(--ptah-gap-controls)]"
+          data-testid="claude-tools-skeleton"
+        >
           @for (group of skeletonGroups; track group) {
-            <div class="flex flex-col gap-[var(--ptah-gap-controls)] rounded-[var(--ptah-radius-control)] px-[var(--ptah-gap-heading)] py-[var(--ptah-gap-controls)] [border:var(--ptah-border-width)_solid_var(--ptah-border-color)]"
-              data-testid="claude-tools-skeleton-group">
+            <div
+              class="flex flex-col gap-[var(--ptah-gap-controls)] rounded-[var(--ptah-radius-control)] px-[var(--ptah-gap-heading)] py-[var(--ptah-gap-controls)] [border:var(--ptah-border-width)_solid_var(--ptah-border-color)]"
+              data-testid="claude-tools-skeleton-group"
+            >
               <ptah-skeleton shape="lines" [lines]="1" />
               @if ($first) {
                 @for (row of skeletonRows; track row) {
-                  <div class="py-[var(--ptah-gap-label)]" data-testid="claude-tools-skeleton-row">
+                  <div
+                    class="py-[var(--ptah-gap-label)]"
+                    data-testid="claude-tools-skeleton-row"
+                  >
                     <ptah-skeleton shape="lines" [lines]="1" size="sm" />
                   </div>
                 }
@@ -406,6 +536,11 @@ function withItem(list: readonly string[], id: string, on: boolean): string[] {
 })
 export class ClaudeBuiltinsConfigComponent implements OnInit {
   private readonly rpcService = inject(ClaudeRpcService);
+  private readonly vscode = inject(VSCodeService);
+  /** A remote client can read the lists, but cannot change them. */
+  protected readonly canChange = computed(() =>
+    this.vscode.isAvailableRemotely('agent:setClaudeBuiltin'),
+  );
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -456,7 +591,9 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
   readonly syncing = computed(() => {
     const settled = this.sync.settled();
     const stale =
-      settled !== null && settled.sourceId !== this.instanceId && settled.revision > this.appliedRevision();
+      settled !== null &&
+      settled.sourceId !== this.instanceId &&
+      settled.revision > this.appliedRevision();
     return stale || this.readPending();
   });
 
@@ -467,7 +604,10 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
   /** The rows can be shown: a verified read, or the read-only catalog of an unverified one. */
   readonly hasCatalog = computed(() => this.loaded() || this.readOnly());
   /** The rows and the group controls refuse activation: a save runs, the card is read-only, or its lists can be old. */
-  readonly busy = computed(() => this.saving() || this.readOnly() || this.syncing());
+  readonly busy = computed(
+    () =>
+      !this.canChange() || this.saving() || this.readOnly() || this.syncing(),
+  );
   readonly errorMessage = computed(() => {
     const state = this.loadState();
     if (state === 'failed') return COULD_NOT_LOAD_CLAUDE_BUILTINS;
@@ -487,7 +627,11 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
   readonly query = computed(() => this.filter().trim().toLowerCase());
   readonly filtering = computed(() => this.query() !== '');
   /** The groups the user opened. A filter overrides it: it opens each group that has a match. */
-  readonly expanded = signal<Record<BuiltinGroupId, boolean>>({ tools: true, terminal: false, synced: false });
+  readonly expanded = signal<Record<BuiltinGroupId, boolean>>({
+    tools: true,
+    terminal: false,
+    synced: false,
+  });
   /** "Saving i of n" while a group switch runs. */
   readonly groupProgress = signal<{ done: number; total: number } | null>(null);
 
@@ -495,29 +639,53 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     this.tools().filter((tool) => this.matches(tool.id, tool.description)),
   );
   readonly visibleTerminal = computed(() =>
-    this.terminalSkills().filter((skill) => this.matches(skill.id, this.skillDescription(skill))),
+    this.terminalSkills().filter((skill) =>
+      this.matches(skill.id, this.skillDescription(skill)),
+    ),
   );
   readonly visibleSynced = computed(() =>
-    this.syncedSkills().filter((skill) => this.matches(this.skillName(skill), this.skillDescription(skill))),
+    this.syncedSkills().filter((skill) =>
+      this.matches(this.skillName(skill), this.skillDescription(skill)),
+    ),
   );
 
-  readonly groupViews = computed<Record<BuiltinGroupId, BuiltinGroupView>>(() => ({
-    tools: this.groupView('tools', this.tools(), this.visibleTools()),
-    terminal: this.groupView('terminal', this.terminalSkills(), this.visibleTerminal()),
-    synced: this.groupView('synced', this.syncedSkills(), this.visibleSynced()),
-  }));
+  readonly groupViews = computed<Record<BuiltinGroupId, BuiltinGroupView>>(
+    () => ({
+      tools: this.groupView('tools', this.tools(), this.visibleTools()),
+      terminal: this.groupView(
+        'terminal',
+        this.terminalSkills(),
+        this.visibleTerminal(),
+      ),
+      synced: this.groupView(
+        'synced',
+        this.syncedSkills(),
+        this.visibleSynced(),
+      ),
+    }),
+  );
   /** A filter that matches no row of any group. */
   readonly noMatch = computed(() => {
     const groups = this.groupViews();
-    return this.query() !== '' && !groups.tools.shown && !groups.terminal.shown && !groups.synced.shown;
+    return (
+      this.query() !== '' &&
+      !groups.tools.shown &&
+      !groups.terminal.shown &&
+      !groups.synced.shown
+    );
   });
 
   readonly totalCount = computed(
-    () => this.tools().length + this.terminalSkills().length + this.syncedSkills().length,
+    () =>
+      this.tools().length +
+      this.terminalSkills().length +
+      this.syncedSkills().length,
   );
   readonly onCount = computed(() => {
     const groups = this.groupViews();
-    return groups.tools.onCount + groups.terminal.onCount + groups.synced.onCount;
+    return (
+      groups.tools.onCount + groups.terminal.onCount + groups.synced.onCount
+    );
   });
 
   /**
@@ -529,9 +697,12 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     const tools = this.enabledTools();
     const skills = this.enabledSkills();
     const skillHidden = (skill: ClaudeBuiltinSkillDto) =>
-      !skills.includes(skill.id) || (!!skill.needsTool && !tools.includes(skill.needsTool));
+      !skills.includes(skill.id) ||
+      (!!skill.needsTool && !tools.includes(skill.needsTool));
     const off =
-      this.tools().filter((tool) => !tools.includes(tool.id)).reduce((sum, tool) => sum + tool.approxTokens, 0) +
+      this.tools()
+        .filter((tool) => !tools.includes(tool.id))
+        .reduce((sum, tool) => sum + tool.approxTokens, 0) +
       [...this.terminalSkills(), ...this.syncedSkills()]
         .filter(skillHidden)
         .reduce((sum, skill) => sum + skill.approxTokens, 0);
@@ -547,26 +718,49 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     const mountedAt = this.appliedRevision();
     effect(() => {
       const settled = this.sync.settled();
-      if (!settled || settled.revision <= mountedAt || settled.sourceId === this.instanceId) return;
+      if (
+        !settled ||
+        settled.revision <= mountedAt ||
+        settled.sourceId === this.instanceId
+      )
+        return;
       const revision = settled.revision;
       untracked(() => {
         void this.refresh().then(() => {
           // The read for this settlement ended. A newer read that replaced it keeps `readPending` true.
-          if (this.alive) this.appliedRevision.update((applied) => Math.max(applied, revision));
+          if (this.alive)
+            this.appliedRevision.update((applied) =>
+              Math.max(applied, revision),
+            );
         });
       });
     });
     effect(() => {
-      const entry = this.loaded() ? {
-        value: this.tools().filter((tool) => this.isToolOn(tool.id)).length + ' of ' + this.tools().length + ' on',
-        meta: 'Saves ' + this.hiddenTokens().toLocaleString('en-US') + ' tokens',
-        tone: 'ok' as const,
-      } : null;
-      untracked(() => entry ? this.overview?.report('claude-tools', entry) : this.overview?.clear('claude-tools'));
+      const entry = this.loaded()
+        ? {
+            value:
+              this.tools().filter((tool) => this.isToolOn(tool.id)).length +
+              ' of ' +
+              this.tools().length +
+              ' on',
+            meta:
+              'Saves ' +
+              this.hiddenTokens().toLocaleString('en-US') +
+              ' tokens',
+            tone: 'ok' as const,
+          }
+        : null;
+      untracked(() =>
+        entry
+          ? this.overview?.report('claude-tools', entry)
+          : this.overview?.clear('claude-tools'),
+      );
     });
   }
 
-  readonly savingsLabel = computed(() => this.hiddenTokens().toLocaleString('en-US'));
+  readonly savingsLabel = computed(() =>
+    this.hiddenTokens().toLocaleString('en-US'),
+  );
 
   async ngOnInit(): Promise<void> {
     await this.load();
@@ -590,7 +784,11 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     if (verified()) return null;
     await this.refresh();
     if (verified()) return null;
-    return { ok: false, message: CLAUDE_BUILTINS_UNDO_POLICY_UNVERIFIED, keepUndo: true };
+    return {
+      ok: false,
+      message: CLAUDE_BUILTINS_UNDO_POLICY_UNVERIFIED,
+      keepUndo: true,
+    };
   }
 
   /** Reads the stored lists again without the skeleton. An older read that ends after a newer answer is dropped. */
@@ -600,12 +798,17 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     try {
       const data = await this.read();
       if (sequence === this.readSequence) {
-        this.lastPolicy = !data ? 'unknown' : data.policyStatus === 'verified' ? 'verified' : 'unverified';
+        this.lastPolicy = !data
+          ? 'unknown'
+          : data.policyStatus === 'verified'
+            ? 'verified'
+            : 'unverified';
         this.apply(data);
       }
       return data;
     } finally {
-      if (this.alive && sequence === this.readSequence) this.readPending.set(false);
+      if (this.alive && sequence === this.readSequence)
+        this.readPending.set(false);
     }
   }
 
@@ -628,12 +831,18 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
 
   /** A skill whose own switch is on while the tool it needs is off (design-spec "Dependency blocked"). */
   isDependencyBlocked(skill: ClaudeBuiltinSkillDto): boolean {
-    return !!skill.needsTool && this.isSkillOn(skill.id) && !this.isToolOn(skill.needsTool);
+    return (
+      !!skill.needsTool &&
+      this.isSkillOn(skill.id) &&
+      !this.isToolOn(skill.needsTool)
+    );
   }
 
   /** The one line a skill row shows: the description, and the tool the skill needs. */
   skillDescription(skill: ClaudeBuiltinSkillDto): string {
-    return skill.needsTool ? `${skill.description} Needs the ${skill.needsTool} tool.` : skill.description;
+    return skill.needsTool
+      ? `${skill.description} Needs the ${skill.needsTool} tool.`
+      : skill.description;
   }
 
   /** The text of the dependency chip of a blocked skill ("ReportFindings is off"). */
@@ -647,7 +856,8 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
   }
 
   onFilterInput(event: Event): void {
-    if (event.target instanceof HTMLInputElement) this.filter.set(event.target.value);
+    if (event.target instanceof HTMLInputElement)
+      this.filter.set(event.target.value);
   }
 
   /** Esc clears a set filter and stops there; with no filter, Esc goes on to the page. */
@@ -678,14 +888,19 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
    * saved, and for no other row.
    */
   async toggleGroup(group: BuiltinGroupId, on: boolean): Promise<void> {
-    if (this.saving() || this.syncing() || !this.loaded()) return;
+    if (!this.canChange() || this.saving() || this.syncing() || !this.loaded())
+      return;
     const kind = GROUP_KINDS[group];
     const list = kind === 'tool' ? this.enabledTools : this.enabledSkills;
-    const ids = this.visibleIds(group).filter((id) => list().includes(id) !== on);
+    const ids = this.visibleIds(group).filter(
+      (id) => list().includes(id) !== on,
+    );
     if (ids.length === 0) return;
     const switchSelector = `[data-testid="claude-tools-group-switch-${group}"]`;
     const active = this.host.nativeElement.ownerDocument.activeElement;
-    const hadFocus = active !== null && active === this.host.nativeElement.querySelector(switchSelector);
+    const hadFocus =
+      active !== null &&
+      active === this.host.nativeElement.querySelector(switchSelector);
 
     /** The rows that saved and that no Undo restored yet: the only rows an Undo writes. */
     let saved: readonly string[] = [];
@@ -708,9 +923,19 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
           saved = saved.filter((item) => item !== id);
         });
         if (restored.saved.length === remaining.length) {
-          return { ok: true, message: claudeBuiltinsGroupRestored(GROUP_HEADINGS[group], remaining.length, !on) };
+          return {
+            ok: true,
+            message: claudeBuiltinsGroupRestored(
+              GROUP_HEADINGS[group],
+              remaining.length,
+              !on,
+            ),
+          };
         }
-        return { ...this.sequenceResult(restored, remaining.length), keepUndo: true };
+        return {
+          ...this.sequenceResult(restored, remaining.length),
+          keepUndo: true,
+        };
       }),
     });
     // After a failed sequence the group control can be gone (the recovery read failed): focus then moves to Retry.
@@ -720,25 +945,41 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
   }
 
   /** `name` labels the toast (`Saved docx skill.`); it defaults to `id`. */
-  async toggle(kind: BuiltinKind, id: string, event?: Event, name: string = id): Promise<void> {
-    const input = event?.target instanceof HTMLInputElement ? event.target : null;
+  async toggle(
+    kind: BuiltinKind,
+    id: string,
+    event?: Event,
+    name: string = id,
+  ): Promise<void> {
+    const input =
+      event?.target instanceof HTMLInputElement ? event.target : null;
     const list = kind === 'tool' ? this.enabledTools : this.enabledSkills;
     // Serialization: a save (write, any recovery read) holds `saving()` until it ends, so a second toggle is refused
     // here instead of racing the first one.
-    if (this.saving() || this.syncing() || !this.loaded()) {
+    if (
+      !this.canChange() ||
+      this.saving() ||
+      this.syncing() ||
+      !this.loaded()
+    ) {
       if (input) input.checked = list().includes(id);
       return;
     }
-    const hadFocus = input !== null && input.ownerDocument.activeElement === input;
+    const hadFocus =
+      input !== null && input.ownerDocument.activeElement === input;
     const wasOn = list().includes(id);
     list.set(withItem(list(), id, !wasOn));
 
     const label = `${name} ${kind}`;
     const outcome = await this.feedback.saveGeneric({
       label,
-      write: this.settling(async () => this.itemResult(await this.saveItem(kind, id, !wasOn), label)),
+      write: this.settling(async () =>
+        this.itemResult(await this.saveItem(kind, id, !wasOn), label),
+      ),
       undo: this.settling(
-        async () => (await this.undoRefused()) ?? this.itemResult(await this.saveItem(kind, id, wasOn), label),
+        async () =>
+          (await this.undoRefused()) ??
+          this.itemResult(await this.saveItem(kind, id, wasOn), label),
       ),
     });
 
@@ -760,12 +1001,24 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
    * re-read that shows the requested state proves `saved`. A re-read that shows the old state proves nothing (the
    * write can still be in the host queue and commit later), so the outcome stays `unconfirmed`, never "not saved".
    */
-  private async saveItem(kind: BuiltinKind, id: string, enabled: boolean): Promise<ItemWrite> {
+  private async saveItem(
+    kind: BuiltinKind,
+    id: string,
+    enabled: boolean,
+  ): Promise<ItemWrite> {
     let rejected = false;
     try {
-      const result = await this.rpcService.call('agent:setClaudeBuiltin', { kind, id, enabled });
+      const result = await this.rpcService.call('agent:setClaudeBuiltin', {
+        kind,
+        id,
+        enabled,
+      });
       const data = result.isSuccess() ? result.data : undefined;
-      if (data?.success === true && Array.isArray(data.enabledTools) && Array.isArray(data.enabledSkills)) {
+      if (
+        data?.success === true &&
+        Array.isArray(data.enabledTools) &&
+        Array.isArray(data.enabledSkills)
+      ) {
         this.readSequence += 1;
         if (this.alive) {
           // The write answer is newer than each read in flight: those reads are dropped.
@@ -784,8 +1037,12 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
       return { outcome: rejected ? 'rejected' : 'unconfirmed', stop: true };
     }
     if (rejected) return { outcome: 'rejected', stop: false };
-    const list = (kind === 'tool' ? stored.enabledTools : stored.enabledSkills) ?? [];
-    return { outcome: list.includes(id) === enabled ? 'saved' : 'unconfirmed', stop: false };
+    const list =
+      (kind === 'tool' ? stored.enabledTools : stored.enabledSkills) ?? [];
+    return {
+      outcome: list.includes(id) === enabled ? 'saved' : 'unconfirmed',
+      stop: false,
+    };
   }
 
   /**
@@ -803,7 +1060,8 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     let unconfirmed = 0;
     try {
       for (const [index, id] of ids.entries()) {
-        if (this.alive) this.groupProgress.set({ done: index + 1, total: ids.length });
+        if (this.alive)
+          this.groupProgress.set({ done: index + 1, total: ids.length });
         const write = await this.saveItem(kind, id, enabled);
         if (write.outcome === 'saved') {
           saved.push(id);
@@ -815,26 +1073,47 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     } finally {
       if (this.alive) this.groupProgress.set(null);
     }
-    return { saved, unconfirmed, rejected: ids.length - saved.length - unconfirmed };
+    return {
+      saved,
+      unconfirmed,
+      rejected: ids.length - saved.length - unconfirmed,
+    };
   }
 
   /** The toast result of one item. */
-  private itemResult(write: ItemWrite, label: string): SettingsGenericWriteResult {
+  private itemResult(
+    write: ItemWrite,
+    label: string,
+  ): SettingsGenericWriteResult {
     if (write.outcome === 'saved') return { ok: true };
     return {
       ok: false,
-      message: write.outcome === 'unconfirmed' ? settingNotConfirmedMessage(label) : COULD_NOT_UPDATE_CLAUDE_BUILTINS,
+      message:
+        write.outcome === 'unconfirmed'
+          ? settingNotConfirmedMessage(label)
+          : COULD_NOT_UPDATE_CLAUDE_BUILTINS,
     };
   }
 
   /** The toast result of a sequence: one message, and Undo stays available while a part of the rows saved. */
-  private sequenceResult(result: SequenceResult, total: number): SettingsGenericWriteResult {
+  private sequenceResult(
+    result: SequenceResult,
+    total: number,
+  ): SettingsGenericWriteResult {
     if (result.saved.length === total) return { ok: true };
     const parts = [
-      result.rejected > 0 ? claudeBuiltinsGroupNotSaved(result.rejected, total) : null,
-      result.unconfirmed > 0 ? claudeBuiltinsGroupNotConfirmed(result.unconfirmed, total) : null,
+      result.rejected > 0
+        ? claudeBuiltinsGroupNotSaved(result.rejected, total)
+        : null,
+      result.unconfirmed > 0
+        ? claudeBuiltinsGroupNotConfirmed(result.unconfirmed, total)
+        : null,
     ].filter((part): part is string => part !== null);
-    return { ok: false, message: parts.join(' '), keepUndo: result.saved.length > 0 };
+    return {
+      ok: false,
+      message: parts.join(' '),
+      keepUndo: result.saved.length > 0,
+    };
   }
 
   /**
@@ -843,7 +1122,9 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
    *   The card then reads the stored lists again, inside the save, so the save and the Retry end in one known state;
    * - each other mounted card reads the stored lists again. This card shows the result itself while it is mounted.
    */
-  private settling(run: () => Promise<SettingsGenericWriteResult>): () => Promise<SettingsGenericWriteResult> {
+  private settling(
+    run: () => Promise<SettingsGenericWriteResult>,
+  ): () => Promise<SettingsGenericWriteResult> {
     return async () => {
       try {
         return await run();
@@ -857,12 +1138,18 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
   /** Case-insensitive match of the filter on the name and the description of a row. No filter matches each row. */
   private matches(name: string, description: string): boolean {
     const query = this.query();
-    return query === '' || name.toLowerCase().includes(query) || description.toLowerCase().includes(query);
+    return (
+      query === '' ||
+      name.toLowerCase().includes(query) ||
+      description.toLowerCase().includes(query)
+    );
   }
 
   private visibleIds(group: BuiltinGroupId): string[] {
     if (group === 'tools') return this.visibleTools().map((tool) => tool.id);
-    return (group === 'terminal' ? this.visibleTerminal() : this.visibleSynced()).map((skill) => skill.id);
+    return (
+      group === 'terminal' ? this.visibleTerminal() : this.visibleSynced()
+    ).map((skill) => skill.id);
   }
 
   private groupView(
@@ -870,19 +1157,29 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     all: readonly (ClaudeBuiltinToolDto | ClaudeBuiltinSkillDto)[],
     visible: readonly (ClaudeBuiltinToolDto | ClaudeBuiltinSkillDto)[],
   ): BuiltinGroupView {
-    const enabled = GROUP_KINDS[group] === 'tool' ? this.enabledTools() : this.enabledSkills();
-    const countOn = (items: readonly { id: string }[]) => items.filter((item) => enabled.includes(item.id)).length;
+    const enabled =
+      GROUP_KINDS[group] === 'tool'
+        ? this.enabledTools()
+        : this.enabledSkills();
+    const countOn = (items: readonly { id: string }[]) =>
+      items.filter((item) => enabled.includes(item.id)).length;
     const filtering = this.query() !== '';
     const visibleOn = countOn(visible);
     const switchState: BuiltinGroupSwitchState =
-      visible.length > 0 && visibleOn === visible.length ? 'on' : visibleOn === 0 ? 'off' : 'mixed';
+      visible.length > 0 && visibleOn === visible.length
+        ? 'on'
+        : visibleOn === 0
+          ? 'off'
+          : 'mixed';
     const verb = switchState === 'on' ? 'Turn off' : 'Turn on';
     return {
       shown: !filtering || visible.length > 0,
       expanded: filtering ? visible.length > 0 : this.expanded()[group],
       onCount: countOn(all),
       total: all.length,
-      tokens: formatApproxTokens(all.reduce((sum, item) => sum + item.approxTokens, 0)),
+      tokens: formatApproxTokens(
+        all.reduce((sum, item) => sum + item.approxTokens, 0),
+      ),
       switchState,
       switchLabel: filtering
         ? `${verb} ${visible.length} shown in ${GROUP_HEADINGS[group]}`
@@ -916,13 +1213,18 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     this.syncedSkills.set(data.syncedSkills ?? []);
     this.enabledTools.set(data.enabledTools ?? []);
     this.enabledSkills.set(data.enabledSkills ?? []);
-    this.loadState.set(data.policyStatus === 'verified' ? 'loaded' : 'unverified');
+    this.loadState.set(
+      data.policyStatus === 'verified' ? 'loaded' : 'unverified',
+    );
   }
 
   /** Focus stays on (or returns to) the switch the user toggled, once the re-read state has rendered. */
   private keepFocus(kind: BuiltinKind, id: string): void {
     // When the recovery read failed the switch is gone; focus moves to the error's Retry instead.
-    this.focusAfterRender(`[data-testid="settings-toggle-claude-${kind}-${id}"]`, RETRY_SELECTOR);
+    this.focusAfterRender(
+      `[data-testid="settings-toggle-claude-${kind}-${id}"]`,
+      RETRY_SELECTOR,
+    );
   }
 
   /**
@@ -933,9 +1235,12 @@ export class ClaudeBuiltinsConfigComponent implements OnInit {
     afterNextRender(
       () => {
         const target = selectors
-          .map((selector) => this.host.nativeElement.querySelector<HTMLElement>(selector))
+          .map((selector) =>
+            this.host.nativeElement.querySelector<HTMLElement>(selector),
+          )
           .find((found) => found !== null);
-        if (target && target.ownerDocument.activeElement !== target) target.focus();
+        if (target && target.ownerDocument.activeElement !== target)
+          target.focus();
       },
       { injector: this.injector },
     );

@@ -39,10 +39,7 @@ export class NavigationDrawerService {
     let prevBreakpoint = this.breakpoints.breakpoint();
     effect(() => {
       const next = this.breakpoints.breakpoint();
-      if (
-        (prevBreakpoint === 'compact' && next !== 'compact') ||
-        (prevBreakpoint !== 'expanded' && next === 'expanded')
-      ) {
+      if (prevBreakpoint !== next) {
         untracked(() => this.close({ restoreFocus: false }));
       }
       prevBreakpoint = next;

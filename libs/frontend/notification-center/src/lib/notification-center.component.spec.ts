@@ -87,6 +87,24 @@ describe('NotificationCenterComponent', () => {
     ).toBeNull();
   }));
 
+  it('uses the compact viewport width and keeps recent dismiss available', fakeAsync(() => {
+    notifications.upsert(warning);
+    const fixture = TestBed.createComponent(NotificationCenterComponent);
+    fixture.componentRef.setInput('compact', true);
+    fixture.detectChanges();
+    fixture.componentInstance.openPanel();
+    fixture.detectChanges();
+    tick();
+    const panel = (
+      fixture.nativeElement as HTMLElement
+    ).querySelector<HTMLElement>('[data-testid="notification-center-panel"]');
+    expect(panel?.classList.contains('compact:w-[calc(100vw-1rem)]')).toBe(
+      true,
+    );
+    expect(panel?.classList.contains('fixed')).toBe(true);
+    expect(panel?.querySelector('[aria-label^="Dismiss"]')).toBeTruthy();
+  }));
+
   it('updates action disabled state under OnPush when dispatch settles', fakeAsync(() => {
     notifications.upsert(lane);
     let finish: (value: boolean) => void = () => undefined;

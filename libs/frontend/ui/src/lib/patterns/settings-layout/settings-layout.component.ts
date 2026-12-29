@@ -10,6 +10,7 @@ import {
   linkedSignal,
   output,
   signal,
+  viewChild,
   viewChildren,
 } from '@angular/core';
 import { LucideAngularModule, type LucideIconData } from 'lucide-angular';
@@ -33,7 +34,8 @@ const NAVIGATION_SPLIT_PX = 640;
  * Keep each navigation-mode width class in this object and nowhere else.
  */
 const NAVIGATION_CLASSES = {
-  frameGrid: '[@container(min-width:640px)]:grid-cols-[var(--ptah-settings-nav-column-w)_minmax(0,1fr)]',
+  frameGrid:
+    '[@container(min-width:640px)]:grid-cols-[var(--ptah-settings-nav-column-w)_minmax(0,1fr)]',
   /** Below the split the nav strip owns its own inset: the frame has no padding in navigation mode (F37). */
   nav: '[@container(max-width:639px)]:px-[var(--ptah-page-gutter)] [@container(max-width:639px)]:pt-[var(--ptah-page-gutter)] [@container(min-width:640px)]:sticky [@container(min-width:640px)]:top-0 [@container(min-width:640px)]:self-start [@container(min-width:640px)]:h-[var(--ptah-settings-nav-height)] [@container(min-width:640px)]:gap-[var(--ptah-settings-nav-gap)] [@container(min-width:640px)]:px-[var(--ptah-settings-nav-px)] [@container(min-width:640px)]:py-[var(--ptah-settings-nav-py)] [@container(min-width:640px)]:bg-surface-1 [@container(min-width:640px)]:border-r [@container(min-width:640px)]:border-[var(--ptah-border-color)]',
   slot: 'hidden shrink-0 [@container(min-width:640px)]:[&:not(:empty)]:block',
@@ -41,7 +43,10 @@ const NAVIGATION_CLASSES = {
 } as const;
 
 /** Splits a space-separated class string into one class-map entry per class. */
-function singleClassToggles(classes: string, on: boolean): Record<string, boolean> {
+function singleClassToggles(
+  classes: string,
+  on: boolean,
+): Record<string, boolean> {
   return Object.fromEntries(classes.split(' ').map((name) => [name, on]));
 }
 
@@ -131,25 +136,86 @@ const NAV_CLASS = [
   host: {
     'data-ptah-pattern': 'settings-layout',
     class: 'block [container-type:inline-size]',
+    '[attr.data-compact-detail]':
+      'compact() && compactDetail() && navMode() === "navigation" ? "true" : null',
   },
+  styles: `
+    @media (max-width: 639.98px),
+      (max-height: 499.98px) and (max-width: 1023.98px) {
+      :host([data-compact-detail='true']) .settings-layout-compact-nav,
+      :host(:not([data-compact-detail='true'])) .settings-layout-compact-main {
+        display: none;
+      }
+      :host .settings-layout-navigation-frame {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      :host .settings-layout-compact-nav {
+        width: 100%;
+        height: auto;
+        position: static;
+        align-self: auto;
+        padding: 8px;
+      }
+      :host .settings-layout-compact-nav-header {
+        display: block;
+      }
+      :host .settings-layout-compact-list {
+        flex-direction: column;
+        overflow: visible;
+      }
+      :host .settings-layout-compact-main {
+        padding: 8px;
+      }
+      :host .settings-layout-compact-list > * {
+        width: 100%;
+      }
+      :host .settings-layout-compact-list button {
+        width: 100%;
+        min-height: 48px;
+        height: auto;
+        white-space: normal;
+      }
+      :host .settings-layout-compact-list button span.flex-1 {
+        overflow-wrap: anywhere;
+        white-space: normal;
+      }
+      :host
+        .settings-layout-compact-list
+        [data-testid='settings-layout-item']::before {
+        display: none;
+      }
+    }
+  `,
   template: `
     <div
       class="grid grid-cols-1"
       [class]="frameToggles()"
+      [class.settings-layout-navigation-frame]="navigationFrame()"
       data-testid="settings-layout"
     >
       @if (hasTabs()) {
         <nav
           class="flex min-w-0 flex-col gap-[var(--ptah-gap-label)]"
           [class]="navToggles()"
+          [class.settings-layout-compact-nav]="navMode() === 'navigation'"
           [attr.aria-label]="navLabel()"
           [attr.data-testid]="navTestId()"
         >
-          <div [class]="navSlotClass()"><ng-content select="[nav-header]" /></div>
+          <div
+            [class]="navSlotClass()"
+            [class.settings-layout-compact-nav-header]="
+              navMode() === 'navigation'
+            "
+          >
+            <ng-content select="[nav-header]" />
+          </div>
           <div
             [attr.role]="navMode() === 'tabs' ? 'tablist' : 'list'"
             [class]="navListClass()"
-            [attr.aria-orientation]="navMode() === 'tabs' ? orientation() : null"
+            [class.settings-layout-compact-list]="navMode() === 'navigation'"
+            [attr.aria-orientation]="
+              navMode() === 'tabs' ? orientation() : null
+            "
             data-testid="settings-layout-tablist"
           >
             @for (tab of tabs(); track tab.id; let i = $index) {
@@ -159,73 +225,137 @@ const NAV_CLASS = [
                 [attr.role]="navMode() === 'tabs' ? 'presentation' : 'listitem'"
                 data-testid="settings-layout-item"
               >
-              <button
-                #tabButton
-                type="button"
-                [attr.role]="navMode() === 'tabs' ? 'tab' : null"
-                [id]="tabId(tab.id)"
-                [class]="navMode() === 'tabs' ? tabClass : navClass"
-                [class.tab-active]="navMode() === 'navigation' && tab.id === selected()"
-                [class.text-base-content]="navMode() === 'navigation' && inSection(tab.id)"
-                [attr.data-active]="navMode() === 'navigation' && tab.id === selected() ? 'true' : null"
-                [attr.data-in-section]="navMode() === 'navigation' && inSection(tab.id) ? 'true' : null"
-                [attr.aria-current]="navMode() === 'navigation' && tab.id === selected() ? 'page' : null"
-                [attr.aria-selected]="navMode() === 'tabs' ? tab.id === selected() : null"
-                [attr.aria-controls]="navMode() === 'tabs' ? panelId : null"
-                [attr.aria-disabled]="tab.disabled ? 'true' : null"
-                [attr.aria-describedby]="describedBy(tab)"
-                [attr.title]="tab.disabled && tab.disabledReason ? tab.disabledReason : navMode() === 'navigation' ? tab.stateMark?.label : null"
-                [tabIndex]="navMode() === 'tabs' ? (i === focusIndex() ? 0 : -1) : 0"
-                (click)="activate(tab)"
-                (keydown)="onKeydown($event)"
-                (focus)="onTabFocus(i)"
-              >
-                @if (tab.icon; as icon) {
-                  <lucide-angular
-                    [img]="icon"
-                    class="size-[var(--ptah-icon-md)] shrink-0"
-                    aria-hidden="true"
-                  />
-                }
-                <span class="min-w-0 flex-1 truncate">{{ tab.label }}</span>
-                @if (hasBadge(tab.badge)) {
-                  <span ptahBadge size="xs" data-testid="settings-layout-badge">{{ tab.badge }}</span>
-                }
-                @if (navMode() === 'navigation') {
-                  <!-- The button description supplies the mark's accessible text. -->
-                  <span aria-hidden="true" class="inline-flex shrink-0 items-center text-[length:var(--ptah-text-caption-size)]"
-                    [class]="tab.stateMark ? markToneClass(tab.stateMark.tone) : ''"
-                    [attr.data-testid]="tab.stateMark ? 'settings-layout-state-mark' : null">
-                    @if (tab.stateMark?.count !== undefined) {
-                      <span>{{ tab.stateMark?.count }}</span>
-                    }
-                    <span class="inline-flex w-4 shrink-0 items-center justify-center" data-testid="settings-layout-state-slot">
-                      @if (tab.stateMark) {
-                        <span class="size-2 rounded-full bg-current ring-2 ring-[color-mix(in_oklch,currentColor_28%,transparent)]"></span>
+                <button
+                  #tabButton
+                  type="button"
+                  [attr.role]="navMode() === 'tabs' ? 'tab' : null"
+                  [id]="tabId(tab.id)"
+                  [class]="navMode() === 'tabs' ? tabClass : navClass"
+                  [class.tab-active]="
+                    navMode() === 'navigation' && tab.id === selected()
+                  "
+                  [class.text-base-content]="
+                    navMode() === 'navigation' && inSection(tab.id)
+                  "
+                  [attr.data-active]="
+                    navMode() === 'navigation' && tab.id === selected()
+                      ? 'true'
+                      : null
+                  "
+                  [attr.data-in-section]="
+                    navMode() === 'navigation' && inSection(tab.id)
+                      ? 'true'
+                      : null
+                  "
+                  [attr.aria-current]="
+                    navMode() === 'navigation' && tab.id === selected()
+                      ? 'page'
+                      : null
+                  "
+                  [attr.aria-selected]="
+                    navMode() === 'tabs' ? tab.id === selected() : null
+                  "
+                  [attr.aria-controls]="navMode() === 'tabs' ? panelId : null"
+                  [attr.aria-disabled]="tab.disabled ? 'true' : null"
+                  [attr.aria-describedby]="describedBy(tab)"
+                  [attr.title]="
+                    tab.disabled && tab.disabledReason
+                      ? tab.disabledReason
+                      : navMode() === 'navigation'
+                        ? tab.stateMark?.label
+                        : null
+                  "
+                  [tabIndex]="
+                    navMode() === 'tabs' ? (i === focusIndex() ? 0 : -1) : 0
+                  "
+                  (click)="activate(tab)"
+                  (keydown)="onKeydown($event)"
+                  (focus)="onTabFocus(i)"
+                >
+                  @if (tab.icon; as icon) {
+                    <lucide-angular
+                      [img]="icon"
+                      class="size-[var(--ptah-icon-md)] shrink-0"
+                      aria-hidden="true"
+                    />
+                  }
+                  <span class="min-w-0 flex-1 truncate">{{ tab.label }}</span>
+                  @if (hasBadge(tab.badge)) {
+                    <span
+                      ptahBadge
+                      size="xs"
+                      data-testid="settings-layout-badge"
+                      >{{ tab.badge }}</span
+                    >
+                  }
+                  @if (navMode() === 'navigation') {
+                    <!-- The button description supplies the mark's accessible text. -->
+                    <span
+                      aria-hidden="true"
+                      class="inline-flex shrink-0 items-center text-[length:var(--ptah-text-caption-size)]"
+                      [class]="
+                        tab.stateMark ? markToneClass(tab.stateMark.tone) : ''
+                      "
+                      [attr.data-testid]="
+                        tab.stateMark ? 'settings-layout-state-mark' : null
+                      "
+                    >
+                      @if (tab.stateMark?.count !== undefined) {
+                        <span>{{ tab.stateMark?.count }}</span>
                       }
+                      <span
+                        class="inline-flex w-4 shrink-0 items-center justify-center"
+                        data-testid="settings-layout-state-slot"
+                      >
+                        @if (tab.stateMark) {
+                          <span
+                            class="size-2 rounded-full bg-current ring-2 ring-[color-mix(in_oklch,currentColor_28%,transparent)]"
+                          ></span>
+                        }
+                      </span>
                     </span>
-                  </span>
-                }
-              </button>
+                  }
+                </button>
               </div>
             }
           </div>
           @for (tab of tabs(); track tab.id) {
             @if (tab.disabled && tab.disabledReason) {
-              <span class="sr-only" [id]="reasonId(tab.id)">{{ tab.disabledReason }}</span>
+              <span class="sr-only" [id]="reasonId(tab.id)">{{
+                tab.disabledReason
+              }}</span>
             }
             @if (navMode() === 'navigation' && tab.stateMark; as mark) {
-              <span class="sr-only" [id]="markId(tab.id)" data-testid="settings-layout-state-mark-text">{{ mark.label }}</span>
+              <span
+                class="sr-only"
+                [id]="markId(tab.id)"
+                data-testid="settings-layout-state-mark-text"
+                >{{ mark.label }}</span
+              >
             }
           }
-          <div [class]="navFooterClass()"><ng-content select="[nav-footer]" /></div>
+          <div [class]="navFooterClass()">
+            <ng-content select="[nav-footer]" />
+          </div>
         </nav>
       }
       <div
         class="mx-auto flex w-full min-w-0 max-w-[var(--ptah-settings-content-max-w)] flex-col"
+        [class.settings-layout-compact-main]="navMode() === 'navigation'"
         [class.p-[var(--ptah-page-gutter)]]="navigationFrame()"
         data-testid="settings-layout-main"
       >
+        @if (navMode() === 'navigation' && compact() && compactDetail()) {
+          <button
+            #compactBackButton
+            type="button"
+            class="mb-[var(--ptah-gap-controls)] inline-flex min-h-11 min-w-11 items-center self-start rounded-[var(--ptah-radius-control)] px-[var(--ptah-control-px)] text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--ptah-focus-ring-color)]"
+            data-testid="settings-layout-compact-back"
+            (click)="compactBack.emit()"
+          >
+            Back to settings
+          </button>
+        }
         <header
           class="mb-[var(--ptah-gap-group)] flex flex-wrap items-start justify-between gap-[var(--ptah-gap-controls)]"
           data-testid="settings-layout-header"
@@ -255,16 +385,22 @@ const NAV_CLASS = [
               </p>
             }
           </div>
-          <div class="flex flex-wrap items-center justify-end gap-[var(--ptah-gap-controls)] empty:hidden">
+          <div
+            class="flex flex-wrap items-center justify-end gap-[var(--ptah-gap-controls)] empty:hidden"
+          >
             <ng-content select="[actions]" />
           </div>
         </header>
-        <div class="empty:hidden" data-testid="settings-layout-header-band"><ng-content select="[header-band]" /></div>
+        <div class="empty:hidden" data-testid="settings-layout-header-band">
+          <ng-content select="[header-band]" />
+        </div>
         <div
           class="flex w-full min-w-0 flex-col gap-[var(--ptah-gap-section)] scroll-pb-[calc(var(--ptah-control-h-md)+2*var(--ptah-surface-pad))]"
           [id]="panelId"
           [attr.role]="hasTabs() && navMode() === 'tabs' ? 'tabpanel' : null"
-          [attr.aria-labelledby]="hasTabs() && navMode() === 'tabs' ? panelLabelledBy() : null"
+          [attr.aria-labelledby]="
+            hasTabs() && navMode() === 'tabs' ? panelLabelledBy() : null
+          "
           [attr.tabindex]="hasTabs() && navMode() === 'tabs' ? 0 : null"
           data-testid="settings-layout-panel"
         >
@@ -293,12 +429,21 @@ export class PtahSettingsLayoutComponent<TId extends string = string> {
   readonly navMode = input<PtahSettingsNavMode>('tabs');
   /** Test hook for the nav; defaults to the existing layout hook. */
   readonly navTestId = input('settings-layout-nav');
+  /** Parent-owned compact navigation level; ignored by tabs mode and wider layouts. */
+  readonly compactDetail = input(false);
+  /** Behavior-only breakpoint flag; the CSS media query owns visibility. */
+  readonly compact = input(false);
+  readonly compactBack = output<void>();
 
   /** Emits the id of a tab the user activates. Not for a disabled tab. */
   readonly selectedChange = output<TId>();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
-  private readonly tabButtons = viewChildren<ElementRef<HTMLButtonElement>>('tabButton');
+  private readonly tabButtons =
+    viewChildren<ElementRef<HTMLButtonElement>>('tabButton');
+  private readonly compactBackButton =
+    viewChild<ElementRef<HTMLButtonElement>>('compactBackButton');
+  private previousCompactDetail: boolean | undefined;
 
   private readonly baseId = `ptah-settings-layout-${nextSettingsLayoutId++}`;
   protected readonly titleId = `${this.baseId}-title`;
@@ -309,42 +454,58 @@ export class PtahSettingsLayoutComponent<TId extends string = string> {
 
   /** True below `layout-split`. Set from a ResizeObserver on the host. */
   protected readonly narrow = signal(false);
-  protected readonly orientation = computed(() => (this.narrow() ? 'horizontal' : 'vertical'));
+  protected readonly orientation = computed(() =>
+    this.narrow() ? 'horizontal' : 'vertical',
+  );
   protected readonly hasTabs = computed(() => this.tabs().length > 0);
 
   private readonly selectedIndex = computed(() =>
     this.tabs().findIndex((tab) => tab.id === this.selected()),
   );
   /** The roving tabindex target. It follows the selected tab. */
-  protected readonly focusIndex = linkedSignal(() => Math.max(0, this.selectedIndex()));
+  protected readonly focusIndex = linkedSignal(() =>
+    Math.max(0, this.selectedIndex()),
+  );
 
   /** A class-map key must hold one class: Angular ignores keys that contain a space. */
   /** Navigation mode with a nav: the main column is the only padding owner at every width (F37). */
-  protected readonly navigationFrame = computed(() => this.hasTabs() && this.navMode() === 'navigation');
+  protected readonly navigationFrame = computed(
+    () => this.hasTabs() && this.navMode() === 'navigation',
+  );
 
   protected readonly frameToggles = computed(() => {
     const navigation = this.navigationFrame();
     return {
       'gap-[var(--ptah-gap-group)]': !navigation,
       'p-[var(--ptah-page-gutter)]': !navigation,
-      '[@container(min-width:768px)]:grid-cols-[var(--ptah-settings-nav-w)_minmax(0,1fr)]': this.hasTabs() && this.navMode() === 'tabs',
-      '[@container(min-width:768px)]:gap-x-[var(--ptah-gap-section)]': this.hasTabs() && this.navMode() === 'tabs',
+      '[@container(min-width:768px)]:grid-cols-[var(--ptah-settings-nav-w)_minmax(0,1fr)]':
+        this.hasTabs() && this.navMode() === 'tabs',
+      '[@container(min-width:768px)]:gap-x-[var(--ptah-gap-section)]':
+        this.hasTabs() && this.navMode() === 'tabs',
       ...singleClassToggles(NAVIGATION_CLASSES.frameGrid, navigation),
     };
   });
 
-  protected readonly navToggles = computed(() => this.navMode() === 'navigation'
-    ? NAVIGATION_CLASSES.nav
-    : '[@container(min-width:768px)]:sticky [@container(min-width:768px)]:top-0 [@container(min-width:768px)]:self-start');
-  protected readonly navSlotClass = computed(() => this.navMode() === 'navigation'
-    ? NAVIGATION_CLASSES.slot
-    : 'hidden [@container(min-width:768px)]:[&:not(:empty)]:block');
-  protected readonly navFooterClass = computed(() => this.navMode() === 'navigation'
-    ? `${NAVIGATION_CLASSES.slot} mt-auto shrink-0`
-    : this.navSlotClass());
-  protected readonly navListClass = computed(() => this.navMode() === 'navigation'
-    ? NAVIGATION_CLASSES.list
-    : 'flex min-w-0 gap-[var(--ptah-gap-controls)] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [border-bottom:var(--ptah-border-width)_solid_var(--ptah-border-color)] [@container(min-width:768px)]:flex-col [@container(min-width:768px)]:gap-[var(--ptah-gap-label)] [@container(min-width:768px)]:overflow-visible [@container(min-width:768px)]:[border-bottom:none]');
+  protected readonly navToggles = computed(() =>
+    this.navMode() === 'navigation'
+      ? NAVIGATION_CLASSES.nav
+      : '[@container(min-width:768px)]:sticky [@container(min-width:768px)]:top-0 [@container(min-width:768px)]:self-start',
+  );
+  protected readonly navSlotClass = computed(() =>
+    this.navMode() === 'navigation'
+      ? NAVIGATION_CLASSES.slot
+      : 'hidden [@container(min-width:768px)]:[&:not(:empty)]:block',
+  );
+  protected readonly navFooterClass = computed(() =>
+    this.navMode() === 'navigation'
+      ? `${NAVIGATION_CLASSES.slot} mt-auto shrink-0`
+      : this.navSlotClass(),
+  );
+  protected readonly navListClass = computed(() =>
+    this.navMode() === 'navigation'
+      ? NAVIGATION_CLASSES.list
+      : 'flex min-w-0 gap-[var(--ptah-gap-controls)] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [border-bottom:var(--ptah-border-width)_solid_var(--ptah-border-color)] [@container(min-width:768px)]:flex-col [@container(min-width:768px)]:gap-[var(--ptah-gap-label)] [@container(min-width:768px)]:overflow-visible [@container(min-width:768px)]:[border-bottom:none]',
+  );
 
   protected itemWrapperClass(tab: PtahSettingsTab<TId>): string {
     if (this.navMode() === 'tabs') return 'contents';
@@ -352,15 +513,23 @@ export class PtahSettingsLayoutComponent<TId extends string = string> {
   }
 
   protected inSection(id: TId): boolean {
-    return this.tabs().some((tab) => tab.id === this.selected() && tab.parent === id);
+    return this.tabs().some(
+      (tab) => tab.id === this.selected() && tab.parent === id,
+    );
   }
 
-  protected markToneClass(tone: NonNullable<PtahSettingsTab<TId>['stateMark']>['tone']): string {
+  protected markToneClass(
+    tone: NonNullable<PtahSettingsTab<TId>['stateMark']>['tone'],
+  ): string {
     switch (tone) {
-      case 'ok': return 'text-state-done';
-      case 'warn': return 'text-state-need';
-      case 'error': return 'text-state-err';
-      default: return 'text-state-idle';
+      case 'ok':
+        return 'text-state-done';
+      case 'warn':
+        return 'text-state-need';
+      case 'error':
+        return 'text-state-err';
+      default:
+        return 'text-state-idle';
     }
   }
 
@@ -372,7 +541,13 @@ export class PtahSettingsLayoutComponent<TId extends string = string> {
   constructor() {
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver(([entry]) => {
-        if (entry) this.narrow.set(entry.contentRect.width < (this.navMode() === 'navigation' ? NAVIGATION_SPLIT_PX : LAYOUT_SPLIT_PX));
+        if (entry)
+          this.narrow.set(
+            entry.contentRect.width <
+              (this.navMode() === 'navigation'
+                ? NAVIGATION_SPLIT_PX
+                : LAYOUT_SPLIT_PX),
+          );
       });
       observer.observe(this.host.nativeElement);
       inject(DestroyRef).onDestroy(() => observer.disconnect());
@@ -385,6 +560,21 @@ export class PtahSettingsLayoutComponent<TId extends string = string> {
         inline: 'nearest',
         block: 'nearest',
       });
+    });
+    afterRenderEffect(() => {
+      const compact = this.compact() && this.navMode() === 'navigation';
+      const detail = this.compactDetail();
+      const selected = this.selectedIndex();
+      const previous = this.previousCompactDetail;
+      this.previousCompactDetail = compact ? detail : undefined;
+      if (
+        !compact ||
+        (previous === undefined && !detail) ||
+        previous === detail
+      )
+        return;
+      if (detail) this.compactBackButton()?.nativeElement.focus();
+      else this.tabButtons()[selected]?.nativeElement.focus();
     });
   }
 
@@ -400,7 +590,8 @@ export class PtahSettingsLayoutComponent<TId extends string = string> {
   protected describedBy(tab: PtahSettingsTab<TId>): string | null {
     const ids: string[] = [];
     if (tab.disabled && tab.disabledReason) ids.push(this.reasonId(tab.id));
-    if (this.navMode() === 'navigation' && tab.stateMark) ids.push(this.markId(tab.id));
+    if (this.navMode() === 'navigation' && tab.stateMark)
+      ids.push(this.markId(tab.id));
     return ids.length > 0 ? ids.join(' ') : null;
   }
 
@@ -413,7 +604,16 @@ export class PtahSettingsLayoutComponent<TId extends string = string> {
   }
 
   protected activate(tab: PtahSettingsTab<TId>): void {
-    if (tab.disabled || tab.id === this.selected()) return;
+    if (tab.disabled) return;
+    if (
+      tab.id === this.selected() &&
+      !(
+        this.navMode() === 'navigation' &&
+        this.compact() &&
+        !this.compactDetail()
+      )
+    )
+      return;
     this.selectedChange.emit(tab.id);
   }
 
