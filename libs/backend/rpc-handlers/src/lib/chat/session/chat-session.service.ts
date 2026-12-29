@@ -644,8 +644,22 @@ export class ChatSessionService {
       tabId: string;
       level: PermissionLevel;
       globalAtRestart: PermissionLevel | undefined;
+      explicit?: boolean;
     }
   >;
+
+  // Active live-restart interrupts awaiting teardown, so an explicit toggle
+  // during interruptSession (before restartLevels is written) is preserved.
+  private readonly activeLiveRestarts: Record<
+    string,
+    {
+      tabId: string;
+      explicit?: {
+        level: PermissionLevel;
+        globalAtRestart: PermissionLevel | undefined;
+      };
+    }
+  > = Object.create(null);
 
   private recordQueryRole(
     sessionId: string,
@@ -1296,6 +1310,7 @@ export class ChatSessionService {
         }
         this.appliedRoles.delete(sessionId);
         this.restartLevels?.delete(sessionId);
+        if (tabId) this.restartLevels?.delete(tabId);
         if (cause === 'stream-exit' && pendingContinuation) {
           this.scheduleContinuationRecovery(
             sessionId,
@@ -3329,6 +3344,79 @@ export class ChatSessionService {
   }
 
   /**
+   * Records the user's explicit permission choice for a session (or its tab
+   * alias) whose restart has no live non-ending query record, replacing the
+   * pending restart level in either direction and resetting the global baseline.
+   */
+  applyExplicitRestartLevel(
+    sessionIdOrTabId: string,
+    level: PermissionLevel,
+  ): void {
+    const matchKey = this.findRestartLevelKey(sessionIdOrTabId);
+    const activeKey =
+      matchKey ?? this.findActiveLiveRestartKey(sessionIdOrTabId);
+    if (!activeKey) return;
+    const liveRecord = this.handoffLifecycle?.find(activeKey);
+    const adapterWithGetter = this.sdkAdapter as {
+      getPermissionLevel?: (id: string) => PermissionLevel | undefined;
+    };
+    const hasLiveNative =
+      typeof adapterWithGetter.getPermissionLevel === 'function' &&
+      Boolean(adapterWithGetter.getPermissionLevel(activeKey));
+    if (
+      (liveRecord?.query && !liveRecord.ending) ||
+      hasLiveNative ||
+      (!this.handoffLifecycle &&
+        this.sdkAdapter.isSessionActive(activeKey as SessionId))
+    ) {
+      return;
+    }
+    const globalAtRestart = this.globalPermissions?.getPermissionLevel();
+    if (matchKey) {
+      if (!this.restartLevels) return;
+      const entry = this.restartLevels.get(matchKey);
+      if (!entry) return;
+      this.restartLevels.set(matchKey, {
+        tabId: entry.tabId,
+        level,
+        globalAtRestart,
+        explicit: true,
+      });
+      return;
+    }
+    const active = this.activeLiveRestarts[activeKey];
+    if (active) {
+      active.explicit = { level, globalAtRestart };
+    }
+  }
+
+  private findActiveLiveRestartKey(
+    sessionIdOrTabId: string,
+  ): string | undefined {
+    if (
+      Object.prototype.hasOwnProperty.call(
+        this.activeLiveRestarts,
+        sessionIdOrTabId,
+      )
+    ) {
+      return sessionIdOrTabId;
+    }
+    for (const [key, entry] of Object.entries(this.activeLiveRestarts)) {
+      if (entry.tabId === sessionIdOrTabId) return key;
+    }
+    return undefined;
+  }
+
+  private findRestartLevelKey(sessionIdOrTabId: string): string | undefined {
+    if (!this.restartLevels) return undefined;
+    if (this.restartLevels.has(sessionIdOrTabId)) return sessionIdOrTabId;
+    for (const [key, entry] of this.restartLevels) {
+      if (entry.tabId === sessionIdOrTabId) return key;
+    }
+    return undefined;
+  }
+
+  /**
    * Applies, immediately before a resume, the level changes the user made
    * since a restart began: a toggle of the old record while it ended, and a
    * new global level once no record was left to toggle. An unchanged global
@@ -3350,7 +3438,7 @@ export class ChatSessionService {
         ? globalNow
         : undefined,
     );
-    return level === restartLevel
+    return level === config.permissionLevel
       ? config
       : { ...config, permissionLevel: level };
   }
@@ -6181,7 +6269,15 @@ export class ChatSessionService {
     const liveRecord = live
       ? this.handoffLifecycle?.find(sessionId)
       : undefined;
-    const kept = this.restartLevels?.get(sessionId);
+    const keptKey = this.restartLevels?.has(sessionId)
+      ? sessionId
+      : this.restartLevels?.has(tabId)
+        ? tabId
+        : undefined;
+    const kept = keptKey ? this.restartLevels?.get(keptKey) : undefined;
+    if (kept && !live) {
+      kept.tabId = tabId;
+    }
     // A global level the user changes after this point is a newer choice.
     const globalAtRestart = live
       ? this.globalPermissions?.getPermissionLevel()
@@ -6214,20 +6310,36 @@ export class ChatSessionService {
           : '[RPC] Session is registered but has no attached stream — ending the dead record before resume',
         { sessionId, tabId },
       );
+      if (live) {
+        this.activeLiveRestarts[sessionId] = { tabId };
+      }
       try {
         await this.sdkAdapter.interruptSession(sessionId, 'stream-exit');
         // The old query has ended. Recovery must honor the switch even if resume fails.
         if (live) {
+          const explicitDuringInterrupt =
+            this.activeLiveRestarts[sessionId]?.explicit;
           this.recordRecoveryRole(sessionId, tabId, params.sessionRole);
-          restartLevel = stricterPermissionLevel(
-            restartLevel,
-            liveRecord?.permissionLevel,
-          );
-          if (restartLevel) {
+          restartLevel = explicitDuringInterrupt
+            ? stricterPermissionLevel(
+                explicitDuringInterrupt.level,
+                params.permissionLevel,
+              )
+            : stricterPermissionLevel(
+                restartLevel,
+                liveRecord?.permissionLevel,
+              );
+          const keptEntryLevel = explicitDuringInterrupt
+            ? explicitDuringInterrupt.level
+            : restartLevel;
+          if (keptEntryLevel) {
             (this.restartLevels ??= new Map()).set(sessionId, {
               tabId,
-              level: restartLevel,
-              globalAtRestart,
+              level: keptEntryLevel,
+              globalAtRestart: explicitDuringInterrupt
+                ? explicitDuringInterrupt.globalAtRestart
+                : globalAtRestart,
+              ...(explicitDuringInterrupt ? { explicit: true } : {}),
             });
           }
         }
@@ -6239,6 +6351,8 @@ export class ChatSessionService {
             ? cleanupError
             : new Error(String(cleanupError)),
         );
+      } finally {
+        if (live) delete this.activeLiveRestarts[sessionId];
       }
     }
 
@@ -6449,11 +6563,17 @@ export class ChatSessionService {
           mcpToolProfile: params.mcpToolProfile,
         },
       );
+      const pendingExplicit = this.restartLevels?.get(keptKey ?? sessionId);
+      const effectiveRestartLevel = pendingExplicit?.explicit
+        ? stricterPermissionLevel(pendingExplicit.level, params.permissionLevel)
+        : restartLevel;
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
         ...(derivedSystemPrompt ? { systemPrompt: derivedSystemPrompt } : {}),
         ...(params.botId ? { botId: params.botId } : {}),
-        ...(restartLevel ? { permissionLevel: restartLevel } : {}),
+        ...(effectiveRestartLevel
+          ? { permissionLevel: effectiveRestartLevel }
+          : {}),
         ...(knownSessionChild ? { knownSessionChild: true } : {}),
         ...(execution.runtime === 'claude-sdk'
           ? {
@@ -6536,11 +6656,18 @@ export class ChatSessionService {
       try {
         if (execution.runtime !== 'claude-sdk')
           options.beforeNativeDispatch?.();
+        const latestKept = this.restartLevels?.get(keptKey ?? sessionId);
+        const finalRestartLevel = latestKept?.explicit
+          ? stricterPermissionLevel(latestKept.level, params.permissionLevel)
+          : restartLevel;
+        const finalGlobalAtRestart = latestKept?.explicit
+          ? latestKept.globalAtRestart
+          : globalAtRestart;
         const levelled = this.withRestartChanges(
           resumeConfig,
-          restartLevel,
-          liveRecord?.permissionLevel,
-          globalAtRestart,
+          finalRestartLevel,
+          latestKept?.explicit ? undefined : liveRecord?.permissionLevel,
+          finalGlobalAtRestart,
         );
         stream = await this.sdkAdapter.resumeSession(
           sessionId,
@@ -6561,6 +6688,9 @@ export class ChatSessionService {
         if (execution.runtime !== 'claude-sdk') options.onNativeAccepted?.();
         // The new query carries the kept level now.
         this.restartLevels?.delete(sessionId);
+        if (keptKey && keptKey !== sessionId) {
+          this.restartLevels?.delete(keptKey);
+        }
         this.recordQueryRole(
           sessionId,
           tabId,

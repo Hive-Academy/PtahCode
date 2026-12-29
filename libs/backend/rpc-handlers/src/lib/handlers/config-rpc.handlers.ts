@@ -94,6 +94,8 @@ import {
   BOT_SESSION_OWNED_MESSAGE,
   type BotSessionOwnershipGuard,
 } from '../bots/bot-session-ownership.guard';
+import { CHAT_TOKENS } from '../chat/tokens';
+import type { ChatSessionService } from '../chat/session/chat-session.service';
 
 /**
  * RPC handlers for configuration operations
@@ -155,6 +157,11 @@ export class ConfigRpcHandlers {
     private readonly botOwnershipGuard: Pick<
       BotSessionOwnershipGuard,
       'assertNotBotOwned'
+    > | null = null,
+    @inject(CHAT_TOKENS.SESSION, { isOptional: true })
+    private readonly chatSession: Pick<
+      ChatSessionService,
+      'applyExplicitRestartLevel'
     > | null = null,
   ) {}
 
@@ -486,8 +493,9 @@ export class ConfigRpcHandlers {
       // An unnamed target is not the choice of the user for that session, so
       // the change applies to it live and is not stored as its level.
       const source = params.sessionId ? undefined : ('live-only' as const);
+      let appliedToLive = false;
       if (targetSessionId && this.runtimeControls) {
-        await this.runtimeControls.setPermission(
+        const applied = await this.runtimeControls.setPermission(
           targetSessionId,
           effectiveLevel,
           {
@@ -496,6 +504,14 @@ export class ConfigRpcHandlers {
             ...(source ? { source } : {}),
           },
         );
+        const revision = (applied as { revision?: number } | undefined)
+          ?.revision;
+        appliedToLive =
+          typeof revision === 'number'
+            ? revision > 0
+            : typeof applied === 'boolean'
+              ? applied
+              : Boolean(this.lifecycle?.find(targetSessionId));
       } else {
         const previousLive = targetSessionId
           ? this.lifecycle?.find(targetSessionId)?.permissionLevel
@@ -621,8 +637,18 @@ export class ConfigRpcHandlers {
               effectiveLevel,
             );
         }
+        appliedToLive = applied;
       }
       this.permissionHandler.setPermissionLevel(effectiveLevel);
+      const recordEnding = Boolean(
+        targetSessionId && this.lifecycle?.find(targetSessionId)?.ending,
+      );
+      if (targetSessionId && !source && (!appliedToLive || recordEnding)) {
+        this.chatSession?.applyExplicitRestartLevel(
+          targetSessionId,
+          effectiveLevel,
+        );
+      }
 
       this.logger.info('Autopilot state updated', {
         enabled,

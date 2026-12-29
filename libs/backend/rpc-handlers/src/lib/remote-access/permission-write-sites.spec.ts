@@ -47,6 +47,7 @@ const unconditional = new Set([
   'setPermissionLevel',
   'setSessionPermissionLevel',
   'applyExternalCallerAccess',
+  'applyExplicitRestartLevel',
 ]);
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -369,6 +370,8 @@ const safeReceivers: Record<string, string[]> = {
     ['settings.update = this.requireAgentModelSettings()'],
   'chat/session/chat-session.service.ts › ChatSessionService.startHandoffSession':
     ['this.pendingChildHandoffs.set = new Map'],
+  'chat/session/chat-session.service.ts › ChatSessionService.applyExplicitRestartLevel':
+    ['this.restartLevels.set'],
 };
 
 // These private members are called from RPC callbacks. Pin the unrelated
@@ -536,6 +539,8 @@ const reviewed: Record<string, Review> = {
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setSessionPermissionLevel':
     { count: 1, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setPermissionLevel':
+    { count: 1, owner: 'config:autopilot-toggle' },
+  'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › applyExplicitRestartLevel':
     { count: 1, owner: 'config:autopilot-toggle' },
   'handlers/memory-rpc.handlers.ts › MemoryRpcHandlers.register.memory:setTriggers › setConfiguration:dynamic':
     {
@@ -750,6 +755,13 @@ const reviewed: Record<string, Review> = {
   // Keeps the level of a restarted query until its resume succeeds.
   'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.autoResumeIfInactive' },
+  // Stores the user's explicit level for a pending restart; guarded at config:autopilot-toggle.
+  'chat/session/chat-session.service.ts › ChatSessionService.applyExplicitRestartLevel › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        "restartLevels is an in-memory Map storing the user's explicit level for a pending restart and is guarded at the config:autopilot-toggle RPC caller.",
+    },
   'chat/session/history-block-owners.ts › selectDeliveredBlockOwners › set:dynamic':
     { count: 2, nonRpcCaller: 'selectDeliveredBlockOwners' },
   'chat/session/session-driver-lock-coordinator.ts › SessionDriverLockCoordinator.constructor › set:dynamic':

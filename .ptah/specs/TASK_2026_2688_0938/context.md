@@ -70,3 +70,11 @@ approved G22 as "always on in the Command Center, a switch in chat".
 - Selecting the same strict global level again after a failed resume is ignored.
 - The level entry of a session that was abandoned after a failed resume stays until the
   process exits.
+- An explicit per-chat choice now replaces the pending restart level in both directions;
+  implicit inputs stay stricter-only (decision D7). Review minors left for later:
+  - `activeLiveRestarts` is a second level store; fold it into `restartLevels`.
+  - A toggle whose record is torn down while `setPermission` awaits is not forwarded; forward
+    it whenever the toggle targets a session and has no source.
+  - A toggle during the interrupt of a native (Codex or provider) session can be lost when the
+    global level already matches.
+  - A choice stored during an `interruptSession` that throws is discarded.

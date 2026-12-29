@@ -238,6 +238,12 @@ function makeHarness(
       BotSessionOwnershipGuard,
       'assertNotBotOwned'
     > | null;
+    chatSession?: {
+      applyExplicitRestartLevel: (
+        sessionId: string,
+        level: PermissionLevel,
+      ) => void;
+    } | null;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -301,6 +307,7 @@ function makeHarness(
     undefined,
     undefined,
     opts.botOwnershipGuard ?? null,
+    opts.chatSession ?? null,
   );
 
   return {
@@ -891,6 +898,113 @@ describe('ConfigRpcHandlers', () => {
         true,
       );
       expect(h.configManager.set).toHaveBeenCalledTimes(2);
+    });
+
+    it('forwards explicit chat level to chatSession.applyExplicitRestartLevel when session has no live record (ask -> yolo and yolo -> ask)', async () => {
+      const applyExplicitRestartLevel = jest.fn();
+      const h = makeHarness({
+        configSeed: {
+          'autopilot.enabled': false,
+          'autopilot.permissionLevel': 'ask',
+        },
+        chatSession: { applyExplicitRestartLevel },
+      });
+      h.sdkAdapter.setSessionPermissionLevel.mockRejectedValue(
+        new SessionUnavailableError('session not found'),
+      );
+      h.handlers.register();
+
+      await call(h, 'config:autopilot-toggle', {
+        enabled: false,
+        permissionLevel: 'ask',
+        sessionId: 'sess-pending',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledWith(
+        'sess-pending',
+        'ask',
+      );
+
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'sess-pending',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledWith(
+        'sess-pending',
+        'yolo',
+      );
+    });
+
+    it('forwards explicit chat level through runtimeControls when revision is 0 (no live record), and skips when live or unnamed', async () => {
+      const applyExplicitRestartLevel = jest.fn();
+      const runtimeControls: SessionRuntimeControls = {
+        setModel: jest.fn(),
+        setEffort: jest.fn(),
+        setPermission: jest
+          .fn()
+          .mockResolvedValueOnce({ timing: 'nextTurn', revision: 0 })
+          .mockResolvedValueOnce({ timing: 'effectiveNow', revision: 1 })
+          .mockResolvedValueOnce({ timing: 'nextTurn', revision: 0 }),
+        interrupt: jest.fn(),
+        compact: jest.fn(),
+      };
+      const h = makeHarness({
+        runtimeControls,
+        chatSession: { applyExplicitRestartLevel },
+      });
+      h.sdkAdapter.getActiveSessionIds.mockReturnValue([
+        'active-sess',
+      ] as unknown as ReturnType<SdkAgentAdapter['getActiveSessionIds']>);
+      h.handlers.register();
+
+      // No live record (revision 0) with explicit sessionId -> updates restart level.
+      await call(h, 'config:autopilot-toggle', {
+        enabled: false,
+        permissionLevel: 'ask',
+        sessionId: 'tab-or-sess',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledTimes(1);
+      expect(applyExplicitRestartLevel).toHaveBeenCalledWith(
+        'tab-or-sess',
+        'ask',
+      );
+
+      // Live record (revision > 0) -> does not touch restart level.
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+        sessionId: 'live-sess',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledTimes(1);
+
+      // Omitted sessionId (live-only) -> does not touch restart level.
+      await call(h, 'config:autopilot-toggle', {
+        enabled: true,
+        permissionLevel: 'yolo',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledTimes(1);
+
+      // Ending live record (teardown in progress) -> forwards to restart level.
+      h.lifecycle.find.mockImplementation((id: string) =>
+        id === 'ending-sess'
+          ? { permissionLevel: 'yolo', ending: true }
+          : undefined,
+      );
+      const endingControls = runtimeControls.setPermission as jest.Mock;
+      endingControls.mockResolvedValueOnce({
+        timing: 'effectiveNow',
+        revision: 2,
+      });
+      await call(h, 'config:autopilot-toggle', {
+        enabled: false,
+        permissionLevel: 'ask',
+        sessionId: 'ending-sess',
+      });
+      expect(applyExplicitRestartLevel).toHaveBeenCalledTimes(2);
+      expect(applyExplicitRestartLevel).toHaveBeenLastCalledWith(
+        'ending-sess',
+        'ask',
+      );
     });
   });
 

@@ -1370,6 +1370,149 @@ describe('ChatSessionService and delegate-first', () => {
         expect.objectContaining({ permissionLevel: 'plan' }),
       );
     });
+
+    it('replaces a pending restart yolo level with ask when the user selects ask explicitly with unchanged global ask', async () => {
+      const h = await liveChat('yolo', 'ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      // Global remains 'ask' (unchanged); user explicitly selects 'ask' for this chat.
+      h.service.applyExplicitRestartLevel(SESSION, 'ask');
+      await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+      expect(resumedLevels(h)).toEqual(['yolo', 'ask']);
+    });
+
+    it('an explicit user choice for the chat wins in both directions when there is no live record: restart at ask, user selects yolo, retry resumes at yolo', async () => {
+      const h = await liveChat('ask', 'plan');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      h.service.applyExplicitRestartLevel(SESSION, 'yolo');
+      await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+      expect(resumedLevels(h)).toEqual(['ask', 'yolo']);
+    });
+
+    it('sees the explicit level on reopen from another tab before process exit (including when targeted by tab alias)', async () => {
+      const h = await liveChat('yolo', 'ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      h.service.applyExplicitRestartLevel(TAB, 'ask');
+      await h.service.noteTabClosed({ tabId: TAB, sessionId: SESSION });
+      await h.service.resumeSession({
+        tabId: NEW_TAB,
+        sessionId: SESSION,
+        workspacePath: WORKSPACE,
+        activate: true,
+      });
+      expect(resumedLevels(h)).toEqual(['yolo', 'ask']);
+    });
+
+    it('leaves the restart level and stricter-only merge unchanged when no explicit toggle occurs', async () => {
+      const h = await liveChat('yolo', 'ask');
+      h.adapter.resumeSession.mockRejectedValueOnce(
+        new Error('prepare failed'),
+      );
+      await h.service.continueSession(delegateTurn);
+      h.adapter.isSessionActive.mockReturnValue(false);
+      // Global becomes stricter after the restart failed; no explicit chat toggle.
+      h.setGlobalLevel('plan');
+      await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+      expect(resumedLevels(h)).toEqual(['yolo', 'plan']);
+    });
+
+    it('applies an explicit yolo -> ask toggle made during async preparation of the first live restart with unchanged global ask, then clears it on success', async () => {
+      const h = await liveChat('yolo', 'ask');
+      let prepPaused!: () => void;
+      let releasePrep!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        prepPaused = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        releasePrep = resolve;
+      });
+      let pausedOnce = false;
+      h.metadataGet.mockImplementation(async () => {
+        if (h.adapter.interruptSession.mock.calls.length > 0 && !pausedOnce) {
+          pausedOnce = true;
+          prepPaused();
+          await gate;
+        }
+        return { workspaceId: WORKSPACE, workingDirectory: WORKSPACE };
+      });
+
+      const pending = h.service.continueSession(delegateTurn);
+      await paused;
+      // Global remains 'ask' (unchanged); explicit chat toggle lands while first restart prepares.
+      h.service.applyExplicitRestartLevel(SESSION, 'ask');
+      releasePrep();
+
+      expect((await pending).success).toBe(true);
+      expect(resumedLevels(h)).toEqual(['ask']);
+
+      // Success deleted the explicit choice; a subsequent dead-record resume gets no kept level.
+      h.deregister();
+      h.adapter.isSessionActive.mockReturnValue(false);
+      await h.service.continueSession({ ...delegateTurn, prompt: 'after' });
+      expect(resumedLevels(h)).toEqual(['ask', undefined]);
+    });
+
+    it('applies an explicit ask -> yolo toggle made during async preparation of the first live restart', async () => {
+      const h = await liveChat('ask', 'plan');
+      let prepPaused!: () => void;
+      let releasePrep!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        prepPaused = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        releasePrep = resolve;
+      });
+      let pausedOnce = false;
+      h.metadataGet.mockImplementation(async () => {
+        if (h.adapter.interruptSession.mock.calls.length > 0 && !pausedOnce) {
+          pausedOnce = true;
+          prepPaused();
+          await gate;
+        }
+        return { workspaceId: WORKSPACE, workingDirectory: WORKSPACE };
+      });
+
+      const pending = h.service.continueSession(delegateTurn);
+      await paused;
+      h.service.applyExplicitRestartLevel(SESSION, 'yolo');
+      releasePrep();
+
+      expect((await pending).success).toBe(true);
+      expect(resumedLevels(h)).toEqual(['yolo']);
+    });
+
+    it('applies an explicit toggle made during interruptSession after the old record deregistered (yolo -> ask and ask -> yolo)', async () => {
+      const hAsk = await liveChat('yolo', 'ask');
+      hAsk.adapter.interruptSession.mockImplementationOnce(async () => {
+        hAsk.deregister();
+        hAsk.service.applyExplicitRestartLevel(SESSION, 'ask');
+      });
+      expect((await hAsk.service.continueSession(delegateTurn)).success).toBe(
+        true,
+      );
+      expect(resumedLevels(hAsk)).toEqual(['ask']);
+
+      const hYolo = await liveChat('ask', 'plan');
+      hYolo.adapter.interruptSession.mockImplementationOnce(async () => {
+        hYolo.deregister();
+        hYolo.service.applyExplicitRestartLevel(SESSION, 'yolo');
+      });
+      expect((await hYolo.service.continueSession(delegateTurn)).success).toBe(
+        true,
+      );
+      expect(resumedLevels(hYolo)).toEqual(['yolo']);
+    });
   });
 
   describe('child session protection across restart, metadata, and handoff', () => {
