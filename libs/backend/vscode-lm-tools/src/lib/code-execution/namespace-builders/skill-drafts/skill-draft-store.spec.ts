@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import {
   existsSync,
   mkdirSync,
@@ -11,6 +12,7 @@ import {
 import { open as fsOpen, unlink as fsUnlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import * as path from 'path';
+import { acquireFileLock } from '@ptah-extension/harness-sync';
 import {
   assertNoSkillDestinationConflict,
   checkSkillDraftConflict,
@@ -20,6 +22,7 @@ import {
   renderHarnessSkillMarkdown,
   SKILL_DESTINATION_UNSAFE_ERROR_MESSAGE,
   SKILL_DRAFT_CHANGED_ERROR_MESSAGE,
+  SKILL_DRAFTS_BUSY_MESSAGE,
   SKILL_EXISTS_ERROR_MESSAGE,
   SkillDraftRefusalError,
   SkillDraftStore,
@@ -1122,6 +1125,90 @@ describe('SkillDraftStore & writeHarnessSkillSource', () => {
       true,
     );
     expect(await failingStore.list(workspaceA)).toEqual([]);
+  });
+
+  describe('with a second host process on the same drafts folder', () => {
+    const lockFile = (): string => path.join(draftsDir, '.drafts.lock');
+
+    it('makes save and accept wait for a lock held by another process, and accepts only the draft that was saved last', async () => {
+      const first = await store.saveWithReplaced(
+        makeSaveInput({
+          skillId: 'shared-slot',
+          name: 'Shared Slot',
+          workspaceRoot: workspaceA,
+          content: '# v1\n',
+        }),
+      );
+
+      // A second process holds the same lock file that this store takes.
+      const otherProcess = await acquireFileLock(lockFile());
+      expect(otherProcess.acquired).toBe(true);
+
+      const secondStore = new SkillDraftStore({ draftsDir, logger });
+      let acceptRan = false;
+      const accept = store.acceptExclusive(
+        first.draft.draftId,
+        async (loaded) => {
+          acceptRan = true;
+          return loaded?.content ?? null;
+        },
+      );
+      const save = secondStore.saveWithReplaced(
+        makeSaveInput({
+          skillId: 'shared-slot',
+          name: 'Shared Slot',
+          workspaceRoot: workspaceA,
+          content: '# v2\n',
+        }),
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(acceptRan).toBe(false);
+      expect(
+        existsSync(path.join(draftsDir, `${first.draft.draftId}.json`)),
+      ).toBe(true);
+
+      otherProcess.release();
+      const [acceptedContent, saved] = await Promise.all([accept, save]);
+
+      // The accept saw the draft as it was on disk once it held the lock; the
+      // newer save then replaced it, so the old draft cannot be accepted again.
+      expect(acceptedContent).toBe('# v1\n');
+      expect(saved.replacedDraftIds).toEqual([first.draft.draftId]);
+      expect(
+        (await store.list(workspaceA)).map((draft) => draft.content),
+      ).toEqual(['# v2\n']);
+      const stale = await secondStore.acceptExclusive(
+        first.draft.draftId,
+        async (loaded) => loaded,
+      );
+      expect(stale).toBeNull();
+    });
+
+    it('refuses with a neutral message when the other process keeps the lock too long', async () => {
+      const otherProcess = await acquireFileLock(lockFile());
+      const impatient = new SkillDraftStore({
+        draftsDir,
+        logger,
+        lockMaxWaitMs: 100,
+      });
+
+      const error = await impatient
+        .saveWithReplaced(
+          makeSaveInput({
+            skillId: 'busy-slot',
+            name: 'Busy Slot',
+            workspaceRoot: workspaceA,
+            content: '# busy\n',
+          }),
+        )
+        .catch((e: unknown) => e);
+      otherProcess.release();
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(SKILL_DRAFTS_BUSY_MESSAGE);
+      expect(await store.list(workspaceA)).toEqual([]);
+    });
   });
 
   it('removes the accepted draft first and ignores a failing older record on accept', async () => {

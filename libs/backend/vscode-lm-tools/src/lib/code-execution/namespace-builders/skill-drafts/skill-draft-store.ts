@@ -26,6 +26,10 @@ import * as path from 'path';
 import { z } from 'zod';
 import { resolvePtahHomeDir } from '@ptah-extension/platform-core';
 import {
+  isFileLockTimeoutError,
+  withFileLock,
+} from '@ptah-extension/harness-sync';
+import {
   HARNESS_PLUGIN_ID_PREFIX,
   workspacePluginsDir,
   type HarnessSkillDraftScope,
@@ -149,6 +153,8 @@ export interface SkillDraftStoreOptions {
   logger?: SkillDraftStoreLogger;
   writeFile?: typeof writeFile;
   unlink?: typeof unlink;
+  /** How long a draft operation waits for another host process (default 5 s). */
+  lockMaxWaitMs?: number;
 }
 
 const SkillDraftRecordSchema = z
@@ -691,9 +697,41 @@ export function verifySkillDraftHash(draft: SkillDraftRecord): boolean {
 
 const draftsDirLocks = new Map<string, Promise<void>>();
 
+export const SKILL_DRAFTS_BUSY_MESSAGE =
+  'Skill drafts are busy in another Ptah window. Try again in a moment.';
+
+const DRAFTS_LOCK_FILE_NAME = '.drafts.lock';
+
+/**
+ * Serializes draft operations across host processes that share one drafts
+ * folder, with the repo's file lock. The in-memory chain in
+ * {@link withDraftsDirLock} keeps calls of one process in order first.
+ */
+async function withDraftsFileLock<T>(
+  draftsDir: string,
+  fn: () => Promise<T>,
+  lockMaxWaitMs: number | undefined,
+): Promise<T> {
+  // The folder is created here with its private mode; the lock file lives in it.
+  await mkdir(draftsDir, { recursive: true, mode: 0o700 });
+  try {
+    return await withFileLock(
+      path.join(draftsDir, DRAFTS_LOCK_FILE_NAME),
+      fn,
+      lockMaxWaitMs === undefined ? {} : { maxWaitMs: lockMaxWaitMs },
+    );
+  } catch (error: unknown) {
+    if (isFileLockTimeoutError(error)) {
+      throw new Error(SKILL_DRAFTS_BUSY_MESSAGE);
+    }
+    throw error;
+  }
+}
+
 async function withDraftsDirLock<T>(
   draftsDir: string,
   fn: () => Promise<T>,
+  lockMaxWaitMs?: number,
 ): Promise<T> {
   const key = normalizePathForComparison(path.resolve(draftsDir));
   const prev = draftsDirLocks.get(key) ?? Promise.resolve();
@@ -709,7 +747,7 @@ async function withDraftsDirLock<T>(
 
   try {
     await prev;
-    return await fn();
+    return await withDraftsFileLock(draftsDir, fn, lockMaxWaitMs);
   } finally {
     release();
     if (draftsDirLocks.get(key) === tail) {
@@ -838,12 +876,18 @@ export class SkillDraftStore {
   private readonly logger?: SkillDraftStoreLogger;
   private readonly writeFileFn: typeof writeFile;
   private readonly unlinkFn: typeof unlink;
+  private readonly lockMaxWaitMs?: number;
 
   constructor(options: SkillDraftStoreOptions = {}) {
     this.explicitDraftsDir = options.draftsDir;
     this.logger = options.logger;
     this.writeFileFn = options.writeFile ?? writeFile;
     this.unlinkFn = options.unlink ?? unlink;
+    this.lockMaxWaitMs = options.lockMaxWaitMs;
+  }
+
+  private withLock<T>(draftsDir: string, fn: () => Promise<T>): Promise<T> {
+    return withDraftsDirLock(draftsDir, fn, this.lockMaxWaitMs);
   }
 
   getDraftsDir(): string {
@@ -872,7 +916,7 @@ export class SkillDraftStore {
     }
 
     const draftsDir = this.getDraftsDir();
-    return withDraftsDirLock(draftsDir, async () => {
+    return this.withLock(draftsDir, async () => {
       const canonicalWorkspaceRoot =
         input.scope === 'workspace' && input.workspaceRoot !== null
           ? await canonicalizeWorkspaceRoot(input.workspaceRoot)
@@ -1035,7 +1079,7 @@ export class SkillDraftStore {
       return fn(null, async () => false);
     }
     const draftsDir = this.getDraftsDir();
-    return withDraftsDirLock(draftsDir, async () => {
+    return this.withLock(draftsDir, async () => {
       const draft = await this.readValidDraft(draftId);
       // After an accept the skill exists, so the target goes first and older
       // records are cleaned up on a best-effort basis.
@@ -1071,7 +1115,7 @@ export class SkillDraftStore {
     if (!SAFE_DRAFT_ID_RE.test(draftId)) {
       return false;
     }
-    return withDraftsDirLock(this.getDraftsDir(), () =>
+    return this.withLock(this.getDraftsDir(), () =>
       this.discardWithOlderSameSlotUnlocked(draftId),
     );
   }
