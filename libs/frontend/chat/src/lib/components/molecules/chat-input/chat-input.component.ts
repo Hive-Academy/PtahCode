@@ -517,7 +517,9 @@ function folderName(root: string): string {
                         (change)="onDelegateFirstChange($event)"
                         data-testid="composer-delegate-first-toggle"
                       />
-                      <span class="truncate">Delegate first</span>
+                      <span class="ptah-composer-label truncate"
+                        >Delegate first</span
+                      >
                     </label>
                   }
                 </div>
