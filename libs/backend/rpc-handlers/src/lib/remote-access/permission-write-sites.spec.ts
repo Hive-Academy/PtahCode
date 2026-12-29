@@ -367,6 +367,8 @@ const safeReceivers: Record<string, string[]> = {
     ['this.skillInstallRuns.set = new Map'],
   'handlers/skills-synthesis-rpc.handlers.ts › SkillsSynthesisRpcHandlers.registerSetAgentModel.skillSynthesis:setAgentModel':
     ['settings.update = this.requireAgentModelSettings()'],
+  'chat/session/chat-session.service.ts › ChatSessionService.startHandoffSession':
+    ['this.pendingChildHandoffs.set = new Map'],
 };
 
 // These private members are called from RPC callbacks. Pin the unrelated
@@ -735,6 +737,12 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'ChatSessionService.withRecoveryWatch' },
   'chat/session/chat-session.service.ts › ChatSessionService.beginUserIntent › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.beginUserIntent' },
+  'chat/session/chat-session.service.ts › ChatSessionService.startHandoffSession › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        'pendingChildHandoffs is a Map of pending child-handoff markers keyed by tabId; it records no permission or level.',
+    },
   'chat/session/chat-session.service.ts › ChatSessionService.withActivationGate › set:dynamic':
     { count: 1, nonRpcCaller: 'ChatSessionService.withActivationGate' },
   'chat/session/chat-session.service.ts › ChatSessionService.autoResumeIfInactive › update:dynamic':

@@ -145,6 +145,8 @@ import {
   hasConsistentPiSessionPair,
   selectHistoryPage,
   providerRuntimeFor,
+  CHAT_DELEGATE_FIRST_PERSONA,
+  delegateFirstProviderSupported,
 } from '@ptah-extension/shared';
 
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
@@ -772,13 +774,18 @@ export class ChatSessionService {
 
   /**
    * True when an ordinary chat turn asks for a different delegate-first
-   * persona state than the live query was built with.
+   * persona state than the live query was built with. Child sessions never
+   * restart for delegate-first differences.
    */
   private needsDelegateFirstPromptRestart(
     sessionId: SessionId,
     params: AutoResumePreflight,
+    metadata?: { readonly isChildSession?: boolean } | null,
   ): boolean {
     if (params.delegateFirst === undefined || params.sessionRole) return false;
+    if (this.isDelegateFirstChildSession(sessionId, params.tabId, metadata)) {
+      return false;
+    }
     const record = this.handoffLifecycle?.find(sessionId);
     if (!record) return false;
     return (
@@ -792,6 +799,14 @@ export class ChatSessionService {
     {
       readonly executionRoot: string;
       readonly roots: readonly string[];
+    }
+  >();
+
+  private readonly pendingChildHandoffs = new Map<
+    string,
+    {
+      readonly workspaceId: string;
+      readonly sessionName: string;
     }
   >();
 
@@ -987,6 +1002,26 @@ export class ChatSessionService {
           }
         }
         this.pendingLineage.delete(tabId);
+        const childHandoff = this.pendingChildHandoffs.get(tabId);
+        if (childHandoff) {
+          this.pendingChildHandoffs.delete(tabId);
+          void Promise.resolve(
+            this.sessionMetadataStore?.markChildSession?.(
+              realSessionId,
+              childHandoff.workspaceId,
+              childHandoff.sessionName,
+            ),
+          ).catch((error: unknown) => {
+            this.logger.warn(
+              '[ChatSessionService] Failed to mark child handoff metadata',
+              {
+                tabId,
+                realSessionId,
+                error: loggableErrorName(error),
+              },
+            );
+          });
+        }
       },
     );
   }
@@ -1239,6 +1274,7 @@ export class ChatSessionService {
         if (cause === 'tab-close' || cause === 'workspace-close')
           this.userLanePins?.clear(sessionId);
         this.pendingLineage.delete(sessionId);
+        this.pendingChildHandoffs.delete(sessionId);
         this.summaryOnlyBotSessions?.delete(sessionId);
         delete this.summaryOnlyBotTokens?.[sessionId];
         // Before ID resolution SessionControl emits the tab ID as sessionId.
@@ -1557,6 +1593,47 @@ export class ChatSessionService {
   }
 
   /**
+   * True when `sessionId` (or `tabId` in the delegate-first registry) is a
+   * child session according to any of the three sources: delegate-first state,
+   * the live child registry, or stored session metadata.
+   */
+  private isDelegateFirstChildSession(
+    sessionId: SessionId,
+    tabId?: string,
+    metadata?: { readonly isChildSession?: boolean } | null,
+  ): boolean {
+    const ref = tabId ? { tabId, sessionId } : { sessionId };
+    return (
+      this.delegateFirst?.sessionState(ref)?.kind === 'child' ||
+      !!this.sessionChildren?.get(sessionId) ||
+      metadata?.isChildSession === true
+    );
+  }
+
+  /**
+   * Resolve child metadata only when no in-memory source already identifies
+   * the session as a child, avoiding a metadata store read on the hot path.
+   */
+  private async resolveDelegateFirstChildMetadata(
+    sessionId: SessionId,
+    tabId?: string,
+  ): Promise<
+    | Awaited<ReturnType<SessionMetadataStore['get']>>
+    | {
+        readonly isChildSession: true;
+        readonly providerId?: undefined;
+        readonly codexExecution?: undefined;
+        readonly providerSessionExecution?: undefined;
+      }
+    | null
+  > {
+    if (this.isDelegateFirstChildSession(sessionId, tabId)) {
+      return { isChildSession: true };
+    }
+    return (await this.sessionMetadataStore?.get(sessionId)) ?? null;
+  }
+
+  /**
    * Set the delegate-first mode a `chat:continue` asked for, once its message
    * starts its own turn. A child session keeps its own gate.
    */
@@ -1564,13 +1641,68 @@ export class ChatSessionService {
     tabId: string | undefined,
     sessionId: SessionId,
     mode: NonNullable<ChatContinueParams['delegateFirst']>,
+    metadata?: { readonly isChildSession?: boolean } | null,
   ): void {
+    if (this.isDelegateFirstChildSession(sessionId, tabId, metadata)) return;
     const ref = tabId ? { tabId, sessionId } : { sessionId };
-    const isChild =
-      this.delegateFirst?.sessionState(ref)?.kind === 'child' ||
-      !!this.sessionChildren?.get(sessionId);
-    if (isChild) return;
     this.delegateFirst?.setMode(ref, mode, 'chat');
+  }
+
+  private delegateFirstChatPersonaForState(
+    state:
+      | {
+          readonly kind: 'chat' | 'child';
+          readonly mode?: ChatContinueParams['delegateFirst'];
+        }
+      | undefined,
+    providerId?: string | null,
+  ): string | undefined {
+    if (state?.kind !== 'chat' || state.mode !== 'delegate-first') {
+      return undefined;
+    }
+    return delegateFirstProviderSupported(providerId)
+      ? CHAT_DELEGATE_FIRST_PERSONA
+      : undefined;
+  }
+
+  /**
+   * Derive the chat delegate-first persona for resume/activation when the
+   * caller omitted both `systemPrompt` and `delegateFirst`.
+   */
+  private deriveDelegateFirstResumePersona(
+    sessionId: SessionId,
+    tabId: string | undefined,
+    opts: {
+      readonly systemPrompt?: string;
+      readonly delegateFirst?: ChatContinueParams['delegateFirst'];
+      readonly sessionRole?: ChatSessionRole;
+      readonly providerId?: string | null;
+      readonly runtime?: AgentSessionStartConfig['runtime'];
+      readonly metadata?: { readonly isChildSession?: boolean } | null;
+      readonly botId?: string;
+      readonly surfaceMode?: ChatContinueParams['surfaceMode'];
+      readonly mcpToolProfile?: ChatContinueParams['mcpToolProfile'];
+    },
+  ): string | undefined {
+    if (
+      opts.systemPrompt !== undefined ||
+      opts.delegateFirst !== undefined ||
+      opts.sessionRole ||
+      opts.botId ||
+      opts.surfaceMode ||
+      opts.mcpToolProfile === 'apps'
+    ) {
+      return undefined;
+    }
+    if (opts.runtime && opts.runtime !== 'claude-sdk') return undefined;
+    if (this.isDelegateFirstChildSession(sessionId, tabId, opts.metadata)) {
+      return undefined;
+    }
+    const ref = tabId ? { tabId, sessionId } : { sessionId };
+    return this.delegateFirstChatPersonaForState(
+      this.delegateFirst?.sessionState(ref),
+      opts.providerId,
+    );
   }
 
   /**
@@ -1585,6 +1717,7 @@ export class ChatSessionService {
     tabId: string,
     sessionId: SessionId,
     mode: NonNullable<ChatContinueParams['delegateFirst']>,
+    metadata?: { readonly isChildSession?: boolean } | null,
   ): () => void {
     return () => {
       const stillBound =
@@ -1593,6 +1726,7 @@ export class ChatSessionService {
         stillBound ? tabId : undefined,
         sessionId,
         mode,
+        metadata,
       );
     };
   }
@@ -2508,10 +2642,9 @@ export class ChatSessionService {
         { logLabel: 'handoff session', cwdNoun: 'working directory' },
       );
       if (refused) return refused;
-      if (
-        this.activeProvider?.resolveActiveAuthForPath(workspaceRoot)
-          .providerId === 'ptah-pi'
-      ) {
+      const preparationProviderId =
+        this.activeProvider?.resolveActiveAuthForPath(workspaceRoot).providerId;
+      if (preparationProviderId === 'ptah-pi') {
         return {
           success: false,
           error: 'Pi does not support handoff sessions.',
@@ -2536,11 +2669,51 @@ export class ChatSessionService {
         cwd,
       );
       // The successor keeps the source's question mode (project-page sessions).
-      const questionCards = sessionQuestionCards(
-        params.sourceSessionId
-          ? await this.sessionMetadataStore.get(params.sourceSessionId)
-          : undefined,
-      );
+      const sourceMetadata = params.sourceSessionId
+        ? await this.sessionMetadataStore.get(params.sourceSessionId)
+        : undefined;
+      if (
+        params.sourceSessionId &&
+        !this.delegateFirst?.sessionState({ tabId }) &&
+        this.isDelegateFirstChildSession(
+          params.sourceSessionId,
+          params.sourceSessionId,
+          sourceMetadata,
+        )
+      ) {
+        this.delegateFirst?.begin(tabId, 'child');
+      }
+      const inheritedDelegateFirst = this.delegateFirst?.sessionState({
+        tabId,
+      });
+      const isChildSource =
+        inheritedDelegateFirst?.kind === 'child' ||
+        (params.sourceSessionId
+          ? this.isDelegateFirstChildSession(
+              params.sourceSessionId,
+              params.sourceSessionId,
+              sourceMetadata,
+            )
+          : false);
+      const delegateFirstPersona =
+        !sessionRole &&
+        !isChildSource &&
+        (!params.expectedRuntime || params.expectedRuntime === 'claude-sdk')
+          ? this.delegateFirstChatPersonaForState(
+              inheritedDelegateFirst,
+              preparationProviderId,
+            )
+          : undefined;
+      const launchOptions: ChatStartParams['options'] | undefined =
+        model || delegateFirstPersona
+          ? {
+              ...(model ? { model } : {}),
+              ...(delegateFirstPersona
+                ? { systemPrompt: delegateFirstPersona }
+                : {}),
+            }
+          : undefined;
+      const questionCards = sessionQuestionCards(sourceMetadata);
       const mcpServerRunning = this.codeExecutionMcp.getPort() !== null;
       this.logger.info('[ptah.main] handoff session - session config', {
         tabId,
@@ -2551,6 +2724,13 @@ export class ChatSessionService {
         sessionRole,
       });
 
+      if (isChildSource) {
+        this.pendingChildHandoffs.set(tabId, {
+          workspaceId: workspaceRoot,
+          sessionName,
+        });
+      }
+
       await this.launchSdkSession({
         logLabel: 'handoff session',
         expectedRuntime: params.expectedRuntime,
@@ -2560,7 +2740,7 @@ export class ChatSessionService {
         pluginConfigAncestorRoots,
         prompt,
         name: sessionName,
-        options: model ? { model } : undefined,
+        options: launchOptions,
         mcpServerRunning,
         mcpServersOverride: undefined,
         permissionLevel,
@@ -2572,6 +2752,7 @@ export class ChatSessionService {
 
       return { success: true };
     } catch (error) {
+      this.pendingChildHandoffs.delete(tabId);
       const nativeFailure = this.nativeFailure(error);
       if (nativeFailure) return nativeFailure;
       const refusal = mainSessionAccountFailure(error);
@@ -3871,12 +4052,23 @@ export class ChatSessionService {
       const requestedDelegateFirst = params.sessionRole
         ? undefined
         : params.delegateFirst;
+      let delegateFirstChildMetadata:
+        | Awaited<ReturnType<SessionMetadataStore['get']>>
+        | {
+            readonly isChildSession: true;
+            readonly providerId?: undefined;
+            readonly codexExecution?: undefined;
+            readonly providerSessionExecution?: undefined;
+          }
+        | null
+        | undefined;
       const applyAdmittedDelegateFirstMode = () => {
         if (requestedDelegateFirst === undefined) return;
         this.applyChatDelegateFirstMode(
           tabId,
           sessionId,
           requestedDelegateFirst,
+          delegateFirstChildMetadata,
         );
       };
       // Backend-owned follow-up (TASK_2026_884): sent while a turn may run, so
@@ -3977,9 +4169,15 @@ export class ChatSessionService {
         ? () => this.readHandoffSlashBlocker(sessionId, tabId)
         : undefined;
 
+      if (requestedDelegateFirst !== undefined) {
+        delegateFirstChildMetadata =
+          await this.resolveDelegateFirstChildMetadata(sessionId, tabId);
+      }
       let justResumed = false;
       let slashLineage:
         { roots: readonly string[]; legacy: boolean } | undefined;
+      let slashChildSession = false;
+      let slashDerivedPersona: string | undefined;
       if (isSlashCommand) {
         try {
           slashLineage = await this.restoreLineage(sessionId, workspacePath);
@@ -3999,6 +4197,32 @@ export class ChatSessionService {
           await this.endDeadRecordBeforeSlashCommand(sessionId, tabId);
         }
         await this.driverLock.abandonDrive(sessionId, driveAttempt);
+        const slashMetadata =
+          delegateFirstChildMetadata ??
+          (await this.resolveDelegateFirstChildMetadata(sessionId, tabId));
+        slashChildSession = this.isDelegateFirstChildSession(
+          sessionId,
+          tabId,
+          slashMetadata,
+        );
+        slashDerivedPersona = this.deriveDelegateFirstResumePersona(
+          sessionId,
+          tabId,
+          {
+            systemPrompt: params.systemPrompt,
+            delegateFirst: params.delegateFirst,
+            sessionRole: params.sessionRole,
+            providerId: preparationProviderId ?? slashMetadata?.providerId,
+            runtime: slashMetadata?.codexExecution
+              ? 'codex-app-server'
+              : slashMetadata?.providerSessionExecution
+                ? 'provider-session'
+                : undefined,
+            metadata: slashMetadata,
+            surfaceMode: params.surfaceMode,
+            mcpToolProfile: params.mcpToolProfile,
+          },
+        );
       } else {
         const resumeOutcome = await this.withUserActivation(
           intent,
@@ -4013,6 +4237,9 @@ export class ChatSessionService {
               mcpRegisteredForSubagents,
               {
                 deliversFollowUp: true,
+                ...(delegateFirstChildMetadata !== undefined
+                  ? { knownChildMetadata: delegateFirstChildMetadata }
+                  : {}),
                 beforeNativeDispatch: () => record(!!followUp),
                 spaceSnapshotAtDispatch,
                 onNativeAccepted: () => {
@@ -4070,6 +4297,10 @@ export class ChatSessionService {
             ? {
                 ...params,
                 pluginConfigAncestorRoots: slashLineage.roots,
+                ...(slashChildSession ? { isChildSession: true } : {}),
+                ...(slashDerivedPersona
+                  ? { derivedSystemPrompt: slashDerivedPersona }
+                  : {}),
                 ...(readHandoffBlocker
                   ? {
                       readHandoffBlocker: () => {
@@ -4276,6 +4507,7 @@ export class ChatSessionService {
               tabId,
               sessionId,
               requestedDelegateFirst,
+              delegateFirstChildMetadata,
             ),
           );
         }
@@ -4678,14 +4910,11 @@ export class ChatSessionService {
       let activated = false;
       let activationError: string | undefined;
       let activationErrorCode: ChatResumeResult['activationErrorCode'];
-      const initialDfState = this.delegateFirst?.sessionState({
-        ...(params.tabId ? { tabId: params.tabId } : {}),
+      const isChildSession = this.isDelegateFirstChildSession(
         sessionId,
-      });
-      const isChildSession =
-        initialDfState?.kind === 'child' ||
-        !!this.sessionChildren?.get(sessionId) ||
-        metadata?.isChildSession === true;
+        params.tabId,
+        metadata,
+      );
       if (params.activate === true && params.tabId) {
         try {
           driveAttempt = await this.driverLock.beginDrive(
@@ -4764,10 +4993,11 @@ export class ChatSessionService {
             params.delegateFirst !== undefined &&
             !params.sessionRole
           ) {
-            this.delegateFirst?.setMode(
-              { tabId: params.tabId, sessionId },
+            this.applyChatDelegateFirstMode(
+              params.tabId,
+              sessionId,
               params.delegateFirst,
-              'chat',
+              metadata,
             );
           }
           this.sdkAdapter.activateSessionTab?.(sessionId, params.tabId);
@@ -4778,8 +5008,11 @@ export class ChatSessionService {
         ...(params.tabId ? { tabId: params.tabId } : {}),
         sessionId,
       });
-      const effectiveChildSession =
-        isChildSession || effectiveDelegateFirst?.kind === 'child';
+      const effectiveChildSession = this.isDelegateFirstChildSession(
+        sessionId,
+        params.tabId,
+        metadata,
+      );
 
       // Read after every await above, so a dismiss (or an injection by a
       // concurrent chat:continue) that landed meanwhile is respected.
@@ -5843,6 +6076,7 @@ export class ChatSessionService {
     mcpRegisteredForSubagents = true,
     options: {
       deliversFollowUp: boolean;
+      knownChildMetadata?: { readonly isChildSession?: boolean } | null;
       parentDeliveryCancelled?: () => boolean;
       botCancelled?: () => boolean;
       beforeNativeDispatch?: () => void;
@@ -5876,12 +6110,28 @@ export class ChatSessionService {
     }
     const live = this.hasLiveSessionStream(sessionId, tabId);
     const role = this.appliedRole(sessionId, tabId);
+    let childMetadata = options.knownChildMetadata;
+    if (
+      live &&
+      options.deliversFollowUp &&
+      childMetadata === undefined &&
+      this.needsDelegateFirstPromptRestart(sessionId, params)
+    ) {
+      childMetadata = await this.resolveDelegateFirstChildMetadata(
+        sessionId,
+        tabId,
+      );
+    }
     if (
       live &&
       (!options.deliversFollowUp ||
         ((role === 'unsupported' || role === params.sessionRole) &&
           !this.needsOtherQuestionCards(sessionId, params.questionCards) &&
-          !this.needsDelegateFirstPromptRestart(sessionId, params)) ||
+          !this.needsDelegateFirstPromptRestart(
+            sessionId,
+            params,
+            childMetadata,
+          )) ||
         !this.canRestartQuery(sessionId))
     ) {
       return { justResumed: false };
@@ -6033,7 +6283,7 @@ export class ChatSessionService {
       // over from the original start: the provider or the style may have
       // changed since, and Req 5.6 forbids caching the decision across sessions.
       // Named resumes bound this preparation by the handler-entry deadline (D76).
-      const { config, execution, knownSessionChild } =
+      const { config, execution, knownSessionChild, metadata } =
         await this.withinNamedAdmissionDeadline(
           named,
           params.admissionDeadline,
@@ -6050,9 +6300,11 @@ export class ChatSessionService {
             // client without the project page must get the question cards.
             const questionCards =
               params.questionCards ?? sessionQuestionCards(metadata);
-            const knownSessionChild =
-              !!this.sessionChildren?.get(sessionId) ||
-              metadata?.isChildSession === true;
+            const knownSessionChild = this.isDelegateFirstChildSession(
+              sessionId,
+              tabId,
+              metadata,
+            );
             const identity = this.runtimeProfile
               ? storedChatRuntimeIdentity(
                   sessionId,
@@ -6107,7 +6359,7 @@ export class ChatSessionService {
                   currentModel,
                   modelIsStored,
                 );
-            return { config, execution, knownSessionChild };
+            return { config, execution, knownSessionChild, metadata };
           },
         );
       this.assertPreparationProvider(
@@ -6140,8 +6392,30 @@ export class ChatSessionService {
         !knownSessionChild &&
         !params.surfaceMode &&
         params.mcpToolProfile !== 'apps';
+      const effectiveProviderId =
+        execution.runtime === 'claude-sdk'
+          ? (execution.providerProfile?.providerId ??
+            params.preparationProviderId ??
+            metadata?.providerId)
+          : execution.seed.providerId;
+      const derivedSystemPrompt = this.deriveDelegateFirstResumePersona(
+        sessionId,
+        tabId,
+        {
+          systemPrompt: params.systemPrompt,
+          delegateFirst: params.delegateFirst,
+          sessionRole: params.sessionRole,
+          providerId: effectiveProviderId,
+          runtime: execution.runtime,
+          metadata,
+          botId: params.botId,
+          surfaceMode: params.surfaceMode,
+          mcpToolProfile: params.mcpToolProfile,
+        },
+      );
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
+        ...(derivedSystemPrompt ? { systemPrompt: derivedSystemPrompt } : {}),
         ...(params.botId ? { botId: params.botId } : {}),
         ...(restartLevel ? { permissionLevel: restartLevel } : {}),
         ...(knownSessionChild ? { knownSessionChild: true } : {}),

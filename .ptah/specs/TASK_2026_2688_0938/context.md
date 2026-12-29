@@ -61,3 +61,12 @@ approved G22 as "always on in the Command Center, a switch in chat".
   labels (`ptah-composer-label`), and the composer keeps its height.
 - Checks on the head: `--related` and `-t lint,typecheck` for chat and chat-state passed;
   `typecheck-templates` for the webview passed.
+
+## Follow-ups (minor, not fixed in this PR)
+
+- A slash relaunch after a failed restart ignores the saved restart levels
+  (`sdk-agent-adapter.ts`, near the relaunch path).
+- A global permission toggle made while resumeSession is being prepared is not checked again.
+- Selecting the same strict global level again after a failed resume is ignored.
+- The level entry of a session that was abandoned after a failed resume stays until the
+  process exits.

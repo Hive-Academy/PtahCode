@@ -1498,6 +1498,8 @@ export class TabManagerService {
     // the backend reads that as a switch to Hands-on: the restriction is lifted
     // with no user action (TASK_2026_2470, review finding on S-1).
     const origin = sourceTab?.commandCenterOrigin;
+    const isChildSource =
+      sourceTab?.agentOrigin != null || sourceTab?.isChildSession === true;
     const commandCenter: Partial<TabState> = validCommandCenterOrigin(origin)
       ? {
           commandCenterOrigin: origin,
@@ -1505,11 +1507,11 @@ export class TabManagerService {
             ? { commandCenterHandsOn: true }
             : {}),
         }
-      : !sourceTab?.agentOrigin &&
-          !sourceTab?.isChildSession &&
-          typeof sourceTab?.delegateFirst === 'boolean'
-        ? { delegateFirst: sourceTab.delegateFirst }
-        : {};
+      : isChildSource
+        ? { isChildSession: true }
+        : typeof sourceTab?.delegateFirst === 'boolean'
+          ? { delegateFirst: sourceTab.delegateFirst }
+          : {};
     // The backend keeps the wizard's page-only questions on the successor, so
     // the tab must keep the wizard workflow and mount the project page.
     const workflow: Partial<TabState> =

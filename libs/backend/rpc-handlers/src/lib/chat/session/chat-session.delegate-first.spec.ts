@@ -18,12 +18,13 @@ import {
   type SessionIdResolvedCallbackRegistry,
 } from '@ptah-extension/agent-sdk';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
-import type {
-  AIMessageOptions,
-  PermissionLevel,
-  QueuedFollowUpSnapshot,
-  QueuedFollowUpStateChange,
-  SessionId,
+import {
+  CHAT_DELEGATE_FIRST_PERSONA,
+  type AIMessageOptions,
+  type PermissionLevel,
+  type QueuedFollowUpSnapshot,
+  type QueuedFollowUpStateChange,
+  type SessionId,
 } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -42,6 +43,7 @@ mkdirSync(WORKSPACE);
 const TAB = '5b0f6c2e-1d7a-4f3b-8e9c-a1b2c3d4e5f6';
 const NEW_TAB = '6c1a7d3f-2e8b-4a4c-9f0d-b2c3d4e5f6a7';
 const SESSION = '0d4c3f0e-6a51-4c55-9a8e-2d3f8c1b7a10' as SessionId;
+const NEW_SESSION = '7d2b8e4a-3f9c-4b5d-8a1e-c3d4e5f6a7b8' as SessionId;
 const MESSAGE = '33333333-4444-4555-8666-777777777777';
 
 type ResolvedListener = Parameters<
@@ -53,6 +55,10 @@ function makeHarness(
     busy?: boolean;
     permissionLevel?: PermissionLevel;
     globalLevel?: PermissionLevel;
+    isChildMetadata?: boolean;
+    providerId?: string;
+    metadataProviderId?: string;
+    wireSessionIdResolved?: boolean;
   } = {},
 ) {
   // The global (autopilot) level a query without a level starts at.
@@ -82,6 +88,20 @@ function makeHarness(
     settings,
   );
   const begin = jest.spyOn(delegateFirst, 'begin');
+  const setMode = jest.spyOn(delegateFirst, 'setMode');
+  const markChildSession = jest.fn().mockResolvedValue(undefined);
+  const metadataGet = jest.fn(async (id: string) =>
+    id === SESSION
+      ? {
+          workspaceId: WORKSPACE,
+          workingDirectory: WORKSPACE,
+          ...(opts.metadataProviderId
+            ? { providerId: opts.metadataProviderId }
+            : {}),
+          ...(opts.isChildMetadata ? { isChildSession: true } : {}),
+        }
+      : null,
+  );
   const resetUserMessage = jest.fn();
   const held: QueuedFollowUpSnapshot[] = [];
   let onFollowUp: ((change: QueuedFollowUpStateChange) => void) | undefined;
@@ -161,9 +181,12 @@ function makeHarness(
       },
     ),
   };
+  const extraRecords = new Map<string, typeof record>();
   const lifecycle = {
-    find: (id: string) =>
-      registered && (id === SESSION || id === TAB) ? record : undefined,
+    find: (id: string) => {
+      if (registered && (id === SESSION || id === TAB)) return record;
+      return extraRecords.get(id);
+    },
     hasLiveClientMessage: () => false,
     holdPendingAdmission: jest.fn(),
     releasePendingAdmission: jest.fn(),
@@ -226,11 +249,9 @@ function makeHarness(
     } as never,
     { intercept: () => ({ action: 'passthrough' }) } as never,
     {
-      get: async (id: string) =>
-        id === SESSION
-          ? { workspaceId: WORKSPACE, workingDirectory: WORKSPACE }
-          : null,
+      get: metadataGet,
       saveResumeState: jest.fn().mockResolvedValue(undefined),
+      markChildSession,
     } as never,
     workspace as never,
     {
@@ -281,11 +302,17 @@ function makeHarness(
     undefined,
     undefined,
     undefined,
+    opts.providerId
+      ? ({
+          resolveActiveAuthForPath: () => ({ providerId: opts.providerId }),
+        } as never)
+      : undefined,
     undefined,
     undefined,
     undefined,
-    undefined,
-    undefined,
+    opts.wireSessionIdResolved
+      ? (resolvedEvents as never)
+      : ({ register: () => () => undefined } as never),
     createFakeDriverLockCoordinator(),
     undefined,
     followUpQueue,
@@ -331,6 +358,27 @@ function makeHarness(
     followUpQueue,
     delegateFirst,
     begin,
+    setMode,
+    metadataGet,
+    markChildSession,
+    registerLive: (
+      tabId: string,
+      sessionId: SessionId,
+      config?: { systemPrompt?: string },
+    ) => {
+      const entry = {
+        tabId,
+        realSessionId: sessionId,
+        query: {},
+        abortController: new AbortController(),
+        rootSessionState: 'idle' as const,
+        turnInFlight: false,
+        messageQueue: [],
+        ...(config ? { config } : {}),
+      };
+      extraRecords.set(tabId, entry);
+      extraRecords.set(sessionId, entry);
+    },
     resetUserMessage,
     editsNewFile,
     emitFollowUp: (change: QueuedFollowUpStateChange) => onFollowUp?.(change),
@@ -1321,6 +1369,422 @@ describe('ChatSessionService and delegate-first', () => {
       expect(h.adapter.resumeSession.mock.calls[0]?.[1]).toEqual(
         expect.objectContaining({ permissionLevel: 'plan' }),
       );
+    });
+  });
+
+  describe('child session protection across restart, metadata, and handoff', () => {
+    it('never stores a persisted child session without an in-memory record as kind chat on continue or queued claim', async () => {
+      const h = makeHarness({ isChildMetadata: true });
+
+      const direct = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        delegateFirst: 'delegate-first',
+      });
+      expect(direct.success).toBe(true);
+      expect(h.setMode).not.toHaveBeenCalled();
+      expect(
+        h.delegateFirst.sessionState({ sessionId: SESSION }),
+      ).toBeUndefined();
+
+      const busy = makeHarness({ busy: true, isChildMetadata: true });
+      const queued = await busy.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'queued next',
+        clientMessageId: MESSAGE,
+        queueIntent: 'next-turn',
+        delegateFirst: 'hands-on',
+      });
+      expect(queued).toMatchObject({ success: true, queueState: 'queued' });
+      busy.emitFollowUp({
+        sessionId: SESSION,
+        clientMessageId: MESSAGE,
+        state: 'delivered',
+      });
+      expect(busy.setMode).not.toHaveBeenCalled();
+      expect(
+        busy.delegateFirst.sessionState({ sessionId: SESSION }),
+      ).toBeUndefined();
+    });
+
+    it('does not restart a live in-memory child when chat:continue carries delegateFirst and a different systemPrompt', async () => {
+      const h = makeHarness();
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+      h.record.config = { systemPrompt: 'child prompt' };
+
+      await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'baseline',
+      });
+      const baselineReads = h.metadataGet.mock.calls.length;
+      h.metadataGet.mockClear();
+
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        delegateFirst: 'delegate-first',
+        systemPrompt: 'ordinary chat persona',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(2);
+      expect(h.delegateFirst.sessionState({ sessionId: SESSION })?.kind).toBe(
+        'child',
+      );
+      expect(h.metadataGet).toHaveBeenCalledTimes(baselineReads);
+    });
+
+    it('does not restart a live persisted child without an in-memory record when chat:continue carries delegateFirst and a different systemPrompt', async () => {
+      const h = makeHarness({ isChildMetadata: true });
+      h.record.config = { systemPrompt: 'child prompt' };
+
+      const result = await h.service.continueSession({
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: 'next',
+        delegateFirst: 'delegate-first',
+        systemPrompt: 'ordinary chat persona',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+      expect(h.setMode).not.toHaveBeenCalled();
+      expect(
+        h.delegateFirst.sessionState({ sessionId: SESSION }),
+      ).toBeUndefined();
+    });
+
+    it('keeps the handoff successor of a child session as a child without restarting or overwriting its kind', async () => {
+      const h = makeHarness();
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+
+      const handoff = await h.service.startHandoffSession({
+        sourceSessionId: SESSION,
+        tabId: NEW_TAB,
+        workspaceRoot: WORKSPACE,
+        cwd: WORKSPACE,
+        prompt: 'continue the work',
+        sessionName: 'Continued',
+      });
+      expect(handoff).toEqual({ success: true });
+
+      h.resolve(NEW_TAB, NEW_SESSION);
+      h.registerLive(NEW_TAB, NEW_SESSION, { systemPrompt: 'child successor' });
+
+      const continued = await h.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: NEW_SESSION,
+        prompt: 'follow up',
+        delegateFirst: 'hands-on',
+        systemPrompt: 'ordinary chat persona',
+      });
+      expect(continued.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+      expect(
+        h.delegateFirst.sessionState({ sessionId: NEW_SESSION })?.kind,
+      ).toBe('child');
+      expect(h.delegateFirst.isActive({ sessionId: NEW_SESSION })).toBe(true);
+
+      const resumed = await h.service.resumeSession({
+        tabId: NEW_TAB,
+        sessionId: NEW_SESSION,
+        workspacePath: WORKSPACE,
+        activate: true,
+        delegateFirst: 'hands-on',
+      });
+      expect(resumed.isChildSession).toBe(true);
+      expect(resumed.delegateFirst).toBe('delegate-first');
+    });
+
+    it('marks stored metadata as isChildSession when a child handoff successor resolves its SDK id', async () => {
+      const h = makeHarness({ wireSessionIdResolved: true });
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+
+      const handoff = await h.service.startHandoffSession({
+        sourceSessionId: SESSION,
+        tabId: NEW_TAB,
+        workspaceRoot: WORKSPACE,
+        cwd: WORKSPACE,
+        prompt: 'continue the work',
+        sessionName: 'Continued',
+      });
+      expect(handoff).toEqual({ success: true });
+
+      h.resolve(NEW_TAB, NEW_SESSION);
+      expect(h.markChildSession).toHaveBeenCalledWith(
+        NEW_SESSION,
+        WORKSPACE,
+        'Continued',
+      );
+    });
+
+    it('clears pending child handoff markers when the session ends before ID resolution', async () => {
+      const h = makeHarness({ wireSessionIdResolved: true });
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+
+      const handoff = await h.service.startHandoffSession({
+        sourceSessionId: SESSION,
+        tabId: NEW_TAB,
+        workspaceRoot: WORKSPACE,
+        cwd: WORKSPACE,
+        prompt: 'continue the work',
+        sessionName: 'Continued',
+      });
+      expect(handoff).toEqual({ success: true });
+
+      // Session ends before its SDK id resolves (SessionControl emits tabId as sessionId).
+      h.endSession(NEW_TAB);
+
+      // A subsequent resolution for the same tabId must not mark child metadata.
+      h.resolve(NEW_TAB, NEW_SESSION);
+      expect(h.markChildSession).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('handoff and inactive resume delegate-first persona (PR #2208 round 5)', () => {
+    it('launches a delegate-first chat handoff successor with the chat delegate-first persona and does not restart on the next send', async () => {
+      const h = makeHarness({ providerId: 'anthropic' });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'start',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+
+      const handoff = await h.service.startHandoffSession({
+        sourceSessionId: SESSION,
+        tabId: NEW_TAB,
+        workspaceRoot: WORKSPACE,
+        cwd: WORKSPACE,
+        prompt: 'continue the work',
+        sessionName: 'Continued',
+      });
+      expect(handoff).toEqual({ success: true });
+      const launchConfig = h.adapter.startChatSession.mock.calls.at(-1)?.[0];
+      expect(launchConfig).toEqual(
+        expect.objectContaining({
+          systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+        }),
+      );
+
+      h.resolve(NEW_TAB, NEW_SESSION);
+      h.registerLive(NEW_TAB, NEW_SESSION, launchConfig);
+
+      const continued = await h.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: NEW_SESSION,
+        prompt: 'follow up',
+        delegateFirst: 'delegate-first',
+        systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+      });
+      expect(continued.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        label: 'hands-on ordinary chat',
+        startExtra: { delegateFirst: 'hands-on' as const },
+        handoffExtra: {},
+        providerId: 'anthropic',
+      },
+      {
+        label: 'unsupported provider (openai-codex)',
+        startExtra: { delegateFirst: 'delegate-first' as const },
+        handoffExtra: {},
+        providerId: 'openai-codex',
+      },
+      {
+        label: 'Command Center session',
+        startExtra: {
+          delegateFirst: 'delegate-first' as const,
+          sessionRole: 'command-center' as const,
+        },
+        handoffExtra: { sessionRole: 'command-center' as const },
+        providerId: 'anthropic',
+      },
+    ])(
+      'does not inject the chat delegate-first persona on handoff for $label',
+      async ({ startExtra, handoffExtra, providerId }) => {
+        const h = makeHarness({ providerId });
+        await h.service.startSession({
+          tabId: TAB,
+          workspacePath: WORKSPACE,
+          prompt: 'start',
+          ...startExtra,
+        });
+        h.resolve(TAB, SESSION);
+
+        const handoff = await h.service.startHandoffSession({
+          sourceSessionId: SESSION,
+          tabId: NEW_TAB,
+          workspaceRoot: WORKSPACE,
+          cwd: WORKSPACE,
+          prompt: 'continue',
+          sessionName: 'Continued',
+          ...handoffExtra,
+        });
+        expect(handoff).toEqual({ success: true });
+        expect(
+          h.adapter.startChatSession.mock.calls.at(-1)?.[0]?.systemPrompt,
+        ).toBeUndefined();
+      },
+    );
+
+    it('derives the chat delegate-first persona on activating chat:resume without systemPrompt/delegateFirst and avoids restarting on the next send', async () => {
+      const h = makeHarness({ providerId: 'anthropic' });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'start',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+      h.deregister();
+      h.adapter.isSessionActive.mockReturnValue(false);
+
+      const resumed = await h.service.resumeSession({
+        sessionId: SESSION,
+        tabId: NEW_TAB,
+        workspacePath: WORKSPACE,
+        activate: true,
+      });
+      expect(resumed.activated).toBe(true);
+      expect(resumed.delegateFirst).toBe('delegate-first');
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+      expect(h.adapter.resumeSession.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+        }),
+      );
+
+      h.adapter.isSessionActive.mockReturnValue(true);
+      h.registerLive(
+        NEW_TAB,
+        SESSION,
+        h.adapter.resumeSession.mock.calls[0]?.[1],
+      );
+      const continued = await h.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: SESSION,
+        prompt: 'next message',
+        delegateFirst: 'delegate-first',
+        systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+      });
+      expect(continued.success).toBe(true);
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('derives the chat delegate-first persona on inactive continueSession when neither systemPrompt nor delegateFirst is sent', async () => {
+      const h = makeHarness({ providerId: 'anthropic' });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'start',
+        delegateFirst: 'delegate-first',
+      });
+      h.resolve(TAB, SESSION);
+      h.deregister();
+      h.adapter.isSessionActive.mockReturnValue(false);
+
+      const continued = await h.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: SESSION,
+        prompt: 'worker turn',
+      });
+      expect(continued.success).toBe(true);
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+      expect(h.adapter.resumeSession.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          systemPrompt: CHAT_DELEGATE_FIRST_PERSONA,
+        }),
+      );
+    });
+
+    it('does not override an explicit systemPrompt or inject persona on inactive resume for hands-on, child, Command Center, or unsupported provider', async () => {
+      // Explicit systemPrompt preserved
+      const explicit = makeHarness({ providerId: 'anthropic' });
+      explicit.delegateFirst.begin(TAB, 'chat', 'delegate-first');
+      explicit.resolve(TAB, SESSION);
+      explicit.deregister();
+      explicit.adapter.isSessionActive.mockReturnValue(false);
+      await explicit.service.continueSession({
+        tabId: NEW_TAB,
+        sessionId: SESSION,
+        prompt: 'turn',
+        systemPrompt: 'custom explicit prompt',
+      });
+      expect(explicit.adapter.resumeSession.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({ systemPrompt: 'custom explicit prompt' }),
+      );
+
+      // Persisted child metadata never gets chat delegate-first persona even if a chat record existed
+      const child = makeHarness({
+        providerId: 'anthropic',
+        isChildMetadata: true,
+      });
+      child.delegateFirst.begin(TAB, 'chat', 'delegate-first');
+      child.resolve(TAB, SESSION);
+      child.deregister();
+      child.adapter.isSessionActive.mockReturnValue(false);
+      await child.service.resumeSession({
+        sessionId: SESSION,
+        tabId: NEW_TAB,
+        workspacePath: WORKSPACE,
+        activate: true,
+      });
+      expect(
+        child.adapter.resumeSession.mock.calls[0]?.[1]?.systemPrompt,
+      ).toBeUndefined();
+
+      // Unsupported provider never gets chat delegate-first persona
+      const codex = makeHarness({ metadataProviderId: 'openai-codex' });
+      codex.delegateFirst.begin(TAB, 'chat', 'delegate-first');
+      codex.resolve(TAB, SESSION);
+      codex.deregister();
+      codex.adapter.isSessionActive.mockReturnValue(false);
+      await codex.service.resumeSession({
+        sessionId: SESSION,
+        tabId: NEW_TAB,
+        workspacePath: WORKSPACE,
+        activate: true,
+      });
+      expect(
+        codex.adapter.resumeSession.mock.calls[0]?.[1]?.systemPrompt,
+      ).toBeUndefined();
+
+      // Command Center role never gets chat delegate-first persona
+      const cc = makeHarness({ providerId: 'anthropic' });
+      cc.delegateFirst.begin(TAB, 'chat', 'delegate-first');
+      cc.resolve(TAB, SESSION);
+      cc.deregister();
+      cc.adapter.isSessionActive.mockReturnValue(false);
+      await cc.service.resumeSession({
+        sessionId: SESSION,
+        tabId: NEW_TAB,
+        workspacePath: WORKSPACE,
+        activate: true,
+        sessionRole: 'command-center',
+      });
+      expect(
+        cc.adapter.resumeSession.mock.calls[0]?.[1]?.systemPrompt,
+      ).toBeUndefined();
     });
   });
 });
