@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2641_44d7
-status: in_review
+status: done
 type: BUGFIX
 title: Fix the entitlements path of the signed macOS build
 depends_on: []

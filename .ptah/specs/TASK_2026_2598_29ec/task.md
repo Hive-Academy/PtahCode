@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2598_29ec
-status: in_review
+status: done
 type: BUGFIX
 title: Fix five held review findings from PRs 1976 and 1979
 depends_on: []

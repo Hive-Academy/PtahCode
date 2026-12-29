@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2451_91e5
-status: in_review
+status: done
 type: FEATURE
 title: Restyle plan-limit items and TASK section as transparent block-shadow cards
 depends_on: []

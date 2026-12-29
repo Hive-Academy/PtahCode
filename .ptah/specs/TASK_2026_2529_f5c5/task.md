@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2529_f5c5
-status: in_review
+status: done
 type: FEATURE
 title: Close child sessions at task close-out (P6)
 depends_on: []

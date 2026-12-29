@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2581_3947
-status: in_review
+status: done
 type: FEATURE
 title: Design the visual New Project flow prototype
 depends_on: []
