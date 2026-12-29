@@ -85,10 +85,15 @@ on:
         required: false
         type: boolean
         default: false
+  # Weekly dry run of main, so packaging breaks show up before a release.
+  # A schedule event has no inputs; Resolve release mode forces dry-run for it.
+  schedule:
+    - cron: '23 4 * * 1'
 
 concurrency:
-  # Must match Resolve release mode: only a dry-run input of 'true' is dry-run.
-  group: publish-electron-${{ github.event.inputs.dry-run == 'true' && 'dry-run' || 'publish' }}
+  # Must match Resolve release mode: a schedule event or a dry-run input of
+  # 'true' is dry-run.
+  group: publish-electron-${{ (github.event_name == 'schedule' || github.event.inputs.dry-run == 'true') && 'dry-run' || 'publish' }}
   cancel-in-progress: false
 
 permissions:
@@ -107,6 +112,7 @@ jobs:
     # Skip version-bump commits to prevent infinite loop
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
       !startsWith(github.event.head_commit.message, 'chore(release):')
     outputs:
       version: ${{ steps.bump.outputs.new_version }}
@@ -121,8 +127,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ github.event.inputs.dry-run }}
         run: |
-          # Keep this input predicate in sync with concurrency.group above.
-          if [ "$DRY_RUN" = "true" ]; then
+          # Keep this predicate in sync with concurrency.group above.
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$DRY_RUN" = "true" ]; then
             RELEASE_MODE="dry-run"
           else
             RELEASE_MODE="publish"
@@ -135,11 +141,17 @@ jobs:
             echo "::error::Push releases must resolve to publish mode."
             exit 1
           fi
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$RELEASE_MODE" != "dry-run" ]; then
+            echo "::error::Scheduled runs must resolve to dry-run mode."
+            exit 1
+          fi
 
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.RELEASE_TOKEN }}
+          # A dry run (manual or weekly) pushes nothing, so it never holds the
+          # release token.
+          token: ${{ steps.mode.outputs.release_mode == 'publish' && secrets.RELEASE_TOKEN || github.token }}
 
       - name: Configure git
         run: |
