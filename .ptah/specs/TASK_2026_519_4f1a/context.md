@@ -81,4 +81,4 @@ Only the partition landed (electron-browser-capabilities.ts:514, PR #803). Open:
 
 ## Status check (2026-12-29)
 
-Back to backlog: on main the automation window has its own partition (electron-browser-capabilities.ts:514), but its session still has no deny-by-default permission check and request handlers, and the isolation and permission tests (acceptance items 2 to 4) are missing.
+Back to backlog: acceptance items 2 to 4 are still open on main.
