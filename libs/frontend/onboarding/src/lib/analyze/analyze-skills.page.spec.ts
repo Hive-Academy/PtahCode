@@ -314,7 +314,6 @@ describe('AnalyzeSkillsPage', () => {
   }
 
   beforeEach(() => {
-    localStorage.clear();
     loaded.set({ manifest: { runId: 'run-1' } });
     root.set({ workspaceRoot: '/ws' });
     setupStateResponse = { kind: 'unset', effective: DEFAULT_PAIR };
@@ -966,15 +965,13 @@ describe('AnalyzeSkillsPage', () => {
       'owner/repo/angular',
       'owner/repo/eslint',
     ]);
-    expect(page2.state.pooledSelectionKeys()).toEqual([
-      'owner/repo/angular',
-      'owner/repo/eslint',
-    ]);
+    expect(page2.state.pooledSelectionKeys()).toEqual(['owner/repo/angular']);
+    expect(page2.state.unpooledSelectionKeys()).toEqual(['owner/repo/eslint']);
     expect(get(record.id)?.selection).toEqual({
       skillIds: ['owner/repo/angular', 'owner/repo/eslint'],
     });
     expect(primaryButton(reopened.nativeElement).textContent?.trim()).toBe(
-      'Install 2 skills and continue',
+      'Install 1 skill and continue',
     );
 
     call.mockImplementationOnce((method: string) => {
@@ -988,11 +985,6 @@ describe('AnalyzeSkillsPage', () => {
               contentHash: 'hash-a',
               hasScripts: false,
             },
-            {
-              skillName: 'owner/repo/eslint',
-              contentHash: 'hash-e',
-              hasScripts: false,
-            },
           ],
         },
       });
@@ -1002,13 +994,12 @@ describe('AnalyzeSkillsPage', () => {
 
     expect(call).toHaveBeenCalledWith(
       'wizard:preview-skills-for-consent',
-      { skills: ['owner/repo/angular', 'owner/repo/eslint'] },
-      { timeout: 300_000 },
+      { skills: ['owner/repo/angular'] },
+      { timeout: 165_000 },
     );
     expect(page2.state.consentOpen()).toBe(true);
     expect(page2.state.preview().map((s) => s.skillName)).toEqual([
       'owner/repo/angular',
-      'owner/repo/eslint',
     ]);
   });
 
@@ -1065,6 +1056,150 @@ describe('AnalyzeSkillsPage', () => {
     );
   });
 
+  it('commits only the submitted install keys when deferred search resolves after consent opens', async () => {
+    const { record } = seedRoutedReview();
+    setSelection(record.id, ['owner/repo/angular', 'owner/repo/remote-only']);
+    jest.mocked(TestBed.inject(Router).navigate).mockResolvedValue(true);
+    let resolveSearch!: (value: unknown) => void;
+    call.mockImplementation((method: string) => {
+      if (method === 'wizard:search-skills') {
+        return new Promise((resolve) => {
+          resolveSearch = resolve;
+        });
+      }
+      if (method === 'wizard:preview-skills-for-consent') {
+        return Promise.resolve({
+          isSuccess: () => true,
+          data: {
+            skills: [
+              {
+                skillName: 'owner/repo/angular',
+                files: [],
+                scriptFiles: [],
+                contentHash: 'hash-a',
+                hasScripts: false,
+              },
+            ],
+          },
+        });
+      }
+      if (method === 'wizard:install-skills-with-consent') {
+        return Promise.resolve({
+          isSuccess: () => true,
+          data: {
+            success: true,
+            installed: ['owner/repo/angular'],
+            workspacePath: '/ws',
+          },
+        });
+      }
+      return defaultRpcImpl(method);
+    });
+
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const page = fixture.componentInstance;
+    expect(primaryButton(fixture.nativeElement).textContent?.trim()).toBe(
+      'Install 1 skill and continue',
+    );
+
+    primaryButton(fixture.nativeElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.state.consentOpen()).toBe(true);
+    expect(page.state.preview().map((s) => s.skillName)).toEqual([
+      'owner/repo/angular',
+    ]);
+
+    resolveSearch({
+      isSuccess: () => true,
+      data: {
+        skills: [
+          {
+            source: 'owner/repo',
+            skillId: 'remote-only',
+            name: 'Remote Only',
+            description: 'Validated from registry',
+            installs: 50,
+            isInstalled: false,
+          },
+        ],
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    await page.install();
+    expect(call).toHaveBeenCalledWith(
+      'wizard:install-skills-with-consent',
+      expect.objectContaining({
+        skills: ['owner/repo/angular'],
+      }),
+      expect.anything(),
+    );
+
+    fixture.destroy();
+    expect(get(record.id)).toEqual(
+      expect.objectContaining({
+        status: 'completed',
+        selection: { skillIds: ['owner/repo/angular'] },
+      }),
+    );
+  });
+
+  it('ignores late search resolution after explicit continuation commits the review', async () => {
+    const { record } = seedRoutedReview();
+    setSelection(record.id, ['owner/repo/remote-only']);
+    jest.mocked(TestBed.inject(Router).navigate).mockResolvedValue(true);
+    let resolveSearch!: (value: unknown) => void;
+    call.mockImplementation((method: string) => {
+      if (method === 'wizard:search-skills') {
+        return new Promise((resolve) => {
+          resolveSearch = resolve;
+        });
+      }
+      return defaultRpcImpl(method);
+    });
+
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const page = fixture.componentInstance;
+    expect(primaryButton(fixture.nativeElement).textContent?.trim()).toBe(
+      'Continue without skills',
+    );
+    primaryButton(fixture.nativeElement).click();
+    await fixture.whenStable();
+
+    resolveSearch({
+      isSuccess: () => true,
+      data: {
+        skills: [
+          {
+            source: 'owner/repo',
+            skillId: 'remote-only',
+            name: 'Remote Only',
+            description: 'Validated late',
+            installs: 50,
+            isInstalled: false,
+          },
+        ],
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.state.retainedSearchResults()).toEqual([]);
+    fixture.destroy();
+    expect(get(record.id)?.selection).toEqual({ skillIds: [] });
+  });
+
   it('persists no retained selection when the pool is empty', async () => {
     const fixture = TestBed.createComponent(AnalyzeSkillsPage);
     fixture.detectChanges();
@@ -1079,7 +1214,141 @@ describe('AnalyzeSkillsPage', () => {
     const review = runsFor('/ws').find(
       (record) => record.workflow === 'skill-review',
     );
+    fixture.destroy();
     expect(get(review?.id ?? '')?.selection).toEqual({ skillIds: [] });
+  });
+
+  it('persists an empty selection when continuing without skills with only an unresolved pick', async () => {
+    const { record } = seedRoutedReview();
+    setSelection(record.id, ['owner/repo/remote-only']);
+    jest.mocked(TestBed.inject(Router).navigate).mockResolvedValue(true);
+    call.mockImplementation((method: string) =>
+      method === 'wizard:search-skills'
+        ? Promise.reject(new Error('offline'))
+        : defaultRpcImpl(method),
+    );
+
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const button = primaryButton(fixture.nativeElement);
+    expect(button.textContent?.trim()).toBe('Continue without skills');
+    button.click();
+    await fixture.whenStable();
+
+    fixture.destroy();
+    expect(get(record.id)).toEqual(
+      expect.objectContaining({
+        status: 'completed',
+        selection: { skillIds: [] },
+      }),
+    );
+  });
+
+  it('persists only installed pooled keys for a mixed selection when unresolved lookup fails', async () => {
+    const { record } = seedRoutedReview();
+    setSelection(record.id, ['owner/repo/angular', 'owner/repo/remote-only']);
+    jest.mocked(TestBed.inject(Router).navigate).mockResolvedValue(true);
+    call.mockImplementation((method: string) => {
+      if (method === 'wizard:search-skills') {
+        return Promise.reject(new Error('offline'));
+      }
+      if (method === 'wizard:preview-skills-for-consent') {
+        return Promise.resolve({
+          isSuccess: () => true,
+          data: {
+            skills: [
+              {
+                skillName: 'owner/repo/angular',
+                files: [],
+                scriptFiles: [],
+                contentHash: 'hash-a',
+                hasScripts: false,
+              },
+            ],
+          },
+        });
+      }
+      if (method === 'wizard:install-skills-with-consent') {
+        return Promise.resolve({
+          isSuccess: () => true,
+          data: {
+            success: true,
+            installed: ['owner/repo/angular'],
+            workspacePath: '/ws',
+          },
+        });
+      }
+      return defaultRpcImpl(method);
+    });
+
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const page = fixture.componentInstance;
+    expect(primaryButton(fixture.nativeElement).textContent?.trim()).toBe(
+      'Install 1 skill and continue',
+    );
+    primaryButton(fixture.nativeElement).click();
+    await fixture.whenStable();
+    expect(page.state.consentOpen()).toBe(true);
+
+    await page.install();
+    fixture.destroy();
+    expect(get(record.id)).toEqual(
+      expect.objectContaining({
+        status: 'completed',
+        selection: { skillIds: ['owner/repo/angular'] },
+      }),
+    );
+  });
+
+  it('keeps consent closed when preview returns duplicate skill rows', async () => {
+    seedRoutedReview();
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const page = fixture.componentInstance;
+    page.state.setSelectedIds(
+      new Set(['owner/repo/angular', 'owner/repo/legacy-ng']),
+    );
+    fixture.detectChanges();
+    call.mockImplementationOnce((method: string) => {
+      expect(method).toBe('wizard:preview-skills-for-consent');
+      return Promise.resolve({
+        isSuccess: () => true,
+        data: {
+          skills: [
+            {
+              skillName: 'owner/repo/angular',
+              files: [],
+              scriptFiles: [],
+              contentHash: 'hash-1',
+              hasScripts: false,
+            },
+            {
+              skillName: 'owner/repo/angular',
+              files: [],
+              scriptFiles: [],
+              contentHash: 'hash-2',
+              hasScripts: false,
+            },
+          ],
+        },
+      });
+    });
+
+    primaryButton(fixture.nativeElement).click();
+    await fixture.whenStable();
+
+    expect(page.state.consentOpen()).toBe(false);
+    expect(page.state.stage()).toBe('review');
+    expect(page.state.error()).toBe('Could not preview skills. Try again.');
   });
 
   it('previews only selected keys that exist in the pool', async () => {

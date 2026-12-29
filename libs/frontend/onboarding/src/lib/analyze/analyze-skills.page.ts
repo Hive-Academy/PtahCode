@@ -22,7 +22,6 @@ import {
 } from '@ptah-extension/core';
 import {
   type SetupPairState,
-  type SkillShEntry,
   type WizardRecommendAnalysisSkillsResult,
 } from '@ptah-extension/shared';
 import { PtahAlertComponent, PtahButtonDirective } from '@ptah-extension/ui';
@@ -50,10 +49,6 @@ import {
   skillPreviewRpcTimeoutMs,
 } from '../skill-consent-rpc-timeouts';
 import { AnalysisStepStore } from './analysis-step.store';
-import {
-  readCachedSkillReviewSearchEntries,
-  writeCachedSkillReviewSearchEntries,
-} from './skill-review-search-cache';
 
 type SetupRecoveryAction =
   'choose-provider' | 'choose-model' | 'sign-in' | 'open-provider' | 'retry';
@@ -528,6 +523,10 @@ export class AnalyzeSkillsPage implements OnInit {
   private searchVersion = 0;
   private identity = '\u0000';
   private installRunId: string | null = null;
+  private committedReview: {
+    readonly recordId: string | null;
+    readonly skillIds: readonly string[];
+  } | null = null;
   private readonly setupRuns = inject(SetupRunStore);
   private readonly reviewRecordId = signal<string | null>(null);
 
@@ -554,6 +553,7 @@ export class AnalyzeSkillsPage implements OnInit {
       this.loadErrorState.set(true);
       this.backOnLoadErrorState.set(false);
       this.skillsInstalledState.set(false);
+      this.committedReview = null;
       if (!runId) this.state.setError('Choose a completed analysis first.');
       else if (root)
         untracked(() => void this.enterReview(runId, this.version));
@@ -571,7 +571,13 @@ export class AnalyzeSkillsPage implements OnInit {
     });
     effect(() => {
       const id = this.reviewRecordId();
-      if (!id || !this.summary() || this.state.loading() || this.loadError()) {
+      if (
+        !id ||
+        !this.summary() ||
+        this.state.loading() ||
+        this.loadError() ||
+        this.committedReview?.recordId === id
+      ) {
         return;
       }
       const selection = this.draftSelectionKeys();
@@ -776,9 +782,15 @@ export class AnalyzeSkillsPage implements OnInit {
   private releaseReview(): void {
     const id = this.reviewRecordId();
     if (!id) return;
-    if (this.summary() && !this.state.loading() && !this.loadError()) {
+    if (
+      this.committedReview?.recordId !== id &&
+      this.summary() &&
+      !this.state.loading() &&
+      !this.loadError()
+    ) {
       this.saveSelection(id, this.draftSelectionKeys());
     }
+    this.committedReview = null;
     this.setupRuns.release(id);
     this.reviewRecordId.set(null);
   }
@@ -792,7 +804,6 @@ export class AnalyzeSkillsPage implements OnInit {
   }
 
   private saveSelection(id: string, selection: readonly string[]): void {
-    this.syncSearchEntryCache(id, selection);
     const saved = this.setupRuns.get(id)?.selection?.skillIds;
     if (
       saved?.length === selection.length &&
@@ -800,59 +811,6 @@ export class AnalyzeSkillsPage implements OnInit {
     )
       return;
     this.setupRuns.setSelection(id, selection);
-  }
-
-  private syncSearchEntryCache(
-    recordId: string,
-    selection: readonly string[],
-  ): void {
-    const selectedCids = new Set(selection.map(canonicalCandidateId));
-    const reviewPoolCids = new Set<string>([
-      ...this.state.recommendations().map((r) => canonicalCandidateId(r.skill)),
-      ...(this.state
-        .judge()
-        ?.candidates.map((c) => canonicalCandidateId(c.candidateId)) ?? []),
-    ]);
-    const itemEntries = new Map<string, SkillShEntry[]>();
-    const itemCids = new Set<string>();
-    const addItemEntries = (
-      source: ReadonlyMap<string, readonly SkillShEntry[]>,
-    ): void => {
-      for (const [itemId, list] of source) {
-        const bucket = itemEntries.get(itemId) ?? [];
-        const seen = new Set(bucket.map(canonicalCandidateId));
-        for (const skill of list) {
-          const cid = canonicalCandidateId(skill);
-          if (!selectedCids.has(cid) || seen.has(cid)) continue;
-          seen.add(cid);
-          itemCids.add(cid);
-          bucket.push(skill);
-        }
-        if (bucket.length > 0) itemEntries.set(itemId, bucket);
-      }
-    };
-    addItemEntries(this.state.retainedItemSearchResultsByItemId());
-    addItemEntries(this.state.itemSearchResultsByItemId());
-
-    const globalMap = new Map<string, SkillShEntry>();
-    for (const skill of [
-      ...this.state.retainedSearchResults(),
-      ...this.state.searchResults(),
-    ]) {
-      const cid = canonicalCandidateId(skill);
-      if (
-        selectedCids.has(cid) &&
-        !reviewPoolCids.has(cid) &&
-        !itemCids.has(cid)
-      ) {
-        globalMap.set(cid, skill);
-      }
-    }
-    writeCachedSkillReviewSearchEntries(
-      recordId,
-      [...globalMap.values()],
-      itemEntries,
-    );
   }
 
   private applyLoadedReview(
@@ -864,17 +822,13 @@ export class AnalyzeSkillsPage implements OnInit {
       readonly version: number;
     },
   ): void {
+    this.committedReview = null;
     const savedSelection = options.rerun
       ? undefined
       : this.setupRuns.get(recordId)?.selection?.skillIds;
-    const cached = savedSelection?.length
-      ? readCachedSkillReviewSearchEntries(recordId, savedSelection)
-      : null;
     const applyResult = this.state.applyRecommendationResult(review, {
       discardDirtyDraft: options.discardDirtyDraft,
       selection: savedSelection,
-      retainedSearchEntries: cached?.global,
-      retainedItemSearchEntries: cached?.byItem,
     });
     this.handleApplyRecommendationResult(
       applyResult,
@@ -914,7 +868,8 @@ export class AnalyzeSkillsPage implements OnInit {
         if (
           version !== this.version ||
           this.destroyRef.destroyed ||
-          this.reviewRecordId() !== recordId
+          this.reviewRecordId() !== recordId ||
+          this.committedReview !== null
         ) {
           return;
         }
@@ -925,7 +880,8 @@ export class AnalyzeSkillsPage implements OnInit {
           if (
             version !== this.version ||
             this.destroyRef.destroyed ||
-            this.reviewRecordId() !== recordId
+            this.reviewRecordId() !== recordId ||
+            this.committedReview !== null
           ) {
             return;
           }
@@ -939,7 +895,6 @@ export class AnalyzeSkillsPage implements OnInit {
           });
           if (matched.length > 0) {
             this.state.mergeRetainedSearchResults(matched);
-            this.syncSearchEntryCache(recordId, this.draftSelectionKeys());
           }
         } catch {
           // degradation-audit: optional-capability - unresolved search picks stay in the draft, excluded from consent until validated.
@@ -999,6 +954,7 @@ export class AnalyzeSkillsPage implements OnInit {
     version: number,
   ): void {
     if (applyResult.status === 'ok') {
+      this.committedReview = null;
       this.pendingDirtyActionState.set(null);
       this.recommendationBlockedReasonState.set(null);
       this.selectionResetState.set(rerun);
@@ -1199,6 +1155,7 @@ export class AnalyzeSkillsPage implements OnInit {
     runId: string,
     confirmedDirtyDraft?: ConfirmedDirtyDraft,
   ): void {
+    this.committedReview = null;
     this.pendingDirtyActionState.set(null);
     this.recommendationBlockedReasonState.set(null);
     this.searchVersion++;
@@ -1359,15 +1316,21 @@ export class AnalyzeSkillsPage implements OnInit {
         { timeout: skillPreviewRpcTimeoutMs(selected.size) },
       );
       if (version !== this.version) return;
+      const previews = response.isSuccess() ? response.data.skills : null;
+      const distinctNames = previews
+        ? new Set(previews.map((item) => item.skillName))
+        : null;
       if (
-        !response.isSuccess() ||
-        response.data.skills.length !== selected.size ||
-        response.data.skills.some(
+        !previews ||
+        !distinctNames ||
+        previews.length !== selected.size ||
+        distinctNames.size !== selected.size ||
+        previews.some(
           (item) => !selected.has(item.skillName) || !item.contentHash,
         )
       )
         throw new Error('Preview incomplete');
-      this.state.openConsent(response.data.skills);
+      this.state.openConsent(previews);
     } catch {
       if (version === this.version)
         this.state.setError('Could not preview skills. Try again.');
@@ -1398,6 +1361,7 @@ export class AnalyzeSkillsPage implements OnInit {
       version === this.version &&
       installWorkspace ===
         normalizeSetupWorkspacePath(this.workspace.config().workspaceRoot);
+    const submittedSkills = previews.map((item) => item.skillName);
     const installRunId = crypto.randomUUID();
     this.installRunId = installRunId;
     this.state.setStage('installing');
@@ -1408,7 +1372,7 @@ export class AnalyzeSkillsPage implements OnInit {
         {
           workspacePath,
           installRunId,
-          skills: previews.map((item) => item.skillName),
+          skills: submittedSkills,
           consentRecords: previews
             .filter((item) => item.hasScripts)
             .map((item) => ({
@@ -1451,6 +1415,10 @@ export class AnalyzeSkillsPage implements OnInit {
         this.closeConsent();
         return;
       }
+      this.committedReview = {
+        recordId: this.reviewRecordId(),
+        skillIds: submittedSkills,
+      };
       this.skillsInstalledState.set(true);
       await this.continueToGuidance();
     } catch {
@@ -1511,10 +1479,18 @@ export class AnalyzeSkillsPage implements OnInit {
             record.workflow === 'project-guidance' &&
             !isTerminalSetupRunStatus(record.status),
         );
+      const parentId = parent?.id ?? null;
+      const selection =
+        this.committedReview && this.committedReview.recordId === parentId
+          ? this.committedReview.skillIds
+          : this.loadError()
+            ? []
+            : this.state.pooledSelectionKeys();
+      this.committedReview = {
+        recordId: parentId,
+        skillIds: [...selection],
+      };
       if (parent) {
-        const selection = this.loadError()
-          ? []
-          : this.state.pooledSelectionKeys();
         this.saveSelection(parent.id, selection);
         this.setupRuns.report(parent.id, {
           status: 'completed',

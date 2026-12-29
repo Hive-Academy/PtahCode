@@ -668,32 +668,11 @@ export class StackSkillStore {
     );
   }
 
-  private restoreRetainedItemSearchResults(
-    entriesByItem: ReadonlyMap<string, readonly SkillShEntry[]>,
-  ): void {
-    if (!entriesByItem.size) return;
-    const selected = this.selectedCandidateIds();
-    const next = new Map<string, readonly SkillShEntry[]>();
-    for (const [itemId, list] of entriesByItem) {
-      const deduped = [
-        ...new Map(
-          list
-            .filter((skill) => selected.has(canonicalCandidateId(skill)))
-            .map((skill) => [canonicalCandidateId(skill), skill]),
-        ).values(),
-      ].sort(compareSkillsByInstallsDesc);
-      if (deduped.length > 0) next.set(itemId, deduped);
-    }
-    if (next.size > 0) this.retainedItemSearchResultsState.set(next);
-  }
-
   public applyRecommendationResult(
     result: WizardRecommendAnalysisSkillsResult,
     options?: {
       discardDirtyDraft?: boolean;
       selection?: readonly string[];
-      retainedSearchEntries?: readonly SkillShEntry[];
-      retainedItemSearchEntries?: ReadonlyMap<string, readonly SkillShEntry[]>;
     },
   ): RecommendationApplyResult {
     const openDraft = this.openDraftState();
@@ -740,12 +719,6 @@ export class StackSkillStore {
     this.retainedSearchResultsState.set([]);
     this.customSelectionKeysState.set(new Map());
     if (options?.selection) this.setSelectedIds(new Set(options.selection));
-    if (options?.retainedSearchEntries?.length) {
-      this.mergeRetainedSearchResults(options.retainedSearchEntries);
-    }
-    if (options?.retainedItemSearchEntries?.size) {
-      this.restoreRetainedItemSearchResults(options.retainedItemSearchEntries);
-    }
     this.previewState.set([]);
     this.approvedIdsState.set(new Set());
     if (this.stageState() === 'consent') this.stageState.set('review');
