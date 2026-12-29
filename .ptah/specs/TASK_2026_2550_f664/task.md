@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2550_f664
-status: in_review
+status: done
 type: BUGFIX
 title: Read System One confidence on its own scale
 depends_on: []

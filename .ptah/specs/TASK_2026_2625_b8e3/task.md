@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2625_b8e3
-status: in_review
+status: done
 type: DEVOPS
 title: Install missing tools and build the app in the nightly workflows
 depends_on: []

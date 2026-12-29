@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2602_49a8
-status: in_review
+status: done
 type: BUGFIX
 title: Harden Command Center scene timing and add missing tests
 depends_on: []

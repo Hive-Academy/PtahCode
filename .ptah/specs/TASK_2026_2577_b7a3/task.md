@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2577_b7a3
-status: in_review
+status: done
 type: FEATURE
 title: Design knowledge ingestion for prepared agent memory
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2562_507f
-status: in_review
+status: done
 type: BUGFIX
 title: Show the full reset and sources of each account row
 depends_on: []

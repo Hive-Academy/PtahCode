@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2496_6e9f
-status: backlog
+status: done
 type: DOCUMENTATION
 title: "Design local model roles: voice refiner and intern learning loop"
 depends_on: []

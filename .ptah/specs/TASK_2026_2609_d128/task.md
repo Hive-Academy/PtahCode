@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2609_d128
-status: in_review
+status: done
 type: BUGFIX
 title: Keep GitHub setup operations visible after window close
 depends_on: []
