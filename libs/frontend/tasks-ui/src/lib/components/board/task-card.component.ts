@@ -922,7 +922,7 @@ const HTTP_URL = /^https?:\/\//i;
           @if (isSibling()) {
             <p
               [id]="siblingStartReasonId"
-              class="text-[10px] leading-tight text-base-content-muted mt-0.5"
+              class="text-[10px] leading-tight text-base-content-muted mt-0.5 break-words"
               data-testid="task-card-start-disabled-reason"
             >
               {{ siblingStartDisabledReason() }}

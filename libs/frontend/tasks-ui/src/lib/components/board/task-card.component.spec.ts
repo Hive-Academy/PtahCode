@@ -309,6 +309,10 @@ describe('TaskCardComponent', () => {
       expect(
         host.querySelector('[data-testid="task-card-status"]')?.textContent,
       ).toContain('Backlog');
+      // The badge host adds no empty flex row (no gap) when no copy is linked.
+      const badgeHost = host.querySelector('ptah-task-worktree-badges');
+      expect(badgeHost?.classList.contains('empty:hidden')).toBe(true);
+      expect(badgeHost?.childElementCount).toBe(0);
       expect(host.querySelector('[data-testid="task-card-stats"]')).toBeNull();
 
       const text = host.textContent ?? '';

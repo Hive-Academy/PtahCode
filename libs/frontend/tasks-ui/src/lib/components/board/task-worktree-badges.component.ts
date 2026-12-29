@@ -18,7 +18,7 @@ import { taskWorktreeName } from '../../task-worktree-presentation';
   standalone: true,
   imports: [PtahBadgeDirective, LucideAngularModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block min-w-0 max-w-full' },
+  host: { class: 'block min-w-0 max-w-full empty:hidden' },
   template: `
     @if (worktreeBadge() || siblingCopiesBadge()) {
       <div
