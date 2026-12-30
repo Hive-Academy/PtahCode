@@ -1,15 +1,39 @@
 // Shared by the synchronous Jest preset and the verification wrapper.
+//
+// The cache root holds numbered generations (`gen-<n>`). New runs use the
+// newest one. A generation above 5 GB or older than seven days gets a successor.
+// Cleanup (pruneCache) runs only in a root that carries the owner marker:
+//
+// - The newest generation is always kept.
+// - Any other generation is removed when no live process pins it and its direct
+//   successor is at least 15 minutes old.
+// - Only real `gen-<n>` directories directly inside the root are removed.
+//   Symlinks and other entries are never touched or followed.
+// - When it cannot decide (pid check error, unreadable or malformed pin, stat
+//   error), it keeps the generation. A reused pid looks live, so it keeps it.
+//
+// Limit: a pin is a pid, so it protects only within one PID namespace. If a
+// sandbox or container shares this cache, its live pid can look dead here and
+// a generation in use can be removed. Jest rethrows cache write errors (except
+// Windows EPERM), so a suite in that run can then fail. Give such a run its own
+// PTAH_JEST_CACHE_DIR.
+//
+// Each measured generation records its size in `.ptah-size` for the low-disk
+// warning in scripts/verify-disk.mjs.
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const SIZE_LIMIT = 5_000_000_000;
-const SAFE_DELAY = 3 * 60 * 60_000;
+const SAFE_DELAY = 15 * 60_000;
 const SCAN_INTERVAL = 15 * 60_000;
 const WEEK = 7 * 86_400_000;
 const OWNER = '.ptah-jest-cache';
 const CREATED = '.ptah-created';
+const SIZE = '.ptah-size';
+const PIN_PREFIX = '.ptah-active-';
+const PICK_TRIES = 3;
 
 function cacheRoot(env = process.env, platform = process.platform, home) {
   const paths = platform === 'win32' ? path.win32 : path.posix;
@@ -45,7 +69,7 @@ const coordinatorDirs = new Map();
 let warned = false;
 
 function pinGeneration(dir) {
-  const pin = path.join(dir, `.ptah-active-${process.pid}`);
+  const pin = path.join(dir, `${PIN_PREFIX}${process.pid}`);
   if (pins.has(pin)) return;
   try {
     fs.mkdirSync(pin);
@@ -66,12 +90,18 @@ function pinGeneration(dir) {
   pins.add(pin);
 }
 
+// True also when the answer is unknown: the caller then keeps the generation.
 function hasLiveRun(dir) {
   for (const name of fs.readdirSync(dir)) {
-    const pid = /^\.ptah-active-(\d+)$/.exec(name);
-    if (!pid) continue;
+    if (!name.startsWith(PIN_PREFIX)) continue;
+    const pid = name.slice(PIN_PREFIX.length);
+    if (
+      !/^[1-9]\d*$/.test(pid) ||
+      !fs.lstatSync(path.join(dir, name)).isDirectory()
+    )
+      return true;
     try {
-      process.kill(Number(pid[1]), 0);
+      process.kill(Number(pid), 0);
       return true;
     } catch (error) {
       if (error.code !== 'ESRCH') return true;
@@ -110,19 +140,27 @@ function prepareCache(root = cacheRoot(), { jestRun = false } = {}) {
     if (!entries.length) fs.mkdirSync(owner, { recursive: true, mode: 0o700 });
     const pin =
       jestRun && fs.lstatSync(owner, { throwIfNoEntry: false })?.isDirectory();
+    let vanished = 0;
     for (;;) {
       const name = generations(entries)[0]?.name ?? 'gen-1';
       const dir = path.join(root, name);
-      if (fs.mkdirSync(dir, { recursive: true, mode: 0o700 }))
-        creationTime(dir);
-      if (!fs.lstatSync(dir).isDirectory())
-        throw new Error(`generation is not a real directory: ${dir}`);
-      fs.accessSync(
-        dir,
-        fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK,
-      );
+      try {
+        if (fs.mkdirSync(dir, { recursive: true, mode: 0o700 }))
+          creationTime(dir);
+        if (!fs.lstatSync(dir).isDirectory())
+          throw new Error(`generation is not a real directory: ${dir}`);
+        fs.accessSync(
+          dir,
+          fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK,
+        );
+        if (pin) pinGeneration(dir);
+      } catch (error) {
+        // Cleanup removed this generation while it was picked: pick again.
+        if (error.code !== 'ENOENT' || ++vanished >= PICK_TRIES) throw error;
+        entries = fs.readdirSync(root, { withFileTypes: true });
+        continue;
+      }
       if (pin) {
-        pinGeneration(dir);
         entries = fs.readdirSync(root, { withFileTypes: true });
         if (generations(entries)[0]?.name !== name) continue;
       }
@@ -140,11 +178,14 @@ function prepareCache(root = cacheRoot(), { jestRun = false } = {}) {
   }
 }
 
-function exceedsLimit(dir, limit) {
+// Allocated bytes of a generation, without following symlinks.
+function measure(dir) {
   const pending = [dir];
+  const stamp = path.join(dir, SIZE);
   let bytes = 0;
   while (pending.length) {
     const entry = pending.pop();
+    if (entry === stamp) continue;
     try {
       const stat = fs.lstatSync(entry);
       if (stat.isFile())
@@ -152,7 +193,6 @@ function exceedsLimit(dir, limit) {
           Number.isFinite(stat.blocks) && stat.blocks >= 0
             ? stat.blocks * 512
             : stat.size;
-      if (bytes > limit) return true;
       if (stat.isDirectory()) {
         for (const child of fs.readdirSync(entry))
           pending.push(path.join(entry, child));
@@ -161,7 +201,40 @@ function exceedsLimit(dir, limit) {
       continue;
     }
   }
-  return false;
+  return bytes;
+}
+
+function recordSize(dir, bytes) {
+  const stamp = path.join(dir, SIZE);
+  try {
+    // Unlink, then create exclusively: a symlink at this path is never followed.
+    fs.rmSync(stamp, { force: true });
+    fs.writeFileSync(stamp, String(bytes), { flag: 'wx', mode: 0o600 });
+  } catch {
+    // The size is only a hint for the low-disk warning.
+  }
+}
+
+// Sums the recorded sizes. It reads one small file per generation and never
+// walks a generation. `bytes` is undefined when no generation has a size.
+function recordedSize(root) {
+  let bytes;
+  let unmeasured = 0;
+  if (!root || !owned(root)) return { bytes, unmeasured };
+  for (const { name } of generations(
+    fs.readdirSync(root, { withFileTypes: true }),
+  )) {
+    try {
+      const stamp = path.join(root, name, SIZE);
+      if (!fs.lstatSync(stamp).isFile()) throw new Error('not a file');
+      const text = fs.readFileSync(stamp, 'utf8');
+      if (!/^\d+$/.test(text)) throw new Error('not a size');
+      bytes = (bytes ?? 0) + Number(text);
+    } catch {
+      unmeasured++;
+    }
+  }
+  return { bytes, unmeasured };
 }
 
 function owned(root) {
@@ -176,19 +249,32 @@ function pruneCache(root, now = Date.now(), limit = SIZE_LIMIT) {
     if (!owned(root)) return;
     const ordered = generations(fs.readdirSync(root, { withFileTypes: true }));
     if (!ordered.length) return;
-    for (let i = ordered.length - 1; i >= 2; i--) {
+    const realRoot = fs.realpathSync.native(root);
+    // A run can pick a generation in the moment it is removed here. Removal
+    // needs an older-than-15-minutes successor, and prepareCache lists the root
+    // again after it pins, so that run sees the successor and moves to it. If
+    // the folder vanishes before the pin, prepareCache picks again. A pin added
+    // during rmSync can make rmSync fail; a later scan retries. This race ends
+    // before Jest writes, so it cannot change a test result. That does not hold
+    // for a generation removed while in use (a pin from another PID namespace,
+    // see the header): a cache write can then fail a suite.
+    for (let i = ordered.length - 1; i >= 1; i--) {
       const entry = ordered[i];
       const successor = ordered[i - 1];
       if (
-        entry.number >= ordered[1].number ||
+        entry.number >= ordered[0].number ||
         entry.number === successor.number
       )
         continue;
       try {
         if (now - creationTime(path.join(root, successor.name)) < SAFE_DELAY)
           continue;
-        const dir = path.join(root, entry.name);
-        if (fs.lstatSync(dir).isDirectory() && !hasLiveRun(dir))
+        const dir = path.join(realRoot, entry.name);
+        if (
+          fs.lstatSync(dir).isDirectory() &&
+          fs.realpathSync.native(dir) === dir &&
+          !hasLiveRun(dir)
+        )
           fs.rmSync(dir, { recursive: true, force: true });
       } catch {
         continue;
@@ -196,7 +282,10 @@ function pruneCache(root, now = Date.now(), limit = SIZE_LIMIT) {
     }
     const current = ordered[0];
     const dir = path.join(root, current.name);
-    if (now - creationTime(dir) > WEEK || exceedsLimit(dir, limit)) {
+    if (!fs.lstatSync(dir).isDirectory()) return;
+    const bytes = measure(dir);
+    recordSize(dir, bytes);
+    if (now - creationTime(dir) > WEEK || bytes > limit) {
       const next = path.join(root, `gen-${current.number + 1n}`);
       fs.mkdirSync(next, { mode: 0o700 });
       creationTime(next);
@@ -280,4 +369,5 @@ module.exports = {
   pruneCache,
   schedulePrune,
   claimScan,
+  recordedSize,
 };

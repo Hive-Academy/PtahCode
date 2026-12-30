@@ -204,4 +204,89 @@ describe('PcmCapture', () => {
     expect(onLost).toHaveBeenCalledTimes(1);
     expect(track.stop).toHaveBeenCalled();
   });
+
+  it('snapshots the open utterance without clearing buffered chunks', async () => {
+    const originalNode = globalThis.AudioWorkletNode;
+    const port: {
+      onmessage:
+        | ((
+            event: MessageEvent<{
+              kind: string;
+              id: number;
+              samples?: Float32Array;
+            }>,
+          ) => void)
+        | null;
+      postMessage: jest.Mock;
+      close: jest.Mock;
+    } = {
+      onmessage: null,
+      postMessage: jest.fn(),
+      close: jest.fn(),
+    };
+    Object.defineProperty(globalThis, 'AudioWorkletNode', {
+      configurable: true,
+      value: jest.fn(() => ({
+        port,
+        connect: jest.fn(),
+        disconnect: jest.fn(),
+      })),
+    });
+    const onClip = jest.fn();
+    const capture = new PcmCapture(jest.fn(), onClip, {
+      getUserMedia: async () =>
+        Object.assign(Object.create(null) as MediaStream, {
+          getTracks: () => [],
+        }),
+      audioContext: () =>
+        Object.assign(Object.create(null) as AudioContext, {
+          audioWorklet: { addModule: async () => undefined },
+          createMediaStreamSource: () => ({
+            connect: jest.fn(),
+            disconnect: jest.fn(),
+          }),
+          destination: {},
+          sampleRate: 48000,
+          close: async () => undefined,
+        }),
+    });
+    try {
+      await capture.start();
+      capture.beginUtterance();
+      const id = port.postMessage.mock.calls[0][0].id as number;
+      expect(capture.snapshot()).toBeNull();
+
+      port.onmessage?.({
+        data: {
+          kind: 'samples',
+          id,
+          samples: new Float32Array(100).fill(0.25),
+        },
+      } as MessageEvent<{ kind: string; id: number; samples?: Float32Array }>);
+
+      const snap = capture.snapshot();
+      if (!snap) throw new Error('expected snapshot');
+      expect(snap.mimeType).toBe('audio/wav');
+      expect(onClip).not.toHaveBeenCalled();
+
+      // Appending more audio and ending still encodes all chunks from the start.
+      port.onmessage?.({
+        data: { kind: 'samples', id, samples: new Float32Array(100).fill(0.5) },
+      } as MessageEvent<{ kind: string; id: number; samples?: Float32Array }>);
+      port.onmessage?.({
+        data: { kind: 'end', id },
+      } as MessageEvent<{ kind: string; id: number; samples?: Float32Array }>);
+
+      expect(onClip).toHaveBeenCalledTimes(1);
+      const finalClip = onClip.mock.calls[0][0] as { audioBase64: string };
+      expect(atob(finalClip.audioBase64).length).toBe(44 + 200 * 2);
+      expect(atob(snap.audioBase64).length).toBe(44 + 100 * 2);
+      await capture.stop();
+    } finally {
+      Object.defineProperty(globalThis, 'AudioWorkletNode', {
+        configurable: true,
+        value: originalNode,
+      });
+    }
+  });
 });

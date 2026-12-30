@@ -147,49 +147,57 @@ export class PcmCapture {
     this.node?.port.postMessage({ kind: 'end', id: discardedId });
   }
 
-  private finishClip(): void {
+  /** Encodes the open utterance's audio so far as a WAV clip without clearing its chunks. */
+  public snapshot(): PcmClip | null {
+    return this.encodeWavClip();
+  }
+
+  private encodeWavClip(): PcmClip | null {
     if (
       this.sampleCount <= 0 ||
       this.sampleCount * 2 + 44 > MAX_WAV_BYTES ||
       !this.context
     ) {
-      this.onClip(null);
-    } else {
-      const bytes = new Uint8Array(44 + this.sampleCount * 2);
-      const view = new DataView(bytes.buffer);
-      const label = (at: number, text: string): void => {
-        for (let i = 0; i < text.length; i++)
-          view.setUint8(at + i, text.charCodeAt(i));
-      };
-      label(0, 'RIFF');
-      view.setUint32(4, bytes.length - 8, true);
-      label(8, 'WAVE');
-      label(12, 'fmt ');
-      view.setUint32(16, 16, true);
-      view.setUint16(20, 1, true);
-      view.setUint16(22, 1, true);
-      view.setUint32(24, this.context.sampleRate, true);
-      view.setUint32(28, this.context.sampleRate * 2, true);
-      view.setUint16(32, 2, true);
-      view.setUint16(34, 16, true);
-      label(36, 'data');
-      view.setUint32(40, bytes.length - 44, true);
-      let offset = 44;
-      for (const chunk of this.chunks)
-        for (const sample of chunk) {
-          const clipped = Math.max(-1, Math.min(1, sample));
-          view.setInt16(
-            offset,
-            clipped < 0 ? clipped * 32768 : clipped * 32767,
-            true,
-          );
-          offset += 2;
-        }
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 8192)
-        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-      this.onClip({ audioBase64: btoa(binary), mimeType: 'audio/wav' });
+      return null;
     }
+    const bytes = new Uint8Array(44 + this.sampleCount * 2);
+    const view = new DataView(bytes.buffer);
+    const label = (at: number, text: string): void => {
+      for (let i = 0; i < text.length; i++)
+        view.setUint8(at + i, text.charCodeAt(i));
+    };
+    label(0, 'RIFF');
+    view.setUint32(4, bytes.length - 8, true);
+    label(8, 'WAVE');
+    label(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, this.context.sampleRate, true);
+    view.setUint32(28, this.context.sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    label(36, 'data');
+    view.setUint32(40, bytes.length - 44, true);
+    let offset = 44;
+    for (const chunk of this.chunks)
+      for (const sample of chunk) {
+        const clipped = Math.max(-1, Math.min(1, sample));
+        view.setInt16(
+          offset,
+          clipped < 0 ? clipped * 32768 : clipped * 32767,
+          true,
+        );
+        offset += 2;
+      }
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 8192)
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return { audioBase64: btoa(binary), mimeType: 'audio/wav' };
+  }
+
+  private finishClip(): void {
+    this.onClip(this.encodeWavClip());
     this.chunks = [];
     this.sampleCount = 0;
   }

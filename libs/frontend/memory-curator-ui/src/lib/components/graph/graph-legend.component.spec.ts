@@ -1,0 +1,114 @@
+import { TestBed } from '@angular/core/testing';
+import {
+  GraphLegendComponent,
+  type GraphLegendColor,
+} from './graph-legend.component';
+
+describe('GraphLegendComponent', () => {
+  it('renders honest color swatches and solid edge indicators without unrendered claims', () => {
+    const fixture = TestBed.createComponent(GraphLegendComponent);
+    fixture.componentRef.setInput('colorBy', 'kind');
+    fixture.componentRef.setInput('colors', [
+      { label: 'fact', color: '#5b8def' },
+      { label: 'preference', color: '#ab7ee8' },
+    ]);
+    fixture.componentRef.setInput('edgeColors', {
+      semantic: '#69b3ec',
+      subject: '#f4b255',
+      session: '#b7bcc6',
+    });
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+
+    expect(root.textContent).toContain('Kind:');
+    expect(root.textContent).toContain('Fact');
+    expect(root.textContent).toContain('Preference');
+    expect(root.textContent).toContain('Similar meaning');
+    expect(root.textContent).toContain('Same subject');
+    expect(root.textContent).toContain('Same session');
+    expect(root.textContent).toContain('Core tier (larger)');
+    expect(root.querySelector('.size-3\\.5')).toBeTruthy();
+    expect(root.querySelector('.border-dashed')).toBeNull();
+    expect(root.querySelector('.border-dotted')).toBeNull();
+    expect(
+      root.querySelector('[data-testid="memory-graph-legend-toggle"]'),
+    ).toBeNull();
+  });
+
+  it('caps high-cardinality session and cluster legends at 8 entries with a keyboard-reachable N more toggle', () => {
+    const fixture = TestBed.createComponent(GraphLegendComponent);
+    const items: GraphLegendColor[] = Array.from({ length: 12 }, (_, i) => ({
+      label: `session-${i + 1}`,
+      color: '#5b8def',
+    }));
+    fixture.componentRef.setInput('colorBy', 'session');
+    fixture.componentRef.setInput('colors', items);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+
+    const toggle = root.querySelector(
+      '[data-testid="memory-graph-legend-toggle"]',
+    ) as HTMLButtonElement;
+    expect(toggle).toBeTruthy();
+    expect(toggle.textContent?.trim()).toBe('4 more');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(root.textContent).toContain('session-1');
+    expect(root.textContent).toContain('session-8');
+    expect(root.textContent).not.toContain('session-9');
+
+    toggle.click();
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('Show less');
+    expect(root.textContent).toContain('session-9');
+    expect(root.textContent).toContain('session-12');
+
+    // Switching to another high-cardinality mode resets expansion
+    fixture.componentRef.setInput('colorBy', 'cluster');
+    fixture.detectChanges();
+    expect(
+      root
+        .querySelector('[data-testid="memory-graph-legend-toggle"]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
+  });
+
+  it('keeps session and cluster labels as they are and capitalizes only kind and tier labels', () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+    try {
+      const fixture = TestBed.createComponent(GraphLegendComponent);
+      const root = fixture.nativeElement as HTMLElement;
+      const labels = (): (string | undefined)[] =>
+        [...root.querySelectorAll('[style*="background-color"]')].map(
+          (swatch) => swatch.parentElement?.textContent?.trim(),
+        );
+      fixture.componentRef.setInput('colorBy', 'cluster');
+      fixture.componentRef.setInput('colors', [
+        { label: 'foo', color: '#112233' },
+        { label: 'Foo', color: '#445566' },
+      ]);
+      fixture.detectChanges();
+      expect(labels()).toEqual(['foo', 'Foo']);
+      // NG0955 reports duplicate track keys.
+      expect(warn).not.toHaveBeenCalled();
+
+      fixture.componentRef.setInput('colorBy', 'session');
+      fixture.componentRef.setInput('colors', [
+        { label: 'ab12', color: '#112233' },
+      ]);
+      fixture.detectChanges();
+      expect(labels()).toEqual(['ab12']);
+
+      fixture.componentRef.setInput('colorBy', 'tier');
+      fixture.componentRef.setInput('colors', [
+        { label: 'core', color: '#112233' },
+      ]);
+      fixture.detectChanges();
+      expect(labels()).toEqual(['Core']);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

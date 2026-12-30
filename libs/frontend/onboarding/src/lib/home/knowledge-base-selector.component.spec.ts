@@ -127,10 +127,12 @@ describe('KnowledgeBaseSelectorComponent', () => {
     state.bases.set([]);
     render();
 
-    expect(query('knowledge-no-bases')?.textContent).toContain('Memory tab');
+    expect(query('knowledge-no-bases')?.textContent).toContain('Knowledge tab');
     expect(query('knowledge-base-select')).toBeNull();
     // The link out is always there: it is how the user makes a base at all.
-    expect(query('knowledge-open-library')).not.toBeNull();
+    const link = query('knowledge-open-library');
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute('href')).toBe('/thoth/knowledge/library');
   });
 
   it('states that matching passages reach the chat model', () => {

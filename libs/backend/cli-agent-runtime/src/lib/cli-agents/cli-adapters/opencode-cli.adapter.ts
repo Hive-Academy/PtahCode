@@ -61,7 +61,11 @@ import type { CliWindowsJobDependencies } from './cli-windows-job';
  */
 import { existsSync } from 'fs';
 import path from 'path';
-import { completedTurnTelemetry, turnIdentity } from '@ptah-extension/shared';
+import {
+  completedTurnTelemetry,
+  redactDesktopToolInput,
+  turnIdentity,
+} from '@ptah-extension/shared';
 import { z } from 'zod';
 import type { IAuthSecretsService, Logger } from '@ptah-extension/vscode-core';
 import type {
@@ -1508,20 +1512,29 @@ export class OpencodeCliAdapter implements CliAdapter {
       return;
     }
 
-    const toolArgs = state?.input ? JSON.stringify(state.input) : undefined;
+    const safeInput = redactDesktopToolInput(toolName, state?.input);
+    const safeInputObj =
+      safeInput && typeof safeInput === 'object'
+        ? (safeInput as Record<string, unknown>)
+        : undefined;
+    const toolArgs = safeInputObj ? JSON.stringify(safeInputObj) : undefined;
     emitOutput(`[Tool] ${toolName}\n`);
     emitSegment({
       type: 'tool-call',
       toolName,
       toolArgs,
-      toolInput: state?.input,
+      toolInput: safeInputObj,
       content: '',
       toolCallId,
     });
+    const safeOutput =
+      safeInput !== state?.input && state?.status === 'error'
+        ? 'Desktop control tool failed'
+        : output;
     emitSegment({
       type: 'tool-result',
       toolName,
-      content: output,
+      content: safeOutput,
       toolCallId,
     });
   }

@@ -2,7 +2,9 @@ import {
   ChangeDetectionStrategy,
   Component,
   OnInit,
+  effect,
   inject,
+  untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import type { MemoryIndexRow } from '@ptah-extension/shared';
@@ -28,7 +30,12 @@ import { PtahButtonDirective, PtahSurfaceDirective } from '@ptah-extension/ui';
   selector: 'ptah-timeline-view',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PtahButtonDirective, PtahSurfaceDirective, CommonModule, TimelineFiltersComponent],
+  imports: [
+    PtahButtonDirective,
+    PtahSurfaceDirective,
+    CommonModule,
+    TimelineFiltersComponent,
+  ],
   template: `
     <div class="flex h-full w-full flex-col gap-3">
       <ptah-timeline-filters />
@@ -63,7 +70,12 @@ import { PtahButtonDirective, PtahSurfaceDirective } from '@ptah-extension/ui';
         data-testid="thoth-section-memory-timeline"
       >
         @if (state.loading() && state.rows().length === 0) {
-          <div ptahSurface variant="surface-2" padding="none" class="overflow-hidden rounded-xl">
+          <div
+            ptahSurface
+            variant="surface-2"
+            padding="none"
+            class="overflow-hidden rounded-xl"
+          >
             <div class="divide-y divide-surface-border">
               @for (n of skeletonRows; track n) {
                 <div class="flex flex-col gap-2 px-4 py-3">
@@ -82,7 +94,9 @@ import { PtahButtonDirective, PtahSurfaceDirective } from '@ptah-extension/ui';
           </div>
         } @else {
           <ul
-            ptahSurface variant="surface-2" padding="none"
+            ptahSurface
+            variant="surface-2"
+            padding="none"
             class="divide-y divide-surface-border overflow-hidden rounded-xl"
           >
             @for (row of state.rows(); track row.id) {
@@ -157,6 +171,20 @@ export class TimelineViewComponent implements OnInit {
   protected readonly state = inject(TimelineStateService);
 
   protected readonly skeletonRows = [0, 1, 2, 3] as const;
+
+  public constructor() {
+    // The state is dropped when the workspace changes; an open view reads the
+    // new workspace instead of showing an empty list. `ngOnInit` does the first read.
+    let first = true;
+    effect(() => {
+      this.state.workspaceEpoch();
+      if (first) {
+        first = false;
+        return;
+      }
+      untracked(() => void this.state.search());
+    });
+  }
 
   public ngOnInit(): void {
     if (this.state.rows().length === 0) {

@@ -508,11 +508,15 @@ describe('SessionTurnStateRegistry', () => {
   });
 
   describe('turnEndSequence', () => {
+    // The sequence is read through `lastTurnEnd`; 0 when no end is known.
+    const turnEndSequence = (id: string): number =>
+      registry.lastTurnEnd(id)?.sequence ?? 0;
+
     it('advances only on a real turn end, not on a snapshot re-commit', () => {
-      expect(registry.turnEndSequence(SESSION)).toBe(0);
+      expect(turnEndSequence(SESSION)).toBe(0);
       registry.markGenerating(SESSION);
       registry.settleTurn(SESSION, 'completed');
-      const afterSettle = registry.turnEndSequence(SESSION);
+      const afterSettle = turnEndSequence(SESSION);
       expect(afterSettle).toBeGreaterThan(0);
 
       const recommit = registry.applySnapshot(SESSION, [], {
@@ -521,22 +525,67 @@ describe('SessionTurnStateRegistry', () => {
       expect(recommit?.phase).toBe('idle');
       registry.applySnapshot(SESSION, [task('t1')], { levelSignal: true });
       registry.applySnapshot(SESSION, []);
-      expect(registry.turnEndSequence(SESSION)).toBe(afterSettle);
+      expect(turnEndSequence(SESSION)).toBe(afterSettle);
 
       registry.forceIdle(SESSION);
-      expect(registry.turnEndSequence(SESSION)).toBeGreaterThan(afterSettle);
+      expect(turnEndSequence(SESSION)).toBeGreaterThan(afterSettle);
     });
 
     it('survives clear and moves to the real id on rekey', () => {
       registry.markGenerating(TAB);
       registry.settleTurn(TAB);
-      const sequence = registry.turnEndSequence(TAB);
+      const sequence = turnEndSequence(TAB);
       registry.clear(TAB);
-      expect(registry.turnEndSequence(TAB)).toBe(sequence);
+      expect(turnEndSequence(TAB)).toBe(sequence);
 
       registry.rekey(TAB, SESSION);
-      expect(registry.turnEndSequence(TAB)).toBe(0);
-      expect(registry.turnEndSequence(SESSION)).toBe(sequence);
+      expect(turnEndSequence(TAB)).toBe(0);
+      expect(turnEndSequence(SESSION)).toBe(sequence);
+    });
+  });
+
+  describe('lastTurnEnd', () => {
+    const turnEndSequence = (id: string): number =>
+      registry.lastTurnEnd(id)?.sequence ?? 0;
+    it('records what the caller knew about the turn each real end closed', () => {
+      expect(registry.lastTurnEnd(SESSION)).toBeUndefined();
+      registry.markGenerating(SESSION);
+      registry.settleTurn(SESSION, 'aborted_streaming', {
+        clientMessageId: 'prompt-a',
+      });
+      const retirement = registry.lastTurnEnd(SESSION);
+      expect(retirement).toEqual({
+        sequence: turnEndSequence(SESSION),
+        clientMessageId: 'prompt-a',
+        unattributed: false,
+      });
+
+      registry.settleTurn(SESSION, 'aborted_streaming', { unattributed: true });
+      expect(registry.lastTurnEnd(SESSION)).toMatchObject({
+        clientMessageId: null,
+        unattributed: true,
+      });
+
+      // A snapshot re-commit keeps the last mark; forced idle writes a plain one.
+      registry.applySnapshot(SESSION, [], { levelSignal: true });
+      expect(registry.lastTurnEnd(SESSION)?.unattributed).toBe(true);
+      registry.forceIdle(SESSION);
+      expect(registry.lastTurnEnd(SESSION)).toEqual({
+        sequence: turnEndSequence(SESSION),
+        clientMessageId: null,
+        unattributed: false,
+      });
+      expect(turnEndSequence(SESSION)).toBeGreaterThan(
+        retirement?.sequence ?? 0,
+      );
+    });
+
+    it('moves the newer mark to the real id on rekey', () => {
+      registry.settleTurn(SESSION, 'completed');
+      registry.settleTurn(TAB, 'aborted_streaming', { clientMessageId: 'p' });
+      registry.rekey(TAB, SESSION);
+      expect(registry.lastTurnEnd(TAB)).toBeUndefined();
+      expect(registry.lastTurnEnd(SESSION)?.clientMessageId).toBe('p');
     });
   });
 
