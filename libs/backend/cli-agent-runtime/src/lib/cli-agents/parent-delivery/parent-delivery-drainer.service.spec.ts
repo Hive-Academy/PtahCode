@@ -1760,4 +1760,43 @@ describe('ParentDeliveryDrainerService child session reports', () => {
       now.mockRestore();
     }
   });
+
+  it('keeps an expired report whose parent comes online during the lineage read', async () => {
+    const start = Date.now();
+    let clock = start;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const parentSdk = '44444444-2222-4333-8444-555555555555';
+      const ackStore = new SessionHandoffAckStore(
+        new FakeStateStorage(),
+        logger(),
+      );
+      const { h, drainer } = await sessionDrainer(registryWith(null), ackStore);
+      h.state.active = false;
+      await drainer.enqueue({
+        ...sessionReport('expired-online', parentSdk),
+        sessionOwner: { tab: parent, sdk: parentSdk },
+      });
+      await drainer.drain(parentSdk);
+
+      clock = start + 31 * 24 * 60 * 60 * 1000;
+      // The first read looks for a successor; the second one is the expiry check.
+      const records = jest
+        .spyOn(ackStore, 'records')
+        .mockResolvedValueOnce([])
+        .mockImplementationOnce(async () => {
+          h.state.active = true;
+          return [];
+        });
+      await drainer.drain(parentSdk);
+      expect(records).toHaveBeenCalledTimes(2);
+      expect(h.store.find('expired-online')?.state).toBe('pending');
+
+      await drainer.drain(parentSdk);
+      expect(h.send).toHaveBeenCalledTimes(1);
+      expect(h.store.find('expired-online')?.state).toBe('delivered');
+    } finally {
+      now.mockRestore();
+    }
+  });
 });

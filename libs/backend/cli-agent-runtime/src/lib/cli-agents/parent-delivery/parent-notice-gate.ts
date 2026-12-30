@@ -93,13 +93,23 @@ function joinNotices(
     .join('\n\n')}`;
 }
 
+function withCarriedSection(
+  batchText: string,
+  carriedLines: readonly string[],
+): string {
+  return `${batchText}\n\n${JOINED_CARRIED_SECTION_HEADER}\n${carriedLines.join('\n')}`;
+}
+
 /**
  * Whether the reader of a joined batch accepts this notice as a first, middle
- * or last part. One part that it refuses makes the whole batch unreadable.
+ * or last part. One part that it refuses makes the whole batch unreadable. The
+ * probe ends with a carried section: a body that forges one is then refused, so
+ * its text is never shown outside its envelope.
  */
 function isJoinable({ label, text }: GateNotice): boolean {
   const part = { label, text };
-  return parseJoinedLaneNotices(joinNotices([part, part])) !== null;
+  const probe = withCarriedSection(joinNotices([part, part]), ['note']);
+  return parseJoinedLaneNotices(probe) !== null;
 }
 
 /**
@@ -409,7 +419,7 @@ export class ParentNoticeGate {
           })),
         );
     if (carriedLines.length === 0) return base;
-    return `${base}\n\n${JOINED_CARRIED_SECTION_HEADER}\n${carriedLines.join('\n')}`;
+    return withCarriedSection(base, carriedLines);
   }
 
   private renderQuietCarried(

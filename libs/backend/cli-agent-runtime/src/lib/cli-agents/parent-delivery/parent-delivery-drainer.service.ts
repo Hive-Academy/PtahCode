@@ -382,7 +382,7 @@ export class ParentDeliveryDrainerService {
       const activated = await this.activateParent(id);
       if (this.disposed || this.store.isParentFrozen(parentSessionId)) return;
       if (!activated) {
-        await this.expireRecordedOwnerReports(parentSessionId);
+        await this.expireRecordedOwnerReports(id);
         await this.waitForParent(parentSessionId, true);
         return;
       }
@@ -753,7 +753,7 @@ export class ParentDeliveryDrainerService {
 
   /** The end for a parent that no longer exists and left no delete record. */
   private async expireRecordedOwnerReports(
-    parentSessionId: string,
+    parentSessionId: SessionId,
   ): Promise<void> {
     for (const entry of this.unsentSessionReports(parentSessionId)) {
       if (this.disposed) return;
@@ -768,7 +768,9 @@ export class ParentDeliveryDrainerService {
         await this.rerouteSessionReport(entry, owner.reroute, false);
         continue;
       }
-      if (owner === 'matches') continue;
+      // The parent can come online during the lineage read; its own drain sends the report.
+      if (owner === 'matches' && this.adapter?.isSessionActive(parentSessionId))
+        return;
       await this.cancelStaleSessionReport(
         entry,
         owner === 'changed' ? 'owner-changed' : 'parent-unavailable',
