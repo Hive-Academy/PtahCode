@@ -438,6 +438,59 @@ describe('ChatSessionService — bot start & continue', () => {
     expect(h.association.rekey).toHaveBeenCalledWith(TAB_ID, SESSION_ID);
   });
 
+  it('hands bot run files and images to the start and to a live send', async () => {
+    const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+    const h = makeHarness({
+      associationGet: (id) =>
+        id === TAB_ID
+          ? {
+              state: 'active',
+              sessionId: TAB_ID,
+              role: 'root',
+              botId: 'bot-1',
+              workspaceRoot: WORKSPACE,
+              parentSessionId: null,
+              viaAlias: null,
+            }
+          : null,
+    });
+    await h.service.startBotSession({
+      botId: 'bot-1',
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'Inspect repo',
+      files: ['/ws/a.ts'],
+      images: [image],
+      systemPrompt: 'Bot instructions',
+      model: 'claude-sonnet-4-5',
+      clientMessageId: 'run-1',
+    });
+    expect(h.startChatSession).toHaveBeenCalledWith(
+      expect.objectContaining({ files: ['/ws/a.ts'], images: [image] }),
+    );
+
+    const live = makeHarness({ liveStream: true });
+    await live.service.continueBotSession({
+      botId: 'bot-1',
+      botRunId: 'run-2',
+      sessionId: SESSION_ID,
+      tabId: TAB_ID,
+      workspacePath: WORKSPACE,
+      prompt: 'next step',
+      files: ['/ws/b.ts'],
+      images: [image],
+      systemPrompt: 'Bot instructions',
+      model: 'claude-sonnet-4-5',
+      clientMessageId: 'run-2',
+      permissionLevel: 'yolo',
+    });
+    expect(live.sendMessageToSession).toHaveBeenCalledWith(
+      SESSION_ID,
+      'next step',
+      expect.objectContaining({ files: ['/ws/b.ts'], images: [image] }),
+    );
+  });
+
   it('refuses startBotSession with BOT_POLICY_UNAVAILABLE when memory association is missing', async () => {
     const h = makeHarness({ hasAssociation: false });
     const result = await h.service.startBotSession({

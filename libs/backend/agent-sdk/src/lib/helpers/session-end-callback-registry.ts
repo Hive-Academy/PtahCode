@@ -17,6 +17,7 @@
  */
 import { injectable, inject } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import type { PermissionLevel } from '@ptah-extension/shared';
 import { z } from 'zod';
 
 export const SESSION_END_CAUSES = [
@@ -65,6 +66,11 @@ export interface SessionEndPayload {
    * `tabId` and deliver `text` once.
    */
   pendingContinuation?: SessionEndPendingContinuation;
+  /**
+   * The level the ended query ran at. An automatic resume of the session must
+   * not start looser than this.
+   */
+  permissionLevel?: PermissionLevel;
 }
 
 /** An automatic continuation the ended query never answered. */
@@ -114,6 +120,7 @@ export class SessionEndCallbackRegistry {
     startedAt?: number;
     zeroOutwardEvents?: boolean;
     pendingContinuation?: SessionEndPendingContinuation;
+    permissionLevel?: PermissionLevel;
   }): void {
     const payload: SessionEndPayload = {
       sessionId: data.sessionId,
@@ -123,8 +130,12 @@ export class SessionEndCallbackRegistry {
       ...(data.zeroOutwardEvents !== undefined
         ? { zeroOutwardEvents: data.zeroOutwardEvents }
         : {}),
-      ...(data.pendingContinuation && parseSessionEndCause(data.cause) === 'stream-exit'
+      ...(data.pendingContinuation &&
+      parseSessionEndCause(data.cause) === 'stream-exit'
         ? { pendingContinuation: data.pendingContinuation }
+        : {}),
+      ...(data.permissionLevel
+        ? { permissionLevel: data.permissionLevel }
         : {}),
     };
     for (const cb of this.callbacks) {

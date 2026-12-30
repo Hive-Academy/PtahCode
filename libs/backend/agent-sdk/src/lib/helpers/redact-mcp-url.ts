@@ -97,9 +97,24 @@ export function redactMcpOverrideMap(
 /** Any `scheme://...` run up to whitespace, a quote or a closing bracket. */
 const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>()[\]{}]+/gi;
 
+function buildSecretPattern(keyPattern: string, unquotedValue: string): RegExp {
+  const sep = '(?:\\\\*["\'])?\\s*[:=]\\s*';
+  const dq = '(")(?:\\\\.|[^"\\\\\\r\\n])+';
+  const escapedDq = '(\\\\+")(?:[^"\\\\\\r\\n]|\\\\(?!\\\\*"))+';
+  const sq = "(')(?:\\\\.|[^'\\\\\\r\\n])+";
+  const escapedSq = "(\\\\+')(?:[^'\\\\\\r\\n]|\\\\(?!\\\\*'))+";
+  const unquoted = `(?!\\\\*["'])${unquotedValue}`;
+  return new RegExp(
+    `\\b(${keyPattern})(${sep})(?:${dq}|${escapedDq}|${sq}|${escapedSq}|${unquoted})`,
+    'gi',
+  );
+}
+
 /** Credential-bearing HTTP headers whose whole value is masked. */
-const SECRET_HEADER =
-  /\b((?:proxy-)?authorization|cookie|set-cookie|x-[a-z0-9-]*(?:key|token|secret))(["']?\s*[:=]\s*["']?)[^"'\r\n,;]+/gi;
+const SECRET_HEADER = buildSecretPattern(
+  '(?:proxy-)?authorization|cookie|set-cookie|x-[a-z0-9-]*(?:key|token|secret)',
+  '[^"\'\\r\\n,;]+',
+);
 
 /** A bearer or basic credential anywhere in the text. */
 const AUTH_SCHEME_TOKEN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
@@ -108,8 +123,10 @@ const AUTH_SCHEME_TOKEN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
  * `name=value` or `name: value` where the name carries a credential, such as
  * `token`, `api_key`, `client_secret`, `password` or `access_token`.
  */
-const SECRET_ASSIGNMENT =
-  /\b([a-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?))(["']?\s*[:=]\s*["']?)[^\s"',;&]+/gi;
+const SECRET_ASSIGNMENT = buildSecretPattern(
+  '[a-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?)',
+  '[^\\s"\',;&]+',
+);
 
 /**
  * Keep only the scheme, host, port and path of a URL found in free text. The
@@ -138,8 +155,15 @@ function redactUrlInText(url: string): string {
  */
 export function redactMcpErrorText(text: string): string {
   if (typeof text !== 'string' || text.length === 0) return text;
-  const maskValue = (_match: string, name: string, separator: string) =>
-    `${name}${separator}${REDACTED}`;
+  const maskValue = (
+    _match: string,
+    name: string,
+    separator: string,
+    q1?: string,
+    q2?: string,
+    q3?: string,
+    q4?: string,
+  ) => `${name}${separator}${q1 ?? q2 ?? q3 ?? q4 ?? ''}${REDACTED}`;
   return text
     .replace(URL_IN_TEXT, redactUrlInText)
     .replace(SECRET_HEADER, maskValue)

@@ -83,6 +83,8 @@ import {
   sameCaptureOwner,
 } from './curator-bot-access';
 import { PreCompactThrottle } from './precompact-throttle';
+import { stripEmbeddedAttachments } from './strip-attachment-content';
+import { withoutAttachmentTurns } from './attachment-exclusion';
 import type { MemoryCuratorEvent } from './diagnostics.types';
 import type { CorpusStore } from './knowledge-agents/corpus.store';
 import type { KnowledgeAgentService } from './knowledge-agents/knowledge-agent.service';
@@ -383,7 +385,14 @@ export class MemoryCuratorService {
         let transcript = '';
         if (cwd) {
           try {
-            transcript = await this.transcriptReader.read(data.sessionId, cwd);
+            // Bot memory never curates compaction summaries (TASK_2026_2696
+            // A6): a summary can quote an attached file without its tag.
+            transcript =
+              owner.kind === 'bot'
+                ? await this.transcriptReader.read(data.sessionId, cwd, {
+                    excludeCompactSummaries: true,
+                  })
+                : await this.transcriptReader.read(data.sessionId, cwd);
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
             this.logger.warn('[memory-curator] transcript read failed', {
@@ -554,6 +563,20 @@ export class MemoryCuratorService {
    */
   async curate(input: CurateInput): Promise<CuratorRunStats> {
     input = bindToPartition(input);
+    // A bot pass (every capture path names the bot's `access`) fails closed
+    // on attached files by exclusion (TASK_2026_2696 A6): the turn that holds
+    // the opening `<file path="` and every turn after it are dropped before
+    // any windowing or clamp; the strip on what remains is defense in depth
+    // only. A transcript left empty runs as a no-data pass. Ordinary passes
+    // keep the transcript as it is.
+    if (input.access !== undefined && input.transcript) {
+      input = {
+        ...input,
+        transcript: stripEmbeddedAttachments(
+          withoutAttachmentTurns(input.transcript),
+        ),
+      };
+    }
     const key = curateCoalesceKey(input);
     const existing = key === null ? undefined : this.inFlight.get(key);
     if (existing && key !== null) {

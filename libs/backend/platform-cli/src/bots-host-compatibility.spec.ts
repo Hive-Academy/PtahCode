@@ -105,7 +105,11 @@ describe('bots shared host compatibility', () => {
       });
     try {
       // Apply the production migrations, without importing another project's private module.
-      for (const fileName of ['0084_bots.ts', '0105_bot_runs.ts']) {
+      for (const fileName of [
+        '0084_bots.ts',
+        '0105_bot_runs.ts',
+        '0108_bot_run_attachments.ts',
+      ]) {
         const migration = readFileSync(
           join(
             __dirname,
@@ -150,10 +154,11 @@ describe('bots shared host compatibility', () => {
       );
       expect(runRepository).toBeInstanceOf(SqliteBotRunRepository);
       expect(Object.values(BOTS_TOKENS)).toHaveLength(7);
+      // 19 includes bots:open, which opens a bot conversation in a chat tab.
       expect(
         Object.keys(BotsRpcSchemas).length +
           Object.keys(BotsConversationRpcSchemas).length,
-      ).toBe(18);
+      ).toBe(19);
       const sessionHost: BotSessionHostPort = {
         resolve: async () => ({
           ok: true,

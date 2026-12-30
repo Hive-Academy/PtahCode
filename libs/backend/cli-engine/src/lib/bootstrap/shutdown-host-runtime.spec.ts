@@ -13,7 +13,11 @@ import { RepositoryIdentityBackfillService } from '@ptah-extension/usage-analyti
  *     prior coverage anywhere in the graph.
  */
 
-import { container as rootContainer, instanceCachingFactory, type DependencyContainer } from 'tsyringe';
+import {
+  container as rootContainer,
+  instanceCachingFactory,
+  type DependencyContainer,
+} from 'tsyringe';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { LANE_OUTCOME_TOKENS } from '@ptah-extension/lane-outcomes';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
@@ -27,6 +31,7 @@ import {
   trackPlanUsageForShutdown,
 } from './shutdown-host-runtime.js';
 
+const LANE_COMPLETION_NOTIFIER_TOKEN = Symbol.for('LaneCompletionNotifier');
 const AGENT_PROCESS_MANAGER_TOKEN = Symbol.for('AgentProcessManager');
 const PTAH_CLI_REGISTRY_TOKEN = Symbol.for('SdkPtahCliRegistry');
 const WORKSPACE_WATCHER_TOKEN = Symbol.for('PlatformWorkspaceWatcher');
@@ -48,7 +53,10 @@ interface FakeSubsystems {
  * subsystem was ever registered.
  */
 function makeContainer(
-  registered: (symbol | typeof RepositoryIdentityBackfillService)[] = [AGENT_PROCESS_MANAGER_TOKEN, PTAH_CLI_REGISTRY_TOKEN],
+  registered: (symbol | typeof RepositoryIdentityBackfillService)[] = [
+    AGENT_PROCESS_MANAGER_TOKEN,
+    PTAH_CLI_REGISTRY_TOKEN,
+  ],
   overrides: {
     agentDisposeAll?: jest.Mock;
     proxyDisposeAll?: jest.Mock;
@@ -78,20 +86,26 @@ function makeContainer(
 
   const registeredSet = new Set(registered);
   const container = {
-    isRegistered: jest.fn((token: symbol | typeof RepositoryIdentityBackfillService) => registeredSet.has(token)),
-    resolve: jest.fn((token: symbol | typeof RepositoryIdentityBackfillService) => {
-      if (token === RepositoryIdentityBackfillService) return { stop: overrides.backfillStop };
-      if (token === AGENT_PROCESS_MANAGER_TOKEN) {
-        return { disposeAll: agentDisposeAll };
-      }
-      if (token === PTAH_CLI_REGISTRY_TOKEN) {
-        return { disposeAll: proxyDisposeAll };
-      }
-      if (token === WORKSPACE_WATCHER_TOKEN) {
-        return { dispose: watcherDispose };
-      }
-      throw new Error(`unexpected token: ${String(token)}`);
-    }),
+    isRegistered: jest.fn(
+      (token: symbol | typeof RepositoryIdentityBackfillService) =>
+        registeredSet.has(token),
+    ),
+    resolve: jest.fn(
+      (token: symbol | typeof RepositoryIdentityBackfillService) => {
+        if (token === RepositoryIdentityBackfillService)
+          return { stop: overrides.backfillStop };
+        if (token === AGENT_PROCESS_MANAGER_TOKEN) {
+          return { disposeAll: agentDisposeAll };
+        }
+        if (token === PTAH_CLI_REGISTRY_TOKEN) {
+          return { disposeAll: proxyDisposeAll };
+        }
+        if (token === WORKSPACE_WATCHER_TOKEN) {
+          return { dispose: watcherDispose };
+        }
+        throw new Error(`unexpected token: ${String(token)}`);
+      },
+    ),
   } as unknown as DependencyContainer;
 
   return {
@@ -277,9 +291,12 @@ describe('shutdownHostRuntime', () => {
       await expect(shutdownHostRuntime(container)).resolves.toBeUndefined();
 
       // Every step was attempted — one failure does not skip the next.
-      expect((container.resolve as jest.Mock).mock.calls.map(([token]) => token)).toEqual([
+      expect(
+        (container.resolve as jest.Mock).mock.calls.map(([token]) => token),
+      ).toEqual([
         RepositoryIdentityBackfillService,
         PLAN_USAGE_DISPOSER_TOKEN,
+        LANE_COMPLETION_NOTIFIER_TOKEN,
         AGENT_PROCESS_MANAGER_TOKEN,
         PTAH_CLI_REGISTRY_TOKEN,
         LANE_OUTCOME_TOKENS.DISPOSER,
@@ -287,7 +304,11 @@ describe('shutdownHostRuntime', () => {
         WORKSPACE_WATCHER_TOKEN,
       ]);
       expect(stderrSpy.mock.calls.map(([message]) => String(message))).toEqual(
-        expect.arrayContaining([expect.stringContaining('session usage drain failed: resolution failed')]),
+        expect.arrayContaining([
+          expect.stringContaining(
+            'session usage drain failed: resolution failed',
+          ),
+        ]),
       );
     });
   });
@@ -349,59 +370,99 @@ describe('shutdownHostRuntime', () => {
     const order: string[] = [];
     const container = {
       isRegistered: jest.fn(() => true),
-      resolve: jest.fn((token: symbol | typeof RepositoryIdentityBackfillService) => {
-        if (token === AGENT_PROCESS_MANAGER_TOKEN)
-          return {
-            disposeAll: async () => {
-              order.push('agents');
-            },
-          };
-        if (token === PTAH_CLI_REGISTRY_TOKEN)
-          return {
-            disposeAll: () => {
-              order.push('proxies');
-            },
-          };
-        if (token === LANE_OUTCOME_TOKENS.DISPOSER)
-          return {
-            dispose: async () => {
-              order.push('outcomes');
-            },
-          };
-        if (token === PLAN_USAGE_DISPOSER_TOKEN)
-          return {
-            dispose: async () => {
-              order.push('plan usage');
-            },
-          };
-        if (token === WORKSPACE_WATCHER_TOKEN)
-          return {
-            dispose: () => {
-              order.push('watcher');
-            },
-          };
-        throw new Error(`unexpected token: ${String(token)}`);
-      }),
+      resolve: jest.fn(
+        (token: symbol | typeof RepositoryIdentityBackfillService) => {
+          if (token === AGENT_PROCESS_MANAGER_TOKEN)
+            return {
+              disposeAll: async () => {
+                order.push('agents');
+              },
+            };
+          if (token === PTAH_CLI_REGISTRY_TOKEN)
+            return {
+              disposeAll: () => {
+                order.push('proxies');
+              },
+            };
+          if (token === LANE_OUTCOME_TOKENS.DISPOSER)
+            return {
+              dispose: async () => {
+                order.push('outcomes');
+              },
+            };
+          if (token === PLAN_USAGE_DISPOSER_TOKEN)
+            return {
+              dispose: async () => {
+                order.push('plan usage');
+              },
+            };
+          if (token === WORKSPACE_WATCHER_TOKEN)
+            return {
+              dispose: () => {
+                order.push('watcher');
+              },
+            };
+          throw new Error(`unexpected token: ${String(token)}`);
+        },
+      ),
     } as Pick<DependencyContainer, 'isRegistered' | 'resolve'>;
 
     await shutdownHostRuntime(container as DependencyContainer);
-    expect(order).toEqual(['plan usage', 'agents', 'proxies', 'outcomes', 'watcher']);
+    expect(order).toEqual([
+      'plan usage',
+      'agents',
+      'proxies',
+      'outcomes',
+      'watcher',
+    ]);
   });
 
-  it.each([true, false])('disposes the plan usage service only after use (used: %s)', async (used) => {
-    const container = rootContainer.createChildContainer();
-    const dispose = jest.fn(async () => undefined);
-    const create = jest.fn(() => ({ dispose }));
-    container.register(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE, {
-      useFactory: instanceCachingFactory(create),
-    });
-    trackPlanUsageForShutdown(container);
-    if (used) container.resolve(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE);
-
-    await shutdownPlanUsage(container);
-    expect(create).toHaveBeenCalledTimes(used ? 1 : 0);
-    expect(dispose).toHaveBeenCalledTimes(used ? 1 : 0);
+  it('saves held reports before the agents end, and goes on after 2 s when the save hangs', async () => {
+    jest.useFakeTimers();
+    try {
+      const order: string[] = [];
+      const container = {
+        isRegistered: (token: symbol) =>
+          token === LANE_COMPLETION_NOTIFIER_TOKEN ||
+          token === AGENT_PROCESS_MANAGER_TOKEN,
+        resolve: (token: symbol) =>
+          token === LANE_COMPLETION_NOTIFIER_TOKEN
+            ? {
+                dispose: () => {
+                  order.push('held reports');
+                  return new Promise<void>(() => undefined);
+                },
+              }
+            : { disposeAll: async () => void order.push('agents') },
+      } as unknown as DependencyContainer;
+      const done = shutdownHostRuntime(container);
+      await jest.advanceTimersByTimeAsync(1_999);
+      expect(order).toEqual(['held reports']);
+      await jest.advanceTimersByTimeAsync(1);
+      await done;
+      expect(order).toEqual(['held reports', 'agents']);
+    } finally {
+      jest.useRealTimers();
+    }
   });
+
+  it.each([true, false])(
+    'disposes the plan usage service only after use (used: %s)',
+    async (used) => {
+      const container = rootContainer.createChildContainer();
+      const dispose = jest.fn(async () => undefined);
+      const create = jest.fn(() => ({ dispose }));
+      container.register(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE, {
+        useFactory: instanceCachingFactory(create),
+      });
+      trackPlanUsageForShutdown(container);
+      if (used) container.resolve(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE);
+
+      await shutdownPlanUsage(container);
+      expect(create).toHaveBeenCalledTimes(used ? 1 : 0);
+      expect(dispose).toHaveBeenCalledTimes(used ? 1 : 0);
+    },
+  );
 
   it('continues after 2 s when a limit read does not stop', async () => {
     jest.useFakeTimers();
@@ -409,7 +470,8 @@ describe('shutdownHostRuntime', () => {
       const agents = jest.fn(async () => undefined);
       const container = {
         isRegistered: (token: symbol) =>
-          token === PLAN_USAGE_DISPOSER_TOKEN || token === AGENT_PROCESS_MANAGER_TOKEN,
+          token === PLAN_USAGE_DISPOSER_TOKEN ||
+          token === AGENT_PROCESS_MANAGER_TOKEN,
         resolve: (token: symbol) =>
           token === AGENT_PROCESS_MANAGER_TOKEN
             ? { disposeAll: agents }
@@ -450,7 +512,9 @@ describe('shutdownHostRuntime', () => {
 describe('repository backfill teardown (TASK_2026_2254_b94b)', () => {
   it('stops backfill in normal and repeated common shutdown', async () => {
     const backfillStop = jest.fn();
-    const { container } = makeContainer([RepositoryIdentityBackfillService], { backfillStop });
+    const { container } = makeContainer([RepositoryIdentityBackfillService], {
+      backfillStop,
+    });
     await shutdownHostRuntime(container);
     await shutdownHostRuntime(container);
     expect(backfillStop).toHaveBeenCalledTimes(2);
@@ -463,13 +527,22 @@ describe('repository backfill teardown (TASK_2026_2254_b94b)', () => {
   });
 
   it('isolates an unresolvable backfill and still stops other subsystems', async () => {
-    const { container, fakes } = makeContainer([RepositoryIdentityBackfillService, AGENT_PROCESS_MANAGER_TOKEN]);
-    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    jest.spyOn(container, 'resolve').mockImplementationOnce(() => { throw new Error('unresolvable backfill'); });
+    const { container, fakes } = makeContainer([
+      RepositoryIdentityBackfillService,
+      AGENT_PROCESS_MANAGER_TOKEN,
+    ]);
+    const stderr = jest
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    jest.spyOn(container, 'resolve').mockImplementationOnce(() => {
+      throw new Error('unresolvable backfill');
+    });
     try {
       await expect(shutdownHostRuntime(container)).resolves.toBeUndefined();
       expect(fakes.agentDisposeAll).toHaveBeenCalledTimes(1);
-      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('unresolvable backfill'));
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining('unresolvable backfill'),
+      );
     } finally {
       stderr.mockRestore();
     }

@@ -4577,6 +4577,41 @@ describe('protocol-handlers › ptah_agent_report', () => {
     expect(agentToolResult(res).text).toMatch(/Report Delivered/);
   });
 
+  it('passes final through for a child session when provided', async () => {
+    const report = jest
+      .fn()
+      .mockResolvedValue({
+        pending: true,
+        delivered: false,
+        reason: 'held-for-completion',
+      });
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'ar-session-final',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_report',
+          arguments: { message: 'all done', summary: 'done', final: true },
+        },
+        _callerSessionId: 'tab-abc',
+        _callerWorkspaceRoot: 'D:\\ws-A',
+      }),
+      buildDeps({
+        ptahAPI: buildPtahAPIStub({
+          agent: { report } as unknown as PtahAPI['agent'],
+        }),
+      }),
+    );
+
+    expect(report).toHaveBeenCalledWith({
+      childSessionId: 'tab-abc',
+      message: 'all done',
+      summary: 'done',
+      final: true,
+    });
+    expect(agentToolResult(res).text).toMatch(/Report Pending/);
+  });
+
   it('renders the router refusal for a session that is not a linked child', async () => {
     const report = jest
       .fn()

@@ -663,4 +663,24 @@ describe('SubagentMessageDispatcher — bot sessions', () => {
     });
     expect(streamInput).not.toHaveBeenCalled();
   });
+
+  it('refuses to background a task of a bot session with a coded BOT_SESSION_OWNED error', async () => {
+    const backgroundTasks = jest.fn().mockResolvedValue(true);
+    const dispatcher = buildDispatcher({
+      find: jest.fn().mockReturnValue({
+        query: { backgroundTasks },
+        tabId: 'tab-bot',
+        realSessionId: 'sess-bot',
+        config: { botId: 'bot-1' },
+      }),
+    } as unknown as SessionLifecycleManager);
+
+    const result = dispatcher.backgroundTask('sess-bot', 'toolu_fg');
+
+    await expect(result).rejects.toBeInstanceOf(RpcUserError);
+    await expect(result).rejects.toMatchObject({
+      errorCode: 'BOT_SESSION_OWNED',
+    });
+    expect(backgroundTasks).not.toHaveBeenCalled();
+  });
 });

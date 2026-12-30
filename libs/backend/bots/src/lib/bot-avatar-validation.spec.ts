@@ -177,6 +177,15 @@ describe('validateBotAvatarUpload', () => {
     }
   });
 
+  it('refuses 7,000,000 characters as too large and a near-cap bad last character as invalid', () => {
+    expectRefusal('A'.repeat(7_000_000), 'AVATAR_TOO_LARGE');
+    expectRefusal('A'.repeat(6_999_999) + '!', 'AVATAR_TOO_LARGE');
+    expectRefusal(
+      'A'.repeat(4 * Math.ceil(BOT_AVATAR_MAX_BYTES / 3) - 1) + '!',
+      'AVATAR_INVALID_BASE64',
+    );
+  });
+
   it('rejects excess decoded bytes even within the encoded length cap', () => {
     const data = Buffer.alloc(BOT_AVATAR_MAX_BYTES + 1).toString('base64');
     const decode = jest.spyOn(Buffer, 'from');

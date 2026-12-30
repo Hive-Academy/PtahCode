@@ -16,6 +16,11 @@ import type { FlatStreamEventUnion } from './execution';
 export type ChatSessionRole = 'command-center';
 
 /**
+ * Per-session delegate-first override mode for normal chats and child sessions.
+ */
+export type DelegateFirstMode = 'delegate-first' | 'hands-on';
+
+/**
  * Where a session's questions to the user are asked. `page` means the project
  * page shows them, so the host removes the `AskUserQuestion` tool for the
  * session. `cards` keeps the classic question cards for this turn even when the

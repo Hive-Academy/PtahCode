@@ -379,6 +379,7 @@ import {
   formatBrowserRecordStop,
 } from './mcp-response-formatter';
 import {
+  resolveSpawnLimitTarget,
   spawnRequestTarget,
   type AgentLimitTarget,
 } from './agent-limit.formatter';
@@ -1773,7 +1774,10 @@ async function handleIndividualTool(
                   audit,
                 } = resolution;
                 if (refusal) throw new SpawnRouteRefusal(refusal, audit);
-                target = spawnRequestTarget(spawnArgs);
+                target = await resolveSpawnLimitTarget(
+                  spawnArgs,
+                  ptahAPI.agent.resumeRecord,
+                );
                 resolvedTier = spawnArgs.modelTier;
                 spawnCli =
                   spawnArgs.cli ??
@@ -2377,7 +2381,12 @@ async function handleIndividualTool(
             ...(final !== undefined ? { final } : {}),
           };
         } else if (callerSessionId !== undefined) {
-          reportInput = { childSessionId: callerSessionId, message, summary };
+          reportInput = {
+            childSessionId: callerSessionId,
+            message,
+            summary,
+            ...(final !== undefined ? { final } : {}),
+          };
         } else {
           return await createToolSuccessResponse(
             request,

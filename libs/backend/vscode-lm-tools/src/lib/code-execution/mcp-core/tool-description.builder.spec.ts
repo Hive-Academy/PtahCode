@@ -63,7 +63,9 @@ describe('task create request identity', () => {
         requestId: {
           type: 'string',
           pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
-          description: expect.stringContaining('Reuse the same value on a retry'),
+          description: expect.stringContaining(
+            'Reuse the same value on a retry',
+          ),
         },
       },
     });
@@ -115,7 +117,9 @@ describe('agent lane descriptions', () => {
     expect(description).toContain('modelTier');
     expect(description).toContain('agent-lanes skill');
     expect(description.length).toBeLessThan(700);
-    expect(buildAgentStatusTool().description).toContain('starting/running/completed');
+    expect(buildAgentStatusTool().description).toContain(
+      'starting/running/completed',
+    );
     expect(buildAgentReadTool().description).toContain('starting or running');
   });
 });
@@ -335,16 +339,29 @@ describe('ptah_lsp_definitions description — desktop limits', () => {
  */
 describe('buildAgentMessageTool', () => {
   it('offers explicit delivery and a status receipt tool', () => {
-    expect(buildAgentMessageTool().inputSchema.properties?.['delivery']).toMatchObject({ enum: ['queue', 'now', 'steer'] });
-    expect(buildAgentMessageStatusTool().name).toBe('ptah_agent_message_status');
-    expect(buildAgentMessageStatusTool().inputSchema.required).toEqual(['agentId', 'messageId']);
+    expect(
+      buildAgentMessageTool().inputSchema.properties?.['delivery'],
+    ).toMatchObject({ enum: ['queue', 'now', 'steer'] });
+    expect(buildAgentMessageStatusTool().name).toBe(
+      'ptah_agent_message_status',
+    );
+    expect(buildAgentMessageStatusTool().inputSchema.required).toEqual([
+      'agentId',
+      'messageId',
+    ]);
   });
   it('offers an ack tool with no agentId argument', () => {
     const tool = buildAgentMessageAckTool();
     expect(tool.name).toBe('ptah_agent_message_ack');
     expect(tool.inputSchema.required).toEqual(['messageId', 'state']);
-    expect(Object.keys(tool.inputSchema.properties ?? {})).toEqual(['messageId', 'state', 'note']);
-    expect(tool.inputSchema.properties?.['state']).toMatchObject({ enum: ['read', 'acted', 'rejected'] });
+    expect(Object.keys(tool.inputSchema.properties ?? {})).toEqual([
+      'messageId',
+      'state',
+      'note',
+    ]);
+    expect(tool.inputSchema.properties?.['state']).toMatchObject({
+      enum: ['read', 'acted', 'rejected'],
+    });
     expect(buildAgentMessageStatusTool().description).toContain('ackState');
   });
   it('names the tool ptah_agent_message and requires agentId + message', () => {
@@ -483,9 +500,15 @@ describe('buildAgentReportTool', () => {
   });
 
   it('says a child session started by ptah_session_start can call it (TASK_2026_584 F3)', () => {
-    expect(buildAgentReportTool().description).toContain(
+    const description = buildAgentReportTool().description;
+    expect(description).toContain(
       'A child session started by ptah_session_start can call it too',
     );
+    expect(description).toContain('final: true');
+    expect(description).toContain('held up to 2 minutes');
+    expect(description).toContain('joined into the settle signal');
+    expect(description).toContain('without it the report goes at once');
+    expect(description).not.toContain('ignores final');
   });
 
   it('names no CLI vendor', () => {
@@ -966,16 +989,18 @@ describe('harness install tools — workspace scope is the default', () => {
     const scope = schemaProperty(tool, 'scope');
     expect(scope.enum).toEqual(['user', 'workspace']);
     expect(scope.description).toMatch(/^"workspace" \(default\)/);
-    expect(
-      (tool.inputSchema as { required: string[] }).required,
-    ).toEqual(['serverName', 'config']);
+    expect((tool.inputSchema as { required: string[] }).required).toEqual([
+      'serverName',
+      'config',
+    ]);
   });
 });
 
 describe('advertised tool schemas are RE2-portable', () => {
   // Go's regexp package rejects lookaround, atomic groups, backreferences,
   // possessive quantifiers and Unicode property=value syntax.
-  const NON_PORTABLE = /\(\?(?:[=!]|<[=!]|>)|\\(?:[1-9]|k<|[pP]\{[^}]*=)|(?:[?*+]|\{\d+(?:,\d*)?\})\+/;
+  const NON_PORTABLE =
+    /\(\?(?:[=!]|<[=!]|>)|\\(?:[1-9]|k<|[pP]\{[^}]*=)|(?:[?*+]|\{\d+(?:,\d*)?\})\+/;
 
   /** Every `pattern` string in a schema, with its JSON path. */
   function collectPatterns(
@@ -984,7 +1009,9 @@ describe('advertised tool schemas are RE2-portable', () => {
     found: Array<{ path: string; pattern: string }>,
   ): void {
     if (Array.isArray(node)) {
-      node.forEach((child, index) => collectPatterns(child, `${at}[${index}]`, found));
+      node.forEach((child, index) =>
+        collectPatterns(child, `${at}[${index}]`, found),
+      );
       return;
     }
     if (node === null || typeof node !== 'object') return;
@@ -1015,7 +1042,8 @@ describe('advertised tool schemas are RE2-portable', () => {
 
   const deps: ProtocolHandlerDependencies = {
     ptahAPI: {} as PtahAPI,
-    permissionPromptService: {} as ProtocolHandlerDependencies['permissionPromptService'],
+    permissionPromptService:
+      {} as ProtocolHandlerDependencies['permissionPromptService'],
     logger: Object.assign(Object.create(Logger.prototype) as Logger, {
       debug: jest.fn(),
       info: jest.fn(),
@@ -1056,22 +1084,37 @@ describe('advertised tool schemas are RE2-portable', () => {
   };
   const httpRequests: ReadonlyArray<[string, Partial<MCPRequest>, string]> = [
     ['HTTP Apps', appsSession, 'ptah_cron_create'],
-    ['HTTP Apps with compaction', { ...appsSession, _callerCli: 'antigravity' }, 'ptah_cron_create'],
+    [
+      'HTTP Apps with compaction',
+      { ...appsSession, _callerCli: 'antigravity' },
+      'ptah_cron_create',
+    ],
     ['provider lane', codingLane, 'ptah_inspect'],
-    ['Antigravity lane', { ...codingLane, _callerCli: 'antigravity' }, 'ptah_inspect'],
+    [
+      'Antigravity lane',
+      { ...codingLane, _callerCli: 'antigravity' },
+      'ptah_inspect',
+    ],
     ['report-only lane', reportLane, 'ptah_agent_report'],
-    ['Antigravity report-only lane', { ...reportLane, _callerCli: 'antigravity' }, 'ptah_agent_report'],
+    [
+      'Antigravity report-only lane',
+      { ...reportLane, _callerCli: 'antigravity' },
+      'ptah_agent_report',
+    ],
   ];
 
-  it.each(httpRequests)('%s advertises RE2-portable patterns', async (_label, caller, expectedTool) => {
-    const response = await handleMCPRequest(
-      { jsonrpc: '2.0', id: 1, method: 'tools/list', ...caller },
-      deps,
-    );
-    const { tools } = response.result as { tools: MCPToolDefinition[] };
-    expect(tools.map(({ name }) => name)).toContain(expectedTool);
-    expect(nonPortablePatterns(tools)).toEqual([]);
-  });
+  it.each(httpRequests)(
+    '%s advertises RE2-portable patterns',
+    async (_label, caller, expectedTool) => {
+      const response = await handleMCPRequest(
+        { jsonrpc: '2.0', id: 1, method: 'tools/list', ...caller },
+        deps,
+      );
+      const { tools } = response.result as { tools: MCPToolDefinition[] };
+      expect(tools.map(({ name }) => name)).toContain(expectedTool);
+      expect(nonPortablePatterns(tools)).toEqual([]);
+    },
+  );
 
   it('the stdio tools/list catalog advertises RE2-portable patterns', () => {
     const tools = buildMcpMvpTools();
@@ -1087,7 +1130,10 @@ describe('advertised tool schemas are RE2-portable', () => {
         inputSchema: {
           type: 'object',
           properties: {
-            list: { type: 'array', items: { anyOf: [{ type: 'string', pattern: '^(?!x)a$' }] } },
+            list: {
+              type: 'array',
+              items: { anyOf: [{ type: 'string', pattern: '^(?!x)a$' }] },
+            },
             word: { type: 'string', pattern: '^\\p{L}+$' },
             repeated: { type: 'string', pattern: '^(a)\\1$' },
             possessive: { type: 'string', pattern: 'a{1,3}+' },
@@ -1111,13 +1157,18 @@ describe('advertised tool schemas are RE2-portable', () => {
       const found: Array<{ path: string; pattern: string }> = [];
       collectPatterns(buildInspectTool().inputSchema, 'inputSchema', found);
       const base = found.find((entry) => entry.path.endsWith('.base.pattern'));
-      if (base === undefined) throw new Error('ptah_inspect advertises no base pattern');
+      if (base === undefined)
+        throw new Error('ptah_inspect advertises no base pattern');
       return new RegExp(base.pattern);
     }
 
     it('advertises the shared pattern source', () => {
-      expect(advertisedBasePattern().source).toBe(new RegExp(INSPECT_GIT_BASE_PATTERN_SOURCE).source);
-      expect(INSPECT_GIT_BASE_PATTERN_SOURCE).toBe('^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$');
+      expect(advertisedBasePattern().source).toBe(
+        new RegExp(INSPECT_GIT_BASE_PATTERN_SOURCE).source,
+      );
+      expect(INSPECT_GIT_BASE_PATTERN_SOURCE).toBe(
+        '^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$',
+      );
     });
 
     it.each([
@@ -1146,12 +1197,15 @@ it('advertises identical pinReason and routingContext guidance on HTTP and stdio
     buildAgentSpawnTool({ transport }).inputSchema.properties?.[field];
   expect(property('http', 'pinReason')).toEqual({
     type: 'string',
-    description: 'Under enforce, give a reason (1–500 chars) for a pin or override. Only the user can name a lane in their latest message. Matching route or resume needs no reason.',
+    description:
+      'Under enforce, give a reason (1–500 chars) for a pin or override. Only the user can name a lane in their latest message. Matching route or resume needs no reason.',
   });
   expect(property('stdio', 'pinReason')).toEqual(property('http', 'pinReason'));
   expect(property('http', 'routingContext')).toMatchObject({
     type: 'object',
     additionalProperties: false,
   });
-  expect(property('stdio', 'routingContext')).toEqual(property('http', 'routingContext'));
+  expect(property('stdio', 'routingContext')).toEqual(
+    property('http', 'routingContext'),
+  );
 });

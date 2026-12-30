@@ -9,9 +9,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 import cache from './jest-cache.cjs';
 
-const { cacheRoot, prepareCache, pruneCache, claimScan } = cache;
+const { cacheRoot, prepareCache, pruneCache, claimScan, recordedSize } = cache;
 const week = 7 * 86_400_000;
 const hour = 3_600_000;
+const delay = 15 * 60_000;
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-jest-test-'));
@@ -92,9 +93,10 @@ test('rolls over only above the size or age limit', (t) => {
   const born = created(second);
   pruneCache(root, born - week, 5);
   assert.equal(prepareCache(root), second);
+  assert.ok(fs.existsSync(first));
   pruneCache(root, born + week + 1, 5);
   assert.equal(prepareCache(root), path.join(root, 'gen-3'));
-  assert.ok(fs.existsSync(first) && fs.existsSync(second));
+  assert.ok(!fs.existsSync(first) && fs.existsSync(second));
 });
 
 test('retires each generation by its direct successor during sustained rotation', (t) => {
@@ -113,7 +115,6 @@ test('retires each generation by its direct successor during sustained rotation'
   pruneCache(root, now);
   assert.deepEqual(fs.readdirSync(root).sort(), [
     '.ptah-jest-cache',
-    'gen-3',
     'gen-4',
     'gen-5',
   ]);
@@ -128,7 +129,7 @@ test('a missing successor stamp starts its grace period at discovery', (t) => {
   fs.utimesSync(successor, 1, 1);
   pruneCache(root);
   assert.ok(fs.existsSync(first));
-  pruneCache(root, created(successor) + 3 * hour + 1);
+  pruneCache(root, created(successor) + delay + 1);
   assert.ok(!fs.existsSync(first));
 });
 
@@ -156,7 +157,7 @@ test('measures allocated blocks, including sparse files, and falls back to logic
     assert.equal(prepareCache(root), roll ? path.join(root, 'gen-2') : first);
   }
 });
-test('keeps the two newest generations and delays deletion through a symlinked parent', (t) => {
+test('keeps the newest generation and foreign entries, through a symlinked parent', (t) => {
   const base = fixture(t);
   const root = path.join(base, 'cache');
   const first = prepareCache(root);
@@ -179,16 +180,17 @@ test('keeps the two newest generations and delays deletion through a symlinked p
   fs.symlinkSync(base, path.join(first, 'outside'), 'junction');
   fs.symlinkSync(base, path.join(newest, 'outside'), 'junction');
   fs.writeFileSync(path.join(base, 'sentinel'), 'outside');
-  pruneCache(root, start + 3 * hour - 1, 0);
+  pruneCache(root, start + delay - 1, 0);
   assert.ok(fs.existsSync(first));
-  pruneCache(path.join(parent, 'cache'), start + 3 * hour + 1, 0);
+  // gen-10 is stamped on discovery, a moment after `start`. The margin covers
+  // the difference between the file system clock and Date.now().
+  pruneCache(path.join(parent, 'cache'), Date.now() + delay + 1000, 0);
   assert.deepEqual(fs.readdirSync(root).sort(), [
     '.ptah-jest-cache',
     'gen-10',
     'gen-2.tmp',
     'gen-4',
     'gen-5',
-    'gen-7',
     'xgen-3',
   ]);
   assert.equal(fs.readFileSync(path.join(base, 'sentinel'), 'utf8'), 'outside');
@@ -216,7 +218,6 @@ test('a busy generation and a vanished size entry do not stop maintenance', (t) 
   assert.deepEqual(fs.readdirSync(root).sort(), [
     '.ptah-jest-cache',
     'gen-2',
-    'gen-3',
     'gen-4',
     'gen-5',
   ]);
@@ -303,6 +304,192 @@ test('concurrent processes claim once and roll the same full generation to gen-2
   for (const [code] of await exits) assert.equal(code, 0);
 });
 
+// A root with gen-1 and gen-2, where `born` is the creation time of gen-2.
+function pair(t) {
+  const root = fixture(t);
+  const first = prepareCache(root);
+  const second = path.join(root, 'gen-2');
+  fs.mkdirSync(second);
+  const stamp = path.join(second, '.ptah-created');
+  fs.writeFileSync(stamp, '');
+  // A whole-second stamp keeps the 15 minute boundary exact.
+  const seconds = Math.floor(Date.now() / 1000);
+  fs.utimesSync(stamp, seconds, seconds);
+  return { root, first, second, born: created(second) };
+}
+
+function deadPid() {
+  return childProcess.spawnSync(process.execPath, ['-e', '']).pid;
+}
+
+test('removes an unpinned second-newest 15 minutes after its successor, not before', (t) => {
+  const { root, first, second, born } = pair(t);
+  pruneCache(root, born + delay - 1);
+  assert.ok(fs.existsSync(first));
+  pruneCache(root, born + delay);
+  assert.ok(!fs.existsSync(first));
+  assert.ok(fs.existsSync(second));
+});
+
+test('never removes the newest generation', (t) => {
+  const { root, second, born } = pair(t);
+  pruneCache(root, born + 52 * week, Number.MAX_SAFE_INTEGER);
+  assert.ok(fs.existsSync(second));
+  const only = fixture(t);
+  const first = prepareCache(only);
+  pruneCache(only, Date.now() + 52 * week);
+  assert.ok(fs.existsSync(first));
+});
+
+test('never removes foreign folders or follows a symlink in the root', (t) => {
+  const outside = fixture(t);
+  fs.writeFileSync(path.join(outside, 'sentinel'), 'outside');
+  const { root, first, born } = pair(t);
+  for (const name of ['gen-0x1', 'gen-', 'Gen-0', 'other'])
+    fs.mkdirSync(path.join(root, name));
+  fs.writeFileSync(path.join(root, 'gen-0'), 'file');
+  fs.symlinkSync(outside, path.join(root, 'gen-00'), 'junction');
+  fs.symlinkSync(outside, path.join(root, 'link'), 'junction');
+  pruneCache(root, born + week);
+  assert.ok(!fs.existsSync(first));
+  for (const name of ['gen-0x1', 'gen-', 'Gen-0', 'other', 'gen-0', 'link'])
+    assert.ok(fs.existsSync(path.join(root, name)), name);
+  assert.ok(fs.lstatSync(path.join(root, 'gen-00')).isSymbolicLink());
+  assert.equal(
+    fs.readFileSync(path.join(outside, 'sentinel'), 'utf8'),
+    'outside',
+  );
+});
+
+test('keeps a generation whose real path is not inside the root', (t) => {
+  const { root, first, born } = pair(t);
+  const real = fs.realpathSync.native;
+  t.mock.method(fs.realpathSync, 'native', (entry) =>
+    entry === first ? path.join(os.tmpdir(), 'elsewhere') : real(entry),
+  );
+  pruneCache(root, born + delay);
+  assert.ok(fs.existsSync(first));
+});
+
+test('a pin of a dead process does not protect', (t) => {
+  const { root, first, born } = pair(t);
+  fs.mkdirSync(path.join(first, `.ptah-active-${deadPid()}`));
+  pruneCache(root, born + delay);
+  assert.ok(!fs.existsSync(first));
+});
+
+test('an undecidable pin keeps the generation', (t) => {
+  for (const [name, make] of [
+    ['.ptah-active-', fs.mkdirSync],
+    ['.ptah-active-abc', fs.mkdirSync],
+    ['.ptah-active-0', fs.mkdirSync],
+    [`.ptah-active-${deadPid()}`, (pin) => fs.writeFileSync(pin, '')],
+  ]) {
+    const { root, first, born } = pair(t);
+    make(path.join(first, name));
+    pruneCache(root, born + delay);
+    assert.ok(fs.existsSync(first), name);
+  }
+});
+
+test('a pid check or pin stat error keeps the generation', (t) => {
+  const { root, first, born } = pair(t);
+  const pin = path.join(first, `.ptah-active-${deadPid()}`);
+  fs.mkdirSync(pin);
+  const kill = t.mock.method(process, 'kill', () => {
+    throw Object.assign(new Error('denied'), { code: 'EPERM' });
+  });
+  pruneCache(root, born + delay);
+  assert.ok(fs.existsSync(first));
+  kill.mock.restore();
+  const stat = fs.lstatSync;
+  const lstat = t.mock.method(fs, 'lstatSync', (entry, options) => {
+    if (entry === pin) throw new Error('unreadable');
+    return stat(entry, options);
+  });
+  pruneCache(root, born + delay);
+  assert.ok(fs.existsSync(first));
+  lstat.mock.restore();
+  pruneCache(root, born + delay);
+  assert.ok(!fs.existsSync(first));
+});
+
+test('a stat error on the successor keeps the generation', (t) => {
+  const { root, first, second, born } = pair(t);
+  const stat = fs.lstatSync;
+  const lstat = t.mock.method(fs, 'lstatSync', (entry, options) => {
+    if (entry === second) throw new Error('unreadable');
+    return stat(entry, options);
+  });
+  pruneCache(root, born + delay);
+  lstat.mock.restore();
+  assert.ok(fs.existsSync(first));
+});
+
+test('a run moves to a generation that appears while it pins', (t) => {
+  const root = fixture(t);
+  const first = prepareCache(root);
+  const second = path.join(root, 'gen-2');
+  const pin = `.ptah-active-${process.pid}`;
+  const mkdir = fs.mkdirSync;
+  const mock = t.mock.method(fs, 'mkdirSync', (entry, options) => {
+    const result = mkdir(entry, options);
+    if (entry === path.join(first, pin)) mkdir(second);
+    return result;
+  });
+  const picked = prepareCache(root, { jestRun: true });
+  mock.mock.restore();
+  assert.equal(picked, second);
+  assert.ok(fs.existsSync(path.join(second, pin)));
+  // The first pin stays until the process exits.
+  assert.ok(fs.existsSync(path.join(first, pin)));
+});
+
+test('a run picks again when its generation vanishes before the pin', (t) => {
+  for (const [vanishes, expected] of [
+    [1, true],
+    [2, true],
+    [3, false],
+  ]) {
+    const root = fixture(t);
+    prepareCache(root);
+    let left = vanishes;
+    const mkdir = fs.mkdirSync;
+    const mock = t.mock.method(fs, 'mkdirSync', (entry, options) => {
+      if (path.basename(entry) === `.ptah-active-${process.pid}` && left) {
+        left--;
+        fs.rmSync(path.dirname(entry), { recursive: true });
+      }
+      return mkdir(entry, options);
+    });
+    const errors = t.mock.method(console, 'error', () => undefined);
+    const picked = prepareCache(root, { jestRun: true });
+    mock.mock.restore();
+    errors.mock.restore();
+    assert.equal(left, 0);
+    assert.equal(picked, expected ? path.join(root, 'gen-1') : undefined);
+  }
+});
+
+test('records the size of a measured generation without following a symlink', (t) => {
+  const outside = fixture(t);
+  const target = path.join(outside, 'sentinel');
+  fs.writeFileSync(target, 'outside');
+  const root = fixture(t);
+  const first = prepareCache(root);
+  assert.deepEqual(recordedSize(root), { bytes: undefined, unmeasured: 1 });
+  fs.symlinkSync(target, path.join(first, '.ptah-size'));
+  const data = path.join(first, 'data');
+  fs.writeFileSync(data, randomBytes(16384));
+  const stat = fs.statSync(data);
+  const bytes = stat.blocks >= 0 ? stat.blocks * 512 : stat.size;
+  for (let scan = 0; scan < 2; scan++) {
+    pruneCache(root, Date.now(), Number.MAX_SAFE_INTEGER);
+    assert.deepEqual(recordedSize(root), { bytes, unmeasured: 0 });
+  }
+  assert.equal(fs.readFileSync(target, 'utf8'), 'outside');
+});
+
 test('a live Jest coordinator pins its generation past the grace period', async (t) => {
   const root = fixture(t);
   const first = prepareCache(root);
@@ -320,7 +507,6 @@ test('a live Jest coordinator pins its generation past the grace period', async 
   child.send('go');
   await pinned;
   fs.mkdirSync(path.join(root, 'gen-2'));
-  fs.mkdirSync(path.join(root, 'gen-3'));
   const now = Date.now() + 4 * hour;
   pruneCache(root, now);
   assert.ok(fs.existsSync(first));
