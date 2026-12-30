@@ -368,10 +368,16 @@ export class GitCommitRunner {
     output: string,
   ): Promise<GitCommitResult> {
     const { exitCode, stdout, stderr } = run;
-    // Git itself never writes this much, so a hook did, also when it is gone
-    // by now. The streams of `run` have no mark of the cut, `output` has one.
-    const cut = output.startsWith(HOOK_OUTPUT_TRUNCATED_NOTE);
-    if (!cut && !(await this.hasCommitHook(workspacePath))) {
+    if (!(await this.hasCommitHook(workspacePath))) {
+      // Only hookOutput carries the marker that withholds a cut tail on devices.
+      if (output.startsWith(HOOK_OUTPUT_TRUNCATED_NOTE))
+        return {
+          success: false,
+          code: 'GIT_ERROR',
+          exitCode,
+          hookOutput: output,
+          error: 'Git refused the commit. Check the output on the host.',
+        };
       return {
         success: false,
         code: 'GIT_ERROR',

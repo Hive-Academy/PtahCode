@@ -43,6 +43,7 @@ import {
   isCanonicalRepoRelativePath,
   isRemoteCaller,
   isRemoteRestrictedPath,
+  containsOpenFolder,
   isRemoteRestrictedRoot,
   checkRemoteReadable,
   checkRemoteRoot,
@@ -50,6 +51,7 @@ import {
   resolveRemoteRegisteredRoots,
   REMOTE_FILE_REFUSAL_MESSAGE,
   REMOTE_FOLDER_REFUSAL_MESSAGE,
+  REMOTE_OPEN_WORKTREE_REFUSAL_MESSAGE,
 } from '../remote-access/remote-file-access-policy';
 import {
   GitFileRefusedError,
@@ -539,6 +541,15 @@ export class GitRpcHandlers {
         ))
       ) {
         return { success: false, error: REMOTE_FOLDER_REFUSAL_MESSAGE };
+      }
+      if (
+        remote &&
+        (await containsOpenFolder(
+          targetPath,
+          this.workspace.getWorkspaceFolders(),
+        ))
+      ) {
+        return { success: false, error: REMOTE_OPEN_WORKTREE_REFUSAL_MESSAGE };
       }
 
       this.logger.info('[GitRpc] Removing worktree', {

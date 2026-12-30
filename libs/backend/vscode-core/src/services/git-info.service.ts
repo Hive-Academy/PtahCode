@@ -1466,6 +1466,13 @@ export class GitInfoService {
       ) {
         checked.add(file.path);
         checked.add(file.origPath);
+        // Only a rename is one change of two paths. With
+        // `status.renames=copies` a copy also names its source, whose own
+        // staged change the caller did not select.
+        if (side === 'index' && file.staged && file.status === 'R') {
+          selected.add(file.path);
+          selected.add(file.origPath);
+        }
       }
     }
     await this.assertRequestedPathsKnown(
@@ -3041,7 +3048,10 @@ export class GitInfoService {
         },
         fileSystem,
         diffOptions,
-      );
+      ).catch(() => {
+        this.logger.warn('[GitInfoService] Could not refresh diff after apply');
+        return undefined;
+      });
 
       // [R-1] Enough to reconstruct exactly what was applied, to which
       // snapshot, and what git said about it.
@@ -3054,7 +3064,7 @@ export class GitInfoService {
         hunkIndices: selection,
         hunkCount: before.hunks.length,
         snapshotToken: request.snapshotToken,
-        nextSnapshotToken: after.snapshotToken,
+        nextSnapshotToken: after?.snapshotToken,
         patchSha256: createHash('sha256').update(patch, 'utf8').digest('hex'),
         patchByteLength: Buffer.byteLength(patch, 'utf8'),
         exitCode: applied.exitCode,
@@ -3062,6 +3072,11 @@ export class GitInfoService {
         stderr: applied.stderr,
       });
 
+      if (!after)
+        return {
+          success: true,
+          message: 'Changes applied. Refresh the diff before continuing.',
+        };
       return { success: true, snapshotToken: after.snapshotToken };
     } catch (error: unknown) {
       if (error instanceof IndexLockedError) {

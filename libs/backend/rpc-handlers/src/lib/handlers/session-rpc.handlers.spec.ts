@@ -111,12 +111,8 @@ beforeEach(() => {
   mockRename.mockReset().mockResolvedValue(undefined);
 });
 
-import type {
-  Logger,
-  RpcHandler,
-  SentryService,
-} from '@ptah-extension/vscode-core';
-import { RpcUserError } from '@ptah-extension/vscode-core';
+import type { Logger, SentryService } from '@ptah-extension/vscode-core';
+import { RpcHandler, RpcUserError } from '@ptah-extension/vscode-core';
 import {
   createMockRpcHandler,
   createMockSentryService,
@@ -541,6 +537,26 @@ async function call<TResult>(
     throw new Error(`RPC ${method} failed: ${response.error}`);
   }
   return response.data as TResult;
+}
+
+function dispatchRemoteRewind(h: Harness, params: Record<string, unknown>) {
+  const method = 'session:rewindFiles';
+  const rewind = h.rpcHandler.__handlers().get(method);
+  if (!rewind) throw new Error('Missing rewind handler');
+  const rpc = new RpcHandler(
+    h.logger as unknown as Logger,
+    undefined,
+    undefined,
+  );
+  rpc.registerMethod(method, rewind);
+  return runWithRpcSource(
+    { kind: 'remote', deviceId: 'device', clientId: 'client' },
+    () =>
+      rpc.handleMessage(
+        { method, params, correlationId: 'remote-rewind' },
+        { diagnostics: 'redacted' },
+      ),
+  );
 }
 
 async function callRaw(
@@ -4429,14 +4445,10 @@ describe('SessionRpcHandlers', () => {
         canRewind: false,
         error: 'Changed file .env',
       });
-      const result = await runWithRpcSource(
-        { kind: 'remote', deviceId: 'device', clientId: 'client' },
-        () =>
-          callRaw(h, 'session:rewindFiles', {
-            sessionId,
-            userMessageId,
-          }),
-      );
+      const result = await dispatchRemoteRewind(h, {
+        sessionId,
+        userMessageId,
+      });
       expect(result.errorCode).toBe('PROVIDER_SESSION_RUNTIME_FAILED');
       expect(result.error).toBe('Files changed since the agent edited them.');
     });
@@ -4911,9 +4923,16 @@ describe('SessionRpcHandlers', () => {
         h.sdkAdapter.rewindFiles.mockRejectedValue(
           new Error('session-not-active: cannot read .env'),
         );
-        await expect(invoke(h)).rejects.toThrow(
-          'session-not-active: This rewind is not possible.',
-        );
+        const result = await dispatchRemoteRewind(h, {
+          sessionId: VALID_SESSION_ID,
+          userMessageId: VALID_USER_MESSAGE_ID,
+          dryRun: false,
+        });
+        expect(result).toMatchObject({
+          success: false,
+          error:
+            'session-not-active: This rewind is not possible. Check the host for details.',
+        });
       });
       it.each(['notice', 'exception'])(
         'hides protected names from a failed provider %s',

@@ -216,6 +216,7 @@ function makeHarness(
     forcedCard?: boolean;
     startGuard?: () => string | null;
     isElectron?: boolean;
+    isRemoteClient?: boolean;
     /** Provide `SESSION_READ_ONLY` (a watch-only host such as the Command Center rail). */
     readOnly?: boolean;
     /** Initial `SESSION_FOCUSED` signal value (a session embed's pane focus). */
@@ -420,6 +421,7 @@ function makeHarness(
 
   const vscodeStub = {
     isElectron,
+    isRemoteClient: opts.isRemoteClient ?? false,
     config: jest.fn(() => ({
       workspaceRoot: '/test/workspace',
     })),
@@ -2213,6 +2215,48 @@ describe('ChatViewComponent — attemptRewindV2 (fork-and-switch)', () => {
       expect.stringContaining('file rollback skipped'),
       'tab-abc',
     );
+  });
+
+  it.each(['execution', 'redacted'])(
+    'stops a paired rewind on a %s failure before forking or deleting',
+    async (failure) => {
+      const h = makeHarness({ isRemoteClient: true });
+      h.rewindFilesMock.mockResolvedValueOnce(
+        rpcOk({ canRewind: true, filesChanged: ['a.ts'] }),
+      );
+      h.rewindFilesMock.mockResolvedValueOnce(
+        failure === 'redacted'
+          ? rpcFail('Remote RPC refused')
+          : rpcOk({ canRewind: false, error: 'This rewind is not possible.' }),
+      );
+      h.confirmWithCheckboxesMock.mockResolvedValueOnce({
+        confirmed: true,
+        checkboxes: { deleteOriginal: true },
+      });
+      h.forkSessionMock.mockResolvedValueOnce(rpcFail('Unexpected fork'));
+      await h.component.onRewindRequested('msg-remote-fail');
+      expect(h.forkSessionMock).not.toHaveBeenCalled();
+      expect(h.deleteSessionMock).not.toHaveBeenCalled();
+      expect(h.showErrorMock).toHaveBeenCalled();
+    },
+  );
+
+  it('lets a paired device rewind only the conversation after the confirmation', async () => {
+    const h = makeHarness({ isRemoteClient: true });
+    h.rewindFilesMock.mockResolvedValueOnce(
+      rpcOk({ canRewind: false, error: 'This rewind is not possible.' }),
+    );
+    h.confirmWithCheckboxesMock.mockResolvedValueOnce({
+      confirmed: true,
+      checkboxes: { deleteOriginal: false },
+    });
+    h.forkSessionMock.mockResolvedValueOnce(rpcFail('Fork failed'));
+    await h.component.onRewindRequested('msg-remote-conversation');
+    expect(h.confirmWithCheckboxesMock.mock.calls[0][0].message).toContain(
+      'No file changes can be reverted',
+    );
+    expect(h.rewindFilesMock).toHaveBeenCalledTimes(1);
+    expect(h.forkSessionMock).toHaveBeenCalledTimes(1);
   });
 
   it('EH-002 — rewindFiles commit returns session-not-active: → hard error (no fork, no rollback-suffix demotion)', async () => {

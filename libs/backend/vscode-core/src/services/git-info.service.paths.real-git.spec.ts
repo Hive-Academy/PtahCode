@@ -310,6 +310,35 @@ describe('GitInfoService paths (real git)', () => {
     );
   });
 
+  it('unstages both sides when only the rename destination is selected', async () => {
+    const repo = repoWithModified('old.txt');
+    git(repo, 'mv', 'old.txt', 'new.txt');
+    const result = await service.unstageFiles(repo, ['new.txt'], denyProtected);
+    expect(result.success).toBe(true);
+    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('');
+  });
+
+  it.each([
+    ['source.txt', 'copy.txt'],
+    ['copy.txt', 'source.txt'],
+  ])('unstages only %s of a staged copy', async (selected, kept) => {
+    const repo = makeRepo();
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
+    fs.writeFileSync(path.join(repo, 'source.txt'), lines);
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'init');
+    git(repo, 'config', 'status.renames', 'copies');
+    fs.writeFileSync(path.join(repo, 'copy.txt'), lines);
+    fs.writeFileSync(path.join(repo, 'source.txt'), `${lines}\nmore`);
+    git(repo, 'add', '.');
+    expect(git(repo, 'status', '--porcelain')).toContain(
+      'C  source.txt -> copy.txt',
+    );
+    const result = await service.unstageFiles(repo, [selected], denyProtected);
+    expect(result.success).toBe(true);
+    expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe(kept);
+  });
+
   it('stages and unstages both sides of an edited staged rename', async () => {
     const repo = repoWithModified('old.txt');
     git(repo, 'commit', '-qam', 'settled');
@@ -399,6 +428,42 @@ describe('GitInfoService paths (real git)', () => {
       expect(git(repo, 'diff', '--name-only')).toBe('');
     },
   );
+
+  it('reports the staged hunk even when the final read fails', async () => {
+    const name = 'file.txt';
+    const repo = repoWithModified(name);
+    const options = {
+      literalPathspecs: true,
+      acceptPath: () => true,
+      readWorktreeFile: async (file: string) => {
+        if (git(repo, 'diff', '--cached', '--name-only').trim() === name)
+          throw new Error('Cannot read file.txt');
+        return fsp.readFile(file);
+      },
+    };
+    const request = { path: name, comparison: 'worktree' } as const;
+    const preview = await service.diffFile(repo, request, fileReader, options);
+    const result = await service.applyHunks(
+      repo,
+      {
+        ...request,
+        operation: 'stage',
+        hunkIndices: [0],
+        snapshotToken: preview.snapshotToken ?? '',
+      },
+      {
+        ...fileReader,
+        writeFileBytes: (file, bytes) => fsp.writeFile(file, bytes),
+      },
+      denyProtected,
+      options,
+    );
+    expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe(name);
+    expect(result).toEqual({
+      success: true,
+      message: 'Changes applied. Refresh the diff before continuing.',
+    });
+  });
 
   it('refuses a hunk when the name only matches another file as a pattern', async () => {
     const repo = repoWithModified('pagei.txt');

@@ -43,7 +43,10 @@ import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { tmpdir } from 'node:os';
 import { runWithRpcSource } from '../remote-access/rpc-caller-context';
-import { REMOTE_FILE_REFUSAL_MESSAGE } from '../remote-access/remote-file-access-policy';
+import {
+  REMOTE_FILE_REFUSAL_MESSAGE,
+  REMOTE_OPEN_WORKTREE_REFUSAL_MESSAGE,
+} from '../remote-access/remote-file-access-policy';
 
 import type {
   Logger,
@@ -3071,6 +3074,107 @@ describe('remote git file reads', () => {
 });
 
 describe('remote worktree removal policy', () => {
+  it.each([
+    ['the worktree itself', 'tree', 'tree', undefined],
+    ['the worktree itself, with an operation', 'tree', 'tree', 'remove-op'],
+    ['a folder below the worktree', 'tree/packages/app', 'tree', undefined],
+    ['the worktree, named through a link', 'tree', 'link', undefined],
+    ['a missing folder below the worktree', 'tree/gone/app', 'tree', undefined],
+  ])(
+    'refuses a device while the desktop has %s open',
+    async (_name, openFolder, requested, operationId) => {
+      const base = await fs.realpath(
+        await fs.mkdtemp(path.join(tmpdir(), 'git-remove-open-')),
+      );
+      try {
+        const root = path.join(base, 'project');
+        const open = path.join(base, ...openFolder.split('/'));
+        await fs.mkdir(root);
+        await fs.mkdir(open, { recursive: true });
+        await fs.rm(path.join(base, 'tree', 'gone'), {
+          recursive: true,
+          force: true,
+        });
+        await fs.mkdir(path.join(base, 'tree-2'));
+        await fs.symlink(
+          path.join(base, 'tree'),
+          path.join(base, 'link'),
+          'junction',
+        );
+        const suite = buildSuite(root);
+        suite.workspace.getWorkspaceFolders.mockReturnValue([root, open]);
+        suite.handlers.register();
+        const remove = (source: 'remote' | 'desktop', name: string) =>
+          runWithRpcSource(
+            source === 'remote'
+              ? { kind: 'remote', deviceId: 'device', clientId: 'client' }
+              : { kind: 'desktop' },
+            () =>
+              getHandler(
+                suite.rpc,
+                'git:removeWorktree',
+              )({
+                workspaceRoot: root,
+                path: path.join(base, name),
+                force: true,
+                operationId,
+              }),
+          );
+
+        expect(await remove('remote', requested)).toEqual({
+          success: false,
+          error: REMOTE_OPEN_WORKTREE_REFUSAL_MESSAGE,
+        });
+        expect(suite.gitInfo.removeWorktree).not.toHaveBeenCalled();
+
+        // A worktree that is not open, and the desktop itself, stay allowed.
+        expect(await remove('remote', 'tree-2')).toMatchObject({
+          success: true,
+        });
+        expect(await remove('desktop', requested)).toMatchObject({
+          success: true,
+        });
+        expect(suite.gitInfo.removeWorktree).toHaveBeenCalledTimes(2);
+      } finally {
+        await fs.rm(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('judges an open folder that cannot be resolved by its name', async () => {
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(tmpdir(), 'git-remove-dangling-')),
+    );
+    try {
+      const root = path.join(base, 'project');
+      const dangling = path.join(base, 'tree', 'dangling');
+      for (const name of ['project', 'tree', 'tree-2'])
+        await fs.mkdir(path.join(base, name));
+      await fs.symlink(path.join(base, 'gone'), dangling, 'junction');
+      const suite = buildSuite(root);
+      suite.workspace.getWorkspaceFolders.mockReturnValue([root, dangling]);
+      suite.handlers.register();
+      const remove = (name: string) =>
+        runWithRpcSource(
+          { kind: 'remote', deviceId: 'device', clientId: 'client' },
+          () =>
+            getHandler(
+              suite.rpc,
+              'git:removeWorktree',
+            )({ workspaceRoot: root, path: path.join(base, name) }),
+        );
+
+      expect(await remove('tree')).toEqual({
+        success: false,
+        error: REMOTE_OPEN_WORKTREE_REFUSAL_MESSAGE,
+      });
+      expect(suite.gitInfo.removeWorktree).not.toHaveBeenCalled();
+      expect(await remove('tree-2')).toMatchObject({ success: true });
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
   it.each([undefined, 'remove-op'])(
     'refuses a restricted worktree before either route (%s)',
     async (operationId) => {

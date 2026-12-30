@@ -83,6 +83,7 @@ export {
   RpcUserError,
   ALLOWED_METHOD_PREFIXES,
 } from './messaging';
+export { RemoteRewindRefusal } from './messaging/rpc-handler';
 export type { RpcMessage, RpcResponse, RpcMethodHandler } from './messaging';
 export {
   verifyRpcRegistration,
