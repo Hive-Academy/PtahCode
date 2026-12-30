@@ -1632,14 +1632,14 @@ export class MessageSenderService {
     if (this.isHeld({ tabId, ownerToken: options?.ownerToken })) {
       return new RpcResult<ChatContinueResult>(
         false,
-        undefined,
+        { success: false, sessionId, attachmentsNeverAdmitted: true },
         'Message held by Command Center',
       );
     }
     if (this.isMovingToNewChat(tabId)) {
       return new RpcResult<ChatContinueResult>(
         false,
-        undefined,
+        { success: false, sessionId, attachmentsNeverAdmitted: true },
         CARRY_OVER_BUSY_TEXT,
       );
     }
@@ -1648,7 +1648,7 @@ export class MessageSenderService {
     if (issue && tab?.claudeSessionId === sessionId) {
       return new RpcResult<ChatContinueResult>(
         false,
-        undefined,
+        { success: false, sessionId, attachmentsNeverAdmitted: true },
         issue,
         SESSION_FOLDER_UNAVAILABLE_CODE,
       );

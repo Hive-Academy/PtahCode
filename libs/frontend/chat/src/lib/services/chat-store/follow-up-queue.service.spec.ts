@@ -2315,6 +2315,92 @@ describe('FollowUpQueueService', () => {
       ]);
     });
 
+    it.each(['failure', 'stop', 'error'] as const)(
+      'keeps upload references after explicit non-admission during %s restoration',
+      async (restoration) => {
+        const reply = deferred<unknown>();
+        submit.mockReturnValueOnce(reply.promise);
+        const ref = service.enqueue('tab-1', 'never admitted', {
+          files: ['ptah-upload:file-upload'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        if (!ref) throw new Error('Expected queued follow-up');
+        expect(store.get(ref.clientMessageId)?.phase).toBe('submitting');
+        if (restoration !== 'failure') {
+          service.draftHeld('tab-1', {
+            cancelled: restoration === 'stop',
+            error: restoration === 'error' ? 'Session changed' : undefined,
+          });
+        }
+        reply.resolve({
+          success: true,
+          data: {
+            success: false,
+            errorCode: 'SESSION_CHANGED',
+            attachmentsNeverAdmitted: true,
+          },
+        });
+        await flush();
+        expect(store.get(ref.clientMessageId)).toBeNull();
+        expect(restore.pendingFor('tab-1')).toBe('never admitted');
+        expect(restore.pendingAttachmentsFor('tab-1')?.files).toEqual([
+          expect.objectContaining({
+            path: 'ptah-upload:file-upload',
+            name: 'Attached file',
+          }),
+        ]);
+        expect(restore.pendingAttachmentsFor('tab-1')?.images).toEqual([
+          expect.objectContaining({ uploadId: 'image-upload' }),
+        ]);
+        expect(showInfo).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['held', 'later non-admission'] as const)(
+      'drops upload references after an unproven busy refusal and %s',
+      async (restoration) => {
+        jest.useFakeTimers();
+        submit.mockResolvedValueOnce({
+          success: true,
+          data: {
+            success: false,
+            errorCode: 'CODEX_BUSY',
+          },
+        });
+        const ref = service.enqueue('tab-1', 'busy retry', {
+          files: ['ptah-upload:file-upload'],
+          images: [
+            { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+          ],
+        });
+        if (!ref) throw new Error('Expected queued follow-up');
+        await flush();
+        expect(store.get(ref.clientMessageId)?.phase).toBe('held');
+        if (restoration === 'held') {
+          service.draftHeld('tab-1');
+        } else {
+          submit.mockResolvedValueOnce({
+            success: true,
+            data: {
+              success: false,
+              errorCode: 'SESSION_CHANGED',
+              attachmentsNeverAdmitted: true,
+            },
+          });
+          patchTab('tab-1', { status: 'loaded' });
+          jest.advanceTimersByTime(250);
+          await flush();
+          expect(submit).toHaveBeenCalledTimes(2);
+        }
+        expect(store.get(ref.clientMessageId)).toBeNull();
+        expect(restore.pendingFor('tab-1')).toBe('busy retry');
+        expect(restore.pendingAttachmentsFor('tab-1')).toBeNull();
+        jest.useRealTimers();
+      },
+    );
+
     it.each(['stop', 'withdraw', 'failed'] as const)(
       'restores sendable text without released remote upload chips after %s',
       async (action) => {

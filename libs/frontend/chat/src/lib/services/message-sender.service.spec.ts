@@ -81,6 +81,7 @@ import {
   CHAT_ADMISSION_RPC_MARGIN_MS,
   CLIENT_MESSAGE_ID_PATTERN,
   type ExecutionChatMessage,
+  type InlineImageAttachment,
   type SessionId,
 } from '@ptah-extension/shared';
 
@@ -3128,6 +3129,7 @@ describe('MessageSenderService', () => {
 
       const blocked = await service.submitQueuedFollowUp(queuedInput());
       expect(blocked.success).toBe(false);
+      expect(blocked.data?.attachmentsNeverAdmitted).toBe(true);
       expect(rpcCall).not.toHaveBeenCalled();
 
       const allowed = await service.submitQueuedFollowUp({
@@ -4217,6 +4219,7 @@ describe('MessageSenderService', () => {
         });
         expect(queued.success).toBe(false);
         expect(queued.error).toBe(CARRY_OVER_BUSY_TEXT);
+        expect(queued.data?.attachmentsNeverAdmitted).toBe(true);
         expect(rpcCall).not.toHaveBeenCalled();
         expect(tabManager.setMessages).not.toHaveBeenCalled();
       });
@@ -4551,6 +4554,61 @@ describe('MessageSenderService', () => {
           ? rpcSuccess({ exists: true })
           : rpcSuccess(failure),
       );
+    });
+
+    it('keeps upload references for a second follow-up pumped into a recorded local folder block', async () => {
+      const followUps = TestBed.inject(FollowUpQueueService);
+      const queue = TestBed.inject(QueuedFollowUpStore);
+      const restore = TestBed.inject(ComposerRestoreService);
+      const showInfo = jest.spyOn(
+        TestBed.inject(ActionBannerService),
+        'showInfo',
+      );
+      tabsSignal.set([
+        makeTab({ id: tabId, claudeSessionId: sessionId, status: 'streaming' }),
+      ]);
+      let resolveFirst!: (value: unknown) => void;
+      rpcCall.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      );
+      const first = followUps.enqueue(tabId, 'first follow-up');
+      const second = followUps.enqueue(tabId, 'second follow-up', {
+        files: ['ptah-upload:file-upload'],
+        images: [
+          { uploadId: 'image-upload' } as unknown as InlineImageAttachment,
+        ],
+      });
+      if (!first || !second) throw new Error('Expected queued follow-ups');
+      expect(queue.get(first.clientMessageId)?.phase).toBe('submitting');
+      expect(queue.get(second.clientMessageId)?.phase).toBe('held');
+      resolveFirst(rpcSuccess(failure));
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+
+      expect(store.forTab(tabId)).toBe(failure.error);
+      expect(rpcCall).toHaveBeenCalledTimes(1);
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:continue',
+        expect.objectContaining({
+          clientMessageId: first.clientMessageId,
+        }),
+      );
+      expect(queue.get(second.clientMessageId)).toBeNull();
+      expect(restore.pendingFor(tabId)).toContain('second follow-up');
+      expect(restore.pendingAttachmentsFor(tabId)?.files).toEqual([
+        expect.objectContaining({
+          path: 'ptah-upload:file-upload',
+          name: 'Attached file',
+        }),
+      ]);
+      expect(restore.pendingAttachmentsFor(tabId)?.images).toEqual([
+        expect.objectContaining({ uploadId: 'image-upload' }),
+      ]);
+      expect(showInfo).not.toHaveBeenCalled();
     });
 
     it('withdraws a refused continue and blocks repeats before any RPC', async () => {

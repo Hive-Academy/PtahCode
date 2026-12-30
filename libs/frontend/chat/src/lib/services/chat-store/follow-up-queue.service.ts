@@ -100,6 +100,12 @@ export type QueuedFollowUpOptions = SendMessageOptions & {
   readonly idleOnly?: boolean;
 };
 
+type AttachmentOutcome = 'never-admitted' | 'possibly-used';
+
+type RestorableFollowUpEntry = QueuedFollowUpEntry & {
+  readonly attachmentOutcome?: AttachmentOutcome;
+};
+
 interface BudgetAdvisory {
   readonly sessionId: string;
   readonly tabId: string;
@@ -276,6 +282,7 @@ export class FollowUpQueueService {
   private readonly sending = new Set<string>();
   /** Tabs currently entering `sender.send` for a held slash command. */
   private readonly sendingCommandTabs = new Set<string>();
+  private readonly attachmentOutcomes = new Map<string, AttachmentOutcome>();
   /** Held entries settled by `takeHeldForStop`, keyed by tabId, so Stop restores attachments too. */
   private readonly stopHeldEntries = new Map<string, QueuedFollowUpEntry[]>();
   /** Backend-withdrawn entry options captured before `handleStateEvent` settles the store entry during Stop. */
@@ -319,6 +326,7 @@ export class FollowUpQueueService {
       this.workSince.clear();
       this.sendingCommandTabs.clear();
       this.stopHeldEntries.clear();
+      this.attachmentOutcomes.clear();
       this.stopWithdrawnOptions.clear();
       this.headPriorityByTab.clear();
       for (const id of [...this.busyRetries.keys()]) this.clearBusyRetry(id);
@@ -1760,6 +1768,10 @@ export class FollowUpQueueService {
   ): Promise<void> {
     const { tabId, clientMessageId } = entry;
     this.sending.add(tabId);
+    const previousAttachmentOutcome =
+      this.attachmentOutcomes.get(clientMessageId);
+    // An in-flight request can have consumed uploads even before its reply.
+    this.attachmentOutcomes.set(clientMessageId, 'possibly-used');
     this.store.update(clientMessageId, { phase: 'submitting', sessionId });
     let outcome: 'queued' | 'admitted' | 'failed' = 'failed';
     let startedTurn = false;
@@ -1791,6 +1803,17 @@ export class FollowUpQueueService {
         outcome = data?.queueState === 'queued' ? 'queued' : 'admitted';
         startedTurn = data?.enqueued === true && data.settled !== true;
       } else {
+        if (
+          data?.success === false &&
+          data.attachmentsNeverAdmitted === true &&
+          this.store.get(clientMessageId)?.phase === 'submitting'
+        ) {
+          // A later local refusal cannot prove non-use by an earlier attempt.
+          this.attachmentOutcomes.set(
+            clientMessageId,
+            previousAttachmentOutcome ?? 'never-admitted',
+          );
+        }
         const rawError = data?.error ?? result.error;
         const errorCode = data?.errorCode ?? result.errorCode;
         const timedOut =
@@ -2234,6 +2257,8 @@ export class FollowUpQueueService {
     if (this.stoppingTabs.has(tabId)) {
       this.cancelledSubmits.set(clientMessageId, { mode: 'stop' });
     }
+    // An in-flight request can have consumed uploads even before its reply.
+    this.attachmentOutcomes.set(clientMessageId, 'possibly-used');
     this.store.update(clientMessageId, { phase: 'submitting', sessionId });
     let outcome: SendOutcome | undefined;
     try {
@@ -2315,9 +2340,12 @@ export class FollowUpQueueService {
   private settleEntry(
     clientMessageId: string,
     outcome: Parameters<QueuedFollowUpStore['settle']>[1],
-  ): QueuedFollowUpEntry | null {
+  ): RestorableFollowUpEntry | null {
     this.cancelledSubmits.delete(clientMessageId);
-    return this.store.settle(clientMessageId, outcome);
+    const attachmentOutcome = this.attachmentOutcomes.get(clientMessageId);
+    this.attachmentOutcomes.delete(clientMessageId);
+    const entry = this.store.settle(clientMessageId, outcome);
+    return entry ? { ...entry, attachmentOutcome } : null;
   }
 
   private deliver(
@@ -2417,6 +2445,7 @@ export class FollowUpQueueService {
     for (const entry of this.store.forTab(event.tabId)) {
       this.stopWithdrawnOptions.delete(entry.clientMessageId);
       this.cancelledSubmits.delete(entry.clientMessageId);
+      this.attachmentOutcomes.delete(entry.clientMessageId);
     }
     this.clearTabStopState(event.tabId);
     this.headPriorityByTab.delete(event.tabId);
@@ -2433,6 +2462,7 @@ export class FollowUpQueueService {
       for (const entry of this.store.forTab(tabId)) {
         this.stopWithdrawnOptions.delete(entry.clientMessageId);
         this.cancelledSubmits.delete(entry.clientMessageId);
+        this.attachmentOutcomes.delete(entry.clientMessageId);
       }
       this.clearTabStopState(tabId);
       this.headPriorityByTab.delete(tabId);
@@ -2469,7 +2499,7 @@ export class FollowUpQueueService {
 
   private restoreEntriesToComposer(
     tabId: string,
-    entries: readonly QueuedFollowUpEntry[],
+    entries: readonly RestorableFollowUpEntry[],
   ): void {
     const composerEntries = entries.filter(
       (entry) => !this.isOwnerEntry(entry),
@@ -2484,7 +2514,7 @@ export class FollowUpQueueService {
 
   private restoreEntryAttachmentsToComposer(
     tabId: string,
-    entries: readonly QueuedFollowUpEntry[],
+    entries: readonly RestorableFollowUpEntry[],
   ): void {
     if (entries.length === 0 || !this.findTab(tabId)) return;
     const files: ChatFile[] = [];
@@ -2493,8 +2523,12 @@ export class FollowUpQueueService {
     let omittedUploads = false;
     for (const entry of entries) {
       // Acceptance can release uploads before the queued receipt reaches us.
-      // Only held drafts are certain not to have submitted their uploads.
-      const uploadsMayBeReleased = entry.phase !== 'held';
+      // Held retries may already have reached the host; only proven non-use
+      // (or a draft with no submission attempt) permits reusing references.
+      const attachmentOutcome =
+        entry.attachmentOutcome ??
+        (entry.phase === 'held' ? 'never-admitted' : 'possibly-used');
+      const uploadsMayBeReleased = attachmentOutcome === 'possibly-used';
       for (const path of entry.options?.files ?? []) {
         const isUpload = path.startsWith('ptah-upload:');
         if (isUpload && uploadsMayBeReleased) {
