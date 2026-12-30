@@ -16,6 +16,7 @@ describe('GraphLegendComponent', () => {
       semantic: '#69b3ec',
       subject: '#f4b255',
       session: '#b7bcc6',
+      mixed: '#f4f3f0',
     });
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
@@ -112,6 +113,29 @@ describe('GraphLegendComponent', () => {
     fixture.componentRef.setInput('colorBy', 'cluster');
     fixture.detectChanges();
     expect(rows()).toHaveLength(0);
+  });
+
+  it('explains mixed links with a dashed line only while the graph shows them', () => {
+    const fixture = TestBed.createComponent(GraphLegendComponent);
+    const root = fixture.nativeElement as HTMLElement;
+    const row = () =>
+      root.querySelector('[data-testid="memory-graph-legend-mixed"]');
+    fixture.componentRef.setInput('colorBy', 'kind');
+    fixture.componentRef.setInput('colors', []);
+    fixture.detectChanges();
+    expect(row()).toBeNull();
+
+    fixture.componentRef.setInput('showMixedLinks', true);
+    fixture.componentRef.setInput('edgeColors', {
+      semantic: '#010000',
+      subject: '#020000',
+      session: '#030000',
+      mixed: '#040000',
+    });
+    fixture.detectChanges();
+    expect(row()?.textContent?.trim()).toBe('Mixed links');
+    const line = row()?.querySelector<HTMLElement>('.border-dashed');
+    expect(line?.style.borderColor).toBe('rgb(4, 0, 0)');
   });
 
   it('keeps session and cluster labels as they are and capitalizes only kind and tier labels', () => {

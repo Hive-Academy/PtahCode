@@ -7,6 +7,7 @@ const DARK_EDGES_FALLBACK: NonNullable<GraphPalette['edges']> = {
   semantic: '#82c4f8',
   subject: '#f4b255',
   session: '#b7bcc6',
+  mixed: '#f4f3f0',
 };
 
 export const DEFAULT_EDGE_COLORS: NonNullable<GraphPalette['edges']> =
@@ -77,6 +78,7 @@ const LIGHT_EDGES_FALLBACK: NonNullable<GraphPalette['edges']> = {
   semantic: '#143a8a',
   subject: '#613600',
   session: '#45433f',
+  mixed: '#17150f',
 };
 
 function isLightTheme(element: Element): boolean {
@@ -147,6 +149,7 @@ export function readGraphPalette(element: Element): GraphPalette {
           ),
           subject: token('--graph-edge-subject', LIGHT_EDGES_FALLBACK.subject),
           session: token('--graph-edge', LIGHT_EDGES_FALLBACK.session),
+          mixed: token('--graph-edge-mixed', LIGHT_EDGES_FALLBACK.mixed),
         }
       : {
           semantic: token(
@@ -155,6 +158,7 @@ export function readGraphPalette(element: Element): GraphPalette {
           ),
           subject: token('--graph-edge-subject', DARK_EDGES_FALLBACK.subject),
           session: token('--graph-edge', DARK_EDGES_FALLBACK.session),
+          mixed: token('--graph-edge-mixed', DARK_EDGES_FALLBACK.mixed),
         },
     edgeFloor: light ? LIGHT_EDGE_FLOOR : DARK_EDGE_FLOOR,
   };
@@ -179,6 +183,7 @@ export function palettesEqual(a: GraphPalette, b: GraphPalette): boolean {
     arraysEqual(a.cluster, b.cluster) &&
     a.edges?.semantic === b.edges?.semantic &&
     a.edges?.subject === b.edges?.subject &&
-    a.edges?.session === b.edges?.session
+    a.edges?.session === b.edges?.session &&
+    a.edges?.mixed === b.edges?.mixed
   );
 }

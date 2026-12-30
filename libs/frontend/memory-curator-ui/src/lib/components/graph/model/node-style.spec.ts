@@ -92,6 +92,7 @@ it.each([
   ['semantic', 'solid'],
   ['subject', 'dashed'],
   ['session', 'dotted'],
+  ['mixed', 'dashed'],
 ] as const)('dash %s', (kind, expected) =>
   expect(edgeDash(kind)).toBe(expected),
 );
@@ -125,6 +126,7 @@ it('keeps all palette swatches and edge colors >= 3:1 against dark and light gra
       semantic: '',
       subject: '',
       session: '',
+      mixed: '',
     };
     const floor = paletteForTheme.edgeFloor ?? 0;
     for (const bg of backgrounds) {
@@ -136,6 +138,7 @@ it('keeps all palette swatches and edge colors >= 3:1 against dark and light gra
       );
       expect(contrastRatio(edges.subject, bg, floor)).toBeGreaterThanOrEqual(3);
       expect(contrastRatio(edges.session, bg, floor)).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(edges.mixed, bg, floor)).toBeGreaterThanOrEqual(3);
     }
   };
   try {

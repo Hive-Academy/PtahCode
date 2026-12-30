@@ -21,6 +21,9 @@ export type GroupEdge = Pick<
   'source' | 'target' | 'kind' | 'weight'
 >;
 
+/** Kind of a drawn link. `mixed`: a link to a bubble that stands for links of several kinds. */
+export type RenderEdgeKind = GroupEdge['kind'] | 'mixed';
+
 export type GroupKey =
   'topic' | 'subject' | 'kind' | 'session' | 'time' | 'workspace';
 

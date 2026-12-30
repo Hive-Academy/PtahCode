@@ -14,10 +14,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import type {
-  MemoryGraphEdgeKind,
-  MemoryGraphEdgeWire,
-} from '@ptah-extension/shared';
+import type { MemoryGraphEdgeWire } from '@ptah-extension/shared';
 import {
   PtahAlertComponent,
   PtahIconButtonDirective,
@@ -31,7 +28,7 @@ import {
   type GraphDirection,
 } from './model/keyboard-nav';
 import { BUBBLE_PREFIX, bubbleIdOf } from './grouping/collapse-groups';
-import type { NodeGroup } from './grouping/group.types';
+import type { NodeGroup, RenderEdgeKind } from './grouping/group.types';
 import type {
   GraphModel,
   GraphViewOptions,
@@ -131,6 +128,7 @@ function capitalizeWord(value: string): string {
           [colorBy]="colorMode()"
           [colors]="legendColors()"
           [edgeColors]="edgeColors()"
+          [showMixedLinks]="hasMixedLinks()"
           [groups]="groups()"
           [groupPalette]="groupPalette()"
         />
@@ -211,7 +209,7 @@ export class MemoryGraphCanvasComponent {
   public readonly inspectorOpen = input(false);
   public readonly colorBy = input<GraphViewOptions['colorBy']>('kind');
   public readonly edgeColors =
-    input<Readonly<Record<MemoryGraphEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
+    input<Readonly<Record<RenderEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
   public readonly nodeSelect = output<{ id: string; additive: boolean }>();
   public readonly nodeEnter = output<string>();
   public readonly selectionClear = output<void>();
@@ -262,6 +260,9 @@ export class MemoryGraphCanvasComponent {
   /** `edges` has every link; the model merges or drops the links of the bubbles. */
   protected readonly ariaLabel = computed(
     () => `Memory graph, ${this.memoriesText()}, ${this.edges().length} links`,
+  );
+  protected readonly hasMixedLinks = computed(() =>
+    this.model().edges.some((edge) => edge.kind === 'mixed'),
   );
   protected readonly colorMode = computed(() => this.colorBy());
   protected readonly hoveredInfo = computed(() => {

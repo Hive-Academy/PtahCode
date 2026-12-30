@@ -241,12 +241,12 @@ function buildCollapsed(
       id: `bubble-edge:${edge.id}`,
       source: edge.source,
       target: edge.target,
-      kind: 'semantic',
+      kind: edge.kind,
       weight,
-      dash: 'solid',
+      dash: edgeDash(edge.kind),
       opacity: Math.max(edgeFloor, 0.6),
       count: edge.count,
-      ...(theme.edges ? { color: theme.edges.semantic } : {}),
+      ...(theme.edges ? { color: theme.edges[edge.kind] } : {}),
     });
   }
   renderEdges.sort((a, b) => a.id.localeCompare(b.id));

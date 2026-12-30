@@ -60,6 +60,12 @@ jest.mock('sigma', () => ({
   }),
 }));
 
+// The layer reads WebGL constants, which jsdom does not have.
+jest.mock('sigma/rendering', () => ({
+  __esModule: true,
+  layerDashed: jest.fn(() => ({ name: 'dashed' })),
+}));
+
 jest.mock('graphology-layout-forceatlas2', () => ({
   __esModule: true,
   default: {
@@ -93,7 +99,10 @@ type Reducers = {
     attributes: unknown,
     state: { isHovered: boolean },
   ) => Record<string, unknown>;
-  edgeReducer: (key: string, data: { color: string }) => { color: string };
+  edgeReducer: (
+    key: string,
+    data: { color: string },
+  ) => { color: string; gapColor: string };
 };
 /** Options of the Sigma instance created last. */
 const reducersOf = (): Reducers =>
@@ -1427,6 +1436,24 @@ describe('SigmaRenderer', () => {
           { isHovered: false },
         ),
       ).toMatchObject({ label: 'Alpha', labelVisibility: 'visible' });
+      renderer.destroy();
+    });
+
+    it('draws gaps only in a mixed link, also after the kind of a link changes', () => {
+      const { renderer } = mount();
+      const model = makeModel();
+      const gapOf = (kind: 'session' | 'mixed') => {
+        renderer.setModel({
+          ...model,
+          edges: [{ ...model.edges[0], kind, count: 2 }],
+        });
+        return reducersOf().edgeReducer(model.edges[0].id, {
+          color: '#69b3ec',
+        }).gapColor;
+      };
+      expect(gapOf('session')).toBe('#69b3ec');
+      expect(gapOf('mixed')).toBe('rgba(0, 0, 0, 0)');
+      expect(gapOf('session')).toBe('#69b3ec');
       renderer.destroy();
     });
 

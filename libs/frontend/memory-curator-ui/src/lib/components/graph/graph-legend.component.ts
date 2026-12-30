@@ -5,10 +5,9 @@ import {
   input,
   linkedSignal,
 } from '@angular/core';
-import type { MemoryGraphEdgeKind } from '@ptah-extension/shared';
 import { DEFAULT_EDGE_COLORS, FALLBACK_GRAPH_PALETTE } from './graph-palette';
 import { assignGroupColors } from './grouping/group-color';
-import type { NodeGroup } from './grouping/group.types';
+import type { NodeGroup, RenderEdgeKind } from './grouping/group.types';
 import type { GraphViewOptions } from './model/graph.types';
 
 export interface GraphLegendColor {
@@ -111,6 +110,19 @@ function formatLegendLabel(value: string): string {
         ></span>
         Same session
       </span>
+      @if (showMixedLinks()) {
+        <span
+          data-testid="memory-graph-legend-mixed"
+          class="inline-flex items-center gap-1.5 text-base-content-muted"
+        >
+          <span
+            class="inline-block w-5 border-t-2 border-dashed"
+            [style.border-color]="edgeColors().mixed"
+            aria-hidden="true"
+          ></span>
+          Mixed links
+        </span>
+      }
     </div>
   `,
 })
@@ -118,7 +130,9 @@ export class GraphLegendComponent {
   public readonly colorBy = input.required<GraphViewOptions['colorBy']>();
   public readonly colors = input.required<readonly GraphLegendColor[]>();
   public readonly edgeColors =
-    input<Readonly<Record<MemoryGraphEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
+    input<Readonly<Record<RenderEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
+  /** The graph shows a link to a bubble that stands for links of several kinds. */
+  public readonly showMixedLinks = input(false);
   /** The groups of the graph. Empty when Group by is off. */
   public readonly groups = input<readonly NodeGroup[]>([]);
   /** CSS colors in the order of the group slots. */

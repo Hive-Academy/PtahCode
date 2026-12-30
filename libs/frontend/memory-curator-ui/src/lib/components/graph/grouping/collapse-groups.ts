@@ -1,4 +1,4 @@
-import type { GroupAssignment, GroupEdge } from './group.types';
+import type { GroupAssignment, GroupEdge, RenderEdgeKind } from './group.types';
 
 export const BUBBLE_PREFIX = 'bubble:';
 
@@ -17,6 +17,8 @@ export interface CollapsedEdge {
   readonly target: string;
   /** Number of memory links between the two ends. */
   readonly count: number;
+  /** The kind of these links when they all have the same one, otherwise `mixed`. */
+  readonly kind: RenderEdgeKind;
 }
 
 export interface CollapsedView {
@@ -69,7 +71,7 @@ export function collapseGroups(
   const memberEdges: GroupEdge[] = [];
   const counts = new Map<
     string,
-    { source: string; target: string; count: number }
+    { source: string; target: string; count: number; kind: RenderEdgeKind }
   >();
   for (const edge of edges) {
     const from = endOf(edge.source);
@@ -82,8 +84,10 @@ export function collapseGroups(
     const [source, target] = from < to ? [from, to] : [to, from];
     const key = `${source}\u0000${target}`;
     const entry = counts.get(key);
-    if (entry) entry.count += 1;
-    else counts.set(key, { source, target, count: 1 });
+    if (entry) {
+      entry.count += 1;
+      if (entry.kind !== edge.kind) entry.kind = 'mixed';
+    } else counts.set(key, { source, target, count: 1, kind: edge.kind });
   }
   const collapsed: CollapsedEdge[] = [...counts.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))

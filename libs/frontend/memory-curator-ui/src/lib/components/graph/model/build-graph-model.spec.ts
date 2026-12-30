@@ -201,7 +201,12 @@ describe('with a grouping', () => {
   it('draws the links inside the open group as without a grouping and counts the links to bubbles', () => {
     const theme: GraphPalette = {
       ...groupPalette,
-      edges: { semantic: '#a00', subject: '#0a0', session: '#00a' },
+      edges: {
+        semantic: '#a00',
+        subject: '#0a0',
+        session: '#00a',
+        mixed: '#aaa',
+      },
     };
     const inside = [
       { source: '1', target: '2', kind: 'semantic', weight: 0.8 },
@@ -244,6 +249,50 @@ describe('with a grouping', () => {
         .map((edge) => edge.count),
     ).toEqual([2]);
   });
+
+  it.each([
+    ['session', ['session', 'session'], '#00a', 'dotted'],
+    ['semantic', ['semantic', 'semantic'], '#a00', 'solid'],
+    ['subject', ['subject'], '#0a0', 'dashed'],
+    ['mixed', ['semantic', 'session', 'semantic'], '#aaa', 'dashed'],
+  ] as const)(
+    'draws a link between bubbles as %s when it stands for %j',
+    (kind, kinds, color, dash) => {
+      const theme: GraphPalette = {
+        ...groupPalette,
+        edges: {
+          semantic: '#a00',
+          subject: '#0a0',
+          session: '#00a',
+          mixed: '#aaa',
+        },
+      };
+      const between = kinds.map((edgeKind, index) => ({
+        source: index % 2 ? '2' : '1',
+        target: '3',
+        kind: edgeKind,
+        weight: 1,
+      }));
+      const { edges } = buildGraphModel(
+        grouped,
+        between,
+        DEFAULT_GRAPH_VIEW,
+        theme,
+        {
+          assignment: groupNodesByField(grouped, 'session'),
+          collapse: true,
+          openGroupId: null,
+        },
+      );
+      expect(edges).toHaveLength(1);
+      expect(edges[0]).toMatchObject({
+        kind,
+        color,
+        dash,
+        count: kinds.length,
+      });
+    },
+  );
 
   it.each([false, true])(
     'keeps the layout key when only the group counts change (collapse: %s)',

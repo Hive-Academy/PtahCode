@@ -6,6 +6,7 @@ import {
   MAX_GROUPS,
   type GroupAssignment,
   type NodeGroup,
+  type GroupEdge,
 } from './group.types';
 import { makeEdge, makeNode } from './grouping.fixtures';
 import { detectMarkers, NEAR_DUPLICATE_MIN_WEIGHT } from './insight-markers';
@@ -139,6 +140,19 @@ describe('collapseGroups', () => {
       [bubbleIdOf('g1'), bubbleIdOf('g2'), 2],
       [bubbleIdOf('g2'), bubbleIdOf('g3'), 1],
     ]);
+  });
+
+  it('keeps the kind of merged links when it is one kind, in any order', () => {
+    const between = (...kinds: GroupEdge['kind'][]) =>
+      collapseGroups(
+        view,
+        kinds.map((kind) => makeEdge('a', 'c', kind)),
+        null,
+      ).edges.map((edge) => edge.kind);
+    expect(between('session', 'session')).toEqual(['session']);
+    expect(between('semantic', 'semantic')).toEqual(['semantic']);
+    expect(between('semantic', 'session', 'session')).toEqual(['mixed']);
+    expect(between('session', 'session', 'semantic')).toEqual(['mixed']);
   });
 
   it('opens one group: its memories are visible and link to the other bubbles', () => {

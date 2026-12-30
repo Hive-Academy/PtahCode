@@ -2,6 +2,7 @@ import type {
   MemoryGraphEdgeKind,
   MemoryGraphNodeWire,
 } from '@ptah-extension/shared';
+import type { RenderEdgeKind } from '../grouping/group.types';
 import type { GraphPalette, GraphViewOptions } from './graph.types';
 
 function paletteIndex(value: string, length: number): number {
@@ -50,10 +51,8 @@ export function radiusOf(
   return node.tier === 'core' ? base * CORE_RADIUS_SCALE : base;
 }
 
-export function edgeDash(
-  kind: MemoryGraphEdgeKind,
-): 'solid' | 'dashed' | 'dotted' {
-  return kind === 'subject'
+export function edgeDash(kind: RenderEdgeKind): 'solid' | 'dashed' | 'dotted' {
+  return kind === 'subject' || kind === 'mixed'
     ? 'dashed'
     : kind === 'session'
       ? 'dotted'

@@ -10,6 +10,7 @@ import {
   sameIds,
   type GraphAppearanceState,
 } from './graph-appearance';
+import { edgeColor, edgePrimitives, edgeSize, gapColor } from './edge-style';
 import { GroupHullLayer } from './group-hull-layer';
 import type {
   GraphFocusOptions,
@@ -28,38 +29,6 @@ export const SIGMA_ADAPTER_MARKER = 'ptah-sigma-adapter';
 
 type Point = { x: number; y: number };
 
-function hexToRgb(hex: string): string | null {
-  const clean = hex.trim().replace(/^#/, '');
-  if (!/^[0-9a-f]{6}$/i.test(clean)) return null;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `${r}, ${g}, ${b}`;
-}
-
-function edgeColor(edge: RenderEdge): string {
-  const fallbackRgb =
-    edge.kind === 'semantic'
-      ? '130, 196, 248'
-      : edge.kind === 'subject'
-        ? '244, 178, 85'
-        : '183, 188, 198';
-  const rgb = (edge.color ? hexToRgb(edge.color) : null) ?? fallbackRgb;
-  const alpha = Math.max(0.5, Math.min(1, edge.opacity));
-  return `rgba(${rgb}, ${alpha})`;
-}
-
-/**
- * Edge thickness. An edge between bubbles stands for `count` links and grows
- * by one unit each time the count doubles, up to a cap.
- */
-function edgeSize(edge: RenderEdge): number {
-  return edge.count === undefined
-    ? Math.max(0.5, edge.weight * 2)
-    : Math.min(MAX_COUNTED_EDGE_SIZE, 1 + Math.log2(Math.max(1, edge.count)));
-}
-
-const MAX_COUNTED_EDGE_SIZE = 6;
 /** Pointer travel (px) after which a press on the canvas counts as a drag. */
 const DRAG_THRESHOLD_PX = 4;
 /** Minimum time between two layout progress events while ForceAtlas2 runs. */
@@ -136,6 +105,7 @@ class SigmaRenderer implements GraphRendererPort {
       // hovered nodes unless "Show labels" is on, so no settings toggle (and
       // no extra full refresh) is needed when the selection changes.
       settings: { allowInvalidContainer: true, renderLabels: true },
+      primitives: { edges: edgePrimitives() },
       nodeReducer: (key, data, attributes, state) =>
         nodeAppearance(
           key,
@@ -146,7 +116,9 @@ class SigmaRenderer implements GraphRendererPort {
         ),
       edgeReducer: (key, data) => {
         const [source, target] = this.graph.extremities(key);
-        return edgeAppearance(source, target, data, this.appearance);
+        const { color } = edgeAppearance(source, target, data, this.appearance);
+        const mixed = this.graph.getEdgeAttribute(key, 'mixed') === true;
+        return { color, gapColor: gapColor(color, mixed) };
       },
     });
     this.sigma = sigma;
@@ -412,6 +384,7 @@ class SigmaRenderer implements GraphRendererPort {
       target: edge.target,
       size: edgeSize(edge),
       color: edgeColor(edge),
+      mixed: edge.kind === 'mixed',
     };
     if (
       this.graph.hasEdge(edge.id) &&
@@ -423,11 +396,13 @@ class SigmaRenderer implements GraphRendererPort {
       this.graph.replaceEdgeAttributes(edge.id, {
         size: base.size,
         color: base.color,
+        mixed: base.mixed,
       });
     else
       this.graph.addEdgeWithKey(edge.id, edge.source, edge.target, {
         size: base.size,
         color: base.color,
+        mixed: base.mixed,
       });
   }
 

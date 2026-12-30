@@ -125,6 +125,9 @@ export function makeGroupedGraph(seed = 2645): MemoryGraphResult {
   // One weak bridge from each topic to the next.
   for (let i = 1; i < hubs.length; i++)
     link(hubs[i - 1], hubs[i], 'semantic', 0.76);
+  // Between bubbles: one link that is only same-session, and one that is mixed.
+  link(hubs[0], hubs[3], 'session', 1);
+  link(hubs[0], hubs[1], 'session', 1);
 
   for (let i = 0; i < ISOLATED_COUNT; i++)
     addNode(

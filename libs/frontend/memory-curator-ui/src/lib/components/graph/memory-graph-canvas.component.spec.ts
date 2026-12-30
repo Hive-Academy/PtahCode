@@ -717,6 +717,37 @@ describe('MemoryGraphCanvasComponent', () => {
     ]);
   });
 
+  it('shows the mixed links row only while the model has a mixed link', async () => {
+    const fixture = await create();
+    const host = fixture.nativeElement as HTMLElement;
+    const row = () =>
+      host.querySelector('[data-testid="memory-graph-legend-mixed"]');
+    const show = (kind: 'session' | 'mixed') => {
+      fixture.componentRef.setInput('model', {
+        ...model,
+        edges: [
+          {
+            id: 'ab',
+            source: 'a',
+            target: 'b',
+            kind,
+            weight: 1,
+            dash: 'solid',
+            opacity: 1,
+            count: 2,
+          },
+        ],
+      });
+      fixture.detectChanges();
+    };
+    show('session');
+    expect(row()).toBeNull();
+    show('mixed');
+    expect(row()).not.toBeNull();
+    show('session');
+    expect(row()).toBeNull();
+  });
+
   it('exposes the active group or session as text in the tooltip and live region', async () => {
     const groupedModel: GraphModel = {
       nodes: [

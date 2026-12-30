@@ -4,7 +4,7 @@ import type {
   MemoryKindWire,
   MemoryTierWire,
 } from '@ptah-extension/shared';
-import type { GroupKey } from '../grouping/group.types';
+import type { GroupKey, RenderEdgeKind } from '../grouping/group.types';
 
 export type CreatedPreset = '7d' | '30d' | '91d' | 'all' | 'custom';
 
@@ -40,7 +40,7 @@ export interface GraphPalette {
   readonly session: readonly string[];
   readonly cluster: readonly string[];
   readonly fallback: string;
-  readonly edges?: Readonly<Record<MemoryGraphEdgeKind, string>>;
+  readonly edges?: Readonly<Record<RenderEdgeKind, string>>;
   readonly edgeFloor?: number;
 }
 
@@ -73,7 +73,7 @@ export interface RenderEdge {
   readonly id: string;
   readonly source: string;
   readonly target: string;
-  readonly kind: MemoryGraphEdgeKind;
+  readonly kind: RenderEdgeKind;
   readonly weight: number;
   readonly dash: 'solid' | 'dashed' | 'dotted';
   readonly opacity: number;
