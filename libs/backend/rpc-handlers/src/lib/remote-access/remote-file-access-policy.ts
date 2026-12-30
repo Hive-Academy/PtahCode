@@ -10,6 +10,9 @@ export const REMOTE_FILE_REFUSAL_MESSAGE =
 export const REMOTE_FOLDER_REFUSAL_MESSAGE =
   'This folder is not available on a remote device.';
 
+export const REMOTE_OPEN_WORKTREE_REFUSAL_MESSAGE =
+  'This worktree is open on the desktop app. Close it there, then remove it.';
+
 export const REMOTE_GUARDED_CONTENT_METHODS = [
   'file:viewContent',
   'file:viewBinary',
@@ -481,6 +484,34 @@ export async function isRemoteRestrictedRoot(
   } catch {
     // degradation-audit: reported - a folder that cannot be resolved counts
     // as restricted; the caller returns the fixed remote refusal message.
+    return true;
+  }
+}
+
+/**
+ * Whether a folder that the desktop has open is this folder or lies below it.
+ * A remote caller must not remove such a folder. The folder list of a device
+ * can be out of date, so the host decides. A folder that cannot be resolved
+ * counts as open.
+ */
+export async function containsOpenFolder(
+  folder: string,
+  registeredFolders: readonly string[],
+  fsApi: PolicyFileSystem = fs,
+): Promise<boolean> {
+  try {
+    const [realFolder, realRegistered] = await Promise.all([
+      resolveCandidate(path.resolve(folder), fsApi, false),
+      resolveRemoteRegisteredRoots(registeredFolders, fsApi),
+    ]);
+    return realRegistered.some((open) =>
+      isContainedRelative(
+        path.relative(canonicalPath(realFolder), canonicalPath(open)),
+      ),
+    );
+  } catch {
+    // degradation-audit: reported - the caller returns the fixed refusal
+    // message for an open worktree.
     return true;
   }
 }
