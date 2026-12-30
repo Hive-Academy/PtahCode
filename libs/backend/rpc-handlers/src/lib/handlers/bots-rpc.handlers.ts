@@ -9,6 +9,7 @@ import {
 import {
   BotsConversationRpcSchemas,
   BotsRpcSchemas,
+  type BotRunChannel,
   type BotRunSource,
   type RpcMethodName,
 } from '@ptah-extension/shared';
@@ -218,7 +219,13 @@ export class BotsRpcHandlers {
           result = await conversation.open(authorizedParams);
           break;
         case 'bots:message':
-          result = await conversation.message(authorizedParams, this.source);
+          result = await conversation.message(
+            authorizedParams,
+            this.source,
+            this.messageChannel(
+              'voice' in authorizedParams && authorizedParams.voice === true,
+            ),
+          );
           break;
         case 'bots:stop':
           result = await conversation.stop(authorizedParams);
@@ -270,6 +277,15 @@ export class BotsRpcHandlers {
     } catch (error: unknown) {
       this.rethrowMappedError(error);
     }
+  }
+
+  /**
+   * Channel of a bot message, set by this host composition: the CLI records
+   * `cli`; the desktop records `tab`, or `voice` for a voice send.
+   */
+  private messageChannel(voice: boolean): BotRunChannel {
+    if (this.source === 'cli') return 'cli';
+    return voice ? 'voice' : 'tab';
   }
 
   private assertExecutionAvailable(): void {

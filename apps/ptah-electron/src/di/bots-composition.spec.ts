@@ -411,6 +411,7 @@ describe('Electron bots composition (B10)', () => {
         mode: 'queue',
       }),
       'ui',
+      'tab',
     );
   });
 

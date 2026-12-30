@@ -131,7 +131,10 @@ function fakeConversation() {
   };
 }
 
-function setup(inspection: BotOwnershipInspection = botInspection()) {
+function setup(
+  inspection: BotOwnershipInspection = botInspection(),
+  options: Pick<BotChatCommandRouterDependencies, 'source'> = {},
+) {
   const service = fakeConversation();
   const history = {
     readForResume: jest.fn(async () => ({
@@ -156,6 +159,7 @@ function setup(inspection: BotOwnershipInspection = botInspection()) {
         BotChatCommandRouterDependencies['resolveHistory']
       >,
     newId: () => CLIENT_MSG_ID,
+    ...options,
   });
   return { router, service, history, ownership, logger };
 }
@@ -231,6 +235,7 @@ describe('BotChatCommandRouter — command table rows', () => {
         mode: 'queue',
       },
       'ui',
+      'tab',
     );
     expect(routed).toEqual({
       kind: 'handled',
@@ -243,7 +248,7 @@ describe('BotChatCommandRouter — command table rows', () => {
     });
   });
 
-  it('chat:continue refuses typed slash text and attachments on a bot session', async () => {
+  it('chat:continue refuses typed slash text on a bot session', async () => {
     const { router, service } = setup();
     await expect(
       routeAny(router, 'chat:continue', BOT_IDS, {
@@ -251,14 +256,85 @@ describe('BotChatCommandRouter — command table rows', () => {
         prompt: '/compact',
       }),
     ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
-    await expect(
-      routeAny(router, 'chat:continue', BOT_IDS, {
-        ...ROUTED['chat:continue'],
-        files: ['/workspace/project/a.ts'],
-      }),
-    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
     expect(service.message).not.toHaveBeenCalled();
     expect(service.rollover).not.toHaveBeenCalled();
+  });
+
+  it('chat:continue passes the chat files and images to the bot service', async () => {
+    const { router, service } = setup();
+    const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+    await routeAny(router, 'chat:continue', BOT_IDS, {
+      ...ROUTED['chat:continue'],
+      files: ['/workspace/project/a.ts'],
+      images: [image],
+    });
+    expect(service.message).toHaveBeenCalledWith(
+      {
+        botId: BOT_ID,
+        workspaceRoot: WORKSPACE,
+        prompt: 'hi',
+        clientMessageId: CLIENT_MSG_ID,
+        mode: 'queue',
+        files: ['/workspace/project/a.ts'],
+        images: [image],
+      },
+      'ui',
+      'tab',
+    );
+  });
+
+  it('chat:continue records a voice send with channel voice', async () => {
+    const { router, service } = setup();
+    await routeAny(router, 'chat:continue', BOT_IDS, {
+      ...ROUTED['chat:continue'],
+      voice: true,
+    });
+    expect(service.message).toHaveBeenCalledWith(
+      expect.not.objectContaining({ voice: expect.anything() }),
+      'ui',
+      'voice',
+    );
+  });
+
+  it.each([
+    [undefined, false, 'ui', 'tab'],
+    [undefined, true, 'ui', 'voice'],
+    ['ui', false, 'ui', 'tab'],
+    ['ui', true, 'ui', 'voice'],
+    ['cli', false, 'cli', 'cli'],
+    ['cli', true, 'cli', 'cli'],
+  ] as const)(
+    'chat:continue with host source %s (voice=%s) records source %s and channel %s',
+    async (source, voice, expectedSource, expectedChannel) => {
+      const { router, service } = setup(
+        botInspection(),
+        source === undefined ? {} : { source },
+      );
+      await routeAny(router, 'chat:continue', BOT_IDS, {
+        ...ROUTED['chat:continue'],
+        ...(voice ? { voice: true } : {}),
+      });
+      expect(service.message).toHaveBeenCalledTimes(1);
+      expect(service.message).toHaveBeenCalledWith(
+        expect.objectContaining({ botId: BOT_ID, mode: 'queue' }),
+        expectedSource,
+        expectedChannel,
+      );
+    },
+  );
+
+  it('chat:continue with attachments from a remote caller stays refused', async () => {
+    const { router, service } = setup();
+    await expect(
+      routeAny(
+        router,
+        'chat:continue',
+        BOT_IDS,
+        { ...ROUTED['chat:continue'], files: ['/workspace/project/a.ts'] },
+        REMOTE,
+      ),
+    ).rejects.toMatchObject({ errorCode: 'REMOTE_FORBIDDEN' });
+    expect(service.message).not.toHaveBeenCalled();
   });
 
   it('chat:continue maps /rollover to the bot rollover', async () => {
@@ -690,6 +766,7 @@ describe('BotChatCommandRouter — real ownership guard', () => {
     expect(service.message).toHaveBeenCalledWith(
       expect.objectContaining({ botId: BOT_ID, workspaceRoot: WORKSPACE }),
       'ui',
+      'tab',
     );
   });
 
@@ -1177,6 +1254,55 @@ describe('BotChatCommandRouter — queued item ids', () => {
       }),
     ).resolves.toEqual({ kind: 'handled', result: { withdrawn: true } });
     expect(service.status).toHaveBeenCalledWith(TARGET);
+    expect(service.withdraw).toHaveBeenCalledWith({
+      ...TARGET,
+      runId: QUEUED_RUN_ID,
+    });
+  });
+
+  it('withdraws and promotes a queued send with attachments by its chat message id', async () => {
+    const { router, service } = queuedSetup();
+    service.message.mockResolvedValueOnce({
+      run: run({
+        id: QUEUED_RUN_ID,
+        state: 'queued',
+        prompt: 'later',
+        clientMessageId: CLIENT_MSG_ID,
+      }),
+      conversation: conversation(),
+    });
+    await expect(
+      routeAny(router, 'chat:continue', BOT_IDS, {
+        ...ROUTED['chat:continue'],
+        files: ['/workspace/project/a.ts'],
+        images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      }),
+    ).resolves.toMatchObject({
+      kind: 'handled',
+      result: { queueState: 'queued', queuedMessageId: QUEUED_RUN_ID },
+    });
+    expect(service.message).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientMessageId: CLIENT_MSG_ID,
+        files: ['/workspace/project/a.ts'],
+        images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      }),
+      'ui',
+      'tab',
+    );
+    for (const method of [
+      'chat:queued-steer',
+      'chat:queued-withdraw',
+    ] as const) {
+      await routeAny(router, method, BOT_IDS, {
+        ...ROUTED[method],
+        clientMessageId: CLIENT_MSG_ID,
+      });
+    }
+    expect(service.promoteToSteer).toHaveBeenCalledWith({
+      ...TARGET,
+      runId: QUEUED_RUN_ID,
+    });
     expect(service.withdraw).toHaveBeenCalledWith({
       ...TARGET,
       runId: QUEUED_RUN_ID,

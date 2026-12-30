@@ -21,6 +21,7 @@ import {
   CHAT_TOKENS,
   HARNESS_TOKENS,
   BotsRpcHandlers,
+  registerBotAdapters,
 } from '@ptah-extension/rpc-handlers';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import {
@@ -366,6 +367,107 @@ describe('CLI bots composition', () => {
         mode: 'queue',
       }),
       'cli',
+      'cli',
+    );
+  });
+
+  describe('chat:continue on a bot tab through the composed router', () => {
+    const botId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const sessionId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const tabId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+
+    function routeContinue(
+      container: ReturnType<typeof host>['container'],
+      voice: boolean,
+    ) {
+      const message = jest.fn().mockResolvedValue({
+        conversation: {
+          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          botId,
+          botName: 'CLI Bot',
+          workspaceRoot: process.cwd(),
+          phase: 'working',
+          currentRevision: 1,
+          activeRun: null,
+          queued: [],
+          activeLink: null,
+          rolloverPrompt: null,
+          lastRolloverFailure: null,
+        },
+        run: {
+          id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          state: 'queued',
+        },
+      });
+      // Ownership comes from the stores in production; a fixed owned answer
+      // isolates the run source and channel the host records.
+      container.registerInstance(BOT_SESSION_OWNERSHIP_GUARD_TOKEN, {
+        inspectOwnership: async () => ({
+          owned: true,
+          botId,
+          workspaceRoot: process.cwd(),
+          conversationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          linkId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+          linkTabId: tabId,
+          linkKind: 'direct',
+          lookupFailed: false,
+          conflicting: false,
+        }),
+        assertCanStartOrdinaryChat: async () => ({ degradedFreshStart: false }),
+      });
+      container.registerInstance(BOTS_TOKENS.CONVERSATION, { message });
+      const router = container.resolve<BotChatCommandRouter>(
+        BOT_CHAT_COMMAND_ROUTER_TOKEN,
+      );
+      return {
+        message,
+        routed: router.route(
+          'chat:continue',
+          { sessionId, tabId },
+          {
+            sessionId: sessionId as never,
+            tabId,
+            prompt: 'hello',
+            clientMessageId: '11111111-1111-4111-8111-111111111111',
+            ...(voice ? { voice: true } : {}),
+          },
+          { kind: 'desktop' },
+        ),
+      };
+    }
+
+    it.each([false, true])(
+      'records source cli and channel cli from the CLI composition (voice=%s)',
+      async (voice) => {
+        const { container, logger } = host();
+        registerBotsComposition(container, logger, false);
+        const { message, routed } = routeContinue(container, voice);
+        await expect(routed).resolves.toMatchObject({ kind: 'handled' });
+        expect(message).toHaveBeenCalledTimes(1);
+        expect(message).toHaveBeenCalledWith(
+          expect.objectContaining({ botId, prompt: 'hello', mode: 'queue' }),
+          'cli',
+          'cli',
+        );
+      },
+    );
+
+    it.each([
+      [false, 'tab'],
+      [true, 'voice'],
+    ] as const)(
+      'keeps the desktop source and channel by default (voice=%s)',
+      async (voice, channel) => {
+        const { container } = host();
+        registerBotAdapters(container);
+        const { message, routed } = routeContinue(container, voice);
+        await expect(routed).resolves.toMatchObject({ kind: 'handled' });
+        expect(message).toHaveBeenCalledWith(
+          expect.objectContaining({ botId, mode: 'queue' }),
+          'ui',
+          channel,
+        );
+      },
     );
   });
 

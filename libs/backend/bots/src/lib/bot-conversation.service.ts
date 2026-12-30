@@ -20,6 +20,7 @@ import {
   type BotConversation,
   type BotRecord,
   type BotRolloverPrompt,
+  type BotRunChannel,
   type BotRunSource,
   type BotsMessageResult,
   type BotsOpenResult,
@@ -199,9 +200,16 @@ export class BotConversationService {
     return { conversation: this.buildConversation(fresh, resolved.bot) };
   }
 
+  /**
+   * Queues, steers or starts a bot message. `channel` is set by the caller
+   * (bot tab, voice stage, CLI); absent stores null. The message's files and
+   * images go only to the run's attachment rows and from there to the host
+   * start or send: never to the run record, the snapshot or bot memory.
+   */
   async message(
     input: unknown,
     source: BotRunSource = 'ui',
+    channel: BotRunChannel | null = null,
   ): Promise<BotsMessageResult> {
     this.assertNotDisposed();
     await this.ensureReconciled();
@@ -303,13 +311,19 @@ export class BotConversationService {
       );
     }
 
+    const attachments = {
+      files: params.files ?? [],
+      images: params.images ?? [],
+    };
     let run: StoredBotRun;
     if (params.mode === 'steer') {
       run = await this.pump.steer({
         target,
         clientMessageId: params.clientMessageId,
         source,
+        channel,
         prompt: params.prompt,
+        attachments,
         expectedStopGeneration: stopGeneration,
       });
     } else {
@@ -320,7 +334,9 @@ export class BotConversationService {
           clientMessageId: params.clientMessageId,
           mode: params.mode,
           source,
+          channel,
           prompt: params.prompt,
+          attachments,
         });
       } catch (error: unknown) {
         mapRunRepoError(error);

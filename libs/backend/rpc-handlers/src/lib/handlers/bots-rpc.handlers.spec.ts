@@ -959,6 +959,7 @@ describe('BotsRpcHandlers', () => {
           mode: 'queue',
         },
         'cli',
+        'cli',
       );
 
       await expect(
@@ -1004,7 +1005,48 @@ describe('BotsRpcHandlers', () => {
       expect(defaultSourceService.message).toHaveBeenCalledWith(
         expect.objectContaining({ prompt: 'Default UI' }),
         'ui',
+        'tab',
       );
+    });
+
+    it('passes files and images to the bot service and sets the channel per caller', async () => {
+      const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+      const params = {
+        botId: ID,
+        workspaceRoot: WORKSPACE_ROOT,
+        prompt: 'Look',
+        clientMessageId: CLIENT_MSG_ID,
+        mode: 'queue' as const,
+        files: ['/workspace/a.ts'],
+        images: [image],
+      };
+      const desktop = setupConversation();
+      await desktop.call('bots:message', { ...params, voice: true });
+      expect(desktop.service.message).toHaveBeenCalledWith(
+        expect.objectContaining({
+          files: ['/workspace/a.ts'],
+          images: [image],
+        }),
+        'ui',
+        'voice',
+      );
+      // The CLI channel wins over a voice marker.
+      const cli = setupConversation({ source: 'cli' });
+      await cli.call('bots:message', { ...params, voice: true });
+      expect(cli.service.message).toHaveBeenCalledWith(
+        expect.anything(),
+        'cli',
+        'cli',
+      );
+      // Over the chat turn bounds: refused before the service.
+      const bounded = setupConversation();
+      await expect(
+        bounded.call('bots:message', {
+          ...params,
+          images: Array(17).fill(image),
+        }),
+      ).rejects.toBeDefined();
+      expect(bounded.service.message).not.toHaveBeenCalled();
     });
 
     it('rejects invalid params and caller-supplied source without resolving conversation', async () => {
@@ -1149,7 +1191,7 @@ describe('BotsRpcHandlers', () => {
       };
       const raw = new DatabaseSync(':memory:');
       raw.exec('PRAGMA foreign_keys = ON');
-      for (const version of [84, 105]) {
+      for (const version of [84, 105, 108]) {
         const migration = MIGRATIONS.find((entry) => entry.version === version);
         if (!migration?.sql) throw new Error(`Migration ${version} missing`);
         raw.exec(migration.sql);

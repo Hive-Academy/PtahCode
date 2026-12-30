@@ -3,10 +3,12 @@ import type {
   BotResolvedConfig,
   BotRetention,
   BotRun,
+  BotRunChannel,
   BotRunKind,
   BotRunSource,
   BotRunState,
   BotSessionLink,
+  InlineImageAttachment,
 } from '@ptah-extension/shared';
 import { PERSISTENCE_TOKENS } from '../di/tokens';
 
@@ -111,13 +113,27 @@ export interface ReserveQueuedSteerResult {
 export type EnqueueBotRunBusyReason =
   'active-run' | 'queued-runs' | 'rollover-in-progress';
 
+/**
+ * Files and inline images of a bot message. Kept with the run while it is
+ * queued or starting; the store deletes them once the host accepted the turn
+ * or the run ended.
+ */
+export interface BotRunAttachments {
+  readonly files: readonly string[];
+  readonly images: readonly InlineImageAttachment[];
+}
+
 export interface EnqueueBotRunInput {
   conversationId: string;
   clientMessageId: string;
   mode?: BotMessageMode;
   kind?: BotRunKind;
   source: BotRunSource;
+  /** Set by the caller; absent stores null. */
+  channel?: BotRunChannel | null;
   prompt: string;
+  /** Written in the run's transaction; ignored for a repeated client id. */
+  attachments?: Partial<BotRunAttachments>;
   steersRunId?: string | null;
   id?: string;
 }
@@ -161,6 +177,8 @@ export type ClaimNextBotRunResult =
       status: 'claimed';
       run: StoredBotRun;
       link: StoredBotSessionLink;
+      /** Read in the claim's transaction; the host start or send needs them. */
+      attachments: BotRunAttachments;
     }
   | {
       status: 'empty';

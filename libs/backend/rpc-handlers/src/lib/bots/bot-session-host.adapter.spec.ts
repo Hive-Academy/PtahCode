@@ -1367,6 +1367,37 @@ describe('BotSessionHostAdapter', () => {
       );
     });
 
+    it('forwards the run attachments to the bot session start and send', async () => {
+      const h = createHarness();
+      const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+      const { sessionId: _unused, ...startBase } = sendInput('run-8');
+      void _unused;
+      await h.adapter.start({
+        ...startBase,
+        files: ['/ws/a.ts'],
+        images: [image],
+      });
+      expect(h.deps.chatSession.startBotSession).toHaveBeenCalledWith(
+        expect.objectContaining({ files: ['/ws/a.ts'], images: [image] }),
+      );
+
+      await h.adapter.send({
+        ...sendInput('run-9'),
+        files: ['/ws/b.ts'],
+        images: [image],
+      });
+      expect(h.deps.chatSession.continueBotSession).toHaveBeenCalledWith(
+        expect.objectContaining({ files: ['/ws/b.ts'], images: [image] }),
+      );
+
+      await h.adapter.send(sendInput('run-10'));
+      const last = (
+        h.deps.chatSession.continueBotSession as jest.Mock
+      ).mock.calls.at(-1)?.[0];
+      expect(last).not.toHaveProperty('files');
+      expect(last).not.toHaveProperty('images');
+    });
+
     describe('attendance binding (R11)', () => {
       const attended = (registry: BotRunAttendanceRegistry, runId: string) =>
         registry.isAttended({ runId, routingId: 'tab-1' });

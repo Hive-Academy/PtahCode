@@ -45,6 +45,7 @@ import type { ChatHistoryReadService } from '../chat/session/chat-history-read.s
 import type { ChatSessionService } from '../chat/session/chat-session.service';
 import type { ChatStreamBroadcaster } from '../chat/streaming/chat-stream-broadcaster.service';
 import { CHAT_TOKENS } from '../chat/tokens';
+import type { BotConversationRpcSource } from '../handlers/bots-rpc.handlers';
 import { BotCatalogAdapter } from './bot-catalog-adapter';
 import { BotRunAttendanceRegistry } from './bot-run-attendance.registry';
 import {
@@ -67,8 +68,19 @@ import {
 import { BotWorkspaceAuthorizer } from './bot-workspace-authorizer';
 import { SqliteBotRunPolicyProvider } from './sqlite-bot-run-policy.provider';
 
+export interface BotAdapterRegistrationOptions {
+  /**
+   * Run source of this host for bot turns its chat commands queue (default
+   * `ui`, the desktop). Must match the `source` given to `BotsRpcHandlers`.
+   */
+  readonly source?: BotConversationRpcSource;
+}
+
 /** Registration is lazy; neither host needs persistence or catalogs at startup. */
-export function registerBotAdapters(container: DependencyContainer): void {
+export function registerBotAdapters(
+  container: DependencyContainer,
+  options: BotAdapterRegistrationOptions = {},
+): void {
   container.register(BOTS_TOKENS.WORKSPACE_AUTHORIZATION, {
     useFactory: instanceCachingFactory(
       (c) =>
@@ -163,6 +175,7 @@ export function registerBotAdapters(container: DependencyContainer): void {
           resolveHistory: () =>
             c.resolve<ChatHistoryReadService>(CHAT_TOKENS.HISTORY_READ),
           logger: c.resolve<Logger>(TOKENS.LOGGER),
+          ...(options.source ? { source: options.source } : {}),
         }),
     ),
   });

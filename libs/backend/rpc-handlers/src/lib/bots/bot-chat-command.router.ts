@@ -24,12 +24,14 @@ import {
   type ChatStartParams,
   parseRpcUserErrorCode,
   type BotRun,
+  type BotRunChannel,
   type RpcMethodName,
   type RpcMethodRegistry,
   type RpcUserErrorCode,
 } from '@ptah-extension/shared';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import type { ChatHistoryReadService } from '../chat/session/chat-history-read.service';
+import type { BotConversationRpcSource } from '../handlers/bots-rpc.handlers';
 import type { GuardSource } from '../remote-access/rpc-caller-context';
 import {
   BOT_SESSION_OWNED_MESSAGE,
@@ -206,6 +208,12 @@ export interface BotChatCommandRouterDependencies {
   readonly resolveHistory: () => Pick<ChatHistoryReadService, 'readForResume'>;
   readonly logger: Pick<Logger, 'error'>;
   readonly newId?: () => string;
+  /**
+   * Run source of this host composition (default `ui`). The channel follows
+   * `bots:message`: the CLI records `cli`; the desktop records `tab`, or
+   * `voice` for a voice send.
+   */
+  readonly source?: BotConversationRpcSource;
 }
 
 type BotScope = {
@@ -257,9 +265,11 @@ function toSessionId(value: string | null | undefined): SessionId | undefined {
  */
 export class BotChatCommandRouter {
   private readonly newId: () => string;
+  private readonly source: BotConversationRpcSource;
 
   constructor(private readonly deps: BotChatCommandRouterDependencies) {
     this.newId = deps.newId ?? randomUUID;
+    this.source = deps.source ?? 'ui';
   }
 
   async route<M extends BotRoutedMethod>(
@@ -431,19 +441,24 @@ export class BotChatCommandRouter {
       const rolled = await this.deps.resolveConversation().rollover(target);
       return this.continueResult(rolled.conversation);
     }
-    if ((params.files?.length ?? 0) > 0 || (params.images?.length ?? 0) > 0) {
-      throw new RpcUserError(
-        'Attachments are not available in a bot conversation yet.',
-        'INVALID_PARAMS',
-      );
-    }
     const clientMessageId =
       params.clientMessageId && UUID_PATTERN.test(params.clientMessageId)
         ? params.clientMessageId
         : this.newId();
-    const sent = await this.deps
-      .resolveConversation()
-      .message({ ...target, prompt, clientMessageId, mode: 'queue' }, 'ui');
+    // The bot service checks the files and images with the queued chat turn
+    // bounds and keeps them with the run until the host accepts the turn.
+    const sent = await this.deps.resolveConversation().message(
+      {
+        ...target,
+        prompt,
+        clientMessageId,
+        mode: 'queue',
+        ...(params.files?.length ? { files: params.files } : {}),
+        ...(params.images?.length ? { images: params.images } : {}),
+      },
+      this.source,
+      this.messageChannel(params.voice === true),
+    );
     if (ENDED_AT_DISPATCH.has(sent.run.state)) {
       return this.notStartedResult(sent.run, sent.conversation);
     }
@@ -453,6 +468,12 @@ export class BotChatCommandRouter {
       queueState: queued ? 'queued' : 'admitted',
       ...(queued ? { queuedMessageId: sent.run.id } : {}),
     };
+  }
+
+  /** Same channel rule as `BotsRpcHandlers` for `bots:message`. */
+  private messageChannel(voice: boolean): BotRunChannel {
+    if (this.source === 'cli') return 'cli';
+    return voice ? 'voice' : 'tab';
   }
 
   /**

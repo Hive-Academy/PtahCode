@@ -30,6 +30,7 @@ import {
   BotsWithdrawParamsSchema,
   BotsWithdrawResultSchema,
 } from './rpc-bots-conversation.schemas';
+import { CHAT_TURN_ATTACHMENT_LIMITS } from './rpc/rpc-chat.types';
 
 const botId = 'b4a8bb4a-67e9-4b59-a943-4f5873c40d16';
 const conversationId = '3e401c31-93f8-4f25-88c5-6721f56de7b1';
@@ -256,6 +257,133 @@ describe('bot conversation contracts', () => {
         ...valid,
         clientMessageId: 'not-a-uuid',
       }).success,
+    ).toBe(false);
+  });
+
+  it('accepts bots:message files and images within the chat turn bounds', () => {
+    const valid = {
+      botId,
+      workspaceRoot,
+      prompt: 'Look at these',
+      clientMessageId,
+      mode: 'queue' as const,
+      files: ['/workspace/project/a.ts'],
+      images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
+      voice: true as const,
+    };
+    expect(BotsMessageParamsSchema.parse(valid)).toEqual(valid);
+    const L = CHAT_TURN_ATTACHMENT_LIMITS;
+    const ok = (patch: Record<string, unknown>) =>
+      BotsMessageParamsSchema.safeParse({ ...valid, ...patch }).success;
+    expect(ok({ files: Array(L.maxFiles).fill('/a') })).toBe(true);
+    expect(ok({ files: Array(L.maxFiles + 1).fill('/a') })).toBe(false);
+    expect(ok({ files: [''] })).toBe(false);
+    expect(ok({ files: ['x'.repeat(L.maxFilePathLength + 1)] })).toBe(false);
+    // A control character in a path would reach the embedded `<file>` tag.
+    for (const bad of ['/w/a\nb.ts', '/w/a\tb.ts', '/w/a\u0000b.ts']) {
+      expect(ok({ files: [bad] })).toBe(false);
+    }
+    for (const code of [0x00, 0x0d, 0x1b, 0x1f, 0x7f]) {
+      expect(ok({ files: [`/w/a${String.fromCharCode(code)}b.ts`] })).toBe(
+        false,
+      );
+    }
+    const refused = BotsMessageParamsSchema.safeParse({
+      ...valid,
+      files: ['/w/a\nb.ts'],
+    });
+    expect(refused.error?.issues.map((issue) => issue.message)).toContain(
+      'File path must not contain control characters',
+    );
+    // An attachment tag in a path would hide the file from the strip pass.
+    for (const bad of [
+      '/w/<file path="x',
+      '<file path="',
+      '/w/a<file path="b.ts',
+      // The tag writer's closing quote would complete the opening text.
+      '/w/<file path=',
+    ]) {
+      expect(ok({ files: [bad] })).toBe(false);
+    }
+    const tagged = BotsMessageParamsSchema.safeParse({
+      ...valid,
+      files: ['/w/<file path="x'],
+    });
+    expect(tagged.error?.issues.map((issue) => issue.message)).toContain(
+      'File path must not contain an attachment tag',
+    );
+    for (const good of [
+      '/w/<file>.ts',
+      '/w/file path.md',
+      '/w/<file path=x.md',
+      '/w/<file name="x".md',
+      '/workspace/project/a b.ts',
+      'C:\\repo\\notes.md',
+      '/w/caf\u00e9 \u20ac.md',
+      '/w/a"b>c.ts',
+    ]) {
+      expect(ok({ files: [good] })).toBe(true);
+    }
+    const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+    expect(ok({ images: Array(L.maxImages).fill(image) })).toBe(true);
+    expect(ok({ images: Array(L.maxImages + 1).fill(image) })).toBe(false);
+    expect(
+      ok({
+        images: [{ ...image, data: 'a'.repeat(L.maxImageDataLength + 1) }],
+      }),
+    ).toBe(false);
+    expect(ok({ images: [{ ...image, data: '' }] })).toBe(false);
+    expect(
+      ok({
+        images: [{ ...image, mediaType: 'x'.repeat(L.maxMediaTypeLength + 1) }],
+      }),
+    ).toBe(false);
+    expect(ok({ images: [{ ...image, extra: 1 }] })).toBe(false);
+    // Only the media types the chat path sends to the model, with the same
+    // normalization (case, parameters, the jpg alias).
+    for (const mediaType of [
+      'image/jpeg',
+      'image/png',
+      'image/gif',
+      'image/webp',
+      'image/jpg',
+      'IMAGE/PNG; charset=binary',
+    ]) {
+      expect(ok({ images: [{ ...image, mediaType }] })).toBe(true);
+    }
+    for (const mediaType of [
+      'image/svg+xml',
+      'image/bmp',
+      'application/pdf',
+      'text/plain',
+      'png',
+    ]) {
+      expect(ok({ images: [{ ...image, mediaType }] })).toBe(false);
+    }
+    expect(ok({ voice: false })).toBe(false);
+    // The channel is set by the host, never by the caller.
+    expect(ok({ channel: 'tab' })).toBe(false);
+  });
+
+  it('reuses the queued chat turn bounds for bot attachments', () => {
+    expect(CHAT_TURN_ATTACHMENT_LIMITS).toEqual({
+      maxFiles: 64,
+      maxFilePathLength: 4096,
+      maxImages: 16,
+      maxImageDataLength: 20 * 1024 * 1024,
+      maxMediaTypeLength: 128,
+    });
+  });
+
+  it('carries an optional, nullable run channel from the closed set', () => {
+    for (const channel of ['tab', 'voice', 'remote', 'cli', 'lane', null]) {
+      expect(BotRunSchema.safeParse({ ...activeRun, channel }).success).toBe(
+        true,
+      );
+    }
+    expect(BotRunSchema.safeParse(activeRun).success).toBe(true);
+    expect(
+      BotRunSchema.safeParse({ ...activeRun, channel: 'phone' }).success,
     ).toBe(false);
   });
 

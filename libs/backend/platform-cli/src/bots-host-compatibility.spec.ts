@@ -105,7 +105,11 @@ describe('bots shared host compatibility', () => {
       });
     try {
       // Apply the production migrations, without importing another project's private module.
-      for (const fileName of ['0084_bots.ts', '0105_bot_runs.ts']) {
+      for (const fileName of [
+        '0084_bots.ts',
+        '0105_bot_runs.ts',
+        '0108_bot_run_attachments.ts',
+      ]) {
         const migration = readFileSync(
           join(
             __dirname,

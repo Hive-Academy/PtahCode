@@ -57,8 +57,12 @@ export const SQL_UNSETTLED_RUNS = `${RUN_SELECT} WHERE r.state IN ('starting', '
 export const SQL_NEXT_RUN_SEQ =
   'SELECT COALESCE(MAX(sequence), 0) + 1 AS next_seq FROM bot_runs WHERE conversation_id = ?';
 export const SQL_INSERT_RUN = `INSERT INTO bot_runs (
-  id, conversation_id, link_id, bot_id, bot_revision, bot_name, sequence, kind, trigger, source, state, prompt, client_message_id, steers_run_id, steer_pending, resolved_config_json, host_pid, host_started_at, error_code, queued_at, started_at, ended_at
-) VALUES (?, ?, NULL, ?, NULL, ?, ?, ?, 'manual', ?, 'queued', ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, NULL, NULL)`;
+  id, conversation_id, link_id, bot_id, bot_revision, bot_name, sequence, kind, trigger, source, channel, state, prompt, client_message_id, steers_run_id, steer_pending, resolved_config_json, host_pid, host_started_at, error_code, queued_at, started_at, ended_at
+) VALUES (?, ?, NULL, ?, NULL, ?, ?, ?, 'manual', ?, ?, 'queued', ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, NULL, NULL)`;
+export const SQL_INSERT_RUN_ATTACHMENT =
+  'INSERT INTO bot_run_attachments (run_id, kind, ordinal, path, mime, bytes) VALUES (?, ?, ?, ?, ?, ?)';
+export const SQL_RUN_ATTACHMENTS =
+  'SELECT kind, ordinal, path, mime, bytes FROM bot_run_attachments WHERE run_id = ? ORDER BY kind ASC, ordinal ASC';
 export const SQL_INSERT_ROLLOVER_RUN = `INSERT INTO bot_runs (
   id, conversation_id, link_id, bot_id, bot_revision, bot_name, sequence, kind, trigger, source, state, prompt, client_message_id, steers_run_id, steer_pending, resolved_config_json, host_pid, host_started_at, error_code, queued_at, started_at, ended_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, 'rollover', 'manual', 'internal', 'starting', ?, ?, NULL, 0, ?, ?, ?, NULL, ?, ?, NULL)`;
@@ -121,6 +125,8 @@ export const SQL_ACTIVE_ROLLOVER_FOR_BOT =
   'SELECT id FROM bot_conversations WHERE bot_id = ? AND rollover_token IS NOT NULL LIMIT 1';
 export const SQL_CLEAR_STEERS_FOR_BOT =
   'UPDATE bot_runs SET steers_run_id = NULL, steer_pending = 0 WHERE bot_id = ? AND (steers_run_id IS NOT NULL OR steer_pending <> 0)';
+export const SQL_DELETE_ATTACHMENTS_FOR_BOT =
+  'DELETE FROM bot_run_attachments WHERE run_id IN (SELECT id FROM bot_runs WHERE bot_id = ?)';
 export const SQL_DELETE_RUNS_FOR_BOT = 'DELETE FROM bot_runs WHERE bot_id = ?';
 export const SQL_CLEAR_LINK_PREDECESSORS_FOR_BOT =
   'UPDATE bot_session_links SET predecessor_link_id = NULL WHERE predecessor_link_id IS NOT NULL AND conversation_id IN (SELECT id FROM bot_conversations WHERE bot_id = ?)';
