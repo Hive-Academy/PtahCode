@@ -239,6 +239,7 @@ class InMemoryDraftRepository implements BotDraftRepositoryPort {
 }
 
 class InMemoryBotsPort implements BotDraftBotsPort {
+  isHostDeniedTool = (id: string) => id === 'mcp__ptah__execute_code';
   bots = new Map<string, BotRecord>();
   originDrafts = new Map<string, string>();
   catalogStatus: 'available' | 'partial' | 'unavailable' = 'available';
@@ -968,49 +969,124 @@ describe('BotDraftService', () => {
       expect(view.hints.map((hint) => hint.field)).toEqual(['instructions']);
     });
 
-    it('shows unknown tool ids on the draft and refuses to create with an unknown allowed tool', async () => {
-      const { service, caller, viewer } = createHarness(10_000);
-      const res = await service.propose(
-        {
-          draft: {
-            name: 'Tool Bot',
-            whyBot: 'Why',
-            instructions: 'Do',
-            toolRequirements: {
-              allow: ['read_file', 'made_up_tool'],
-              deny: [],
+    it.each(['made_up_tool', 'mcp__ptah__execute_code'])(
+      'refuses to create with a forbidden or unknown grant %s',
+      async (tool) => {
+        const { service, caller, viewer } = createHarness(10_000);
+        const res = await service.propose(
+          {
+            draft: {
+              name: 'Tool Bot',
+              whyBot: 'Why',
+              instructions: 'Do',
+              toolRequirements: {
+                allow: ['read_file', tool],
+                deny: [],
+              },
             },
           },
-        },
-        caller,
-      );
-      expect(res.diagnostics).toEqual(
-        expect.arrayContaining([
+          caller,
+        );
+        expect(res.diagnostics).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: 'TOOL_UNRESOLVED',
+              field: 'toolRequirements',
+            }),
+          ]),
+        );
+        const view = await service.view(res.draftId, viewer);
+        await expectDraftError(
+          service.accept(
+            {
+              operation: 'create',
+              draftId: res.draftId,
+              draftRevision: view.draftRevision,
+              proposedHash: view.proposedHash,
+              instructionsShown: true,
+              confirmations: { toolWidening: true },
+              definition: view.proposed,
+              enableAfterCreate: false,
+            },
+            viewer,
+          ),
+          'INVALID_PARAMS',
+          'toolRequirements',
+        );
+      },
+    );
+
+    it.each(['create', 'update'] as const)(
+      'requires confirmation for an unchecked MCP grant on %s',
+      async (operation) => {
+        const { service, bots, caller, viewer } = createHarness();
+        const botId = makeUuid(52);
+        const tool =
+          operation === 'create' ? 'mcp__example__deploy' : 'ptah_grep';
+        const toolRequirements = { allow: [tool], deny: [] };
+        if (operation === 'update') {
+          bots.bots.set(
+            botId,
+            makeBotRecord(botId, {
+              revision: 2,
+              toolRequirements: { allow: [], deny: [] },
+            }),
+          );
+        }
+        const draft =
+          operation === 'create'
+            ? await service.propose(
+                {
+                  draft: {
+                    name: 'Tool Bot',
+                    whyBot: 'Why',
+                    instructions: 'Do',
+                    toolRequirements,
+                  },
+                },
+                caller,
+              )
+            : await service.proposeUpdate(
+                {
+                  botId,
+                  expectedRevision: 2,
+                  changes: { toolRequirements },
+                  rationale: 'Allow a tool',
+                },
+                caller,
+              );
+        const view = await service.view(draft.draftId, viewer);
+        expect(view.diagnostics).toContainEqual(
           expect.objectContaining({
             code: 'TOOL_UNRESOLVED',
-            field: 'toolRequirements',
+            severity: 'warning',
+            message: `Ptah cannot check the tool ${tool}. Check the name before you allow it.`,
           }),
-        ]),
-      );
-      const view = await service.view(res.draftId, viewer);
-      await expectDraftError(
-        service.accept(
-          {
-            operation: 'create',
-            draftId: res.draftId,
-            draftRevision: view.draftRevision,
-            proposedHash: view.proposedHash,
-            instructionsShown: true,
-            confirmations: { toolWidening: true },
-            definition: view.proposed,
-            enableAfterCreate: false,
-          },
+        );
+        const params = {
+          ...(operation === 'create'
+            ? { operation, enableAfterCreate: false }
+            : { operation }),
+          draftId: view.draftId,
+          draftRevision: view.draftRevision,
+          proposedHash: view.proposedHash,
+          instructionsShown: true as const,
+          definition: view.proposed,
+        };
+        const error = await expectDraftError(
+          service.accept(params, viewer),
+          'CONFIRMATION_REQUIRED',
+        );
+        expect(error.confirmations).toEqual(['toolWidening']);
+        const result = await service.accept(
+          { ...params, confirmations: { toolWidening: true } },
           viewer,
-        ),
-        'INVALID_PARAMS',
-        'toolRequirements',
-      );
-    });
+        );
+        expect(bots.bots.get(result.botId)?.toolRequirements.allow).toEqual([
+          tool,
+        ]);
+      },
+    );
 
     it('keeps a saved unknown deny through a description-only update', async () => {
       const { service, bots, caller, viewer } = createHarness();

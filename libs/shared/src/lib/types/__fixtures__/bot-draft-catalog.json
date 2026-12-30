@@ -79,6 +79,42 @@
     "block": true
   },
   {
+    "label": "unchecked MCP grant",
+    "saved": [],
+    "definition": {
+      "skills": [],
+      "toolRequirements": { "allow": ["mcp__example__deploy"], "deny": [] },
+      "runtime": { "kind": "default" }
+    },
+    "diagnostics": [
+      {
+        "code": "TOOL_UNRESOLVED",
+        "field": "toolRequirements",
+        "message": "Ptah cannot check the tool mcp__example__deploy. Check the name before you allow it.",
+        "severity": "warning"
+      }
+    ],
+    "block": false
+  },
+  {
+    "label": "host-denied MCP grant",
+    "saved": [],
+    "definition": {
+      "skills": [],
+      "toolRequirements": { "allow": ["mcp__ptah__execute_code"], "deny": [] },
+      "runtime": { "kind": "default" }
+    },
+    "diagnostics": [
+      {
+        "code": "TOOL_UNRESOLVED",
+        "field": "toolRequirements",
+        "message": "Tool mcp__ptah__execute_code is unavailable.",
+        "severity": "error"
+      }
+    ],
+    "block": true
+  },
+  {
     "label": "missing skill",
     "saved": [],
     "definition": {

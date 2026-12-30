@@ -135,6 +135,7 @@ class FakeRepo implements BotDraftRepositoryPort {
 }
 
 class FakeBots implements BotDraftBotsPort {
+  isHostDeniedTool = () => false;
   bots = new Map<string, BotRecord>();
   originDrafts = new Map<string, string>();
   createCalls = 0;

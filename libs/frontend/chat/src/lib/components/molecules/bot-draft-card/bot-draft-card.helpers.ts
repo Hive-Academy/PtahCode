@@ -5,7 +5,6 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Download,
   Hourglass,
   Info,
   MessageSquare,
@@ -47,7 +46,6 @@ export const BOT_DRAFT_CARD_ICONS = {
   hourglass: Hourglass,
   repeat: Repeat,
   refresh: RefreshCw,
-  download: Download,
   power: Power,
   message: MessageSquare,
   monitor: Monitor,
@@ -401,27 +399,23 @@ export function formatRelativeExpiry(
 
 export function extractUnresolvedSkillDiagnostics(
   diagnostics: readonly BotDiagnostic[],
-): ReadonlyMap<string, { notInRegistry: boolean; message: string }> {
-  const map = new Map<string, { notInRegistry: boolean; message: string }>();
+): ReadonlySet<string> {
+  const ids = new Set<string>();
   for (const diag of diagnostics) {
     if (
       diag.field === 'skills' ||
       diag.code === 'SKILL_UNRESOLVED' ||
       diag.code === 'SKILL_NOT_FOUND'
     ) {
-      const notInRegistry =
-        diag.code === 'SKILL_NOT_FOUND' || /not found/i.test(diag.message);
       const id =
         diag.skillId ??
         /^Skill (.+) is not installed\.$/.exec(diag.message)?.[1] ??
         /`([^`]+)`/.exec(diag.message)?.[1] ??
         /^([a-zA-Z0-9._:-]+)\s+is\s+not/i.exec(diag.message)?.[1];
-      if (id) {
-        map.set(id, { notInRegistry, message: diag.message });
-      }
+      if (id) ids.add(id);
     }
   }
-  return map;
+  return ids;
 }
 
 export function extractUnavailableModelDiagnostic(
@@ -590,10 +584,6 @@ export function computeCardBlockers(input: {
   name: string;
   locationText: string;
   missingSkillIds: readonly string[];
-  unresolvedSkills: ReadonlyMap<
-    string,
-    { notInRegistry: boolean; message: string }
-  >;
   showModelBlocker: boolean;
   needsMemoryConfirmation: boolean;
   confirmWorkspaceMemory: boolean;
@@ -638,12 +628,9 @@ export function computeCardBlockers(input: {
   }
 
   for (const skillId of input.missingSkillIds) {
-    const diag = input.unresolvedSkills.get(skillId);
     list.push({
       kind: 'skill',
-      message: diag?.notInRegistry
-        ? `Skill ${reveal(skillId)} not found. Remove it to continue.`
-        : `Skill ${reveal(skillId)} is not installed. Install it or remove it to continue.`,
+      message: `Skill ${reveal(skillId)} is not installed. Install it in Skills & Plugins or remove it from this bot.`,
     });
   }
 
@@ -757,19 +744,6 @@ export function collectFlaggedLines(
     }
   }
   return set;
-}
-
-export function filterUnresolvedSkills(
-  diagnostics: readonly BotDiagnostic[],
-  installed: ReadonlySet<string>,
-): ReadonlyMap<string, { notInRegistry: boolean; message: string }> {
-  const base = extractUnresolvedSkillDiagnostics(diagnostics);
-  if (installed.size === 0) return base;
-  const filtered = new Map(base);
-  for (const id of installed) {
-    filtered.delete(id);
-  }
-  return filtered;
 }
 
 export function buildDraftOutcomeLine(input: {

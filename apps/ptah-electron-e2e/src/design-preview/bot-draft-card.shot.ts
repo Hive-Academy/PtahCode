@@ -357,10 +357,10 @@ function views(): Record<string, Record<string, unknown>> {
             message: 'A bot with this name exists.',
           },
           {
-            code: 'SKILL_NOT_FOUND',
+            code: 'SKILL_UNRESOLVED',
             field: 'skills',
             severity: 'error',
-            message: '`missing-skill` is not installed and not found.',
+            message: 'Skill missing-skill is not installed.',
           },
           {
             code: 'MODEL_UNAVAILABLE',
@@ -371,8 +371,9 @@ function views(): Record<string, Record<string, unknown>> {
           {
             code: 'TOOL_UNRESOLVED',
             field: 'toolRequirements',
-            severity: 'error',
-            message: 'Tool mcp__gone__tool is unavailable.',
+            severity: 'warning',
+            message:
+              'Ptah cannot check the tool mcp__gone__tool. Check the name before you allow it.',
           },
           {
             code: 'CATALOG_UNAVAILABLE',

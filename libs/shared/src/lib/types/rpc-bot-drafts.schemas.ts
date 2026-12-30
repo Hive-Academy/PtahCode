@@ -605,3 +605,15 @@ export const BOT_DRAFT_DANGEROUS_TOOLS: readonly string[] = [
   'Bash',
   'NotebookEdit',
 ];
+
+export function isBotDraftMcpTool(id: string): boolean {
+  return id.startsWith('mcp__') || id.startsWith('ptah_');
+}
+
+export function requiresBotDraftToolConfirmation(id: string): boolean {
+  return BOT_DRAFT_DANGEROUS_TOOLS.includes(id) || isBotDraftMcpTool(id);
+}
+
+export function uncheckedBotDraftToolWarning(id: string): string {
+  return `Ptah cannot check the tool ${id}. Check the name before you allow it.`;
+}

@@ -336,38 +336,6 @@ describe('BotDraftClient', () => {
     });
   });
 
-  it('pins the preview hash even without scripts', async () => {
-    rpcMock.call.mockResolvedValue(
-      new RpcResult(false, undefined, 'changed since preview'),
-    );
-    await client.installSkillWithConsent(DRAFT_ID, {
-      skillName: 'guide',
-      hasScripts: false,
-      files: ['SKILL.md'],
-      scriptFiles: [],
-      contentHash: HASH,
-    });
-    expect(rpcMock.call).toHaveBeenCalledWith(
-      'wizard:install-skills-with-consent',
-      expect.objectContaining({
-        consentRecords: [
-          expect.objectContaining({ skillName: 'guide', contentHash: HASH }),
-        ],
-      }),
-    );
-  });
-  it('keeps a fail-closed preview with no identified scripts', async () => {
-    const entry = {
-      skillName: 'guide',
-      hasScripts: true,
-      files: ['SKILL.md'],
-      scriptFiles: [],
-      contentHash: HASH,
-    };
-    rpcMock.call.mockResolvedValue(new RpcResult(true, { skills: [entry] }));
-    expect(await client.previewSkill('guide')).toEqual(entry);
-  });
-
   it('exposes host accept availability from VSCodeService.isAvailableRemotely', () => {
     expect(client.canAcceptOnHost()).toBe(true);
     isRemoteClient = true;

@@ -51,12 +51,12 @@ The card always shows these parts:
 
 Select **Details** for the rest:
 
-| Part           | What it shows                                                                                            |
-| -------------- | -------------------------------------------------------------------------------------------------------- |
-| Model          | The model that the bot uses.                                                                             |
-| Skills         | The skills that the bot uses. A missing skill is marked **Skill not installed.** or **Skill not found.** |
-| Later notes    | Inactive notes about a schedule or a trigger. Ptah saves them and does nothing with them.                |
-| Technical data | The draft id and its version.                                                                            |
+| Part           | What it shows                                                                             |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| Model          | The model that the bot uses.                                                              |
+| Skills         | The skills that the bot uses. The card marks each missing skill as required.              |
+| Later notes    | Inactive notes about a schedule or a trigger. Ptah saves them and does nothing with them. |
+| Technical data | The draft id and its version.                                                             |
 
 **Edit** changes the name, the reason, the purpose, the instructions and the tools on the card.
 
@@ -89,8 +89,8 @@ The card lists them under **Required**:
 - **Name in use.** Another bot in the same place has this name. Pick another name.
 - **Name missing.**
 - **Model not available.** Select **Use default model**.
-- **Skill not installed.** Install the skill or remove it from the draft.
-- **Skill not found.** Remove it from the draft.
+- **Skill not installed.** Select **Open Skills & Plugins** to find and install the skill.
+  Return to the draft and select **Check again**, or select **Remove from this bot**.
 
 A wider setting that you have not confirmed also blocks the buttons.
 

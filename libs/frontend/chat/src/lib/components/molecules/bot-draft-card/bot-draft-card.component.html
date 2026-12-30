@@ -592,7 +592,6 @@
       @if (missingSkillIds().length > 0) {
         <div class="bd-mx">
           @for (skillId of missingSkillIds(); track skillId) {
-            @let diag = unresolvedSkills().get(skillId);
             <div class="bd-issue bd-issue-err">
               <p class="bd-issue-msg">
                 <lucide-angular
@@ -602,148 +601,57 @@
                 />
                 <span>
                   <span class="bd-req">Required</span>
-                  @if (diag?.notInRegistry) {
-                    <strong
-                      >Ptah cannot find the skill
-                      <span class="bd-mono-inline">{{ reveal(skillId) }}</span
-                      >.</strong
-                    >
-                    Remove it to continue.
-                  } @else {
-                    <strong
-                      >The skill
-                      <span class="bd-mono-inline">{{ reveal(skillId) }}</span>
-                      is not installed.</strong
-                    >
-                    You can install it from the registry.
-                  }
+                  <strong
+                    >The skill
+                    <span class="bd-mono-inline">{{ reveal(skillId) }}</span>
+                    is not installed.</strong
+                  >
+                  Install it in Skills &amp; Plugins or remove it from this bot.
                 </span>
               </p>
 
-              @if (skillPreview()?.skillName === skillId) {
-                <div
-                  class="bd-consent"
-                  tabindex="-1"
-                  role="group"
-                  [attr.aria-label]="'Install ' + reveal(skillId)"
+              <div class="bd-fix-row">
+                <button
+                  ptahButton
+                  variant="outline"
+                  size="sm"
+                  [attr.aria-label]="
+                    'Open Skills & Plugins for ' + reveal(skillId)
+                  "
+                  (click)="openSkills()"
                 >
-                  <p>
-                    <strong>Install {{ reveal(skillId) }} now?</strong> Every
-                    agent in {{ locationText() }} can load it. It stays
-                    installed if you reject this draft.
-                  </p>
-                  @if (skillPreview(); as preview) {
-                    @if (preview.hasScripts) {
-                      @if (!preview.scriptFiles.length) {
-                        <p>
-                          Ptah could not tell which files run code. Review all
-                          files and explicitly approve before installing:
-                        </p>
-                      } @else {
-                        <p>
-                          Review and approve these scripts before installing:
-                        </p>
-                      }
-                      <ul
-                        class="bd-consent-files"
-                        tabindex="0"
-                        aria-label="Files to review"
-                      >
-                        @for (
-                          file of preview.scriptFiles.length
-                            ? preview.scriptFiles
-                            : preview.files;
-                          track $index
-                        ) {
-                          <li>
-                            <bdi>{{ reveal(file) }}</bdi>
-                          </li>
-                        }
-                      </ul>
-                    }
-                  }
-                  <div class="bd-fix-row">
-                    <button
-                      ptahButton
-                      variant="outline"
-                      size="sm"
-                      (click)="confirmInstallSkill(skillId)"
-                    >
-                      <lucide-angular
-                        [img]="icons.download"
-                        class="bd-ic"
-                        aria-hidden="true"
-                      />
-                      {{
-                        skillPreview()?.hasScripts
-                          ? 'Approve scripts and install'
-                          : 'Install'
-                      }}
-                    </button>
-                    <button
-                      ptahButton
-                      variant="ghost"
-                      size="sm"
-                      (click)="closeSkillPreview(skillId)"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              } @else if (installingSkillId() === skillId) {
-                <p class="bd-small bd-muted">
-                  Installing {{ reveal(skillId) }}…
-                </p>
-              } @else {
-                <div class="bd-fix-row">
-                  @if (!diag?.notInRegistry) {
-                    <button
-                      ptahButton
-                      variant="outline"
-                      size="sm"
-                      [attr.data-install-skill]="
-                        workingDefinition().skills.indexOf(skillId)
-                      "
-                      [attr.aria-label]="
-                        (previewingSkillId() === skillId
-                          ? 'Loading preview…'
-                          : 'Install skill now') +
-                        ' ' +
-                        reveal(skillId)
-                      "
-                      [disabled]="previewingSkillId() === skillId"
-                      (click)="beginInstallSkill(skillId)"
-                    >
-                      <lucide-angular
-                        [img]="icons.download"
-                        class="bd-ic"
-                        aria-hidden="true"
-                      />
-                      {{
-                        previewingSkillId() === skillId
-                          ? 'Loading preview…'
-                          : 'Install skill now'
-                      }}
-                    </button>
-                  }
-                  <button
-                    ptahButton
-                    variant="ghost"
-                    size="sm"
-                    (click)="removeSkill(skillId)"
-                  >
-                    Remove from this bot
-                  </button>
-                </div>
-              }
+                  Open Skills &amp; Plugins
+                </button>
+                <button
+                  ptahButton
+                  variant="outline"
+                  size="sm"
+                  [attr.aria-label]="'Check again for ' + reveal(skillId)"
+                  [disabled]="submitting()"
+                  (click)="recheckDraft()"
+                >
+                  Check again
+                </button>
+                <button
+                  ptahButton
+                  variant="ghost"
+                  size="sm"
+                  [attr.aria-label]="'Remove from this bot: ' + reveal(skillId)"
+                  (click)="removeSkill(skillId)"
+                >
+                  Remove from this bot
+                </button>
+              </div>
             </div>
-          }
-          @if (skillInstallError(); as skErr) {
-            <p class="bd-small bd-err" role="alert">{{ skErr }}</p>
           }
         </div>
       }
 
+      @for (warning of uncheckedToolWarnings(); track warning) {
+        <p class="bd-mx bd-note bd-note-amber" role="status">
+          <span class="bd-note-text">{{ reveal(warning) }}</span>
+        </p>
+      }
       @for (tool of uncheckedDeniedTools(); track tool) {
         <p class="bd-mx bd-note bd-note-amber" role="status">
           <span class="bd-note-text"
@@ -1193,14 +1101,18 @@
                     I understand that <bdi>{{ shown().name }}</bdi> gains wider
                     @if (toolWidening().addedAllow.length) {
                       tool access and can use
-                      <bdi>{{ toolWidening().addedAllow.join(', ') }}</bdi>
+                      <bdi>{{
+                        reveal(toolWidening().addedAllow.join(', '))
+                      }}</bdi>
                       without asking each time.
                     } @else {
                       tool access.
                     }
                     @if (toolWidening().removedDeny.length) {
                       The saved bot denies
-                      <bdi>{{ toolWidening().removedDeny.join(', ') }}</bdi
+                      <bdi>{{
+                        reveal(toolWidening().removedDeny.join(', '))
+                      }}</bdi
                       >; this update removes that.
                     }
                   </span>

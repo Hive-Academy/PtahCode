@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import type { z } from 'zod';
 import {
   BOT_DRAFT_LIMITS,
-  BOT_DRAFT_DANGEROUS_TOOLS,
+  isBotDraftMcpTool,
+  requiresBotDraftToolConfirmation,
+  uncheckedBotDraftToolWarning,
   BotDraftFieldNameSchema,
   revealHiddenCharacters,
   type BotAvatar,
@@ -140,11 +142,7 @@ export function mapCreateConfirmations(
   if (definition.approvalMode === 'auto') required.push('autoApproval');
   if (definition.memory === 'workspace') required.push('workspaceMemory');
   if (definition.scope === 'user') required.push('userScope');
-  if (
-    definition.toolRequirements.allow.some((tool) =>
-      BOT_DRAFT_DANGEROUS_TOOLS.includes(tool),
-    )
-  )
+  if (definition.toolRequirements.allow.some(requiresBotDraftToolConfirmation))
     required.push('toolWidening');
   return required;
 }
@@ -349,9 +347,21 @@ export async function checkBotDuplicateName(
     : { available: true };
 }
 
+type DraftCatalogPort = Pick<BotDraftBotsPort, 'catalog' | 'isHostDeniedTool'>;
+
+function checkToolGrant(
+  bots: DraftCatalogPort,
+  toolIds: readonly string[],
+  id: string,
+): 'available' | 'unchecked' | 'unavailable' {
+  if (bots.isHostDeniedTool(id)) return 'unavailable';
+  if (toolIds.includes(id)) return 'available';
+  return isBotDraftMcpTool(id) ? 'unchecked' : 'unavailable';
+}
+
 /** Collects non-blocking catalog/skill/runtime diagnostics for a draft or bot. */
 export async function collectBotCatalogDiagnostics(
-  bots: Pick<BotDraftBotsPort, 'catalog'>,
+  bots: DraftCatalogPort,
   scope: BotEditable['scope'],
   skillIds: readonly string[],
   runtime: BotRuntime,
@@ -409,6 +419,10 @@ export async function collectBotCatalogDiagnostics(
   // The cases above block accept, so they keep the severity of the caller.
   // The catalog reports the same cases as plain warnings: skip those.
   const reported = new Set(diagnostics.map(({ code }) => code));
+  // Replace the catalog's generic tool warning with per-tool diagnostics below.
+  if (toolRequirements.allow.length || toolRequirements.deny.length) {
+    reported.add('TOOL_UNRESOLVED');
+  }
   for (const diagnostic of catalog.diagnostics ?? []) {
     if (diagnostics.length >= 98) break;
     if (reported.has(diagnostic.code)) continue;
@@ -436,14 +450,18 @@ export async function collectBotCatalogDiagnostics(
     ...grants,
     ...(toolRequirements?.deny ?? []),
   ])) {
-    if (!catalog.toolIds.includes(toolId)) {
-      diagnostics.push({
-        code: 'TOOL_UNRESOLVED',
-        message: `Tool ${toolId} is unavailable.`,
-        field: 'toolRequirements',
-        severity: grants.has(toolId) ? severity : 'warning',
-      });
-    }
+    const grant = grants.has(toolId);
+    const status = checkToolGrant(bots, catalog.toolIds, toolId);
+    if (status === 'available') continue;
+    diagnostics.push({
+      code: 'TOOL_UNRESOLVED',
+      message:
+        grant && status === 'unchecked'
+          ? uncheckedBotDraftToolWarning(toolId)
+          : `Tool ${toolId} is unavailable.`,
+      field: 'toolRequirements',
+      severity: grant && status === 'unavailable' ? severity : 'warning',
+    });
   }
   return diagnostics;
 }
@@ -492,7 +510,7 @@ export async function collectProposalDiagnostics(
 
 /** Verifies catalog availability, skills, and runtime strictly before accept. */
 export async function verifyAcceptCatalog(
-  bots: Pick<BotDraftBotsPort, 'catalog'>,
+  bots: DraftCatalogPort,
   scope: BotEditable['scope'],
   definition: BotDraftInput,
   savedAllow: readonly string[] = [],
@@ -525,11 +543,9 @@ export async function verifyAcceptCatalog(
       },
     );
   }
-  // A new allowed tool must be one that the catalog can confirm. A tool that
-  // the saved bot already allows stays as it is.
   for (const toolId of definition.toolRequirements.allow) {
     if (savedAllow.includes(toolId)) continue;
-    if (!catalog.toolIds.includes(toolId)) {
+    if (checkToolGrant(bots, catalog.toolIds, toolId) === 'unavailable') {
       throw new BotDraftError(
         'INVALID_PARAMS',
         `Tool ${toolId} is unavailable.`,

@@ -1,4 +1,9 @@
-import { BOT_DRAFT_DANGEROUS_TOOLS } from '@ptah-extension/shared';
+import { AppStateManager } from '@ptah-extension/core';
+import {
+  isBotDraftMcpTool,
+  requiresBotDraftToolConfirmation,
+  uncheckedBotDraftToolWarning,
+} from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -29,7 +34,6 @@ import type {
   BotDraftMemory,
   BotDraftScopeKind,
   BotDraftView,
-  WizardSkillConsentPreview,
 } from '@ptah-extension/shared';
 import { LucideAngularModule } from 'lucide-angular';
 import { BotDraftClient } from '../../../services/bot-draft/bot-draft.client';
@@ -66,6 +70,7 @@ let nextCardId = 0;
 export class BotDraftCardComponent {
   protected readonly instanceId = ++nextCardId;
   private readonly client = inject(BotDraftClient);
+  private readonly appState = inject(AppStateManager);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -126,17 +131,6 @@ export class BotDraftCardComponent {
   protected readonly confirmToolWidening = signal(false);
 
   protected readonly nameCheckState = signal<NameCheckState>('ok');
-
-  protected readonly skillPreview = signal<WizardSkillConsentPreview | null>(
-    null,
-  );
-  private previewSequence = 0;
-  protected readonly previewingSkillId = signal<string | null>(null);
-  protected readonly installingSkillId = signal<string | null>(null);
-  protected readonly skillInstallError = signal<string | null>(null);
-  protected readonly installedSkillsOverride = signal<ReadonlySet<string>>(
-    new Set(),
-  );
 
   private loadedDraftId: string | null = null;
   private loadedRevision: number | null = null;
@@ -225,15 +219,10 @@ export class BotDraftCardComponent {
   protected readonly hasHints = computed(
     () => (this.draft()?.hints.length ?? 0) > 0,
   );
-  protected readonly unresolvedSkills = computed(() =>
-    h.filterUnresolvedSkills(
-      this.draft()?.diagnostics ?? [],
-      this.installedSkillsOverride(),
-    ),
-  );
-
   protected readonly missingSkillIds = computed(() => {
-    const missing = this.unresolvedSkills();
+    const missing = h.extractUnresolvedSkillDiagnostics(
+      this.draft()?.diagnostics ?? [],
+    );
     return [...new Set(this.workingDefinition().skills)].filter((id) =>
       missing.has(id),
     );
@@ -273,8 +262,8 @@ export class BotDraftCardComponent {
     const d = this.draft();
     const def = this.workingDefinition();
     if (this.operation() !== 'update' || !d?.target) {
-      const addedAllow = def.toolRequirements.allow.filter((tool) =>
-        BOT_DRAFT_DANGEROUS_TOOLS.includes(tool),
+      const addedAllow = def.toolRequirements.allow.filter(
+        requiresBotDraftToolConfirmation,
       );
       return { widened: addedAllow.length > 0, addedAllow, removedDeny: [] };
     }
@@ -282,6 +271,23 @@ export class BotDraftCardComponent {
       d.target.current.toolRequirements,
       def.toolRequirements,
     );
+  });
+
+  protected readonly uncheckedToolWarnings = computed(() => {
+    const draft = this.draft();
+    const warnings = new Set(
+      draft?.diagnostics
+        .filter((d) => d.code === 'TOOL_UNRESOLVED' && d.severity === 'warning')
+        .map((d) => d.message),
+    );
+    return [...new Set(this.toolWidening().addedAllow)]
+      .filter(isBotDraftMcpTool)
+      .filter(
+        (id) =>
+          !draft?.proposed.toolRequirements.allow.includes(id) ||
+          warnings.has(uncheckedBotDraftToolWarning(id)),
+      )
+      .map(uncheckedBotDraftToolWarning);
   });
 
   protected readonly changedFieldList = computed<readonly BotDraftFieldName[]>(
@@ -330,7 +336,6 @@ export class BotDraftCardComponent {
       name: this.shown().name,
       locationText: this.locationText(),
       missingSkillIds: this.missingSkillIds(),
-      unresolvedSkills: this.unresolvedSkills(),
       showModelBlocker: this.showModelBlocker(),
       needsMemoryConfirmation: needs.memory,
       confirmWorkspaceMemory: this.confirmWorkspaceMemory(),
@@ -415,7 +420,6 @@ export class BotDraftCardComponent {
     }
     if (d.status !== 'pending-review') return;
     this.resetForReview();
-    this.installedSkillsOverride.set(new Set());
     if (this.hasUserEdits()) {
       this.triggerNameCheck(this.workingDefinition().name, true);
     } else {
@@ -424,7 +428,6 @@ export class BotDraftCardComponent {
   }
 
   private resetForReview(): void {
-    this.cancelInstallSkill();
     this.resetReview();
     this.acceptError.set(null);
     this.desktopControlBlocked.set(false);
@@ -460,7 +463,6 @@ export class BotDraftCardComponent {
         'This draft has a new version. Read it again before you decide.',
       );
     }
-    this.installedSkillsOverride.set(new Set());
     this.applyStoredNameCheck(d);
   }
 
@@ -560,74 +562,24 @@ export class BotDraftCardComponent {
     this.hasUserEdits.set(true);
   }
 
+  protected openSkills(): void {
+    this.appState.openMarketplace({ page: 'skills' });
+  }
+
   protected removeSkill(skillId: string): void {
+    const pressed = document.activeElement;
     this.workingDefinition.update((def) => ({
       ...def,
       skills: def.skills.filter((s) => s !== skillId),
     }));
     this.hasUserEdits.set(true);
-    this.cancelInstallSkill();
+    this.restoreFocus(pressed);
     this.actionFeedback.set(`Removed ${h.reveal(skillId)} from this bot.`);
   }
 
-  protected async beginInstallSkill(skillId: string): Promise<void> {
-    if (this.previewingSkillId() === skillId) return;
-    const pressed = document.activeElement;
-    this.cancelInstallSkill();
-    this.previewingSkillId.set(skillId);
-    const seq = this.previewSequence;
-    const preview = await this.client.previewSkill(skillId);
-    if (seq !== this.previewSequence || this.destroyRef.destroyed) return;
-    this.previewingSkillId.set(null);
-    if (!preview) {
-      this.skillInstallError.set('Could not preview this skill. Try again.');
-      this.restoreFocus(pressed);
-      return;
-    }
-    this.skillPreview.set(preview);
-    this.restoreFocus(pressed, '.bd-consent');
-  }
-
-  protected closeSkillPreview(skillId: string): void {
-    const pressed = document.activeElement;
-    const row = this.workingDefinition().skills.indexOf(skillId);
-    this.cancelInstallSkill();
-    this.restoreFocus(pressed, `[data-install-skill="${row}"]`);
-  }
-
-  protected cancelInstallSkill(): void {
-    this.previewSequence++;
-    this.previewingSkillId.set(null);
-    this.skillPreview.set(null);
-    this.skillInstallError.set(null);
-  }
-
-  protected async confirmInstallSkill(skillId: string): Promise<void> {
-    const id = this.draftId();
-    const preview = this.skillPreview();
-    if (!id || preview?.skillName !== skillId) return;
-    const pressed = document.activeElement;
-    this.cancelInstallSkill();
-    this.installingSkillId.set(skillId);
-    this.skillInstallError.set(null);
-    const result = await this.client.installSkillWithConsent(id, preview);
-    this.installingSkillId.set(null);
-    if (result.isSuccess() && result.data.success && !result.data.cancelled) {
-      this.installedSkillsOverride.update((prev) => new Set(prev).add(skillId));
-      this.actionFeedback.set(
-        `Installed ${h.reveal(skillId)}. It stays installed if you reject this draft.`,
-      );
-    } else {
-      this.skillInstallError.set(
-        result.error ??
-          result.data?.reason ??
-          `Could not install ${h.reveal(skillId)}.`,
-      );
-    }
-    this.restoreFocus(pressed);
-  }
-
   protected revertToolWidening(): void {
+    const pressed = document.activeElement;
+    this.restoreFocus(pressed);
     const saved = this.draft()?.target?.current.toolRequirements;
     if (!saved) {
       this.workingDefinition.update((def) => ({
@@ -635,7 +587,7 @@ export class BotDraftCardComponent {
         toolRequirements: {
           ...def.toolRequirements,
           allow: def.toolRequirements.allow.filter(
-            (tool) => !BOT_DRAFT_DANGEROUS_TOOLS.includes(tool),
+            (tool) => !requiresBotDraftToolConfirmation(tool),
           ),
         },
       }));

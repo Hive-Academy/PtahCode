@@ -23,8 +23,6 @@ import {
   type BotDraftView,
   type RpcMethodParams,
   type RpcMethodResult,
-  type WizardInstallSkillsWithConsentResponse,
-  type WizardSkillConsentPreview,
 } from '@ptah-extension/shared';
 
 /** The host verifies the catalog and saves the bot, which can pass 30 s. */
@@ -56,11 +54,6 @@ export class BotDraftClient implements MessageHandler {
     this.vscode.config?.();
     return this.vscode.isAvailableRemotely('bots:draft-accept');
   });
-
-  /** Active workspace root if one is open on the host. */
-  readonly workspaceRoot = computed(
-    () => this.vscode.config().workspaceRoot ?? null,
-  );
 
   /** Reactive lookup for a single draft id. */
   draftFor(draftId: string): Signal<BotDraftView | null> {
@@ -156,54 +149,6 @@ export class BotDraftClient implements MessageHandler {
       this.upsertDraft(result.data.draft);
     }
     return result;
-  }
-
-  async previewSkill(
-    skillId: string,
-  ): Promise<WizardSkillConsentPreview | null> {
-    const preview = await this.rpc.call('wizard:preview-skills-for-consent', {
-      skills: [skillId],
-    });
-    if (!preview.isSuccess()) return null;
-    const entry = preview.data.skills.find(
-      (item) => item.skillName === skillId,
-    );
-    if (!entry?.contentHash) return null;
-    return entry;
-  }
-
-  /** Only submit the hash whose script list the user approved. */
-  async installSkillWithConsent(
-    draftId: string,
-    previewEntry: WizardSkillConsentPreview,
-  ): Promise<RpcResult<WizardInstallSkillsWithConsentResponse>> {
-    const skillId = previewEntry.skillName;
-    const workspacePath = this.workspaceRoot() ?? undefined;
-    const consentDate = new Date().toISOString();
-    const consentRecords = [
-      {
-        skillName: skillId,
-        contentHash: previewEntry.contentHash,
-        consentDate,
-      },
-    ];
-    const installResult = await this.rpc.call(
-      'wizard:install-skills-with-consent',
-      {
-        skills: [skillId],
-        consentRecords,
-        workspacePath,
-        installRunId:
-          typeof crypto !== 'undefined' &&
-          typeof crypto.randomUUID === 'function'
-            ? crypto.randomUUID()
-            : `bot-draft-skill-${Date.now()}`,
-      },
-    );
-    if (installResult.isSuccess() && installResult.data.success) {
-      await this.get(draftId);
-    }
-    return installResult;
   }
 
   /** Pushes that arrive during a reload share one more reload after it. */

@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  AppStateManager,
   ClaudeRpcService,
   FILE_LINK_OPENER,
   RpcResult,
@@ -144,26 +145,6 @@ describe('BotDraftCardComponent', () => {
           });
           return new RpcResult(true, { draft: currentDraft });
         }
-        if (method === 'wizard:preview-skills-for-consent') {
-          return new RpcResult(true, {
-            skills: [
-              {
-                skillName: 'pr-checklist',
-                hasScripts: true,
-                scriptFiles: ['scripts/review.sh'],
-                files: [],
-                contentHash: 'example-content',
-              },
-            ],
-          });
-        }
-        if (method === 'wizard:install-skills-with-consent') {
-          currentDraft = makeDraft({ diagnostics: [] });
-          return new RpcResult(true, {
-            success: true,
-            installed: ['pr-checklist'],
-          });
-        }
         return new RpcResult(false, undefined, `Unexpected method ${method}`);
       }),
     };
@@ -177,6 +158,7 @@ describe('BotDraftCardComponent', () => {
     TestBed.configureTestingModule({
       imports: [BotDraftCardComponent],
       providers: [
+        { provide: AppStateManager, useValue: { openMarketplace: jest.fn() } },
         BotDraftClient,
         { provide: ClaudeRpcService, useValue: rpcMock },
         {
@@ -719,69 +701,14 @@ describe('BotDraftCardComponent', () => {
     ).toBe('claude · review (high)');
   });
 
-  it.each(['cancel', 'another skill', 'revision', 'destroy'])(
-    'ignores a stale skill preview after %s',
-    async (action) => {
-      const fixture = await mountCard();
-      const component = fixture.componentInstance;
-      let resolve!: (value: unknown) => void;
-      rpcMock.call.mockReturnValueOnce(
-        new Promise((done) => {
-          resolve = done;
-        }),
-      );
-      const pending = component['beginInstallSkill']('first');
-      expect(component['previewingSkillId']()).toBe('first');
-      const previewCalls = rpcMock.call.mock.calls.length;
-      await component['beginInstallSkill']('first');
-      expect(rpcMock.call).toHaveBeenCalledTimes(previewCalls);
-      if (action === 'cancel') component['cancelInstallSkill']();
-      if (action === 'another skill')
-        await component['beginInstallSkill']('second');
-      if (action === 'revision') {
-        currentDraft = makeDraft({ draftRevision: 2 });
-        await TestBed.inject(BotDraftClient).get(DRAFT_ID);
-        fixture.detectChanges();
-      }
-      if (action === 'destroy') fixture.destroy();
-      resolve(
-        new RpcResult(true, {
-          skills: [
-            {
-              skillName: 'first',
-              hasScripts: true,
-              scriptFiles: ['run'],
-              files: ['run'],
-              contentHash: HASH,
-            },
-          ],
-        }),
-      );
-      await pending;
-      expect(component['skillPreview']()).toBeNull();
-    },
-  );
-
-  it('shows preview failure and clears loading', async () => {
-    const fixture = await mountCard();
-    rpcMock.call.mockResolvedValueOnce(
-      new RpcResult(false, undefined, 'Offline'),
-    );
-    await fixture.componentInstance['beginInstallSkill']('first');
-    expect(fixture.componentInstance['previewingSkillId']()).toBeNull();
-    expect(fixture.componentInstance['skillInstallError']()).toContain(
-      'Could not preview',
-    );
-  });
-
-  it('shows one install row for a skill that the draft lists twice', async () => {
+  it('names each missing skill once and restores focus after removal', async () => {
     const fixture = await mountCard(
       makeDraft({
         proposed: {
           ...makeDraft().proposed,
-          skills: ['pr-checklist', 'other-skill', 'pr-checklist'],
+          skills: ['pr-\u200Bchecklist', 'other-skill', 'pr-\u200Bchecklist'],
         },
-        diagnostics: ['pr-checklist', 'other-skill'].map((skill) => ({
+        diagnostics: ['pr-\u200Bchecklist', 'other-skill'].map((skill) => ({
           code: 'SKILL_UNRESOLVED' as const,
           field: 'skills' as const,
           severity: 'error' as const,
@@ -789,81 +716,25 @@ describe('BotDraftCardComponent', () => {
         })),
       }),
     );
+    const rows = el(fixture).querySelectorAll('.bd-issue-err');
+    expect(rows).toHaveLength(2);
     expect(
-      Array.from(el(fixture).querySelectorAll('[data-install-skill]')).map(
-        (button) => button.getAttribute('aria-label'),
+      Array.from(rows[0].querySelectorAll('button'), (button) =>
+        button.getAttribute('aria-label'),
       ),
     ).toEqual([
-      'Install skill now pr-checklist',
-      'Install skill now other-skill',
+      'Open Skills & Plugins for pr-⟦U+200B⟧checklist',
+      'Check again for pr-⟦U+200B⟧checklist',
+      'Remove from this bot: pr-⟦U+200B⟧checklist',
     ]);
-  });
-
-  it('shows all files and retains approval when script detection is uncertain', async () => {
-    const fixture = await mountCard(
-      makeDraft({
-        proposed: {
-          ...makeDraft().proposed,
-          skills: ['other-skill', 'pr-checklist'],
-        },
-        diagnostics: ['other-skill', 'pr-checklist'].map((skill) => ({
-          code: 'SKILL_UNRESOLVED' as const,
-          field: 'skills' as const,
-          severity: 'error' as const,
-          message: `Skill ${skill} is not installed.`,
-        })),
-      }),
-    );
-    rpcMock.call.mockResolvedValueOnce(
-      new RpcResult(true, {
-        skills: [
-          {
-            skillName: 'pr-checklist',
-            hasScripts: true,
-            scriptFiles: [],
-            files: ['SKILL.md'],
-            contentHash: HASH,
-          },
-        ],
-      }),
-    );
-    await fixture.componentInstance['beginInstallSkill']('pr-checklist');
+    const remove = buttonByText(fixture, 'Remove from this bot');
+    remove.focus();
+    remove.click();
     fixture.detectChanges();
-    expect(el(fixture).textContent).toContain(
-      'Ptah could not tell which files run code',
-    );
-    expect(el(fixture).textContent).toContain('SKILL.md');
-    expect(buttonByText(fixture, 'Approve scripts and install')).toBeTruthy();
-
-    // Focus follows the preview, then goes back to the install button.
-    (document.activeElement as HTMLElement).blur();
-    fixture.componentInstance['closeSkillPreview']('pr-checklist');
-    fixture.detectChanges();
-    await fixture.whenStable();
-    expect(document.activeElement).toBe(
-      requireEl(el(fixture), '[data-install-skill="1"]'),
-    );
-    expect(document.activeElement?.getAttribute('aria-label')).toBe(
-      'Install skill now pr-checklist',
-    );
-    (document.activeElement as HTMLElement).blur();
-    rpcMock.call.mockResolvedValueOnce(
-      new RpcResult(true, {
-        skills: [
-          {
-            skillName: 'pr-checklist',
-            hasScripts: true,
-            scriptFiles: ['run.sh'],
-            files: ['run.sh'],
-            contentHash: HASH,
-          },
-        ],
-      }),
-    );
-    await fixture.componentInstance['beginInstallSkill']('pr-checklist');
-    fixture.detectChanges();
-    await fixture.whenStable();
-    expect(document.activeElement).toBe(requireEl(el(fixture), '.bd-consent'));
+    expect(document.activeElement).toBe(requireEl(el(fixture), '.bd-title'));
+    expect(fixture.componentInstance['workingDefinition']().skills).toEqual([
+      'other-skill',
+    ]);
   });
 
   it('warns about an unknown deny until an edit removes it', async () => {
@@ -897,6 +768,60 @@ describe('BotDraftCardComponent', () => {
     expect(notes()).toHaveLength(0);
   });
 
+  it.each(['create', 'update'] as const)(
+    'warns and names an unchecked MCP grant in the required %s confirmation',
+    async (operation) => {
+      const tool = 'mcp__example__deploy';
+      const message = `Ptah cannot check the tool ${tool}. Check the name before you allow it.`;
+      const current = makeDraft().proposed;
+      const fixture = await mountCard(
+        makeDraft({
+          operation,
+          ...(operation === 'update'
+            ? {
+                target: {
+                  botId: BOT_ID,
+                  baseRevision: 1,
+                  enabled: true,
+                  current,
+                },
+              }
+            : {}),
+          proposed: {
+            ...current,
+            toolRequirements: {
+              ...current.toolRequirements,
+              allow: [...current.toolRequirements.allow, tool],
+            },
+          },
+          diagnostics: [
+            {
+              code: 'TOOL_UNRESOLVED',
+              severity: 'warning',
+              field: 'toolRequirements',
+              message,
+            },
+          ],
+        }),
+      );
+      review(fixture);
+      const accept = buttonByText(
+        fixture,
+        operation === 'create' ? 'Create bot' : 'Save changes',
+      );
+      expect(accept.disabled).toBe(true);
+      expect(el(fixture).textContent).toContain(message);
+      const label = requireEl(el(fixture), '.bd-tools-list .bd-tick');
+      expect(label.textContent).toContain(tool);
+      requireEl(label, 'input').click();
+      fixture.detectChanges();
+      expect(accept.disabled).toBe(false);
+      buttonByText(fixture, 'Remove wider tools').click();
+      fixture.detectChanges();
+      expect(el(fixture).textContent).not.toContain(message);
+    },
+  );
+
   it('requires confirmation for a dangerous tool added by an edit to an old create draft', async () => {
     const fixture = await mountCard();
     const component = fixture.componentInstance;
@@ -912,7 +837,7 @@ describe('BotDraftCardComponent', () => {
     expect(el(fixture).textContent).toContain('without asking each time');
   });
 
-  it('handles missing skill install with consent and removal', async () => {
+  it('opens Skills & Plugins and rechecks a missing skill without a draft install', async () => {
     const draft = makeDraft({
       proposed: {
         ...makeDraft().proposed,
@@ -932,33 +857,27 @@ describe('BotDraftCardComponent', () => {
     expect(el(fixture).textContent).toContain(
       'The skill pr-checklist is not installed.',
     );
-    buttonByText(fixture, 'Install skill now').click();
+    review(fixture);
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(true);
+    expect(blockerText(fixture)).toContain(
+      'Install it in Skills & Plugins or remove it from this bot.',
+    );
+    expect(el(fixture).textContent).not.toContain('Install skill now');
+    buttonByText(fixture, 'Open Skills & Plugins').click();
+    expect(
+      TestBed.inject(AppStateManager).openMarketplace,
+    ).toHaveBeenCalledWith({ page: 'skills' });
+    currentDraft = { ...draft, diagnostics: [] };
+    const check = buttonByText(fixture, 'Check again');
+    check.focus();
+    check.click();
     await flushMicrotasks();
     fixture.detectChanges();
-    expect(el(fixture).textContent).toContain('scripts/review.sh');
-    expect(rpcMock.call).not.toHaveBeenCalledWith(
-      'wizard:install-skills-with-consent',
-      expect.anything(),
+    expect(document.activeElement).toBe(requireEl(el(fixture), '.bd-title'));
+    expect(buttonByText(fixture, 'Create bot').disabled).toBe(false);
+    expect(fixture.componentInstance['workingDefinition']().skills).toEqual(
+      draft.proposed.skills,
     );
-    expect(el(fixture).textContent).toContain('Install pr-checklist now?');
-
-    buttonByText(fixture, 'Approve scripts and install').click();
-    await flushMicrotasks();
-    fixture.detectChanges();
-
-    expect(rpcMock.call).toHaveBeenCalledWith(
-      'wizard:install-skills-with-consent',
-      expect.objectContaining({
-        skills: ['pr-checklist'],
-        consentRecords: [
-          expect.objectContaining({
-            skillName: 'pr-checklist',
-            contentHash: 'example-content',
-          }),
-        ],
-      }),
-    );
-    expect(el(fixture).textContent).toContain('Installed pr-checklist');
   });
 
   it('handles unavailable model blocker and switches to default model', async () => {
@@ -1794,7 +1713,7 @@ describe('BotDraftCardComponent', () => {
     }
   });
 
-  it('says in one sentence that a skill is not found', async () => {
+  it('offers the same missing skill actions for a legacy not-found diagnostic', async () => {
     const fixture = await mountCard(
       makeDraft({
         diagnostics: [
@@ -1808,7 +1727,7 @@ describe('BotDraftCardComponent', () => {
       }),
     );
     expect(el(fixture).textContent?.replace(/\s+/g, ' ')).toContain(
-      'Ptah cannot find the skill pr-review-checklist. Remove it to continue.',
+      'The skill pr-review-checklist is not installed. Install it in Skills & Plugins or remove it from this bot.',
     );
   });
 
@@ -1849,6 +1768,7 @@ describe('BotDraftCardComponent', () => {
     TestBed.configureTestingModule({
       imports: [ExecutionNodeComponent],
       providers: [
+        { provide: AppStateManager, useValue: { openMarketplace: jest.fn() } },
         BotDraftClient,
         { provide: SURFACE_ACTIVE, useValue: signal(true) },
         { provide: FILE_LINK_OPENER, useValue: { open: jest.fn() } },

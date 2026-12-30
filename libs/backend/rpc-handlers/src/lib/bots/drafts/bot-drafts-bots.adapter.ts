@@ -1,4 +1,8 @@
 import {
+  BOT_HOST_DENIED_TOOLS,
+  matchesBotToolList,
+} from '@ptah-extension/agent-sdk';
+import {
   BotDomainError,
   BotDraftError,
   readStoredBot,
@@ -73,6 +77,10 @@ function readProposedScopeKind(
 /** Host adapter implementing `BotDraftBotsPort` over `BotApplicationService`, `BotCatalogPort`, and `BotRepository`. */
 export class BotDraftsBotsAdapter implements BotDraftBotsPort {
   constructor(private readonly deps: BotDraftsBotsAdapterDeps) {}
+
+  isHostDeniedTool(id: string): boolean {
+    return matchesBotToolList(BOT_HOST_DENIED_TOOLS, id);
+  }
 
   async listVisible(workspaceRoot: string | null): Promise<BotRecord[]> {
     const scopes: BotScope[] = [];

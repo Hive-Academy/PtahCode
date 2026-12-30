@@ -42,6 +42,7 @@ it.each(catalogCases)(
       ...definition,
     });
     const bots = {
+      isHostDeniedTool: (id: string) => id === 'mcp__ptah__execute_code',
       catalog: async () => ({
         status: 'available' as const,
         skillIds: [],
