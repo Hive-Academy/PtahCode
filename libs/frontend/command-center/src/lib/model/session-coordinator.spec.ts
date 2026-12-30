@@ -1,6 +1,12 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
+  ActionBannerService,
+  ComposerRestoreService,
+  MessageValidationService,
+  StreamViewportController,
+  UltracodeStateService,
+  FollowUpQueueService,
   ChatStore,
   CommandCenterOriginStampAdapter,
   MessageSenderService,
@@ -8,12 +14,26 @@ import {
   type ComposerImage,
 } from '@ptah-extension/chat';
 import {
+  ConversationRegistry,
+  TabSessionBinding,
   CommandCenterRecordsService,
   CommandCenterSendLockService,
   QueuedFollowUpStore,
   TabManagerService,
 } from '@ptah-extension/chat-state';
-import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
+import {
+  SessionManager,
+  StreamingHandlerService,
+} from '@ptah-extension/chat-streaming';
+import {
+  AppStateManager,
+  ClaudeRpcService,
+  AuthStateService,
+  EffortStateService,
+  ModelStateService,
+  PtahCliStateService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import { CommandCenterStore } from './command-center.store';
 import { CommandCenterSessionCoordinator } from './session-coordinator';
 
@@ -1927,4 +1947,303 @@ describe('CommandCenterSessionCoordinator', () => {
     });
     expect(restoreB).not.toHaveBeenCalled();
   });
+});
+
+describe('Command Center Stop with the chat queue', () => {
+  const sessionId = '11111111-1111-4111-8111-111111111111';
+  const tabId = 'root';
+  function setup(bound = true) {
+    const tabs = signal([
+      {
+        id: tabId,
+        claudeSessionId: bound ? sessionId : null,
+        status: 'streaming',
+        messages: [],
+        name: 'Root',
+        streamingState: null,
+        currentMessageId: null,
+        commandCenterOrigin: { workspaceId: '/repo', createdAt: 1, version: 1 },
+      },
+    ]);
+    const tabManager = {
+      tabs,
+      backgroundTabsRevision: signal(0),
+      streamingTabIds: signal(new Set<string>()),
+      removedWorkspace$: signal(null),
+      isTabStreaming: () => tabs()[0].status === 'streaming',
+      onTabClosed: () => () => undefined,
+      findBackgroundTabsBySessionId: () => [],
+      activeWorkspacePath: '/repo',
+      activeTabId: () => tabId,
+      activeTab: () => tabs()[0],
+      findTabByIdAcrossWorkspaces: () => ({
+        tab: tabs()[0],
+        workspacePath: '/repo',
+      }),
+      setCommandCenterRoleUnenforced: jest.fn(),
+      setCommandCenterRolePending: jest.fn(),
+      createAbortController: () => new AbortController().signal,
+      getAbortSignal: () => undefined,
+      markResuming: jest.fn(),
+      markStreaming: jest.fn(),
+      markTabStreaming: jest.fn(),
+      setMessages: jest.fn(),
+    };
+    const call = jest.fn(
+      async (_method: string, _params: object): Promise<unknown> => ({
+        success: true,
+        data:
+          _method === 'session:validate'
+            ? { exists: true }
+            : { success: true, queueState: 'queued' },
+      }),
+    );
+    const showInfo = jest.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        CommandCenterStore,
+        CommandCenterSessionCoordinator,
+        MessageSenderService,
+        FollowUpQueueService,
+        { provide: TabManagerService, useValue: tabManager },
+        { provide: ClaudeRpcService, useValue: { call } },
+        {
+          provide: ActionBannerService,
+          useValue: { showInfo, showError: jest.fn() },
+        },
+        {
+          provide: VSCodeService,
+          useValue: { config: () => ({ workspaceRoot: '/repo' }) },
+        },
+        { provide: SessionManager, useValue: { setStatus: jest.fn() } },
+        {
+          provide: StreamingHandlerService,
+          useValue: { recordUserPromptBoundary: jest.fn() },
+        },
+        {
+          provide: MessageValidationService,
+          useValue: {
+            validate: () => ({ valid: true }),
+            sanitize: (s: string) => s,
+          },
+        },
+        {
+          provide: ModelStateService,
+          useValue: { currentModel: () => 'model', availableModels: () => [] },
+        },
+        {
+          provide: EffortStateService,
+          useValue: { currentEffort: () => undefined },
+        },
+        {
+          provide: PtahCliStateService,
+          useValue: { selectedAgentId: () => null },
+        },
+        {
+          provide: AuthStateService,
+          useValue: { activeProviderId: signal('anthropic') },
+        },
+        {
+          provide: StreamViewportController,
+          useValue: { tierFor: () => 'focused' },
+        },
+        {
+          provide: UltracodeStateService,
+          useValue: { applyKeyword: (s: string) => s },
+        },
+        ...[
+          ConversationRegistry,
+          TabSessionBinding,
+          CommandCenterRecordsService,
+          CommandCenterOriginStampAdapter,
+          AppStateManager,
+          ChatStore,
+        ].map((provide) => ({ provide, useValue: {} })),
+      ],
+    });
+    const coordinator = TestBed.inject(CommandCenterSessionCoordinator);
+    const store = TestBed.inject(CommandCenterStore);
+    store.setSession(tabId, tabs()[0].claudeSessionId, '/repo');
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      TestBed.tick();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    };
+    return {
+      coordinator,
+      store,
+      call,
+      showInfo,
+      flush,
+      tabs,
+      composer: TestBed.inject(ComposerRestoreService),
+      queue: TestBed.inject(FollowUpQueueService),
+      entries: TestBed.inject(QueuedFollowUpStore).entries,
+    };
+  }
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('withdraws queued and held work once, idles without sending and accepts a new follow-up', async () => {
+    const { coordinator, store, call, flush, tabs, composer, queue, entries } =
+      setup();
+    expect(await coordinator.send('follow up')).toBe(true);
+    await flush();
+    expect(await coordinator.send('/review')).toBe(true);
+    queue.enqueue(tabId, '/compact', { files: ['/repo/local.txt'] });
+    expect(entries().map((e) => e.phase)).toEqual(['queued', 'held', 'held']);
+    const [first] = entries();
+    call.mockClear();
+    call.mockImplementationOnce(async () => {
+      queue.handleStateEvent({ ...first, state: 'withdrawn' });
+      return { success: true, data: { withdrawn: [first] } };
+    });
+    expect(await coordinator.stop()).toBe(true);
+    tabs.update(([tab]) => [{ ...tab, status: 'loaded' }]);
+    await flush();
+    expect(call.mock.calls.map(([method]) => method)).toEqual(['chat:abort']);
+    expect(entries()).toEqual([]);
+    expect(store.draft().text).toBe('follow up\n/review');
+    expect(composer.pendingFor(tabId)).toBe('/compact');
+    expect(
+      composer.pendingAttachmentsFor(tabId)?.files.map((file) => file.path),
+    ).toEqual(['/repo/local.txt']);
+    expect(call).toHaveBeenCalledWith('chat:abort', {
+      sessionId,
+      source: 'command-center',
+    });
+    expect(await coordinator.send('new work')).toBe(true);
+    await flush();
+    expect(call).toHaveBeenCalledWith(
+      'chat:continue',
+      expect.objectContaining({ prompt: 'new work' }),
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+  });
+
+  it('does not retry a submitting owner message refused busy after Stop', async () => {
+    const { coordinator, store, call, flush, entries, tabs, composer } =
+      setup();
+    let resolveSubmit!: (result: unknown) => void;
+    call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSubmit = resolve;
+      }),
+    );
+    await coordinator.send('in flight');
+    expect(entries()[0].phase).toBe('submitting');
+    expect(await coordinator.stop()).toBe(true);
+    tabs.update(([tab]) => [{ ...tab, status: 'loaded' }]);
+    resolveSubmit({
+      success: true,
+      data: { success: false, errorCode: 'CODEX_BUSY', error: 'busy' },
+    });
+    await flush();
+    expect(entries()).toEqual([]);
+    expect(store.draft().text).toBe('in flight');
+    expect(composer.pendingFor(tabId)).toBeNull();
+    expect(call.mock.calls.map(([method]) => method)).toEqual([
+      'chat:continue',
+      'chat:abort',
+    ]);
+  });
+
+  it.each(['refused', 'thrown'])(
+    'restores held work and pushed withdrawals on a %s abort',
+    async (mode) => {
+      const { coordinator, store, call, queue, entries, composer, flush } =
+        setup();
+      queue.enqueue(tabId, 'composer');
+      await flush();
+      await coordinator.send('/review');
+      call.mockImplementationOnce(async () => {
+        queue.handleStateEvent({ ...entries()[0], state: 'withdrawn' });
+        if (mode === 'thrown') throw new Error('offline');
+        return { success: false };
+      });
+      expect(await coordinator.stop()).toBe(false);
+      expect(store.draft().text).toBe('/review');
+      expect(composer.pendingFor(tabId)).toBe('composer');
+      await coordinator.send('retry');
+      await flush();
+      expect(entries().map((e) => e.phase)).toEqual(['queued']);
+    },
+  );
+
+  it('withdraws unbound held work before a late session binding', async () => {
+    const { coordinator, queue, tabs, flush, composer, call } = setup(false);
+    queue.enqueue(tabId, 'waiting');
+    expect(await coordinator.stop()).toBe(true);
+    tabs.update(([tab]) => [
+      { ...tab, claudeSessionId: sessionId, status: 'loaded' },
+    ]);
+    await flush();
+    expect(composer.pendingFor(tabId)).toBe('waiting');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each(['never admitted', 'failed', 'withdrawn'])(
+    'restores uploads only on proven non-admission (%s)',
+    async (outcome) => {
+      const proved = outcome === 'never admitted';
+      const { coordinator, store, call, showInfo, flush, entries } = setup();
+      const local: ChatFile = {
+        path: '/repo/local.txt',
+        name: 'local.txt',
+        type: 'text',
+        size: 1,
+        isLarge: false,
+        tokenEstimate: 1,
+      };
+      const remote = {
+        ...local,
+        path: 'ptah-upload:remote',
+        uploadId: 'remote',
+      };
+      const image: ComposerImage = {
+        id: 'image',
+        name: 'remote.png',
+        uploadId: 'picture',
+        data: '',
+        dataUrl: '',
+        mediaType: 'image/png',
+      };
+      const restoreAttachments = jest.fn();
+      coordinator.setAttachmentsProvider({
+        snapshot: () => ({
+          attachments: { files: [local, remote], images: [image] },
+          options: { files: [local.path, remote.path], images: [image] },
+          removeSent: jest.fn(),
+        }),
+        restoreAttachments,
+      });
+      if (outcome !== 'withdrawn')
+        call.mockResolvedValueOnce({
+          success: true,
+          data: { success: false, attachmentsNeverAdmitted: proved },
+        });
+      await coordinator.send('with files');
+      await flush();
+      if (outcome === 'withdrawn') {
+        call.mockResolvedValueOnce({
+          success: true,
+          data: { withdrawn: entries() },
+        });
+        expect(await coordinator.stop()).toBe(true);
+      }
+      expect(store.draft().text).toBe('with files');
+      expect(restoreAttachments.mock.calls).toEqual([
+        [proved ? [local, remote] : [local], proved ? [image] : []],
+      ]);
+      expect(showInfo.mock.calls).toEqual(
+        proved
+          ? []
+          : [
+              [
+                'Draft restored. Attach the files and images again before sending.',
+                tabId,
+              ],
+            ],
+      );
+    },
+  );
 });

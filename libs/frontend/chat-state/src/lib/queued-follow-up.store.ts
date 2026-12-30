@@ -19,10 +19,14 @@ import type { SendMessageOptions } from '@ptah-extension/chat-types';
 export type QueuedFollowUpPhase = 'held' | 'submitting' | 'queued';
 
 export type QueuedFollowUpOutcome =
-  | 'delivered'
-  | 'steered'
-  | 'withdrawn'
-  | 'failed';
+  'delivered' | 'steered' | 'withdrawn' | 'failed';
+
+type AttachmentOutcome = 'never-admitted' | 'possibly-used';
+
+type SettlementListener = (
+  outcome: QueuedFollowUpOutcome,
+  attachmentOutcome: AttachmentOutcome,
+) => void;
 
 export interface QueuedFollowUpEntry {
   readonly clientMessageId: string;
@@ -62,10 +66,7 @@ export interface QueuedFollowUpRef {
 @Injectable({ providedIn: 'root' })
 export class QueuedFollowUpStore {
   private readonly _entries = signal<readonly QueuedFollowUpEntry[]>([]);
-  private readonly listeners = new Map<
-    string,
-    Array<(outcome: QueuedFollowUpOutcome) => void>
-  >();
+  private readonly listeners = new Map<string, SettlementListener[]>();
 
   readonly entries = this._entries.asReadonly();
 
@@ -80,8 +81,7 @@ export class QueuedFollowUpStore {
 
   get(clientMessageId: string): QueuedFollowUpEntry | null {
     return (
-      this._entries().find((e) => e.clientMessageId === clientMessageId) ??
-      null
+      this._entries().find((e) => e.clientMessageId === clientMessageId) ?? null
     );
   }
 
@@ -95,7 +95,10 @@ export class QueuedFollowUpStore {
    * captured for that session, plus not-yet-bound ones of the tab. An entry
    * of an earlier session of the same tab is not part of this view.
    */
-  forView(tabId: string, sessionId: string | null): readonly QueuedFollowUpEntry[] {
+  forView(
+    tabId: string,
+    sessionId: string | null,
+  ): readonly QueuedFollowUpEntry[] {
     return this._entries().filter(
       (e) =>
         e.tabId === tabId &&
@@ -129,10 +132,7 @@ export class QueuedFollowUpStore {
   }
 
   /** Report one outcome of exactly this follow-up (once). */
-  onSettled(
-    clientMessageId: string,
-    listener: (outcome: QueuedFollowUpOutcome) => void,
-  ): void {
+  onSettled(clientMessageId: string, listener: SettlementListener): void {
     const list = this.listeners.get(clientMessageId) ?? [];
     list.push(listener);
     this.listeners.set(clientMessageId, list);
@@ -146,6 +146,7 @@ export class QueuedFollowUpStore {
   settle(
     clientMessageId: string,
     outcome: QueuedFollowUpOutcome,
+    attachmentOutcome?: AttachmentOutcome,
   ): QueuedFollowUpEntry | null {
     const entry = this.get(clientMessageId);
     if (!entry) return null;
@@ -156,7 +157,11 @@ export class QueuedFollowUpStore {
     this.listeners.delete(clientMessageId);
     for (const listener of listeners) {
       try {
-        listener(outcome);
+        listener(
+          outcome,
+          attachmentOutcome ??
+            (entry.phase === 'held' ? 'never-admitted' : 'possibly-used'),
+        );
       } catch (error) {
         console.warn('[QueuedFollowUpStore] settle listener failed', error);
       }
@@ -204,7 +209,8 @@ export class QueuedFollowUpStore {
   /** Forget every entry of a closed tab; listeners hear `withdrawn`. */
   removeTab(tabId: string): readonly QueuedFollowUpEntry[] {
     const removed = this.forTab(tabId);
-    for (const entry of removed) this.settle(entry.clientMessageId, 'withdrawn');
+    for (const entry of removed)
+      this.settle(entry.clientMessageId, 'withdrawn');
     return removed;
   }
 }

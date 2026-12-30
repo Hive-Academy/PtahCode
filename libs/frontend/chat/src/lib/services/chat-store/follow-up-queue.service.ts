@@ -2357,7 +2357,11 @@ export class FollowUpQueueService {
     this.cancelledSubmits.delete(clientMessageId);
     const attachmentOutcome = this.attachmentOutcomes.get(clientMessageId);
     this.attachmentOutcomes.delete(clientMessageId);
-    const entry = this.store.settle(clientMessageId, outcome);
+    const entry = this.store.settle(
+      clientMessageId,
+      outcome,
+      attachmentOutcome,
+    );
     return entry ? { ...entry, attachmentOutcome } : null;
   }
 
@@ -2593,11 +2597,15 @@ export class FollowUpQueueService {
       this.composerRestore.restoreAttachments(tabId, files, images);
     }
     if (omittedUploads) {
-      this.actionBanner.showInfo(
-        'Draft restored. Attach the files and images again before sending.',
-        tabId,
-      );
+      this.showReattachNotice(tabId);
     }
+  }
+
+  showReattachNotice(tabId: string): void {
+    this.actionBanner.showInfo(
+      'Draft restored. Attach the files and images again before sending.',
+      tabId,
+    );
   }
 
   private toComposer(tabId: string, texts: readonly string[]): void {
@@ -2624,5 +2632,40 @@ export class FollowUpQueueService {
 
   private findTab(tabId: string): TabState | null {
     return this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab ?? null;
+  }
+}
+
+/**
+ * Use the same live queue as MessageSenderService without constructing the
+ * streaming stack in a host that hasn't registered a queue.
+ */
+export function injectActiveFollowUpQueue(): () => FollowUpQueueService | null {
+  const slot = inject(FollowUpQueueBridgeSlot);
+  return () =>
+    slot.current instanceof FollowUpQueueService ? slot.current : null;
+}
+
+/** Freeze the tab before abort can idle it. Only restore confirmed withdrawals
+ * from the host, since it may already have claimed a queued message. */
+export async function abortWithFollowUps(
+  queue: FollowUpQueueService,
+  rpc: ClaudeRpcService,
+  tabId: string,
+  sessionId: SessionId,
+  source: 'stop-button' | 'command-center',
+) {
+  const held = queue.takeHeldForStop(tabId, sessionId);
+  let result: Awaited<ReturnType<typeof rpc.call<'chat:abort'>>> | undefined;
+  try {
+    queue.beginStop(sessionId);
+    result = await rpc.call('chat:abort', { sessionId, source });
+    return result;
+  } finally {
+    const pushed = queue.endStop(sessionId);
+    queue.restoreAfterStop(
+      tabId,
+      result?.data?.withdrawn ?? (!result?.success ? pushed : undefined),
+      held,
+    );
   }
 }
