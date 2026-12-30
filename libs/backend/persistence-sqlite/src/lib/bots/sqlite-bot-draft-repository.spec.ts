@@ -138,6 +138,12 @@ describe('SqliteBotDraftRepository', () => {
       finalName: 'Edited',
       editedByUser: true,
     });
+    expect(store.repo.releaseAccept(row.draftId, 'claim')).toBe(true);
+    expect(store.repo.get(row.draftId)).toMatchObject({
+      status: 'pending-review',
+      finalName: null,
+      editedByUser: false,
+    });
   });
 
   it('applies the SQL idempotently without losing existing rows', () => {

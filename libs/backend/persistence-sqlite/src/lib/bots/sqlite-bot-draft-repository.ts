@@ -461,6 +461,8 @@ export class SqliteBotDraftRepository {
       .prepare(
         `UPDATE bot_drafts
          SET status = 'pending-review',
+             edited_by_user = 0,
+             final_name = NULL,
              accept_claim = NULL,
              accept_claimed_at = NULL
          WHERE draft_id = ?

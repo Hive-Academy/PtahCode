@@ -193,6 +193,8 @@ class InMemoryDraftRepository implements BotDraftRepositoryPort {
     this.rows.set(draftId, {
       ...row,
       status: 'pending-review',
+      editedByUser: false,
+      finalName: null,
       acceptClaim: null,
       acceptClaimedAt: null,
     });
