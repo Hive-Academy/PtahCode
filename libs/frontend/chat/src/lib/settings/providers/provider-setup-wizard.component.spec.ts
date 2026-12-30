@@ -43,6 +43,7 @@ import { CliSetupGuideComponent } from './cli-setup/cli-setup-guide.component';
 /** Setup-guide service stub: no RPC; `available` mirrors the Electron host. */
 const cliSetupStub = {
   available: true,
+  signInAvailable: true,
   installState: jest.fn(() => computed(() => null)),
   signInWatch: jest.fn(() => computed(() => 'idle' as const)),
   install: jest.fn(),
