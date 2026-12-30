@@ -622,6 +622,8 @@ describe('BotDraftCardComponent', () => {
         }),
       );
       review(fixture);
+      fixture.componentInstance['confirmToolWidening'].set(true);
+      fixture.detectChanges();
       expect(buttonByText(fixture, 'Create bot').disabled).toBe(block);
       if (label === 'unknown capabilities') {
         expect(el(fixture).textContent).toContain(
@@ -715,6 +717,131 @@ describe('BotDraftCardComponent', () => {
         effort: 'high',
       }),
     ).toBe('claude · review (high)');
+  });
+
+  it.each(['cancel', 'another skill', 'revision', 'destroy'])(
+    'ignores a stale skill preview after %s',
+    async (action) => {
+      const fixture = await mountCard();
+      const component = fixture.componentInstance;
+      let resolve!: (value: unknown) => void;
+      rpcMock.call.mockReturnValueOnce(
+        new Promise((done) => {
+          resolve = done;
+        }),
+      );
+      const pending = component['beginInstallSkill']('first');
+      expect(component['previewingSkillId']()).toBe('first');
+      const previewCalls = rpcMock.call.mock.calls.length;
+      await component['beginInstallSkill']('first');
+      expect(rpcMock.call).toHaveBeenCalledTimes(previewCalls);
+      if (action === 'cancel') component['cancelInstallSkill']();
+      if (action === 'another skill')
+        await component['beginInstallSkill']('second');
+      if (action === 'revision') {
+        currentDraft = makeDraft({ draftRevision: 2 });
+        await TestBed.inject(BotDraftClient).get(DRAFT_ID);
+        fixture.detectChanges();
+      }
+      if (action === 'destroy') fixture.destroy();
+      resolve(
+        new RpcResult(true, {
+          skills: [
+            {
+              skillName: 'first',
+              hasScripts: true,
+              scriptFiles: ['run'],
+              files: ['run'],
+              contentHash: HASH,
+            },
+          ],
+        }),
+      );
+      await pending;
+      expect(component['skillPreview']()).toBeNull();
+    },
+  );
+
+  it('shows preview failure and clears loading', async () => {
+    const fixture = await mountCard();
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(false, undefined, 'Offline'),
+    );
+    await fixture.componentInstance['beginInstallSkill']('first');
+    expect(fixture.componentInstance['previewingSkillId']()).toBeNull();
+    expect(fixture.componentInstance['skillInstallError']()).toContain(
+      'Could not preview',
+    );
+  });
+
+  it('shows all files and retains approval when script detection is uncertain', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        proposed: { ...makeDraft().proposed, skills: ['pr-checklist'] },
+        diagnostics: [
+          {
+            code: 'SKILL_UNRESOLVED',
+            field: 'skills',
+            severity: 'error',
+            message: 'Skill pr-checklist is not installed.',
+          },
+        ],
+      }),
+    );
+    rpcMock.call.mockResolvedValueOnce(
+      new RpcResult(true, {
+        skills: [
+          {
+            skillName: 'pr-checklist',
+            hasScripts: true,
+            scriptFiles: [],
+            files: ['SKILL.md'],
+            contentHash: HASH,
+          },
+        ],
+      }),
+    );
+    await fixture.componentInstance['beginInstallSkill']('pr-checklist');
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain(
+      'Ptah could not tell which files run code',
+    );
+    expect(el(fixture).textContent).toContain('SKILL.md');
+    expect(buttonByText(fixture, 'Approve scripts and install')).toBeTruthy();
+  });
+
+  it('warns about an unknown deny without blocking acceptance', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        diagnostics: [
+          {
+            code: 'TOOL_UNRESOLVED',
+            severity: 'warning',
+            field: 'toolRequirements',
+            message: 'Tool typo is unavailable.',
+          },
+        ],
+      }),
+    );
+    expect(el(fixture).querySelector('.bd-note-amber')?.textContent).toContain(
+      'typo',
+    );
+    expect(el(fixture).textContent).toContain('deny may have no effect');
+  });
+
+  it('requires confirmation for a dangerous tool added by an edit to an old create draft', async () => {
+    const fixture = await mountCard();
+    const component = fixture.componentInstance;
+    component['workingDefinition'].update((def) => ({
+      ...def,
+      toolRequirements: { allow: ['Bash'], deny: [] },
+    }));
+    fixture.detectChanges();
+    expect(component['toolWidening']().widened).toBe(true);
+    expect(
+      component['blockers']().some((blocker) => blocker.kind === 'tools'),
+    ).toBe(true);
+    expect(el(fixture).textContent).toContain('without asking each time');
   });
 
   it('handles missing skill install with consent and removal', async () => {
@@ -877,7 +1004,7 @@ describe('BotDraftCardComponent', () => {
 
     // Tool widening still blocks Save changes until confirmed or reverted
     expect(buttonByText(fixture, 'Save changes').disabled).toBe(true);
-    buttonByText(fixture, 'Remove wider tools from this update').click();
+    buttonByText(fixture, 'Remove wider tools').click();
     fixture.detectChanges();
     expect(buttonByText(fixture, 'Save changes').disabled).toBe(false);
 

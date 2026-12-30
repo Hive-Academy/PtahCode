@@ -202,6 +202,78 @@ class FakeBots implements BotDraftBotsPort {
 }
 
 describe('BotDraftAcceptCoordinator', () => {
+  it('refuses an old create draft with dangerous grants without tool confirmation', async () => {
+    const now = 1_000_000;
+    let seq = 0;
+    const repo = new FakeRepo();
+    const bots = new FakeBots();
+    const desktopControl: BotDraftDesktopControlPort = {
+      isAgentDesktopControlActive: async () => false,
+    };
+    const coordinator = new BotDraftAcceptCoordinator({
+      repository: repo,
+      bots,
+      desktopControl,
+      now: () => now,
+      newId: () => `claim-${++seq}`,
+    });
+
+    const proposed = BotDraftInputSchema.parse({
+      name: 'Accept Bot',
+      whyBot: 'Why',
+      instructions: 'Do work',
+      toolRequirements: { allow: ['Bash'], deny: [] },
+    });
+    const draftId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+    const proposedHash = computeBotDraftHash({
+      operation: 'create',
+      targetBotId: null,
+      baseRevision: null,
+      workspaceRoot: WS_A,
+      rationale: null,
+      proposed,
+    });
+    repo.insert(
+      buildInitialDraftRow({
+        draftId,
+        sessionId: 's1',
+        rootSessionId: 's1',
+        sessionKind: 'top-level',
+        sessionTitle: null,
+        workspaceRoot: WS_A,
+        surface: 'chat',
+        operation: 'create',
+        targetBotId: null,
+        baseRevision: null,
+        clientKey: null,
+        normalizedName: 'accept bot',
+        proposed,
+        proposedHash,
+        rationale: null,
+        hints: [],
+        suggested: {},
+        now,
+      }),
+    );
+
+    // Requires explicit confirmation
+    await expect(
+      coordinator.accept(
+        {
+          operation: 'create',
+          draftId,
+          draftRevision: 1,
+          proposedHash,
+          instructionsShown: true,
+          confirmations: {},
+          definition: proposed,
+          enableAfterCreate: false,
+        },
+        { workspaceRoots: [WS_A] },
+      ),
+    ).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+  });
+
   it('claims, creates, completes, replays, and recovers stale claims', async () => {
     let now = 1_000_000;
     let seq = 0;

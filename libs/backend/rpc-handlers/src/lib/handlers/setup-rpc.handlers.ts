@@ -39,7 +39,12 @@ import {
   AnalysisFreshnessService,
   AnalysisClaudeMdLinker,
 } from '@ptah-extension/agent-generation';
-import { BackgroundEligibilityService, isBackgroundRunError, SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
+import {
+  BackgroundEligibilityService,
+  isBackgroundRunError,
+  SDK_TOKENS,
+  PluginLoaderService,
+} from '@ptah-extension/agent-sdk';
 import type {
   IBackgroundTargetResolver,
   SetupLaunch,
@@ -231,7 +236,10 @@ function setupModelError(
 
 /** Preserves a safe cooldown duration even on transports that forward only the message. */
 export class SetupCooldownError extends RpcUserError {
-  constructor(message: string, readonly retryAfterMs: number) {
+  constructor(
+    message: string,
+    readonly retryAfterMs: number,
+  ) {
     super(message, 'SETUP_MODEL_INVALID');
   }
 }
@@ -241,22 +249,31 @@ export function requireSetupLaunch(
   activity?: 'agent generation' | 'guidance',
 ): SetupLaunch {
   if (resolution.kind === 'ready-sdk') {
-    return { kind: 'sdk', snapshot: resolution.snapshot, target: resolution.target };
+    return {
+      kind: 'sdk',
+      snapshot: resolution.snapshot,
+      target: resolution.target,
+    };
   }
   if (resolution.kind === 'ready-native') {
     return { kind: 'native', target: resolution.target };
   }
   const { state } = resolution;
-  if (state.kind !== 'invalid' && state.kind !== 'unavailable') throw setupModelError();
+  if (state.kind !== 'invalid' && state.kind !== 'unavailable')
+    throw setupModelError();
   const source = state.source === 'setup' ? 'Setup' : 'Workspace';
   const provider = sanitizeProviderId(state.provider);
-  const providerDetail = provider && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(provider)
-    ? provider
-    : null;
+  const providerDetail =
+    provider && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(provider) ? provider : null;
   const isCooldown = state.cause === 'cooling-down';
   if (activity) {
-    const providerPart = activity === 'guidance' && providerDetail ? `; provider=${providerDetail}` : '';
-    const cooldownPart = isCooldown ? `; retryAfterMs=${state.retryAfterMs}` : '';
+    const providerPart =
+      activity === 'guidance' && providerDetail
+        ? `; provider=${providerDetail}`
+        : '';
+    const cooldownPart = isCooldown
+      ? `; retryAfterMs=${state.retryAfterMs}`
+      : '';
     const message = `${source} model cannot run ${activity} (${state.cause}${providerPart}${cooldownPart}). Update Background models and retry.`;
     throw isCooldown
       ? new SetupCooldownError(message, state.retryAfterMs)
@@ -281,7 +298,11 @@ export async function resolveSetupForRpc(
   const failure = setupModelError(undefined, fallbackProvider);
   const controller = new AbortController();
   try {
-    return await beforeDeadline(deadline, () => resolve(controller.signal), failure);
+    return await beforeDeadline(
+      deadline,
+      () => resolve(controller.signal),
+      failure,
+    );
   } catch {
     controller.abort();
     throw failure;
@@ -289,6 +310,10 @@ export async function resolveSetupForRpc(
 }
 
 type SkillConsentPort = {
+  inspectScripts(packagePath: string): {
+    hasScripts: boolean;
+    scriptFiles: string[];
+  };
   hasScripts(packagePath: string): boolean;
   computeContentHash(packagePath: string): string;
   canInstall(skillName: string, contentHash: string): boolean;
@@ -475,9 +500,16 @@ export class SetupRpcHandlers {
     pin?: SetupPin,
   ): Promise<SetupTargetResolution> {
     return resolveSetupForRpc(
-      (signal) => this.container.resolve<IBackgroundTargetResolver>(
-        SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
-      ).resolveSetupTarget(workspaceRoot, pin ?? this.setupScope().readSetupPair(), signal),
+      (signal) =>
+        this.container
+          .resolve<IBackgroundTargetResolver>(
+            SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER,
+          )
+          .resolveSetupTarget(
+            workspaceRoot,
+            pin ?? this.setupScope().readSetupPair(),
+            signal,
+          ),
       deadline,
       pin?.provider ?? undefined,
     );
@@ -497,7 +529,9 @@ export class SetupRpcHandlers {
       const receipt = {
         ...projection,
         state: projection.setupPairState,
-        ...(provenance === 'set' ? { committed: { provider: provider ?? '', model: model ?? '' } } : {}),
+        ...(provenance === 'set'
+          ? { committed: { provider: provider ?? '', model: model ?? '' } }
+          : {}),
       };
       return receipt;
     });
@@ -517,10 +551,12 @@ export class SetupRpcHandlers {
         );
       }
       if (pair.provider || pair.model) {
-        requireSetupLaunch(await this.resolveSetup(workspaceRoot, undefined, {
-          provider: pair.provider || null,
-          model: pair.model || null,
-        }));
+        requireSetupLaunch(
+          await this.resolveSetup(workspaceRoot, undefined, {
+            provider: pair.provider || null,
+            model: pair.model || null,
+          }),
+        );
       }
 
       let committed: ModelPair | null;
@@ -543,7 +579,9 @@ export class SetupRpcHandlers {
       try {
         resolution = await this.resolveSetup(workspaceRoot, undefined, saved);
       } catch {
-        this.logger.warn('Could not resolve the Setup model state after commit.');
+        this.logger.warn(
+          'Could not resolve the Setup model state after commit.',
+        );
         resolution = {
           kind: 'state',
           saved,
@@ -557,7 +595,12 @@ export class SetupRpcHandlers {
         };
       }
       const projection = projectSetupResolution(resolution);
-      const receipt = { ...projection, committed, state: projection.setupPairState, commitSeq };
+      const receipt = {
+        ...projection,
+        committed,
+        state: projection.setupPairState,
+        commitSeq,
+      };
       return receipt;
     });
   }
@@ -569,16 +612,14 @@ export class SetupRpcHandlers {
     >('wizard:generate-skill-draft', async (rawParams) => {
       const params = this.parse(DraftParamsSchema, rawParams);
       const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
-      const setupLaunch = requireSetupLaunch(await this.resolveSetup(workspaceRoot));
+      const setupLaunch = requireSetupLaunch(
+        await this.resolveSetup(workspaceRoot),
+      );
       try {
         const service = this.container.resolve<SkillDraftGenerationService>(
           SKILL_DRAFT_GENERATION_SERVICE,
         );
-        return await service.generateDraft(
-          params,
-          workspaceRoot,
-          setupLaunch,
-        );
+        return await service.generateDraft(params, workspaceRoot, setupLaunch);
       } catch {
         this.logger.warn('Could not generate the skill draft.');
         return {
@@ -706,7 +747,8 @@ export class SetupRpcHandlers {
       );
 
       if (multiPhaseResult.isErr() || !multiPhaseResult.value) {
-        if (isBackgroundRunError(multiPhaseResult.error)) throw multiPhaseResult.error;
+        if (isBackgroundRunError(multiPhaseResult.error))
+          throw multiPhaseResult.error;
         throw new Error(
           multiPhaseResult.error?.message ||
             'Multi-phase analysis failed. Please try again.',
@@ -1439,20 +1481,18 @@ export class SetupRpcHandlers {
         SKILL_CONSENT_SERVICE,
         'SkillConsentService',
       );
-      type SkillPreview = WizardPreviewSkillsForConsentResponse['skills'][number];
+      type SkillPreview =
+        WizardPreviewSkillsForConsentResponse['skills'][number];
       const previewSkill = async (skillName: string): Promise<SkillPreview> => {
         const { packagePath, stagingDir } =
           await this.stageConsentSkill(skillName);
         try {
           const files = await this.listSkillFiles(packagePath);
-          const scriptFiles = files.filter((file) =>
-            /\.(sh|ps1|bat|cmd|js|mjs|cjs|ts|py|rb)$/i.test(file),
-          );
+          const scripts = consent.inspectScripts(packagePath);
           return {
             skillName,
             files,
-            scriptFiles,
-            hasScripts: consent.hasScripts(packagePath),
+            ...scripts,
             contentHash: consent.computeContentHash(packagePath),
           };
         } finally {

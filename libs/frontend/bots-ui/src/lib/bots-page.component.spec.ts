@@ -604,6 +604,20 @@ describe('Bots page', () => {
     expect(store.draft()).toBeNull();
     expect(get).toHaveBeenCalledTimes(1);
   });
+  it('opens a known linked bot despite a failed refresh', async () => {
+    await setup();
+    list.mockResolvedValueOnce(new RpcResult(false, undefined, 'Offline'));
+    await store.refresh();
+    fixture.componentInstance['pendingLink'].set({
+      id: record.id,
+      talk: false,
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.componentInstance['pendingLink']()).toBeNull();
+    expect(store.selected()?.id).toBe(record.id);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
   it('retains a linked bot across a failed refresh without retrying in a loop', async () => {
     await setup();
     list.mockResolvedValueOnce(new RpcResult(false, undefined, 'Offline'));

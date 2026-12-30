@@ -597,3 +597,11 @@ export function canonicalBotDraftJson(value: unknown): string {
     )
     .join(',')}}`;
 }
+
+/** Dangerous built-in grants require explicit draft approval, including old drafts. */
+export const BOT_DRAFT_DANGEROUS_TOOLS: readonly string[] = [
+  'Write',
+  'Edit',
+  'Bash',
+  'NotebookEdit',
+];

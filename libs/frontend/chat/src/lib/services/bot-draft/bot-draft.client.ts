@@ -168,11 +168,7 @@ export class BotDraftClient implements MessageHandler {
     const entry = preview.data.skills.find(
       (item) => item.skillName === skillId,
     );
-    if (
-      !entry ||
-      (entry.hasScripts && (!entry.scriptFiles.length || !entry.contentHash))
-    )
-      return null;
+    if (!entry?.contentHash) return null;
     return entry;
   }
 
@@ -184,15 +180,13 @@ export class BotDraftClient implements MessageHandler {
     const skillId = previewEntry.skillName;
     const workspacePath = this.workspaceRoot() ?? undefined;
     const consentDate = new Date().toISOString();
-    const consentRecords = previewEntry.hasScripts
-      ? [
-          {
-            skillName: skillId,
-            contentHash: previewEntry.contentHash,
-            consentDate,
-          },
-        ]
-      : [];
+    const consentRecords = [
+      {
+        skillName: skillId,
+        contentHash: previewEntry.contentHash,
+        consentDate,
+      },
+    ];
     const installResult = await this.rpc.call(
       'wizard:install-skills-with-consent',
       {

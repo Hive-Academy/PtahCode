@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { z } from 'zod';
 import {
   BOT_DRAFT_LIMITS,
+  BOT_DRAFT_DANGEROUS_TOOLS,
   BotDraftFieldNameSchema,
   revealHiddenCharacters,
   type BotAvatar,
@@ -139,6 +140,12 @@ export function mapCreateConfirmations(
   if (definition.approvalMode === 'auto') required.push('autoApproval');
   if (definition.memory === 'workspace') required.push('workspaceMemory');
   if (definition.scope === 'user') required.push('userScope');
+  if (
+    definition.toolRequirements.allow.some((tool) =>
+      BOT_DRAFT_DANGEROUS_TOOLS.includes(tool),
+    )
+  )
+    required.push('toolWidening');
   return required;
 }
 

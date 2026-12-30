@@ -629,9 +629,23 @@
                   </p>
                   @if (skillPreview(); as preview) {
                     @if (preview.hasScripts) {
-                      <p>Review and approve these scripts before installing:</p>
+                      @if (!preview.scriptFiles.length) {
+                        <p>
+                          Ptah could not tell which files run code. Review all
+                          files and explicitly approve before installing:
+                        </p>
+                      } @else {
+                        <p>
+                          Review and approve these scripts before installing:
+                        </p>
+                      }
                       <ul>
-                        @for (file of preview.scriptFiles; track $index) {
+                        @for (
+                          file of preview.scriptFiles.length
+                            ? preview.scriptFiles
+                            : preview.files;
+                          track $index
+                        ) {
                           <li>
                             <bdi>{{ reveal(file) }}</bdi>
                           </li>
@@ -678,6 +692,7 @@
                       ptahButton
                       variant="outline"
                       size="sm"
+                      [disabled]="previewingSkillId() === skillId"
                       (click)="beginInstallSkill(skillId)"
                     >
                       <lucide-angular
@@ -685,7 +700,11 @@
                         class="bd-ic"
                         aria-hidden="true"
                       />
-                      Install skill now
+                      {{
+                        previewingSkillId() === skillId
+                          ? 'Loading preview…'
+                          : 'Install skill now'
+                      }}
                     </button>
                   }
                   <button
@@ -706,6 +725,12 @@
         </div>
       }
 
+      @for (warning of deniedToolWarnings(); track $index) {
+        <p class="bd-mx bd-note bd-note-amber" role="status">
+          {{ reveal(warning.message) }} Ptah does not know this tool, so the
+          deny may have no effect.
+        </p>
+      }
       @if (runtimeWarning(); as warning) {
         <p class="bd-mx bd-note bd-note-amber" role="status">
           Warning: {{ reveal(warning) }}
@@ -1145,7 +1170,13 @@
                   <span>
                     <span class="bd-req">Required</span>
                     I understand that <bdi>{{ shown().name }}</bdi> gains wider
-                    tool access.
+                    @if (toolWidening().addedAllow.length) {
+                      tool access and can use
+                      <bdi>{{ toolWidening().addedAllow.join(', ') }}</bdi>
+                      without asking each time.
+                    } @else {
+                      tool access.
+                    }
                   </span>
                 </label>
                 <div>
@@ -1155,7 +1186,7 @@
                     size="xs"
                     (click)="revertToolWidening()"
                   >
-                    Remove wider tools from this update
+                    Remove wider tools
                   </button>
                 </div>
               }

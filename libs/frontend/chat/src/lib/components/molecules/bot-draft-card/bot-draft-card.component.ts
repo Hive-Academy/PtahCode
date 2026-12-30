@@ -1,3 +1,4 @@
+import { BOT_DRAFT_DANGEROUS_TOOLS } from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -130,6 +131,7 @@ export class BotDraftCardComponent {
     null,
   );
   private previewSequence = 0;
+  protected readonly previewingSkillId = signal<string | null>(null);
   protected readonly installingSkillId = signal<string | null>(null);
   protected readonly skillInstallError = signal<string | null>(null);
   protected readonly installedSkillsOverride = signal<ReadonlySet<string>>(
@@ -235,6 +237,11 @@ export class BotDraftCardComponent {
     return this.workingDefinition().skills.filter((id) => missing.has(id));
   });
 
+  protected readonly deniedToolWarnings = computed(() =>
+    (this.draft()?.diagnostics ?? []).filter(
+      (diag) => diag.code === 'TOOL_UNRESOLVED' && diag.severity === 'warning',
+    ),
+  );
   protected readonly runtimeWarning = computed(() =>
     this.workingDefinition().runtime.kind === 'default'
       ? null
@@ -262,7 +269,10 @@ export class BotDraftCardComponent {
     const d = this.draft();
     const def = this.workingDefinition();
     if (this.operation() !== 'update' || !d?.target) {
-      return { widened: false, addedAllow: [], removedDeny: [] };
+      const addedAllow = def.toolRequirements.allow.filter((tool) =>
+        BOT_DRAFT_DANGEROUS_TOOLS.includes(tool),
+      );
+      return { widened: addedAllow.length > 0, addedAllow, removedDeny: [] };
     }
     return h.computeToolWidening(
       d.target.current.toolRequirements,
@@ -557,10 +567,13 @@ export class BotDraftCardComponent {
   }
 
   protected async beginInstallSkill(skillId: string): Promise<void> {
+    if (this.previewingSkillId() === skillId) return;
     this.cancelInstallSkill();
+    this.previewingSkillId.set(skillId);
     const seq = this.previewSequence;
     const preview = await this.client.previewSkill(skillId);
     if (seq !== this.previewSequence || this.destroyRef.destroyed) return;
+    this.previewingSkillId.set(null);
     if (!preview) {
       this.skillInstallError.set('Could not preview this skill. Try again.');
       return;
@@ -570,6 +583,7 @@ export class BotDraftCardComponent {
 
   protected cancelInstallSkill(): void {
     this.previewSequence++;
+    this.previewingSkillId.set(null);
     this.skillPreview.set(null);
     this.skillInstallError.set(null);
   }
@@ -599,7 +613,20 @@ export class BotDraftCardComponent {
 
   protected revertToolWidening(): void {
     const saved = this.draft()?.target?.current.toolRequirements;
-    if (!saved) return;
+    if (!saved) {
+      this.workingDefinition.update((def) => ({
+        ...def,
+        toolRequirements: {
+          ...def.toolRequirements,
+          allow: def.toolRequirements.allow.filter(
+            (tool) => !BOT_DRAFT_DANGEROUS_TOOLS.includes(tool),
+          ),
+        },
+      }));
+      this.confirmToolWidening.set(false);
+      this.hasUserEdits.set(true);
+      return;
+    }
     this.workingDefinition.update((def) => ({
       ...def,
       toolRequirements: { allow: [...saved.allow], deny: [...saved.deny] },
@@ -646,6 +673,11 @@ export class BotDraftCardComponent {
       this.editDenyToolsText(),
     );
     this.workingDefinition.set(nextDef);
+    if (
+      JSON.stringify(previous.toolRequirements) !==
+      JSON.stringify(nextDef.toolRequirements)
+    )
+      this.confirmToolWidening.set(false);
     this.hasUserEdits.set(true);
     this.editing.set(false);
     if (nextDef.memory !== 'workspace') this.confirmWorkspaceMemory.set(false);

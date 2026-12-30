@@ -484,7 +484,8 @@ export class BotsPageComponent {
       if (
         !link ||
         this.store.list() === null ||
-        this.store.listError() ||
+        (this.store.listError() &&
+          !this.store.summaries().some((bot) => bot.id === link.id)) ||
         this.busy()
       )
         return;

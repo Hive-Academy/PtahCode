@@ -9,6 +9,7 @@ import {
 } from '@ptah-extension/shared';
 import { BotDraftError } from './bot-draft-errors';
 import {
+  mapCreateConfirmations,
   fromBotRecordToDraftInput,
   toBotEditable,
   collectBotCatalogDiagnostics,
@@ -205,3 +206,18 @@ describe('bot-draft-mapping', () => {
     expect(wizardMapped.triggerNotes).toEqual([]);
   });
 });
+
+it.each(['Bash', 'Write', 'Edit', 'NotebookEdit', 'Read', 'Grep'])(
+  'requires explicit create approval for dangerous grant %s',
+  (tool) => {
+    const definition = BotDraftInputSchema.parse({
+      name: 'Reviewer',
+      whyBot: 'Review',
+      instructions: 'Check',
+      toolRequirements: { allow: [tool], deny: [] },
+    });
+    expect(mapCreateConfirmations(definition).includes('toolWidening')).toBe(
+      !['Read', 'Grep'].includes(tool),
+    );
+  },
+);

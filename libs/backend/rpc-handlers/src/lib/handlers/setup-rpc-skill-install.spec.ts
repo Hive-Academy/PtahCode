@@ -23,6 +23,8 @@ jest.mock('@ptah-extension/agent-generation', () => ({
   ProjectAnalysisResultSchema: require('zod').z.object({}),
   normalizeAgentOutput: (analysis: unknown) => analysis,
 }));
+import { SkillConsentService } from '../skills-sh/services/skill-consent.service';
+import { Logger } from '@ptah-extension/vscode-core';
 import { SetupRpcHandlers } from './setup-rpc.handlers';
 import { stageSkillsInstall } from '../utils/skills-sh-cli';
 
@@ -39,6 +41,11 @@ describe('wizard skill installation', () => {
   const methods = new Map<string, (params: unknown) => Promise<unknown>>();
   const consent = {
     hasScripts: jest.fn(),
+    inspectScripts: jest.fn((dir: string) =>
+      new SkillConsentService({
+        warn: jest.fn(),
+      } as unknown as Logger).inspectScripts(dir),
+    ),
     computeContentHash: jest.fn().mockReturnValue('a'.repeat(64)),
     canInstall: jest.fn().mockReturnValue(false),
     recordConsent: jest.fn(),
@@ -224,16 +231,27 @@ describe('wizard skill installation', () => {
         'wizard:install-skills-with-consent',
       );
       for (const slug of ['example', 'second']) {
-        const skillFile = ['ptah-skillssh-owner-repo', 'skills', slug, 'SKILL.md'];
+        const skillFile = [
+          'ptah-skillssh-owner-repo',
+          'skills',
+          slug,
+          'SKILL.md',
+        ];
         await expect(
           fs.readFile(
-            path.join(workspacePluginsDir(workspaceRoot) as string, ...skillFile),
+            path.join(
+              workspacePluginsDir(workspaceRoot) as string,
+              ...skillFile,
+            ),
             'utf8',
           ),
         ).resolves.toBe('# Example');
         await expect(
           fs.access(
-            path.join(workspacePluginsDir(otherWorkspace) as string, ...skillFile),
+            path.join(
+              workspacePluginsDir(otherWorkspace) as string,
+              ...skillFile,
+            ),
           ),
         ).rejects.toMatchObject({ code: 'ENOENT' });
       }
@@ -400,8 +418,14 @@ describe('wizard skill installation', () => {
   });
 
   it.each([
-    ['an unregistered child', (root: string) => path.join(root, 'unregistered-child')],
-    ['a traversal outside the workspace', (root: string) => `${root}/../unregistered-sibling`],
+    [
+      'an unregistered child',
+      (root: string) => path.join(root, 'unregistered-child'),
+    ],
+    [
+      'a traversal outside the workspace',
+      (root: string) => `${root}/../unregistered-sibling`,
+    ],
   ])('rejects %s as the install root', async (_description, requestedRoot) => {
     await expect(
       method()({
@@ -465,7 +489,9 @@ describe('wizard skill installation', () => {
     await expect(cancel({ installRunId })).resolves.toEqual({
       cancelled: false,
     });
-    await expect(installSkills(params)).resolves.toMatchObject({ success: true });
+    await expect(installSkills(params)).resolves.toMatchObject({
+      success: true,
+    });
   });
 
   it.each(['returns false', 'throws'])(
@@ -509,29 +535,32 @@ describe('wizard skill installation', () => {
     expect(propagate).not.toHaveBeenCalled();
   });
 
-  it('refuses a hash mismatch before install', async () => {
-    consent.hasScripts.mockReturnValue(true);
-    await expect(
-      method()({
-        skills: ['owner/repo/example'],
-        consentRecords: [
-          {
-            skillName: 'owner/repo/example',
-            contentHash: 'b'.repeat(64),
-            consentDate: new Date().toISOString(),
-          },
-        ],
-      }),
-    ).resolves.toEqual({
-      success: false,
-      installed: [],
-      workspacePath: workspaceRoot,
-      cancelled: false,
-      failedSkill: 'owner/repo/example',
-      reason: expect.stringContaining('changed since preview'),
-    });
-    expect(install).toHaveBeenCalledTimes(1);
-  });
+  it.each([true, false])(
+    'refuses a hash mismatch before install (scripts: %s)',
+    async (hasScripts) => {
+      consent.hasScripts.mockReturnValue(hasScripts);
+      await expect(
+        method()({
+          skills: ['owner/repo/example'],
+          consentRecords: [
+            {
+              skillName: 'owner/repo/example',
+              contentHash: 'b'.repeat(64),
+              consentDate: new Date().toISOString(),
+            },
+          ],
+        }),
+      ).resolves.toEqual({
+        success: false,
+        installed: [],
+        workspacePath: workspaceRoot,
+        cancelled: false,
+        failedSkill: 'owner/repo/example',
+        reason: expect.stringContaining('changed since preview'),
+      });
+      expect(install).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('refuses changed bytes fetched during install', async () => {
     consent.hasScripts.mockReturnValue(true);
@@ -584,7 +613,7 @@ describe('wizard skill installation', () => {
           skillName: 'owner/repo/example',
           files: ['SKILL.md', 'run.sh'],
           scriptFiles: ['run.sh'],
-          hasScripts: false,
+          hasScripts: true,
           contentHash: 'a'.repeat(64),
         },
       ],
@@ -605,7 +634,9 @@ describe('wizard skill installation', () => {
     let firstDone = false;
     const startedBeforeFirstDone: string[] = [];
     let releaseGroup!: () => void;
-    const groupStarted = new Promise<void>((resolve) => (releaseGroup = resolve));
+    const groupStarted = new Promise<void>(
+      (resolve) => (releaseGroup = resolve),
+    );
     // Release blocked mocks if a regression serializes staging; the test
     // then fails on `watchdogFired`.
     let watchdogFired = false;
@@ -632,7 +663,9 @@ describe('wizard skill installation', () => {
       await expect(
         preview?.({ skills: [...skills, skills[0]] }),
       ).resolves.toEqual({
-        skills: skills.map((skillName) => expect.objectContaining({ skillName })),
+        skills: skills.map((skillName) =>
+          expect.objectContaining({ skillName }),
+        ),
       });
       expect(watchdogFired).toBe(false);
       expect(startedBeforeFirstDone).toEqual(['first']);
@@ -651,7 +684,9 @@ describe('wizard skill installation', () => {
     const firstError = new Error('Could not hash the second skill');
     const laterError = new Error('Could not stage the third skill');
     let releasePeers!: () => void;
-    const laterFailed = new Promise<void>((resolve) => (releasePeers = resolve));
+    const laterFailed = new Promise<void>(
+      (resolve) => (releasePeers = resolve),
+    );
     let watchdogFired = false;
     const watchdog = setTimeout(() => {
       watchdogFired = true;
@@ -700,7 +735,9 @@ describe('wizard skill installation', () => {
     if (!stage) throw new Error('The stage mock has no implementation.');
     const poolError = new Error('Could not stage the third skill');
     let releasePeers!: () => void;
-    const thirdFailed = new Promise<void>((resolve) => (releasePeers = resolve));
+    const thirdFailed = new Promise<void>(
+      (resolve) => (releasePeers = resolve),
+    );
     let watchdogFired = false;
     const watchdog = setTimeout(() => {
       watchdogFired = true;
@@ -735,9 +772,7 @@ describe('wizard skill installation', () => {
       ).rejects.toBe(poolError);
       expect(watchdogFired).toBe(false);
       expect(staged).toHaveBeenCalledTimes(5);
-      const stagedIds = staged.mock.calls.map(
-        ([request]) => request.skillId,
-      );
+      const stagedIds = staged.mock.calls.map(([request]) => request.skillId);
       expect(stagedIds).not.toContain('sixth');
       expect(stagedIds).not.toContain('seventh');
     } finally {
@@ -784,7 +819,9 @@ describe('wizard skill installation', () => {
   it.each(['owner/repo', 'owner/repo/skill/extra'])(
     'refuses invalid name %s before installing or logging it',
     async (name) => {
-      await expect(method()({ skills: [name], consentRecords: [] })).resolves.toEqual({
+      await expect(
+        method()({ skills: [name], consentRecords: [] }),
+      ).resolves.toEqual({
         success: false,
         installed: [],
         workspacePath: workspaceRoot,
@@ -800,23 +837,39 @@ describe('wizard skill installation', () => {
   it.each([
     ['null', []],
     ['{"dependencies":"angular","devDependencies":{"jest":"1"}}', ['jest']],
-  ])('ignores non-object package dependency data in %s', async (contents, expected) => {
-    await fs.writeFile(path.join(workspaceRoot, 'package.json'), contents);
-    const recommend = jest.fn().mockResolvedValue([]);
-    const handler = Object.create(SetupRpcHandlers.prototype) as SetupRpcHandlers;
-    Object.assign(handler, {
-      rpcHandler: { registerMethod: (name: string, fn: (params: unknown) => Promise<unknown>) => methods.set(name, fn) },
-      workspaceProvider: { getWorkspaceRoot: () => workspaceRoot },
-      container: { resolve: (token: unknown) =>
-        String(token).includes('SkillRecommendation') ? { recommend } : { select: () => [] } },
-      skillsShApi: { search: jest.fn() },
-      logger: { debug: jest.fn(), error: loggerError },
-    });
-    handler.register();
-    const fn = methods.get('wizard:recommend-skills');
-    await fn?.({ analysis: { projectType: 'test', frameworks: [] } });
-    expect(recommend).toHaveBeenCalledWith(expect.objectContaining({ dependencies: expected }));
-  });
+  ])(
+    'ignores non-object package dependency data in %s',
+    async (contents, expected) => {
+      await fs.writeFile(path.join(workspaceRoot, 'package.json'), contents);
+      const recommend = jest.fn().mockResolvedValue([]);
+      const handler = Object.create(
+        SetupRpcHandlers.prototype,
+      ) as SetupRpcHandlers;
+      Object.assign(handler, {
+        rpcHandler: {
+          registerMethod: (
+            name: string,
+            fn: (params: unknown) => Promise<unknown>,
+          ) => methods.set(name, fn),
+        },
+        workspaceProvider: { getWorkspaceRoot: () => workspaceRoot },
+        container: {
+          resolve: (token: unknown) =>
+            String(token).includes('SkillRecommendation')
+              ? { recommend }
+              : { select: () => [] },
+        },
+        skillsShApi: { search: jest.fn() },
+        logger: { debug: jest.fn(), error: loggerError },
+      });
+      handler.register();
+      const fn = methods.get('wizard:recommend-skills');
+      await fn?.({ analysis: { projectType: 'test', frameworks: [] } });
+      expect(recommend).toHaveBeenCalledWith(
+        expect.objectContaining({ dependencies: expected }),
+      );
+    },
+  );
 
   it('reports partial progress and propagates earlier installs when a later skill throws', async () => {
     consent.hasScripts.mockReturnValue(false);
