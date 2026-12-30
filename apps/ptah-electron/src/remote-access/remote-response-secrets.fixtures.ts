@@ -1447,7 +1447,7 @@ function styles(h: SweepHarness) {
     handlers.OutputStyleRpcHandlers,
     {
       discover: respond({
-        styles: [style],
+        styles: [style, { ...writable, fileName: 'Concise.md' }],
         invalid: [],
         active: { ...style, missing: false },
       }),
