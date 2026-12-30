@@ -13,8 +13,7 @@
         "{projectRoot}/baseline.json",
         "{workspaceRoot}/libs/**/src/**/*.ts",
         "{workspaceRoot}/apps/**/src/**/*.ts",
-        "{workspaceRoot}/package.json",
-        "{workspaceRoot}/package-lock.json"
+        "rootPackageHash"
       ],
       "options": {
         "command": "npx ts-node --transpile-only tools/degradation-audit/check-degradation.ts",

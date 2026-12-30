@@ -274,6 +274,9 @@ export function setupFiles(file, source, projectRoot) {
   return found;
 }
 
+// A runtime input that prints the blob hash of each file that it names.
+const HASH_OBJECT = /^git hash-object (.+)$/;
+
 /** Tells whether `test` of `project` hashes the workspace path `target`. */
 export function isCovered(target, project, graph, namedInputs, isFolder) {
   if (target === ROOT_PATH || target === 'root-search') return false;
@@ -297,7 +300,12 @@ export function isCovered(target, project, graph, namedInputs, isFolder) {
       input.startsWith('{workspaceRoot}/') &&
       matches(target, input.slice('{workspaceRoot}/'.length)),
   );
-  if (declared) return true;
+  const hashed = inputs.some((input) =>
+    HASH_OBJECT.exec(input.runtime ?? '')?.[1]
+      .split(' ')
+      .includes(target),
+  );
+  if (declared || hashed) return true;
   // `production` hashes only a part of a dependency folder.
   const all = inputs.includes('^default');
   if (!all && (folder || !inputs.includes('^production'))) return false;
