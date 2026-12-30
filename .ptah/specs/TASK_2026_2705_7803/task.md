@@ -1,12 +1,14 @@
 ---
 id: TASK_2026_2705_7803
-status: backlog
+status: in_review
 type: DEVOPS
 title: Shorten the CI jobs of a pull request
 depends_on: []
-created: "2026-12-30T18:43:03.768Z"
-updated: "2026-12-30T18:43:03.768Z"
-description: "Split the typecheck job, refresh the test shard weights, skip repeated setup and keep the Jest transform cache."
+created: '2026-12-30T18:43:03.768Z'
+updated: '2026-12-30T18:58:24.435Z'
+description: >-
+  Split the typecheck job, refresh the test shard weights, skip repeated setup
+  and keep the Jest transform cache.
 estimate: M
 ---
 
