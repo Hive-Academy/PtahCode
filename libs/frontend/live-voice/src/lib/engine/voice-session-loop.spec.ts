@@ -5038,6 +5038,127 @@ describe('VoiceSessionLoop', () => {
       expect(synthesizedTexts(h)).toEqual(['Sentence one.', 'Sentence two.']);
     });
 
+    /** The user says real words over the sentence that plays now. */
+    const bargeIn = async (h: Harness): Promise<void> => {
+      h.frame('start');
+      endUtteranceClip = clip('stop');
+      h.frame('end');
+      await h.transcribe('stop', 'Wait a second');
+    };
+
+    it('cuts every queued block of the turn on barge-in and still speaks a later turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakStreamChunk('m1:0', 'First block.', false, token);
+      h.loop.speakStreamChunk('m1:1', 'Second block.', false, token);
+      await flush();
+      await flush();
+      expect(h.loop['playback'].isPlaying).toBe(true);
+
+      await bargeIn(h);
+
+      expect(h.loop['playback'].hasPending).toBe(false);
+      expect(h.loop.speakStreamChunk('m1:0', 'More one.', true, token)).toBe(
+        'dropped',
+      );
+      expect(h.loop.speakStreamChunk('m1:1', 'More two.', true, token)).toBe(
+        'dropped',
+      );
+      h.loop.onTurnBoundary('Done.', token, false);
+      const next = armUserTurn(h);
+      expect(h.loop.speakStreamChunk('m2:0', 'New turn.', true, next)).toBe(
+        'spoken',
+      );
+      await flush();
+      await flush();
+      expect(h.loop['playback'].isPlaying).toBe(true);
+    });
+
+    it('cuts the queued closing reply of the turn on barge-in over its streamed block', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakStreamChunk('m1:0', 'First block.', true, token);
+      h.loop.onTurnBoundary(
+        '<!-- spoken: First block. -->\n<!-- spoken: Closing. -->',
+        token,
+        true,
+        { blocks: ['Closing.'], heardAny: true },
+      );
+      await flush();
+      await flush();
+      expect(synthesizedTexts(h)).toEqual(['First block.', 'Closing.']);
+
+      await bargeIn(h);
+      expect(h.loop['playback'].hasPending).toBe(false);
+    });
+
+    it('keeps a queued status of another speech key on barge-in', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const token = armUserTurn(h);
+      h.loop.speakStreamChunk('m1:0', 'First block.', false, token);
+      const status = { key: 'prompt', epoch: 1, attempt: 1 };
+      h.loop['enqueueSpoken']('Approval needed.', status, null);
+      await flush();
+      await flush();
+
+      await bargeIn(h);
+      expect(h.loop['playback'].hasAttempt(1)).toBe(true);
+    });
+
+    it('cuts only the streamed blocks of an aborted turn, not those of an earlier turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const first = armUserTurn(h);
+      h.loop.speakStreamChunk('m1:0', 'Earlier turn.', true, first);
+      h.loop.onTurnBoundary('<!-- spoken: Earlier turn. -->', first, true, {
+        blocks: [],
+        heardAny: true,
+      });
+      h.loop.armTypedTurn(undefined, { origin: 'backend' });
+      const second = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.speakStreamChunk('m2:0', 'Block one.', false, second);
+      h.loop.speakStreamChunk('m2:1', 'Block two.', false, second);
+      const attempts = ['m2:0', 'm2:1'].map(
+        (key) => h.loop['streamBlocks'].get(key)?.group.attempt as number,
+      );
+      await flush();
+      await flush();
+
+      h.loop.abandonTurn(second, 'aborted');
+
+      const playback = h.loop['playback'];
+      expect(attempts.map((id) => playback.hasAttempt(id))).toEqual([
+        false,
+        false,
+      ]);
+      expect(playback.isPlaying).toBe(true);
+      expect(h.store.caption()?.text).toBe('Earlier turn.');
+      h.audio.ended.shift()?.();
+      await flush();
+      expect(playback.hasPending).toBe(false);
+    });
+
+    it('silences the playing block of an aborted turn and keeps that of a failed one', async () => {
+      for (const outcome of ['aborted', 'failed'] as const) {
+        const h = createHarness('hands-free');
+        await h.loop.start();
+        const token = armUserTurn(h);
+        h.loop.speakStreamChunk('m1:0', 'One. Two.', false, token);
+        await flush();
+        await flush();
+        expect(h.store.caption()?.role).toBe('agent');
+
+        h.loop.abandonTurn(token, outcome);
+        expect(h.loop['playback'].isPlaying).toBe(outcome === 'failed');
+        expect(h.store.caption()?.role).toBe(
+          outcome === 'failed' ? 'agent' : undefined,
+        );
+      }
+    });
+
     it('cuts the active block on Skip while keeping a later block valid', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();

@@ -225,6 +225,15 @@ export class TtsPlaybackQueue {
       this.onState({ state: 'discarded', sentence: entry.sentence });
   }
 
+  /**
+   * Drops every sentence, playing or queued, whose group matches. Like
+   * `discardQueued` it raises no threshold, so it reaches only what is in the
+   * queue now and never a group of the same key that is not queued yet.
+   */
+  public discardGroups(matches: (group: SpeechGroup) => boolean): void {
+    this.discard((entry) => matches(entry.sentence.group));
+  }
+
   /** Drops the rest of the current group. The user's pause ends with it. */
   public skipCurrent(): void {
     const group =

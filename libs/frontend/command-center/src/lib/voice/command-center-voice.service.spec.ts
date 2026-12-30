@@ -795,6 +795,47 @@ describe('CommandCenterVoiceService', () => {
       expect(spokenTexts(rpc)).toEqual(['The build passed.']);
     });
 
+    it.each([
+      ['aborted_streaming', false],
+      ['aborted_tools', false],
+      ['api_error', true],
+    ] as const)(
+      'on a turn that ends with %s keeps its queued streamed speech: %s',
+      async (terminalReason, kept) => {
+        const { tabs, pulses, service, tabId } = await start();
+        await service.sendCommand('Check the build.');
+        tabs.update((items) =>
+          items.map((tab) =>
+            tab.id === tabId
+              ? {
+                  ...tab,
+                  status: 'streaming',
+                  streamingState: streamOf(
+                    false,
+                    `${OPENING}\n<!-- spoken: Now the tests. -->`,
+                  ),
+                }
+              : tab,
+          ),
+        );
+        await flushTurn();
+        const attempts = [...service.voice['streamBlocks'].values()].map(
+          (entry) => entry.group.attempt,
+        );
+        expect(attempts).toHaveLength(2);
+        const queued = () =>
+          attempts.map((id) => service.voice['playback'].hasAttempt(id));
+        expect(queued()).toEqual([true, true]);
+
+        // The normal chat or tile Stop: the voice layer only sees the pulse.
+        pulses.set([
+          { tabId, seq: 1, classification: 'error', terminalReason },
+        ]);
+        await flushTurn();
+        expect(queued()).toEqual([kept, kept]);
+      },
+    );
+
     it('drops the opening of a turn that Stop work ended', async () => {
       const { rpc, tabs, service, tabId } = await start();
       await service.sendCommand('Check the build.');

@@ -920,16 +920,48 @@ export class VoiceSessionLoop {
     }
   }
 
-  /** Cancels the speech the user spoke over; a newer reply of the same key stays. */
+  /**
+   * Cancels the speech the user spoke over and, when it is a reply, every
+   * block and reply of the same reply epoch that exists now. A block or reply
+   * that starts later is still spoken.
+   */
   private cancelSpeechGroup(group: SpeechGroup): void {
-    this.cutStreamBlocks(
-      (entry) =>
-        entry.group.key === group.key &&
-        entry.group.epoch === group.epoch &&
-        entry.group.attempt <= group.attempt,
-    );
+    if (isReplyKey(group.key)) {
+      const epoch = this.replyEpochOf(group);
+      this.cutStreamBlocks((entry) => entry.epoch === epoch);
+      // One pass, so no queued block starts to play between two cuts.
+      this.playback.discardGroups(
+        (queued) =>
+          isReplyKey(queued.key) && this.replyEpochOf(queued) === epoch,
+      );
+    }
     this.playback.invalidate(group);
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
+    this.updateOutputState();
+  }
+
+  /** The 'reply' epoch a group speaks for; a retry counts its own epochs, so its record tells. */
+  private replyEpochOf(group: SpeechGroup): number {
+    return this.replies.get(group.attempt)?.epoch ?? group.epoch;
+  }
+
+  /**
+   * Cuts the streamed blocks of the awaited turn. Matched by attempt, not by a
+   * key threshold: blocks of an earlier turn can still wait under the same key.
+   */
+  private cutTurnStream(): void {
+    const attempts = new Set(
+      [...this.streamBlocks.values()].map((entry) => entry.group.attempt),
+    );
+    if (attempts.size === 0) return;
+    this.cutStreamBlocks();
+    this.playback.discardGroups((group) => attempts.has(group.attempt));
+    if (
+      this.lastSpokenGroup &&
+      attempts.has(this.lastSpokenGroup.attempt) &&
+      this.port.state.caption()?.role !== 'user'
+    )
+      this.cutCaption();
     this.updateOutputState();
   }
 
@@ -1533,6 +1565,7 @@ export class VoiceSessionLoop {
     if (turnToken !== this.awaitingTurnToken) return;
     this.awaitingTurnToken = null;
     this.dropFailedOpenings();
+    if (outcome === 'aborted') this.cutTurnStream();
     if (outcome === 'failed' || outcome === 'timed-out') {
       const message =
         outcome === 'timed-out'
@@ -2671,9 +2704,8 @@ export class VoiceSessionLoop {
           this.cutStreamBlocks(
             (entry) =>
               !entry.closed &&
-              entry.group.key === overGroup.key &&
-              entry.group.epoch === overGroup.epoch &&
-              entry.group.attempt <= overGroup.attempt,
+              isReplyKey(overGroup.key) &&
+              entry.epoch === this.replyEpochOf(overGroup),
           );
       }
     }
