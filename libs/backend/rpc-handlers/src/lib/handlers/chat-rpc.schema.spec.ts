@@ -622,6 +622,7 @@ describe.each([
       // Backend-owned follow-up queue (TASK_2026_884).
       'queueIntent',
       'admission',
+      'voice',
     ],
   ],
 ] as const)(
@@ -752,5 +753,28 @@ describe.each([
     expect(() => schema.parse({ ...required, delegateFirst })).toThrow(
       ZodError,
     );
+  });
+});
+
+describe('chat:continue voice marker', () => {
+  const required = {
+    prompt: 'hi',
+    tabId: VALID_TAB_UUID,
+    sessionId: VALID_SESSION_UUID,
+  };
+
+  it('accepts true and keeps an absent marker absent', () => {
+    expect(
+      ChatContinueParamsSchema.parse({ ...required, voice: true }).voice,
+    ).toBe(true);
+    expect(ChatContinueParamsSchema.parse(required)).not.toHaveProperty(
+      'voice',
+    );
+  });
+
+  it.each([false, 'yes', 1])('rejects %s', (voice) => {
+    expect(
+      ChatContinueParamsSchema.safeParse({ ...required, voice }).success,
+    ).toBe(false);
   });
 });

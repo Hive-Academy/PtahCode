@@ -328,6 +328,7 @@ describe('provider account methods (TASK_2026_712 Batch 35)', () => {
 describe('bot conversation methods (TASK_2026_2642_0d0c B6)', () => {
   const botConversationMethods = [
     'bots:start',
+    'bots:open',
     'bots:message',
     'bots:stop',
     'bots:status',

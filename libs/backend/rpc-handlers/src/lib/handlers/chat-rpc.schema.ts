@@ -31,6 +31,7 @@ import { z } from 'zod';
 import {
   CARRY_OVER_VISIBLE_TURNS_LIMITS,
   CHAT_ABORT_SOURCES,
+  CHAT_TURN_ATTACHMENT_LIMITS,
   CLIENT_MESSAGE_ID_PATTERN,
 } from '@ptah-extension/shared';
 import {
@@ -109,7 +110,10 @@ const QueuedPayloadSchema = z.object({
     .string({ error: 'prompt must be a string' })
     .min(1)
     .max(1024 * 1024),
-  files: z.array(z.string().min(1).max(4096)).max(64).optional(),
+  files: z
+    .array(z.string().min(1).max(CHAT_TURN_ATTACHMENT_LIMITS.maxFilePathLength))
+    .max(CHAT_TURN_ATTACHMENT_LIMITS.maxFiles)
+    .optional(),
   images: z
     .array(
       z
@@ -117,12 +121,15 @@ const QueuedPayloadSchema = z.object({
           data: z
             .string()
             .min(1)
-            .max(20 * 1024 * 1024),
-          mediaType: z.string().min(1).max(128),
+            .max(CHAT_TURN_ATTACHMENT_LIMITS.maxImageDataLength),
+          mediaType: z
+            .string()
+            .min(1)
+            .max(CHAT_TURN_ATTACHMENT_LIMITS.maxMediaTypeLength),
         })
         .strict(),
     )
-    .max(16)
+    .max(CHAT_TURN_ATTACHMENT_LIMITS.maxImages)
     .optional(),
 });
 
@@ -145,6 +152,8 @@ export const ChatContinueParamsSchema = z
     queueIntent: z.literal('next-turn').optional(),
     /** Idle-only admission of a normal send; refused with TURN_IN_FLIGHT. */
     admission: z.literal('require-idle').optional(),
+    /** The composer voice stage produced the prompt (bot run channel). */
+    voice: z.literal(true).optional(),
   })
   .passthrough()
   .superRefine((value, ctx) => {

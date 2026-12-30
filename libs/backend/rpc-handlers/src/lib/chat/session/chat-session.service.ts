@@ -324,6 +324,9 @@ export interface BotSessionStartParams extends MainSessionAccountSelection {
   readonly tabId: string;
   readonly workspacePath: string;
   readonly prompt: string;
+  /** Files and inline images of the bot run's message, for this turn only. */
+  readonly files?: ChatContinueParams['files'];
+  readonly images?: ChatContinueParams['images'];
   readonly systemPrompt: string;
   readonly model: string;
   readonly effort?: EffortLevel;
@@ -340,6 +343,9 @@ export interface BotSessionContinueParams extends MainSessionAccountSelection {
   readonly tabId: string;
   readonly workspacePath: string;
   readonly prompt: string;
+  /** Files and inline images of the bot run's message, for this turn only. */
+  readonly files?: ChatContinueParams['files'];
+  readonly images?: ChatContinueParams['images'];
   readonly systemPrompt: string;
   readonly model: string;
   readonly effort?: EffortLevel;
@@ -2896,6 +2902,8 @@ export class ChatSessionService {
           model: params.model,
           ...(params.effort ? { effort: params.effort } : {}),
           systemPrompt: params.systemPrompt,
+          ...(params.files?.length ? { files: params.files } : {}),
+          ...(params.images?.length ? { images: params.images } : {}),
         },
         mcpServerRunning,
         mcpServersOverride: undefined,
@@ -3219,6 +3227,8 @@ export class ChatSessionService {
       try {
         await this.sdkAdapter.sendMessageToSession(sessionId, params.prompt, {
           ...(this.sdkAdapter.activateSessionTab ? { tabId } : {}),
+          ...(params.files?.length ? { files: params.files } : {}),
+          ...(params.images?.length ? { images: params.images } : {}),
           ...(params.clientMessageId
             ? { clientMessageId: params.clientMessageId }
             : {}),

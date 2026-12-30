@@ -56,7 +56,8 @@ export type { ViewType };
  * `@ptah-extension/thoth-shell`; declared here so app-state callers
  * (dashboard, app-shell) don't require a cross-library import for the type.
  */
-export type ThothActiveTabId = 'memory' | 'skills' | 'cron' | 'gateway';
+export type ThothActiveTabId =
+  'memory' | 'knowledge' | 'skills' | 'cron' | 'gateway';
 
 /**
  * The four configuration surfaces. They are GLOBAL, not workspace-partitioned:

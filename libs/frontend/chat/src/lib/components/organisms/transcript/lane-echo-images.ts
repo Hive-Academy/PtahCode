@@ -1,4 +1,8 @@
-import type { CliOutputSegment, InlineImageAttachment } from '@ptah-extension/shared';
+import {
+  isBase64Text,
+  type CliOutputSegment,
+  type InlineImageAttachment,
+} from '@ptah-extension/shared';
 
 /** One image the user sent with a lane message, ready for an `<img>`. */
 export interface LaneEchoImage {
@@ -8,8 +12,12 @@ export interface LaneEchoImage {
 }
 
 /** Raster types the echo shows; anything else (SVG included) is never rendered. */
-const ECHO_IMAGE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const ECHO_IMAGE_TYPES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+]);
 /** Thumbnails drawn per message; the rest are counted in the last thumbnail's label. */
 export const MAX_ECHO_IMAGES = 6;
 
@@ -23,14 +31,15 @@ export function echoImageKey(sentAt: number, body: string): string {
   return `${sentAt}\u0000${body}`;
 }
 
-function toEchoImages(images: readonly InlineImageAttachment[]): readonly LaneEchoImage[] {
+function toEchoImages(
+  images: readonly InlineImageAttachment[],
+): readonly LaneEchoImage[] {
   const usable = images.filter(
     (image) =>
       typeof image?.data === 'string' &&
       typeof image.mediaType === 'string' &&
       ECHO_IMAGE_TYPES.has(image.mediaType.toLowerCase()) &&
-      image.data.length > 0 &&
-      BASE64.test(image.data),
+      isBase64Text(image.data, { requireData: true }),
   );
   const shown = usable.slice(0, MAX_ECHO_IMAGES);
   return shown.map((image, index) => ({
@@ -52,13 +61,19 @@ export function laneEchoImages(
 ): ReadonlyMap<string, readonly LaneEchoImage[]> {
   const byEcho = new Map<string, readonly LaneEchoImage[]>();
   for (const segment of segments ?? []) {
-    if (segment.type !== 'user' || !segment.images?.length || segment.sentAt === undefined) continue;
+    if (
+      segment.type !== 'user' ||
+      !segment.images?.length ||
+      segment.sentAt === undefined
+    )
+      continue;
     let images = validated.get(segment);
     if (!images) {
       images = toEchoImages(segment.images);
       validated.set(segment, images);
     }
-    if (images.length > 0) byEcho.set(echoImageKey(segment.sentAt, segment.content), images);
+    if (images.length > 0)
+      byEcho.set(echoImageKey(segment.sentAt, segment.content), images);
   }
   return byEcho.size > 0 ? byEcho : NO_ECHO_MAP;
 }

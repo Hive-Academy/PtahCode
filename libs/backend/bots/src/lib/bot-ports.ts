@@ -11,6 +11,7 @@ import type {
   BotSkillRef,
   BotSourceRef,
   BotsPreviewImportParams,
+  InlineImageAttachment,
   RpcUserErrorCode,
 } from '@ptah-extension/shared';
 
@@ -164,6 +165,10 @@ export interface BotHostStartInput {
   readonly workspaceRoot: string;
   readonly runId: string;
   readonly prompt: string;
+  /** Files of the run's message; absent when it has none. */
+  readonly files?: readonly string[];
+  /** Inline images of the run's message; absent when it has none. */
+  readonly images?: readonly InlineImageAttachment[];
   readonly systemPrompt: string;
   readonly config: BotResolvedConfig;
   readonly isRolloverKickoff?: boolean;
@@ -197,6 +202,10 @@ export interface BotHostSendInput {
   readonly workspaceRoot: string;
   readonly runId: string;
   readonly prompt: string;
+  /** Files of the run's message; absent when it has none. */
+  readonly files?: readonly string[];
+  /** Inline images of the run's message; absent when it has none. */
+  readonly images?: readonly InlineImageAttachment[];
   readonly systemPrompt: string;
   readonly config: BotResolvedConfig;
   readonly signal?: AbortSignal;

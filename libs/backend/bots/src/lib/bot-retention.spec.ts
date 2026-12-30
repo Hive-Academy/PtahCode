@@ -527,7 +527,7 @@ describe('bot run history retention with real SQLite 0105_bot_runs', () => {
   function openWithRuns() {
     const raw = new DatabaseSync(':memory:');
     raw.exec('PRAGMA foreign_keys = ON');
-    for (const version of [84, 105]) {
+    for (const version of [84, 105, 108]) {
       const migration = MIGRATIONS.find((entry) => entry.version === version);
       if (!migration?.sql) throw new Error(`Migration ${version} missing`);
       raw.exec(migration.sql);

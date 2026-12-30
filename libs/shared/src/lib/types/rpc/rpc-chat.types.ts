@@ -52,6 +52,19 @@ export const NAMED_ACCOUNT_ADMISSION_BUDGET_MS = 90_000;
 export const CLIENT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
+ * Bounds of the files and inline images of one turn that the host holds
+ * before it delivers it: a queued `chat:continue` follow-up and a queued bot
+ * message. `maxImageDataLength` counts base64 characters.
+ */
+export const CHAT_TURN_ATTACHMENT_LIMITS = {
+  maxFiles: 64,
+  maxFilePathLength: 4096,
+  maxImages: 16,
+  maxImageDataLength: 20 * 1024 * 1024,
+  maxMediaTypeLength: 128,
+} as const;
+
+/**
  * How long the renderer keeps waiting after the host deadline: the IPC round
  * trip, the handler's work after admission, and preparation the host cannot
  * interrupt before it reaches its first deadline check.
@@ -222,6 +235,11 @@ export interface ChatContinueParams extends ChatPromptProvenance {
   readonly spaceTurn?: SpaceTurnContext;
   /** Opaque client id of the prompt bubble. */
   readonly clientMessageId?: string;
+  /**
+   * The composer voice stage produced the prompt. A bot tab records the run
+   * with channel `voice`; an ordinary chat ignores it.
+   */
+  readonly voice?: true;
   /** Per-tab persona for an inactive SDK resume; ignored by an active turn. */
   systemPrompt?: string;
   /** Message content to send */

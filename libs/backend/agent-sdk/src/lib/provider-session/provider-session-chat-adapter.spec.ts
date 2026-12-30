@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { restoreChildLimit } from '../permission/restore-child-limit';
 import { UnattendedSessionPolicyRegistry } from '../permission/unattended-session-policy.registry';
 import { resolve } from 'node:path';
+import type { ZodError } from 'zod';
 import { Logger, RpcUserError } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type {
@@ -16,6 +17,7 @@ import type {
   ProviderTurnInput,
 } from '@ptah-extension/provider-session-contracts';
 import {
+  MAX_IMAGE_SIZE_BYTES,
   resetPricingMapForTesting,
   SessionId,
   updatePricingMap,
@@ -2393,6 +2395,62 @@ describe('ProviderSessionChatAdapter', () => {
         expect(h.acquire).not.toHaveBeenCalled();
       },
     );
+
+    it.each([
+      ['valid', 'A'.repeat(7_000_000)],
+      ['invalid at the last character', 'A'.repeat(6_999_999) + '!'],
+    ])(
+      'refuses a 7,000,000-character %s image with only the size issue',
+      async (_label, data) => {
+        const h = setup();
+        const error = await expectCode(
+          h.adapter.startChatSession({
+            tabId: 'tab',
+            prompt: 'look',
+            images: [{ data, mediaType: 'image/png' }],
+          }),
+          'unsupported-option',
+        );
+        expect(error.option).toBe('images');
+        expect(
+          (error.cause as ZodError).issues.map(({ code, message }) => ({
+            code,
+            message,
+          })),
+        ).toEqual([{ code: 'too_big', message: 'image is too large' }]);
+        expect(h.acquire).not.toHaveBeenCalled();
+      },
+    );
+
+    it('sends an image of exactly the attachment cap', async () => {
+      const h = setup();
+      h.acquire.mockImplementationOnce(async (request) => {
+        const live = new FakeProviderSession('native-1', 1, request.approvals);
+        live.caps = { ...live.caps, images: true };
+        h.lives.push(live);
+        h.pool.set(request.sessionId, live);
+        return live;
+      });
+      const data = Buffer.alloc(MAX_IMAGE_SIZE_BYTES).toString('base64');
+      const stream = await h.adapter.startChatSession({
+        tabId: 'tab',
+        prompt: 'look',
+        images: [{ data, mediaType: 'image/png' }],
+      });
+      const events = collect(stream);
+      const live = h.lives[0];
+      await promptedTurn(live);
+      expect(live.prompt).toHaveBeenCalledWith({
+        text: 'look',
+        images: [{ mimeType: 'image/png', data }],
+      });
+      live.emit({
+        type: 'terminal',
+        status: 'completed',
+        disposition: 'reusable',
+      });
+      await events;
+    });
 
     it('reattaches a closed Pi process with its worktree and confines the next turn file there', async () => {
       const h = setup();
