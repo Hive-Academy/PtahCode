@@ -1665,6 +1665,18 @@ export class MemoryTriggerService {
         // Nothing is dispatched, so the slot is returned, as the boot scan
         // does for a bot transcript left empty by the exclusion.
         this.rateLimiter.refund(RATE_LIMIT_KEY);
+        // Input the exclusion emptied is a pass that ran with nothing to
+        // curate, as the boot scan reports it: a deferral would re-feed the
+        // same input forever, and a task close-out would keep retrying it.
+        // Only a session that had no input at all still defers.
+        if (jsonlText.trim() !== '' || excludedIds.length > 0) {
+          this.failedPasses.delete(sessionId);
+          return {
+            exit: 'ran',
+            counts: { extracted: 0, merged: 0, created: 0 },
+            transcript: transcriptRead,
+          };
+        }
         return this.deferPass(
           sessionId,
           source,

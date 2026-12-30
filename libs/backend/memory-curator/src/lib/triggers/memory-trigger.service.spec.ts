@@ -4349,7 +4349,16 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
         expect(transcript).toBe('# Session JSONL excerpt\n\nUSER: before');
       });
 
-      it('a bot pass left with nothing consumes the excluded rows and defers', async () => {
+      // Task close-out counts a session done only on `kind: 'ran'`; any
+      // `failed` keeps it listed for a retry, which would fail again on the
+      // same transcript. The exact result below is what close-out reads.
+      const NO_DATA_RUN = {
+        kind: 'ran',
+        counts: { extracted: 0, merged: 0, created: 0 },
+        transcript: 'read',
+      } as const;
+
+      it('a bot pass emptied by the exclusion consumes the excluded rows and runs with no data', async () => {
         const h = harness({
           resolver: resolverReturning(() => BOT_OWNER),
           transcriptText: `USER: ${BLOCK}`,
@@ -4360,16 +4369,19 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
           kind: 'user-prompt',
           userPrompt: CUT_PROMPT,
         });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
 
         await expect(
           h.service.curateSessionForTaskEnd('s1', '/ws'),
-        ).resolves.toMatchObject({ kind: 'failed', observations: 'kept' });
+        ).resolves.toEqual(NO_DATA_RUN);
         expect(h.curate).not.toHaveBeenCalled();
+        expect(refund).toHaveBeenCalledTimes(1);
         // Never re-drained: the row can never be curated.
         expect(h.queue.markProcessed.mock.calls).toEqual([[[1], BOT_SCOPE]]);
+        expect(h.inFlight()).toBe(false);
       });
 
-      it('a bot pass left with nothing returns its hourly slot', async () => {
+      it('a bot pass whose transcript starts with an attachment returns its hourly slot and runs with no data', async () => {
         const h = harness({
           resolver: resolverReturning(() => BOT_OWNER),
           transcriptText: `USER: ${BLOCK}`,
@@ -4378,9 +4390,93 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
 
         await expect(
           h.service.curateSessionForTaskEnd('s1', '/ws'),
-        ).resolves.toMatchObject({ kind: 'failed', observations: 'kept' });
+        ).resolves.toEqual(NO_DATA_RUN);
         expect(h.curate).not.toHaveBeenCalled();
         expect(refund).toHaveBeenCalledTimes(1);
+        expect(h.queue.markProcessed).not.toHaveBeenCalled();
+      });
+
+      it('a bot pass with only excluded rows and an empty transcript runs with no data', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: '',
+        });
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'user-prompt',
+          userPrompt: PROMPT,
+        });
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual(NO_DATA_RUN);
+        expect(h.curate).not.toHaveBeenCalled();
+        expect(h.queue.markProcessed.mock.calls).toEqual([[[1], BOT_SCOPE]]);
+      });
+
+      it('a bot pass emptied by the exclusion is not retried by the next pass', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: ${BLOCK}`,
+        });
+
+        await h.service.curateSessionForTaskEnd('s1', '/ws');
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual(NO_DATA_RUN);
+        expect(h.curate).not.toHaveBeenCalled();
+      });
+
+      it('a bot pass whose transcript read fails still defers', async () => {
+        const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+        h.read.mockRejectedValueOnce(new Error('EACCES'));
+        seedRows(h, 'plain prompt');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual({
+          kind: 'failed',
+          reason: null,
+          observations: 'kept',
+          transcript: 'read-failed',
+        });
+        expect(h.curate).not.toHaveBeenCalled();
+        expect(h.queue.markProcessed).not.toHaveBeenCalled();
+      });
+
+      it('a bot pass with no transcript and no rows still defers', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: '',
+        });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toEqual({
+          kind: 'failed',
+          reason: null,
+          observations: 'kept',
+          transcript: 'read',
+        });
+        expect(h.curate).not.toHaveBeenCalled();
+        expect(refund).toHaveBeenCalledTimes(1);
+        expect(h.queue.markProcessed).not.toHaveBeenCalled();
+      });
+
+      it('an ordinary pass with an empty transcript still curates', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => ({ kind: 'none' })),
+          transcriptText: '',
+        });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        expect(h.curate).toHaveBeenCalledTimes(1);
+        expect(refund).not.toHaveBeenCalled();
       });
 
       it('an ordinary pass with the same input spends its slot and curates', async () => {
