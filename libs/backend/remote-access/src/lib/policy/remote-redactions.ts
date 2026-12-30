@@ -1,5 +1,6 @@
 import {
   CustomProviderEntrySchema,
+  GIT_OUTPUT_TRUNCATED_PREFIX,
   redactSecrets,
   type AgentGetQueuedMessageBodyResult,
   type AuthGetApiKeyStatusResult,
@@ -324,6 +325,17 @@ export function redactGitText(text: string): string {
 }
 
 /**
+ * The host keeps only the end of a long hook output, below a note line. The
+ * first kept line can start inside a credential, without the name that the
+ * mask needs, so it is dropped.
+ */
+function withoutCutLine(text: string): string {
+  if (!text.startsWith(GIT_OUTPUT_TRUNCATED_PREFIX)) return text;
+  const [note, , ...kept] = text.split('\n');
+  return [note, ...kept].join('\n');
+}
+
+/**
  * The result of a Git write with credentials masked in every text that Git or
  * a hook can write. The rest of the text stays, so that a device shows why a
  * commit or a push failed.
@@ -332,9 +344,19 @@ export function redactGitWriteResult(data: unknown): unknown {
   if (!data || typeof data !== 'object' || Array.isArray(data))
     throw new Error('Unexpected Git response shape');
   const result: Record<string, unknown> = { ...data };
-  for (const key of ['error', 'message', 'stdout', 'stderr', 'hookOutput']) {
+  for (const key of [
+    'error',
+    'message',
+    'stdout',
+    'stderr',
+    'hookOutput',
+    'subject',
+  ]) {
     const text = result[key];
-    if (typeof text === 'string') result[key] = redactGitText(text);
+    if (typeof text === 'string')
+      result[key] = redactGitText(
+        key === 'hookOutput' ? withoutCutLine(text) : text,
+      );
   }
   return result;
 }

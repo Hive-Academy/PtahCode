@@ -417,6 +417,9 @@ export interface GitCommitParams extends GitWorkspaceScopedParams {
   operationId?: string;
 }
 
+/** Starts the first line of a `hookOutput` whose beginning was dropped. */
+export const GIT_OUTPUT_TRUNCATED_PREFIX = '[Earlier output truncated;';
+
 /** Which git output stream a `git:operationOutput` chunk came from. */
 export type GitOperationOutputStream = 'stdout' | 'stderr';
 

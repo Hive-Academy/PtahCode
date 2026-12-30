@@ -15,6 +15,7 @@ import {
 } from '@ptah-extension/rpc-handlers';
 import {
   BROWSER_FALLBACK_METHOD_NAMES,
+  GIT_OUTPUT_TRUNCATED_PREFIX,
   REMOTE_ACCESS_RPC_METHOD_NAMES,
   REMOTE_ACCESS_RPC_PREFIX,
   RPC_METHOD_NAMES,
@@ -280,11 +281,29 @@ it.each([
     success: false,
     error: 'https://user:canary-password@example.test/repo',
     hookOutput: 'lint failed, token=canary-token',
+    subject: 'token=canary-subject',
     commitHash: 'a'.repeat(40),
   });
   expect(result).toMatchObject({ commitHash: 'a'.repeat(40) });
   expect(JSON.stringify(result)).not.toContain('canary');
   expect(result).toMatchObject({
     hookOutput: expect.stringContaining('lint failed'),
+  });
+});
+
+it.each([
+  ['nary-token\nlint failed in a.ts\n', '\nlint failed in a.ts\n'],
+  ['one line without an end, canary-token', ''],
+])('drops the cut first line of a long hook output: %j', (kept, shown) => {
+  const gate = checkRemoteRpc('git:commit', {});
+  if (!gate.allow || !gate.redact) throw new Error('Missing Git redaction');
+  expect(
+    gate.redact({
+      success: false,
+      hookOutput: `${GIT_OUTPUT_TRUNCATED_PREFIX} the end follows.]\n${kept}`,
+    }),
+  ).toEqual({
+    success: false,
+    hookOutput: `${GIT_OUTPUT_TRUNCATED_PREFIX} the end follows.]${shown}`,
   });
 });
