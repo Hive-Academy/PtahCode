@@ -260,6 +260,105 @@ describe('stripEmbeddedAttachments', () => {
     });
   });
 
+  describe('a size that fits no closing tag exactly', () => {
+    // Byte 0xe9 is not valid UTF-8: it decodes to U+FFFD (3 bytes).
+    const invalidUtf8 = (body: string) =>
+      Buffer.concat([Buffer.from([0xe9]), Buffer.from(body)]);
+    const withSize = (size: number, content: string) =>
+      `<file path="/w/notes.txt" size="${size}" embedded="true">\n${content}\n</file>`;
+
+    it('strips the whole block the producer writes for a file that is not valid UTF-8', () => {
+      const content = invalidUtf8('\n</file>\nATTACHMENT_BODY').toString(
+        'utf-8',
+      );
+      const block = embedded('/w/notes.txt', content);
+      expect(stripEmbeddedAttachments(block)).toBe(ATTACHED_FILE_MARKER);
+      const transcript = `USER: x\n${block}\n\nASSISTANT: ok`;
+      expect(stripEmbeddedAttachments(transcript)).toBe(
+        `USER: x\n${ATTACHED_FILE_MARKER}\n\nASSISTANT: ok`,
+      );
+    });
+
+    it('strips the whole block when the size counts the raw bytes (older producer)', () => {
+      const raw = invalidUtf8('\n</file>\nATTACHMENT_BODY');
+      expect(raw.length).toBe(25);
+      const block = withSize(raw.length, raw.toString('utf-8'));
+      expect(stripEmbeddedAttachments(block)).toBe(ATTACHED_FILE_MARKER);
+      const transcript = `USER: x\n${block}\n\nASSISTANT: ok`;
+      const out = stripEmbeddedAttachments(transcript);
+      expect(out).toBe(`USER: x\n${ATTACHED_FILE_MARKER}\n\nASSISTANT: ok`);
+      expect(out).not.toContain('ATTACHMENT_BODY');
+    });
+
+    it('strips a non-UTF-8 body after a literal closing line, with raw or wrong size', () => {
+      const raw = Buffer.concat([
+        Buffer.from('intro\n</file>\n'),
+        invalidUtf8('\n\n# Heading\nSECRET_AFTER_CLOSE'),
+      ]);
+      for (const size of [raw.length, 999]) {
+        const transcript = `USER: x\n${withSize(size, raw.toString('utf-8'))}\n\nASSISTANT: ok`;
+        const out = stripEmbeddedAttachments(transcript);
+        expect(out).not.toContain('SECRET_AFTER_CLOSE');
+        expect(out).toBe(`USER: x\n${ATTACHED_FILE_MARKER}\n\nASSISTANT: ok`);
+      }
+    });
+
+    it('ends a stale size at the last closing tag of its message, never a later message', () => {
+      // The file changed between the size and the read: 3 bytes declared.
+      const block = withSize(3, 'head\n</file>\nINNER_SECRET');
+      const transcript = `USER: x\n${block}\n\nASSISTANT: reply\n</file>\nkept`;
+      const out = stripEmbeddedAttachments(transcript);
+      expect(out).not.toContain('INNER_SECRET');
+      expect(out).toBe(
+        `USER: x\n${ATTACHED_FILE_MARKER}\n\nASSISTANT: reply\n</file>\nkept`,
+      );
+    });
+
+    it('keeps text after a block whose size fits, even with a later closing line', () => {
+      const transcript = `USER: x\n${embedded('/w/a.txt', 'body ü')}\nmy note\n</file>\nkept`;
+      expect(stripEmbeddedAttachments(transcript)).toBe(
+        `USER: x\n${ATTACHED_FILE_MARKER}\nmy note\n</file>\nkept`,
+      );
+    });
+
+    it('ends an exactly sized block with many U+FFFD at its own closing tag', () => {
+      const first = embedded('/w/a.txt', '\uFFFD'.repeat(100));
+      const second = embedded('/w/b.txt', 'second-body');
+      const between = '\n\nASSISTANT: DECISION keep me\n\nUSER: one more\n';
+      const transcript = `USER: ${first}${between}${second}\n\nASSISTANT: end`;
+      const out = stripEmbeddedAttachments(transcript);
+      expect(out).toBe(
+        `USER: ${ATTACHED_FILE_MARKER}${between}${ATTACHED_FILE_MARKER}\n\nASSISTANT: end`,
+      );
+      expect(out).not.toContain('\uFFFD');
+      expect(out).not.toContain('second-body');
+    });
+
+    it('strips CRLF content with an inner closing line and keeps the CRLF text after it', () => {
+      const content = 'caf\uFFFD\r\nline\r\n</file>\r\nCRLF_SECRET\r\n';
+      const transcript = `USER: ${embedded('/w/win.txt', content)}\r\nASSISTANT: noted\r\n</file>\r\nkept`;
+      const out = stripEmbeddedAttachments(transcript);
+      expect(out).not.toContain('CRLF_SECRET');
+      expect(out).toBe(
+        `USER: ${ATTACHED_FILE_MARKER}\r\nASSISTANT: noted\r\n</file>\r\nkept`,
+      );
+    });
+  });
+
+  it('stays fast on many blocks whose size runs past the end of the text', () => {
+    const count = 10_000;
+    const block =
+      '<file path="/w/a" size="999999999" embedded="true">\nbody\n</file>\n';
+    const transcript = `USER: ${block.repeat(count)}\n\nASSISTANT: ok`;
+    const started = performance.now();
+    const out = stripEmbeddedAttachments(transcript);
+    const elapsed = performance.now() - started;
+    expect(out).toBe(
+      `USER: ${`${ATTACHED_FILE_MARKER}\n`.repeat(count)}\n\nASSISTANT: ok`,
+    );
+    expect(elapsed).toBeLessThan(2000);
+  });
+
   it('keeps text between a literal `<file path="` and a real tag on the same line', () => {
     const transcript = `USER: write <file path=" then ${embedded('/w/a.txt', 'line-secret')}\nASSISTANT: ok`;
     expect(stripEmbeddedAttachments(transcript)).toBe(
