@@ -686,7 +686,11 @@ export interface GitCommitOptions extends GitCommitRunOptions {
 }
 
 /** Host policy, called inside the repository write lock on the complete file plan. */
-type AuthorizeGitPaths = (paths: readonly string[]) => Promise<void>;
+type AuthorizeGitPaths = (
+  paths: readonly string[],
+  /** Absolute gitlink paths from status; supplied only for stage/unstage. */
+  gitlinks?: readonly string[],
+) => Promise<void>;
 
 /** Request shape for {@link GitInfoService.applyHunks}. */
 export interface ApplyHunksRequest extends DiffFileRequest {
@@ -1434,9 +1438,17 @@ export class GitInfoService {
   ): Promise<string[]> {
     const status = await this.readDiscardStatus(workspacePath, paths);
     if ('error' in status) throw new Error('Cannot determine affected files.');
+    const repositoryRoot = await this.resolveRepositoryRoot(workspacePath);
+    if (!repositoryRoot) throw new Error('Cannot determine affected files.');
+    const absolute = (file: string) => path.resolve(repositoryRoot, file);
     const selected = new Set<string>();
     const checked = new Set<string>();
+    const gitlinks = new Set<string>();
     for (const file of status.files) {
+      if (file.submodule) {
+        gitlinks.add(absolute(file.path));
+        if (file.origPath) gitlinks.add(absolute(file.origPath));
+      }
       checked.add(file.path);
       if (file.origPath) checked.add(file.origPath);
       const onSide = side === 'index' ? file.staged : !file.staged;
@@ -1458,8 +1470,9 @@ export class GitInfoService {
         checked.add(file.origPath);
       }
     }
-    await authorize([...checked]);
-    return [...selected];
+    // Porcelain paths are repository-relative even when status ran in a subfolder.
+    await authorize([...checked].map(absolute), [...gitlinks]);
+    return [...selected].map(absolute);
   }
 
   /**
@@ -1495,11 +1508,24 @@ export class GitInfoService {
           ? await this.classifyWorktreeOnly(workspacePath, paths)
           : await this.classifyForDiscard(workspacePath, paths);
         if ('error' in plan) return { success: false, ...plan };
-        await options.authorizePaths?.([
-          ...plan.trackedPaths,
-          ...plan.renamePaths,
-          ...plan.untrackedPaths,
-        ]);
+        if (options.authorizePaths) {
+          const repositoryRoot =
+            await this.resolveRepositoryRoot(workspacePath);
+          if (!repositoryRoot)
+            throw new Error('Cannot determine affected files.');
+          const absolute = (file: string) => path.resolve(repositoryRoot, file);
+          const authorizedPlan = {
+            trackedPaths: plan.trackedPaths.map(absolute),
+            renamePaths: plan.renamePaths.map(absolute),
+            untrackedPaths: plan.untrackedPaths.map(absolute),
+          };
+          await options.authorizePaths([
+            ...authorizedPlan.trackedPaths,
+            ...authorizedPlan.renamePaths,
+            ...authorizedPlan.untrackedPaths,
+          ]);
+          return this.runDiscard(workspacePath, authorizedPlan);
+        }
         return this.runDiscard(workspacePath, plan);
       });
     } catch (error) {
