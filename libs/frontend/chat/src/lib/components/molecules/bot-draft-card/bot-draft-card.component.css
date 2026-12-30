@@ -406,6 +406,11 @@
   gap: 0.4375rem;
 }
 
+.bd-issue-msg > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .bd-req {
   display: inline-block;
   font-size: 0.65625rem;
