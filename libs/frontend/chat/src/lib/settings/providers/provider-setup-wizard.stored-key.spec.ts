@@ -40,9 +40,13 @@ jest.mock('@ptah-extension/shared', () => {
   ];
   return {
     ...actual,
-    getAllAnthropicProviders: () => [...actual.getAllAnthropicProviders(), ...fixtures],
+    getAllAnthropicProviders: () => [
+      ...actual.getAllAnthropicProviders(),
+      ...fixtures,
+    ],
     getAnthropicProvider: (id: string) =>
-      fixtures.find((entry) => entry.id === id) ?? actual.getAnthropicProvider(id),
+      fixtures.find((entry) => entry.id === id) ??
+      actual.getAnthropicProvider(id),
   };
 });
 
@@ -58,7 +62,9 @@ const SAVED = 'http://saved.example:2222';
 
 function verifyEcho() {
   return jest.fn(
-    (params: AuthVerifyDraftConnectionParams): Promise<AuthVerifyDraftConnectionResult> =>
+    (
+      params: AuthVerifyDraftConnectionParams,
+    ): Promise<AuthVerifyDraftConnectionResult> =>
       Promise.resolve({
         probeId: params.probeId,
         outcome: 'verified',
@@ -76,7 +82,9 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
   let verify: ReturnType<typeof verifyEcho>;
 
   beforeAll(() => {
-    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+    HTMLDialogElement.prototype.showModal ??= function (
+      this: HTMLDialogElement,
+    ) {
       this.setAttribute('open', '');
     };
     HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
@@ -107,15 +115,21 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
   });
 
   const el = () =>
-    (document.querySelector('[data-testid="native-drawer-panel"]') as HTMLElement | null) ??
-    (fixture.nativeElement as HTMLElement);
-  const q = (id: string) => el().querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    (document.querySelector(
+      '[data-testid="native-drawer-panel"]',
+    ) as HTMLElement | null) ?? (fixture.nativeElement as HTMLElement);
+  const q = (id: string) =>
+    el().querySelector<HTMLElement>(`[data-testid="${id}"]`);
   function click(id: string) {
     (q(id) as HTMLButtonElement | null)?.click();
     fixture.detectChanges();
   }
   function selectProvider(id: string) {
-    el().querySelector<HTMLInputElement>(`input[name="wizard-provider"][value="${id}"]`)?.click();
+    el()
+      .querySelector<HTMLInputElement>(
+        `input[name="wizard-provider"][value="${id}"]`,
+      )
+      ?.click();
     fixture.detectChanges();
   }
   function loadSetup(providerId: string, baseUrl: string, custom = false) {
@@ -123,7 +137,9 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
       providerId,
       baseUrl,
       tiers: { sonnet: null, opus: null, haiku: null },
-      ...(custom ? { customName: 'My endpoint', customProtocol: 'openai' as const } : {}),
+      ...(custom
+        ? { customName: 'My endpoint', customProtocol: 'openai' as const }
+        : {}),
     });
     fixture.detectChanges();
   }
@@ -138,7 +154,8 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
     await Promise.resolve();
     fixture.detectChanges();
   }
-  const lastParams = () => verify.mock.calls.at(-1)?.[0] as AuthVerifyDraftConnectionParams;
+  const lastParams = () =>
+    verify.mock.calls.at(-1)?.[0] as AuthVerifyDraftConnectionParams;
 
   it.each(['fixture-local', 'fixture-proxy'])(
     '%s: probes the stored key against the SAVED endpoint and reviews it as unchanged',
@@ -157,7 +174,9 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
       await settle();
       click('wizard-continue');
       click('wizard-continue');
-      expect(q('wizard-review-credential')?.textContent?.trim()).toBe('Saved key (unchanged)');
+      expect(q('wizard-review-credential')?.textContent?.trim()).toBe(
+        'Saved key (unchanged)',
+      );
     },
   );
 
@@ -181,7 +200,9 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
     click('wizard-continue');
     // Setup not loaded yet: the draft holds the registry default, and the saved
     // endpoint is unknown, so no stored-key probe is offered.
-    expect((q('wizard-base-url') as HTMLInputElement).value).toBe('http://127.0.0.1:1111');
+    expect((q('wizard-base-url') as HTMLInputElement).value).toBe(
+      'http://127.0.0.1:1111',
+    );
     expect(q('wizard-local-stored-key')).toBeNull();
     click('wizard-continue');
     click('wizard-verify-start');
@@ -220,5 +241,38 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
     expect(q('wizard-custom-stored-key')).toBeNull();
     // A custom endpoint needs a key; with no stored key for the new URL, verification cannot start.
     expect((q('wizard-continue') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each([
+    [false, null],
+    [true, 'http://moved.example:4444'],
+  ])(
+    'custom endpoint: sends the address only after an edit (%s)',
+    (edited, expected) => {
+      fixture.componentRef.setInput('deepLinkProviderId', 'my-endpoint');
+      fixture.detectChanges();
+      loadSetup('my-endpoint', SAVED, true);
+      click('wizard-continue');
+      if (edited) typeUrl('http://moved.example:4444');
+      const wizard = fixture.componentInstance as unknown as {
+        buildCommit(): { baseUrl: string | null };
+      };
+      expect(wizard.buildCommit().baseUrl).toBe(expected);
+    },
+  );
+
+  it.each([
+    ['Cursor', 'cursor-2'],
+    ['OpenRouter', 'openrouter-2'],
+    ['My gateway', 'my-gateway'],
+  ])('custom endpoint: "%s" gets the free ID %s', (name, id) => {
+    const wizard = fixture.componentInstance as unknown as {
+      _selection: { set(value: unknown): void };
+      _customName: { set(value: string): void };
+      verifyProviderId(): string;
+    };
+    wizard._selection.set({ kind: 'custom' });
+    wizard._customName.set(name);
+    expect(wizard.verifyProviderId()).toBe(id);
   });
 });

@@ -910,6 +910,7 @@ export class LlmRpcHandlers {
     provider: string,
     baseUrl: string,
     apiKey: string | undefined,
+    reset = false,
   ): Promise<boolean> {
     assertRemoteAddressProvider(provider);
     const config = this.getConfigManager();
@@ -921,6 +922,7 @@ export class LlmRpcHandlers {
       apiKey,
       secrets: this.authSecrets,
       config,
+      reset,
     });
   }
 
@@ -1000,6 +1002,7 @@ export class LlmRpcHandlers {
               params.provider,
               defaultUrl ?? '',
               undefined,
+              true,
             );
           }
           try {

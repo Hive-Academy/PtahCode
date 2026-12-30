@@ -77,12 +77,14 @@ interface Suite {
   secrets: MockAuthSecretsService;
   logger: ReturnType<typeof createMockLogger>;
   recorder: ConnectionCheckRecorder;
+  configManager: { get: jest.Mock; getWithDefault: jest.Mock; set: jest.Mock };
 }
 
 function buildSuite(activeProviderId = 'anthropic'): Suite {
   const logger = createMockLogger();
   const configManager = {
     get: jest.fn(),
+    set: jest.fn(async () => undefined),
     getWithDefault: jest.fn((key: string, fallback: unknown) =>
       key === 'anthropicProviderId' ? activeProviderId : fallback,
     ),
@@ -144,7 +146,7 @@ function buildSuite(activeProviderId = 'anthropic'): Suite {
   );
   handlers.register();
 
-  return { rpc, store, secrets, logger, recorder };
+  return { rpc, store, secrets, logger, recorder, configManager };
 }
 
 function getHandler(
@@ -459,7 +461,7 @@ describe('provider:removeCustomEntry', () => {
     expect(secrets.__dumpProviderKeys().has('my-gateway')).toBe(false);
   });
 
-  it('still deletes the secret when the entry was already gone', async () => {
+  it('does not delete a secret when the entry was already gone', async () => {
     const { rpc, store, secrets } = buildSuite();
     store.remove.mockResolvedValueOnce(false);
     await secrets.setProviderKey('ghost', 'sk-orphan');
@@ -472,7 +474,68 @@ describe('provider:removeCustomEntry', () => {
     });
 
     expect(result).toEqual({ removed: false });
-    expect(secrets.__dumpProviderKeys().has('ghost')).toBe(false);
+    expect(secrets.__dumpProviderKeys().has('ghost')).toBe(true);
+  });
+
+  it('does not delete a reserved connector slot when no custom entry exists', async () => {
+    const { rpc, store, secrets } = buildSuite();
+    store.remove.mockResolvedValueOnce(false);
+    await secrets.setProviderKey('cursor', 'cursor-key');
+
+    const result = await getHandler(
+      rpc,
+      'provider:removeCustomEntry',
+    )({
+      id: 'cursor',
+    });
+
+    expect(result).toEqual({ removed: false });
+    expect(secrets.__dumpProviderKeys().has('cursor')).toBe(true);
+  });
+
+  it('clears the old address override when an entry is added or removed', async () => {
+    const { rpc, configManager } = buildSuite();
+    await getHandler(rpc, 'provider:removeCustomEntry')({ id: 'my-gateway' });
+    expect(configManager.set).toHaveBeenCalledWith(
+      'provider.my-gateway.baseUrl',
+      '',
+    );
+    configManager.set.mockClear();
+    await getHandler(
+      rpc,
+      'provider:addCustomEntry',
+    )({
+      entry: {
+        id: 'new-gateway',
+        name: 'New',
+        baseUrl: 'https://new.example.test',
+        lane: 'openai',
+      },
+    });
+    expect(configManager.set).toHaveBeenCalledWith(
+      'provider.new-gateway.baseUrl',
+      '',
+    );
+  });
+
+  it('refuses to add an entry on the Cursor key slot and keeps that key', async () => {
+    const { rpc, store, secrets } = buildSuite();
+    await secrets.setProviderKey('cursor', 'cursor-key');
+    await expect(
+      getHandler(
+        rpc,
+        'provider:addCustomEntry',
+      )({
+        entry: {
+          id: 'cursor',
+          name: 'Cursor',
+          baseUrl: 'https://new.example.test',
+          lane: 'openai',
+        },
+      }),
+    ).rejects.toThrow('reserved');
+    expect(store.add).not.toHaveBeenCalled();
+    expect(secrets.__dumpProviderKeys().get('cursor')).toBe('cursor-key');
   });
 
   it('refuses to remove the main agent current connection with CONNECTION_IN_USE and changes nothing (final review M-5)', async () => {

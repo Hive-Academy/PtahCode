@@ -1009,6 +1009,7 @@ export class ProviderRpcHandlers {
         }
         await this.checkAddress(validated.entry.id, validated.apiKey);
         try {
+          await this.clearCustomProviderOverride(validated.entry.id);
           await this.authSecretsService.deleteProviderKey(validated.entry.id);
           const entry = await this.customProviders.add(validated.entry);
           await this.storeProviderKey(entry.id, validated.apiKey);
@@ -1020,6 +1021,8 @@ export class ProviderRpcHandlers {
           return { entry };
         } catch (error: unknown) {
           throw this.describeCustomEntryFailure('addCustomEntry', error);
+        } finally {
+          this.connectionChecks.clear(validated.entry.id);
         }
       });
     });
@@ -1096,7 +1099,10 @@ export class ProviderRpcHandlers {
         }
         try {
           const removed = await this.customProviders.remove(validated.id);
-          await this.authSecretsService.deleteProviderKey(validated.id);
+          if (removed) {
+            await this.authSecretsService.deleteProviderKey(validated.id);
+            await this.clearCustomProviderOverride(validated.id);
+          }
           this.logger.info('RPC: provider:removeCustomEntry completed', {
             providerId: validated.id,
             removed,
@@ -1109,6 +1115,10 @@ export class ProviderRpcHandlers {
         }
       });
     });
+  }
+
+  private async clearCustomProviderOverride(id: string): Promise<void> {
+    await this.configManager.set(`provider.${id}.baseUrl`, '');
   }
 
   /**

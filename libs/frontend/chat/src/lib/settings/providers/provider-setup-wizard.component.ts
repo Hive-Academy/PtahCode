@@ -78,6 +78,7 @@ import type {
 import {
   getAllAnthropicProviders,
   getAnthropicProvider,
+  isBuiltInProviderId,
   isCliSetupProviderId,
   validateProviderBaseUrl,
 } from '@ptah-extension/shared';
@@ -3258,15 +3259,19 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   protected verifyProviderId(): string {
     const selection = this._selection();
-    if (selection?.kind === 'custom')
-      return (
+    if (selection?.kind === 'custom') {
+      const generated =
         this._customId() ||
         this._customName()
           .trim()
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '')
-      );
+          .replace(/^-|-$/g, '');
+      if (this._customId() || !isBuiltInProviderId(generated)) return generated;
+      let suffix = 2;
+      while (isBuiltInProviderId(`${generated}-${suffix}`)) suffix++;
+      return `${generated}-${suffix}`;
+    }
     return this.selectionId();
   }
 
@@ -3339,7 +3344,11 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       customProtocol: isCustom ? this._customProtocol() : null,
       credential: key.length > 0 ? { kind: 'apiKey', value: key } : null,
       existingKeyReused: this.usesStoredKey(),
-      baseUrl: needsBaseUrl ? this._baseUrlDraft().trim() : null,
+      baseUrl:
+        needsBaseUrl &&
+        (this._baseUrlTouched() || this._loadedBaseUrl() === null)
+          ? this._baseUrlDraft().trim()
+          : null,
       verified:
         result !== null && result.outcome === 'verified'
           ? {

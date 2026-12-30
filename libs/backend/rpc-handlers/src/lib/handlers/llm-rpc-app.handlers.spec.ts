@@ -1292,6 +1292,22 @@ describe('llm key and address writes from a paired device', () => {
     },
   );
 
+  it('lets a device clear an override when no key is saved', async () => {
+    const h = makeHarness({
+      configSeed: { 'provider.z-ai.baseUrl': 'https://gateway.test/v1' },
+    });
+    h.handlers.register();
+    expect(
+      await asDevice(() =>
+        call(h, 'llm:clearProviderBaseUrl', { provider: 'z-ai' }),
+      ),
+    ).toEqual({ success: true });
+    expect(h.configManager.set).toHaveBeenCalledWith(
+      'provider.z-ai.baseUrl',
+      '',
+    );
+  });
+
   it('allows clearing when no effective address changes', async () => {
     const h = await seeded();
     expect(

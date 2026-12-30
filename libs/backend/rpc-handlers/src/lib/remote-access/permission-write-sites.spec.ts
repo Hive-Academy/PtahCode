@@ -306,6 +306,8 @@ const safeInputs: Record<string, string[]> = {
     ['configManager.set `provider.${params.provider}.baseUrl`'],
   'handlers/llm-rpc-app.handlers.ts › LlmRpcHandlers.registerClearProviderBaseUrl.llm:clearProviderBaseUrl':
     ['configManager.set `provider.${params.provider}.baseUrl`'],
+  'handlers/provider-rpc.handlers.ts › ProviderRpcHandlers.clearCustomProviderOverride':
+    ['this.configManager.set `provider.${id}.baseUrl`'],
   'handlers/provider-rpc.handlers.ts › ProviderRpcHandlers.registerUpdateCustomEntry.provider:updateCustomEntry':
     ['this.customProviders.update validated.id'],
   'handlers/review-rpc.handlers.ts › ReviewRpcHandlers.register.review:updateSettings':
@@ -492,6 +494,12 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'FileViewRpcHandlers.viewContent' },
   'handlers/provider-account-rpc.handlers.ts › ProviderAccountRpcHandlers.startSignIn › set:dynamic':
     { count: 1, nonRpcCaller: 'ProviderAccountRpcHandlers.startSignIn' },
+  'handlers/provider-rpc.handlers.ts › ProviderRpcHandlers.clearCustomProviderOverride › set:dynamic':
+    {
+      count: 1,
+      reviewedSafe:
+        'Writes only an empty provider.<id>.baseUrl. The caller holds the id of an entry that CustomProviderStore accepted or removed, so it has no dot and is never a permission key.',
+    },
   'handlers/provider-rpc.handlers.ts › ProviderRpcHandlers.registerUpdateCustomEntry.provider:updateCustomEntry › update:dynamic':
     {
       count: 1,

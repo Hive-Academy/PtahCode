@@ -1501,6 +1501,81 @@ describe('ProvidersConnectionSetupService', () => {
       },
     );
 
+    it.each([
+      ['keeps the address and the other fields', null],
+      ['sends an edited address', 'https://new.example.test'],
+    ])('saves an existing custom entry once: %s', async (_name, baseUrl) => {
+      connections.set({
+        status: 'ready',
+        error: null,
+        data: [{ ...openrouter, id: 'my-endpoint', custom: true }],
+      });
+      handlers.set('provider:updateCustomEntry', async () =>
+        success({ entry: {} }),
+      );
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'my-endpoint',
+        authMode: 'custom',
+      });
+      await service.connectProvider(
+        draft({
+          providerId: 'my-endpoint',
+          authMode: 'custom',
+          customName: 'Renamed',
+          customProtocol: 'openai',
+          baseUrl,
+        }),
+        context,
+        hooks,
+      );
+      const writes = call.mock.calls.filter(
+        ([method]) => method === 'provider:updateCustomEntry',
+      );
+      expect(writes).toHaveLength(1);
+      expect(writes[0][1]).toEqual({
+        id: 'my-endpoint',
+        changes: {
+          id: 'my-endpoint',
+          name: 'Renamed',
+          lane: 'openai',
+          defaultTiers: { sonnet: 'one', opus: 'two', haiku: 'three' },
+          ...(baseUrl ? { baseUrl } : {}),
+        },
+        apiKey: 'private-key',
+      });
+      expect(methods()).not.toContain('auth:setApiKey');
+    });
+
+    it.each([
+      ['a paired device', true, ['llm:setProviderBaseUrl']],
+      ['the desktop', false, ['auth:setApiKey', 'llm:setProviderBaseUrl']],
+    ])('writes the key of a new address from %s', async (_n, remote, wrote) => {
+      jest
+        .spyOn(TestBed.inject(VSCodeService), 'isRemoteClient', 'get')
+        .mockReturnValue(remote);
+      handlers.set('llm:setProviderBaseUrl', async () =>
+        success({ success: true }),
+      );
+      await service.verifyDraft({
+        probeId: 'p1',
+        providerId: 'openrouter',
+        authMode: 'apiKey',
+      });
+      call.mockClear();
+      await service.connectProvider(
+        draft({ baseUrl: 'https://new.example.test' }),
+        context,
+        hooks,
+      );
+      expect(methods()).toEqual(wrote);
+      expect(call.mock.calls.at(-1)?.[1]).toEqual({
+        provider: 'openrouter',
+        baseUrl: 'https://new.example.test',
+        ...(remote ? { apiKey: 'private-key' } : {}),
+      });
+    });
+
     it('checks a custom entry on the host', async () => {
       connections.set({
         status: 'ready',
