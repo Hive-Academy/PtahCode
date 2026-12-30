@@ -6472,6 +6472,32 @@ describe('remote names inside a task folder', () => {
     ]);
   });
 
+  it('tasks:listFolderEntries does not confirm a hidden name remotely', async () => {
+    addHidden();
+    write('credentials.json');
+    const list = (
+      source: Parameters<typeof runWithRpcSource>[0],
+      directory: string,
+    ) => call(source, 'tasks:listFolderEntries', { directory });
+    const absent = await list(remote, 'absent.md');
+    expect(absent).toMatchObject({ state: 'missing' });
+    for (const name of [
+      'credentials.json',
+      'credentials.json/a',
+      'decisions.md',
+      'link.md',
+      'notes/linked.md',
+    ]) {
+      expect(await list(remote, name)).toStrictEqual({
+        ...(absent as TasksListFolderEntriesResult),
+        directory: name,
+      });
+    }
+    expect(await list({ kind: 'desktop' }, 'credentials.json')).toMatchObject({
+      state: 'rejected',
+    });
+  });
+
   it('tasks:listFolderEntries refuses a restricted directory remotely only', async () => {
     const directory = 'AppData/Roaming/Microsoft/Credentials';
     write(`${directory}/a.md`);

@@ -1035,14 +1035,22 @@ export class TasksRpcHandlers {
       )
         throw new RpcUserError(REMOTE_FILE_REFUSAL_MESSAGE, 'INVALID_PARAMS');
       assertCurrent?.();
-      return remote
-        ? this.index.listFolderEntries(
-            root,
-            parsed.taskId,
-            parsed.directory,
-            this.remoteReadOptions(root, parsed.taskId),
-          )
-        : this.index.listFolderEntries(root, parsed.taskId, parsed.directory);
+      if (!remote)
+        return this.index.listFolderEntries(
+          root,
+          parsed.taskId,
+          parsed.directory,
+        );
+      const listed = await this.index.listFolderEntries(
+        root,
+        parsed.taskId,
+        parsed.directory,
+        this.remoteReadOptions(root, parsed.taskId),
+      );
+      // `rejected` would confirm that a file the caller may not see exists.
+      return listed.state === 'rejected'
+        ? { ...listed, state: 'missing' }
+        : listed;
     });
   }
 
