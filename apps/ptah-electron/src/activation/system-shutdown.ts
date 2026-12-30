@@ -4,8 +4,9 @@ import type { PowerMonitor } from 'electron';
 /** The logind default for `InhibitDelayMaxSec`. */
 export const DEFAULT_SHUTDOWN_DELAY_MS = 5000;
 /**
- * Longer than any normal quit. `InhibitDelayMaxSec=infinity` would otherwise
- * exceed the largest `setTimeout` delay, which then fires after 1 ms.
+ * Longer than all quit budgets of `shutdown.ts` together (48.5 s); raise it if
+ * they grow past it. Without a cap, `InhibitDelayMaxSec=infinity` exceeds the
+ * largest `setTimeout` delay, which then fires after 1 ms.
  */
 export const MAX_SHUTDOWN_DELAY_MS = 60_000;
 /**
@@ -55,7 +56,7 @@ export function readShutdownDelayMs(): Promise<number> {
           'org.freedesktop.login1.Manager',
           'InhibitDelayMaxUSec',
         ],
-        { timeout: DELAY_READ_TIMEOUT_MS },
+        { timeout: DELAY_READ_TIMEOUT_MS, windowsHide: true },
         (error, stdout) => {
           if (error) return useDefault(error.message);
           const micros = /^t (\d+)\s*$/.exec(stdout);

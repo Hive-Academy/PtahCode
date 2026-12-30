@@ -220,10 +220,11 @@ describe('installSystemShutdownQuit', () => {
 
         await jest.advanceTimersByTimeAsync(flushAt - 1);
         expect(flush).not.toHaveBeenCalled();
-        await jest.advanceTimersByTimeAsync(exitAt - flushAt);
+        await jest.advanceTimersByTimeAsync(1);
         expect(flush).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(exitAt - flushAt - 1);
         expect(exit).not.toHaveBeenCalled();
-        await jest.advanceTimersByTimeAsync(2);
+        await jest.advanceTimersByTimeAsync(1);
         expect(exit).toHaveBeenCalledTimes(1);
       },
     );
