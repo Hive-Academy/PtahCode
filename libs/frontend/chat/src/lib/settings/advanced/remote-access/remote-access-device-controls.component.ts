@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   inject,
   signal,
@@ -65,8 +66,8 @@ type DeviceAction = 'remoteAccess:signOutAllDevices' | 'remoteAccess:disable';
               "
               [detail]="
                 action === 'remoteAccess:disable'
-                  ? 'Quitting keeps tailnet devices paired. Browsers paired through ‘This computer only’ must pair again. This device loses its connection, and remote access must be turned on again in Ptah on the computer.'
-                  : 'Each device shows the pairing page and needs a new code. A pairing code that is still active stays valid. This device is signed out too.'
+                  ? 'This device loses its connection, and remote access must be turned on again in Ptah on the computer.'
+                  : 'Each device shows the pairing page and needs a new code. This device is signed out too.'
               "
               [confirmLabel]="
                 action === 'remoteAccess:disable'
@@ -100,6 +101,33 @@ type DeviceAction = 'remoteAccess:signOutAllDevices' | 'remoteAccess:disable';
 export class RemoteAccessDeviceControlsComponent {
   private readonly vscode = inject(VSCodeService);
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly destroyRef = inject(DestroyRef);
+  private failureTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => this.clearFailureTimer());
+  }
+
+  private clearFailureTimer(): void {
+    clearTimeout(this.failureTimer);
+    this.failureTimer = undefined;
+  }
+
+  private showFailure(): void {
+    this.failed.set(true);
+    this.busy.set(false);
+    this.pending.set(null);
+  }
+
+  private deferTransportFailure(): void {
+    if (this.destroyRef.destroyed) return;
+    this.clearFailureTimer();
+    this.failureTimer = setTimeout(() => {
+      this.failureTimer = undefined;
+      this.showFailure();
+    }, 10_000);
+  }
+
   protected readonly available = computed(
     () =>
       this.vscode.isAvailableRemotely('remoteAccess:disable') &&
@@ -111,6 +139,7 @@ export class RemoteAccessDeviceControlsComponent {
 
   protected open(action: DeviceAction): void {
     if (this.busy() || !this.available()) return;
+    this.clearFailureTimer();
     this.failed.set(false);
     this.pending.set(action);
   }
@@ -122,6 +151,7 @@ export class RemoteAccessDeviceControlsComponent {
   protected async confirm(): Promise<void> {
     const action = this.pending();
     if (!action || this.busy() || !this.available()) return;
+    this.clearFailureTimer();
     this.busy.set(true);
     try {
       const result = await this.rpc.call(action, {});
@@ -135,12 +165,13 @@ export class RemoteAccessDeviceControlsComponent {
         (result.success === false && !transportFailure) ||
         result.data?.ok === false
       ) {
-        this.failed.set(true);
-        this.busy.set(false);
-        this.pending.set(null);
+        this.showFailure();
+      } else if (transportFailure) {
+        this.deferTransportFailure();
       }
     } catch {
-      // A missing transport reply is expected; the bridge owns the disconnected page.
+      // Allow the bridge to leave before showing a local failure.
+      this.deferTransportFailure();
     }
   }
 }

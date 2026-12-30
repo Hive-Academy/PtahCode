@@ -7,6 +7,7 @@ import {
   normalizeRemotePromptAnswer,
   permissionResponseRule,
   settingsGetRule,
+  settingsSetRule,
 } from './remote-param-rules';
 
 describe('agentSetConfigRule', () => {
@@ -219,5 +220,19 @@ describe('settingsGetRule', () => {
       allow: true,
       params: { key: KEY },
     });
+  });
+});
+
+describe('MCP caller access settings', () => {
+  it('keeps access readable but requires agent:setConfig for writes', () => {
+    const key = 'mcp.externalCallerAccess';
+    expect(settingsGetRule({ key })).toMatchObject({ allow: true });
+    expect(settingsSetRule({ key, value: 'read-only' })).toEqual({
+      allow: false,
+      error: 'This action is unavailable remotely.',
+    });
+    expect(
+      agentSetConfigRule({ mcpExternalCallerAccess: 'read-only' }),
+    ).toMatchObject({ allow: true });
   });
 });

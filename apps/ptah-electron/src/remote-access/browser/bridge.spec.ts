@@ -627,22 +627,21 @@ describe('ending access from this device', () => {
     expectStopped(env);
   });
 
-  it('self disable stops until Retry and consumes the intent once', () => {
+  it('self disable removes the revoked token and requires pairing again', () => {
     const env = load();
     authOk();
     sendEndAccess('remoteAccess:disable');
     lastSocket().serverClose(4410, 'disabled');
     expect(overlayTitle()).toBe('Remote access is now off');
     expect(overlay()?.textContent).toContain(
-      'You turned it off from this device. Turn it on again in Ptah on your computer, then retry.',
+      'You turned it off from this device. Turn it on again in Ptah on your computer, then pair this device again.',
     );
-    expect(visibleAction()?.textContent).toBe('Retry');
+    expect(visibleAction()?.textContent).toBe('Pair again');
+    expect(visibleAction()?.tagName).toBe('A');
+    expect(visibleAction()?.getAttribute('href')).toBe('/pair?reason=invalid');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
     expect(jest.getTimerCount()).toBe(0);
-    visibleAction()?.click();
-    expect(FakeSocket.instances).toHaveLength(2);
-    authOk();
-    lastSocket().serverClose(4410, 'disabled');
-    expect(overlayTitle()).toBe('Remote access is off on the desktop');
+    expect(FakeSocket.instances).toHaveLength(1);
     expect(env.location.replace).not.toHaveBeenCalled();
   });
 
@@ -3315,4 +3314,13 @@ describe('wake windows after the 10-minute limit', () => {
     window.dispatchEvent(new Event('online'));
     expect(FakeSocket.instances).toHaveLength(count);
   });
+});
+
+it('silently ignores page state whose serialization is not a string', () => {
+  load();
+  const vscode = (
+    window as unknown as { vscode: { setState(state: unknown): void } }
+  ).vscode;
+  expect(() => vscode.setState({ toJSON: () => undefined })).not.toThrow();
+  expect(window.localStorage.getItem(STATE_KEY)).toBeNull();
 });

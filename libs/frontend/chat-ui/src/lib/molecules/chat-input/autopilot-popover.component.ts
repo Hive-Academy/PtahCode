@@ -297,7 +297,9 @@ export class AutopilotPopoverComponent {
     { id: 'plan', name: 'Plan Mode', description: 'Read-only analysis' },
   ];
 
-  readonly selectedLevel = signal<PermissionLevel>('yolo');
+  readonly selectedLevel = signal<PermissionLevel>(
+    this.fullAutoAvailable() ? 'yolo' : 'auto-edit',
+  );
 
   private readonly _errorMessage = signal<string | null>(null);
   readonly errorMessage = this._errorMessage.asReadonly();
@@ -332,7 +334,12 @@ export class AutopilotPopoverComponent {
   }
 
   async enableAutopilot(): Promise<void> {
-    if (this.selectedLevel() === 'yolo' && !this.fullAutoAvailable()) return;
+    if (this.selectedLevel() === 'yolo' && !this.fullAutoAvailable()) {
+      this._errorMessage.set(
+        'Full Auto is not available from this device. Choose another level.',
+      );
+      return;
+    }
     try {
       this._errorMessage.set(null);
       const sessionId = this.sessionId();

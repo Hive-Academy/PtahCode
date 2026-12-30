@@ -329,16 +329,19 @@ it.each([
 );
 
 describe('settings:set from a remote caller', () => {
-  it.each([...REMOTE_PERMISSION_SETTING_KEYS])(
-    'accepts the permission key %s',
-    (key) =>
-      expect(checkRemoteRpc('settings:set', { key, value: false })).toEqual({
-        allow: true,
-        method: 'settings:set',
-        params: { key, value: false },
-      }),
+  it.each(
+    REMOTE_PERMISSION_SETTING_KEYS.filter(
+      (key) => key !== 'mcp.externalCallerAccess',
+    ),
+  )('accepts the permission key %s', (key) =>
+    expect(checkRemoteRpc('settings:set', { key, value: false })).toEqual({
+      allow: true,
+      method: 'settings:set',
+      params: { key, value: false },
+    }),
   );
   it.each([
+    { key: 'mcp.externalCallerAccess', value: 'read-only' },
     { key: 'app.autopilot.enabled', value: true },
     { key: 'provider.openrouter.baseUrl', value: 'https://x.test' },
     { key: 'provider.openai-codex.oauthApiEndpoint', value: 'https://x.test' },

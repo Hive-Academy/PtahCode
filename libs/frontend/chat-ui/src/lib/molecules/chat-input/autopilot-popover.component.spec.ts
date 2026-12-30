@@ -125,6 +125,32 @@ describe('AutopilotPopoverComponent', () => {
     },
   );
 
+  it.each([true, false])(
+    'defaults to an available level when Full Auto availability is %s',
+    async (available) => {
+      const popover = await create(false, TAB_SESSION, !available, available);
+      expect(popover.selectedLevel()).toBe(available ? 'yolo' : 'auto-edit');
+      await popover.enableAutopilot();
+      expect(state.setPermissionLevel).toHaveBeenCalledWith(
+        available ? 'yolo' : 'auto-edit',
+        TAB_SESSION,
+      );
+    },
+  );
+
+  it('explains an unavailable Full Auto selection without sending a request', async () => {
+    const popover = await create(false, TAB_SESSION, true, false);
+    popover.toggleDropdown();
+    popover.selectedLevel.set('yolo');
+    await popover.enableAutopilot();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain(
+      'Full Auto is not available from this device. Choose another level.',
+    );
+    expect(state.setPermissionLevel).not.toHaveBeenCalled();
+    expect(state.toggleAutopilot).not.toHaveBeenCalled();
+  });
+
   it('lets a capable device pick Full Auto and write it without an extra confirmation', async () => {
     const popover = await create(false, TAB_SESSION, true, true);
     popover.toggleDropdown();

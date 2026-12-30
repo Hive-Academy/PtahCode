@@ -1,18 +1,18 @@
 import { ADVANCED_SETTINGS } from './advanced-settings.types';
 import { SESSION_BUDGET_SETTINGS } from './session-budget.types';
 
-/**
- * Permission-level keys. A paired device changes them with `settings:set`
- * like the desktop does; the page asks for the same confirmation first, and
- * the host applies them through the permission transition guard. They are
- * part of the writable and readable lists below.
- */
+/** Permission-level keys readable by a paired device. */
 export const REMOTE_PERMISSION_SETTING_KEYS: readonly string[] = [
   'autopilot.enabled',
   'autopilot.permissionLevel',
   'agentOrchestration.codexAutoApprove',
   'agentOrchestration.codexSandboxMode',
   'agentOrchestration.cliLaneDefaults',
+  'mcp.externalCallerAccess',
+];
+
+/** Changes live bindings, so only `agent:setConfig` writes it. */
+export const REMOTE_AGENT_CONFIG_SETTING_KEYS: readonly string[] = [
   'mcp.externalCallerAccess',
 ];
 
@@ -23,7 +23,9 @@ export const REMOTE_PERMISSION_SETTING_KEYS: readonly string[] = [
  * definitions that have their own checked methods.
  */
 export const REMOTE_WRITABLE_SETTING_KEYS: readonly string[] = [
-  ...REMOTE_PERMISSION_SETTING_KEYS,
+  ...REMOTE_PERMISSION_SETTING_KEYS.filter(
+    (key) => !REMOTE_AGENT_CONFIG_SETTING_KEYS.includes(key),
+  ),
   ...ADVANCED_SETTINGS.map((setting) => setting.key),
   ...Object.values(SESSION_BUDGET_SETTINGS).map((setting) => setting.key),
   'agentOrchestration.hostRouting',
@@ -47,5 +49,6 @@ export const REMOTE_WRITABLE_SETTING_KEYS: readonly string[] = [
 /** `ptahCliAgents` is written with `ptahCli:update`; a device gets its model fields only. */
 export const REMOTE_READABLE_SETTING_KEYS: readonly string[] = [
   ...REMOTE_WRITABLE_SETTING_KEYS,
+  ...REMOTE_AGENT_CONFIG_SETTING_KEYS,
   'ptahCliAgents',
 ];

@@ -574,3 +574,15 @@ it.each([true, false])(
     expect(h.data.get(key)).toBe(value);
   },
 );
+
+it('applies a device MCP access downgrade to live bindings through agent:setConfig', async () => {
+  const h = harness({ 'mcp.externalCallerAccess': 'full' });
+  expect(
+    await h.call(remote, agent, { mcpExternalCallerAccess: 'read-only' }),
+  ).toEqual({ success: true });
+  expect(h.data.get('mcp.externalCallerAccess')).toBe('read-only');
+  expect(h.permission.applyExternalCallerAccess).toHaveBeenCalledTimes(1);
+  expect(h.permission.applyExternalCallerAccess).toHaveBeenCalledWith(
+    'read-only',
+  );
+});

@@ -149,8 +149,8 @@
     },
     'disabled-here': {
       title: 'Remote access is now off',
-      body: 'You turned it off from this device. Turn it on again in Ptah on your computer, then retry.',
-      action: 'retry',
+      body: 'You turned it off from this device. Turn it on again in Ptah on your computer, then pair this device again.',
+      action: 'pair',
     },
     'too-many-tabs': {
       title: 'Too many open Ptah tabs for this device',
@@ -330,10 +330,7 @@
     } catch {
       return;
     }
-    if (typeof serialized !== 'string') {
-      if (correlationId) failCall(correlationId, CONNECTION_LOST);
-      return;
-    }
+    if (typeof serialized !== 'string') return;
     const token = readToken();
     // The state key never holds the token (R-P1-13).
     if (token && serialized.indexOf(token) !== -1) return;
@@ -1695,6 +1692,7 @@
    * @param noAction hide the action (O8 while the automatic reload runs)
    */
   function showOverlay(stateId, reason, meta, noAction) {
+    if (stateId === 'disabled-here') deleteToken();
     if (stateId === 'reconnecting' && hostQuitSeen()) stateId = 'restarting';
     const def = STATES[stateId];
     if (!def || !document.body) return;
