@@ -72,6 +72,20 @@ export interface CronRunView {
   errorMessage: string | null;
   /** The SDK session that ran the prompt, once the run has started one. */
   sessionId: string | null;
+  /** SDK terminal subtype, e.g. `success` or `error_max_turns`. */
+  terminalSubtype: string | null;
+  /** Model turns the run used. */
+  numTurns: number | null;
+  /** Why the provider ended the run, when it said so. */
+  stopReason: string | null;
+  /**
+   * Last tool calls of the run, oldest first (bounded). A run that stopped
+   * early keeps the calls that led to it, with the refusal text on the
+   * refused call.
+   */
+  toolTrace: JobRunDto['toolTrace'];
+  /** True when the list budget omitted or shortened `toolTrace`. */
+  toolTraceTruncated?: boolean;
 }
 
 export interface CronCreateArgs {
@@ -144,6 +158,7 @@ export interface CronNamespace {
   runs(args: {
     id: string;
     limit?: number;
+    offset?: number;
   }): Promise<{ status: 'ok'; runs: CronRunView[] } | CronRefusal>;
   nextFire(
     args: CronNextFireArgs,
@@ -213,6 +228,11 @@ function toRunView(run: JobRunDto): CronRunView {
     resultSummary: run.resultSummary,
     errorMessage: run.errorMessage,
     sessionId: run.sessionId,
+    terminalSubtype: run.terminalSubtype ?? null,
+    numTurns: run.numTurns ?? null,
+    stopReason: run.stopReason ?? null,
+    toolTrace: run.toolTrace ?? null,
+    ...(run.toolTraceTruncated ? { toolTraceTruncated: true } : {}),
   };
 }
 
@@ -431,9 +451,18 @@ export function buildCronNamespace(
           Math.max(1, Math.trunc(args.limit ?? DEFAULT_RUNS_LIMIT)),
           MAX_RUNS_LIMIT,
         );
+        const offset =
+          args.offset !== undefined
+            ? Math.max(0, Math.trunc(args.offset))
+            : undefined;
         return {
           status: 'ok' as const,
-          runs: service.runs(args.id, { limit }).map(toRunView),
+          runs: service
+            .runs(args.id, {
+              limit,
+              ...(offset !== undefined ? { offset } : {}),
+            })
+            .map(toRunView),
         };
       }),
 

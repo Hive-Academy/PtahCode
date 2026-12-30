@@ -53,17 +53,28 @@ describe('SqliteMigrationRunner', () => {
       if (sql.includes('DROP TABLE old_pipeline')) order.push('drop');
       originalExec(sql);
     });
-    const archive = jest.spyOn(skillPipelineArchive, 'archiveSkillPipeline')
+    const archive = jest
+      .spyOn(skillPipelineArchive, 'archiveSkillPipeline')
       .mockImplementation(() => {
         expect(db.tables.has('older_vec')).toBe(true);
         order.push('archive');
-        return { archivePath: 'verified' } as ReturnType<typeof skillPipelineArchive.archiveSkillPipeline>;
+        return { archivePath: 'verified' } as ReturnType<
+          typeof skillPipelineArchive.archiveSkillPipeline
+        >;
       });
     try {
       const runner = new SqliteMigrationRunner(db, createMockLogger());
       await runner.applyAll([
-        { version: 55, name: 'older_vec', vecSql: 'CREATE TABLE older_vec (id INTEGER);' },
-        { version: 56, name: '0056', sql: 'CREATE TABLE retained (id INTEGER);' },
+        {
+          version: 55,
+          name: 'older_vec',
+          vecSql: 'CREATE TABLE older_vec (id INTEGER);',
+        },
+        {
+          version: 56,
+          name: '0056',
+          sql: 'CREATE TABLE retained (id INTEGER);',
+        },
         { version: 57, name: '0057', sql: 'DROP TABLE old_pipeline;' },
       ]);
       expect(order).toEqual(['vec catch-up', 'archive', 'drop']);
@@ -76,17 +87,29 @@ describe('SqliteMigrationRunner', () => {
   });
 
   it('keeps version 56 behavior unchanged and requires a verified archive before 57', async () => {
-    const archive = jest.spyOn(skillPipelineArchive, 'archiveSkillPipeline')
-      .mockImplementation(() => { throw new Error('archive verification failed'); });
+    const archive = jest
+      .spyOn(skillPipelineArchive, 'archiveSkillPipeline')
+      .mockImplementation(() => {
+        throw new Error('archive verification failed');
+      });
     try {
       const db = new FakeSqliteDatabase();
-      const runner = new SqliteMigrationRunner(db, createMockLogger(), undefined, 'custom/archive/root');
-      await runner.applyAll([{ version: 56, name: '0056', sql: 'CREATE TABLE t56 (id INTEGER);' }]);
-      expect(archive).not.toHaveBeenCalled();
-      await expect(runner.applyAll([
+      const runner = new SqliteMigrationRunner(
+        db,
+        createMockLogger(),
+        undefined,
+        'custom/archive/root',
+      );
+      await runner.applyAll([
         { version: 56, name: '0056', sql: 'CREATE TABLE t56 (id INTEGER);' },
-        { version: 57, name: '0057', sql: 'CREATE TABLE t57 (id INTEGER);' },
-      ])).rejects.toThrow('archive verification failed');
+      ]);
+      expect(archive).not.toHaveBeenCalled();
+      await expect(
+        runner.applyAll([
+          { version: 56, name: '0056', sql: 'CREATE TABLE t56 (id INTEGER);' },
+          { version: 57, name: '0057', sql: 'CREATE TABLE t57 (id INTEGER);' },
+        ]),
+      ).rejects.toThrow('archive verification failed');
       expect(archive).toHaveBeenCalledWith(db, 'custom/archive/root');
       expect(db.tables.has('t57')).toBe(false);
       expect(runner.readAppliedVersions().has(57)).toBe(false);
@@ -96,8 +119,11 @@ describe('SqliteMigrationRunner', () => {
   });
 
   it('does not require the skill-pipeline archive when 57 is already applied and only a later migration is pending', async () => {
-    const archive = jest.spyOn(skillPipelineArchive, 'archiveSkillPipeline')
-      .mockImplementation(() => { throw new Error('archive root unwritable'); });
+    const archive = jest
+      .spyOn(skillPipelineArchive, 'archiveSkillPipeline')
+      .mockImplementation(() => {
+        throw new Error('archive root unwritable');
+      });
     try {
       const db = new FakeSqliteDatabase();
       db.insertMigrationRow(57, 0);
@@ -115,8 +141,11 @@ describe('SqliteMigrationRunner', () => {
   });
 
   it('does not require the archive for a deferred vec catch-up above 57 once vec loads', async () => {
-    const archive = jest.spyOn(skillPipelineArchive, 'archiveSkillPipeline')
-      .mockImplementation(() => { throw new Error('archive root unwritable'); });
+    const archive = jest
+      .spyOn(skillPipelineArchive, 'archiveSkillPipeline')
+      .mockImplementation(() => {
+        throw new Error('archive root unwritable');
+      });
     try {
       const db = new FakeSqliteDatabase();
       db.insertMigrationRow(57, 0);
@@ -253,6 +282,45 @@ describe('SqliteMigrationRunner', () => {
     const result = await runner.applyAll(FIXTURE_MIGRATIONS);
     expect(result.appliedVersions).toEqual([3]);
     expect(result.skippedVersions).toEqual([1, 2]);
+  });
+
+  it('applies a lower version that arrives after a higher one is recorded', async () => {
+    const db = new FakeSqliteDatabase();
+    const runner = new SqliteMigrationRunner(db, createMockLogger());
+    const migrations: Migration[] = [
+      {
+        version: 104,
+        name: 'm104',
+        sql: 'CREATE TABLE t104 (id INTEGER PRIMARY KEY)',
+      },
+      {
+        version: 105,
+        name: 'm105',
+        sql: 'CREATE TABLE t105 (id INTEGER PRIMARY KEY)',
+      },
+      {
+        version: 106,
+        name: 'm106',
+        sql: 'CREATE TABLE t106 (id INTEGER PRIMARY KEY)',
+      },
+      {
+        version: 107,
+        name: 'm107',
+        sql: 'CREATE TABLE t107 (id INTEGER PRIMARY KEY)',
+      },
+    ];
+
+    await runner.applyAll([migrations[0], migrations[3]]);
+    expect(runner.readAppliedVersions()).toEqual(new Set([104, 107]));
+
+    const result = await runner.applyAll(migrations);
+    expect(result.appliedVersions).toEqual([105, 106]);
+    expect(result.skippedVersions).toEqual([104, 107]);
+    expect(result.finalVersion).toBe(107);
+    expect(db.tables.has('t105')).toBe(true);
+    expect(db.tables.has('t106')).toBe(true);
+    // The late 105 and 106 must not move user_version back down from 107.
+    expect(db.getUserVersion()).toBe(107);
   });
 
   it('refuses to start when the DB version exceeds the bundled max', async () => {
@@ -854,10 +922,18 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
           const root = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-'));
           const db = openDb(':memory:', vec);
           try {
-            const runner = new SqliteMigrationRunner(db, createMockLogger(), undefined, root);
+            const runner = new SqliteMigrationRunner(
+              db,
+              createMockLogger(),
+              undefined,
+              root,
+            );
             const options = { vecExtensionLoaded: vec };
             if (upgrade) {
-              await runner.applyAll(MIGRATIONS.filter((m) => m.version < 98), options);
+              await runner.applyAll(
+                MIGRATIONS.filter((m) => m.version < 98),
+                options,
+              );
             }
             const first = await runner.applyAll(MIGRATIONS, options);
             expect(first.appliedVersions).toContain(98);
@@ -897,7 +973,9 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
             ).toThrow(/CHECK/);
             select.run('/root-b', 'openai-compat', 768, null, null, null);
             expect(runner.readPendingVecVersions()).not.toContain(98);
-            expect((await runner.applyAll(MIGRATIONS, options)).appliedVersions).toEqual([]);
+            expect(
+              (await runner.applyAll(MIGRATIONS, options)).appliedVersions,
+            ).toEqual([]);
             const insert = db.prepare(`INSERT INTO embedding_index_meta
               (kind,provider_id,endpoint_id,model_id,dim,format_revision,created_at,updated_at)
               VALUES (?,'local','local',?,768,'cls',0,0)`);
@@ -905,12 +983,17 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
             insert.run('memory', 'a');
             insert.run('memory', 'b');
             expect(() => insert.run('memory', 'a')).toThrow(/UNIQUE/);
-            const key = db.prepare(`INSERT INTO code_vector_keys(namespace_id,text_hash)
+            const key =
+              db.prepare(`INSERT INTO code_vector_keys(namespace_id,text_hash)
               VALUES (?, 'hash')`);
             key.run(1);
             expect(() => key.run(1)).toThrow(/UNIQUE/);
-            expect(db.prepare('SELECT * FROM embedding_index_dirty').all()).toEqual([]);
-            expect(db.prepare('SELECT * FROM embedding_index_jobs').all()).toEqual([]);
+            expect(
+              db.prepare('SELECT * FROM embedding_index_dirty').all(),
+            ).toEqual([]);
+            expect(
+              db.prepare('SELECT * FROM embedding_index_jobs').all(),
+            ).toEqual([]);
           } finally {
             db.close();
             fs.rmSync(root, { recursive: true, force: true });
