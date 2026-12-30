@@ -580,6 +580,25 @@
     cancelSessionCheck();
     clearTimers();
     clearOutageTimer();
+    // Until the navigation commits the old document stays alive. Cut it off the
+    // way the freeze handler does, so no push reaches it and no call of it goes
+    // out: detach the socket (its listeners then ignore every frame and its
+    // close), clear authentication, drop queued pushes, fail pending calls and
+    // close the socket. Safe with no socket, with a closing one and on a second
+    // call. The host lets the fresh page take over the one live connection of
+    // this device, so the closed socket does not block it.
+    const ws = socket;
+    socket = null;
+    authed = false;
+    pushQueue.length = 0;
+    failPendingCalls();
+    if (ws) {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
     window.location.reload();
     // A blocked or ignored reload leaves this page stopped. If the document is
     // still here after a short time, offer a Reload button. No automatic retry.
@@ -847,32 +866,6 @@
     });
   }
 
-  /**
-   * The page is about to reload because the host permissions changed. Until the
-   * navigation commits the old document stays alive, so cut it off first, as the
-   * freeze handler does: detach the socket (its listeners then ignore every
-   * frame and its close), clear authentication so a call of the old page fails
-   * at once, drop queued pushes, then close the socket and request the reload.
-   * The host lets the fresh page take over the one live connection of this
-   * device, so the closed socket does not block it.
-   */
-  function detachAndReload() {
-    const ws = socket;
-    socket = null;
-    authed = false;
-    supportsPing = false;
-    pushQueue.length = 0;
-    failPendingCalls();
-    if (ws) {
-      try {
-        ws.close(1000);
-      } catch {
-        // Already closed.
-      }
-    }
-    reloadPage();
-  }
-
   function onAuthOk(frame) {
     const nextConfig = buildConfig(frame.config, frame.capabilities);
     if (
@@ -890,7 +883,7 @@
       clearTimers();
       resetRetryState();
       clearHostQuit();
-      detachAndReload();
+      reloadPage();
       return;
     }
     authed = true;

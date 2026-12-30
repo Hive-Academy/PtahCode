@@ -217,6 +217,33 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
 }
 
+/** The old page is cut off: the socket is closed, a late push and a call reach nothing. */
+function expectOldPageCutOff(env: Env, ws: FakeSocket): void {
+  expect(ws.readyState).toBe(3);
+  const before = env.messages.length;
+  ws.receive({ type: 'chat:chunk', payload: { text: 'late' } });
+  expect(
+    env.messages
+      .slice(before)
+      .filter((m) => (m as { type?: string }).type === 'chat:chunk'),
+  ).toHaveLength(0);
+  const sent = ws.sent.length;
+  (
+    window as unknown as { vscode: { postMessage(m: unknown): void } }
+  ).vscode.postMessage({
+    type: 'rpc:call',
+    payload: { method: 'session:status', params: {}, correlationId: 'cut1' },
+  });
+  expect(ws.sent).toHaveLength(sent);
+  expect(env.messages).toContainEqual(
+    expect.objectContaining({
+      type: 'rpc:response',
+      correlationId: 'cut1',
+      success: false,
+    }),
+  );
+}
+
 const overlay = (): HTMLElement | null =>
   document.getElementById('ptah-remote-overlay');
 const overlayTitle = (): string =>
@@ -1111,6 +1138,44 @@ describe('ambiguous failures and the session check', () => {
     expect(env.messages).not.toContainEqual(
       expect.objectContaining({ type: 'remote:reconnected' }),
     );
+
+    // The navigation is blocked (the mocked reload does nothing). The old page
+    // is cut off: its socket is closed, a late push reaches nobody and a call
+    // fails at once.
+    const fresh = lastSocket();
+    expectOldPageCutOff(env, fresh);
+
+    // After 5 s the Reload button is there, and a click asks for one reload.
+    jest.advanceTimersByTime(5000);
+    expect(visibleAction()?.textContent).toBe('Reload');
+    visibleAction()?.click();
+    expect(env.location.reload).toHaveBeenCalledTimes(2);
+    expect(FakeSocket.instances).toHaveLength(2);
+    jest.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('closes the live socket when Reload is clicked right after a module error', () => {
+    const env = load({ modules: ['./main-BBBB.js'] });
+    authOk();
+    document.head
+      .querySelector<HTMLScriptElement>('script[type="module"]')
+      ?.dispatchEvent(new Event('error'));
+    expect(overlayTitle()).toBe('Something went wrong');
+    const live = lastSocket();
+    expect(live.readyState).toBe(1);
+
+    visibleAction()?.click();
+
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+    expectOldPageCutOff(env, live);
+    jest.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+    // A second click is safe with the socket already gone.
+    visibleAction()?.click();
+    expect(env.location.reload).toHaveBeenCalledTimes(2);
+    expect(FakeSocket.instances).toHaveLength(1);
   });
 });
 
