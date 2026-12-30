@@ -1,4 +1,12 @@
-import { EnergyVad } from './vad';
+import {
+  DEFAULT_MIN_UTTERANCE_MS,
+  DEFAULT_PLAYBACK_START_MS,
+  DEFAULT_SPEECH_START_MS,
+  EnergyVad,
+  LEGACY_MIN_UTTERANCE_MS,
+  LEGACY_PLAYBACK_START_MS,
+  LEGACY_SPEECH_START_MS,
+} from './vad';
 
 const frame = (level: number): Float32Array =>
   new Float32Array(128).fill(level);
@@ -59,14 +67,20 @@ describe('EnergyVad', () => {
     'keeps onset through mid-band dips during playbackMode=%s',
     (playbackMode) => {
       const vad = new EnergyVad();
-      const onset = playbackMode ? 300 : 120;
+      const onset = playbackMode
+        ? DEFAULT_PLAYBACK_START_MS
+        : DEFAULT_SPEECH_START_MS;
+      const dip = Math.min(onset / 2, 60);
       expect(vad.processFrame(frame(0.1), 0, playbackMode)).toBeNull();
-      expect(vad.processFrame(frame(0.01), 60, playbackMode)).toBeNull();
-      expect(vad.processFrame(frame(0.1), 120, playbackMode)).toBe(
-        playbackMode ? null : 'start',
-      );
-      if (!playbackMode) return;
-      expect(vad.processFrame(frame(0.1), onset, playbackMode)).toBe('start');
+      expect(vad.processFrame(frame(0.01), dip, playbackMode)).toBeNull();
+      if (playbackMode) {
+        expect(
+          vad.processFrame(frame(0.1), DEFAULT_SPEECH_START_MS, true),
+        ).toBeNull();
+        expect(vad.processFrame(frame(0.1), onset, true)).toBe('start');
+      } else {
+        expect(vad.processFrame(frame(0.1), onset, false)).toBe('start');
+      }
     },
   );
 
@@ -193,21 +207,102 @@ describe('EnergyVad', () => {
     expect(vad.processFrame(frame(0), 1900)).toBe('end');
   });
 
-  it('marks pause dirty on a sub-playback-onset burst (280 ms) and emits a fresh pause', () => {
+  it('marks pause dirty on a sub-playback-onset burst (120 ms) and emits a fresh pause', () => {
     const vad = new EnergyVad({ silenceHangoverMs: 1000 });
     expect(vad.processFrame(frame(0.1), 0)).toBeNull();
     expect(vad.processFrame(frame(0.1), 120)).toBe('start');
     expect(vad.processFrame(frame(0), 400)).toBeNull();
     expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 400 });
 
-    // 280 ms burst in playback mode (< 300 ms playback onset)
+    // 120 ms burst in playback mode (< 200 ms playback onset)
     expect(vad.processFrame(frame(0.1), 800, true)).toBeNull();
-    expect(vad.processFrame(frame(0.1), 1060, true)).toBeNull();
+    expect(vad.processFrame(frame(0.1), 900, true)).toBeNull();
     expect(vad.consumePauseTransition()).toBeNull();
     expect(vad.isPauseDirty).toBe(true);
 
-    expect(vad.processFrame(frame(0), 1080, true)).toBeNull();
-    expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 1080 });
+    expect(vad.processFrame(frame(0), 920, true)).toBeNull();
+    expect(vad.consumePauseTransition()).toEqual({ kind: 'pause', atMs: 920 });
     expect(vad.isPauseDirty).toBe(false);
+  });
+
+  describe('short words (B5)', () => {
+    it('ignores a 180 ms noise during playback and starts at 200 ms', () => {
+      const vad = new EnergyVad();
+      for (let t = 0; t <= 180; t += 20)
+        expect(vad.processFrame(frame(0.1), t, true)).toBeNull();
+      expect(vad.processFrame(frame(0), 200, true)).toBeNull();
+      for (let t = 400; t < 600; t += 20)
+        expect(vad.processFrame(frame(0.1), t, true)).toBeNull();
+      expect(vad.processFrame(frame(0.1), 600, true)).toBe('start');
+    });
+
+    it('accepts a 120 ms idle voiced utterance and emits end after hangover', () => {
+      const vad = new EnergyVad();
+      for (let t = 0; t < 100; t += 20) {
+        expect(vad.processFrame(frame(0.1), t)).toBeNull();
+      }
+      expect(vad.processFrame(frame(0.1), 100)).toBe('start');
+      expect(vad.processFrame(frame(0), 120)).toBeNull();
+      expect(vad.processFrame(frame(0), 1420)).toBe('end');
+    });
+
+    it('drops a click or burst under 100 ms without starting', () => {
+      const vad = new EnergyVad();
+      for (let t = 0; t < 100; t += 20) {
+        expect(vad.processFrame(frame(0.1), t)).toBeNull();
+      }
+      expect(vad.isSpeaking).toBe(false);
+      expect(vad.processFrame(frame(0), 100)).toBeNull();
+      expect(vad.processFrame(frame(0), 1500)).toBeNull();
+      expect(vad.isSpeaking).toBe(false);
+    });
+
+    it('discards a burst that crosses onset (100 ms) but ends below minUtteranceMs (120 ms)', () => {
+      const vad = new EnergyVad();
+      expect(vad.processFrame(frame(0.1), 0)).toBeNull();
+      expect(vad.processFrame(frame(0.1), 100)).toBe('start');
+      expect(vad.processFrame(frame(0), 115)).toBeNull();
+      expect(vad.processFrame(frame(0), 1415)).toBe('discard');
+    });
+
+    it('confirms a short non-echo utterance during playback within 0.3 s', () => {
+      const vad = new EnergyVad();
+      let startedAt: number | null = null;
+      for (let t = 0; t <= 200; t += 20) {
+        const res = vad.processFrame(frame(0.1), t, true);
+        if (res === 'start') startedAt = t;
+      }
+      expect(startedAt).not.toBeNull();
+      expect(startedAt as number).toBeLessThan(300);
+      expect(vad.processFrame(frame(0), 220, true)).toBeNull();
+      expect(vad.processFrame(frame(0), 1520, true)).toBe('end');
+      expect(vad.lastUtteranceMs).toBe(220);
+    });
+
+    it('switches cleanly between hands-free and legacy tap/PTT thresholds', () => {
+      const vad = new EnergyVad();
+      vad.setThresholds({
+        speechStartMs: LEGACY_SPEECH_START_MS,
+        playbackStartMs: LEGACY_PLAYBACK_START_MS,
+        minUtteranceMs: LEGACY_MIN_UTTERANCE_MS,
+      });
+      for (let t = 0; t <= 100; t += 20) {
+        expect(vad.processFrame(frame(0.1), t)).toBeNull();
+      }
+      expect(vad.processFrame(frame(0.1), 120)).toBe('start');
+      expect(vad.processFrame(frame(0), 140)).toBeNull();
+      expect(vad.processFrame(frame(0), 1440)).toBe('discard');
+      expect(vad.lastUtteranceMs).toBe(140);
+
+      vad.setThresholds({
+        speechStartMs: DEFAULT_SPEECH_START_MS,
+        playbackStartMs: DEFAULT_PLAYBACK_START_MS,
+        minUtteranceMs: DEFAULT_MIN_UTTERANCE_MS,
+      });
+      for (let t = 1500; t < 1600; t += 20) {
+        expect(vad.processFrame(frame(0.1), t)).toBeNull();
+      }
+      expect(vad.processFrame(frame(0.1), 1600)).toBe('start');
+    });
   });
 });

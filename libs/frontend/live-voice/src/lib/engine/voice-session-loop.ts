@@ -11,9 +11,13 @@ import {
   type DraftSource,
 } from '../model/narration-draft';
 import {
+  DEFAULT_MIN_UTTERANCE_MS,
   DEFAULT_PLAYBACK_START_MS,
   DEFAULT_SPEECH_START_MS,
   EnergyVad,
+  LEGACY_MIN_UTTERANCE_MS,
+  LEGACY_PLAYBACK_START_MS,
+  LEGACY_SPEECH_START_MS,
 } from './vad';
 import { endsInOpenClause } from './open-clause';
 import {
@@ -25,7 +29,12 @@ import {
   waitForClass,
   type HandsFreePreset,
 } from './turn-end';
-import { isEchoOfSpeech } from './speech-echo';
+import {
+  isControlWord,
+  isEchoOfSpeech,
+  isEchoTail,
+  isQuestion,
+} from './speech-echo';
 import {
   CAPTURE_PRE_ROLL_MS,
   PcmCapture,
@@ -44,6 +53,7 @@ import {
 } from './speech-send';
 import {
   filterTranscriptNoise,
+  isAcknowledgement,
   splitNarrationEndPhrase,
 } from './transcript-noise';
 import {
@@ -54,10 +64,14 @@ import {
   browserAudioFactory,
 } from './tts-playback-queue';
 import type {
+  VoiceSurfacePort,
   SubmitDraftResult,
   VoiceLoopOptions,
-  VoiceSurfacePort,
 } from './voice-surface.port';
+import {
+  type SpeechRemainder,
+  type SpeechRemainderEntry,
+} from '../state/live-speech';
 
 export type { SubmitDraftResult, VoiceLoopOptions, VoiceSurfacePort };
 
@@ -73,6 +87,12 @@ interface QueuedTurn {
   readonly replyEpoch: number;
   /** The unique attempt id reserved at the moment this turn was armed. */
   readonly replyAttempt: number;
+  /** True when a queued hands-free 'user' arm deferred its epoch bump until first speech. */
+  readonly pendingBump?: boolean;
+  /** True when this queued turn came from a `'backend'` arm. */
+  readonly backend?: boolean;
+  /** Client message id when known, so a steered boundary collapses only its own arm. */
+  readonly clientMessageId?: string;
 }
 
 interface CancelledDraft {
@@ -81,13 +101,22 @@ interface CancelledDraft {
   readonly expiresAt: number;
 }
 
-interface ReplyRecord {
+interface TrackedSentence {
+  readonly id: number;
   readonly text: string;
+  played?: boolean;
+}
+
+interface ReplyRecord {
+  text: string;
+  sentences: TrackedSentence[];
   /** The 'reply' group epoch this reply is valid under, kept across a retry's own re-key. */
   readonly epoch: number;
   status: 'active' | 'failed' | 'retrying';
   /** The opening block of a turn: its Retry ends with the turn, as it is stale after the work. */
   opening?: true;
+  /** Streamed reply chunk(s) of a turn: Retry survives turn end for unplayed failed sentences. */
+  streamed?: true;
   /** An opening whose turn ended: if it still fails, nothing offers its Retry. */
   stale?: true;
   /**
@@ -99,6 +128,14 @@ interface ReplyRecord {
    * this, not `attempt` (TASK_2026_2553_03d0 round 5c, re-confirmed round 6).
    */
   failedAt: number;
+}
+
+/** Per-block speech group and sticky cut/close state for the current streamed turn. */
+interface StreamBlockEntry {
+  readonly group: SpeechGroup;
+  readonly epoch: number;
+  cut: boolean;
+  closed: boolean;
 }
 
 /** The speech group key of an opening block: a new user send, Stop, Skip and barge-in cut it on their own. */
@@ -113,12 +150,25 @@ const USER_CAPTION_LINGER_MS = 800;
 const FINAL_CLIP_TIMEOUT_MS = 1500;
 const UNDO_WINDOW_MS = 6000;
 const PTT_MIN_HOLD_MS = 250;
+/** Hands-free clips shorter than the legacy 250 ms bar drop known STT cough/thud hallucinations. */
+const SHORT_CLIP_HALLUCINATION_MAX_MS = LEGACY_MIN_UTTERANCE_MS;
+
+type DroppedReason = 'short' | 'noise' | 'echo' | 'control' | 'acknowledgement';
 
 interface OverGroupInfo {
   readonly group: SpeechGroup | null;
+  /** True when agent audio was playing at the onset, not only queued, held or paused. */
+  readonly overPlayback: boolean;
+  /** True when speech was playing, held or still being synthesized at the onset. */
+  readonly overPending: boolean;
+  /** When the voice itself began, without the pre-roll that `clipStart` includes. */
+  readonly speechStart: number;
+  /** The newest turn with reply speech at the onset; the clip never cuts a later one. */
+  readonly newestTurn: number;
   readonly spokenFrom: number;
   readonly clipStart: number;
   readonly clipEnd: number;
+  readonly voicedMs?: number;
 }
 
 interface ProcessedTranscript {
@@ -126,13 +176,16 @@ interface ProcessedTranscript {
   readonly text: string;
   readonly openClause: boolean;
   readonly done: boolean;
+  readonly droppedReason?: DroppedReason;
+  /** The control word that cut the audio without being sent. */
+  readonly controlWord?: string;
 }
 
 type SnapshotOutcome =
   | { readonly ok: true; readonly processed: ProcessedTranscript }
   | {
       readonly ok: false;
-      readonly consent?: 'cancelled' | 'declined';
+      readonly consent?: 'cancelled';
       readonly remediation?: string;
     };
 
@@ -148,7 +201,7 @@ interface PendingSnapshot {
     readonly clip: PcmClip;
     readonly exits: number;
   };
-  status: 'pending' | 'done' | 'failed' | 'declined';
+  status: 'pending' | 'done' | 'failed';
   result?: ProcessedTranscript;
   promise: Promise<SnapshotOutcome>;
 }
@@ -186,6 +239,10 @@ const RECENT_SPOKEN_LIMIT = 6;
  * CodeRabbit #1961 finding 1 follow-up).
  */
 const ECHO_TAIL_TOLERANCE_MS = 250;
+/** A 1–2 word clip is the echo of an ended sentence only when its voice began this soon after. */
+const SHORT_ECHO_TAIL_MS = 200;
+/** An "okay" over playback answers a question that is playing or ended at most this long ago. */
+const ANSWER_WINDOW_MS = 3000;
 const CAPTURING_STATES: readonly VoiceMicState[] = [
   'narrating',
   'narration-paused',
@@ -231,6 +288,10 @@ export class VoiceSessionLoop {
   private captureEpoch = 0;
   private starting: Promise<boolean> | null = null;
   private utteranceOpen = false;
+  /** True when the current/closing utterance began via VAD start (speech-level energy). */
+  private utteranceHadVadStart = false;
+  /** Clips that passed VAD start and may trigger a drop notice if discarded post-STT. */
+  private readonly vadStartedClips = new WeakSet<PcmClip>();
   /** VAD ended an utterance whose clip the worklet has not returned yet. */
   private clipPending = false;
   private speechDetected = false;
@@ -267,6 +328,14 @@ export class VoiceSessionLoop {
   private currentReplyEpoch: number | null = null;
   /** The attempt id reserved for the turn now awaited; null while none is. */
   private currentReplyAttempt: number | null = null;
+  /** Client message id of the turn now awaited, when known. */
+  private currentClientMessageId: string | null = null;
+  /** True when the currently awaited turn was promoted from `queuedTurns`. */
+  private currentWasQueued = false;
+  /** Highest 'reply' epoch reserved so far, keeping queued hands-free arms monotonic. */
+  private reservedReplyEpoch = 0;
+  /** True while the awaited turn has a deferred 'user' bump waiting for its first speech. */
+  private currentPendingBump = false;
   private nextTurnToken = 0;
   private readonly queuedTurns: QueuedTurn[] = [];
   private firstReplyAfterStart = true;
@@ -281,9 +350,16 @@ export class VoiceSessionLoop {
    * never gets one.
    */
   private readonly replies = new Map<number, ReplyRecord>();
+  private lastEnqueuedSentences: TrackedSentence[] = [];
+  private readonly streamBlocks = new Map<string, StreamBlockEntry>();
+  private readonly failedSentenceIds = new Set<number>();
+  private retryingDiscard = false;
   private nextFailureSeq = 0;
   private captionTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly latencyMarks: VoiceLatencyMark[] = [];
+  // Compare speech onset, not when transcription resolves. A late snapshot
+  // or clip captured before the restore must not authorize an automatic send.
+  private draftRestoredAt: number | null = null;
   private autoFinishTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the current open-clause hold began; null when the draft is not held. */
   private holdStartedAt: number | null = null;
@@ -299,6 +375,8 @@ export class VoiceSessionLoop {
     seq: number;
     startedAt: number;
     endedAt: number | undefined;
+    /** False while it plays, and for a sentence that was held, paused or cut. */
+    playedToEnd: boolean;
   }[] = [];
   private spokenSeq = 0;
   /** `spokenSeq` when the utterance now captured began. */
@@ -324,6 +402,20 @@ export class VoiceSessionLoop {
   private onsetDeferredSince: number | null = null;
   /** The speech the utterance now captured began over; `undefined` when the agent was silent. */
   private utteranceOverGroup: SpeechGroup | null | undefined = undefined;
+  /** Agent audio was playing when the utterance now captured began. */
+  private utteranceOverPlayback = false;
+  /** Speech was playing or queued when the utterance now captured began. */
+  private utteranceOverPending = false;
+  /** The newest turn that has put reply speech in the queue. */
+  private newestReplyTurn = 0;
+  /** `newestReplyTurn` when the utterance now captured began. */
+  private utteranceNewestTurn = 0;
+  /** When the voice of the utterance now captured began. */
+  private utteranceSpeechStart = 0;
+  /** The last "Stopped." notice; an empty push-to-talk release must not replace it. */
+  private controlNotice: ReturnType<VoiceSurfacePort['state']['toast']> = null;
+  /** Voiced duration (ms) of the latest VAD-ended utterance, passed to the clip's transcript check. */
+  private utteranceClipVoicedMs: number | undefined = undefined;
   /** The group of the sentence that played last. */
   private lastSpokenGroup: SpeechGroup | null = null;
   private readonly clipOverGroup = new WeakMap<PcmClip, OverGroupInfo>();
@@ -338,13 +430,6 @@ export class VoiceSessionLoop {
   private lastPauseStartedAt: number | null = null;
   private nextSnapshotSeq = 0;
   private activeSnapshot: PendingSnapshot | null = null;
-  private utteranceSnapshotDeclined = false;
-  /**
-   * The capture epoch of a clip whose utterance ended after its snapshot was
-   * declined. That clip counts as declined and is not asked about again.
-   */
-  private declinedEndEpoch: number | null = null;
-  private readonly declinedClips = new WeakSet<PcmClip>();
   private readonly adoptedSnapshots = new WeakMap<PcmClip, PendingSnapshot>();
   private readonly slotRawText = new Map<string, string>();
 
@@ -356,6 +441,7 @@ export class VoiceSessionLoop {
       this.vad.setSilenceHangoverMs(port.endpointMs);
     if (port.handsFreePreset !== undefined)
       this.handsFreePreset = port.handsFreePreset;
+    this.syncVadForMode();
     this.playback = new TtsPlaybackQueue(
       (text, sentence, scope) => this.synthesize(text, sentence, scope),
       port.audioFactory ?? browserAudioFactory,
@@ -435,6 +521,7 @@ export class VoiceSessionLoop {
     sentence: SpeechSentence,
     stage: 'synthesis' | 'playback',
   ): void {
+    this.failedSentenceIds.add(sentence.id);
     // Identifies the specific reply that failed by its unique attempt id, not
     // by the shared 'reply' epoch several backend replies can share, so a
     // later, unrelated reply's own boundary cannot clobber what Retry acts on
@@ -459,6 +546,13 @@ export class VoiceSessionLoop {
         this.replies.delete(attempt);
         if (!(error instanceof SpeechNotApprovedError)) return;
       } else {
+        const failedSentence = record.sentences.find(
+          (entry) => entry.id === sentence.id,
+        );
+        if (failedSentence) {
+          failedSentence.played = false;
+          record.text = this.unplayedReplyText(record.sentences);
+        }
         record.status = 'failed';
         record.failedAt = ++this.nextFailureSeq;
         // The record that was just marked `'failed'` is now the newest failure
@@ -498,6 +592,18 @@ export class VoiceSessionLoop {
     if (event.state === 'playing') {
       this.rememberSpoken(sentence);
       this.lastSpokenGroup = sentence.group;
+      if (isReplyKey(sentence.group.key)) {
+        const record = this.replies.get(sentence.group.attempt);
+        const playedSentence =
+          record?.opening || record?.streamed
+            ? record.sentences.find((entry) => entry.id === sentence.id)
+            : undefined;
+        if (record && playedSentence) {
+          playedSentence.played = true;
+          const nextText = this.unplayedReplyText(record.sentences);
+          if (nextText) record.text = nextText;
+        }
+      }
       if (this.active && !this.outputMuted)
         this.showCaption('agent', sentence.text);
       const origin = this.sentenceOrigins.get(sentence.id);
@@ -511,19 +617,51 @@ export class VoiceSessionLoop {
       }
     } else if (event.state === 'held' || event.state === 'paused') {
       this.closeSpokenEntry(sentence);
+      if (isReplyKey(sentence.group.key)) {
+        const record = this.replies.get(sentence.group.attempt);
+        const parkedSentence = record?.sentences.find(
+          (entry) => entry.id === sentence.id,
+        );
+        if (record && parkedSentence) {
+          parkedSentence.played = false;
+          record.text = this.unplayedReplyText(record.sentences);
+        }
+      }
       if (this.active && !this.outputMuted)
         this.showCaption('held', sentence.text);
     } else {
-      this.closeSpokenEntry(sentence);
+      this.closeSpokenEntry(sentence, event.state === 'ended');
       this.sentenceOrigins.delete(sentence.id);
       // Nothing of this attempt is left anywhere in the queue (active or
       // pending): a multi-sentence reply shares one attempt across several
       // sentences, so this only fires once the last of them has settled. A
       // record that never failed leaves immediately; a `'failed'` one stays
       // for Retry (TASK_2026_2553_03d0 round 6).
-      const { key, attempt } = sentence.group;
+      const { key, epoch, attempt } = sentence.group;
+      const failedDiscard =
+        event.state === 'discarded' &&
+        this.failedSentenceIds.delete(sentence.id);
+      if (
+        event.state === 'discarded' &&
+        !this.retryingDiscard &&
+        !failedDiscard
+      ) {
+        this.cutStreamBlocks(
+          (entry) =>
+            entry.group.key === key &&
+            entry.group.epoch === epoch &&
+            entry.group.attempt === attempt,
+        );
+      }
       if (isReplyKey(key)) {
         const record = this.replies.get(attempt);
+        if (record && event.state === 'ended') {
+          record.sentences = record.sentences.filter(
+            (entry) => entry.id !== sentence.id,
+          );
+          const nextText = this.unplayedReplyText(record.sentences);
+          if (nextText) record.text = nextText;
+        }
         if (
           !this.playback.hasAttempt(attempt) &&
           (record?.status !== 'failed' || this.isSupersededFailure(record))
@@ -547,18 +685,24 @@ export class VoiceSessionLoop {
       seq: this.spokenSeq++,
       startedAt: this.now(),
       endedAt: undefined,
+      playedToEnd: false,
     });
     if (this.recentSpoken.length > RECENT_SPOKEN_LIMIT)
       this.recentSpoken.shift();
   }
 
   /** Closes the still-open `recentSpoken` entry this sentence played, if any is left. */
-  private closeSpokenEntry(sentence: SpeechSentence): void {
+  private closeSpokenEntry(
+    sentence: SpeechSentence,
+    playedToEnd = false,
+  ): void {
     const entry = this.recentSpoken.find(
       (candidate) =>
         candidate.id === sentence.id && candidate.endedAt === undefined,
     );
-    if (entry) entry.endedAt = this.now();
+    if (!entry) return;
+    entry.endedAt = this.now();
+    entry.playedToEnd = playedToEnd;
   }
 
   /**
@@ -581,6 +725,7 @@ export class VoiceSessionLoop {
     replace?: number,
   ): void {
     const enqueued = this.enqueueSpoken(text, group, origin);
+    const sentences = enqueued > 0 ? this.takeEnqueuedSentences(text) : [];
     // A retry of an opening is still an opening.
     const replaced =
       replace === undefined ? undefined : this.replies.get(replace);
@@ -588,11 +733,26 @@ export class VoiceSessionLoop {
     if (enqueued > 0)
       this.replies.set(group.attempt, {
         text,
+        sentences,
         epoch,
         status,
         failedAt: 0,
         ...(replaced?.opening && { opening: true as const }),
+        ...(replaced?.streamed && { streamed: true as const }),
       });
+  }
+
+  private takeEnqueuedSentences(fallbackText: string): TrackedSentence[] {
+    const captured = this.lastEnqueuedSentences;
+    this.lastEnqueuedSentences = [];
+    return captured.length > 0 ? captured : [{ id: -1, text: fallbackText }];
+  }
+
+  private unplayedReplyText(sentences: readonly TrackedSentence[]): string {
+    return sentences
+      .filter((entry) => !entry.played)
+      .map((entry) => entry.text)
+      .join(' ');
   }
 
   /** Applies a new hands-free endpoint; the next utterance end uses it. */
@@ -726,6 +886,7 @@ export class VoiceSessionLoop {
     group: SpeechGroup,
     origin: number | null = null,
   ): number {
+    this.lastEnqueuedSentences = [];
     if (!spoken || !this.active || this.outputMuted) return 0;
     const chunker = new SentenceChunker();
     let first = true;
@@ -734,9 +895,12 @@ export class VoiceSessionLoop {
       const id = ++this.nextSentenceId;
       if (first && origin !== null) this.sentenceOrigins.set(id, origin);
       first = false;
+      this.lastEnqueuedSentences.push({ id, text });
       this.playback.enqueue({ id, group, text });
       count++;
     }
+    if (count > 0)
+      this.newestReplyTurn = Math.max(this.newestReplyTurn, group.turn ?? 0);
     this.updateOutputState();
     return count;
   }
@@ -782,6 +946,7 @@ export class VoiceSessionLoop {
 
   public toggleOutputMute(): void {
     this.outputMuted = !this.outputMuted;
+    if (this.outputMuted) this.cutStreamBlocks();
     this.playback.setMuted(this.outputMuted);
     if (this.outputMuted && this.port.state.caption()?.role !== 'user')
       this.cutCaption();
@@ -794,10 +959,68 @@ export class VoiceSessionLoop {
     this.updateOutputState();
   }
 
-  /** Cancels the speech the user spoke over; a newer reply of the same key stays. */
-  private cancelSpeechGroup(group: SpeechGroup): void {
+  private cutStreamBlocks(
+    predicate: (entry: StreamBlockEntry) => boolean = () => true,
+  ): void {
+    for (const entry of this.streamBlocks.values()) {
+      if (predicate(entry)) entry.cut = true;
+    }
+  }
+
+  /**
+   * Cancels the speech the user spoke over and, when it is a reply, every
+   * block and reply of the same reply epoch that exists now, up to the newest
+   * turn that had speech when the user began. A later turn is still spoken.
+   */
+  private cancelSpeechGroup(group: SpeechGroup, newestTurn: number): void {
+    if (isReplyKey(group.key))
+      this.cancelReplyEpoch(this.replyEpochOf(group), newestTurn);
     this.playback.invalidate(group);
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
+    this.updateOutputState();
+  }
+
+  /** Turns count as well as the epoch: backend replies of several turns share one epoch. */
+  private cancelReplyEpoch(epoch: number, newestTurn: number): void {
+    this.cutStreamBlocks(
+      (entry) => entry.epoch === epoch && (entry.group.turn ?? 0) <= newestTurn,
+    );
+    // One pass, so no queued block starts to play between two cuts.
+    this.playback.discardGroups(
+      (queued) =>
+        isReplyKey(queued.key) &&
+        this.replyEpochOf(queued) === epoch &&
+        (queued.turn ?? 0) <= newestTurn,
+    );
+  }
+
+  /** The turn that streams now. Chat arms a turn only at its end, so its token is the next one. */
+  private streamingTurn(): number {
+    return this.awaitingBoundary ? this.nextTurnToken : this.nextTurnToken + 1;
+  }
+
+  /** The 'reply' epoch a group speaks for; a retry counts its own epochs, so it carries the reply's. */
+  private replyEpochOf(group: SpeechGroup): number {
+    return group.replyEpoch ?? group.epoch;
+  }
+
+  /**
+   * Cuts the streamed blocks of the awaited turn. Matched by attempt, not by a
+   * key threshold: blocks of an earlier turn can still wait under the same key.
+   */
+  private cutTurnStream(): void {
+    const attempts = new Set(
+      [...this.streamBlocks.values()].map((entry) => entry.group.attempt),
+    );
+    if (attempts.size === 0) return;
+    this.cutStreamBlocks();
+    this.playback.discardGroups((group) => attempts.has(group.attempt));
+    if (
+      this.lastSpokenGroup &&
+      attempts.has(this.lastSpokenGroup.attempt) &&
+      this.port.state.caption()?.role !== 'user'
+    )
+      this.cutCaption();
     this.updateOutputState();
   }
 
@@ -810,6 +1033,7 @@ export class VoiceSessionLoop {
 
   /** Stop work: every queued and active reply or status falls silent; mute is unchanged. */
   public silenceSpeech(): void {
+    this.cutStreamBlocks();
     this.playback.skipAll();
     if (this.port.state.caption()?.role !== 'user') this.cutCaption();
     this.updateOutputState();
@@ -878,8 +1102,16 @@ export class VoiceSessionLoop {
     // multi-sentence reply can still have a sibling of `target.attempt`
     // playing when a later sibling's failure made the record retryable
     // (CodeRabbit #1961 finding 2 follow-up).
-    this.playback.discardQueued(target.attempt);
-    const group = this.nextGroup('reply:retry', target.attempt);
+    this.retryingDiscard = true;
+    try {
+      this.playback.discardQueued(target.attempt);
+    } finally {
+      this.retryingDiscard = false;
+    }
+    const group: SpeechGroup = {
+      ...this.nextGroup('reply:retry', target.attempt),
+      replyEpoch: target.record.epoch,
+    };
     this.submitReply(
       target.record.text,
       group,
@@ -926,7 +1158,11 @@ export class VoiceSessionLoop {
    */
   public armTypedTurn(
     minPulseSeq: number | undefined,
-    context: { origin: 'user' | 'backend' },
+    context: {
+      origin: 'user' | 'backend';
+      joinedRunningTurn?: boolean;
+      clientMessageId?: string;
+    },
   ): void {
     const capturedAt = this.pendingSendOrigin;
     this.pendingSendOrigin = null;
@@ -937,69 +1173,48 @@ export class VoiceSessionLoop {
     // what lets Skip, Stop and Retry tell them apart (TASK_2026_2553_03d0
     // round 5 #1, #2).
     const attempt = ++this.nextAttempt;
+    const deferBump =
+      context.origin === 'user' &&
+      this.awaitingBoundary &&
+      !context.joinedRunningTurn &&
+      this.port.state.micMode() === 'hands-free';
     if (context.origin === 'user') {
-      // A retry plays under its own 'reply:retry' key (R2), so the 'reply'
-      // bump below would not reach it on its own: both groups are
-      // invalidated together, in one batch, before either one pumps the
-      // queue, so a ready retry or a ready backend reply cannot slip in a
-      // play() between the two thresholds being raised (TASK_2026_2553_03d0
-      // round 6 finding 5). Both use this arm's own `attempt` minus one as
-      // the threshold, not `attempt` itself — that belongs to the new reply
-      // about to be armed and must survive — so every reply reserved before
-      // this moment is dropped, however many 'backend' arms shared the
-      // baseline epoch, and the new one escapes it.
-      const retryEpoch = this.groupEpochs.get('reply:retry');
-      // An opening plays under its own key (see `speakOpening`).
-      const opening = {
-        key: OPENING_KEY,
-        epoch: this.groupEpochs.get('reply') ?? 0,
-        attempt: attempt - 1,
-      };
       // Reserved now, at the confirmed-arm moment, not at dispatch: a send
       // that is later refused or fails never arms, so it never invalidates
       // an older, still-valid reply (R2's own admission must still succeed
-      // first). Not `nextGroup`: its own epoch-1 guard assumes the previous
-      // epoch was always reserved by a bump, which no longer holds — a
-      // 'backend' arm reads the live epoch (baseline 0) without ever
-      // bumping it, so a user send following one or more of those must
-      // still invalidate that baseline explicitly, even at epoch 0.
-      const previous = this.replyEpoch();
-      epoch = previous + 1;
-      this.groupEpochs.set('reply', epoch);
-      this.playback.invalidateMany(
-        retryEpoch === undefined
-          ? [{ key: 'reply', epoch: previous, attempt: attempt - 1 }, opening]
-          : [
-              { key: 'reply', epoch: previous, attempt: attempt - 1 },
-              { key: 'reply:retry', epoch: retryEpoch, attempt: attempt - 1 },
-              opening,
-            ],
-      );
-      // A `'failed'` record sitting outside the live queue never generates
-      // its own discard callback, so a superseded one is swept here; an
-      // `'active'` or `'retrying'` record of a stale epoch is still in the
-      // queue and was just deleted by the invalidation above, through the
-      // normal terminal path (TASK_2026_2553_03d0 round 6 finding 3).
-      let sweptFailure = false;
-      for (const [staleAttempt, record] of this.replies) {
-        if (record.status === 'failed' && record.epoch <= previous) {
-          this.replies.delete(staleAttempt);
-          sweptFailure = true;
-        }
-      }
-      // Nothing is left for Retry to act on once its record is swept
-      // (TASK_2026_2553_03d0 round 7 finding 2).
-      if (sweptFailure && this.port.state.toast()?.action === 'retry-speech')
-        this.port.state.setToast(null);
+      // first). Queued hands-free follow-ups reserve a monotonic epoch here
+      // and defer applying the bump/invalidation until they first speak, so
+      // the currently running turn's reply is not dropped while it finishes.
+      epoch = this.reserveNextReplyEpoch();
+      if (!deferBump) this.applyReplyBump(epoch, attempt - 1);
+    } else if (this.awaitingBoundary && !context.joinedRunningTurn) {
+      epoch = this.queuedBackendReplyEpoch();
     } else {
       epoch = this.replyEpoch();
     }
     if (this.awaitingBoundary) {
+      if (context.joinedRunningTurn) {
+        if (
+          this.currentReplyEpoch === null ||
+          epoch >= this.currentReplyEpoch
+        ) {
+          this.currentReplyEpoch = epoch;
+          this.currentReplyAttempt = attempt;
+          this.currentPendingBump = false;
+          if (capturedAt !== null) this.currentReplyOrigin = capturedAt;
+        }
+        return;
+      }
       this.queuedTurns.push({
         minPulseSeq,
         origin: capturedAt,
         replyEpoch: epoch,
         replyAttempt: attempt,
+        ...(deferBump ? { pendingBump: true } : {}),
+        ...(context.origin === 'backend' ? { backend: true } : {}),
+        ...(context.clientMessageId !== undefined
+          ? { clientMessageId: context.clientMessageId }
+          : {}),
       });
       return;
     }
@@ -1008,16 +1223,172 @@ export class VoiceSessionLoop {
       origin: capturedAt,
       replyEpoch: epoch,
       replyAttempt: attempt,
+      ...(context.clientMessageId !== undefined
+        ? { clientMessageId: context.clientMessageId }
+        : {}),
     });
   }
 
-  private beginAwaitingTurn(turn: QueuedTurn): void {
+  /**
+   * Collapses the matching queued turn (or the most recently armed one when
+   * no id is given) into the currently awaited running turn when the backend
+   * steered that send into the running turn instead of starting a second turn.
+   * One terminal pulse then serves both, and the combined reply takes the
+   * newest joined epoch even when other turns remain queued.
+   */
+  public collapseJoinedTurn(clientMessageId?: string): boolean {
+    if (!this.active || !this.awaitingBoundary) return false;
+    let index = -1;
+    if (clientMessageId !== undefined) {
+      index = this.queuedTurns.findIndex(
+        (turn) => turn.clientMessageId === clientMessageId,
+      );
+    } else if (this.queuedTurns.length > 0) {
+      index = this.queuedTurns.length - 1;
+    }
+    if (index < 0) return false;
+    const [joined] = this.queuedTurns.splice(index, 1);
+    if (
+      this.currentReplyEpoch === null ||
+      joined.replyEpoch > this.currentReplyEpoch
+    ) {
+      this.currentReplyEpoch = joined.replyEpoch;
+      this.currentReplyAttempt = joined.replyAttempt;
+      this.currentPendingBump = Boolean(joined.pendingBump);
+      if (joined.origin !== null) this.currentReplyOrigin = joined.origin;
+    } else if (joined.replyEpoch === this.currentReplyEpoch) {
+      this.currentReplyAttempt = joined.replyAttempt;
+      this.currentPendingBump =
+        this.currentPendingBump || Boolean(joined.pendingBump);
+      if (joined.origin !== null) this.currentReplyOrigin = joined.origin;
+    }
+    return true;
+  }
+
+  /**
+   * Retires the currently awaited turn when a late steer notification for it
+   * arrives after the running turn's terminal pulse already promoted it from
+   * `queuedTurns`. Returns the retired turn token so the host can remove its
+   * armed turn entry and advance cleanly to any remaining queued turn.
+   */
+  public retireJoinedAwaitingTurn(clientMessageId: string): number | null {
+    if (
+      !this.active ||
+      !this.awaitingBoundary ||
+      !this.currentWasQueued ||
+      this.currentClientMessageId !== clientMessageId
+    ) {
+      return null;
+    }
+    const token = this.awaitingTurnToken;
+    this.awaitingTurnToken = null;
+    this.finishTurn();
+    return token;
+  }
+
+  private beginAwaitingTurn(turn: QueuedTurn, wasQueued = false): void {
     this.awaitingBoundary = true;
     this.awaitingTurnToken = ++this.nextTurnToken;
     this.currentReplyOrigin = turn.origin;
-    this.currentReplyEpoch = turn.replyEpoch;
-    this.currentReplyAttempt = turn.replyAttempt;
+    this.currentReplyEpoch =
+      wasQueued && turn.backend
+        ? Math.min(turn.replyEpoch, this.replyEpoch())
+        : turn.replyEpoch;
+    this.currentReplyAttempt =
+      wasQueued && turn.backend ? ++this.nextAttempt : turn.replyAttempt;
+    this.currentClientMessageId = turn.clientMessageId ?? null;
+    this.currentWasQueued = wasQueued;
+    this.currentPendingBump = Boolean(turn.pendingBump);
     this.port.onVoiceSend?.(this.awaitingTurnToken, turn.minPulseSeq);
+  }
+
+  private queuedBackendReplyEpoch(): number {
+    let newest = this.replyEpoch();
+    if (this.currentPendingBump && this.currentReplyEpoch !== null)
+      newest = Math.max(newest, this.currentReplyEpoch);
+    for (const turn of this.queuedTurns) {
+      if (turn.pendingBump && turn.replyEpoch > newest)
+        newest = turn.replyEpoch;
+    }
+    return newest;
+  }
+
+  private reserveNextReplyEpoch(): number {
+    const next = Math.max(this.replyEpoch(), this.reservedReplyEpoch) + 1;
+    this.reservedReplyEpoch = next;
+    return next;
+  }
+
+  private applyPendingBump(): void {
+    if (!this.currentPendingBump) return;
+    this.currentPendingBump = false;
+    const targetEpoch = this.currentReplyEpoch;
+    if (targetEpoch === null || targetEpoch <= this.replyEpoch()) return;
+    // Refresh the attempt id after computing the invalidation threshold so
+    // openings or retries created between arm time and first speech are still
+    // invalidated while this turn's own closing reply survives.
+    const attempt = ++this.nextAttempt;
+    this.currentReplyAttempt = attempt;
+    this.applyReplyBump(targetEpoch, attempt - 1);
+  }
+
+  private applyReplyBump(targetEpoch: number, attemptThreshold: number): void {
+    // A retry plays under its own 'reply:retry' key (R2), so the 'reply'
+    // bump below would not reach it on its own: both groups are
+    // invalidated together, in one batch, before either one pumps the
+    // queue, so a ready retry or a ready backend reply cannot slip in a
+    // play() between the two thresholds being raised (TASK_2026_2553_03d0
+    // round 6 finding 5). Both use `attemptThreshold` (`attempt - 1`), not
+    // the new turn's own `attempt` — that belongs to the new reply and must
+    // survive — so every reply reserved before this moment is dropped,
+    // however many 'backend' arms shared the baseline epoch, and the new
+    // one escapes it.
+    const previous = this.replyEpoch();
+    const retryEpoch = this.groupEpochs.get('reply:retry');
+    const opening = {
+      key: OPENING_KEY,
+      epoch: previous,
+      attempt: attemptThreshold,
+    };
+    this.groupEpochs.set('reply', targetEpoch);
+    if (targetEpoch > this.reservedReplyEpoch)
+      this.reservedReplyEpoch = targetEpoch;
+    this.cutStreamBlocks(
+      (entry) =>
+        entry.epoch <= previous && entry.group.attempt <= attemptThreshold,
+    );
+    this.playback.invalidateMany(
+      retryEpoch === undefined
+        ? [
+            { key: 'reply', epoch: previous, attempt: attemptThreshold },
+            opening,
+          ]
+        : [
+            { key: 'reply', epoch: previous, attempt: attemptThreshold },
+            {
+              key: 'reply:retry',
+              epoch: retryEpoch,
+              attempt: attemptThreshold,
+            },
+            opening,
+          ],
+    );
+    // A `'failed'` record sitting outside the live queue never generates
+    // its own discard callback, so a superseded one is swept here; an
+    // `'active'` or `'retrying'` record of a stale epoch is still in the
+    // queue and was just deleted by the invalidation above, through the
+    // normal terminal path (TASK_2026_2553_03d0 round 6 finding 3).
+    let sweptFailure = false;
+    for (const [staleAttempt, record] of this.replies) {
+      if (record.status === 'failed' && record.epoch <= previous) {
+        this.replies.delete(staleAttempt);
+        sweptFailure = true;
+      }
+    }
+    // Nothing is left for Retry to act on once its record is swept
+    // (TASK_2026_2553_03d0 round 7 finding 2).
+    if (sweptFailure && this.port.state.toast()?.action === 'retry-speech')
+      this.port.state.setToast(null);
   }
 
   /**
@@ -1032,7 +1403,7 @@ export class VoiceSessionLoop {
     const attempt = this.currentReplyAttempt;
     if (epoch === null || attempt === null || epoch !== this.replyEpoch())
       return null;
-    return { key: 'reply', epoch, attempt };
+    return { key: 'reply', epoch, attempt, turn: this.nextTurnToken };
   }
 
   /**
@@ -1064,6 +1435,7 @@ export class VoiceSessionLoop {
     if (turnToken !== undefined) {
       if (turnToken !== this.awaitingTurnToken || !this.awaitingBoundary)
         return 'dropped';
+      this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (!group) return 'dropped';
       epoch = group.epoch;
@@ -1074,6 +1446,7 @@ export class VoiceSessionLoop {
       key: OPENING_KEY,
       epoch,
       attempt: ++this.nextAttempt,
+      turn: this.streamingTurn(),
     };
     this.submitReply(text, group, epoch, 'active', this.currentReplyOrigin);
     const record = this.replies.get(group.attempt);
@@ -1085,22 +1458,116 @@ export class VoiceSessionLoop {
   }
 
   /**
+   * Speaks one streamed sentence chunk of `blockKey` as the model writes.
+   * Each `blockKey` owns one 'reply:opening' speech group with a sticky cut
+   * flag so barge-in, Skip, Stop, mute, or a newer user send drops all later
+   * chunks of that block. An empty `closesBlock` chunk closes the group
+   * without enqueuing audio or applying a pending bump.
+   */
+  public speakStreamChunk(
+    blockKey: string,
+    text: string,
+    closesBlock: boolean,
+    turnToken?: number,
+  ): 'spoken' | 'dropped' {
+    if (!blockKey || !this.active) return 'dropped';
+    if (
+      turnToken !== undefined &&
+      (turnToken !== this.awaitingTurnToken || !this.awaitingBoundary)
+    )
+      return 'dropped';
+    let entry = this.streamBlocks.get(blockKey);
+    if (entry && (entry.cut || entry.closed)) return 'dropped';
+    if (!text) {
+      if (closesBlock && entry) entry.closed = true;
+      return 'dropped';
+    }
+    if (this.outputMuted) {
+      if (entry) entry.cut = true;
+      else {
+        const mutedEpoch = this.replyEpoch();
+        this.streamBlocks.set(blockKey, {
+          group: {
+            key: OPENING_KEY,
+            epoch: mutedEpoch,
+            attempt: ++this.nextAttempt,
+          },
+          epoch: mutedEpoch,
+          cut: true,
+          closed: closesBlock,
+        });
+      }
+      return 'dropped';
+    }
+    let epoch = this.replyEpoch();
+    if (turnToken !== undefined) {
+      this.applyPendingBump();
+      const turnGroup = this.replyGroupForTurn();
+      if (!turnGroup) return 'dropped';
+      epoch = turnGroup.epoch;
+    }
+    if (entry && entry.epoch !== epoch) {
+      entry.cut = true;
+      return 'dropped';
+    }
+    if (!entry) {
+      entry = {
+        group: {
+          key: OPENING_KEY,
+          epoch,
+          attempt: ++this.nextAttempt,
+          turn: this.streamingTurn(),
+        },
+        epoch,
+        cut: false,
+        closed: false,
+      };
+      this.streamBlocks.set(blockKey, entry);
+    }
+    const enqueued = this.enqueueSpoken(
+      text,
+      entry.group,
+      this.currentReplyOrigin,
+    );
+    if (enqueued === 0) {
+      if (closesBlock) entry.closed = true;
+      return 'dropped';
+    }
+    const added = this.takeEnqueuedSentences(text);
+    const existing = this.replies.get(entry.group.attempt);
+    const sentences = existing ? [...existing.sentences, ...added] : added;
+    this.replies.set(entry.group.attempt, {
+      text: this.unplayedReplyText(sentences),
+      sentences,
+      epoch,
+      status: existing?.status === 'failed' ? 'failed' : 'active',
+      failedAt: existing?.failedAt ?? 0,
+      streamed: true,
+    });
+    if (closesBlock) entry.closed = true;
+    // The first streamed audio of this send carries its latency mark.
+    this.currentReplyOrigin = null;
+    return 'spoken';
+  }
+
+  /**
    * Called after the assistant stream and its tool calls settle. Pass
    * `speak: false` when the caller already showed the reply as a caption and
    * the text itself must not be spoken (e.g. a recap cut to its character
    * cap, unreadable aloud mid-sentence or mid-word).
    *
-   * `alreadySpoken` lists the opening blocks the user heard while the turn
-   * worked. Leading blocks equal to them are not spoken again. A reply with
-   * authored blocks that has none left speaks nothing more. When nothing was
-   * heard early and the reply has several blocks, only the last one, the
-   * result, is spoken: an opening is stale once the work is done.
+   * `remainder` comes from `SpeechStreamLedger.remainderAtTurnEnd`: when any
+   * chunk was heard live (`heardAny`), every remaining block is spoken; when
+   * nothing was heard live and the reply has authored blocks, only the last
+   * block is spoken. When `skipCurrent` consumed every authored block
+   * (`remainder.blocks` is empty while `spokenBlocks(assistantText).length > 0`),
+   * nothing more is spoken and no empty fallback is played.
    */
   public onTurnBoundary(
     assistantText: string,
     turnToken: number,
     speak = true,
-    alreadySpoken: readonly string[] = [],
+    remainder?: SpeechRemainder,
   ): void {
     if (
       !this.active ||
@@ -1114,19 +1581,25 @@ export class VoiceSessionLoop {
     if (this.port.state.voiceError()?.kind === 'chat')
       this.port.state.setVoiceError(null);
     if (speak) {
-      const blocks = spokenBlocks(assistantText);
-      let heard = 0;
-      while (
-        heard < alreadySpoken.length &&
-        blocks[heard] === alreadySpoken[heard]
-      )
-        heard++;
-      const remaining = heard > 0 ? blocks.slice(heard) : blocks.slice(-1);
-      const finished = blocks.length > 0 && remaining.length === 0;
+      const authored = spokenBlocks(assistantText);
+      const rawEntries: readonly SpeechRemainderEntry[] = remainder?.entries
+        ? remainder.entries
+        : (remainder ? remainder.blocks : authored).map((text) => ({ text }));
+      const blocks = rawEntries
+        .filter(
+          (entry) =>
+            !(entry.blockKey && this.streamBlocks.get(entry.blockKey)?.cut),
+        )
+        .map((entry) => entry.text);
+      const heardAny = remainder?.heardAny ?? false;
+      const remaining =
+        blocks.length === 0 ? [] : heardAny ? blocks : blocks.slice(-1);
+      const finished = authored.length > 0 && remaining.length === 0;
       const spokenText =
-        blocks.length > 0
+        authored.length > 0
           ? remaining.join(' ')
           : toSpokenText(assistantText, 'reply');
+      this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (group && !finished) {
         // The text actually enqueued below, fallback included: pinning
@@ -1147,6 +1620,8 @@ export class VoiceSessionLoop {
           spokenText ? this.currentReplyOrigin : null,
         );
       }
+    } else {
+      this.applyPendingBump();
     }
     this.finishTurn();
   }
@@ -1158,12 +1633,14 @@ export class VoiceSessionLoop {
     if (turnToken !== this.awaitingTurnToken) return;
     this.awaitingTurnToken = null;
     this.dropFailedOpenings();
+    if (outcome === 'aborted') this.cutTurnStream();
     if (outcome === 'failed' || outcome === 'timed-out') {
       const message =
         outcome === 'timed-out'
           ? 'The turn stopped responding. Please try again.'
           : 'The turn could not finish. Please try again.';
       this.port.state.setVoiceError({ kind: 'chat', message });
+      this.applyPendingBump();
       const group = this.replyGroupForTurn();
       if (group) {
         const spoken = toSpokenText(message, 'status');
@@ -1204,6 +1681,8 @@ export class VoiceSessionLoop {
     this.queuedTurns.length = 0;
     if (this.awaitingTurnToken !== null)
       this.abandonTurn(this.awaitingTurnToken, 'aborted');
+    this.currentPendingBump = false;
+    this.reservedReplyEpoch = this.replyEpoch();
   }
 
   private finishTurn(): void {
@@ -1211,10 +1690,14 @@ export class VoiceSessionLoop {
     this.currentReplyOrigin = null;
     this.currentReplyEpoch = null;
     this.currentReplyAttempt = null;
+    this.currentClientMessageId = null;
+    this.currentWasQueued = false;
+    this.currentPendingBump = false;
+    this.streamBlocks.clear();
     if (this.port.state.caption()?.role === 'user' && !this.playback.hasPending)
       this.lingerCaption(USER_CAPTION_LINGER_MS);
     const next = this.queuedTurns.shift();
-    if (next && this.active) this.beginAwaitingTurn(next);
+    if (next && this.active) this.beginAwaitingTurn(next, true);
   }
 
   // ------------------------------------------------------------------ input
@@ -1323,9 +1806,11 @@ export class VoiceSessionLoop {
       this.firstReplyAfterStart = true;
     }
     this.port.holdSends();
+    this.syncVadForMode();
     this.vad.reset();
     this.utteranceOpen = false;
-    this.utteranceSnapshotDeclined = false;
+    this.utteranceHadVadStart = false;
+    this.utteranceClipVoicedMs = undefined;
     this.speechDetected = false;
     const mode = this.port.state.micMode();
     this.port.state.setMicState(
@@ -1408,13 +1893,13 @@ export class VoiceSessionLoop {
     this.capture = null;
     this.port.state.setCaptureOpen(false);
     this.utteranceOpen = false;
-    this.utteranceSnapshotDeclined = false;
-    this.declinedEndEpoch = null;
     this.clipPending = false;
     this.speechDetected = false;
     this.invalidatePauseAndSnapshot();
     this.lastPauseStartedAt = null;
     this.utteranceOverGroup = undefined;
+    this.utteranceHadVadStart = false;
+    this.utteranceClipVoicedMs = undefined;
     this.vad.reset();
     if (!capture) return Promise.resolve();
     this.port.releaseSends();
@@ -1423,9 +1908,27 @@ export class VoiceSessionLoop {
     return capture.stop().catch(() => undefined);
   }
 
+  private syncVadForMode(): void {
+    const handsFree = this.port.state.micMode() === 'hands-free';
+    this.vad.setThresholds(
+      handsFree
+        ? {
+            speechStartMs: DEFAULT_SPEECH_START_MS,
+            playbackStartMs: DEFAULT_PLAYBACK_START_MS,
+            minUtteranceMs: DEFAULT_MIN_UTTERANCE_MS,
+          }
+        : {
+            speechStartMs: LEGACY_SPEECH_START_MS,
+            playbackStartMs: LEGACY_PLAYBACK_START_MS,
+            minUtteranceMs: LEGACY_MIN_UTTERANCE_MS,
+          },
+    );
+  }
+
   private onFrame(samples: Float32Array, timeMs: number): void {
     const capture = this.capture;
     if (!capture) return;
+    this.syncVadForMode();
     const playing = this.playback.isPlaying;
     let energy = 0;
     for (const sample of samples) energy += sample * sample;
@@ -1451,6 +1954,9 @@ export class VoiceSessionLoop {
     if (transition === 'start') {
       if (playing && !(this.port.isIndependentSpeech?.(samples) ?? true)) {
         this.vad.reset();
+        if (this.port.state.micMode() === 'hands-free') {
+          this.notifyDroppedClip('echo');
+        }
         return;
       }
       // More speech inside the continue window joins the draft: nothing is sent yet.
@@ -1466,16 +1972,21 @@ export class VoiceSessionLoop {
       // from before that. A sentence that ended no earlier than this is
       // still a possible echo, whether or not the agent is still speaking
       // right now (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
-      this.utteranceClipStart =
+      this.utteranceSpeechStart =
         this.now() -
-        (playing ? DEFAULT_PLAYBACK_START_MS : DEFAULT_SPEECH_START_MS) -
-        CAPTURE_PRE_ROLL_MS;
+        (playing ? this.vad.playbackStartMs : this.vad.speechStartMs);
+      this.utteranceClipStart = this.utteranceSpeechStart - CAPTURE_PRE_ROLL_MS;
+      this.utteranceNewestTurn = this.newestReplyTurn;
+      this.controlNotice = null;
       this.onsetDeferredSince = null;
       this.utteranceOverGroup =
         playing || this.playback.hasPending ? this.lastSpokenGroup : undefined;
+      this.utteranceOverPlayback = playing;
+      this.utteranceOverPending = playing || this.playback.hasPending;
+      this.utteranceClipVoicedMs = undefined;
       capture.beginUtterance();
       this.utteranceOpen = true;
-      this.utteranceSnapshotDeclined = false;
+      this.utteranceHadVadStart = true;
       this.speechDetected = true;
       if (tap) this.port.state.setMicState('narrating');
       this.updateCaptureHold();
@@ -1485,9 +1996,9 @@ export class VoiceSessionLoop {
       this.lastPauseStartedAt = this.pauseStartedAt ?? this.lastPauseStartedAt;
       this.pauseStartedAt = null;
       this.utteranceOpen = false;
-      this.carrySnapshotDecline();
       this.captureEndedAt = this.now();
       this.utteranceClipEnd = this.captureEndedAt;
+      this.utteranceClipVoicedMs = this.vad.lastUtteranceMs ?? undefined;
       this.clipPending = true;
       capture.endUtterance();
       if (tap) this.port.state.setMicState('narration-paused');
@@ -1495,10 +2006,14 @@ export class VoiceSessionLoop {
     } else if (transition === 'discard') {
       if (!this.utteranceOpen) return;
       this.utteranceOpen = false;
-      this.utteranceSnapshotDeclined = false;
+      this.utteranceHadVadStart = false;
+      this.utteranceClipVoicedMs = undefined;
       this.invalidatePauseAndSnapshot();
       capture.discardUtterance();
       this.updateCaptureHold();
+      if (this.port.state.micMode() === 'hands-free') {
+        this.notifyDroppedClip('short');
+      }
       // A cough inside the continue window must not leave the draft unsent.
       this.rearmAutoFinish();
     } else if (
@@ -1516,7 +2031,6 @@ export class VoiceSessionLoop {
           pauseTransition.atMs - speechStart >= this.vad.minUtteranceMs;
         if (
           longEnough &&
-          !this.utteranceSnapshotDeclined &&
           !this.hasExplicitContinueWindow() &&
           snapshotAllowed(this.port.state.provider())
         )
@@ -1530,13 +2044,13 @@ export class VoiceSessionLoop {
   private onCaptureClip(clip: PcmClip | null, epoch: number): void {
     const waiter = this.finalClipWaiter;
     this.finalClipWaiter = null;
-    const declinedAtEnd = this.declinedEndEpoch === epoch;
+    const hadVadStart = this.utteranceHadVadStart;
+    this.utteranceHadVadStart = false;
     if (epoch === this.captureEpoch) {
       this.clipPending = false;
-      this.declinedEndEpoch = null;
     }
     if (clip && epoch === this.captureEpoch) {
-      if (declinedAtEnd) this.declinedClips.add(clip);
+      if (hadVadStart) this.vadStartedClips.add(clip);
       if (
         this.activeSnapshot &&
         !this.activeSnapshot.cancelled &&
@@ -1546,14 +2060,21 @@ export class VoiceSessionLoop {
         this.adoptedSnapshots.set(clip, this.activeSnapshot);
         this.activeSnapshot = null;
       }
+      const voicedMs = this.utteranceClipVoicedMs;
+      this.utteranceClipVoicedMs = undefined;
       // Recorded even with no group (the agent silent at onset): a sentence
       // can still end right before onset and its tail reach the clip
       // (TASK_2026_2553_03d0 CodeRabbit #1961 finding 1 follow-up).
       this.clipOverGroup.set(clip, {
         group: this.utteranceOverGroup ?? null,
+        overPlayback: this.utteranceOverPlayback,
+        overPending: this.utteranceOverPending,
+        speechStart: this.utteranceSpeechStart,
+        newestTurn: this.utteranceNewestTurn,
         spokenFrom: this.utteranceSpokenFrom,
         clipStart: this.utteranceClipStart,
         clipEnd: this.utteranceClipEnd,
+        voicedMs,
       });
       this.utteranceOverGroup = undefined;
       void this.onClip(clip);
@@ -1583,14 +2104,6 @@ export class VoiceSessionLoop {
     this.snapshotTimer = null;
   }
 
-  /** At the end of an utterance, a declined snapshot marks its clip as declined. */
-  private carrySnapshotDecline(): void {
-    this.declinedEndEpoch = this.utteranceSnapshotDeclined
-      ? this.captureEpoch
-      : null;
-    this.utteranceSnapshotDeclined = false;
-  }
-
   private invalidatePauseAndSnapshot(): void {
     this.clearSnapshotTimer();
     this.clearAutoFinish();
@@ -1617,7 +2130,6 @@ export class VoiceSessionLoop {
       !this.active ||
       this.port.state.micMode() !== 'hands-free' ||
       !this.utteranceOpen ||
-      this.utteranceSnapshotDeclined ||
       this.pauseStartedAt !== pauseAt ||
       !this.capture ||
       !snapshotAllowed(this.port.state.provider())
@@ -1625,11 +2137,19 @@ export class VoiceSessionLoop {
       return;
     const clip = this.capture.snapshot();
     if (!clip) return;
+    const speechStart = this.vad.speechStartedAt;
+    const voicedMs =
+      speechStart !== null ? Math.max(0, pauseAt - speechStart) : undefined;
     const over: OverGroupInfo = {
       group: this.utteranceOverGroup ?? null,
+      overPlayback: this.utteranceOverPlayback,
+      overPending: this.utteranceOverPending,
+      speechStart: this.utteranceSpeechStart,
+      newestTurn: this.utteranceNewestTurn,
       spokenFrom: this.utteranceSpokenFrom,
       clipStart: this.utteranceClipStart,
       clipEnd: this.now(),
+      voicedMs,
     };
     this.clipOverGroup.set(clip, over);
     if (this.activeSnapshot) this.activeSnapshot.cancelled = true;
@@ -1688,7 +2208,7 @@ export class VoiceSessionLoop {
           const answer = await this.port.beforeSendClip(scope, {
             askUser: false,
           });
-          if (typeof answer === 'string') return answer;
+          if (typeof answer === 'string') return 'cancelled';
           return snapshotProviderAllowed(answer.providerId)
             ? {
                 providerId: answer.providerId,
@@ -1700,25 +2220,6 @@ export class VoiceSessionLoop {
       );
       if (outcome.kind === 'not-sent') {
         this.clipOverGroup.delete(clip);
-        if (outcome.reason === 'declined') {
-          if (
-            this.utteranceOpen &&
-            this.exits === snap.exits &&
-            this.captureEpoch === snap.captureEpoch
-          ) {
-            this.utteranceSnapshotDeclined = true;
-          }
-          const stillValidOnDecline = snap.adopted
-            ? !snap.cancelled &&
-              this.draft.snapshot().generation === snap.generation &&
-              this.retainedClips.get(slotKey(snap.adopted.slot)) ===
-                snap.adopted.clip
-            : scope.valid();
-          if (stillValidOnDecline) {
-            snap.status = 'declined';
-            return { ok: false, consent: 'declined' };
-          }
-        }
         snap.status = 'failed';
         if (this.activeSnapshot === snap) this.activeSnapshot = null;
         return { ok: false, consent: 'cancelled' };
@@ -1929,14 +2430,27 @@ export class VoiceSessionLoop {
       this.onsetDeferredSince = null;
       this.lastClipOpenClause = false;
       if (result.text) {
+        if (
+          this.draftRestoredAt !== null &&
+          this.utteranceSpeechStart >= this.draftRestoredAt
+        )
+          this.draftRestoredAt = null;
         const slot = this.draft.reserveClip();
         this.slotRawText.set(slotKey(slot), result.rawTranscript);
         this.draft.settleClip(slot, { state: 'text', text: result.text });
         this.showCaption('user', result.text);
         this.publishDraft();
+      } else if (
+        this.utteranceHadVadStart &&
+        this.port.state.micMode() === 'hands-free'
+      ) {
+        this.notifyDroppedClip(
+          result.droppedReason ?? 'noise',
+          result.controlWord,
+        );
       }
       this.utteranceOpen = false;
-      this.utteranceSnapshotDeclined = false;
+      this.utteranceHadVadStart = false;
       this.utteranceOverGroup = undefined;
       this.captureEndedAt = this.now();
       this.capture?.discardUtterance();
@@ -2022,6 +2536,7 @@ export class VoiceSessionLoop {
     clip: PcmClip,
     fromRetry = false,
   ): Promise<void> {
+    const speechStart = this.clipOverGroup.get(clip)?.speechStart ?? this.now();
     const nonRetrySettledBefore = this.nonRetrySettledSeq;
     let transcript: string | null = null;
     let remediation: string | undefined;
@@ -2037,40 +2552,14 @@ export class VoiceSessionLoop {
       if (slot.generation !== this.draft.snapshot().generation) return;
       if (snapOutcome.ok) {
         adoptedProcessed = snapOutcome.processed;
-      } else if (snapOutcome.consent === 'declined') {
-        consent = 'declined';
-        if (
-          this.active &&
-          this.exits === exits &&
-          this.retainedClips.get(slotKey(slot)) === clip &&
-          this.port.isStillOwner()
-        ) {
-          this.closeRefusedMic();
-        }
       } else if (snapOutcome.consent === 'cancelled') {
         adoptedCancelled = true;
       } else if (!this.active) {
         remediation = snapOutcome.remediation;
       }
     }
-    // The snapshot of this clip was declined before VAD end: it is not asked
-    // about again, and nothing is sent. A retry asks again.
-    if (this.declinedClips.delete(clip) && adoptedProcessed === null) {
-      if (consent !== 'declined') {
-        consent = 'declined';
-        if (
-          this.active &&
-          this.exits === exits &&
-          this.retainedClips.get(slotKey(slot)) === clip &&
-          this.port.isStillOwner()
-        ) {
-          this.closeRefusedMic();
-        }
-      }
-    }
     if (
       adoptedProcessed === null &&
-      consent !== 'declined' &&
       (adopted === undefined || adoptedCancelled || this.active)
     ) {
       const scope: SpeechScope = {
@@ -2150,21 +2639,44 @@ export class VoiceSessionLoop {
     this.clipOverGroup.delete(clip);
     const processed =
       adoptedProcessed ?? this.processTranscript(transcript as string, over);
-    const { text, rawTranscript, openClause, done } = processed;
+    const {
+      text,
+      rawTranscript,
+      openClause,
+      done,
+      droppedReason,
+      controlWord,
+    } = processed;
     this.retainedClips.delete(slotKey(slot));
+    const vadStarted = this.vadStartedClips.delete(clip);
+    const fresh =
+      this.draftRestoredAt === null || speechStart >= this.draftRestoredAt;
     if (text) {
       this.lastClipOpenClause = openClause;
       this.slotRawText.set(slotKey(slot), rawTranscript);
-      this.draft.settleClip(slot, { state: 'text', text });
+      if (this.draft.settleClip(slot, { state: 'text', text }) && fresh)
+        this.draftRestoredAt = null;
       if (this.exits === exits) this.showCaption('user', text);
       if (!fromRetry) this.nonRetrySettledSeq++;
     } else {
       this.slotRawText.delete(slotKey(slot));
-      this.draft.removeClip(slot);
+      const removed = this.draft.removeClip(slot);
+      if (
+        removed &&
+        !done &&
+        vadStarted &&
+        this.active &&
+        this.exits === exits &&
+        // A control word cut the audio, so every mode says why nothing was sent.
+        (this.port.state.micMode() === 'hands-free' ||
+          droppedReason === 'control')
+      ) {
+        this.notifyDroppedClip(droppedReason ?? 'noise', controlWord);
+      }
     }
     this.publishDraft();
     this.updateCaptureHold();
-    if (done && this.exits === exits) {
+    if (done && this.exits === exits && fresh) {
       void this.finishDraft();
       return;
     }
@@ -2208,15 +2720,53 @@ export class VoiceSessionLoop {
     }
   }
 
+  private notifyDroppedClip(reason: DroppedReason, controlWord = ''): void {
+    const current = this.port.state.toast();
+    if (current && (current.tone === 'error' || current.action !== undefined))
+      return;
+    const message =
+      reason === 'short'
+        ? 'Clip was too short and was ignored.'
+        : reason === 'echo'
+          ? 'Ignored audio matching playback.'
+          : reason === 'control'
+            ? `Stopped. Say it again to send "${controlWord}".`
+            : reason === 'acknowledgement'
+              ? 'Ignored a short acknowledgement over playback.'
+              : 'No speech heard; clip was ignored.';
+    this.port.state.setToast({ message, tone: 'info' });
+    if (reason === 'control') this.controlNotice = this.port.state.toast();
+  }
+
   private processTranscript(
     rawTranscript: string,
     over: OverGroupInfo | undefined,
   ): ProcessedTranscript {
-    let text = filterTranscriptNoise(rawTranscript.trim());
+    const trimmed = rawTranscript.trim();
+    const handsFree = this.port.state.micMode() === 'hands-free';
+    const shortClip =
+      handsFree &&
+      over?.voicedMs !== undefined &&
+      over.voicedMs < SHORT_CLIP_HALLUCINATION_MAX_MS;
+    let text = filterTranscriptNoise(trimmed, {
+      shortClip,
+      overPlayback: handsFree && over?.overPlayback === true,
+    });
+    if (!text) {
+      return {
+        rawTranscript: trimmed,
+        text: '',
+        openClause: false,
+        done: false,
+        droppedReason: 'noise',
+      };
+    }
     // The cleanup removes a trailing comma or joiner dash, so read the tail before it.
-    const openClause = text !== '' && endsInOpenClause(rawTranscript);
+    const openClause = endsInOpenClause(rawTranscript);
     const overGroup = over?.group;
-    if (text && over !== undefined && overGroup !== undefined) {
+    let droppedReason: DroppedReason | undefined;
+    let controlWord: string | undefined;
+    if (over !== undefined && overGroup !== undefined) {
       // The user spoke over the agent. The agent's own voice heard again is dropped;
       // real words cancel that speech for good, instead of resuming the same sentence.
       // A reply that began while the clip was transcribed is not the one spoken over.
@@ -2230,28 +2780,99 @@ export class VoiceSessionLoop {
       // lower bound below, where the pad covers a sentence's own acoustic
       // tail still audible briefly after its "ended" event fires
       // (CodeRabbit #1961 finding 1 follow-up #2, #4).
-      const spokenOver = this.recentSpoken
-        .filter(
-          (entry) =>
-            entry.startedAt <= over.clipEnd &&
-            (entry.seq >= over.spokenFrom ||
-              (overGroup !== null && sameGroup(entry.group, overGroup)) ||
-              entry.endedAt === undefined ||
-              entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS),
-        )
-        .map((entry) => entry.text);
-      if (isEchoOfSpeech(text, spokenOver)) text = '';
-      else if (
+      const inWindow = this.recentSpoken.filter(
+        (entry) =>
+          entry.startedAt <= over.clipEnd &&
+          (entry.seq >= over.spokenFrom ||
+            (overGroup !== null && sameGroup(entry.group, overGroup)) ||
+            entry.endedAt === undefined ||
+            entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS),
+      );
+      const spokenOver = inWindow.map((entry) => entry.text);
+      // One or two words match by chance far more easily, and a quick answer often repeats
+      // the last words. So an ended sentence counts only while its sound still hangs in the
+      // room, and a question that was heard to its end never counts.
+      const audible = inWindow.filter(
+        (entry) =>
+          entry.endedAt === undefined ||
+          (entry.endedAt >= over.speechStart - SHORT_ECHO_TAIL_MS &&
+            !(entry.playedToEnd && isQuestion(entry.text))),
+      );
+      const activeSpokenOver = audible.map((entry) => entry.text);
+      // The agent is silent, but the last words of its last sentence can still arrive.
+      const lastSpoken = audible.at(-1);
+      const echoTail =
+        handsFree &&
+        overGroup === null &&
+        lastSpoken?.playedToEnd === true &&
+        isEchoTail(text, lastSpoken.text);
+      const echo =
+        isEchoOfSpeech(text, spokenOver) ||
+        echoTail ||
+        (overGroup !== null &&
+          isEchoOfSpeech(text, activeSpokenOver, { overPlayback: true }));
+      // "Stop" over the agent always cuts it. When the agent said the same word it may be
+      // an echo, so it is not sent and the notice asks the user to repeat it.
+      const control = over.overPending && isControlWord(text);
+      const acknowledgement =
+        handsFree &&
+        over.overPlayback &&
+        isAcknowledgement(text) &&
+        !this.answersQuestion(over);
+      if (acknowledgement) {
+        droppedReason = 'acknowledgement';
+        text = '';
+      } else if (echo) {
+        if (control)
+          controlWord = text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
+        droppedReason = control ? 'control' : 'echo';
+        text = '';
+      }
+      // It also cuts a newer reply that is still being synthesized and was not heard yet.
+      if (control && this.playback.hasPending) {
+        this.cancelReplyEpoch(this.replyEpoch(), over.newestTurn);
+        this.updateOutputState();
+      }
+      if (
+        !acknowledgement &&
+        (!echo || control) &&
         overGroup !== null &&
-        this.playback.hasPending &&
         sameGroup(overGroup, this.lastSpokenGroup)
-      )
-        this.cancelSpeechGroup(overGroup);
+      ) {
+        if (this.playback.hasPending)
+          this.cancelSpeechGroup(overGroup, over.newestTurn);
+        else
+          this.cutStreamBlocks(
+            (entry) =>
+              !entry.closed &&
+              isReplyKey(overGroup.key) &&
+              (entry.group.turn ?? 0) <= over.newestTurn &&
+              entry.epoch === this.replyEpochOf(overGroup),
+          );
+      }
     }
     let done = false;
-    if (this.port.state.micMode() === 'tap')
+    if (text && this.port.state.micMode() === 'tap')
       ({ text, done } = splitNarrationEndPhrase(text));
-    return { rawTranscript: rawTranscript.trim(), text, openClause, done };
+    return {
+      rawTranscript: rawTranscript.trim(),
+      text,
+      openClause,
+      done,
+      droppedReason,
+      controlWord,
+    };
+  }
+
+  /** True when a question was playing at the onset of the clip, or ended just before it. */
+  private answersQuestion(over: OverGroupInfo): boolean {
+    return this.recentSpoken.some(
+      (entry) =>
+        entry.startedAt <= over.clipEnd &&
+        (entry.endedAt === undefined ||
+          entry.endedAt >= over.speechStart - ANSWER_WINDOW_MS) &&
+        isQuestion(entry.text),
+    );
   }
 
   /** The user refused to send speech: what the microphone still hears has nowhere to go. */
@@ -2290,8 +2911,6 @@ export class VoiceSessionLoop {
     const ending = this.utteranceOpen;
     if (!capture || (!ending && !this.clipPending)) return;
     this.utteranceOpen = false;
-    if (ending) this.carrySnapshotDecline();
-    else this.utteranceSnapshotDeclined = false;
     if (ending) {
       this.captureEndedAt = this.now();
       this.utteranceClipEnd = this.captureEndedAt;
@@ -2337,6 +2956,8 @@ export class VoiceSessionLoop {
    */
   private startFinish(auto: boolean): Promise<SubmitDraftResult | null> {
     if (this.completion) return this.completion;
+    if (auto && this.draftRestoredAt !== null) return Promise.resolve(null);
+    this.draftRestoredAt = null;
     this.clearSnapshotTimer();
     this.clearAutoFinish();
     this.holdStartedAt = null;
@@ -2409,7 +3030,8 @@ export class VoiceSessionLoop {
     if (retired()) return null;
     const text = snapshot.text.trim();
     if (!text) {
-      if (!auto)
+      const toast = this.port.state.toast();
+      if (!auto && (toast === null || toast !== this.controlNotice))
         this.port.state.setToast({
           message: 'Nothing to send yet.',
           tone: 'info',
@@ -2487,8 +3109,13 @@ export class VoiceSessionLoop {
     }
   }
 
-  public editDraft(text: string): void {
+  public editDraft(
+    text: string,
+    options?: { readonly restored: boolean },
+  ): void {
     if (this.port.state.micState() === 'sending') return;
+    this.draftRestoredAt = options?.restored ? this.now() : null;
+    if (options?.restored) this.clearAutoFinish();
     this.draft.edit(text);
     this.slotRawText.clear();
     this.port.state.setSendError(null);
@@ -2497,11 +3124,12 @@ export class VoiceSessionLoop {
 
   /** Discards the draft now; the mic device and lock are released synchronously (tap, PTT). */
   public cancelDraft(): void {
+    this.draftRestoredAt = null;
     const snapshot = this.draft.snapshot();
     if (this.utteranceOpen && this.capture) {
       this.capture.discardUtterance();
       this.utteranceOpen = false;
-      this.utteranceSnapshotDeclined = false;
+      this.utteranceHadVadStart = false;
       this.vad.reset();
     }
     this.pttPressedAt = null;
@@ -2581,6 +3209,7 @@ export class VoiceSessionLoop {
       this.pttPressedAt !== null
     )
       return false;
+    this.controlNotice = null;
     const pressId = ++this.nextPttPressId;
     this.pttPressId = pressId;
     this.pttPressedAt = this.now();
@@ -2639,6 +3268,7 @@ export class VoiceSessionLoop {
     this.slotRawText.clear();
     this.publishDraft();
     this.port.state.setMicMode(mode);
+    this.syncVadForMode();
     this.settleMic('idle');
     return true;
   }
@@ -2675,6 +3305,7 @@ export class VoiceSessionLoop {
     // `resetTurnState()`.
     this.replies.clear();
     if (!keepDraft) {
+      this.draftRestoredAt = null;
       this.draft.reset();
       this.retainedClips.clear();
       this.slotRawText.clear();
@@ -2691,6 +3322,7 @@ export class VoiceSessionLoop {
     if (this.port.state.toast()?.action === 'retry-speech')
       this.port.state.setToast(null);
     this.playback.clear();
+    this.failedSentenceIds.clear();
     if (this.outputMuted) this.toggleOutputMute();
     this.cutCaption();
     const released = this.releaseDevice();
@@ -2704,8 +3336,13 @@ export class VoiceSessionLoop {
     this.currentReplyOrigin = null;
     this.currentReplyEpoch = null;
     this.currentReplyAttempt = null;
+    this.currentClientMessageId = null;
+    this.currentWasQueued = false;
+    this.currentPendingBump = false;
+    this.reservedReplyEpoch = this.replyEpoch();
     this.pendingSendOrigin = null;
     this.queuedTurns.length = 0;
+    this.streamBlocks.clear();
     this.sentenceOrigins.clear();
   }
 }

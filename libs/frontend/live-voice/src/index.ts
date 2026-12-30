@@ -15,7 +15,7 @@ export * from './lib/engine/voice-surface.port';
 export * from './lib/model/narration-draft';
 export * from './lib/state/dock-alert';
 export * from './lib/state/dock-keys';
-export * from './lib/state/live-opening';
+export * from './lib/state/live-speech';
 export * from './lib/state/orb-state';
 export * from './lib/state/reply-source';
 export * from './lib/state/voice-privacy';

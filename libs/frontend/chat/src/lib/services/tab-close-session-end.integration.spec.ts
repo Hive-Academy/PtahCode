@@ -36,7 +36,9 @@ import {
 } from '@ptah-extension/chat-streaming';
 import { SessionId, type SessionTurnState } from '@ptah-extension/shared';
 import { ClosedTabSessionEnderService } from './closed-tab-session-ender.service';
+import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
 import { MessageSenderService } from './message-sender.service';
+import { StreamViewportController } from './stream-viewport-controller.service';
 import { MessageValidationService } from './message-validation.service';
 
 const WS_A = '/ws/a';
@@ -153,6 +155,10 @@ describe('closing a tab ends its session (real tab manager + sender + ender)', (
           useValue: { selectedAgentId: jest.fn(() => null) },
         },
         {
+          provide: StreamViewportController,
+          useValue: { tierFor: () => 'focused' },
+        },
+        {
           provide: AuthStateService,
           useValue: { flagAuthRequired: jest.fn() },
         },
@@ -160,6 +166,7 @@ describe('closing a tab ends its session (real tab manager + sender + ender)', (
     });
     tabManager = TestBed.inject(TabManagerService);
     sender = TestBed.inject(MessageSenderService);
+    TestBed.inject(FollowUpQueueService);
     TestBed.inject(ClosedTabSessionEnderService);
     TestBed.tick();
     tabManager.switchWorkspace(WS_A);
@@ -182,7 +189,7 @@ describe('closing a tab ends its session (real tab manager + sender + ender)', (
   // Stale-abort regression (commit 573f0fa54 tab-id fallback)
   // ---------------------------------------------------------------------
   describe('a newer send replacing a live controller does not abort the new turn', () => {
-    it('turn 1: a second send on the same tab (no session id yet) sends no chat:abort', async () => {
+    it('turn 1: a second send on the same tab (no session id yet) is held and leaves turn 1 live without chat:abort', async () => {
       const tabId = tabManager.createTab('t1');
       void sender.send('first', { tabId });
       await settle();
@@ -193,18 +200,21 @@ describe('closing a tab ends its session (real tab manager + sender + ender)', (
       void sender.send('second', { tabId });
       await settle();
 
-      // The first controller really was replaced...
-      expect(first?.aborted).toBe(true);
-      expect(tabManager.getAbortSignal(tabId)).not.toBe(first);
-      // ...but no chat:abort went out for it.
+      // The second send was held instead of starting a second conversation,
+      // so the first controller remains live and no chat:abort went out.
+      expect(
+        rpcCall.mock.calls.filter((c) => c[0] === 'chat:start'),
+      ).toHaveLength(1);
+      expect(first?.aborted).toBe(false);
+      expect(tabManager.getAbortSignal(tabId)).toBe(first);
       expect(aborts()).toHaveLength(0);
-      // The replacement is live: closing the tab now ends that turn once.
+      // Closing the tab now ends turn 1 once.
       await tabManager.closeTab(tabId);
       TestBed.tick();
       expect(abortIds()).toEqual([tabId]);
     });
 
-    it('later turn: a second send on a tab with a session id sends no chat:abort', async () => {
+    it('later turn: a second non-slash send on a running tab queues without replacing the live controller or sending chat:abort', async () => {
       const sess = SessionId.create();
       const tabId = tabManager.createTab('t2');
       tabManager.attachSession(tabId, sess);
@@ -213,7 +223,26 @@ describe('closing a tab ends its session (real tab manager + sender + ender)', (
       const first = tabManager.getAbortSignal(tabId);
       expect(first).toBeDefined();
 
-      void sender.send('second', { tabId });
+      const second = await sender.send('second', { tabId });
+      await settle();
+
+      expect(second.success).toBe(true);
+      expect(second.queued?.tabId).toBe(tabId);
+      expect(first?.aborted).toBe(false);
+      expect(tabManager.getAbortSignal(tabId)).toBe(first);
+      expect(aborts()).toHaveLength(0);
+    });
+
+    it('later turn: a slash command replacing a live controller sends no chat:abort', async () => {
+      const sess = SessionId.create();
+      const tabId = tabManager.createTab('t2-slash');
+      tabManager.attachSession(tabId, sess);
+      void sender.send('first', { tabId });
+      await settle();
+      const first = tabManager.getAbortSignal(tabId);
+      expect(first).toBeDefined();
+
+      void sender.send('/compact', { tabId });
       await settle();
 
       expect(first?.aborted).toBe(true);

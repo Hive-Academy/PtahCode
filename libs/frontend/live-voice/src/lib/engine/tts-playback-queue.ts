@@ -18,6 +18,10 @@ export interface SpeechGroup {
   readonly key: string;
   readonly epoch: number;
   readonly attempt: number;
+  /** Set on a retry, whose own `epoch` only counts retries: the 'reply' epoch it speaks for. */
+  readonly replyEpoch?: number;
+  /** The turn token a reply or streamed block belongs to; unset on other speech and retries. */
+  readonly turn?: number;
 }
 
 export interface SpeechSentence {
@@ -223,6 +227,15 @@ export class TtsPlaybackQueue {
     }
     for (const entry of dropped)
       this.onState({ state: 'discarded', sentence: entry.sentence });
+  }
+
+  /**
+   * Drops every sentence, playing or queued, whose group matches. Like
+   * `discardQueued` it raises no threshold, so it reaches only what is in the
+   * queue now and never a group of the same key that is not queued yet.
+   */
+  public discardGroups(matches: (group: SpeechGroup) => boolean): void {
+    this.discard((entry) => matches(entry.sentence.group));
   }
 
   /** Drops the rest of the current group. The user's pause ends with it. */
