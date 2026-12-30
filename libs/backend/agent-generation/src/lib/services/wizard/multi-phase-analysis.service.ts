@@ -136,7 +136,8 @@ export type MultiPhaseAnalysisLaunchOptions = MultiPhaseAnalysisOptions & {
   readonly setupLaunch?: SetupLaunch;
 };
 
-type PhaseLaunch = Extract<SetupLaunch, { kind: 'native' }>
+type PhaseLaunch =
+  | Extract<SetupLaunch, { kind: 'native' }>
   | { readonly kind: 'sdk'; readonly snapshot: ResolvedSetupSnapshot };
 
 type PhaseCompletion =
@@ -185,25 +186,29 @@ function unwrapOuterMarkdownFence(text: string): string {
 }
 
 export function canonicalizePhaseHeading(heading: string): string {
-  return heading.normalize('NFKC').trim()
-    .replace(/[ \t]*[:.]$/, '')
-    .replace(/^(`+)([^`]+)\1$/, '$2')
-    .replace(/^(\*\*|__|\*|_)(?![*_])(.+?)(?<![*_])\1$/, '$2')
-    .replace(/^(`+)([^`]+)\1$/, '$2')
-    .trim()
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/[\u2013\u2014\u2212]/g, '-')
-    .replace(/^\d+(?:[.)]|[ \t]+-)\s+(?=\p{L})/u, '')
-    .replace(/\s*([<+])\s*/g, '$1')
-    .replace(/(\d)\s*-\s*(?=\d)/g, '$1-')
-    // A trailing qualifier such as "(1-4 hours each)" is often reworded or left out.
-    .replace(/\s*\([^()]*\)[ \t]*[:.]?$/, '')
-    .replace(/\s+/g, ' ')
-    .replace(/[:.]$/, '')
-    .trim()
-    .toLowerCase();
+  return (
+    heading
+      .normalize('NFKC')
+      .trim()
+      .replace(/[ \t]*[:.]$/, '')
+      .replace(/^(`+)([^`]+)\1$/, '$2')
+      .replace(/^(\*\*|__|\*|_)(?![*_])(.+?)(?<![*_])\1$/, '$2')
+      .replace(/^(`+)([^`]+)\1$/, '$2')
+      .trim()
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&')
+      .replace(/[\u2013\u2014\u2212]/g, '-')
+      .replace(/^\d+(?:[.)]|[ \t]+-)\s+(?=\p{L})/u, '')
+      .replace(/\s*([<+])\s*/g, '$1')
+      .replace(/(\d)\s*-\s*(?=\d)/g, '$1-')
+      // A trailing qualifier such as "(1-4 hours each)" is often reworded or left out.
+      .replace(/\s*\([^()]*\)[ \t]*[:.]?$/, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[:.]$/, '')
+      .trim()
+      .toLowerCase()
+  );
 }
 
 type PhaseTextValidationFailure = {
@@ -216,7 +221,8 @@ function validatePhaseText(
   text: string,
   requiredSections: readonly string[],
 ): { ok: true } | PhaseTextValidationFailure {
-  if (Buffer.byteLength(text, 'utf8') > MAX_NATIVE_PHASE_BYTES) return { ok: false, check: 'too-large' };
+  if (Buffer.byteLength(text, 'utf8') > MAX_NATIVE_PHASE_BYTES)
+    return { ok: false, check: 'too-large' };
   const document = unwrapOuterMarkdownFence(text);
   const trimmed = document.trim();
   if (!trimmed) return { ok: false, check: 'empty' };
@@ -228,17 +234,23 @@ function validatePhaseText(
     const marker = FENCE_MARKER.exec(line);
     if (marker) {
       if (!fence) fence = marker[1];
-      else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+      else if (marker[1].startsWith(fence) && !marker[2].trim())
+        fence = undefined;
       continue;
     }
     if (fence) continue;
     const heading = /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
-    if (heading) headings.add(canonicalizePhaseHeading(heading[1].replace(/[ \t]+#+[ \t]*$/, '')));
+    if (heading)
+      headings.add(
+        canonicalizePhaseHeading(heading[1].replace(/[ \t]+#+[ \t]*$/, '')),
+      );
   }
   const missing = requiredSections.flatMap((section, index) =>
     headings.has(canonicalizePhaseHeading(section)) ? [] : [index + 1],
   );
-  return missing.length ? { ok: false, check: 'missing-sections', missing } : { ok: true };
+  return missing.length
+    ? { ok: false, check: 'missing-sections', missing }
+    : { ok: true };
 }
 
 function isMissingFile(error: unknown): boolean {
@@ -252,11 +264,13 @@ function formatNativePhaseFailure(
   validationFailure?: PhaseTextValidationFailure,
 ): string {
   const failure = error instanceof BackgroundRunError ? error : undefined;
-  const cause = error instanceof SetupPhaseOutputConflictError
-    ? error.cause
-    : (failure?.cause ?? 'unreachable');
+  const cause =
+    error instanceof SetupPhaseOutputConflictError
+      ? error.cause
+      : (failure?.cause ?? 'unreachable');
   const id = failure?.jobId ?? jobId;
-  const validation = failure?.cause === 'bad-output' ? validationFailure : undefined;
+  const validation =
+    failure?.cause === 'bad-output' ? validationFailure : undefined;
   return [
     'setup_phase_failed',
     'reason=' + cause,
@@ -264,7 +278,9 @@ function formatNativePhaseFailure(
     ...(id ? ['jobId=' + id] : []),
     ...(failure?.stage ? ['stage=' + failure.stage] : []),
     ...(failure?.code ? ['code=' + failure.code] : []),
-    ...(failure?.retryAfterMs !== undefined ? ['retryAfterMs=' + failure.retryAfterMs] : []),
+    ...(failure?.retryAfterMs !== undefined
+      ? ['retryAfterMs=' + failure.retryAfterMs]
+      : []),
     ...(validation ? ['check=' + validation.check] : []),
     ...(validation?.missing ? ['missing=' + validation.missing.join(',')] : []),
   ].join(' ');
@@ -551,9 +567,7 @@ export class MultiPhaseAnalysisService {
     });
   }
 
-  private findJoinableRun(
-    normalizedWorkspacePath: string,
-  ):
+  private findJoinableRun(normalizedWorkspacePath: string):
     | (ActiveRunRecord & {
         promise: Promise<Result<MultiPhaseManifest, Error>>;
       })
@@ -599,8 +613,16 @@ export class MultiPhaseAnalysisService {
       if (launch.kind === 'native') {
         nativeRoot = await this.fs.realpath(workspacePath);
         for (const variant of ['primary', 'legacy-fallback'] as const) {
-          const { slugDir } = this.storageService.getRunDir(workspacePath, folderName, variant);
-          await this.validateNativeCheckpointPath(workspacePath, nativeRoot, slugDir);
+          const { slugDir } = this.storageService.getRunDir(
+            workspacePath,
+            folderName,
+            variant,
+          );
+          await this.validateNativeCheckpointPath(
+            workspacePath,
+            nativeRoot,
+            slugDir,
+          );
         }
       }
       // A native job runs in automatic mode and can replace the checkpoint folder with a
@@ -615,7 +637,12 @@ export class MultiPhaseAnalysisService {
         analysisPair,
         resume,
         launch.kind === 'native'
-          ? (directory) => this.validateNativeCheckpointPath(workspacePath, checkedRoot, directory)
+          ? (directory) =>
+              this.validateNativeCheckpointPath(
+                workspacePath,
+                checkedRoot,
+                directory,
+              )
           : undefined,
       );
       const { slugDir, manifest } = checkpoint;
@@ -649,11 +676,14 @@ export class MultiPhaseAnalysisService {
         );
         let priorPhaseSha256: string | null = null;
         if (i > 0) {
-          priorPhaseSha256 = await hashFileOrNull(
-            this.fs,
-            join(slugDir, PHASE_CONFIGS[i - 1].file),
-            manifest.workspaceFingerprint.algorithm === 'sha256-v2',
-          );
+          const priorFile = PHASE_CONFIGS[i - 1].file;
+          if (await this.storageService.phaseFileExists(slugDir, priorFile)) {
+            priorPhaseSha256 = await hashFileOrNull(
+              this.fs,
+              join(slugDir, priorFile),
+              manifest.workspaceFingerprint.algorithm === 'sha256-v2',
+            );
+          }
         }
         const input = checkpoint.input(promptSha256, priorPhaseSha256);
 
@@ -669,6 +699,10 @@ export class MultiPhaseAnalysisService {
           break;
         }
 
+        await this.storageService.removeLinkedPhaseFile(
+          slugDir,
+          phaseConfig.file,
+        );
         await checkpoint.markRunning(phaseId, input);
         this.broadcastPhaseProgress(
           phaseId as AnalysisPhase,
@@ -680,8 +714,15 @@ export class MultiPhaseAnalysisService {
 
         if (launch.kind === 'native') {
           const phaseFinished = await this.runNativePhase(
-            checkpoint, i, phaseId, phaseConfig.file, workspacePath,
-            nativeRoot, launch.target, masterAbortController.signal, prompts,
+            checkpoint,
+            i,
+            phaseId,
+            phaseConfig.file,
+            workspacePath,
+            nativeRoot,
+            launch.target,
+            masterAbortController.signal,
+            prompts,
           );
           if (!phaseFinished) {
             await checkpoint.pause(phaseId);
@@ -790,7 +831,6 @@ export class MultiPhaseAnalysisService {
             priorFileMtime,
             staleFileRemoved,
           );
-
         }
 
         const statuses = checkpoint.statuses();
@@ -822,7 +862,11 @@ export class MultiPhaseAnalysisService {
         if (manifest.lifecycle === 'completed') {
           if (launch.kind === 'native') {
             // The sharing files live in the analysis folder a native job could have replaced.
-            await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+            await this.validateNativeCheckpointPath(
+              workspacePath,
+              nativeRoot,
+              checkpoint.slugDir,
+            );
           }
           await this.storageService.ensureSharingFiles(workspacePath);
           const linked = await this.claudeMdLinker.link(workspacePath);
@@ -853,15 +897,26 @@ export class MultiPhaseAnalysisService {
 
       return Result.ok(manifest);
     } catch (error: unknown) {
-      const errorObj = launch.kind === 'native' && !(error instanceof SetupPhaseOutputConflictError) &&
+      const errorObj =
+        launch.kind === 'native' &&
+        !(error instanceof SetupPhaseOutputConflictError) &&
         !(error instanceof SetupSettlementUnconfirmedError)
-        ? new Error(formatNativePhaseFailure(error, analysisPair.provider))
-        : error instanceof Error ? error : new Error(String(error));
-      if (checkpoint && checkpoint.manifest.lifecycle === 'running' &&
-          !(error instanceof SetupSettlementUnconfirmedError)) {
+          ? new Error(formatNativePhaseFailure(error, analysisPair.provider))
+          : error instanceof Error
+            ? error
+            : new Error(String(error));
+      if (
+        checkpoint &&
+        checkpoint.manifest.lifecycle === 'running' &&
+        !(error instanceof SetupSettlementUnconfirmedError)
+      ) {
         try {
           if (launch.kind === 'native') {
-            await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+            await this.validateNativeCheckpointPath(
+              workspacePath,
+              nativeRoot,
+              checkpoint.slugDir,
+            );
           }
           await checkpoint.pause(null);
         } catch (pauseError) {
@@ -906,7 +961,11 @@ export class MultiPhaseAnalysisService {
     slugDir: string,
   ): Promise<void> {
     const relativeDir = relative(workspacePath, slugDir);
-    if (!relativeDir || isAbsolute(relativeDir) || relativeDir.split(sep)[0] === '..') {
+    if (
+      !relativeDir ||
+      isAbsolute(relativeDir) ||
+      relativeDir.split(sep)[0] === '..'
+    ) {
       throw new SetupPhaseOutputConflictError();
     }
     if (relative(nativeRoot, await this.fs.realpath(workspacePath))) {
@@ -917,12 +976,20 @@ export class MultiPhaseAnalysisService {
       directory = join(directory, part);
       const entry = await this.nativePathEntry(directory);
       if (!entry) return;
-      if (entry.type !== FileType.Directory || relative(directory, await this.fs.realpath(directory))) {
+      if (
+        entry.type !== FileType.Directory ||
+        relative(directory, await this.fs.realpath(directory))
+      ) {
         throw new SetupPhaseOutputConflictError();
       }
     }
-    const manifestEntry = await this.nativePathEntry(join(directory, 'manifest.json'));
-    if (manifestEntry && (manifestEntry.type !== FileType.File || (manifestEntry.nlink ?? 1) > 1)) {
+    const manifestEntry = await this.nativePathEntry(
+      join(directory, 'manifest.json'),
+    );
+    if (
+      manifestEntry &&
+      (manifestEntry.type !== FileType.File || (manifestEntry.nlink ?? 1) > 1)
+    ) {
       throw new SetupPhaseOutputConflictError();
     }
   }
@@ -942,7 +1009,10 @@ export class MultiPhaseAnalysisService {
     if (entry.type !== FileType.File || (entry.nlink ?? 1) > 1) {
       throw new SetupPhaseOutputConflictError();
     }
-    const { bytes, truncated } = await this.fs.readFileBoundedNoFollow(path, MAX_NATIVE_PHASE_BYTES);
+    const { bytes, truncated } = await this.fs.readFileBoundedNoFollow(
+      path,
+      MAX_NATIVE_PHASE_BYTES,
+    );
     if (truncated) throw new SetupPhaseOutputConflictError();
     return sha256Hex(bytes);
   }
@@ -971,34 +1041,43 @@ export class MultiPhaseAnalysisService {
     let normalized: Uint8Array;
 
     try {
-      await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+      await this.validateNativeCheckpointPath(
+        workspacePath,
+        nativeRoot,
+        checkpoint.slugDir,
+      );
       const before = await this.nativePhaseFileHash(destination);
       if (signal.aborted) return false;
       const maxTurns = PHASE_MAX_AGENT_TURNS[phaseId];
-      result = await this.backgroundRunner.runWithResolution({
-        role: 'setup',
-        providerId: target.providerId,
-        model: target.model,
-        scope: target.scope,
-        workspaceRoot: resolve(workspacePath),
-        cwd: resolve(workspacePath),
-        prompt: prompts.userPrompt,
-        systemPrompt: prompts.systemPrompt,
-        toolPolicy: 'default',
-        ptahMcp: 'required',
-        validateText,
-        maxCorrections: 1,
-        maxTurns,
-        maxToolEvents: maxTurns * 4,
-        timeoutMs: PER_PHASE_TIMEOUT_MS,
-        signal,
-      }, async (ownerSignal) => {
-        ownerSignal.throwIfAborted();
-        if (target.runtime === 'claude-sdk') {
-          throw new BackgroundRunError('unsupported-on-host', { providerId: target.providerId });
-        }
-        return target;
-      });
+      result = await this.backgroundRunner.runWithResolution(
+        {
+          role: 'setup',
+          providerId: target.providerId,
+          model: target.model,
+          scope: target.scope,
+          workspaceRoot: resolve(workspacePath),
+          cwd: resolve(workspacePath),
+          prompt: prompts.userPrompt,
+          systemPrompt: prompts.systemPrompt,
+          toolPolicy: 'default',
+          ptahMcp: 'required',
+          validateText,
+          maxCorrections: 1,
+          maxTurns,
+          maxToolEvents: maxTurns * 4,
+          timeoutMs: PER_PHASE_TIMEOUT_MS,
+          signal,
+        },
+        async (ownerSignal) => {
+          ownerSignal.throwIfAborted();
+          if (target.runtime === 'claude-sdk') {
+            throw new BackgroundRunError('unsupported-on-host', {
+              providerId: target.providerId,
+            });
+          }
+          return target;
+        },
+      );
       if (!validateText(result.text).ok) {
         throw new BackgroundRunError('bad-output', {
           providerId: target.providerId,
@@ -1006,12 +1085,18 @@ export class MultiPhaseAnalysisService {
           stage: 'turn',
         });
       }
-      await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
-      if (await this.nativePhaseFileHash(destination) !== before) {
+      await this.validateNativeCheckpointPath(
+        workspacePath,
+        nativeRoot,
+        checkpoint.slugDir,
+      );
+      if ((await this.nativePhaseFileHash(destination)) !== before) {
         throw new SetupPhaseOutputConflictError();
       }
       if (signal.aborted) return false;
-      normalized = normalizeEolBytes(Buffer.from(unwrapOuterMarkdownFence(result.text), 'utf8'));
+      normalized = normalizeEolBytes(
+        Buffer.from(unwrapOuterMarkdownFence(result.text), 'utf8'),
+      );
       await this.storageService.writePhaseFile(
         checkpoint.slugDir,
         filename,
@@ -1020,27 +1105,61 @@ export class MultiPhaseAnalysisService {
     } catch (error) {
       // degradation-audit: reported - a cancelled phase returns false to the caller, which
       // records the cancellation; every other failure is logged and written below.
-      const jobId = error instanceof BackgroundRunError ? error.jobId ?? result?.jobId : result?.jobId;
-      if (error instanceof BackgroundRunError && error.code === 'settlement-timeout') {
+      const jobId =
+        error instanceof BackgroundRunError
+          ? (error.jobId ?? result?.jobId)
+          : result?.jobId;
+      if (
+        error instanceof BackgroundRunError &&
+        error.code === 'settlement-timeout'
+      ) {
         // The job's processes may still be running and could replace the checkpoint folder
         // between the path check and the write, so the run ends without another write.
-        const failure = formatNativePhaseFailure(error, target.providerId, jobId, validationFailure);
-        this.logger.warn(`${SERVICE_TAG} Phase ${phaseId} failed: ${failure}; checkpoint left unchanged`);
+        const failure = formatNativePhaseFailure(
+          error,
+          target.providerId,
+          jobId,
+          validationFailure,
+        );
+        this.logger.warn(
+          `${SERVICE_TAG} Phase ${phaseId} failed: ${failure}; checkpoint left unchanged`,
+        );
         throw new SetupSettlementUnconfirmedError(failure);
       }
       // An unsafe checkpoint destination cannot safely record even a failure.
-      await this.validateNativeCheckpointPath(workspacePath, nativeRoot, checkpoint.slugDir);
+      await this.validateNativeCheckpointPath(
+        workspacePath,
+        nativeRoot,
+        checkpoint.slugDir,
+      );
       if (signal.aborted) return false;
-      const failure = formatNativePhaseFailure(error, target.providerId, jobId, validationFailure);
+      const failure = formatNativePhaseFailure(
+        error,
+        target.providerId,
+        jobId,
+        validationFailure,
+      );
       this.logger.warn(`${SERVICE_TAG} Phase ${phaseId} failed: ${failure}`);
-      await checkpoint.markFailed(phaseId, Date.now() - started, failure, jobId ?? null);
+      await checkpoint.markFailed(
+        phaseId,
+        Date.now() - started,
+        failure,
+        jobId ?? null,
+      );
       return true;
     }
 
-    await this.completeOrFailPhase(checkpoint, phaseId, filename, Date.now() - started, {
-      kind: 'background-job',
-      jobId: result.jobId,
-    }, normalized);
+    await this.completeOrFailPhase(
+      checkpoint,
+      phaseId,
+      filename,
+      Date.now() - started,
+      {
+        kind: 'background-job',
+        jobId: result.jobId,
+      },
+      normalized,
+    );
     return true;
   }
 
@@ -1209,7 +1328,10 @@ export class MultiPhaseAnalysisService {
     completion: PhaseCompletion,
     nativeOutput?: Uint8Array,
   ): Promise<void> {
-    const sessionId = completion.kind === 'sdk-session' ? completion.sessionId : completion.jobId;
+    const sessionId =
+      completion.kind === 'sdk-session'
+        ? completion.sessionId
+        : completion.jobId;
     if (sessionId === null) {
       await checkpoint.markFailed(
         phaseId,
@@ -1219,11 +1341,14 @@ export class MultiPhaseAnalysisService {
       return;
     }
     try {
-      const bytes = nativeOutput ?? await this.fs.readFileBytes(
-        join(checkpoint.slugDir, filename),
-      );
+      const bytes =
+        nativeOutput ??
+        (await this.fs.readFileBytes(join(checkpoint.slugDir, filename)));
       const normalized = normalizeEolBytes(bytes);
-      if (completion.kind === 'sdk-session' && !Buffer.from(bytes).equals(Buffer.from(normalized))) {
+      if (
+        completion.kind === 'sdk-session' &&
+        !Buffer.from(bytes).equals(Buffer.from(normalized))
+      ) {
         await this.storageService.writePhaseFile(
           checkpoint.slugDir,
           filename,
@@ -1242,8 +1367,14 @@ export class MultiPhaseAnalysisService {
         phaseId,
         durationMs,
         completion.kind === 'background-job'
-          ? formatNativePhaseFailure(error, checkpoint.manifest.analysisPair?.provider ?? '', sessionId)
-          : error instanceof Error ? error.message : String(error),
+          ? formatNativePhaseFailure(
+              error,
+              checkpoint.manifest.analysisPair?.provider ?? '',
+              sessionId,
+            )
+          : error instanceof Error
+            ? error.message
+            : String(error),
         sessionId,
       );
     }

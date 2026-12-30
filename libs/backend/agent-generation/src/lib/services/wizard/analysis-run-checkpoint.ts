@@ -94,7 +94,8 @@ export class AnalysisRunCheckpoint {
         capturedAt: new Date().toISOString(),
       };
     }
-    const { slugDir } = storage.getRunDir(workspacePath, projectDescription);
+    const primary = storage.getRunDir(workspacePath, projectDescription);
+    const { slugDir } = primary;
     const existing = await storage.readManifest(slugDir);
     let variant: 'primary' | 'legacy-fallback' = 'primary';
     if (existing?.kind === 'legacy-v3') {
@@ -113,11 +114,11 @@ export class AnalysisRunCheckpoint {
         variant = 'legacy-fallback';
       }
     }
-    const fallbackDir = storage.getRunDir(
+    const { slugDir: fallbackDir, slug: fallbackSlug } = storage.getRunDir(
       workspacePath,
       projectDescription,
       'legacy-fallback',
-    ).slugDir;
+    );
     const fallback = resume ? await storage.readManifest(fallbackDir) : null;
     const primaryResumable =
       existing?.kind === 'current' &&
@@ -135,6 +136,8 @@ export class AnalysisRunCheckpoint {
     ) {
       variant = resumeDir === slugDir ? 'primary' : 'legacy-fallback';
       const manifest = resumable.manifest;
+      // The folder names the run; the stored slug is not used to find files.
+      manifest.slug = resumeDir === slugDir ? primary.slug : fallbackSlug;
       for (const phase of Object.values(manifest.phases)) {
         if (phase.status === 'running') phase.status = 'pending';
       }
@@ -154,6 +157,13 @@ export class AnalysisRunCheckpoint {
 
     if (variant === 'primary' && !primaryResumable && fallbackResumable) {
       variant = 'legacy-fallback';
+    }
+
+    // Creating the folder deletes the run in it. A run that cannot be inspected
+    // may still be resumable, so a resume request must not replace it.
+    const target = variant === 'primary' ? slugDir : fallbackDir;
+    if (resume && (await storage.inspectManifest(target)) === 'unreadable') {
+      throw new Error('The saved analysis could not be read; it was kept.');
     }
 
     const created = await storage.createSlugDir(
@@ -216,14 +226,15 @@ export class AnalysisRunCheckpoint {
     const phase = this.manifest.phases[id];
     if (phase.status !== 'completed') return false;
     const config = PHASE_CONFIGS.find((candidate) => candidate.id === id);
-    const outputSha256 =
-      phase.file === config?.file
-        ? await hashFileOrNull(this.fs, join(this.slugDir, phase.file))
-        : null;
-    const normalizedOutputSha256 =
-      phase.file === config?.file
-        ? await hashFileOrNull(this.fs, join(this.slugDir, phase.file), true)
-        : null;
+    const outputExists =
+      phase.file === config?.file &&
+      (await this.storage.phaseFileExists(this.slugDir, phase.file));
+    const outputSha256 = outputExists
+      ? await hashFileOrNull(this.fs, join(this.slugDir, phase.file))
+      : null;
+    const normalizedOutputSha256 = outputExists
+      ? await hashFileOrNull(this.fs, join(this.slugDir, phase.file), true)
+      : null;
     if (
       phase.input?.workspaceSha256 === input.workspaceSha256 &&
       phase.input.promptSha256 === input.promptSha256 &&
