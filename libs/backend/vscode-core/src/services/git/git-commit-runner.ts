@@ -3,7 +3,8 @@ import { stat } from 'fs/promises';
 import * as path from 'path';
 import {
   GIT_HOOK_TIMEOUT_MS,
-  GIT_OUTPUT_TRUNCATED_PREFIX,
+  HOOK_OUTPUT_TAIL_BYTES,
+  HOOK_OUTPUT_TRUNCATED_NOTE,
   type GitCommitResult,
   type GitOperationOutputStream,
 } from '@ptah-extension/shared';
@@ -16,12 +17,6 @@ import type {
 
 /** Hooks that run inside `git commit` and can reject it. */
 const COMMIT_HOOKS = ['pre-commit', 'prepare-commit-msg', 'commit-msg'];
-
-/** The newest commit output kept for `hookOutput`. */
-export const HOOK_OUTPUT_TAIL_BYTES = 256 * 1024;
-
-/** First line of a `hookOutput` whose start was dropped. */
-const HOOK_OUTPUT_TRUNCATED_NOTE = `${GIT_OUTPUT_TRUNCATED_PREFIX} the last ${HOOK_OUTPUT_TAIL_BYTES / 1024} KiB follows.]\n`;
 
 /** Observer for a commit's live stdout / stderr, chunk by chunk. */
 export type GitOutputListener = (

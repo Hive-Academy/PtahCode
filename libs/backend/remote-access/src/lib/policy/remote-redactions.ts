@@ -1,6 +1,6 @@
 import {
   CustomProviderEntrySchema,
-  GIT_OUTPUT_TRUNCATED_PREFIX,
+  HOOK_OUTPUT_TRUNCATED_NOTE,
   redactSecrets,
   type AgentGetQueuedMessageBodyResult,
   type AuthGetApiKeyStatusResult,
@@ -324,15 +324,21 @@ export function redactGitText(text: string): string {
   return redactSecrets(text).replaceAll('[REDACTED]@', '');
 }
 
+/** Longer than any credential with the name in front of it. */
+const CUT_OUTPUT_MARGIN = 4096;
+
 /**
- * The host keeps only the end of a long hook output, below a note line. The
- * first kept line can start inside a credential, without the name that the
- * mask needs, so it is dropped.
+ * The host keeps only the end of a long hook output, below a note line. That
+ * end can start inside a credential, or between its name and its value, where
+ * the mask cannot see it. So a device gets the text after a margin.
  */
-function withoutCutLine(text: string): string {
-  if (!text.startsWith(GIT_OUTPUT_TRUNCATED_PREFIX)) return text;
-  const [note, , ...kept] = text.split('\n');
-  return [note, ...kept].join('\n');
+function withoutCutStart(text: string): string {
+  if (!text.startsWith(HOOK_OUTPUT_TRUNCATED_NOTE)) return text;
+  const line = text.indexOf(
+    '\n',
+    HOOK_OUTPUT_TRUNCATED_NOTE.length + CUT_OUTPUT_MARGIN,
+  );
+  return HOOK_OUTPUT_TRUNCATED_NOTE + (line < 0 ? '' : text.slice(line + 1));
 }
 
 /**
@@ -355,7 +361,7 @@ export function redactGitWriteResult(data: unknown): unknown {
     const text = result[key];
     if (typeof text === 'string')
       result[key] = redactGitText(
-        key === 'hookOutput' ? withoutCutLine(text) : text,
+        key === 'hookOutput' ? withoutCutStart(text) : text,
       );
   }
   return result;

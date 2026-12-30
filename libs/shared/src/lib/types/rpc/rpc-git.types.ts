@@ -417,8 +417,11 @@ export interface GitCommitParams extends GitWorkspaceScopedParams {
   operationId?: string;
 }
 
-/** Starts the first line of a `hookOutput` whose beginning was dropped. */
-export const GIT_OUTPUT_TRUNCATED_PREFIX = '[Earlier output truncated;';
+/** The newest commit output that the host keeps for `hookOutput`. */
+export const HOOK_OUTPUT_TAIL_BYTES = 256 * 1024;
+
+/** First line of a `hookOutput` whose start was dropped. */
+export const HOOK_OUTPUT_TRUNCATED_NOTE = `[Earlier output truncated; the last ${HOOK_OUTPUT_TAIL_BYTES / 1024} KiB follows.]\n`;
 
 /** Which git output stream a `git:operationOutput` chunk came from. */
 export type GitOperationOutputStream = 'stdout' | 'stderr';

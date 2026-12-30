@@ -15,7 +15,7 @@ import {
 } from '@ptah-extension/rpc-handlers';
 import {
   BROWSER_FALLBACK_METHOD_NAMES,
-  GIT_OUTPUT_TRUNCATED_PREFIX,
+  HOOK_OUTPUT_TRUNCATED_NOTE,
   REMOTE_ACCESS_RPC_METHOD_NAMES,
   REMOTE_ACCESS_RPC_PREFIX,
   RPC_METHOD_NAMES,
@@ -291,19 +291,28 @@ it.each([
   });
 });
 
-it.each([
-  ['nary-token\nlint failed in a.ts\n', '\nlint failed in a.ts\n'],
-  ['one line without an end, canary-token', ''],
-])('drops the cut first line of a long hook output: %j', (kept, shown) => {
-  const gate = checkRemoteRpc('git:commit', {});
-  if (!gate.allow || !gate.redact) throw new Error('Missing Git redaction');
-  expect(
-    gate.redact({
-      success: false,
-      hookOutput: `${GIT_OUTPUT_TRUNCATED_PREFIX} the end follows.]\n${kept}`,
-    }),
-  ).toEqual({
-    success: false,
-    hookOutput: `${GIT_OUTPUT_TRUNCATED_PREFIX} the end follows.]${shown}`,
+describe('a hook output', () => {
+  const pad = `${'.'.repeat(5000)}\n`;
+  const note = HOOK_OUTPUT_TRUNCATED_NOTE;
+  it.each([
+    ['a cut value', `${note}nary-token\n${pad}lint failed\n`, 'lint failed\n'],
+    [
+      'a value on the line after its cut name',
+      `${note}\npassword:\n  canary-token\n${pad}lint failed\n`,
+      'lint failed\n',
+    ],
+    ['one line without an end', `${note}canary-token${'.'.repeat(5000)}`, ''],
+  ])('loses its start when the host shortened it: %s', (_n, sent, shown) => {
+    expect(shownToDevice(sent)).toBe(note + shown);
   });
+  it('stays complete when a hook prints a similar line itself', () => {
+    const text = '[Earlier output truncated; see lint.log]\nlint failed\n';
+    expect(shownToDevice(text)).toBe(text);
+  });
+  function shownToDevice(hookOutput: string): unknown {
+    const gate = checkRemoteRpc('git:commit', {});
+    if (!gate.allow || !gate.redact) throw new Error('Missing Git redaction');
+    const result = gate.redact({ success: false, hookOutput });
+    return (result as { hookOutput: unknown }).hookOutput;
+  }
 });
