@@ -7,6 +7,12 @@
 # --check-token is true only inside that re-run (or under another holder
 # from this process tree), so a stale token in the environment cannot skip
 # the lock. PTAH_SKIP_VERIFY_LOCK=1 skips the lock if it is ever wedged.
+# Git names the pushed refs on stdin. They are read before the lock re-run.
+if [ -z "${PTAH_PREPUSH_REFS+x}" ]; then
+  PTAH_PREPUSH_REFS=""
+  if [ ! -t 0 ]; then PTAH_PREPUSH_REFS=$(cat); fi
+  export PTAH_PREPUSH_REFS
+fi
 # The start time is recorded before the lock wait and kept by the re-run, so
 # the totals that preflight and this hook print include that wait.
 if [ -z "${PTAH_PREFLIGHT_STARTED_AT:-}" ]; then
@@ -28,10 +34,20 @@ fi
 
 echo "🚀 Running pre-push checks..."
 
+# Every check below reads HEAD or the working tree. Say so for any other commit.
+head_sha=$(git rev-parse HEAD)
+printf '%s\n' "$PTAH_PREPUSH_REFS" | while read -r local_ref local_sha _; do
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac # empty, or a deletion
+  commit=$(git rev-parse --verify --quiet "$local_sha^{commit}" || echo "$local_sha")
+  if [ "$commit" != "$head_sha" ]; then
+    echo "⚠️  WARNING: $local_ref is not the checked out HEAD. These checks do NOT cover it; rely on CI."
+  fi
+done
+
 # Fast CI guards on every push regardless of branch (about 10 s), plus the
 # whole-tree guard specs unless `npm run preflight` already passed for this
 # exact HEAD on a clean tree (then they are not run twice; otherwise about
-# 30 s more). See scripts/preflight.mjs. The guards read the working tree, so
+# a minute in total). See scripts/preflight.mjs. The guards read the working tree, so
 # uncommitted edits to tracked files can change the result.
 echo "🔎 Running preflight (CI guards and whole-tree guard specs)..."
 if ! git diff --quiet HEAD -- 2>/dev/null; then

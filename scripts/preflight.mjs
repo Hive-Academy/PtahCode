@@ -52,6 +52,33 @@ const TAIL_LINES = 40;
 const KILL_GRACE_MS = 10_000;
 const NX = 'node_modules/.bin/nx run';
 
+// nxSummaryProblem reads the "N tasks: N succeeded" line. Nx prints it by
+// itself only when it detects an AI agent, so the style is named here.
+function nxRunMany(targets, projects, ...flags) {
+  return [
+    'npx',
+    'nx',
+    'run-many',
+    '-t',
+    ...targets,
+    '-p',
+    projects,
+    '--parallel=2',
+    '--output-style=summary',
+    ...flags,
+  ];
+}
+
+/** Why the installed tools cannot run, or null. npx would download them. */
+export function missingToolsProblem(root) {
+  const missing = ['nx', 'jest'].filter(
+    (tool) => !existsSync(path.join(root, 'node_modules', '.bin', tool)),
+  );
+  return missing.length
+    ? `${missing.join(' and ')} not found in node_modules/.bin: run \`npm ci\`, or link node_modules in a worktree`
+    : null;
+}
+
 // Specs that read files outside their own Nx project (Nx does not hash those
 // files, and related-test runs do not select the specs), plus the guard specs
 // that scan a whole tree. Add a new one here.
@@ -320,11 +347,17 @@ export const GUARDS = [
     ],
   },
   {
+    // --skip-nx-cache: the DI check must scan the tree as it is. A cached pass
+    // does not see files that are outside the Nx task hash (issue #1722).
+    name: 'di-lint',
+    ciCommands: [`${NX} di-lint:self-test`, `${NX} di-lint:lint`],
+    commands: [nxRunMany(['self-test', 'lint'], 'di-lint', '--skip-nx-cache')],
+    verify: (log) => nxSummaryProblem(log, 2),
+  },
+  {
     // One Nx process, so the project graph is built one time.
     name: 'repo-tools',
     ciCommands: [
-      `${NX} di-lint:self-test`,
-      `${NX} di-lint:lint`,
       `${NX} degradation-audit:self-test`,
       `${NX} degradation-audit:lint`,
       `${NX} role-census:self-test`,
@@ -333,20 +366,12 @@ export const GUARDS = [
       `${NX} ui-class-audit:lint`,
     ],
     commands: [
-      [
-        'npx',
-        'nx',
-        'run-many',
-        '-t',
-        'self-test',
-        'lint',
-        'test',
-        '-p',
-        'di-lint,degradation-audit,role-census,ui-class-audit',
-        '--parallel=2',
-      ],
+      nxRunMany(
+        ['self-test', 'lint', 'test'],
+        'degradation-audit,role-census,ui-class-audit',
+      ),
     ],
-    verify: (log) => nxSummaryProblem(log, 8),
+    verify: (log) => nxSummaryProblem(log, 6),
   },
   {
     name: 'no-error-reporting',
@@ -759,6 +784,8 @@ async function main(argv) {
     console.log(formatList(selection.guards));
     return 0;
   }
+  const missing = missingToolsProblem(ROOT);
+  if (missing) throw new Error(missing);
   // Kept when the pre-push hook set it, so its lock wait counts too.
   if (!process.env[STARTED_AT_ENV])
     process.env[STARTED_AT_ENV] = String(Date.now());

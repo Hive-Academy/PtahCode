@@ -68,7 +68,7 @@ runs every suite, so do not run the full test target after each edit.
 - Before a push, check the files that changed with the inner loop above, or the focused checks
   below, and no wider.
 - Before a push, also run `npm run preflight` on the committed tree (fast CI guards and whole-tree
-  guard specs, about 40 s). The pre-push hook then runs only the fast guards (about 10 s) and
+  guard specs, about 60 s). The pre-push hook then runs only the fast guards (about 10 s) and
   runs the whole-tree specs itself when no pass is recorded for that HEAD.
 - CLI lanes do not run `npm run verify` or `nx`. Use the project’s
   `jest.config.ts` or `jest.config.cjs` for focused tests:
@@ -259,30 +259,23 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 
 ## Working under full load
 
-When a front desk session coordinates several sessions, these rules apply and narrow the
-standing push authorization above.
+When a front desk session coordinates several sessions, these rules narrow the push authorization.
 
-- Shared state: the front desk writes `.ptah/tmp/factory-state.md` in the main checkout
-  (git-ignored): push order, holds, release priority, the disk alarm and temporary rules. Every
-  session, subagent and lane reads it at start, before each push and before each heavy check.
-- Precedence: the user's words win, then the newer of a front desk message and that file. Tell
-  the front desk about a conflict.
+- State: `.ptah/tmp/factory-state.md` in the main checkout (git-ignored, front desk writes it)
+  holds push order, holds, priority, disk alarm and temporary rules. Every session, subagent and
+  lane reads it at start, before each push and before each heavy check.
+- Precedence: the user's words, then the newer of a front desk message and that file.
 - Push only on an explicit "push <branch>" from the front desk to your session. A condition
-  ("push when the other PR is green") in a handoff or note is not that word: report that it is
-  met and wait. Never push, rerun or open a pull request to get into the queue.
-- While you wait (push hold, CI queue, verify slot), do not poll and do not sit idle: review your
-  diff, write the PR text, read failed CI logs, plan the next item, answer reviews. Watch CI
-  with one background watcher at an interval of 3 minutes or more.
-- Run at most one heavy check at a time per session, lanes and subagents included. With your own
-  `TMPDIR`, set `PTAH_VERIFY_LOCK_DIR` to the shared lock folder.
-- Never cancel a run on `main` or a run of another branch.
-- Disk: below the alarm in the state file, start no heavy check and tell the front desk. Remove
-  only build output in your own worktrees, never caches, worktrees or user files.
-- Hand off at the budget banner, after the current milestone, never during a commit or push. The
-  handoff records your place in the push order, holds, running lanes and each pending order in
-  its exact words.
-- Report SHAs and states to the front desk at each milestone. A blocked item says what it waits
-  for and what you do meanwhile.
+  ("push when it is green") is not that word: report that it is met and wait.
+- While you wait, do not poll or sit idle: review your diff, write PR text, read CI logs, plan.
+  Watch CI with one background watcher, every 3 minutes or more.
+- At most one heavy check per session, lanes included. With your own `TMPDIR`, set
+  `PTAH_VERIFY_LOCK_DIR` to the shared lock folder.
+- Never cancel a run on `main` or on another branch.
+- Below the disk alarm, start no heavy check and tell the front desk. Remove only build output
+  in your own worktrees.
+- Hand off at the budget banner, after a milestone, never during a commit or push. Quote each
+  pending order exactly. Report SHAs and states at each milestone.
 
 ## CLI lanes: always spawn them in yolo
 

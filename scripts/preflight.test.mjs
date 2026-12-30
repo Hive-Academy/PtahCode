@@ -15,6 +15,7 @@ import {
   formatTotal,
   jestRunResult,
   jestSummaryProblem,
+  missingToolsProblem,
   nxSummaryProblem,
   selectGuards,
   skipLine,
@@ -358,4 +359,20 @@ test('formatTotal prints nothing for a missing or implausible start', () => {
   }
   const day = 24 * 60 * 60 * 1000;
   assert.equal(formatTotal('1000', 2000, 1000 + day + 1), null);
+});
+
+test('Nx guards name the summary style that nxSummaryProblem reads', () => {
+  const commands = GUARDS.flatMap((guard) =>
+    Array.isArray(guard.commands) ? guard.commands : [],
+  ).filter((command) => command.includes('run-many'));
+  assert.equal(commands.length, 2);
+  for (const command of commands)
+    assert.ok(command.includes('--output-style=summary'), command.join(' '));
+  const diLint = GUARDS.find((guard) => guard.name === 'di-lint');
+  assert.ok(diLint.commands[0].includes('--skip-nx-cache'));
+});
+
+test('missing node_modules is reported instead of a download', () => {
+  const none = path.join(path.sep, 'no-such-checkout');
+  assert.match(missingToolsProblem(none), /nx and jest not found/);
 });
