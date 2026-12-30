@@ -89,6 +89,9 @@ describe('VoiceDraftComposerComponent (typing zone)', () => {
     expect(q('[data-testid="draft-preview"]')?.textContent).toBe(
       'Compare the providers',
     );
+    expect(q('[data-testid="draft-preview"]')?.getAttribute('dir')).toBe(
+      'auto',
+    );
     q('[data-testid="draft-row-send"]')?.click();
     q('[data-testid="draft-edit"]')?.click();
     q('[data-testid="draft-discard"]')?.click();

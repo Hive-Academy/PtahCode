@@ -91,6 +91,7 @@ let nextComposerId = 0;
         <span
           class="min-w-0 flex-1 truncate text-base-content"
           data-testid="draft-preview"
+          dir="auto"
           [title]="draft().text"
           >{{ draft().text }}</span
         >
