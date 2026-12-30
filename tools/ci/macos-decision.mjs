@@ -98,7 +98,7 @@ const SENSITIVE_TEXT = new RegExp(
 
 // Imports and re-exports. A comment between the names may hold a quote.
 const IMPORT =
-  /^\s*(?:import|export)\s+(type\s+)?(?:(?:[^'";/]|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*?\sfrom\s+|(?=['"]))['"]([^'"\n]+)['"]|\b(?:import|require|requireActual)\(\s*['"]([^'"\n]+)['"]\s*\)/gm;
+  /^\s*(?:import|export)\s+(type\s+)?(?:(?:[^'";/]|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*?\sfrom\s+|(?=['"]))['"]([^'"\n]+)['"]|\b(?:import|require|requireActual(?:<[^()]{0,2000}>)?)\(\s*['"]([^'"\n]+)['"]\s*,?\s*\)/gm;
 
 /** What `text` imports, without the imports that only name types. */
 export function importsOf(text) {

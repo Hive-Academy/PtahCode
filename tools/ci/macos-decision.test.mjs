@@ -147,6 +147,8 @@ test('follows imports with comments and requireActual', () => {
     "import './three';",
     "const x = jest.requireActual('./four');",
     "const y = await import('./five');",
+    "jest.requireActual<{ a: string[] }>('./six');",
+    "jest.requireActual(\n  './seven',\n);",
   ].join('\n');
   assert.deepEqual(importsOf(text), [
     './one',
@@ -154,6 +156,8 @@ test('follows imports with comments and requireActual', () => {
     './three',
     './four',
     './five',
+    './six',
+    './seven',
   ]);
 });
 
