@@ -1,12 +1,12 @@
 ---
 id: TASK_2026_2696_7d8b
-status: in_progress
+status: in_review
 type: FEATURE
 title: 'Bot messages carry files, images and a channel'
 depends_on:
   - TASK_2026_2692_7756
 created: '2026-12-29T20:01:46.147Z'
-updated: '2026-12-29T20:44:10.051Z'
+updated: '2026-12-30T01:30:00.000Z'
 description: >-
   G25-2: bots:message files and images, bot_run_attachments table, channel
   column on bot runs; pump and host adapter pass attachments. Backend only.
