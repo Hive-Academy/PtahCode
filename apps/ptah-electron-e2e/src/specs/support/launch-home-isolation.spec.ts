@@ -137,6 +137,10 @@ test.describe('launch home isolation', () => {
       expect(realLoginEnv({ CODEX_HOME: '/x/codex' })['CODEX_HOME']).toBe(
         '/x/codex',
       );
+      // The real data root is never handed to a launch.
+      expect('XDG_DATA_HOME' in realLoginEnv({ XDG_DATA_HOME: '/x/d' })).toBe(
+        false,
+      );
     } finally {
       fs.rmSync(chosen, { recursive: true, force: true });
       fs.rmSync(real, { recursive: true, force: true });
@@ -164,6 +168,16 @@ test.describe('launch home isolation', () => {
     fs.mkdirSync(path.join(real, '.copilot'));
     fs.writeFileSync(path.join(real, '.copilot', 'token.json'), '{"f":4}');
     fs.writeFileSync(path.join(real, '.copilot', 'mcp-config.json'), '{"f":5}');
+    // OpenCode's login lives under the data root; the rest of it stays out.
+    fs.mkdirSync(path.join(real, '.local', 'share', 'opencode'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(real, '.local', 'share', 'opencode', 'auth.json'),
+      '{"f":6}',
+    );
+    fs.mkdirSync(path.join(real, '.local', 'share', 'other'));
+    fs.writeFileSync(path.join(real, '.local', 'share', 'other', 'x'), 'x');
     const owned: string[] = [];
     try {
       const plain = resolveLaunchEnv({}, { HOME: real, USERPROFILE: real });
@@ -203,6 +217,12 @@ test.describe('launch home isolation', () => {
       expect(fs.existsSync(path.join(home, '.copilot', 'token.json'))).toBe(
         true,
       );
+      const data = path.join(home, '.local', 'share');
+      expect(asked.env['XDG_DATA_HOME']).toBe(data);
+      expect(
+        fs.readFileSync(path.join(data, 'opencode', 'auth.json'), 'utf8'),
+      ).toBe('{"f":6}');
+      expect(fs.existsSync(path.join(data, 'other'))).toBe(false);
       // A folder that does not exist is not linked, and the home itself never is.
       expect(fs.existsSync(path.join(home, '.cursor'))).toBe(false);
       expect(fs.lstatSync(home).isSymbolicLink()).toBe(false);
@@ -217,6 +237,7 @@ test.describe('launch home isolation', () => {
           ['.gemini', '0-dangling'],
           ['.gemini', 'config', 'settings.json'],
           ['.copilot', 'token.json'],
+          ['.local', 'share', 'opencode', 'auth.json'],
           ['.cursor'],
           ['.config', 'cursor'],
         ])
@@ -229,6 +250,8 @@ test.describe('launch home isolation', () => {
         ['.gemini', 'config', 'settings.json'],
         ['.gemini', 'config', 'mcp_config.json'],
         ['.copilot', 'token.json'],
+        ['.local', 'share', 'opencode', 'auth.json'],
+        ['.local', 'share', 'other', 'x'],
       ].every((rel) => fs.existsSync(path.join(real, ...rel)));
       fs.rmSync(real, { recursive: true, force: true });
       expect(survived).toBe(true);

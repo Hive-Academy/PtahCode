@@ -102,6 +102,8 @@ const LOGIN_HOME_DIRS: ReadonlyArray<readonly string[]> = [
   ['.cursor'],
   ['.config', 'cursor'],
 ];
+/** Where the OpenCode login lives in the temporary home (`XDG_DATA_HOME` is `.local/share` there). */
+const OPENCODE_DATA_DIR: readonly string[] = ['.local', 'share', 'opencode'];
 const GIT_IDENTITY: ReadonlyArray<readonly [string, string, string]> = [
   ['GIT_AUTHOR_NAME', 'GIT_COMMITTER_NAME', 'user.name'],
   ['GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_EMAIL', 'user.email'],
@@ -201,9 +203,20 @@ function linkEntries(source: string, target: string, rel: string): void {
  * The CLI may write its own state through the link, which a login run accepts;
  * Ptah's MCP configuration files are left out, see {@link MCP_CONFIG_FILES}.
  */
-function linkLoginHomes(realHome: string, ownedHome: string): void {
-  for (const parts of LOGIN_HOME_DIRS) {
-    const source = path.join(realHome, ...parts);
+function linkLoginHomes(
+  realHome: string,
+  realDataHome: string,
+  ownedHome: string,
+): void {
+  const pairs: ReadonlyArray<readonly [string, readonly string[]]> = [
+    ...LOGIN_HOME_DIRS.map(
+      (parts) => [path.join(realHome, ...parts), parts] as const,
+    ),
+    // OpenCode keeps its login in `<data root>/opencode`. Only that folder is
+    // linked; the rest of the real data root stays out of reach.
+    [path.join(realDataHome, 'opencode'), OPENCODE_DATA_DIR],
+  ];
+  for (const [source, parts] of pairs) {
     try {
       if (!fs.statSync(source).isDirectory()) continue;
       const target = path.join(ownedHome, ...parts);
@@ -236,7 +249,15 @@ function unlinkLinksIn(dir: string): boolean {
   }
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
-    if (entry.isSymbolicLink()) {
+    // `lstat` as well as the Dirent: a Windows junction may be reported as a
+    // directory, and must be removed, never walked into.
+    let isLink = entry.isSymbolicLink();
+    try {
+      isLink = isLink || fs.lstatSync(full).isSymbolicLink();
+    } catch {
+      continue; // Gone meanwhile.
+    }
+    if (isLink) {
       try {
         fs.unlinkSync(full);
       } catch {
@@ -255,7 +276,7 @@ function unlinkLinksIn(dir: string): boolean {
  */
 function unlinkLoginHomes(ownedHome: string): boolean {
   let ok = true;
-  for (const parts of LOGIN_HOME_DIRS) {
+  for (const parts of [...LOGIN_HOME_DIRS, OPENCODE_DATA_DIR]) {
     const target = path.join(ownedHome, ...parts);
     try {
       if (fs.lstatSync(target).isSymbolicLink()) {
@@ -307,6 +328,24 @@ function isNativeAbsolute(candidate: string): boolean {
     : path.isAbsolute(candidate);
 }
 
+/**
+ * The real home of the person who runs the suite. A shell value that is not a
+ * real absolute path (Git Bash writes `/c/Users/x`) falls back to the operating
+ * system's. Used by `resolveLaunchEnv` and `realLoginEnv` alike.
+ */
+function realHomeOf(base: NodeJS.ProcessEnv): string {
+  const named = base['HOME'] || base['USERPROFILE'];
+  return named && isNativeAbsolute(named) ? named : os.homedir();
+}
+
+/** The real `XDG_DATA_HOME`, or its default under the real home. */
+function realDataHomeOf(base: NodeJS.ProcessEnv, realHome: string): string {
+  const named = base['XDG_DATA_HOME'];
+  return named && isNativeAbsolute(named)
+    ? named
+    : path.join(realHome, '.local', 'share');
+}
+
 export interface LaunchEnv {
   env: Record<string, string | undefined>;
   /** Temporary home created for this launch; the caller removes it. */
@@ -340,12 +379,8 @@ export function resolveLaunchEnv(
     // A login folder of the shell must not reach an isolated launch either.
     for (const key of LOGIN_ROOT_KEYS) delete env[key];
     if (callerEnv[LINK_LOGIN_HOMES_KEY] === '1') {
-      // The same home `realLoginEnv` names; a shell value that is not a real
-      // absolute path (Git Bash writes `/c/Users/x`) falls back to the
-      // operating system's.
-      const named = base['HOME'] || base['USERPROFILE'];
-      const realHome = named && isNativeAbsolute(named) ? named : os.homedir();
-      linkLoginHomes(realHome, ownedHome);
+      const realHome = realHomeOf(base);
+      linkLoginHomes(realHome, realDataHomeOf(base, realHome), ownedHome);
     }
     // Windows keeps per-user app data under these two variables.
     env['APPDATA'] = path.join(ownedHome, 'AppData', 'Roaming');
@@ -393,25 +428,26 @@ export function resolveLaunchEnv(
  * app then reads that folder while its own settings stay in the temporary
  * home. It names the folders only and reads nothing from them.
  *
- * Claude, Codex, Grok and Kimi have their own variables, and OpenCode keeps its
- * login under `$XDG_DATA_HOME/opencode`, so the data root is named. Antigravity
+ * Claude, Codex, Grok and Kimi have their own variables. OpenCode keeps its
+ * login under `$XDG_DATA_HOME/opencode`; the real data root is not passed on,
+ * because everything under it would then be written there. Antigravity
  * (`~/.gemini`), Copilot (`~/.copilot`) and Cursor (`~/.cursor`) find their
  * login through the home directory and no variable of theirs names it. For
- * them the result carries {@link LINK_LOGIN_HOMES_KEY}: `resolveLaunchEnv`
- * then links the entries of those real folders (only the folders that exist,
- * never the home, and never Ptah's MCP configuration files) into the temporary
- * home of the launch and removes the links first when it cleans up.
+ * OpenCode and for them the result carries {@link LINK_LOGIN_HOMES_KEY}:
+ * `resolveLaunchEnv` then links the entries of those real folders and of
+ * `<data root>/opencode` (only the folders that exist, never the home or the
+ * data root, and never Ptah's MCP configuration files) into the temporary home
+ * of the launch and removes the links first when it cleans up.
  */
 export function realLoginEnv(
   base: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  const home = os.homedir();
+  const home = realHomeOf(base);
   return {
     CLAUDE_CONFIG_DIR: base['CLAUDE_CONFIG_DIR'] || path.join(home, '.claude'),
     CODEX_HOME: base['CODEX_HOME'] || path.join(home, '.codex'),
     GROK_HOME: base['GROK_HOME'] || path.join(home, '.grok'),
     KIMI_CODE_HOME: base['KIMI_CODE_HOME'] || path.join(home, '.kimi-code'),
-    XDG_DATA_HOME: base['XDG_DATA_HOME'] || path.join(home, '.local', 'share'),
     [LINK_LOGIN_HOMES_KEY]: '1',
   };
 }
