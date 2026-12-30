@@ -5,8 +5,9 @@ import {
   input,
   linkedSignal,
 } from '@angular/core';
-import type { MemoryGraphEdgeKind } from '@ptah-extension/shared';
-import { DEFAULT_EDGE_COLORS } from './graph-palette';
+import { DEFAULT_EDGE_COLORS, FALLBACK_GRAPH_PALETTE } from './graph-palette';
+import { assignGroupColors } from './grouping/group-color';
+import type { NodeGroup, RenderEdgeKind } from './grouping/group.types';
 import type { GraphViewOptions } from './model/graph.types';
 
 export interface GraphLegendColor {
@@ -20,7 +21,7 @@ const COLOR_BY_LABELS: Readonly<Record<GraphViewOptions['colorBy'], string>> = {
   kind: 'Kind',
   tier: 'Tier',
   session: 'Session',
-  cluster: 'Cluster',
+  cluster: 'Group',
 };
 
 function formatLegendLabel(value: string): string {
@@ -62,6 +63,22 @@ function formatLegendLabel(value: string): string {
           }}
         </button>
       }
+      @if (groupRows().length > 0) {
+        <span class="font-semibold">Groups:</span>
+        @for (group of groupRows(); track group.id) {
+          <span
+            data-testid="memory-graph-legend-group"
+            class="inline-flex items-center gap-1.5"
+          >
+            <span
+              class="inline-block size-2.5 shrink-0 rounded-full border-2"
+              [style.border-color]="group.color"
+              aria-hidden="true"
+            ></span>
+            {{ group.label }}
+          </span>
+        }
+      }
       <span class="inline-flex items-center gap-1.5 text-base-content-muted">
         <span
           class="inline-block size-3.5 shrink-0 rounded-full border border-current"
@@ -93,6 +110,19 @@ function formatLegendLabel(value: string): string {
         ></span>
         Same session
       </span>
+      @if (showMixedLinks()) {
+        <span
+          data-testid="memory-graph-legend-mixed"
+          class="inline-flex items-center gap-1.5 text-base-content-muted"
+        >
+          <span
+            class="inline-block w-5 border-t-2 border-dashed"
+            [style.border-color]="edgeColors().mixed"
+            aria-hidden="true"
+          ></span>
+          Mixed links
+        </span>
+      }
     </div>
   `,
 })
@@ -100,7 +130,28 @@ export class GraphLegendComponent {
   public readonly colorBy = input.required<GraphViewOptions['colorBy']>();
   public readonly colors = input.required<readonly GraphLegendColor[]>();
   public readonly edgeColors =
-    input<Readonly<Record<MemoryGraphEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
+    input<Readonly<Record<RenderEdgeKind, string>>>(DEFAULT_EDGE_COLORS);
+  /** The graph shows a link to a bubble that stands for links of several kinds. */
+  public readonly showMixedLinks = input(false);
+  /** The groups of the graph. Empty when Group by is off. */
+  public readonly groups = input<readonly NodeGroup[]>([]);
+  /** CSS colors in the order of the group slots. */
+  public readonly groupPalette = input<readonly string[]>(
+    FALLBACK_GRAPH_PALETTE.cluster,
+  );
+
+  /** With "Color by: Group" the color rows already list the groups. */
+  protected readonly groupRows = computed(() => {
+    if (this.colorBy() === 'cluster') return [];
+    const groups = this.groups();
+    const slots = assignGroupColors(groups);
+    const palette = this.groupPalette();
+    return groups.map((group) => ({
+      id: group.id,
+      label: group.label,
+      color: palette[slots.get(group.id) ?? 0],
+    }));
+  });
 
   protected readonly expanded = linkedSignal({
     source: () => this.colorBy(),

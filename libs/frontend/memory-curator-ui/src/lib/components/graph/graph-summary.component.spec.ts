@@ -4,6 +4,8 @@ import type {
   MemoryGraphNodeWire,
 } from '@ptah-extension/shared';
 import { GraphSummaryComponent } from './graph-summary.component';
+import type { GroupAssignment } from './grouping/group.types';
+import { MARKER_SCOPE_NOTE } from './grouping/insight-markers';
 import {
   GRAPH_BUTTON_TEXT_SM_STYLE,
   GRAPH_HEADING_FOCUS_STYLE,
@@ -119,5 +121,143 @@ describe('GraphSummaryComponent', () => {
     expect(
       root.querySelector('[data-testid="memory-graph-capped"]'),
     ).toBeNull();
+  });
+
+  describe('groups and markers', () => {
+    const assignment: GroupAssignment = {
+      key: 'topic',
+      groups: [
+        {
+          id: 'garden',
+          label: 'Garden plans',
+          count: 2,
+          nodeIds: ['a', 'b'],
+          other: false,
+        },
+        { id: 'other', label: 'Other', count: 1, nodeIds: ['c'], other: true },
+      ],
+      byNode: new Map([
+        ['a', 'garden'],
+        ['b', 'garden'],
+        ['c', 'other'],
+      ]),
+      loaded: 3,
+    };
+
+    const setup = (inputs: Record<string, unknown>) => {
+      const fixture = TestBed.createComponent(GraphSummaryComponent);
+      const all = {
+        nodes: ['a', 'b', 'c'].map((id) => makeNode(id)),
+        edges: [],
+        totalMatching: 3,
+        ...inputs,
+      };
+      for (const [name, value] of Object.entries(all))
+        fixture.componentRef.setInput(name, value);
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      const groups = () =>
+        root.querySelector('[data-testid="memory-graph-summary-groups"]');
+      const chip = (kind: string) =>
+        root.querySelector<HTMLButtonElement>(
+          `button[data-marker-kind="${kind}"]`,
+        );
+      return { fixture, root, groups, chip };
+    };
+
+    it('lists groups as text with a swatch and no buttons without collapse', () => {
+      const palette = Array.from({ length: 8 }, (_, i) => `rgb(${i}, 0, 0)`);
+      const { groups } = setup({
+        grouping: true,
+        groupAssignment: assignment,
+        groupPalette: palette,
+      });
+      const row = groups()?.querySelector('[data-group-id="other"]');
+      expect(row?.textContent).toContain('Other');
+      expect(row?.textContent).toContain('1');
+      expect(
+        row?.querySelector<HTMLElement>('[aria-hidden="true"]')?.style
+          .backgroundColor,
+      ).toBe('rgb(7, 0, 0)');
+      expect(groups()?.querySelector('button')).toBeNull();
+      expect(groups()?.textContent).not.toContain('Groups cover');
+    });
+
+    it('opens a group while collapsed and closes the open one', () => {
+      const { fixture, groups } = setup({
+        grouping: true,
+        groupAssignment: assignment,
+        collapse: true,
+      });
+      const emitted: (string | null)[] = [];
+      fixture.componentInstance.openGroup.subscribe((id) => emitted.push(id));
+      const button = groups()?.querySelector(
+        'button[data-group-id="garden"]',
+      ) as HTMLButtonElement;
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+      button.click();
+      fixture.componentRef.setInput('openGroupId', 'garden');
+      fixture.detectChanges();
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+      button.click();
+      expect(emitted).toEqual(['garden', null]);
+    });
+
+    it('says how many of the matching memories the groups cover', () => {
+      const { groups } = setup({
+        grouping: true,
+        groupAssignment: assignment,
+        totalMatching: 40,
+      });
+      expect(groups()?.textContent).toContain('Groups cover 3 of 40 memories');
+    });
+
+    it('shows the pending and failed states only while grouping is on', () => {
+      const { fixture, groups } = setup({
+        grouping: true,
+        groupsPending: true,
+      });
+      expect(groups()?.textContent).toContain('Finding topics');
+      fixture.componentRef.setInput('groupsPending', false);
+      fixture.componentRef.setInput('groupsFailed', true);
+      fixture.detectChanges();
+      expect(groups()?.textContent).toContain('Grouping failed');
+      fixture.componentRef.setInput('grouping', false);
+      fixture.detectChanges();
+      expect(groups()).toBeNull();
+    });
+
+    it('toggles marker chips with counts and the scope note', () => {
+      const { fixture, root, chip } = setup({
+        markerCounts: { 'near-duplicate': 2, isolated: 1, old: 0 },
+        activeMarkers: new Set(['isolated']),
+      });
+      expect(chip('near-duplicate')?.textContent?.trim()).toBe(
+        'Near duplicate (2)',
+      );
+      expect(chip('near-duplicate')?.getAttribute('aria-pressed')).toBe(
+        'false',
+      );
+      expect(chip('isolated')?.getAttribute('aria-pressed')).toBe('true');
+      expect(chip('old')?.disabled).toBe(true);
+      expect(root.textContent).toContain(MARKER_SCOPE_NOTE);
+      expect(root.textContent).not.toMatch(/contradict|conflict/i);
+      const toggled: string[] = [];
+      fixture.componentInstance.markerToggle.subscribe((kind) =>
+        toggled.push(kind),
+      );
+      chip('near-duplicate')?.click();
+      expect(toggled).toEqual(['near-duplicate']);
+    });
+
+    it('hides the near-duplicate chip without the similarity step', () => {
+      const { chip } = setup({
+        markerCounts: { 'near-duplicate': 0, isolated: 1, old: 1 },
+        semanticAvailable: false,
+      });
+      expect(chip('near-duplicate')).toBeNull();
+      expect(chip('isolated')).toBeTruthy();
+      expect(chip('old')).toBeTruthy();
+    });
   });
 });

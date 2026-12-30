@@ -4,6 +4,7 @@ import {
 } from 'node:timers/promises';
 import { z } from 'zod';
 import {
+  appliedModelRateSchema,
   subscriptionUsageProvider,
   canonicalUsageModelId,
   canonicalUsageProviderId,
@@ -125,6 +126,7 @@ export const sessionUsageContributionSchema = z.object({
   coverageStartMs: safeInteger.nullable().optional(),
   coverageEndMs: safeInteger.nullable().optional(),
   pricingVersion: text.nullable(),
+  rate: appliedModelRateSchema.nullable().optional(),
   revision: safeInteger,
   runCostSnapshot: z.boolean().optional(),
   workspaceKey: text.nullable().optional(),
@@ -954,10 +956,13 @@ export class SessionStatsRepository {
       `INSERT INTO session_usage_turns (
         session_id, producer, run_id, turn_id, model_id, event_key, occurred_at_ms,
         provider_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-        known_cost_micro_usd, cost_authority, cost_basis, source, pricing_version, revision,
+        known_cost_micro_usd, cost_authority, cost_basis, source, pricing_version,
+        input_rate_micro_usd_per_mtok, output_rate_micro_usd_per_mtok,
+        cache_read_rate_micro_usd_per_mtok, cache_creation_rate_micro_usd_per_mtok, pricing_source,
+        revision,
         workspace_key, host, native_thread_id, repository_id, worktree_path,
         missing_reason, billable, coverage_start_ms, coverage_end_ms, phase_kind, executor_type
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id,event_key,model_id) DO UPDATE SET
         occurred_at_ms=excluded.occurred_at_ms, provider_id=excluded.provider_id, input_tokens=excluded.input_tokens,
         output_tokens=excluded.output_tokens, cache_read_tokens=excluded.cache_read_tokens,
@@ -968,7 +973,15 @@ export class SessionStatsRepository {
          cost_basis=CASE WHEN excluded.known_cost_micro_usd IS NULL
            THEN COALESCE(session_usage_turns.cost_basis, excluded.cost_basis) ELSE excluded.cost_basis END,
          source=excluded.source,
-        pricing_version=excluded.pricing_version, revision=excluded.revision,
+        pricing_version=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.pricing_version
+          WHEN session_usage_turns.pricing_source IS NOT NULL THEN session_usage_turns.pricing_version
+          ELSE excluded.pricing_version END,
+        input_rate_micro_usd_per_mtok=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.input_rate_micro_usd_per_mtok ELSE session_usage_turns.input_rate_micro_usd_per_mtok END,
+        output_rate_micro_usd_per_mtok=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.output_rate_micro_usd_per_mtok ELSE session_usage_turns.output_rate_micro_usd_per_mtok END,
+        cache_read_rate_micro_usd_per_mtok=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.cache_read_rate_micro_usd_per_mtok ELSE session_usage_turns.cache_read_rate_micro_usd_per_mtok END,
+        cache_creation_rate_micro_usd_per_mtok=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.cache_creation_rate_micro_usd_per_mtok ELSE session_usage_turns.cache_creation_rate_micro_usd_per_mtok END,
+        pricing_source=CASE WHEN excluded.pricing_source IS NOT NULL THEN excluded.pricing_source ELSE session_usage_turns.pricing_source END,
+        revision=excluded.revision,
         workspace_key=excluded.workspace_key, host=excluded.host,
         native_thread_id=excluded.native_thread_id, repository_id=excluded.repository_id,
         repository_backfill_attempted_at_ms=CASE
@@ -1007,7 +1020,14 @@ export class SessionStatsRepository {
                   : 'estimated'
                 : 'unknown'),
         input.source,
-        input.pricingVersion,
+        // A rate carries its own version (null when unknown); the event-level
+        // one belongs to the last priced model of the turn.
+        input.rate ? input.rate.version : input.pricingVersion,
+        input.rate?.inputMicroUsdPerMtok ?? null,
+        input.rate?.outputMicroUsdPerMtok ?? null,
+        input.rate?.cacheReadMicroUsdPerMtok ?? null,
+        input.rate?.cacheCreationMicroUsdPerMtok ?? null,
+        input.rate?.source ?? null,
         input.revision,
         input.workspaceKey == null
           ? null

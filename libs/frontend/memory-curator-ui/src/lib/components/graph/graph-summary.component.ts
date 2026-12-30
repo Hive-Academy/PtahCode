@@ -20,6 +20,14 @@ import {
   PtahIconButtonDirective,
 } from '@ptah-extension/ui';
 import { LucideAngularModule, X } from 'lucide-angular';
+import { FALLBACK_GRAPH_PALETTE } from './graph-palette';
+import { assignGroupColors } from './grouping/group-color';
+import type { GroupAssignment } from './grouping/group.types';
+import {
+  MARKER_LABEL,
+  MARKER_SCOPE_NOTE,
+  type MarkerKind,
+} from './grouping/insight-markers';
 import {
   GRAPH_BUTTON_TEXT_SM_STYLE,
   GRAPH_HEADING_FOCUS_STYLE,
@@ -42,6 +50,12 @@ const EDGE_ROWS: readonly { kind: MemoryGraphEdgeKind; label: string }[] = [
   { kind: 'semantic', label: 'Similar meaning' },
   { kind: 'subject', label: 'Same subject' },
   { kind: 'session', label: 'Same session' },
+];
+
+const MARKER_KINDS: readonly MarkerKind[] = [
+  'near-duplicate',
+  'isolated',
+  'old',
 ];
 
 @Component({
@@ -95,6 +109,131 @@ const EDGE_ROWS: readonly { kind: MemoryGraphEdgeKind; label: string }[] = [
         >
           Show up to 1,500
         </button>
+      }
+      @if (showGroups()) {
+        <section
+          aria-labelledby="memory-graph-summary-groups-heading"
+          data-testid="memory-graph-summary-groups"
+          class="space-y-1"
+        >
+          <h4
+            id="memory-graph-summary-groups-heading"
+            class="text-sm font-semibold"
+          >
+            Groups
+          </h4>
+          @if (groupsPending()) {
+            <p role="status" class="text-base-content-muted">Finding topics…</p>
+          } @else if (groupAssignment()) {
+            @if (partialCoverage(); as coverage) {
+              <p class="text-base-content-muted">{{ coverage }}</p>
+            }
+            <ul
+              aria-labelledby="memory-graph-summary-groups-heading"
+              class="space-y-1"
+            >
+              @for (group of groupRows(); track group.id) {
+                <li>
+                  @if (collapse()) {
+                    <button
+                      ptahButton
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      align="row"
+                      class="h-auto min-h-7 w-full py-1 text-sm"
+                      [selected]="openGroupId() === group.id"
+                      [attr.data-group-id]="group.id"
+                      [attr.title]="
+                        openGroupId() === group.id
+                          ? 'Close this group'
+                          : 'Open this group'
+                      "
+                      (click)="
+                        openGroup.emit(
+                          openGroupId() === group.id ? null : group.id
+                        )
+                      "
+                    >
+                      <span
+                        class="inline-block size-2.5 shrink-0 rounded-full"
+                        [style.background-color]="group.color"
+                        aria-hidden="true"
+                      ></span>
+                      <span class="min-w-0 flex-1 break-words text-left">{{
+                        group.label
+                      }}</span>
+                      <span class="shrink-0 font-mono">{{
+                        group.count.toLocaleString()
+                      }}</span>
+                    </button>
+                  } @else {
+                    <div
+                      class="flex items-center gap-2 py-0.5"
+                      [attr.data-group-id]="group.id"
+                    >
+                      <span
+                        class="inline-block size-2.5 shrink-0 rounded-full"
+                        [style.background-color]="group.color"
+                        aria-hidden="true"
+                      ></span>
+                      <span class="min-w-0 flex-1 break-words">{{
+                        group.label
+                      }}</span>
+                      <span class="shrink-0 font-mono">{{
+                        group.count.toLocaleString()
+                      }}</span>
+                    </div>
+                  }
+                </li>
+              }
+            </ul>
+          } @else {
+            <p role="status" class="text-error">Grouping failed</p>
+          }
+        </section>
+      }
+      @if (markerCounts()) {
+        <section
+          aria-labelledby="memory-graph-summary-markers-heading"
+          data-testid="memory-graph-summary-markers"
+          class="space-y-1"
+        >
+          <h4
+            id="memory-graph-summary-markers-heading"
+            class="text-sm font-semibold"
+          >
+            Markers
+          </h4>
+          <div
+            role="group"
+            aria-labelledby="memory-graph-summary-markers-heading"
+            aria-describedby="memory-graph-summary-markers-note"
+            class="flex flex-wrap gap-1"
+          >
+            @for (chip of markerChips(); track chip.kind) {
+              <button
+                ptahButton
+                type="button"
+                size="xs"
+                variant="outline"
+                class="text-sm"
+                [selected]="chip.active"
+                [disabled]="chip.count === 0 && !chip.active"
+                [attr.data-marker-kind]="chip.kind"
+                (click)="markerToggle.emit(chip.kind)"
+              >
+                {{ chip.label }} ({{ chip.count.toLocaleString() }})
+              </button>
+            }
+          </div>
+          <p
+            id="memory-graph-summary-markers-note"
+            class="text-base-content-muted"
+          >
+            {{ markerScopeNote }}
+          </p>
+        </section>
       }
       <table aria-label="Memories by kind" class="w-full border-collapse">
         <tbody>
@@ -180,13 +319,77 @@ export class GraphSummaryComponent {
   public readonly totalMatching = input.required<number>();
   public readonly capped = input(false);
   public readonly canShowMax = input(false);
+  /** Group by is on. The group section never shows without it. */
+  public readonly grouping = input(false);
+  public readonly groupAssignment = input<GroupAssignment | null>(null);
+  public readonly groupsPending = input(false);
+  public readonly groupsFailed = input(false);
+  /** Groups are drawn as bubbles. Only then can a group be opened. */
+  public readonly collapse = input(false);
+  public readonly openGroupId = input<string | null>(null);
+  /** CSS colors in the order of the group slots. */
+  public readonly groupPalette = input<readonly string[]>(
+    FALLBACK_GRAPH_PALETTE.cluster,
+  );
+  /** Null hides the marker chips. */
+  public readonly markerCounts = input<Readonly<
+    Record<MarkerKind, number>
+  > | null>(null);
+  public readonly activeMarkers = input<ReadonlySet<MarkerKind>>(new Set());
+  /** False when the similarity step did not run: near duplicates are unknown. */
+  public readonly semanticAvailable = input(true);
+  /** The group to open, or null to close the open one. */
+  public readonly openGroup = output<string | null>();
+  public readonly markerToggle = output<MarkerKind>();
   public readonly showMax = output<void>();
   public readonly selectNode = output<string>();
   public readonly closed = output<void>();
 
   protected readonly XIcon = X;
+  protected readonly markerScopeNote = MARKER_SCOPE_NOTE;
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly heading = viewChild<ElementRef<HTMLElement>>('heading');
+
+  protected readonly showGroups = computed(
+    () =>
+      this.grouping() &&
+      (this.groupsPending() ||
+        this.groupsFailed() ||
+        this.groupAssignment() !== null),
+  );
+
+  protected readonly groupRows = computed(() => {
+    const groups = this.groupAssignment()?.groups ?? [];
+    const slots = assignGroupColors(groups);
+    const palette = this.groupPalette();
+    return groups.map((group) => ({
+      id: group.id,
+      label: group.label,
+      count: group.count,
+      color: palette[slots.get(group.id) ?? 0],
+    }));
+  });
+
+  protected readonly partialCoverage = computed(() => {
+    const loaded = this.groupAssignment()?.loaded ?? 0;
+    const total = this.totalMatching();
+    return total > loaded
+      ? `Groups cover ${loaded.toLocaleString()} of ${total.toLocaleString()} memories`
+      : null;
+  });
+
+  protected readonly markerChips = computed(() => {
+    const counts = this.markerCounts();
+    if (!counts) return [];
+    return MARKER_KINDS.filter(
+      (kind) => kind !== 'near-duplicate' || this.semanticAvailable(),
+    ).map((kind) => ({
+      kind,
+      label: MARKER_LABEL[kind],
+      count: counts[kind],
+      active: this.activeMarkers().has(kind),
+    }));
+  });
 
   protected readonly kindCounts = computed(() => {
     const counts: Record<MemoryKindWire, number> = {

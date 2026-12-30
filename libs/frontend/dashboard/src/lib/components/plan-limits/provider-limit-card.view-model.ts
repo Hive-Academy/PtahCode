@@ -35,6 +35,7 @@ import {
   planLimitReasonLabel,
   sourceBadge,
   type ApiLaneSpend,
+  type LaneModelRate,
   type LimitBadgeVm,
   type LocalTimeOptions,
   type PlanLimitOwnerSnapshot,
@@ -99,7 +100,9 @@ export interface ProviderLimitCardContext {
   readonly activePoolKey?: string | null;
 }
 
-const RANK_BY_BADGE: Readonly<Partial<Record<LimitBadgeVm['id'], ProviderLimitCardRank>>> = {
+const RANK_BY_BADGE: Readonly<
+  Partial<Record<LimitBadgeVm['id'], ProviderLimitCardRank>>
+> = {
   'at-limit': 0,
   'near-limit': 1,
   stale: 3,
@@ -117,10 +120,18 @@ function windowTerm(window: PlanLimitWindow): string {
 }
 
 /** One reset value in the card's own format: "in 2d 19h · Tue 15:28". */
-function resetValue(resetsAt: number, now: number, time: LocalTimeOptions): string {
-  const relative = formatResetRelative(resetsAt, now)?.replace(/^Resets /, '') ?? null;
+function resetValue(
+  resetsAt: number,
+  now: number,
+  time: LocalTimeOptions,
+): string {
+  const relative =
+    formatResetRelative(resetsAt, now)?.replace(/^Resets /, '') ?? null;
   const absolute = formatResetAbsolute(resetsAt, now, time);
-  return [relative, absolute].filter((part): part is string => !!part).join(' · ') || 'Unknown';
+  return (
+    [relative, absolute].filter((part): part is string => !!part).join(' · ') ||
+    'Unknown'
+  );
 }
 
 function titleParts(owner: PlanLimitOwnerSnapshot): {
@@ -174,7 +185,7 @@ function detailItems(
       value:
         owner.readAt === undefined
           ? 'Unknown'
-          : formatInstantTitle(owner.readAt, time) ?? 'Unknown',
+          : (formatInstantTitle(owner.readAt, time) ?? 'Unknown'),
     },
   ];
   if (owner.account?.planType) {
@@ -189,12 +200,20 @@ function detailItems(
     if (isDisabledWindow(raw)) {
       items.push(
         { key: prefix, term: windowTerm(window), value: 'Disabled' },
-        { key: `${prefix}:state`, term: `${windowTerm(window)} status`, value: 'disabled: does not apply right now' },
+        {
+          key: `${prefix}:state`,
+          term: `${windowTerm(window)} status`,
+          value: 'disabled: does not apply right now',
+        },
       );
       continue;
     }
     const facts = windowFacts(raw, owner, now, time);
-    items.push({ key: prefix, term: windowTerm(window), value: facts.valueText });
+    items.push({
+      key: prefix,
+      term: windowTerm(window),
+      value: facts.valueText,
+    });
     items.push({
       key: `${prefix}:state`,
       term: `${windowTerm(window)} status`,
@@ -312,8 +331,9 @@ function cardNotice(
 function hitNotices(owner: PlanLimitOwnerSnapshot, now: number): string[] {
   return owner.ownerEvidence
     .filter((evidence) => isActiveLimitEvidence(evidence, now))
-    .map((evidence) =>
-      `Limit hit${evidence.modelScope ? ` (${evidence.modelScope})` : ''} - window unknown`,
+    .map(
+      (evidence) =>
+        `Limit hit${evidence.modelScope ? ` (${evidence.modelScope})` : ''} - window unknown`,
     );
 }
 
@@ -410,7 +430,9 @@ function spendRow(row: ApiSpendPeriodRow): PlanLimitSpendRow {
     inputTokens: COMPACT.format(period.inputTokens),
     outputTokens: COMPACT.format(period.outputTokens),
     cacheReadTokens: COMPACT.format(period.cacheReadTokens),
-    cacheTokens: COMPACT.format(period.cacheReadTokens + period.cacheCreationTokens),
+    cacheTokens: COMPACT.format(
+      period.cacheReadTokens + period.cacheCreationTokens,
+    ),
     cacheWriteTokens: COMPACT.format(period.cacheCreationTokens),
   };
 }
@@ -454,14 +476,23 @@ function apiKeyUsageOnly(
     };
   }
   const rows = usage.rows.map(spendRow);
-  const costText = (row: PlanLimitSpendRow) => `${row.lowerBound ? '≥ ' : ''}${row.cost}`;
+  const costText = (row: PlanLimitSpendRow) =>
+    `${row.lowerBound ? '≥ ' : ''}${row.cost}`;
   const [today, ...longerPeriods] = rows;
   return {
     usageOnly: {
-      reason: connection ? title : `${title} Spend Ptah recorded for this key, not your provider balance.`,
-      cells: connection ? usage.rows.map(({ key, label, requests }) => ({
-        key, label, value: requests, caption: null, muted: false,
-      })) : [],
+      reason: connection
+        ? title
+        : `${title} Spend Ptah recorded for this key, not your provider balance.`,
+      cells: connection
+        ? usage.rows.map(({ key, label, requests }) => ({
+            key,
+            label,
+            value: requests,
+            caption: null,
+            muted: false,
+          }))
+        : [],
       summary: `API key · Today ${costText(today)} · 30 days ${costText(rows[2])}`,
       // Today's spend is the card's primary metric (§2.2), so the body lists
       // only the longer periods. Without this the card states the same figure
@@ -489,7 +520,13 @@ function apiKeyUsageOnly(
     details: [
       ...(today.costTitle === null
         ? []
-        : [{ key: 'today-cost', term: `${today.label} spend`, value: today.costTitle }]),
+        : [
+            {
+              key: 'today-cost',
+              term: `${today.label} spend`,
+              value: today.costTitle,
+            },
+          ]),
       {
         key: 'today-tokens',
         term: `${today.label} tokens`,
@@ -506,21 +543,32 @@ function usageOnly(
 ): PlanLimitUsageOnlyVm {
   // A signed-out CLI is a no-usage-source owner, but the card must still say how to fix it.
   const signedOut =
-    owner.status === 'no-usage-source' && owner.statusReason === 'cli-not-signed-in'
+    owner.status === 'no-usage-source' &&
+    owner.statusReason === 'cli-not-signed-in'
       ? planLimitReasonLabel(owner.statusReason, owner.owner.providerId)
       : undefined;
   const reason =
     signedOut ??
     (owner.status === 'no-usage-source'
       ? `${title} does not report plan limits.${owner.localUsage ? ' Showing local usage.' : ' Its use appears in the cost and token panels.'}`
-      : (planLimitReasonLabel(owner.statusReason ?? owner.unavailableReason, owner.owner.providerId) ??
-        `${title} reports no plan limits for this account.`));
+      : (planLimitReasonLabel(
+          owner.statusReason ?? owner.unavailableReason,
+          owner.owner.providerId,
+        ) ?? `${title} reports no plan limits for this account.`));
   const usage = owner.localUsage;
   const cells: PlanLimitUsageCell[] = [];
   if (usage?.requests !== undefined) {
-    cells.push({ key: 'requests', label: 'Requests', value: COMPACT.format(usage.requests), caption: usage.range ?? null, muted: false });
+    cells.push({
+      key: 'requests',
+      label: 'Requests',
+      value: COMPACT.format(usage.requests),
+      caption: usage.range ?? null,
+      muted: false,
+    });
   } else if (usage) {
-    const cost = Number.isFinite(usage.estimatedCostUsd) ? formatSpendUsd(usage.estimatedCostUsd) : null;
+    const cost = Number.isFinite(usage.estimatedCostUsd)
+      ? formatSpendUsd(usage.estimatedCostUsd)
+      : null;
     cells.push({
       key: 'cost',
       label: 'Cost',
@@ -529,9 +577,17 @@ function usageOnly(
       muted: cost === null,
     });
     if (Number.isFinite(usage.tokens))
-      cells.push({ key: 'tokens', label: 'Tokens', value: COMPACT.format(usage.tokens), caption: usage.range ?? null, muted: false });
+      cells.push({
+        key: 'tokens',
+        label: 'Tokens',
+        value: COMPACT.format(usage.tokens),
+        caption: usage.range ?? null,
+        muted: false,
+      });
   }
-  const summary = ['Usage only', ...cells.map((cell) => cell.value)].join(' · ');
+  const summary = ['Usage only', ...cells.map((cell) => cell.value)].join(
+    ' · ',
+  );
   return { reason, cells, summary };
 }
 
@@ -542,12 +598,31 @@ function ownerSourceBadge(
   const source = dominantWindowSource(windows);
   if (source !== null) return sourceBadge(source);
   if (hasLegacyApiSpend(owner)) {
-    return { id: 'estimated', text: 'Recorded by Ptah', tone: 'neutral', icon: 'info', title: "Spend Ptah recorded from this API key's chats on this machine, not the provider's balance." };
+    return {
+      id: 'estimated',
+      text: 'Recorded by Ptah',
+      tone: 'neutral',
+      icon: 'info',
+      title:
+        "Spend Ptah recorded from this API key's chats on this machine, not the provider's balance.",
+    };
   }
   if (owner.localUsage) {
     return owner.localUsage.source === 'local-cli'
-      ? { id: 'estimated', text: 'Local', tone: 'neutral', icon: 'info', title: "The CLI's own accounting on this machine." }
-      : { id: 'official', text: 'Provider API', tone: 'neutral', icon: 'shield-check', title: "The provider's account usage endpoint." };
+      ? {
+          id: 'estimated',
+          text: 'Local',
+          tone: 'neutral',
+          icon: 'info',
+          title: "The CLI's own accounting on this machine.",
+        }
+      : {
+          id: 'official',
+          text: 'Provider API',
+          tone: 'neutral',
+          icon: 'shield-check',
+          title: "The provider's account usage endpoint.",
+        };
   }
   return null;
 }
@@ -555,7 +630,11 @@ function ownerSourceBadge(
 // Native API owners take their own path. A CLI snapshot cannot borrow spend.
 function hasLegacyApiSpend(owner: PlanLimitOwnerSnapshot): boolean {
   const id = owner.owner.providerId;
-  return id !== 'antigravity' && id !== 'antigravity-cli' && owner.apiKeyUsage !== undefined;
+  return (
+    id !== 'antigravity' &&
+    id !== 'antigravity-cli' &&
+    owner.apiKeyUsage !== undefined
+  );
 }
 
 /** True when the owner has at least one plan window to show as bars. */
@@ -583,7 +662,11 @@ function addKeyAction(providerId: string): PlanTileActionView {
 }
 
 const missingKeyBody: UsageOnlyBody = {
-  usageOnly: { reason: MISSING_API_KEY_LABEL, summary: MISSING_API_KEY_LABEL, cells: [] },
+  usageOnly: {
+    reason: MISSING_API_KEY_LABEL,
+    summary: MISSING_API_KEY_LABEL,
+    cells: [],
+  },
   primary: null,
 };
 
@@ -595,23 +678,35 @@ function apiSpendCard(
   const tile = apiAccountTile(owner, providerId);
   const spend = owner.apiKeyUsage;
   const missingKey = owner.unknownReason === 'missing-api-key';
-  const body = missingKey ? missingKeyBody : apiKeyUsageOnly(spend, now, time, providerId);
-  const retry = !missingKey && (!spend?.periods || spend.availability === 'unavailable');
-  const inactive = !selected && (owner.status === 'stale' || owner.staleSince !== undefined);
-  const notice = providerId === 'codex-api' ? 'Codex home total, all keys. Not split by key.' : null;
+  const body = missingKey
+    ? missingKeyBody
+    : apiKeyUsageOnly(spend, now, time, providerId);
+  const retry =
+    !missingKey && (!spend?.periods || spend.availability === 'unavailable');
+  const inactive =
+    !selected && (owner.status === 'stale' || owner.staleSince !== undefined);
+  const notice =
+    providerId === 'codex-api'
+      ? 'Codex home total, all keys. Not split by key.'
+      : null;
+  const rateDetails = (spend?.modelRates ?? []).map(modelRateDetail);
   const vm: PlanLimitCardVm = {
     id: tile.key,
     providerId,
-    title: providerId === 'codex-api'
-      ? `${tile.titleName} · API key · pay-as-you-go`
-      : tile.titleName,
+    title:
+      providerId === 'codex-api'
+        ? `${tile.titleName} · API key · pay-as-you-go`
+        : tile.titleName,
     accountLine: inactive ? 'Not active' : null,
     accountChip: null,
     selected,
     status: null,
     primary: body.primary,
     sourceBadge: {
-      id: 'estimated', text: 'Recorded by Ptah', tone: 'neutral', icon: 'info',
+      id: 'estimated',
+      text: 'Recorded by Ptah',
+      tone: 'neutral',
+      icon: 'info',
       title: 'API usage recorded by Ptah on this machine.',
     },
     pools: [],
@@ -621,13 +716,67 @@ function apiSpendCard(
     updatedTitle: formatInstantTitle(spend?.asOf, time) ?? null,
     details: [
       { key: 'source', term: 'Source', value: 'Recorded by Ptah' },
-      // D-52: the ledger stores the cost at turn time, not the per-model rate.
-      { key: 'rates', term: 'Pricing', value: 'USD, from model rates per million tokens when each turn completed.' },
+      // D-52: the ledger now keeps the applied rate per model. Rows recorded
+      // before it did carry no rate, so the generic line stays as their answer.
+      ...(rateDetails.length > 0
+        ? rateDetails
+        : [
+            {
+              key: 'rates',
+              term: 'Pricing',
+              value:
+                'USD, from model rates per million tokens when each turn completed.',
+            },
+          ]),
       ...(body.details ?? []),
     ],
     action: retry ? { kind: 'retry', label: 'Retry', providerId } : tile.action,
   };
   return { vm, rank: 5, label: tile.label };
+}
+
+/** Per-million-token USD of an integer micro-USD rate ("$15", "$0.075"). */
+function formatRateUsd(microUsdPerMtok: number): string {
+  const usd = microUsdPerMtok / 1_000_000;
+  if (usd === 0) return '$0';
+  if (usd >= 1) return `$${usd.toFixed(4).replace(/\.?0+$/, '')}`;
+  return `$${Number(usd.toPrecision(3))}`;
+}
+
+/**
+ * One Details line for a model's latest applied rate. Unknown buckets are
+ * left out (never shown as $0), and the supplier and its catalog version
+ * follow when known.
+ */
+function modelRateDetail({
+  modelId,
+  rate,
+}: LaneModelRate): PtahDescriptionItem {
+  const parts = [
+    rate.inputMicroUsdPerMtok === null
+      ? null
+      : `In ${formatRateUsd(rate.inputMicroUsdPerMtok)}/M`,
+    rate.outputMicroUsdPerMtok === null
+      ? null
+      : `Out ${formatRateUsd(rate.outputMicroUsdPerMtok)}/M`,
+    rate.cacheReadMicroUsdPerMtok === null
+      ? null
+      : `Cache read ${formatRateUsd(rate.cacheReadMicroUsdPerMtok)}/M`,
+    rate.cacheCreationMicroUsdPerMtok === null
+      ? null
+      : `Cache write ${formatRateUsd(rate.cacheCreationMicroUsdPerMtok)}/M`,
+  ].filter((part): part is string => part !== null);
+  const provenance = [
+    rate.source === 'unavailable' ? null : rate.source,
+    rate.version,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(' ');
+  return {
+    key: `rates:${modelId}`,
+    term: `Pricing · ${modelId}`,
+    value: [...parts, provenance].filter(Boolean).join(' · ') || 'Rate unknown',
+  };
 }
 
 export function buildProviderLimitCard(
@@ -674,7 +823,12 @@ export function buildProviderLimitCard(
   // as a row, so the pool headline cannot see it. It outranks any window
   // state, as on the chat card, and is current evidence, never "Last known".
   // A usage-only card keeps its body but still shows the hit (pools is empty).
-  const hit = ownerLimitHitBadge(owner.ownerEvidence, { providerId, pools, now, time });
+  const hit = ownerLimitHitBadge(owner.ownerEvidence, {
+    providerId,
+    pools,
+    now,
+    time,
+  });
   const status: LimitBadgeVm | null =
     hit !== null && headline?.id !== 'at-limit'
       ? hit
@@ -708,11 +862,15 @@ export function buildProviderLimitCard(
     id: accountId(owner),
     providerId,
     title: titleText,
-    accountLine: !selected && owner.status === 'stale' &&
+    accountLine:
+      !selected &&
+      owner.status === 'stale' &&
       (providerId === 'antigravity' || providerId === 'openai-codex')
-      ? [accountLine, 'Not active'].filter(Boolean).join(' · ')
-      : accountLine,
-    accountChip: ownerKeySuffix(owner.owner.key) ? `#${ownerKeySuffix(owner.owner.key)}` : null,
+        ? [accountLine, 'Not active'].filter(Boolean).join(' · ')
+        : accountLine,
+    accountChip: ownerKeySuffix(owner.owner.key)
+      ? `#${ownerKeySuffix(owner.owner.key)}`
+      : null,
     selected,
     status,
     // A limit card repeats its worst window; a usage-only card shows the
@@ -726,7 +884,9 @@ export function buildProviderLimitCard(
         ? (cardNotice(owner, tile, now) ??
           (pools.length === 0 ? emptyCardNotice(owner) : null))
         : hitNotices(owner, now).join(' | ') || null,
-    updatedText: unreadClaude ? 'No recent reading' : formatUpdatedAgo(observedAt, now),
+    updatedText: unreadClaude
+      ? 'No recent reading'
+      : formatUpdatedAgo(observedAt, now),
     updatedTitle:
       observedAt === null
         ? null
@@ -750,7 +910,9 @@ export function buildProviderLimitCompact(
     key: accountId(owner),
     providerId: tile.providerId,
     label: tile.label,
-    reason: missingKey ? MISSING_API_KEY_LABEL : tile.statusPill?.text ?? tile.statusNotice ?? 'No usage reading',
+    reason: missingKey
+      ? MISSING_API_KEY_LABEL
+      : (tile.statusPill?.text ?? tile.statusNotice ?? 'No usage reading'),
     action: missingKey ? addKeyAction(tile.providerId) : tile.action,
   };
 }

@@ -225,6 +225,7 @@ function makeHarness(
     undefined,
     submissions,
   );
+  const routeFollowUpSlashCommand = jest.fn().mockResolvedValue(null);
   const service = new ChatSessionService(
     logger as never,
     { broadcastMessage: jest.fn().mockResolvedValue(undefined) } as never,
@@ -284,7 +285,7 @@ function makeHarness(
         release: () => undefined,
       }),
     } as never,
-    { routeFollowUpSlashCommand: jest.fn().mockResolvedValue(null) } as never,
+    { routeFollowUpSlashCommand } as never,
     createMockModelSettings() as never,
     { getProviderKey: jest.fn().mockResolvedValue(undefined) } as never,
     {
@@ -348,6 +349,7 @@ function makeHarness(
   return {
     service,
     adapter,
+    routeFollowUpSlashCommand,
     record,
     deregister: () => {
       registered = false;
@@ -374,6 +376,7 @@ function makeHarness(
       tabId: string,
       sessionId: SessionId,
       config?: { systemPrompt?: string },
+      permissionLevel?: PermissionLevel,
     ) => {
       const entry = {
         tabId,
@@ -384,9 +387,14 @@ function makeHarness(
         turnInFlight: false,
         messageQueue: [],
         ...(config ? { config } : {}),
+        ...(permissionLevel ? { permissionLevel } : {}),
       };
       extraRecords.set(tabId, entry);
       extraRecords.set(sessionId, entry);
+    },
+    removeLive: (tabId: string, sessionId: SessionId) => {
+      extraRecords.delete(tabId);
+      extraRecords.delete(sessionId);
     },
     resetUserMessage,
     editsNewFile,
@@ -420,6 +428,139 @@ async function gatedChild(opts?: { busy?: boolean }): Promise<Harness> {
 }
 
 describe('ChatSessionService and delegate-first', () => {
+  it.each(['continue', 'activate', 'slash'] as const)(
+    'marks a session that only the delegate-first registry knows as a child on %s',
+    async (operation) => {
+      const h = makeHarness();
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+      h.deregister();
+      h.adapter.isSessionActive.mockReturnValue(false);
+      const session = { tabId: TAB, sessionId: SESSION };
+      if (operation === 'activate') {
+        await h.service.resumeSession({
+          ...session,
+          workspacePath: WORKSPACE,
+          activate: true,
+        });
+      } else {
+        await h.service.continueSession({
+          ...session,
+          prompt: operation === 'slash' ? '/compact' : 'next',
+        });
+      }
+      // The router turns this flag into `knownSessionChild`.
+      expect(
+        operation === 'slash'
+          ? h.routeFollowUpSlashCommand.mock.calls[0]?.[4]
+          : h.adapter.resumeSession.mock.calls[0]?.[1],
+      ).toEqual(
+        expect.objectContaining(
+          operation === 'slash'
+            ? { isChildSession: true }
+            : { knownSessionChild: true },
+        ),
+      );
+    },
+  );
+
+  describe('on a provider carry-over', () => {
+    const carry = (
+      h: Harness,
+      provider = 'openrouter',
+      delegateFirst?: 'delegate-first' | 'hands-on',
+    ) =>
+      h.service.startSession(
+        {
+          tabId: TAB,
+          workspacePath: WORKSPACE,
+          prompt: 'summary',
+          ...(delegateFirst ? { delegateFirst } : {}),
+        },
+        { expectedProviderId: provider, sourceSessionId: SESSION },
+      );
+    async function oldChat(
+      mode?: 'delegate-first' | 'hands-on',
+      provider = 'openrouter',
+    ) {
+      const h = makeHarness({ providerId: provider });
+      await h.service.startSession({
+        tabId: TAB,
+        workspacePath: WORKSPACE,
+        prompt: 'hello',
+      });
+      h.resolve(TAB, SESSION);
+      if (mode) h.delegateFirst.setMode({ sessionId: SESSION }, mode);
+      h.adapter.startChatSession.mockClear();
+      return h;
+    }
+    const opening = (h: Harness) => [
+      h.adapter.startChatSession.mock.calls[0]?.[0].systemPrompt,
+      h.delegateFirst.sessionState({ tabId: TAB }),
+    ];
+
+    it('keeps the mode and persona of the old chat', async () => {
+      const h = await oldChat('delegate-first');
+      expect((await carry(h)).success).toBe(true);
+      expect(opening(h)).toEqual([
+        CHAT_DELEGATE_FIRST_PERSONA,
+        { kind: 'chat', mode: 'delegate-first' },
+      ]);
+    });
+
+    it.each([
+      ['delegate-first', 'hands-on', undefined],
+      ['hands-on', 'delegate-first', CHAT_DELEGATE_FIRST_PERSONA],
+    ] as const)(
+      'an unsent switch wins: stored %s, tab %s',
+      async (stored, tab, persona) => {
+        const h = await oldChat(stored);
+        await carry(h, 'openrouter', tab);
+        expect(opening(h)).toEqual([persona, { kind: 'chat', mode: tab }]);
+      },
+    );
+
+    it('starts with no mode on a provider that does not support it', async () => {
+      const h = await oldChat('delegate-first', 'openai-codex');
+      await carry(h, 'openai-codex', 'delegate-first');
+      expect(opening(h)).toEqual([undefined, { kind: 'chat' }]);
+    });
+
+    it('keeps a child a child, with no chat persona', async () => {
+      const h = makeHarness({
+        providerId: 'openrouter',
+        wireSessionIdResolved: true,
+      });
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+      h.adapter.startChatSession.mockClear();
+      await carry(h, 'openrouter', 'delegate-first');
+      expect(opening(h)).toEqual([
+        undefined,
+        { kind: 'child', mode: 'delegate-first' },
+      ]);
+      h.resolve(TAB, NEW_SESSION);
+      expect(h.markChildSession).toHaveBeenCalledWith(
+        NEW_SESSION,
+        WORKSPACE,
+        undefined,
+      );
+    });
+
+    it('does not mark a later session when the child start failed', async () => {
+      const h = makeHarness({
+        providerId: 'openrouter',
+        wireSessionIdResolved: true,
+      });
+      await startChild(h);
+      h.resolve(TAB, SESSION);
+      h.adapter.startChatSession.mockRejectedValueOnce(new Error('failed'));
+      expect((await carry(h)).success).toBe(false);
+      h.resolve(TAB, NEW_SESSION);
+      expect(h.markChildSession).not.toHaveBeenCalled();
+    });
+  });
+
   it('records a child before the query starts', async () => {
     const h = makeHarness();
     h.adapter.startChatSession.mockImplementation(async () => {
@@ -1302,6 +1443,465 @@ describe('ChatSessionService and delegate-first', () => {
       expect(resumedLevels(h)).toEqual(['ask', 'ask']);
     });
 
+    describe('when the chat closes around a failed restart', () => {
+      const reopenedLevel = async (
+        h: Harness,
+        failRestart: (close: () => Promise<unknown>) => Promise<unknown>,
+        stillDisplayed = false,
+      ) => {
+        Object.assign((h.service as unknown as { ptahCli: object }).ptahCli, {
+          handleAbort: async () => ({ error: '__NOT_PTAH_CLI__' }),
+        });
+        await failRestart(() =>
+          h.service.abortSession({
+            sessionId: SESSION,
+            tabId: TAB,
+            source: 'tab-close',
+            stillDisplayed,
+          }),
+        );
+        h.adapter.isSessionActive.mockReturnValue(false);
+        await h.service.continueSession({ ...delegateTurn, tabId: NEW_TAB });
+        return resumedLevels(h).at(-1);
+      };
+
+      it.each([
+        [false, 'ask'],
+        [true, 'yolo'],
+      ] as const)(
+        'handles a close after the failure (another tab shows it: %s)',
+        async (stillDisplayed, expected) => {
+          const h = await liveChat('yolo', 'ask');
+          h.adapter.resumeSession.mockRejectedValueOnce(
+            new Error('prepare failed'),
+          );
+          const level = await reopenedLevel(
+            h,
+            async (close) => {
+              await h.service.continueSession(delegateTurn);
+              h.adapter.isSessionActive.mockReturnValue(false);
+              await close();
+            },
+            stillDisplayed,
+          );
+          expect(h.adapter.resumeSession).toHaveBeenCalledTimes(2);
+          expect(level).toBe(expected);
+        },
+      );
+
+      it('keeps no level after a close while the old query is interrupted', async () => {
+        const h = await liveChat('yolo', 'ask');
+        h.adapter.resumeSession.mockRejectedValueOnce(
+          new Error('prepare failed'),
+        );
+        const level = await reopenedLevel(h, async (close) => {
+          h.adapter.interruptSession.mockImplementationOnce(async () => {
+            await close();
+          });
+          await h.service.continueSession(delegateTurn);
+        });
+        expect(h.adapter.resumeSession).toHaveBeenCalledTimes(2);
+        expect(level).toBeUndefined();
+      });
+    });
+
+    describe('on a slash relaunch', () => {
+      const slash = {
+        tabId: TAB,
+        sessionId: SESSION,
+        prompt: '/compact',
+      };
+      type Resolve = () => PermissionLevel | undefined;
+
+      /**
+       * Runs a slash command. `during` stands for the relaunch: it gets the
+       * level resolver and returns whether the new query started.
+       */
+      async function relaunch(
+        h: Harness,
+        during: (resolve: Resolve) => boolean | Promise<boolean>,
+      ) {
+        h.routeFollowUpSlashCommand.mockImplementationOnce(
+          async (...args: unknown[]) => {
+            const params = args[4] as { resolvePermissionLevel?: Resolve };
+            const started = await during(
+              params.resolvePermissionLevel ?? (() => undefined),
+            );
+            return started
+              ? { success: true, sessionId: SESSION, startedQuery: true }
+              : { success: false, sessionId: SESSION, error: 'failed' };
+          },
+        );
+        return h.service.continueSession(slash);
+      }
+      async function slashLevel(h: Harness, atRetire?: () => void) {
+        let level: PermissionLevel | undefined;
+        await relaunch(h, (resolve) => {
+          resolve();
+          atRetire?.();
+          level = resolve();
+          return true;
+        });
+        return level;
+      }
+
+      it.each([
+        ['ask', 'yolo'],
+        ['plan', 'yolo'],
+        ['yolo', 'ask'],
+      ] as const)(
+        'keeps the live level %s when the global level is %s',
+        async (level, globalLevel) => {
+          expect(await slashLevel(await liveChat(level, globalLevel))).toBe(
+            level,
+          );
+        },
+      );
+
+      it('takes a looser level the user set on the live chat before the old query is retired', async () => {
+        const h = await liveChat('ask', 'ask');
+        let level: PermissionLevel | undefined;
+        await relaunch(h, (resolve) => {
+          h.record.permissionLevel = 'yolo';
+          resolve();
+          h.deregister();
+          level = resolve();
+          return true;
+        });
+        expect(level).toBe('yolo');
+      });
+
+      it('does not loosen when the old record changes while it ends, unless the user chose it', async () => {
+        const h = await liveChat('ask', 'yolo');
+        const retire = () => {
+          h.deregister();
+          h.record.permissionLevel = 'yolo';
+        };
+        expect(await slashLevel(h, retire)).toBe('ask');
+        const chosen = await liveChat('ask', 'yolo');
+        expect(
+          await slashLevel(chosen, () => {
+            chosen.deregister();
+            chosen.service.applyExplicitRestartLevel(SESSION, 'yolo');
+          }),
+        ).toBe('yolo');
+      });
+
+      it('holds a choice whose save is pending as a cap only', async () => {
+        const h = await liveChat('ask', 'yolo');
+        const release = h.service.capStartLevel(SESSION, 'yolo');
+        h.record.permissionLevel = 'ask';
+        expect(
+          await slashLevel(h, () => {
+            h.record.permissionLevel = 'yolo';
+          }),
+        ).toBe('ask');
+        release();
+        h.record.permissionLevel = 'ask';
+        const releasePlan = h.service.capStartLevel(TAB, 'plan');
+        expect(await slashLevel(h)).toBe('plan');
+        releasePlan();
+      });
+
+      it('uses the level that a failed live restart kept, or the newer choice of the user', async () => {
+        for (const choice of [undefined, 'plan', 'yolo'] as const) {
+          const h = await liveChat('ask', 'yolo');
+          h.adapter.resumeSession.mockRejectedValueOnce(
+            new Error('prepare failed'),
+          );
+          await h.service.continueSession(delegateTurn);
+          h.adapter.isSessionActive.mockReturnValue(false);
+          if (choice) h.service.applyExplicitRestartLevel(SESSION, choice);
+          expect(await slashLevel(h)).toBe(choice ?? 'ask');
+        }
+      });
+
+      it('uses the level that an ended query recorded, or the newer choice of the user', async () => {
+        for (const choice of [undefined, 'yolo'] as const) {
+          const h = await liveChat('ask', 'yolo');
+          h.deregister();
+          h.adapter.isSessionActive.mockReturnValue(false);
+          h.endSession(SESSION, { permissionLevel: 'ask' });
+          if (choice) h.service.applyExplicitRestartLevel(SESSION, choice);
+          expect(await slashLevel(h)).toBe(choice ?? 'ask');
+        }
+      });
+
+      it('gives no level when nothing is known of the chat', async () => {
+        const h = await liveChat('ask', 'yolo');
+        h.deregister();
+        h.adapter.isSessionActive.mockReturnValue(false);
+        expect(await slashLevel(h)).toBeUndefined();
+      });
+
+      it('keeps the level for the next message after the relaunch failed', async () => {
+        const h = await liveChat('ask', 'yolo');
+        await relaunch(h, (resolve) => {
+          resolve();
+          h.deregister();
+          h.endSession(SESSION, { permissionLevel: 'ask' });
+          h.adapter.isSessionActive.mockReturnValue(false);
+          return false;
+        });
+        await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+        expect(resumedLevels(h)).toEqual(['ask']);
+      });
+
+      it('keeps no looser level when the chat closes after the relaunch failed', async () => {
+        const h = await liveChat('yolo', 'ask');
+        Object.assign((h.service as unknown as { ptahCli: object }).ptahCli, {
+          handleAbort: async () => ({ error: '__NOT_PTAH_CLI__' }),
+        });
+        await relaunch(h, (resolve) => {
+          resolve();
+          h.deregister();
+          h.endSession(SESSION, { permissionLevel: 'yolo' });
+          h.adapter.isSessionActive.mockReturnValue(false);
+          return false;
+        });
+        await h.service.abortSession({
+          sessionId: SESSION,
+          tabId: TAB,
+          source: 'tab-close',
+          stillDisplayed: false,
+        });
+        await h.service.continueSession({ ...delegateTurn, tabId: NEW_TAB });
+        expect(resumedLevels(h)).toEqual(['ask']);
+      });
+
+      it('drops the kept level once the relaunch started', async () => {
+        const h = await liveChat('ask', 'yolo');
+        h.adapter.resumeSession.mockRejectedValueOnce(
+          new Error('prepare failed'),
+        );
+        await h.service.continueSession(delegateTurn);
+        h.adapter.isSessionActive.mockReturnValue(false);
+        expect(await slashLevel(h)).toBe('ask');
+        expect(await slashLevel(h)).toBeUndefined();
+      });
+
+      describe('while the save of a looser choice is pending', () => {
+        /** The live record shows the choice before its save ends. */
+        async function pendingRaise(globalLevel: PermissionLevel) {
+          const h = await liveChat('ask', globalLevel);
+          const release = h.service.capStartLevel(SESSION, 'yolo');
+          h.record.permissionLevel = 'yolo';
+          return { h, release };
+        }
+
+        it.each(['ask', 'yolo'] as const)(
+          'keeps the level of the chat when the save fails (global level %s)',
+          async (globalLevel) => {
+            const { h, release } = await pendingRaise(globalLevel);
+            const levels: (PermissionLevel | undefined)[] = [];
+            await relaunch(h, (resolve) => {
+              levels.push(resolve());
+              h.deregister();
+              release();
+              levels.push(resolve());
+              return true;
+            });
+            expect(levels).toEqual(['ask', 'ask']);
+          },
+        );
+
+        it('uses the choice when it is saved before the old query is retired', async () => {
+          const { h, release } = await pendingRaise('ask');
+          let level: PermissionLevel | undefined;
+          await relaunch(h, (resolve) => {
+            release();
+            level = resolve();
+            return true;
+          });
+          expect(level).toBe('yolo');
+        });
+
+        it('uses the choice when it is saved while the relaunch prepares', async () => {
+          const { h, release } = await pendingRaise('ask');
+          const level = await slashLevel(h, () => {
+            h.deregister();
+            h.service.applyExplicitRestartLevel(SESSION, 'yolo');
+            release();
+          });
+          expect(level).toBe('yolo');
+        });
+
+        it('keeps the level of the chat for the next message when the relaunch fails too', async () => {
+          const { h, release } = await pendingRaise('yolo');
+          await relaunch(h, (resolve) => {
+            resolve();
+            h.deregister();
+            h.adapter.isSessionActive.mockReturnValue(false);
+            return false;
+          });
+          release();
+          await h.service.continueSession({ ...delegateTurn, prompt: 'retry' });
+          expect(resumedLevels(h)).toEqual(['ask']);
+        });
+
+        it('keeps the level of the chat when its query ended by itself', async () => {
+          const { h, release } = await pendingRaise('yolo');
+          h.deregister();
+          h.adapter.isSessionActive.mockReturnValue(false);
+          h.endSession(SESSION, { permissionLevel: 'yolo' });
+          release();
+          expect(await slashLevel(h)).toBe('ask');
+        });
+      });
+
+      describe('when the chat closes during a relaunch that fails', () => {
+        const close = (h: Harness, stillDisplayed = false) =>
+          h.service.abortSession({
+            sessionId: SESSION,
+            tabId: TAB,
+            source: 'tab-close',
+            stillDisplayed,
+          });
+
+        async function levelAfterReopen(
+          during: (h: Harness) => unknown,
+        ): Promise<PermissionLevel | undefined> {
+          const h = await liveChat('yolo', 'ask');
+          Object.assign((h.service as unknown as { ptahCli: object }).ptahCli, {
+            handleAbort: async () => ({ error: '__NOT_PTAH_CLI__' }),
+          });
+          await relaunch(h, async (resolve) => {
+            resolve();
+            h.deregister();
+            h.endSession(SESSION, {
+              cause: 'parent-stop',
+              permissionLevel: 'yolo',
+            });
+            h.adapter.isSessionActive.mockReturnValue(false);
+            await during(h);
+            return false;
+          });
+          await h.service.continueSession({ ...delegateTurn, tabId: NEW_TAB });
+          expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+          return resumedLevels(h)[0];
+        }
+
+        it('keeps no level after a close with no registered query', async () => {
+          expect(await levelAfterReopen((h) => close(h))).toBeUndefined();
+        });
+
+        it('keeps no level after a close that ends the new query', async () => {
+          expect(
+            await levelAfterReopen(async (h) => {
+              h.registerLive(TAB, SESSION);
+              h.adapter.interruptSession.mockImplementationOnce(async () => {
+                h.removeLive(TAB, SESSION);
+                h.endSession(SESSION, {
+                  cause: 'tab-close',
+                  permissionLevel: 'yolo',
+                });
+              });
+              await close(h);
+            }),
+          ).toBeUndefined();
+        });
+
+        it('keeps no level after the workspace closed', async () => {
+          expect(
+            await levelAfterReopen((h) =>
+              h.endSession(SESSION, {
+                cause: 'workspace-close',
+                permissionLevel: 'yolo',
+              }),
+            ),
+          ).toBeUndefined();
+        });
+
+        it('keeps the level while another tab still shows the chat', async () => {
+          expect(await levelAfterReopen((h) => close(h, true))).toBe('yolo');
+        });
+      });
+
+      describe('when two relaunches of the chat overlap', () => {
+        it('keeps a choice of the user after the second relaunch was refused', async () => {
+          const h = await liveChat('ask', 'ask');
+          let level: PermissionLevel | undefined;
+          await relaunch(h, async (resolve) => {
+            resolve();
+            await relaunch(h, () => false);
+            h.deregister();
+            h.service.applyExplicitRestartLevel(SESSION, 'yolo');
+            level = resolve();
+            return true;
+          });
+          expect(level).toBe('yolo');
+        });
+
+        it('gives a choice of the user to both relaunches', async () => {
+          const h = await liveChat('yolo', 'ask');
+          const levels: (PermissionLevel | undefined)[] = [];
+          await relaunch(h, async (first) => {
+            await relaunch(h, (second) => {
+              h.deregister();
+              h.service.applyExplicitRestartLevel(SESSION, 'plan');
+              levels.push(second());
+              return true;
+            });
+            levels.push(first());
+            return true;
+          });
+          expect(levels).toEqual(['plan', 'plan']);
+        });
+
+        it('uses the level of the query that the other relaunch started', async () => {
+          const h = await liveChat('ask', 'ask');
+          let level: PermissionLevel | undefined;
+          await relaunch(h, async (resolve) => {
+            h.deregister();
+            h.registerLive(TAB, SESSION, undefined, 'plan');
+            level = resolve();
+            return true;
+          });
+          expect(level).toBe('plan');
+        });
+
+        it('drops the level that a failed relaunch kept once the other one started', async () => {
+          const h = await liveChat('yolo', 'ask');
+          await relaunch(h, async (first) => {
+            await relaunch(h, (second) => {
+              second();
+              h.deregister();
+              h.adapter.isSessionActive.mockReturnValue(false);
+              return false;
+            });
+            first();
+            return true;
+          });
+          await h.service.continueSession({ ...delegateTurn, prompt: 'later' });
+          expect(resumedLevels(h)).toEqual([undefined]);
+        });
+      });
+    });
+
+    it.each([
+      ['fails', 'ask'],
+      ['succeeds', 'yolo'],
+    ] as const)(
+      'a live restart during a pending save of yolo in an ask chat, when the save %s, starts at %s',
+      async (outcome, expected) => {
+        const h = await liveChat('ask', 'yolo');
+        const release = h.service.capStartLevel(SESSION, 'yolo');
+        h.record.permissionLevel = 'yolo';
+        h.adapter.interruptSession.mockImplementationOnce(async () => {
+          h.deregister();
+          if (outcome === 'succeeds')
+            h.service.applyExplicitRestartLevel(SESSION, 'yolo');
+          release();
+        });
+        await h.service.continueSession(delegateTurn);
+        const config = h.adapter.resumeSession.mock.calls[0]?.[1];
+        expect([
+          config?.permissionLevel,
+          config?.resolvePermissionLevel?.(),
+        ]).toEqual([expected, expected]);
+      },
+    );
+
     it('clears the kept level once a resume succeeded', async () => {
       const h = await liveChat('ask');
       await h.service.continueSession(delegateTurn);
@@ -1496,6 +2096,38 @@ describe('ChatSessionService and delegate-first', () => {
       expect(resumedLevels(h)).toEqual(['ask', undefined]);
     });
 
+    it.each<[PermissionLevel, PermissionLevel]>([
+      ['ask', 'ask'],
+      ['plan', 'plan'],
+      ['auto-edit', 'ask'],
+    ])(
+      'uses the choice %s as %s when the chat closes while the first live restart prepares',
+      async (choice, expected) => {
+        const h = await liveChat('yolo', 'ask');
+        Object.assign((h.service as unknown as { ptahCli: object }).ptahCli, {
+          handleAbort: async () => ({ error: '__NOT_PTAH_CLI__' }),
+        });
+        let changed = false;
+        h.metadataGet.mockImplementation(async () => {
+          if (h.adapter.interruptSession.mock.calls.length > 0 && !changed) {
+            changed = true;
+            h.service.applyExplicitRestartLevel(SESSION, choice);
+            await h.service.abortSession({
+              sessionId: SESSION,
+              tabId: TAB,
+              source: 'tab-close',
+              stillDisplayed: false,
+            });
+          }
+          return { workspaceId: WORKSPACE, workingDirectory: WORKSPACE };
+        });
+
+        await h.service.continueSession(delegateTurn);
+        expect(changed).toBe(true);
+        expect(resumedLevels(h)).toEqual([expected]);
+      },
+    );
+
     it('applies an explicit ask -> yolo toggle made during async preparation of the first live restart', async () => {
       const h = await liveChat('ask', 'plan');
       let prepPaused!: () => void;
@@ -1572,7 +2204,12 @@ describe('ChatSessionService and delegate-first', () => {
     describe('an automatic resume after the query ended', () => {
       type Resume = (h: Harness) => Promise<unknown>;
       const continuation: Resume = async (h) => {
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        // The end event starts the resume in the background.
+        const deadline = Date.now() + 4_000;
+        while (!h.adapter.resumeSession.mock.calls.length) {
+          if (Date.now() > deadline) break;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
         expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
       };
       const watchdog: Resume = (h) =>

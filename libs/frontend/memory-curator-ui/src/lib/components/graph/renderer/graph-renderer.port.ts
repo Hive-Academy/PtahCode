@@ -24,6 +24,16 @@ export interface GraphRendererPort {
   setModel(model: GraphModel): void;
   setSelection(ids: readonly string[]): void;
   setHighlight(ids: ReadonlySet<string> | null): void;
+  /**
+   * Steps from the selected memory (0 = the memory itself) for the focus view.
+   * Nodes that are not in the map dim; they do not hide. `null` turns focus off.
+   */
+  setFocus(distances: ReadonlyMap<string, number> | null): void;
+  /**
+   * Ids of memories that carry a marker the user turned on. `null` draws no mark.
+   * The mark is a ring that differs from the selection ring.
+   */
+  setMarkers(ids: ReadonlySet<string> | null): void;
   setFrozen(on: boolean): void;
   setLabelsVisible(on: boolean): void;
   relayout(): void;
