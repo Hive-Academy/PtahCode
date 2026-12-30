@@ -225,7 +225,10 @@ function makeHarness(opts: HarnessOptions) {
       ),
       resolveProviderProfileForWorkspace,
     } as never,
-    { resolveSessionFields: jest.fn().mockResolvedValue({}) } as never,
+    {
+      resolveSessionFields: jest.fn().mockResolvedValue({}),
+      resolveVisualReports: () => ({ enabled: false, selectedStyleName: null }),
+    } as never,
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
@@ -362,7 +365,10 @@ describe('ChatSessionService carry-over launch', () => {
     });
 
     it('refuses the launch when it reports a busy old session', async () => {
-      const h = makeHarness({ active: 'openrouter', execution: claude('openrouter') });
+      const h = makeHarness({
+        active: 'openrouter',
+        execution: claude('openrouter'),
+      });
       await expect(
         h.service.startSession(params(), {
           expectedProviderId: 'openrouter',
@@ -453,10 +459,16 @@ describe('ChatSessionService carry-over launch', () => {
 
   describe('refuses a launch it cannot pin', () => {
     it('keeps a live API pin strict when the CLI login becomes active', async () => {
-      const h = makeHarness({ active: 'claude-cli', execution: claude(undefined) });
+      const h = makeHarness({
+        active: 'claude-cli',
+        execution: claude(undefined),
+      });
       await expect(
         h.service.startSession(params(), { expectedProviderId: 'anthropic' }),
-      ).resolves.toMatchObject({ success: false, error: CARRY_OVER_PROVIDER_CHANGED });
+      ).resolves.toMatchObject({
+        success: false,
+        error: CARRY_OVER_PROVIDER_CHANGED,
+      });
       expectNothingLaunched(h);
     });
 

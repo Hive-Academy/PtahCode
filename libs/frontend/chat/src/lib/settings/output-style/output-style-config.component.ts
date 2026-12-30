@@ -38,12 +38,18 @@ import {
   type OutputStyleSelectionRequest,
 } from './output-style-list.component';
 import { OutputStyleEditorComponent } from './output-style-editor.component';
-import { PtahButtonDirective, PtahFormSectionComponent } from '@ptah-extension/ui';
+import { OutputStyleVisualReportsToggleComponent } from './output-style-visual-reports-toggle.component';
+import {
+  PtahButtonDirective,
+  PtahFormSectionComponent,
+} from '@ptah-extension/ui';
 
-const OUTPUT_STYLE_ACTIVATE_FAILED = 'Could not change the active output style.';
+const OUTPUT_STYLE_ACTIVATE_FAILED =
+  'Could not change the active output style.';
 const OUTPUT_STYLE_DELETE_FAILED = 'Could not delete the output style.';
 const OUTPUT_STYLE_OPEN_FAILED = 'Could not open that output style.';
-const OUTPUT_STYLE_COPY_FAILED = 'Could not copy the output style to the project.';
+const OUTPUT_STYLE_COPY_FAILED =
+  'Could not copy the output style to the project.';
 /** Serious 2: the selection saved, the requested command-line file did not — the toast says so, not "Saved". */
 const OUTPUT_STYLE_PARITY_FAILED =
   'Your style is active in Ptah, but the settings file for the command line could not be updated.';
@@ -55,6 +61,7 @@ const OUTPUT_STYLE_PARITY_FAILED =
     LucideAngularModule,
     OutputStyleListComponent,
     OutputStyleEditorComponent,
+    OutputStyleVisualReportsToggleComponent,
     PtahButtonDirective,
     PtahFormSectionComponent,
   ],
@@ -79,33 +86,55 @@ const OUTPUT_STYLE_PARITY_FAILED =
         [divider]="true"
         [icon]="PaletteIcon"
       >
-        <button aside #newStyleButton type="button" ptahButton variant="secondary" size="sm"
-          (click)="onCreate()" [disabled]="store.saving()"
-          data-testid="output-style-new-button" aria-label="Create new output style">
-          <lucide-angular [img]="PlusIcon" class="w-3.5 h-3.5" aria-hidden="true" />
+        <button
+          aside
+          #newStyleButton
+          type="button"
+          ptahButton
+          variant="secondary"
+          size="sm"
+          (click)="onCreate()"
+          [disabled]="store.saving()"
+          data-testid="output-style-new-button"
+          aria-label="Create new output style"
+        >
+          <lucide-angular
+            [img]="PlusIcon"
+            class="w-3.5 h-3.5"
+            aria-hidden="true"
+          />
           New style
         </button>
 
-      <ptah-output-style-list
-        [styles]="store.styles()"
-        [invalid]="store.invalid()"
-        [active]="store.active()"
-        [loading]="store.loading()"
-        [saving]="store.saving()"
-        [failedOperation]="store.failedOperation()"
-        [hasCollision]="store.hasCollision()"
-        [collidingNames]="store.collidingNames()"
-        [usingFallback]="store.usingFallbackInjection()"
-        [parityWarning]="store.parityWarning()"
-        (activate)="onActivate($event)"
-        (create)="onCreate()"
-        (edit)="onEdit($event)"
-        (remove)="onRemove($event)"
-        (openInvalid)="onOpenInvalid($event)"
-        (copyToProject)="onCopyToProject($event)"
-        (dismissError)="store.dismissError()"
-        (dismissParity)="store.dismissParityOutcome()"
-      />
+        <ptah-output-style-visual-reports-toggle
+          [enabled]="store.visualReportsEnabled()"
+          [blocked]="store.visualReportsBlocked()"
+          [ready]="store.visualReportsReady()"
+          [saving]="store.saving()"
+          [failed]="store.failedOperation() === 'visualReports'"
+          (toggled)="onVisualReportsToggled($event)"
+        />
+
+        <ptah-output-style-list
+          [styles]="store.styles()"
+          [invalid]="store.invalid()"
+          [active]="store.active()"
+          [loading]="store.loading()"
+          [saving]="store.saving()"
+          [failedOperation]="store.failedOperation()"
+          [hasCollision]="store.hasCollision()"
+          [collidingNames]="store.collidingNames()"
+          [usingFallback]="store.usingFallbackInjection()"
+          [parityWarning]="store.parityWarning()"
+          (activate)="onActivate($event)"
+          (create)="onCreate()"
+          (edit)="onEdit($event)"
+          (remove)="onRemove($event)"
+          (openInvalid)="onOpenInvalid($event)"
+          (copyToProject)="onCopyToProject($event)"
+          (dismissError)="store.dismissError()"
+          (dismissParity)="store.dismissParityOutcome()"
+        />
       </ptah-form-section>
 
       @defer (when view() === 'editor') {
@@ -134,9 +163,12 @@ export class OutputStyleConfigComponent implements OnInit {
       const count = this.store.styles().length;
       untracked(() => {
         if (loading || failed) this.overview?.clear('output-style');
-        else this.overview?.report('output-style', {
-          value: active, meta: `${count} styles`, tone: 'ok',
-        });
+        else
+          this.overview?.report('output-style', {
+            value: active,
+            meta: `${count} styles`,
+            tone: 'ok',
+          });
       });
     });
   }
@@ -145,7 +177,8 @@ export class OutputStyleConfigComponent implements OnInit {
   private readonly feedback = inject(SettingsSaveFeedbackService);
 
   private readonly list = viewChild(OutputStyleListComponent);
-  private readonly newStyleButton = viewChild<ElementRef<HTMLButtonElement>>('newStyleButton');
+  private readonly newStyleButton =
+    viewChild<ElementRef<HTMLButtonElement>>('newStyleButton');
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
 
@@ -158,6 +191,11 @@ export class OutputStyleConfigComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     await this.store.refresh();
+  }
+
+  /** The store rolls back a failed write; the switch row shows the inline error. */
+  async onVisualReportsToggled(enabled: boolean): Promise<void> {
+    await this.store.setVisualReports(enabled);
   }
 
   /**
@@ -174,8 +212,12 @@ export class OutputStyleConfigComponent implements OnInit {
       label: 'output style',
       write: async () => {
         try {
-          const success = await this.store.activate(request.name, request.parity);
-          if (!success) return { ok: false, message: OUTPUT_STYLE_ACTIVATE_FAILED };
+          const success = await this.store.activate(
+            request.name,
+            request.parity,
+          );
+          if (!success)
+            return { ok: false, message: OUTPUT_STYLE_ACTIVATE_FAILED };
           outcome.activated = true;
           return isParity && this.store.parityWarning() !== null
             ? { ok: false, message: OUTPUT_STYLE_PARITY_FAILED }
@@ -198,10 +240,16 @@ export class OutputStyleConfigComponent implements OnInit {
           },
     });
     // The parity file the host wrote is named in the toast, replacing the plain "Saved" (no Undo either way).
-    const written = result === 'saved' && isParity ? this.store.parityWrittenPath() : null;
-    if (written !== null) this.feedback.announce(`Saved output style. Saved to ${written}.`, 'status');
+    const written =
+      result === 'saved' && isParity ? this.store.parityWrittenPath() : null;
+    if (written !== null)
+      this.feedback.announce(
+        `Saved output style. Saved to ${written}.`,
+        'status',
+      );
     // N3: the list counts the parity file as requested only once the activation itself succeeded.
-    if (outcome.activated && parity !== null) this.list()?.parityActivated(parity.tier);
+    if (outcome.activated && parity !== null)
+      this.list()?.parityActivated(parity.tier);
     // A refused or failed activate leaves the clicked radio checked: show the saved style again (D15).
     this.list()?.syncActiveRadios(this.store.activeName());
   }
@@ -238,8 +286,14 @@ export class OutputStyleConfigComponent implements OnInit {
   }
 
   /** Req 5.5 — copy the injected user-tier style into the project tier; replaces only after the list's confirm. */
-  async onCopyToProject(request: { readonly name: string; readonly overwrite: boolean }): Promise<void> {
-    if ((await this.store.copyToProjectTier(request.name, request.overwrite)) !== null) {
+  async onCopyToProject(request: {
+    readonly name: string;
+    readonly overwrite: boolean;
+  }): Promise<void> {
+    if (
+      (await this.store.copyToProjectTier(request.name, request.overwrite)) !==
+      null
+    ) {
       this.feedback.announce(OUTPUT_STYLE_COPY_FAILED, 'alert');
     }
   }
@@ -250,9 +304,15 @@ export class OutputStyleConfigComponent implements OnInit {
    */
   onSaved(name: string): void {
     this.showList();
-    afterNextRender(() => (this.editButtonFor(name) ?? this.newStyleButton()?.nativeElement)?.focus(), {
-      injector: this.injector,
-    });
+    afterNextRender(
+      () =>
+        (
+          this.editButtonFor(name) ?? this.newStyleButton()?.nativeElement
+        )?.focus(),
+      {
+        injector: this.injector,
+      },
+    );
   }
 
   /** Back from the editor: a failure that belonged to the editor session no longer applies (Moderate 4). */
@@ -264,10 +324,21 @@ export class OutputStyleConfigComponent implements OnInit {
   }
 
   private editButtonFor(name: string): HTMLButtonElement | undefined {
-    const rows = this.host.nativeElement.querySelectorAll<HTMLElement>('[data-testid^="output-style-row-"]');
+    const rows = this.host.nativeElement.querySelectorAll<HTMLElement>(
+      '[data-testid^="output-style-row-"]',
+    );
     return Array.from(rows)
-      .filter((row) => row.getAttribute('data-testid') === `output-style-row-${name}`)
-      .map((row) => row.querySelector<HTMLButtonElement>('[data-testid="output-style-edit-button"]'))
-      .find((button): button is HTMLButtonElement => button !== null && !button.disabled);
+      .filter(
+        (row) => row.getAttribute('data-testid') === `output-style-row-${name}`,
+      )
+      .map((row) =>
+        row.querySelector<HTMLButtonElement>(
+          '[data-testid="output-style-edit-button"]',
+        ),
+      )
+      .find(
+        (button): button is HTMLButtonElement =>
+          button !== null && !button.disabled,
+      );
   }
 }

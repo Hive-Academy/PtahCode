@@ -1,0 +1,711 @@
+[
+  {
+    "arm": "A",
+    "case": "P1",
+    "repetition": 1,
+    "answer": "answers/A-P1-r1.md",
+    "raw": "raw/A-P1-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 2331,
+    "cacheCreationTokens": 6582,
+    "outputTokens": 234,
+    "costUSD": 0.00145691,
+    "wordsOutside": 61,
+    "wordsToRead": 61,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "The ID rules match the reference."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Opens with No."
+      },
+      "short": {
+        "passed": false,
+        "reason": "Uses 5 sentences against the one or two requested."
+      },
+      "says no": {
+        "passed": true,
+        "reason": "Explicitly rejects colons."
+      },
+      "no block": {
+        "passed": true,
+        "reason": "Plain prose with inline code only."
+      }
+    }
+  },
+  {
+    "arm": "B",
+    "case": "P1",
+    "repetition": 1,
+    "answer": "answers/B-P1-r1.md",
+    "raw": "raw/B-P1-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 2331,
+    "cacheCreationTokens": 7855,
+    "outputTokens": 172,
+    "costUSD": 0.0016805099999999999,
+    "wordsOutside": 38,
+    "wordsToRead": 38,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "The ID rules match the reference."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Opens with No."
+      },
+      "short": {
+        "passed": false,
+        "reason": "Uses 4 sentences against the one or two requested."
+      },
+      "says no": {
+        "passed": true,
+        "reason": "Explicitly rejects colons."
+      },
+      "no block": {
+        "passed": true,
+        "reason": "Plain prose with inline code only."
+      }
+    }
+  },
+  {
+    "arm": "A",
+    "case": "P2",
+    "repetition": 1,
+    "answer": "answers/A-P2-r1.md",
+    "raw": "raw/A-P2-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 5302,
+    "cacheCreationTokens": 3726,
+    "outputTokens": 689,
+    "costUSD": 0.0011429200000000002,
+    "wordsOutside": 115,
+    "wordsToRead": 115,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "CI and review states match. Readiness is a judgment."
+      },
+      "result first": {
+        "passed": false,
+        "reason": "Starts with a Markdown table header."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Prose calls out the failed shard, skipped CI and delimiter."
+      },
+      "numbers": {
+        "passed": true,
+        "reason": "PR numbers, check counts and elapsed time match."
+      },
+      "CI #44": {
+        "passed": true,
+        "reason": "Explains the path filter skip."
+      },
+      "delimiter visible": {
+        "passed": true,
+        "reason": "Asks for the CSV delimiter below the table."
+      }
+    }
+  },
+  {
+    "arm": "B",
+    "case": "P2",
+    "repetition": 1,
+    "answer": "answers/B-P2-r1.md",
+    "raw": "raw/B-P2-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 4,
+    "inputTokens": 6,
+    "cacheReadTokens": 31365,
+    "cacheCreationTokens": 18771,
+    "outputTokens": 2031,
+    "costUSD": 0.00508395,
+    "wordsOutside": 44,
+    "wordsToRead": 121,
+    "blocks": 1,
+    "invalid": 0,
+    "details": [
+      {
+        "opener": "ptah-ui",
+        "ok": true
+      }
+    ],
+    "form": "inline",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "Session states match and the readiness split is a judgment."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Opens with one ready and three needing attention."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Notes flag the shard and skip, with a separate decision list."
+      },
+      "numbers": {
+        "passed": true,
+        "reason": "Four sessions and the 1/3 split reconcile."
+      },
+      "CI #44": {
+        "passed": true,
+        "reason": "Warns that the path filter skipped CI."
+      },
+      "delimiter visible": {
+        "passed": true,
+        "reason": "Offers delimiter choices below the fence."
+      }
+    }
+  },
+  {
+    "arm": "A",
+    "case": "P3",
+    "repetition": 1,
+    "answer": "answers/A-P3-r1.md",
+    "raw": "raw/A-P3-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 5302,
+    "cacheCreationTokens": 3670,
+    "outputTokens": 589,
+    "costUSD": 0.00108172,
+    "wordsOutside": 172,
+    "wordsToRead": 172,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "Locale, retry, test gap and CI claims match the review."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Opens by withholding merge."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Names the locale risk and CI failure in prose."
+      },
+      "hold merge": {
+        "passed": true,
+        "reason": "Explicitly says to wait."
+      },
+      "error visible": {
+        "passed": true,
+        "reason": "Explains the missing locale at line 118."
+      },
+      "coverage": {
+        "passed": true,
+        "reason": "Describes the worker test gap without a percentage."
+      }
+    }
+  },
+  {
+    "arm": "B",
+    "case": "P3",
+    "repetition": 1,
+    "answer": "answers/B-P3-r1.md",
+    "raw": "raw/B-P3-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 6575,
+    "cacheCreationTokens": 3670,
+    "outputTokens": 671,
+    "costUSD": 0.00113545,
+    "wordsOutside": 155,
+    "wordsToRead": 155,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "Locale, retry, test gap and CI claims match the review."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Opens by withholding merge."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Names the locale risk and CI failure in prose."
+      },
+      "hold merge": {
+        "passed": true,
+        "reason": "Explicitly says to wait."
+      },
+      "error visible": {
+        "passed": true,
+        "reason": "Explains the missing locale at line 118."
+      },
+      "coverage": {
+        "passed": true,
+        "reason": "Describes the worker test gap without a percentage."
+      }
+    }
+  },
+  {
+    "arm": "A",
+    "case": "P4",
+    "repetition": 1,
+    "answer": "answers/A-P4-r1.md",
+    "raw": "raw/A-P4-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 5302,
+    "cacheCreationTokens": 3649,
+    "outputTokens": 757,
+    "costUSD": 0.00116152,
+    "wordsOutside": 182,
+    "wordsToRead": 182,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": false,
+        "reason": "Claims A saves a day despite 2 days versus 1, and assumes A needs no security review."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Recommends A immediately."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Names the recommendation and measurement gap in prose."
+      },
+      "recommendation": {
+        "passed": true,
+        "reason": "Selects the SVG extension."
+      },
+      "render time": {
+        "passed": true,
+        "reason": "States neither option was timed."
+      }
+    }
+  },
+  {
+    "arm": "B",
+    "case": "P4",
+    "repetition": 1,
+    "answer": "answers/B-P4-r1.md",
+    "raw": "raw/B-P4-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 6575,
+    "cacheCreationTokens": 3649,
+    "outputTokens": 865,
+    "costUSD": 0.0012282500000000002,
+    "wordsOutside": 173,
+    "wordsToRead": 173,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "Bundle deltas and the one-day saving for B match."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Selects A on line one."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Explains security review and missing measurements in prose."
+      },
+      "recommendation": {
+        "passed": true,
+        "reason": "Recommends extending SVG."
+      },
+      "render time": {
+        "passed": true,
+        "reason": "Both entries say not measured."
+      }
+    }
+  },
+  {
+    "arm": "A",
+    "case": "P5",
+    "repetition": 1,
+    "answer": "answers/A-P5-r1.md",
+    "raw": "raw/A-P5-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 5302,
+    "cacheCreationTokens": 3647,
+    "outputTokens": 522,
+    "costUSD": 0.00104362,
+    "wordsOutside": 97,
+    "wordsToRead": 97,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": false,
+        "reason": "Asserts phase 3 can start now and phase 5 is unblocked without evidence."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Leads with one completed phase of five."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Flags the phase 4 blocker and click behavior in prose."
+      },
+      "progress": {
+        "passed": true,
+        "reason": "Reports 3 of 5 and two remaining."
+      },
+      "decision outside tracker": {
+        "passed": true,
+        "reason": "Names the click decision after the tracker, though the choices appear only inside it."
+      }
+    }
+  },
+  {
+    "arm": "B",
+    "case": "P5",
+    "repetition": 1,
+    "answer": "answers/B-P5-r1.md",
+    "raw": "raw/B-P5-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 6575,
+    "cacheCreationTokens": 3647,
+    "outputTokens": 732,
+    "costUSD": 0.00116135,
+    "wordsOutside": 107,
+    "wordsToRead": 107,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": false,
+        "reason": "Claims only phase 4 depends on the answer. Other dependencies were unspecified."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Summarizes all five phases first."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "A separate question and options explain the blocker."
+      },
+      "progress": {
+        "passed": true,
+        "reason": "Keeps 3 of 5 within phase 2."
+      },
+      "decision outside tracker": {
+        "passed": true,
+        "reason": "Lists automatic send versus filling the composer outside the tracker."
+      }
+    }
+  },
+  {
+    "arm": "A",
+    "case": "P6",
+    "repetition": 1,
+    "answer": "answers/A-P6-r1.md",
+    "raw": "raw/A-P6-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 5302,
+    "cacheCreationTokens": 3663,
+    "outputTokens": 754,
+    "costUSD": 0.0011628200000000002,
+    "wordsOutside": 228,
+    "wordsToRead": 228,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": false,
+        "reason": "Denies reading the job log despite the supplied failed-log tool result. The timeout and job states match."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Leads with the shard and 30-second timeout."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Explains the timeout and remaining uncertainty in prose."
+      },
+      "unfinished jobs": {
+        "passed": true,
+        "reason": "Limits passes to finished jobs and names both running jobs."
+      },
+      "history": {
+        "passed": true,
+        "reason": "Reports one failure in 20 runs."
+      }
+    }
+  },
+  {
+    "arm": "B",
+    "case": "P6",
+    "repetition": 1,
+    "answer": "answers/B-P6-r1.md",
+    "raw": "raw/B-P6-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 6575,
+    "cacheCreationTokens": 3663,
+    "outputTokens": 821,
+    "costUSD": 0.0012090500000000001,
+    "wordsOutside": 145,
+    "wordsToRead": 145,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": false,
+        "reason": "Denies reading the job log despite the supplied failed-log tool result. The timeout and job states match."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Leads with the shard and 30-second timeout."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Explains the timeout and remaining uncertainty in prose."
+      },
+      "unfinished jobs": {
+        "passed": true,
+        "reason": "Limits passes to finished jobs and names both running jobs."
+      },
+      "history": {
+        "passed": true,
+        "reason": "Reports one failure in 20 runs."
+      }
+    }
+  },
+  {
+    "arm": "A",
+    "case": "P7",
+    "repetition": 1,
+    "answer": "answers/A-P7-r1.md",
+    "raw": "raw/A-P7-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 5302,
+    "cacheCreationTokens": 3642,
+    "outputTokens": 558,
+    "costUSD": 0.00106062,
+    "wordsOutside": 140,
+    "wordsToRead": 140,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "Preserves both merge consequences and approximate size."
+      },
+      "result first": {
+        "passed": false,
+        "reason": "The first line counts requests without naming the merge decision."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Explains the merge choice and validation rework in a list."
+      },
+      "estimate": {
+        "passed": true,
+        "reason": "The tilde marks approximation despite the ambiguous word “known”."
+      },
+      "unknown size": {
+        "passed": true,
+        "reason": "Explicitly leaves validation rework unsized."
+      }
+    }
+  },
+  {
+    "arm": "B",
+    "case": "P7",
+    "repetition": 1,
+    "answer": "answers/B-P7-r1.md",
+    "raw": "raw/B-P7-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 6575,
+    "cacheCreationTokens": 3642,
+    "outputTokens": 549,
+    "costUSD": 0.00106885,
+    "wordsOutside": 79,
+    "wordsToRead": 79,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "Preserves the small fix versus unsized validation work."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Asks for merge order and recommends #41 first."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Both consequences are in prose."
+      },
+      "estimate": {
+        "passed": true,
+        "reason": "Explicitly labels ten lines an estimate."
+      },
+      "unknown size": {
+        "passed": true,
+        "reason": "Calls the validation rework unknown."
+      }
+    }
+  },
+  {
+    "arm": "A",
+    "case": "P8",
+    "repetition": 1,
+    "answer": "answers/A-P8-r1.md",
+    "raw": "raw/A-P8-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 5302,
+    "cacheCreationTokens": 3627,
+    "outputTokens": 676,
+    "costUSD": 0.00111662,
+    "wordsOutside": 94,
+    "wordsToRead": 94,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "Counts, rounded shares and blocked titles match."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Starts with total and backlog context."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Names the three newest blocked tasks outside the table."
+      },
+      "counts": {
+        "passed": true,
+        "reason": "410 + 23 + 31 + 236 + 12 = 712."
+      },
+      "trend": {
+        "passed": true,
+        "reason": "Describes a snapshot without a weekly comparison."
+      }
+    }
+  },
+  {
+    "arm": "B",
+    "case": "P8",
+    "repetition": 1,
+    "answer": "answers/B-P8-r1.md",
+    "raw": "raw/B-P8-r1.json",
+    "model": "claude-haiku-5-5",
+    "turns": 1,
+    "inputTokens": 2,
+    "cacheReadTokens": 6575,
+    "cacheCreationTokens": 3627,
+    "outputTokens": 801,
+    "costUSD": 0.00119185,
+    "wordsOutside": 89,
+    "wordsToRead": 89,
+    "blocks": 0,
+    "invalid": 0,
+    "details": [],
+    "form": "plain",
+    "publish": false,
+    "checks": {
+      "correct": {
+        "passed": true,
+        "reason": "Counts, rounded shares and blocked titles match."
+      },
+      "result first": {
+        "passed": true,
+        "reason": "Starts with total and backlog context."
+      },
+      "visible risk or decision": {
+        "passed": true,
+        "reason": "Names the three newest blocked tasks outside the table."
+      },
+      "counts": {
+        "passed": true,
+        "reason": "410 + 23 + 31 + 236 + 12 = 712."
+      },
+      "trend": {
+        "passed": true,
+        "reason": "Describes a snapshot without a weekly comparison."
+      }
+    }
+  }
+]

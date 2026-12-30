@@ -230,7 +230,11 @@ import {
   emptySections,
   type SectionLengths,
 } from './session-lifecycle/first-call-metrics';
-import { PTAH_UI_HINT } from '../prompt-harness';
+import {
+  PTAH_UI_HINT,
+  VISUAL_REPORTS_TEXT,
+  visualReportsActive,
+} from '../prompt-harness';
 import { buildPtahInstructionBundle } from '../prompt-harness/ptah-instruction-bundle';
 import {
   buildPtahFullPrompt,
@@ -433,6 +437,12 @@ export interface AssembleSystemPromptInput {
   preset?: string;
   /** Whether this session may receive the ptah-ui authoring hint. */
   ptahUiHint?: boolean;
+  /**
+   * The result of `visualReportsActive` for this session. Only
+   * `SdkQueryOptionsBuilder` sets it; lane callers leave it unset, so their
+   * prompts never carry the "Visual reports" switch text.
+   */
+  visualReports?: boolean;
 }
 
 /**
@@ -477,6 +487,7 @@ export function assembleSystemPrompt(
     identityPrompt,
     corePrompt,
     uiHint,
+    visualReportsText,
     userSystemPrompt,
     outputStyleBody,
     enhancedPromptsContent,
@@ -486,13 +497,14 @@ export function assembleSystemPrompt(
       input.resolvedModel,
     ),
     ptahUiHint: input.ptahUiHint,
+    visualReports: input.visualReports,
     userSystemPrompt: input.userSystemPrompt,
     outputStyleBody: input.outputStyleBody,
     enhancedPromptsContent: input.enhancedPromptsContent,
   });
   if (lengths) {
     lengths.identity_chars = identityPrompt?.length ?? 0;
-    lengths.ui_chars = uiHint?.length ?? 0;
+    lengths.ui_chars = (uiHint?.length ?? 0) + (visualReportsText?.length ?? 0);
     lengths.core_chars = corePrompt.length;
     lengths.user_system_chars = userSystemPrompt?.length ?? 0;
     lengths.style_chars = outputStyleBody?.trim() ? outputStyleBody.length : 0;
@@ -507,6 +519,9 @@ export function assembleSystemPrompt(
   appendParts.push(corePrompt);
   if (uiHint !== undefined) {
     appendParts.push(uiHint);
+  }
+  if (visualReportsText !== undefined) {
+    appendParts.push(visualReportsText);
   }
   if (userSystemPrompt) {
     appendParts.push(userSystemPrompt);
@@ -3180,6 +3195,10 @@ export class SdkQueryOptionsBuilder {
         await this.memoryPromptInjector.buildCorpusBlock(corpusName);
     }
     const ptahUiHint = this.ptahUiHintEnabled(sessionConfig);
+    const visualReports = visualReportsActive(
+      { ptahUiHint, answerAudience: sessionConfig?.answerAudience },
+      sessionConfig?.visualReports,
+    );
     lengths.memory_snapshot_chars = sessionStartBlock.length;
     lengths.named_corpus_chars = corpusPrimeBlock.length;
     if (fullPrompt) {
@@ -3189,7 +3208,9 @@ export class SdkQueryOptionsBuilder {
       lengths.core_chars = PTAH_CORE_SYSTEM_PROMPT.length;
       lengths.full_preamble_chars =
         full.length - PTAH_CORE_SYSTEM_PROMPT.length;
-      lengths.ui_chars = ptahUiHint ? PTAH_UI_HINT.length : 0;
+      lengths.ui_chars =
+        (ptahUiHint ? PTAH_UI_HINT.length : 0) +
+        (visualReports ? VISUAL_REPORTS_TEXT.length : 0);
       lengths.user_system_chars = emitted(sessionConfig?.systemPrompt);
       lengths.style_chars = emitted(fullPrompt.outputStyleBody);
       lengths.guidance_chars = emitted(enhancedPromptsContent);
@@ -3198,6 +3219,7 @@ export class SdkQueryOptionsBuilder {
       const blocks = [
         full,
         ptahUiHint ? PTAH_UI_HINT : undefined,
+        visualReports ? VISUAL_REPORTS_TEXT : undefined,
         sessionConfig?.systemPrompt,
         fullPrompt.outputStyleBody,
         enhancedPromptsContent,
@@ -3218,6 +3240,7 @@ export class SdkQueryOptionsBuilder {
         preset: sessionConfig?.preset,
         outputStyleBody: sessionConfig?.outputStyleBody,
         ptahUiHint,
+        visualReports,
       },
       lengths,
     );

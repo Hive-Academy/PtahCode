@@ -31,6 +31,9 @@ const supportedKeys = new Set<string>([
   'enhancedPromptsContent',
   'outputStyleBody',
   'ptahUiFence',
+  // The "Visual reports" switch, gated with the hint (provider-session-start-options.ts).
+  'answerAudience',
+  'visualReports',
   'files',
   'images',
   // Ptah MCP, its tool profile and the user's MCP servers.

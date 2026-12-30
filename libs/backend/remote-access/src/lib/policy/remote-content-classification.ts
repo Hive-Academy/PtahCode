@@ -316,6 +316,7 @@ export const REMOTE_CONTENT_CLASSIFICATION = {
   'mcpDirectory:uninstall': 'none',
   'outputStyle:delete': 'none',
   'outputStyle:save': 'none',
+  'outputStyle:setVisualReports': 'none',
   'peerSession:list': 'none',
   'plugins:browse-marketplace': 'none',
   'plugins:get-config': 'none',

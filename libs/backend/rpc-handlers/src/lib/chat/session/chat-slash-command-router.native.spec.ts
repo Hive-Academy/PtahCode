@@ -1,7 +1,10 @@
 import 'reflect-metadata';
 // The CLI runtime barrel reaches the ESM TreeSitter bundle during this CJS Jest run.
 jest.mock('@ptah-extension/workspace-intelligence', () => ({
-  ProjectType: {}, Framework: {}, MonorepoType: {}, FileType: {},
+  ProjectType: {},
+  Framework: {},
+  MonorepoType: {},
+  FileType: {},
   TreeSitterParserService: class TreeSitterParserServiceStub {},
   AstAnalysisService: class AstAnalysisServiceStub {},
   DependencyGraphService: class DependencyGraphServiceStub {},
@@ -99,13 +102,30 @@ function harness(
     {
       logger: { info: jest.fn(), warn: jest.fn() },
       modelSettings: { selectedModel: { get: () => 'default' } },
-      sdkAdapter: { executeSlashCommand, interruptSession, setSessionModel, setSessionEffort, isSessionActive, resumeSession },
-      nativeAdapter: { owns: () => true, closeSession, invokeSkillCommand, resumeSessionForSkillLookup },
+      sdkAdapter: {
+        executeSlashCommand,
+        interruptSession,
+        setSessionModel,
+        setSessionEffort,
+        isSessionActive,
+        resumeSession,
+      },
+      nativeAdapter: {
+        owns: () => true,
+        closeSession,
+        invokeSkillCommand,
+        resumeSessionForSkillLookup,
+      },
       webviewManager: { broadcastMessage },
       slashCommandInterceptor: {
-        intercept: () => commandName === 'clear'
-          ? { action: 'native', commandName, rawCommand: '/clear', args: '' }
-          : { action: 'new-query', commandName, rawCommand: '/' + commandName },
+        intercept: () =>
+          commandName === 'clear'
+            ? { action: 'native', commandName, rawCommand: '/clear', args: '' }
+            : {
+                action: 'new-query',
+                commandName,
+                rawCommand: '/' + commandName,
+              },
       },
       sdkContext: {
         isMcpServerRunning: () => false,
@@ -123,7 +143,12 @@ function harness(
       },
     },
   );
-  const route = (settings: Pick<Parameters<ChatSlashCommandRouterService['routeFollowUpSlashCommand']>[4], 'model' | 'effort'> = {}) =>
+  const route = (
+    settings: Pick<
+      Parameters<ChatSlashCommandRouterService['routeFollowUpSlashCommand']>[4],
+      'model' | 'effort'
+    > = {},
+  ) =>
     service.routeFollowUpSlashCommand(
       '/' + commandName,
       sessionId,
@@ -157,7 +182,9 @@ describe('native slash runtime routing', () => {
   it('awaits native /clear close while idle so the tab can start a new thread', async () => {
     const h = harness(native, 'clear');
     let finishClose: (() => void) | undefined;
-    const closing = new Promise<void>((resolve) => { finishClose = resolve; });
+    const closing = new Promise<void>((resolve) => {
+      finishClose = resolve;
+    });
     h.closeSession.mockReturnValue(closing);
     const route = h.route();
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -176,8 +203,12 @@ describe('native slash runtime routing', () => {
   it('interrupts a busy native turn before closing it for /clear', async () => {
     const h = harness(native, 'clear');
     const order: string[] = [];
-    h.interruptSession.mockImplementation(async () => { order.push('interrupt'); });
-    h.closeSession.mockImplementation(async () => { order.push('close'); });
+    h.interruptSession.mockImplementation(async () => {
+      order.push('interrupt');
+    });
+    h.closeSession.mockImplementation(async () => {
+      order.push('close');
+    });
     await expect(h.route()).resolves.toEqual({ success: true, sessionId });
     expect(order).toEqual(['interrupt', 'close']);
     expect(h.broadcastMessage).toHaveBeenCalledTimes(1);
@@ -185,7 +216,9 @@ describe('native slash runtime routing', () => {
 
   it('keeps Claude /clear on its existing interrupt path', async () => {
     const h = harness(native, 'clear');
-    Object.assign(h.service, { nativeAdapter: { owns: () => false, closeSession: h.closeSession } });
+    Object.assign(h.service, {
+      nativeAdapter: { owns: () => false, closeSession: h.closeSession },
+    });
     await expect(h.route()).resolves.toEqual({ success: true, sessionId });
     expect(h.interruptSession).toHaveBeenCalledWith(sessionId, 'user-stop');
     expect(h.closeSession).not.toHaveBeenCalled();
@@ -199,7 +232,9 @@ describe('native slash runtime routing', () => {
     const resumeSession = jest.fn(async () => {
       order.push('resume');
       active = true;
-      return (async function* () { /* Opening alone starts no turn. */ })();
+      return (async function* () {
+        /* Opening alone starts no turn. */
+      })();
     });
     Object.assign(h.service, {
       sdkAdapter: {
@@ -211,9 +246,16 @@ describe('native slash runtime routing', () => {
       expect(active).toBe(true);
       order.push('compact');
     });
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, settled: true });
+    await expect(h.route()).resolves.toEqual({
+      success: true,
+      sessionId,
+      settled: true,
+    });
     expect(order).toEqual(['resume', 'compact']);
-    expect(resumeSession).toHaveBeenCalledWith(sessionId, expect.objectContaining({ prompt: '' }));
+    expect(resumeSession).toHaveBeenCalledWith(
+      sessionId,
+      expect.objectContaining({ prompt: '' }),
+    );
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
   });
 
@@ -249,7 +291,11 @@ describe('native slash runtime routing', () => {
       model: 'sonnet',
       providerProfile: profile,
     });
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
+    await expect(h.route()).resolves.toEqual({
+      success: true,
+      sessionId,
+      startedQuery: true,
+    });
     expect(h.executeSlashCommand).toHaveBeenCalledWith(
       sessionId,
       '/compact',
@@ -263,7 +309,11 @@ describe('native slash runtime routing', () => {
     const h = harness({
       runtime: 'claude-sdk',
       model: 'sonnet',
-      providerProfile: { providerId: 'anthropic', model: 'sonnet', authEnv: {} },
+      providerProfile: {
+        providerId: 'anthropic',
+        model: 'sonnet',
+        authEnv: {},
+      },
     });
     await h.route();
     expect(h.executeSlashCommand).toHaveBeenCalledWith(
@@ -275,7 +325,18 @@ describe('native slash runtime routing', () => {
     );
   });
 
-  it.each(['model', 'status', 'clear-style', 'context', 'cost', 'review', 'REVIEW', 'memory', 'deep-research', 'example:skill'])('refuses /%s before launching a Codex turn', async (command) => {
+  it.each([
+    'model',
+    'status',
+    'clear-style',
+    'context',
+    'cost',
+    'review',
+    'REVIEW',
+    'memory',
+    'deep-research',
+    'example:skill',
+  ])('refuses /%s before launching a Codex turn', async (command) => {
     const h = harness(native, command);
     h.invokeSkillCommand.mockResolvedValue(command !== 'example:skill');
     await expect(h.route()).resolves.toEqual({
@@ -287,60 +348,89 @@ describe('native slash runtime routing', () => {
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
     expect(h.compact).not.toHaveBeenCalled();
     expect(h.publishRuntimeNotices).not.toHaveBeenCalled();
-    expect(h.invokeSkillCommand).toHaveBeenCalledTimes(command === 'example:skill' ? 1 : 0);
+    expect(h.invokeSkillCommand).toHaveBeenCalledTimes(
+      command === 'example:skill' ? 1 : 0,
+    );
   });
 
   it('resumes an inactive Codex session before applying accepted skill settings', async () => {
     const h = harness(native, 'example:skill');
     h.isSessionActive.mockReturnValue(false);
-    h.invokeSkillCommand.mockImplementation(async (_id, _command, _options, beforeSend: () => Promise<void>) => {
-      expect(h.resumeSessionForSkillLookup).toHaveBeenCalledWith(sessionId, expect.objectContaining({
-        model: 'gpt-5.4',
-      }));
-      expect(h.setSessionModel).not.toHaveBeenCalled();
-      await beforeSend();
-      expect(h.setSessionModel).toHaveBeenCalledWith(sessionId, 'gpt-5.4');
-      expect(h.setSessionEffort).toHaveBeenCalledWith(sessionId, 'high');
-      return true;
-    });
+    h.invokeSkillCommand.mockImplementation(
+      async (_id, _command, _options, beforeSend: () => Promise<void>) => {
+        expect(h.resumeSessionForSkillLookup).toHaveBeenCalledWith(
+          sessionId,
+          expect.objectContaining({
+            model: 'gpt-5.4',
+          }),
+        );
+        expect(h.setSessionModel).not.toHaveBeenCalled();
+        await beforeSend();
+        expect(h.setSessionModel).toHaveBeenCalledWith(sessionId, 'gpt-5.4');
+        expect(h.setSessionEffort).toHaveBeenCalledWith(sessionId, 'high');
+        return true;
+      },
+    );
 
-    await expect(h.route({ model: 'gpt-5.4', effort: 'high' })).resolves.toEqual({
-      success: true, sessionId,
+    await expect(
+      h.route({ model: 'gpt-5.4', effort: 'high' }),
+    ).resolves.toEqual({
+      success: true,
+      sessionId,
     });
     expect(h.invokeSkillCommand).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['orchestration', 'session-handoff', 'example:skill', 'example:review', 'example@local:review'])(
-    'invokes an advertised /%s as a Codex skill',
-    async (command) => {
-      const h = harness(native, command);
-      h.invokeSkillCommand.mockResolvedValue(true);
-      await expect(h.route()).resolves.toEqual({ success: true, sessionId });
-      expect(h.invokeSkillCommand).toHaveBeenCalledWith(sessionId, '/' + command, expect.any(Object), expect.any(Function));
-      expect(h.executeSlashCommand).not.toHaveBeenCalled();
+  it.each([
+    'orchestration',
+    'session-handoff',
+    'example:skill',
+    'example:review',
+    'example@local:review',
+  ])('invokes an advertised /%s as a Codex skill', async (command) => {
+    const h = harness(native, command);
+    h.invokeSkillCommand.mockResolvedValue(true);
+    await expect(h.route()).resolves.toEqual({ success: true, sessionId });
+    expect(h.invokeSkillCommand).toHaveBeenCalledWith(
+      sessionId,
+      '/' + command,
+      expect.any(Object),
+      expect.any(Function),
+    );
+    expect(h.executeSlashCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'preserves settings when Codex refuses a skill (active: %s)',
+    async (active) => {
+      const h = harness(native, 'example:skill');
+      h.isSessionActive.mockReturnValue(active);
+
+      await expect(
+        h.route({ model: 'gpt-5.4', effort: 'high' }),
+      ).resolves.toMatchObject({
+        success: false,
+        errorCode: 'CODEX_UNSUPPORTED_OPTION',
+      });
+      expect(h.setSessionModel).not.toHaveBeenCalled();
+      expect(h.setSessionEffort).not.toHaveBeenCalled();
+      expect(h.resumeSession).not.toHaveBeenCalled();
+      expect(h.resumeSessionForSkillLookup).toHaveBeenCalledTimes(
+        active ? 0 : 1,
+      );
     },
   );
-
-  it.each([true, false])('preserves settings when Codex refuses a skill (active: %s)', async (active) => {
-    const h = harness(native, 'example:skill');
-    h.isSessionActive.mockReturnValue(active);
-
-    await expect(h.route({ model: 'gpt-5.4', effort: 'high' })).resolves.toMatchObject({
-      success: false, errorCode: 'CODEX_UNSUPPORTED_OPTION',
-    });
-    expect(h.setSessionModel).not.toHaveBeenCalled();
-    expect(h.setSessionEffort).not.toHaveBeenCalled();
-    expect(h.resumeSession).not.toHaveBeenCalled();
-    expect(h.resumeSessionForSkillLookup).toHaveBeenCalledTimes(active ? 0 : 1);
-  });
 
   it('preserves settings when inactive Codex skill lookup throws', async () => {
     const h = harness(native, 'example:skill');
     h.isSessionActive.mockReturnValue(false);
     h.invokeSkillCommand.mockRejectedValue(new Error('Skill lookup failed'));
 
-    await expect(h.route({ model: 'gpt-5.4', effort: 'high' })).resolves.toMatchObject({
-      success: false, error: 'Skill lookup failed',
+    await expect(
+      h.route({ model: 'gpt-5.4', effort: 'high' }),
+    ).resolves.toMatchObject({
+      success: false,
+      error: 'Skill lookup failed',
     });
     expect(h.resumeSessionForSkillLookup).toHaveBeenCalledTimes(1);
     expect(h.setSessionModel).not.toHaveBeenCalled();
@@ -349,16 +439,21 @@ describe('native slash runtime routing', () => {
 
   it('applies model and effort after lookup accepts a skill on an open Codex session', async () => {
     const h = harness(native, 'example:skill');
-    h.invokeSkillCommand.mockImplementation(async (_id, _command, _options, beforeSend: () => Promise<void>) => {
-      expect(h.setSessionModel).not.toHaveBeenCalled();
-      await beforeSend();
-      expect(h.setSessionModel).toHaveBeenCalledWith(sessionId, 'gpt-5.4');
-      expect(h.setSessionEffort).toHaveBeenCalledWith(sessionId, 'high');
-      return true;
-    });
+    h.invokeSkillCommand.mockImplementation(
+      async (_id, _command, _options, beforeSend: () => Promise<void>) => {
+        expect(h.setSessionModel).not.toHaveBeenCalled();
+        await beforeSend();
+        expect(h.setSessionModel).toHaveBeenCalledWith(sessionId, 'gpt-5.4');
+        expect(h.setSessionEffort).toHaveBeenCalledWith(sessionId, 'high');
+        return true;
+      },
+    );
 
-    await expect(h.route({ model: 'gpt-5.4', effort: 'high' })).resolves.toEqual({
-      success: true, sessionId,
+    await expect(
+      h.route({ model: 'gpt-5.4', effort: 'high' }),
+    ).resolves.toEqual({
+      success: true,
+      sessionId,
     });
     expect(h.invokeSkillCommand).toHaveBeenCalledTimes(1);
   });
@@ -414,13 +509,20 @@ describe('native slash runtime routing', () => {
     const h = harness({
       runtime: 'claude-sdk',
       model: 'sonnet',
-      providerProfile: { providerId: 'anthropic', model: 'sonnet', authEnv: {} },
+      providerProfile: {
+        providerId: 'anthropic',
+        model: 'sonnet',
+        authEnv: {},
+      },
     });
     const refusal = new RpcUserError('refused', 'PROVIDER_SESSION_UNAVAILABLE');
     h.executeSlashCommand.mockRejectedValue(refusal);
     await expect(h.route()).rejects.toBe(refusal);
     expect(h.admitManualCompact).toHaveBeenCalledTimes(1);
-    expect(h.releaseManualReservation).toHaveBeenCalledWith(sessionId, 'reservation');
+    expect(h.releaseManualReservation).toHaveBeenCalledWith(
+      sessionId,
+      'reservation',
+    );
   });
 
   it('uses an explicit Claude identity when the metadata service is absent', async () => {
@@ -430,10 +532,17 @@ describe('native slash runtime routing', () => {
     );
     Object.assign(h.service, { metadata: undefined });
     await h.route();
-    expect(h.prepare).toHaveBeenCalledWith(expect.any(Object), {
-      version: 1, sessionId, runtime: 'claude-sdk', providerId: 'claude-cli',
-      workspaceId: '/workspace',
-    }, true);
+    expect(h.prepare).toHaveBeenCalledWith(
+      expect.any(Object),
+      {
+        version: 1,
+        sessionId,
+        runtime: 'claude-sdk',
+        providerId: 'claude-cli',
+        workspaceId: '/workspace',
+      },
+      true,
+    );
     expect(h.publishRuntimeNotices).not.toHaveBeenCalled();
   });
 
@@ -457,7 +566,10 @@ describe('native slash runtime routing', () => {
     const runtimeProfile = new ChatRuntimeProfileService(
       resolver,
       createMockWorkspaceProvider({ folders: [workspace] }),
-      { extensionPath: resolve('/application'), globalStoragePath: resolve('/storage') },
+      {
+        extensionPath: resolve('/application'),
+        globalStoragePath: resolve('/storage'),
+      },
       { broadcastMessage },
       { nativeCodex: true },
     );
@@ -466,21 +578,45 @@ describe('native slash runtime routing', () => {
     Object.assign(h.service, {
       runtimeProfile,
       modelSettings: { selectedModel: { get: () => 'claude-sonnet' } },
-      metadata: { get: async () => ({ workspaceId: workspace, providerId: 'anthropic' }) },
+      metadata: {
+        get: async () => ({ workspaceId: workspace, providerId: 'anthropic' }),
+      },
     });
-    await expect(h.service.routeFollowUpSlashCommand('/review', sessionId, 'tab', workspace, {
-      prompt: '/review', sessionId, tabId: 'tab',
-    })).resolves.toMatchObject({
-      success: false, sessionId, errorCode: 'PROVIDER_MISMATCH',
-      error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
+    await expect(
+      h.service.routeFollowUpSlashCommand(
+        '/review',
+        sessionId,
+        'tab',
+        workspace,
+        {
+          prompt: '/review',
+          sessionId,
+          tabId: 'tab',
+        },
+      ),
+    ).resolves.toMatchObject({
+      success: false,
+      sessionId,
+      errorCode: 'PROVIDER_MISMATCH',
+      error:
+        'This session runs on Claude (API); this workspace now uses Codex (subscription).',
       providerId: 'anthropic',
     });
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
-    expect(prepare).toHaveBeenCalledWith(expect.any(Object), {
-      version: 1, sessionId, runtime: 'claude-sdk', providerId: 'anthropic', workspaceId: workspace,
-    }, true);
+    expect(prepare).toHaveBeenCalledWith(
+      expect.any(Object),
+      {
+        version: 1,
+        sessionId,
+        runtime: 'claude-sdk',
+        providerId: 'anthropic',
+        workspaceId: workspace,
+      },
+      true,
+    );
     expect(resolveActiveAuthWithDefault).toHaveBeenCalledWith(
-      undefined, workspace,
+      undefined,
+      workspace,
     );
     expect(resolveProviderProfileForWorkspace).not.toHaveBeenCalled();
     expect(broadcastMessage).not.toHaveBeenCalled();
@@ -504,7 +640,10 @@ describe('native slash runtime routing', () => {
     const runtimeProfile = new ChatRuntimeProfileService(
       resolver,
       createMockWorkspaceProvider({ folders: [workspace] }),
-      { extensionPath: resolve('/application'), globalStoragePath: resolve('/storage') },
+      {
+        extensionPath: resolve('/application'),
+        globalStoragePath: resolve('/storage'),
+      },
       { broadcastMessage: jest.fn().mockResolvedValue(undefined) },
       { nativeCodex: true },
     );
@@ -512,21 +651,36 @@ describe('native slash runtime routing', () => {
     Object.assign(h.service, {
       runtimeProfile,
       modelSettings: { selectedModel: { get: () => 'claude-sonnet' } },
-      metadata: { get: async () => ({ workspaceId: workspace, providerId: 'anthropic' }) },
+      metadata: {
+        get: async () => ({ workspaceId: workspace, providerId: 'anthropic' }),
+      },
     });
-    const result = await h.service.routeFollowUpSlashCommand('/compact', sessionId, 'tab', workspace, {
-      prompt: '/compact', sessionId, tabId: 'tab',
-    });
+    const result = await h.service.routeFollowUpSlashCommand(
+      '/compact',
+      sessionId,
+      'tab',
+      workspace,
+      {
+        prompt: '/compact',
+        sessionId,
+        tabId: 'tab',
+      },
+    );
     expect(result).toStrictEqual({
       success: false,
       sessionId,
-      error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
+      error:
+        'This session runs on Claude (API); this workspace now uses Codex (subscription).',
       errorCode: 'PROVIDER_MISMATCH',
       providerId: 'anthropic',
     });
-    expect(Object.keys(result ?? {}).sort()).toEqual(
-      ['error', 'errorCode', 'providerId', 'sessionId', 'success'],
-    );
+    expect(Object.keys(result ?? {}).sort()).toEqual([
+      'error',
+      'errorCode',
+      'providerId',
+      'sessionId',
+      'success',
+    ]);
     expect(h.compact).not.toHaveBeenCalled();
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
   });
@@ -540,14 +694,98 @@ describe('native slash runtime routing', () => {
     const h = harness(native, 'compact');
     Object.assign(h.service, {
       activeProvider: {
-        resolveActiveAuthForPath: jest.fn(() => ({ providerId: 'anthropic', authMethod: 'apiKey' })),
+        resolveActiveAuthForPath: jest.fn(() => ({
+          providerId: 'anthropic',
+          authMethod: 'apiKey',
+        })),
       },
     });
-    await expect(h.route()).resolves.toStrictEqual({ success: true, sessionId, settled: true });
+    await expect(h.route()).resolves.toStrictEqual({
+      success: true,
+      sessionId,
+      settled: true,
+    });
     expect(h.prepare).toHaveBeenCalledWith(expect.any(Object), identity, true);
     expect(h.compact).toHaveBeenCalledTimes(1);
     expect(h.compact).toHaveBeenCalledWith(sessionId);
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
   });
+});
 
+describe('visual reports fields on the Codex skill lookup resume (TASK_2026_2652)', () => {
+  const visualReports = { enabled: true, selectedStyleName: null };
+  function withActivation(
+    h: ReturnType<typeof harness>,
+    childMetadata = false,
+  ) {
+    const resolveVisualReports = jest.fn(() => visualReports);
+    Object.assign(h.service, {
+      outputStyleActivation: {
+        resolveVisualReports,
+        resolveSessionFields: jest.fn(),
+      },
+      ...(childMetadata
+        ? {
+            metadata: {
+              get: async () => ({
+                codexExecution: identity,
+                isChildSession: true,
+              }),
+            },
+          }
+        : {}),
+    });
+    return resolveVisualReports;
+  }
+  const routeWithFence = (h: ReturnType<typeof harness>) =>
+    h.service.routeFollowUpSlashCommand(
+      '/example:skill',
+      sessionId,
+      'tab',
+      '/workspace',
+      {
+        prompt: '/example:skill',
+        sessionId,
+        tabId: 'tab',
+        ptahUiFence: true,
+      },
+    );
+
+  it('carries the answer audience and the switch on an inactive main chat lookup', async () => {
+    const h = harness(native, 'example:skill');
+    h.isSessionActive.mockReturnValue(false);
+    h.invokeSkillCommand.mockResolvedValue(true);
+    const read = withActivation(h);
+
+    await expect(routeWithFence(h)).resolves.toEqual({
+      success: true,
+      sessionId,
+    });
+
+    expect(h.resumeSessionForSkillLookup).toHaveBeenCalledWith(
+      sessionId,
+      expect.objectContaining({
+        ptahUiFence: true,
+        answerAudience: 'user',
+        visualReports,
+      }),
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('/workspace');
+  });
+
+  it('keeps a known child lookup as agent', async () => {
+    const h = harness(native, 'example:skill');
+    h.isSessionActive.mockReturnValue(false);
+    h.invokeSkillCommand.mockResolvedValue(true);
+    const read = withActivation(h, true);
+
+    await routeWithFence(h);
+
+    const config = h.resumeSessionForSkillLookup.mock.calls[0][1];
+    expect(config).toMatchObject({ ptahUiFence: true });
+    expect(config).not.toHaveProperty('answerAudience');
+    expect(config).not.toHaveProperty('visualReports');
+    expect(read).not.toHaveBeenCalled();
+  });
 });

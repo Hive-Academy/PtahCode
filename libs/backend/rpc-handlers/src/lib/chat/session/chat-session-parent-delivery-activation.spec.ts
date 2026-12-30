@@ -270,6 +270,10 @@ function harness(options?: {
           codeExecutionMcp: { getPort: () => 0 },
           outputStyleActivation: {
             resolveSessionFields: jest.fn(async () => ({})),
+            resolveVisualReports: jest.fn(() => ({
+              enabled: false,
+              selectedStyleName: null,
+            })),
           },
           modelSettings: createMockModelSettings(),
           workspaceProviderProfileResolver: {

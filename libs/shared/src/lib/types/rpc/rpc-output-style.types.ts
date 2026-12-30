@@ -216,11 +216,19 @@ export interface OutputStyleWorkspaceScopedParams {
   workspaceRoot?: string;
 }
 
+/**
+ * The exact style name that carries the same rules as the "Visual reports"
+ * switch. While it is selected, the switch adds nothing (never both).
+ */
+export const VISUAL_REPORTS_STYLE_NAME = 'Visual Reports';
+
 export type OutputStyleListParams = OutputStyleWorkspaceScopedParams;
 export interface OutputStyleListResult {
   readonly styles: readonly OutputStyleEntry[];
   readonly invalid: readonly InvalidOutputStyle[];
   readonly active: ActiveOutputStyleState;
+  /** The global "Visual reports" switch. */
+  readonly visualReports: { readonly enabled: boolean };
 }
 
 export interface OutputStyleGetParams extends OutputStyleWorkspaceScopedParams {
@@ -299,6 +307,16 @@ export interface OutputStyleDeleteResult {
   readonly success: boolean;
   /** True when the deleted style was active, so the selection fell back to default (Req 4.6). */
   readonly clearedActive: boolean;
+  readonly error?: OutputStyleOperationError;
+}
+
+export interface OutputStyleSetVisualReportsParams extends OutputStyleWorkspaceScopedParams {
+  readonly enabled: boolean;
+}
+export interface OutputStyleSetVisualReportsResult {
+  readonly success: boolean;
+  /** The stored value after the call. */
+  readonly enabled: boolean;
   readonly error?: OutputStyleOperationError;
 }
 
