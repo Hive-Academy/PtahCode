@@ -1,6 +1,6 @@
 /**
  * Release 2.1.5 upgrade gate: a database at the 2.1.4 schema (version 102)
- * moves to the bundled head (0103 to 0106 and 0108) with every row kept,
+ * moves to the bundled head (0103 to 0108) with every row kept,
  * and a build that bundles only the 2.1.4 migrations refuses the upgraded file.
  *
  * Migrations up to 0102 are byte-identical in the `electron-v2.1.4` tag, so
@@ -143,14 +143,14 @@ maybe('release 2.1.5 upgrade from the 2.1.4 schema', () => {
     return { before, oldLaneColumns, oldColumns };
   }
 
-  it('keeps every row and applies 0103 to 0106 and 0108 when the file is opened by the new build', async () => {
+  it('keeps every row and applies 0103 to 0108 when the file is opened by the new build', async () => {
     const { before, oldLaneColumns, oldColumns } = await seedVersion214();
 
     const db = connect();
     const result = await runner(db).applyAll(MIGRATIONS, {
       vecExtensionLoaded: true,
     });
-    expect(result.appliedVersions).toEqual([103, 104, 105, 106, 108]);
+    expect(result.appliedVersions).toEqual([103, 104, 105, 106, 107, 108]);
     expect(result.finalVersion).toBe(108);
     expect(maxVersion(db)).toBe(108);
 
@@ -171,8 +171,8 @@ maybe('release 2.1.5 upgrade from the 2.1.4 schema', () => {
       for (const column of added) expect(row[column]).toBeNull();
     }
 
-    // 0104 adds the knowledge tables, 0105 the bot run tables and 0108 the
-    // bot run attachments table, all empty.
+    // 0104 adds the knowledge tables, 0105 the bot run tables, 0107 the bot
+    // drafts table and 0108 the bot run attachments table, all empty.
     for (const table of [
       'knowledge_base',
       'knowledge_source',
@@ -181,6 +181,7 @@ maybe('release 2.1.5 upgrade from the 2.1.4 schema', () => {
       'bot_conversations',
       'bot_session_links',
       'bot_runs',
+      'bot_drafts',
       'bot_run_attachments',
     ]) {
       const count = db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as {

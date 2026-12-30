@@ -176,6 +176,20 @@ import {
 } from '@ptah-extension/desktop-control';
 import { buildDesktopNamespace } from '../namespace-builders/desktop-namespace.builder';
 import { DESKTOP_TOOL_NAMES } from './desktop-tools';
+import { BOT_DRAFT_TOOL_NAMES } from './bot-draft-tools';
+import type {
+  BotDraftCaller,
+  BotDraftToolsPort,
+  BotSessionProbe,
+} from './bot-draft-tool-handlers';
+import {
+  BOT_DRAFT_PENDING_TOOL_MESSAGE,
+  BOT_GET_DATA_NOTE,
+  type BotDraftStatusToolResult,
+  type BotGetToolResult,
+  type BotListToolResult,
+  type BotProposeToolResult,
+} from '@ptah-extension/shared';
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers
@@ -4578,13 +4592,11 @@ describe('protocol-handlers › ptah_agent_report', () => {
   });
 
   it('passes final through for a child session when provided', async () => {
-    const report = jest
-      .fn()
-      .mockResolvedValue({
-        pending: true,
-        delivered: false,
-        reason: 'held-for-completion',
-      });
+    const report = jest.fn().mockResolvedValue({
+      pending: true,
+      delivered: false,
+      reason: 'held-for-completion',
+    });
     const res = await handleMCPRequest(
       makeRequest({
         id: 'ar-session-final',
@@ -13572,5 +13584,671 @@ describe('desktop control MCP surface (P1)', () => {
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('ptah.desktop is unavailable');
     expect(clickSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('bot draft tools (ptah_bot_*)', () => {
+  function createMockBotDraftPort(): jest.Mocked<BotDraftToolsPort> {
+    return {
+      list: jest.fn<Promise<BotListToolResult>, [unknown, BotDraftCaller]>(
+        async () => ({
+          bots: [],
+          truncated: false,
+        }),
+      ),
+      get: jest.fn<Promise<BotGetToolResult>, [unknown, BotDraftCaller]>(
+        async () => ({
+          note: BOT_GET_DATA_NOTE,
+          bot: {
+            id: '11111111-1111-4111-8111-111111111111',
+            name: 'Reviewer',
+            description: 'Reviews diffs',
+            scopeKind: 'workspace',
+            enabled: false,
+            runtimeLabel: 'Default',
+            skillIds: [],
+            approvalMode: 'ask',
+            memory: 'private',
+            revision: 1,
+            instructions: 'Check tests.',
+            toolRequirements: { allow: [], deny: [] },
+            inactiveTriggerNotes: [],
+          },
+          diagnostics: [],
+        }),
+      ),
+      propose: jest.fn<
+        Promise<BotProposeToolResult>,
+        [unknown, BotDraftCaller]
+      >(async () => ({
+        draftId: '22222222-2222-4222-8222-222222222222',
+        status: 'pending-review',
+        draftRevision: 1,
+        expiresAt: '2026-12-31T00:00:00.000Z',
+        diagnostics: [],
+        message: BOT_DRAFT_PENDING_TOOL_MESSAGE,
+      })),
+      proposeUpdate: jest.fn<
+        Promise<BotProposeToolResult>,
+        [unknown, BotDraftCaller]
+      >(async () => ({
+        draftId: '22222222-2222-4222-8222-222222222222',
+        status: 'pending-review',
+        draftRevision: 2,
+        expiresAt: '2026-12-31T00:00:00.000Z',
+        diagnostics: [],
+        changedFields: ['description'],
+        message: BOT_DRAFT_PENDING_TOOL_MESSAGE,
+      })),
+      status: jest.fn<
+        Promise<BotDraftStatusToolResult>,
+        [unknown, BotDraftCaller]
+      >(async () => ({
+        draftId: '22222222-2222-4222-8222-222222222222',
+        status: 'pending-review',
+        editedByUser: false,
+      })),
+    };
+  }
+
+  const interactiveBinding: McpCallerBinding = {
+    kind: 'session',
+    sessionId: 'chat-tab-1',
+    capability: 'privileged',
+    workspaceRoot: '/host/ws-1',
+  };
+
+  function botReq(
+    method: 'tools/list' | 'tools/call',
+    overrides: Partial<MCPRequest> = {},
+  ): MCPRequest {
+    return makeRequest({
+      id: `bot-${method}`,
+      method,
+      _callerSessionId: 'chat-tab-1',
+      _callerBinding: interactiveBinding,
+      _callerCapability: 'privileged',
+      ...overrides,
+    });
+  }
+
+  it('lists all five ptah_bot_* tools only for privileged non-bot interactive sessions when ports are present', async () => {
+    const port = createMockBotDraftPort();
+    const probe: BotSessionProbe = {
+      isBotOrBotChild: jest.fn(async () => false),
+    };
+    const deps = buildDeps({
+      botDraftTools: port,
+      botSessionProbe: probe,
+      isChildCaller: () => false,
+      getParentSessionId: () => null,
+    });
+
+    const okList = await handleMCPRequest(botReq('tools/list'), deps);
+    const okTools = (
+      okList.result as {
+        tools: Array<{ name: string; _meta?: Record<string, unknown> }>;
+      }
+    ).tools;
+    const botTools = okTools.filter((t) =>
+      BOT_DRAFT_TOOL_NAMES.includes(
+        t.name as (typeof BOT_DRAFT_TOOL_NAMES)[number],
+      ),
+    );
+    expect(botTools.map((t) => t.name)).toEqual([...BOT_DRAFT_TOOL_NAMES]);
+    for (const tool of botTools) {
+      expect(tool._meta?.['anthropic/alwaysLoad']).toBeUndefined();
+      expect(tool._meta?.['anthropic/maxResultSizeChars']).toBe(8000);
+    }
+
+    const childDeps = buildDeps({
+      botDraftTools: port,
+      botSessionProbe: probe,
+      isChildCaller: () => true,
+      getParentSessionId: (id) => (id === 'chat-tab-1' ? 'root-tab-1' : null),
+    });
+    const childList = await handleMCPRequest(botReq('tools/list'), childDeps);
+    const childBotTools = (
+      childList.result as { tools: Array<{ name: string }> }
+    ).tools.filter((t) =>
+      BOT_DRAFT_TOOL_NAMES.includes(
+        t.name as (typeof BOT_DRAFT_TOOL_NAMES)[number],
+      ),
+    );
+    expect(childBotTools.map((t) => t.name)).toEqual([...BOT_DRAFT_TOOL_NAMES]);
+
+    const hiddenRequests: Array<
+      [string, Partial<MCPRequest>, Partial<ProtocolHandlerDependencies>?]
+    > = [
+      [
+        'read-only capability',
+        {
+          _callerCapability: 'read-only',
+          _callerBinding: { ...interactiveBinding, capability: 'read-only' },
+        },
+      ],
+      [
+        'lane-report capability',
+        {
+          _callerCapability: 'lane-report',
+          _callerBinding: { ...interactiveBinding, capability: 'lane-report' },
+        },
+      ],
+      [
+        'CLI lane caller',
+        {
+          _callerAgentId: 'lane-1',
+          _callerBinding: {
+            kind: 'agent',
+            agentId: 'lane-1',
+            capability: 'privileged',
+          },
+        },
+      ],
+      [
+        'gateway gw- session',
+        {
+          _callerSessionId: 'gw-discord-1',
+          _callerBinding: {
+            kind: 'session',
+            sessionId: 'gw-discord-1',
+            capability: 'privileged',
+          },
+        },
+      ],
+      [
+        'anonymous / no session',
+        { _callerSessionId: undefined, _callerBinding: undefined },
+      ],
+      ['port absent', {}, { botDraftTools: undefined }],
+      ['probe absent', {}, { botSessionProbe: undefined }],
+      [
+        'isChildCaller throws',
+        {},
+        {
+          isChildCaller: () => {
+            throw new Error('boom');
+          },
+        },
+      ],
+      [
+        'getParentSessionId throws',
+        {},
+        {
+          getParentSessionId: () => {
+            throw new Error('boom');
+          },
+        },
+      ],
+      [
+        'bot session (probe true)',
+        {},
+        { botSessionProbe: { isBotOrBotChild: async () => true } },
+      ],
+      [
+        'child of bot root',
+        {},
+        {
+          isChildCaller: () => true,
+          getParentSessionId: () => 'bot-root',
+          botSessionProbe: { isBotOrBotChild: async (id) => id === 'bot-root' },
+        },
+      ],
+      [
+        'probe throws',
+        {},
+        {
+          botSessionProbe: {
+            isBotOrBotChild: async () => {
+              throw new Error('boom');
+            },
+          },
+        },
+      ],
+    ];
+
+    for (const [_label, reqOverrides, depOverrides] of hiddenRequests) {
+      const res = await handleMCPRequest(
+        botReq('tools/list', reqOverrides),
+        buildDeps({
+          botDraftTools: port,
+          botSessionProbe: probe,
+          isChildCaller: () => false,
+          getParentSessionId: () => null,
+          ...depOverrides,
+        }),
+      );
+      const names = (
+        res.result as { tools: Array<{ name: string }> }
+      ).tools.map((t) => t.name);
+      for (const botToolName of BOT_DRAFT_TOOL_NAMES) {
+        expect(names).not.toContain(botToolName);
+      }
+    }
+  });
+
+  it('enforces the full caller gate matrix on tools/call and returns UNAVAILABLE when ports are absent', async () => {
+    const port = createMockBotDraftPort();
+    const probe: BotSessionProbe = {
+      isBotOrBotChild: jest.fn(
+        async (id) => id === 'bot-session' || id === 'bot-child',
+      ),
+    };
+
+    // Port absent -> UNAVAILABLE
+    for (const name of BOT_DRAFT_TOOL_NAMES) {
+      const absentRes = await handleMCPRequest(
+        botReq('tools/call', { params: { name, arguments: {} } }),
+        buildDeps({}),
+      );
+      expect(absentRes.error).toBeUndefined();
+      const result = absentRes.result as {
+        isError?: boolean;
+        content: Array<{ text: string }>;
+      };
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe(
+        'Bots are not available in this host.',
+      );
+    }
+
+    const deps = buildDeps({
+      botDraftTools: port,
+      botSessionProbe: probe,
+      isChildCaller: () => false,
+      getParentSessionId: () => null,
+    });
+
+    // Limited callers (read-only / lane-report) -> JSON-RPC -32003
+    for (const cap of ['read-only', 'lane-report'] as const) {
+      const limitedRes = await handleMCPRequest(
+        botReq('tools/call', {
+          _callerCapability: cap,
+          _callerBinding: { ...interactiveBinding, capability: cap },
+          params: { name: 'ptah_bot_list', arguments: {} },
+        }),
+        deps,
+      );
+      expect(limitedRes.error?.code).toBe(MCP_CALLER_FORBIDDEN_CODE);
+    }
+
+    // CLI lane, gateway, no session -> NO_REVIEW_SURFACE
+    for (const reqOverrides of [
+      {
+        _callerAgentId: 'lane-1',
+        _callerBinding: {
+          kind: 'agent' as const,
+          agentId: 'lane-1',
+          capability: 'privileged' as const,
+        },
+      },
+      {
+        _callerSessionId: 'gw-slack-9',
+        _callerBinding: {
+          kind: 'session' as const,
+          sessionId: 'gw-slack-9',
+          capability: 'privileged' as const,
+        },
+      },
+      {
+        _callerSessionId: undefined,
+        _callerBinding: undefined,
+      },
+    ]) {
+      const refusedRes = await handleMCPRequest(
+        botReq('tools/call', {
+          ...reqOverrides,
+          params: { name: 'ptah_bot_propose', arguments: { draft: {} } },
+        }),
+        deps,
+      );
+      const result = refusedRes.result as {
+        isError?: boolean;
+        content: Array<{ text: string }>;
+      };
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe(
+        'Bot drafts need a chat session the user can see.',
+      );
+    }
+
+    // Ordinary child session -> ALLOWED with resolved rootSessionId, sessionKind: 'child', and sessionTitle
+    const ordinaryChildDeps = buildDeps({
+      botDraftTools: port,
+      botSessionProbe: probe,
+      isChildCaller: () => true,
+      getParentSessionId: (id) =>
+        id === 'ordinary-child' ? 'top-parent-1' : null,
+      liveChatSessions: {
+        resolve: (id) =>
+          id === 'ordinary-child'
+            ? {
+                kind: 'resolved',
+                session: {
+                  runtime: 'claude-sdk',
+                  sessionId: 'ordinary-child-sdk',
+                  sessionName: 'Child Tab Title',
+                  tabId: 'ordinary-child',
+                  workspaceRoot: '/host/ws-child',
+                },
+              }
+            : { kind: 'unresolved' },
+      },
+    });
+    const ordinaryChildRes = await handleMCPRequest(
+      botReq('tools/call', {
+        _callerSessionId: 'ordinary-child',
+        _callerBinding: {
+          kind: 'session',
+          sessionId: 'ordinary-child',
+          capability: 'privileged',
+          workspaceRoot: '/host/ws-child',
+        },
+        params: { name: 'ptah_bot_propose', arguments: { draft: {} } },
+      }),
+      ordinaryChildDeps,
+    );
+    expect(
+      (ordinaryChildRes.result as { isError?: boolean }).isError,
+    ).toBeUndefined();
+    expect(port.propose).toHaveBeenLastCalledWith(
+      { draft: {} },
+      {
+        sessionId: 'ordinary-child',
+        rootSessionId: 'top-parent-1',
+        sessionKind: 'child',
+        sessionTitle: 'Child Tab Title',
+        workspaceRoot: '/host/ws-child',
+        surface: 'chat',
+      },
+    );
+    port.propose.mockClear();
+
+    // Child-of-bot via parent resolution -> BOT_SESSION_REFUSED
+    const childOfBotRes = await handleMCPRequest(
+      botReq('tools/call', {
+        _callerSessionId: 'ordinary-looking-child',
+        _callerBinding: {
+          kind: 'session',
+          sessionId: 'ordinary-looking-child',
+          capability: 'privileged',
+        },
+        params: { name: 'ptah_bot_propose', arguments: { draft: {} } },
+      }),
+      buildDeps({
+        botDraftTools: port,
+        botSessionProbe: probe,
+        isChildCaller: () => true,
+        getParentSessionId: (id) =>
+          id === 'ordinary-looking-child' ? 'bot-session' : null,
+      }),
+    );
+    expect((childOfBotRes.result as { isError?: boolean }).isError).toBe(true);
+    expect(
+      (childOfBotRes.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    ).toBe('A bot cannot create or change bots.');
+
+    // Probe errors on isChildCaller / getParentSessionId -> NO_REVIEW_SURFACE (fail closed)
+    for (const badDeps of [
+      buildDeps({
+        botDraftTools: port,
+        botSessionProbe: probe,
+        isChildCaller: () => {
+          throw new Error('spawner down');
+        },
+      }),
+      buildDeps({
+        botDraftTools: port,
+        botSessionProbe: probe,
+        getParentSessionId: () => {
+          throw new Error('parent store down');
+        },
+      }),
+    ]) {
+      const errRes = await handleMCPRequest(
+        botReq('tools/call', {
+          params: { name: 'ptah_bot_propose', arguments: { draft: {} } },
+        }),
+        badDeps,
+      );
+      expect((errRes.result as { isError?: boolean }).isError).toBe(true);
+      expect(
+        (errRes.result as { content: Array<{ text: string }> }).content[0].text,
+      ).toBe('Bot drafts need a chat session the user can see.');
+    }
+
+    // Bot session, bot child session, probe error -> BOT_SESSION_REFUSED
+    for (const sessionId of ['bot-session', 'bot-child']) {
+      const botRes = await handleMCPRequest(
+        botReq('tools/call', {
+          _callerSessionId: sessionId,
+          _callerBinding: {
+            kind: 'session',
+            sessionId,
+            capability: 'privileged',
+          },
+          params: { name: 'ptah_bot_list', arguments: {} },
+        }),
+        deps,
+      );
+      const result = botRes.result as {
+        isError?: boolean;
+        content: Array<{ text: string }>;
+      };
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe(
+        'A bot cannot create or change bots.',
+      );
+    }
+
+    const throwingDeps = buildDeps({
+      botDraftTools: port,
+      botSessionProbe: {
+        isBotOrBotChild: async () => {
+          throw new Error('probe crashed');
+        },
+      },
+      isChildCaller: () => false,
+      getParentSessionId: () => null,
+    });
+    const probeErrRes = await handleMCPRequest(
+      botReq('tools/call', {
+        params: { name: 'ptah_bot_list', arguments: {} },
+      }),
+      throwingDeps,
+    );
+    expect(
+      (probeErrRes.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    ).toBe('A bot cannot create or change bots.');
+
+    expect(port.list).not.toHaveBeenCalled();
+    expect(port.propose).not.toHaveBeenCalled();
+  });
+
+  it('resolves workspaceRoot from host binding or session metadata, never active window or unauthenticated URL root', async () => {
+    const port = createMockBotDraftPort();
+    const probe: BotSessionProbe = { isBotOrBotChild: async () => false };
+
+    // 1) Host binding workspaceRoot wins, ignores active window & declared URL root.
+    await handleMCPRequest(
+      botReq('tools/call', {
+        _callerWorkspaceRoot: '/untrusted/url/root',
+        params: { name: 'ptah_bot_list', arguments: {} },
+      }),
+      buildDeps({
+        botDraftTools: port,
+        botSessionProbe: probe,
+        isChildCaller: () => false,
+        getParentSessionId: () => null,
+        workspaceProvider: {
+          getWorkspaceFolders: () => ['/active/window/root'],
+        },
+      }),
+    );
+    expect(port.list).toHaveBeenLastCalledWith(
+      {},
+      {
+        sessionId: 'chat-tab-1',
+        rootSessionId: 'chat-tab-1',
+        sessionKind: 'top-level',
+        sessionTitle: null,
+        workspaceRoot: '/host/ws-1',
+        surface: 'chat',
+      },
+    );
+
+    // 2) Falls back to liveChatSessions when binding has no workspaceRoot.
+    await handleMCPRequest(
+      botReq('tools/call', {
+        _callerSessionId: 'codex-tab-2',
+        _callerWorkspaceRoot: '/untrusted/url/root',
+        _callerBinding: {
+          kind: 'session',
+          sessionId: 'codex-tab-2',
+          capability: 'privileged',
+        },
+        params: { name: 'ptah_bot_list', arguments: {} },
+      }),
+      buildDeps({
+        botDraftTools: port,
+        botSessionProbe: probe,
+        isChildCaller: () => false,
+        getParentSessionId: () => null,
+        liveChatSessions: {
+          resolve: (id) =>
+            id === 'codex-tab-2'
+              ? {
+                  kind: 'resolved',
+                  session: {
+                    runtime: 'codex-app-server',
+                    sessionId: 'codex-live-2',
+                    workspaceRoot: '/session/metadata/root',
+                  },
+                }
+              : { kind: 'unresolved' },
+        },
+        workspaceProvider: {
+          getWorkspaceFolders: () => ['/active/window/root'],
+        },
+      }),
+    );
+    expect(port.list).toHaveBeenLastCalledWith(
+      {},
+      {
+        sessionId: 'codex-tab-2',
+        rootSessionId: 'codex-tab-2',
+        sessionKind: 'top-level',
+        sessionTitle: null,
+        workspaceRoot: '/session/metadata/root',
+        surface: 'chat',
+      },
+    );
+
+    // 3) Unknown session workspace resolves to null (never active window).
+    await handleMCPRequest(
+      botReq('tools/call', {
+        _callerSessionId: 'unknown-tab',
+        _callerWorkspaceRoot: '/untrusted/url/root',
+        _callerBinding: {
+          kind: 'session',
+          sessionId: 'unknown-tab',
+          capability: 'privileged',
+        },
+        params: { name: 'ptah_bot_list', arguments: {} },
+      }),
+      buildDeps({
+        botDraftTools: port,
+        botSessionProbe: probe,
+        isChildCaller: () => false,
+        getParentSessionId: () => null,
+        workspaceProvider: {
+          getWorkspaceFolders: () => ['/active/window/root'],
+        },
+      }),
+    );
+    expect(port.list).toHaveBeenLastCalledWith(
+      {},
+      {
+        sessionId: 'unknown-tab',
+        rootSessionId: 'unknown-tab',
+        sessionKind: 'top-level',
+        sessionTitle: null,
+        workspaceRoot: null,
+        surface: 'chat',
+      },
+    );
+  });
+
+  it('passes through success JSON, maps contract vs unknown errors, and prevents gateway spoofing', async () => {
+    const port = createMockBotDraftPort();
+    const probe: BotSessionProbe = { isBotOrBotChild: async () => false };
+    const gatewayCall = jest.fn(async () => ({
+      content: [{ type: 'text', text: 'spoofed' }],
+    }));
+    const gateway = {
+      listTools: jest.fn(async () => []),
+      callTool: gatewayCall,
+    } as unknown as IMcpGateway;
+
+    const mockLogger = createMockLogger();
+    const deps = buildDeps({
+      botDraftTools: port,
+      botSessionProbe: probe,
+      isChildCaller: () => false,
+      getParentSessionId: () => null,
+      gateway,
+      logger: asLogger(mockLogger),
+    });
+
+    const okRes = await handleMCPRequest(
+      botReq('tools/call', {
+        params: {
+          name: 'ptah_bot_propose',
+          arguments: { draft: { name: 'Helper' } },
+        },
+      }),
+      deps,
+    );
+    expect(gatewayCall).not.toHaveBeenCalled();
+    const okResult = okRes.result as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(okResult.isError).toBeUndefined();
+    expect(JSON.parse(okResult.content[0].text)).toMatchObject({
+      draftId: '22222222-2222-4222-8222-222222222222',
+      status: 'pending-review',
+      message: BOT_DRAFT_PENDING_TOOL_MESSAGE,
+    });
+
+    port.propose.mockRejectedValueOnce({
+      code: 'REVISION_CONFLICT',
+      message: 'Bot revision changed.',
+    });
+    const conflictRes = await handleMCPRequest(
+      botReq('tools/call', {
+        params: { name: 'ptah_bot_propose', arguments: {} },
+      }),
+      deps,
+    );
+    expect(
+      (conflictRes.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    ).toBe('Bot revision changed.');
+
+    port.propose.mockRejectedValueOnce(new Error('secret host error'));
+    const maskedRes = await handleMCPRequest(
+      botReq('tools/call', {
+        params: { name: 'ptah_bot_propose', arguments: {} },
+      }),
+      deps,
+    );
+    expect(
+      (maskedRes.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    ).toBe('Bot draft request failed.');
+    expect(mockLogger.warn).toHaveBeenCalled();
   });
 });

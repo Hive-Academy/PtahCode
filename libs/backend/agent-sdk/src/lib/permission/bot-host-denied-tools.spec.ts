@@ -150,6 +150,11 @@ describe('bot-host-denied-tools', () => {
     for (const base of [
       'execute_code',
       'ptah_memory_search',
+      'ptah_bot_list',
+      'ptah_bot_get',
+      'ptah_bot_propose',
+      'ptah_bot_propose_update',
+      'ptah_bot_draft_status',
       'ptah_agent_spawn',
       'ptah_agent_message',
       'ptah_agent_message_status',

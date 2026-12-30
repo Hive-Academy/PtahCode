@@ -23,7 +23,10 @@
  */
 
 import 'reflect-metadata';
-import { getCallerAgentId, getCallerSessionId } from '../mcp-core/mcp-request-context';
+import {
+  getCallerAgentId,
+  getCallerSessionId,
+} from '../mcp-core/mcp-request-context';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -197,12 +200,20 @@ describe('StdioMcpServerService', () => {
 
     it('advertises the shared pin and attribution schema for agent_spawn', () => {
       const { svc } = makeService();
-      const response = svc.handleToolsList(makeRequest({ method: 'tools/list' }));
-      const { tools } = response.result as { tools: { name: string; inputSchema: unknown }[] };
-      expect(tools.find((tool) => tool.name === 'agent_spawn')?.inputSchema).toMatchObject({
+      const response = svc.handleToolsList(
+        makeRequest({ method: 'tools/list' }),
+      );
+      const { tools } = response.result as {
+        tools: { name: string; inputSchema: unknown }[];
+      };
+      expect(
+        tools.find((tool) => tool.name === 'agent_spawn')?.inputSchema,
+      ).toMatchObject({
         properties: {
           pinReason: { type: 'string' },
-          routingSource: { description: expect.stringContaining('host-verified routes') },
+          routingSource: {
+            description: expect.stringContaining('host-verified routes'),
+          },
         },
       });
     });
@@ -306,6 +317,33 @@ describe('StdioMcpServerService', () => {
       expect(result.isError).toBe(true);
       expect(result.structuredContent.ptah_code).toBe('mcp_tool_not_found');
       expect(result.structuredContent.tool).toBe('does_not_exist');
+    });
+
+    it.each([
+      'ptah_bot_list',
+      'ptah_bot_get',
+      'ptah_bot_propose',
+      'ptah_bot_propose_update',
+      'ptah_bot_draft_status',
+      'bot_propose',
+      'bot_list',
+    ])('refuses a direct stdio call of the bot draft tool %s', async (name) => {
+      const { svc } = makeService();
+      const listed = svc.handleToolsList(makeRequest({ method: 'tools/list' }));
+      const names = (listed.result as { tools: { name: string }[] }).tools.map(
+        (tool) => tool.name,
+      );
+      expect(names).not.toContain(name);
+
+      const resp = await svc.handleToolsCall(
+        makeRequest({ params: { name, arguments: { draft: {} } } }),
+      );
+      const result = resp.result as {
+        isError: boolean;
+        structuredContent: { ptah_code: string };
+      };
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent.ptah_code).toBe('mcp_tool_not_found');
     });
 
     it('rejects agent_spawn with empty task as mcp_invalid_tool_args', async () => {
@@ -413,19 +451,33 @@ describe('StdioMcpServerService', () => {
         const caller = jest.fn();
         const { svc } = makeService({
           spawn: jest.fn(async (request) => {
-            caller(request.parentSessionId, getCallerSessionId(), getCallerAgentId());
+            caller(
+              request.parentSessionId,
+              getCallerSessionId(),
+              getCallerAgentId(),
+            );
             return {
-              agentId: 'child', cli: 'codex', status: 'running', startedAt: '2026-12-02T00:00:00Z',
+              agentId: 'child',
+              cli: 'codex',
+              status: 'running',
+              startedAt: '2026-12-02T00:00:00Z',
             } as Awaited<ReturnType<PtahAPI['agent']['spawn']>>;
           }),
         });
         try {
-          await svc.handleToolsCall(makeRequest({
-            params: { name: 'agent_spawn', arguments: { task: 'nested' } },
-          }));
-          expect(caller).toHaveBeenCalledWith('host-session-uuid', 'host-session-uuid', 'nested-agent');
+          await svc.handleToolsCall(
+            makeRequest({
+              params: { name: 'agent_spawn', arguments: { task: 'nested' } },
+            }),
+          );
+          expect(caller).toHaveBeenCalledWith(
+            'host-session-uuid',
+            'host-session-uuid',
+            'nested-agent',
+          );
         } finally {
-          if (originalAgentId === undefined) delete process.env['PTAH_MCP_HOST_AGENT_ID'];
+          if (originalAgentId === undefined)
+            delete process.env['PTAH_MCP_HOST_AGENT_ID'];
           else process.env['PTAH_MCP_HOST_AGENT_ID'] = originalAgentId;
         }
       });
@@ -543,7 +595,13 @@ describe('StdioMcpServerService', () => {
           },
         }),
       );
-      expect(api.message).toHaveBeenCalledWith('a-1', 'be brief', undefined, undefined, undefined);
+      expect(api.message).toHaveBeenCalledWith(
+        'a-1',
+        'be brief',
+        undefined,
+        undefined,
+        undefined,
+      );
       const result = resp.result as {
         structuredContent: { agentId: string; mode: string };
       };
@@ -632,7 +690,10 @@ describe('StdioMcpServerService', () => {
         agent_status: {},
         agent_read: { agentId: 'a-1' },
         agent_message: { agentId: 'a-1', message: 'go' },
-        agent_message_status: { agentId: 'a-1', messageId: '11111111-1111-4111-8111-111111111111' },
+        agent_message_status: {
+          agentId: 'a-1',
+          messageId: '11111111-1111-4111-8111-111111111111',
+        },
         agent_report: { message: 'go' },
         agent_stop: { agentId: 'a-1' },
         agent_list: {},
@@ -1081,7 +1142,11 @@ describe('StdioMcpServerService', () => {
         makeRequest({
           params: {
             name: 'agent_spawn',
-            arguments: { task: 't', ptahCliId: 'openrouter', pinReason: 'test provider pin' },
+            arguments: {
+              task: 't',
+              ptahCliId: 'openrouter',
+              pinReason: 'test provider pin',
+            },
           },
         }),
       );
@@ -1123,7 +1188,11 @@ describe('StdioMcpServerService', () => {
         makeRequest({
           params: {
             name: 'agent_spawn',
-            arguments: { task: 'go', cli: 'codex', pinReason: 'test explicit cli pin' },
+            arguments: {
+              task: 'go',
+              cli: 'codex',
+              pinReason: 'test explicit cli pin',
+            },
           },
         }),
       );

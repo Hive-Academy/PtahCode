@@ -188,3 +188,4 @@ export * from './lib/bots/bot-repository';
 export { SqliteBotRepository } from './lib/bots/sqlite-bot-repository';
 export * from './lib/bots/bot-run-repository';
 export { SqliteBotRunRepository } from './lib/bots/sqlite-bot-run-repository';
+export { SqliteBotDraftRepository } from './lib/bots/sqlite-bot-draft-repository';

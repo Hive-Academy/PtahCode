@@ -1,11 +1,7 @@
 import type { FileViewFailureReason } from '@ptah-extension/shared';
 
 export type FileViewTabStatus =
-  | 'loading'
-  | 'fresh'
-  | 'refreshing'
-  | 'blocked'
-  | 'error';
+  'loading' | 'fresh' | 'refreshing' | 'blocked' | 'error';
 
 /** A request to open one file read-only in the spot editor. */
 export interface FileViewOpenRequest {
@@ -14,6 +10,7 @@ export interface FileViewOpenRequest {
   column?: number;
   workspaceRoot?: string;
   documentPath?: string;
+  requireRegisteredTaskRoot?: true;
 }
 
 /** The spot editor's read state for the one file it shows. */

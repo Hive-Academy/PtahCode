@@ -1,3 +1,4 @@
+import { isBotDraftTool } from './bot-draft-tools';
 import { isDesktopTool } from './desktop-tools';
 import { isSpaceTool } from './space-tools';
 /**
@@ -40,6 +41,7 @@ export type McpToolClass =
   | 'task-git-mutation'
   | 'browser-control'
   | 'desktop-control'
+  | 'BOT_DRAFT_TOOLS'
   | 'harness-mutation'
   | 'approval'
   | 'execute-code'
@@ -249,6 +251,7 @@ export function toolClass(
   if (origin === 'gateway') return 'gateway';
   if (name.startsWith('ptah_browser_')) return 'browser-control';
   if (isDesktopTool(name)) return 'desktop-control';
+  if (isBotDraftTool(name)) return 'BOT_DRAFT_TOOLS';
   if (name === 'execute_code') return 'execute-code';
   if (name === 'approval_prompt') return 'approval';
   if (NETWORK_TOOLS.has(name)) return 'network';
