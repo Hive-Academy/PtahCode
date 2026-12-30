@@ -1261,6 +1261,31 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
           'toolResponseText',
           { kind: 'tool-use', toolResponseText: '<file path="/w/b" size="1"' },
         ],
+        // The trigger serializes a tool input and an object tool response
+        // with JSON.stringify, which escapes the quote of the opening.
+        [
+          'JSON tool input',
+          {
+            kind: 'tool-use',
+            toolInputJson: JSON.stringify({ content: LONG_PROMPT }),
+          },
+        ],
+        [
+          'JSON tool response',
+          {
+            kind: 'tool-use',
+            toolResponseText: JSON.stringify({ result: [LONG_PROMPT] }),
+          },
+        ],
+        [
+          'doubly escaped tool input',
+          {
+            kind: 'tool-use',
+            toolInputJson: JSON.stringify({
+              input: JSON.stringify({ content: LONG_PROMPT }),
+            }),
+          },
+        ],
       ] as const)(
         'refuses a bot row whose %s holds the opening',
         (_l, fields) => {
@@ -1294,6 +1319,19 @@ describe('ObservationQueueStore — bot memory ownership (bots phase 2a, B3a)', 
           true,
         );
         expect(Buffer.byteLength(row.userPrompt ?? '', 'utf8')).toBe(16 * 1024);
+      });
+
+      it('stores an ordinary row with a JSON tool input that holds the opening', () => {
+        const toolInputJson = JSON.stringify({ content: '<file path="/w/a"' });
+        store.enqueue({
+          sessionId: 's-attach-ordinary-json',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          kind: 'tool-use',
+          toolInputJson,
+        });
+        const [row] = store.drainForSession('s-attach-ordinary-json');
+
+        expect(row.toolInputJson).toBe(toolInputJson);
       });
 
       it('a bot peek hides a stored row that holds the opening; an ordinary peek does not', () => {

@@ -20,6 +20,24 @@ describe('holdsAttachmentOpening', () => {
     expect(holdsAttachmentOpening('\uFFFD<file path="/w/c"')).toBe(true);
   });
 
+  it('matches the opening inside JSON-serialized text, at any nesting depth', () => {
+    const tagged = { content: block('/w/a', 3, 'abc') };
+    const once = JSON.stringify(tagged);
+    const twice = JSON.stringify({ input: once });
+    expect(once).toContain('<file path=\\"');
+    expect(holdsAttachmentOpening(once)).toBe(true);
+    expect(twice).toContain('<file path=\\\\\\"');
+    expect(holdsAttachmentOpening(twice)).toBe(true);
+    expect(holdsAttachmentOpening(JSON.stringify(twice))).toBe(true);
+  });
+
+  it('is false for JSON-serialized text without the opening', () => {
+    expect(holdsAttachmentOpening(JSON.stringify({ path: '/w/a' }))).toBe(
+      false,
+    );
+    expect(holdsAttachmentOpening('<file path=\\x"')).toBe(false);
+  });
+
   it('is false for text without the opening and for absent text', () => {
     expect(holdsAttachmentOpening('</file> and <file path=x>')).toBe(false);
     expect(holdsAttachmentOpening('')).toBe(false);
@@ -40,6 +58,18 @@ describe('observationHoldsAttachment', () => {
       observationHoldsAttachment({ [field]: `a ${ATTACHMENT_OPENING}` }),
     ).toBe(true);
     expect(observationHoldsAttachment({ [field]: 'plain text' })).toBe(false);
+  });
+
+  it('checks the JSON-serialized tool input and an object tool response', () => {
+    const tagged = { content: block('/w/a', 3, 'abc') };
+    expect(
+      observationHoldsAttachment({ toolInputJson: JSON.stringify(tagged) }),
+    ).toBe(true);
+    expect(
+      observationHoldsAttachment({
+        toolResponseText: JSON.stringify({ result: [tagged] }),
+      }),
+    ).toBe(true);
   });
 
   it('is false for a row without text', () => {
@@ -101,6 +131,28 @@ describe('withoutAttachmentTurns', () => {
     expect(withoutAttachmentTurns(composed)).toBe(
       '# Structured observations from hooks\n\n- [tool] Edit input={} response=ok',
     );
+  });
+
+  it('cuts at a tool_use line whose JSON input holds the escaped opening', () => {
+    const input = JSON.stringify({ content: block('/w/a', 10, 'TOOL-SECRET') });
+    const transcript = [
+      'USER: write it',
+      '',
+      `ASSISTANT: [tool_use Write] ${input}`,
+      '',
+      'USER: done',
+    ].join('\n');
+    const out = withoutAttachmentTurns(transcript);
+    expect(out).toBe('USER: write it');
+    expect(out).not.toContain('TOOL-SECRET');
+  });
+
+  it('cuts at a doubly escaped opening', () => {
+    const nested = JSON.stringify(
+      JSON.stringify({ content: block('/w/a', 1, 'NESTED-SECRET') }),
+    );
+    const transcript = `USER: q\n\nUSER: [tool_result] ${nested}\n\nASSISTANT: a`;
+    expect(withoutAttachmentTurns(transcript)).toBe('USER: q');
   });
 
   it('returns an empty transcript when the first unit holds the opening', () => {

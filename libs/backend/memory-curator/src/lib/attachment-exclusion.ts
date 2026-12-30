@@ -7,10 +7,17 @@
  * bot curation and observation. It is never parsed and stripped. A unit is a
  * user prompt, an observation row, or a transcript turn.
  *
- * The check is a plain substring test on the raw text, made before any
+ * The check is a plain pattern test on the raw text, made before any
  * truncation or decoding, so a size attribute, a closing tag or a line inside
  * the file never decides what is kept. `stripEmbeddedAttachments` still runs
  * on what remains, as defense in depth only.
+ *
+ * JSON serialization escapes the quote of the opening: a tool input, an
+ * object tool response or a transcript line of either holds `<file path=\"`,
+ * and each further level of nesting adds backslashes. The pattern accepts any
+ * run of backslashes before the quote, so every depth is covered. The
+ * producers on this path use plain `JSON.stringify`, which never escapes `<`
+ * as `\u003c`, so that form is not matched.
  */
 
 import { UNIT_BOUNDARY } from './strip-attachment-content';
@@ -18,10 +25,13 @@ import { UNIT_BOUNDARY } from './strip-attachment-content';
 /** The opening text the chat message factory writes for an embedded file. */
 export const ATTACHMENT_OPENING = '<file path="';
 
+/** The opening, raw or JSON-escaped at any depth (`path="`, `path=\"`, ...). */
+const ATTACHMENT_OPENING_PATTERN = /<file path=\\*"/;
+
 export function holdsAttachmentOpening(
   text: string | null | undefined,
 ): boolean {
-  return typeof text === 'string' && text.includes(ATTACHMENT_OPENING);
+  return typeof text === 'string' && ATTACHMENT_OPENING_PATTERN.test(text);
 }
 
 /** The text fields of an observation row, captured or drained. */
@@ -56,7 +66,7 @@ export function observationHoldsAttachment(row: ObservationText): boolean {
  * transcript is excluded.
  */
 export function withoutAttachmentTurns(transcript: string): string {
-  const opening = transcript.indexOf(ATTACHMENT_OPENING);
+  const opening = transcript.search(ATTACHMENT_OPENING_PATTERN);
   if (opening === -1) return transcript;
   let turnStart = 0;
   for (const boundary of transcript.slice(0, opening).matchAll(UNIT_BOUNDARY)) {

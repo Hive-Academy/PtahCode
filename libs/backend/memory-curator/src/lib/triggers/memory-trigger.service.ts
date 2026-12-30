@@ -1659,6 +1659,9 @@ export class MemoryTriggerService {
             ...queueScopeArgs(owner),
           );
         }
+        // Nothing is dispatched, so the slot is returned, as the boot scan
+        // does for a bot transcript left empty by the exclusion.
+        this.rateLimiter.refund(RATE_LIMIT_KEY);
         return this.deferPass(
           sessionId,
           source,

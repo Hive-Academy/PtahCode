@@ -4189,6 +4189,65 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
         h.service.stop();
       });
 
+      // The tool input, and a tool response that is not a string, are
+      // serialized with JSON.stringify, which escapes the quote: `path=\"`.
+      const TAGGED_TOOL_CALLS = [
+        [
+          'a tool input',
+          { toolInput: { file_path: '/ws/o.txt', content: PROMPT } },
+        ],
+        [
+          'an object tool response',
+          { toolOutput: { content: [{ type: 'text', text: PROMPT }] } },
+        ],
+        [
+          'a doubly serialized tool input',
+          { toolInput: { args: JSON.stringify({ content: PROMPT }) } },
+        ],
+      ] as const;
+
+      it.each(TAGGED_TOOL_CALLS)(
+        'a bot tool call whose %s holds the opening is not queued at all',
+        (_l, fields) => {
+          const h = harness({ resolver: resolverReturning(() => BOT_OWNER) });
+          h.service.start();
+          h.postToolUse.fire(
+            postToolUsePayload({
+              toolName: 'Write',
+              toolOutput: 'ok',
+              ...fields,
+            }),
+          );
+
+          expect(h.enqueue).not.toHaveBeenCalled();
+          expect(h.queue.inserts).toHaveLength(0);
+          h.service.stop();
+        },
+      );
+
+      it.each(TAGGED_TOOL_CALLS)(
+        'an ordinary tool call whose %s holds the opening is queued unchanged',
+        (_l, fields) => {
+          const h = harness({
+            resolver: resolverReturning(() => ({ kind: 'none' })),
+          });
+          h.service.start();
+          const payload = postToolUsePayload({
+            toolName: 'Write',
+            toolOutput: 'ok',
+            ...fields,
+          });
+          h.postToolUse.fire(payload);
+
+          expect(h.enqueue).toHaveBeenCalledTimes(1);
+          expect(h.enqueue.mock.calls[0]).toHaveLength(1);
+          expect(h.enqueue.mock.calls[0][0].toolInputJson).toBe(
+            JSON.stringify(payload.toolInput),
+          );
+          h.service.stop();
+        },
+      );
+
       it.each([
         ['a current block', PROMPT],
         ['a prompt over the capture cap', LONG_PROMPT],
@@ -4307,6 +4366,71 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
         expect(h.curate).not.toHaveBeenCalled();
         // Never re-drained: the row can never be curated.
         expect(h.queue.markProcessed.mock.calls).toEqual([[[1], BOT_SCOPE]]);
+      });
+
+      it('a bot pass left with nothing returns its hourly slot', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: ${BLOCK}`,
+        });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'failed', observations: 'kept' });
+        expect(h.curate).not.toHaveBeenCalled();
+        expect(refund).toHaveBeenCalledTimes(1);
+      });
+
+      it('an ordinary pass with the same input spends its slot and curates', async () => {
+        const h = harness({
+          resolver: resolverReturning(() => ({ kind: 'none' })),
+          transcriptText: `USER: ${BLOCK}`,
+        });
+        const refund = jest.spyOn(h.rateLimiter, 'refund');
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        expect(h.curate).toHaveBeenCalledTimes(1);
+        expect(refund).not.toHaveBeenCalled();
+      });
+
+      it('a bot pass excludes a tool_use turn whose JSON input holds the escaped opening', async () => {
+        const input = JSON.stringify({
+          file_path: '/ws/o.txt',
+          content: PROMPT,
+        });
+        const h = harness({
+          resolver: resolverReturning(() => BOT_OWNER),
+          transcriptText: `USER: first\n\nASSISTANT: DECISION alpha\n\nASSISTANT: [tool_use Write] ${input}\n\nUSER: after`,
+        });
+        seedRows(h, 'plain prompt');
+        h.queue.store.enqueue({
+          sessionId: 's1',
+          workspaceRoot: '/ws',
+          kind: 'tool-use',
+          toolName: 'Write',
+          toolInputJson: input,
+        });
+        h.enqueue.mockClear();
+
+        await expect(
+          h.service.curateSessionForTaskEnd('s1', '/ws'),
+        ).resolves.toMatchObject({ kind: 'ran' });
+        const call = h.curate.mock.calls[0][0];
+        const transcript: string = call.transcript;
+        expectNoFileContent(transcript);
+        expect(transcript).not.toContain('<file path=\\"');
+        expect(transcript).toContain(
+          'USER: first\n\nASSISTANT: DECISION alpha',
+        );
+        expect(transcript).not.toContain('USER: after');
+        expect(call.sourceMessageIds).toEqual(['1', '2', '3']);
+        expect(h.queue.markProcessed.mock.calls[0]).toEqual([
+          [1, 2, 3, 4],
+          BOT_SCOPE,
+        ]);
       });
 
       it('an ordinary pass composes the same rows and excerpt unchanged', async () => {
