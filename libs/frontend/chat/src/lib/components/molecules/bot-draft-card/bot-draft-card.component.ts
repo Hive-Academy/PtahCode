@@ -723,13 +723,16 @@ export class BotDraftCardComponent {
   /**
    * An action disables or removes its own button, which drops focus to the
    * page body. Focus goes back to the button, or to the card title when the
-   * button is gone or disabled. Focus that the user moved stays where it is,
-   * and the chat does not scroll back to a card that the user scrolled away.
+   * button is gone or disabled. Focus that the user moved stays where it is.
+   * The chat scrolls only when the user still saw the button and the title
+   * replaced it: an error next to a disabled button must stay in view.
    */
   private restoreFocus(pressed: Element | null): void {
     if (this.destroyRef.destroyed) return;
-    const card = this.host.nativeElement.querySelector('[data-bot-draft-id]');
-    const box = card?.getBoundingClientRect();
+    const seen = pressed?.isConnected
+      ? pressed
+      : this.host.nativeElement.querySelector('[data-bot-draft-id]');
+    const box = seen?.getBoundingClientRect();
     const inView = !!box && box.bottom > 0 && box.top < window.innerHeight;
     afterNextRender(
       () => {
@@ -740,7 +743,8 @@ export class BotDraftCardComponent {
           if (!(next instanceof HTMLElement) || !next.isConnected) continue;
           next.focus({ preventScroll: true });
           if (document.activeElement !== next) continue;
-          if (inView) next.scrollIntoView?.({ block: 'nearest' });
+          if (inView && !pressed?.isConnected)
+            next.scrollIntoView?.({ block: 'nearest' });
           return;
         }
       },

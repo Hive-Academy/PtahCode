@@ -1324,38 +1324,49 @@ describe('BotDraftCardComponent', () => {
       fixture.detectChanges();
       expect(document.activeElement).toBe(button);
     });
+  });
 
-    it.each([
-      ['in view', 10, 1],
-      ['scrolled away', -900, 0],
-    ])(
-      'keeps the scroll position right for a card that is %s',
-      async (_state, top, scrolls) => {
-        const fixture = await mountCard();
-        review(fixture);
-        jest
-          .spyOn(
-            requireEl(el(fixture), '[data-bot-draft-id]'),
-            'getBoundingClientRect',
-          )
-          .mockReturnValue({ top, bottom: top + 300 } as DOMRect);
+  it.each([
+    ['the title replaces a visible button', undefined, 10, 1],
+    ['the user scrolled away', undefined, -900, 0],
+    [
+      'the button stays, disabled, next to its error',
+      'REVISION_CONFLICT',
+      10,
+      0,
+    ],
+  ] as const)(
+    'scrolls to the title only when needed: %s',
+    async (_case, code, top, scrolls) => {
+      const scrollIntoView = jest.fn();
+      HTMLElement.prototype.scrollIntoView = scrollIntoView;
+      const fixture = await mountCard();
+      review(fixture);
+      const button = buttonByText(fixture, 'Create bot');
+      const box = { top, bottom: top + 30 } as DOMRect;
+      jest.spyOn(button, 'getBoundingClientRect').mockReturnValue(box);
+      jest
+        .spyOn(
+          requireEl(el(fixture), '[data-bot-draft-id]'),
+          'getBoundingClientRect',
+        )
+        .mockReturnValue(box);
+      if (code) {
         rpcMock.call.mockImplementationOnce(async () => {
           (document.activeElement as HTMLElement).blur();
-          return new RpcResult(false, undefined, 'Data store is busy');
+          return new RpcResult(false, undefined, 'x', code);
         });
-        const button = buttonByText(fixture, ACTION);
-        const scrollIntoView = jest.fn();
-        button.scrollIntoView = scrollIntoView;
-        button.focus();
-        const focus = jest.spyOn(button, 'focus');
-        button.click();
-        await flushMicrotasks();
-        fixture.detectChanges();
-        expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-        expect(scrollIntoView).toHaveBeenCalledTimes(scrolls);
-      },
-    );
-  });
+      }
+      button.focus();
+      button.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      const title = requireEl(el(fixture), '.bd-title');
+      expect(document.activeElement).toBe(title);
+      expect(scrollIntoView).toHaveBeenCalledTimes(scrolls);
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    },
+  );
 
   it.each([
     ['Reject', 'Rejected'],
