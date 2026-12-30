@@ -548,11 +548,24 @@ export class StackSkillReviewComponent {
       ].map((skill) => [this.key(skill), skill]),
     );
   });
+  /**
+   * Selected keys the current pool can still show. Retained keys restored from
+   * a saved selection but absent from the pool are stale or unresolved: the rail
+   * cannot act on them, so they must not drive the preview or install count.
+   */
+  protected readonly pooledSelectedKeys = computed<ReadonlySet<string>>(() => {
+    const pool = this.availableSkills();
+    return new Set([...this.selectedKeys()].filter((key) => pool.has(key)));
+  });
   protected readonly selectedSkills = computed(() => {
     if (this.loadError()) return [];
     const skills = this.availableSkills();
     if (!skills.size && !this.loading()) return [];
-    return [...this.selectedKeys()]
+    const keys =
+      !skills.size && this.loading()
+        ? this.selectedKeys()
+        : this.pooledSelectedKeys();
+    return [...keys]
       .sort((a, b) => {
         const skillA = skills.get(a);
         const skillB = skills.get(b);
@@ -574,23 +587,20 @@ export class StackSkillReviewComponent {
       });
   });
   protected readonly totalSkills = computed(() => {
-    const store = this.store();
     if (this.loadError() || (!this.availableSkills().size && !this.loading()))
       return 0;
-    if (store?.judgedMode()) return store.selectionKeyByCandidateId().size;
-    return new Set([
-      ...this.recommendations().map((row) => this.key(row.skill)),
-      ...this.searchResults().map((skill) => this.key(skill)),
-      ...this.selectedIds(),
-    ]).size;
+    if (!this.availableSkills().size && this.loading()) {
+      return this.selectedKeys().size;
+    }
+    return this.availableSkills().size;
   });
 
   protected onContinue(): void {
     if (
       !this.loadError() &&
-      !this.availableSkills().size &&
       !this.loading() &&
-      this.selectedKeys().size
+      this.selectedKeys().size &&
+      !this.pooledSelectedKeys().size
     ) {
       this.skip.emit();
       return;
