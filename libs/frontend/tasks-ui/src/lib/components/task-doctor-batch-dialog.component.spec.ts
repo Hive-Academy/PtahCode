@@ -553,63 +553,6 @@ describe('TaskDoctorBatchDialogComponent', () => {
     expect(q(fixture, 'tasks-doctor-diff-error')).toBeNull();
   });
 
-  it('hidden row text: shows one message instead of an empty preview', () => {
-    const hidden: DoctorBatchRow = {
-      ...repair,
-      id: 'repair:TASK_HIDDEN',
-      taskId: 'TASK_HIDDEN',
-      title: 'TASK_HIDDEN',
-      proposedText: '',
-      contentHidden: true,
-    };
-    const fixture = render(state({ plan: plan([hidden, repair]) }));
-
-    const hiddenRow = q(fixture, 'tasks-doctor-row-TASK_HIDDEN');
-    expect(
-      hiddenRow
-        ?.querySelector('[data-testid="tasks-doctor-row-hidden"]')
-        ?.textContent?.trim(),
-    ).toBe('This file is not available on a remote device.');
-    expect(hiddenRow?.querySelector('details, summary, pre')).toBeNull();
-
-    // The row the caller may read keeps its preview and has no message.
-    const normalRow = q(fixture, 'tasks-doctor-row-TASK_A');
-    expect(normalRow?.querySelector('summary')?.textContent).toContain(
-      'Preview task.md',
-    );
-    expect(normalRow?.querySelector('pre')?.textContent).toBe(
-      repair.proposedText,
-    );
-    expect(all(fixture, 'tasks-doctor-row-hidden')).toHaveLength(1);
-  });
-
-  it('hidden diff file: shows one message instead of an empty patch', () => {
-    const fixture = render(
-      state({
-        phase: 'applied',
-        result,
-        diff: {
-          ok: true,
-          files: [
-            { path: 'a/hidden.md', patch: '', contentHidden: true },
-            { path: 'b/task.md', patch: '+status: done' },
-          ],
-          truncated: false,
-        },
-      }),
-    );
-
-    const diff = q(fixture, 'tasks-doctor-diff');
-    expect(diff?.textContent).toContain('a/hidden.md');
-    expect(
-      all(fixture, 'tasks-doctor-diff-hidden').map((node) =>
-        node.textContent?.trim(),
-      ),
-    ).toEqual(['This file is not available on a remote device.']);
-    const patches = Array.from(diff?.querySelectorAll('pre') ?? []);
-    expect(patches.map((node) => node.textContent)).toEqual(['+status: done']);
-  });
-
   it('error: an unconfirmed apply names the branch to check', () => {
     const fixture = render(
       state({

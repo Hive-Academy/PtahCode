@@ -54,12 +54,6 @@ import {
 const DIALOG_FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), [href], summary, [tabindex]:not([tabindex="-1"])';
 
-/**
- * Shown in place of a preview or patch that the host withheld from a remote
- * device. Same sentence as the host's refusal (`REMOTE_FILE_REFUSAL_MESSAGE`).
- */
-const CONTENT_HIDDEN_TEXT = 'This file is not available on a remote device.';
-
 /** The row kinds the "Fix task files" group holds. */
 const FIX_KINDS: ReadonlySet<DoctorBatchRowKind> = new Set(['repair', 'adopt']);
 
@@ -254,7 +248,6 @@ export class TaskDoctorBatchDialogComponent {
   /** Navigate to a replacing task named in a `superseded` evidence line. */
   public readonly openTask = output<string>();
 
-  protected readonly contentHiddenText = CONTENT_HIDDEN_TEXT;
   protected readonly phase = computed(() => this.state().phase);
   /** Reference-stable across progress pushes (the store keeps the object). */
   protected readonly plan = computed(() => this.state().plan);
