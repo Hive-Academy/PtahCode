@@ -299,4 +299,57 @@ describe('Command Center resume persona', () => {
     });
     expect(setDelegateFirst).not.toHaveBeenCalled();
   });
+
+  describe('restored cached tab', () => {
+    const restore = async (tab: object, data: Record<string, unknown>) => {
+      selected = { ...plain, ...tab } as typeof plain;
+      resumeExtraData = { success: true, ...data };
+      await (
+        loader as unknown as {
+          refreshResumableSubagentsForSession(
+            sessionId: SessionId,
+            tabId: string,
+          ): Promise<unknown>;
+        }
+      ).refreshResumableSubagentsForSession(
+        SessionId.from(plain.claudeSessionId),
+        plain.id,
+      );
+    };
+
+    it.each([
+      ['delegate-first', true],
+      ['hands-on', false],
+    ])('takes the stored mode %s', async (mode, enabled) => {
+      await restore({}, { delegateFirst: mode });
+      expect(setDelegateFirst).toHaveBeenCalledWith(plain.id, enabled);
+      expect(setChildSession).not.toHaveBeenCalled();
+    });
+
+    it('marks a child session', async () => {
+      await restore(
+        {},
+        { isChildSession: true, delegateFirst: 'delegate-first' },
+      );
+      expect(setChildSession).toHaveBeenCalledWith(plain.id, true);
+      expect(setDelegateFirst).not.toHaveBeenCalled();
+    });
+
+    it('keeps an unsent toggle and ignores a cancelled reply', async () => {
+      await restore(
+        { delegateFirst: false },
+        { delegateFirst: 'delegate-first' },
+      );
+      await restore({}, { delegateFirst: 'delegate-first', cancelled: true });
+      expect(setDelegateFirst).not.toHaveBeenCalled();
+    });
+
+    it('writes nothing into a tab that moved to another session', async () => {
+      await restore(
+        { claudeSessionId: '00000000-0000-4000-8000-000000000009' },
+        { isChildSession: true },
+      );
+      expect(setChildSession).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -11,7 +11,20 @@
       "inputs": [
         "{projectRoot}/check-injects.ts",
         "{workspaceRoot}/libs/**/src/**/*.ts",
-        "{workspaceRoot}/apps/**/src/**/*.ts"
+        "{workspaceRoot}/apps/**/src/**/*.ts",
+        "{workspaceRoot}/libs/**/register*.ts",
+        "{workspaceRoot}/libs/**/registration*.ts",
+        "{workspaceRoot}/libs/**/*-registration.ts",
+        "{workspaceRoot}/libs/**/phase-*.ts",
+        "{workspaceRoot}/libs/**/di.ts",
+        "{workspaceRoot}/libs/**/di/*.ts",
+        "{workspaceRoot}/libs/backend/cli-engine/src/lib/container.ts",
+        "{workspaceRoot}/apps/**/register*.ts",
+        "{workspaceRoot}/apps/**/registration*.ts",
+        "{workspaceRoot}/apps/**/*-registration.ts",
+        "{workspaceRoot}/apps/**/phase-*.ts",
+        "{workspaceRoot}/apps/**/di.ts",
+        "{workspaceRoot}/apps/**/di/*.ts"
       ],
       "options": {
         "command": "npx ts-node --transpile-only tools/di-lint/check-injects.ts",
