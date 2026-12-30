@@ -3079,6 +3079,7 @@ describe('remote worktree removal policy', () => {
     ['the worktree itself, with an operation', 'tree', 'tree', 'remove-op'],
     ['a folder below the worktree', 'tree/packages/app', 'tree', undefined],
     ['the worktree, named through a link', 'tree', 'link', undefined],
+    ['a missing folder below the worktree', 'tree/gone/app', 'tree', undefined],
   ])(
     'refuses a device while the desktop has %s open',
     async (_name, openFolder, requested, operationId) => {
@@ -3090,6 +3091,10 @@ describe('remote worktree removal policy', () => {
         const open = path.join(base, ...openFolder.split('/'));
         await fs.mkdir(root);
         await fs.mkdir(open, { recursive: true });
+        await fs.rm(path.join(base, 'tree', 'gone'), {
+          recursive: true,
+          force: true,
+        });
         await fs.mkdir(path.join(base, 'tree-2'));
         await fs.symlink(
           path.join(base, 'tree'),

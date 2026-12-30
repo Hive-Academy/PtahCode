@@ -491,8 +491,9 @@ export async function isRemoteRestrictedRoot(
 /**
  * Whether a folder that the desktop has open is this folder or lies below it.
  * A remote caller must not remove such a folder. The folder list of a device
- * can be out of date, so the host decides. A folder that cannot be resolved
- * counts as open.
+ * can be out of date, so the host decides. An open folder that is missing on
+ * disk is judged from its nearest existing parent. A folder that cannot be
+ * resolved counts as open.
  */
 export async function containsOpenFolder(
   folder: string,
@@ -502,7 +503,11 @@ export async function containsOpenFolder(
   try {
     const [realFolder, realRegistered] = await Promise.all([
       resolveCandidate(path.resolve(folder), fsApi, false),
-      resolveRemoteRegisteredRoots(registeredFolders, fsApi),
+      Promise.all(
+        registeredFolders.map((open) =>
+          resolveCandidate(path.resolve(open), fsApi, false),
+        ),
+      ),
     ]);
     return realRegistered.some((open) =>
       isContainedRelative(
