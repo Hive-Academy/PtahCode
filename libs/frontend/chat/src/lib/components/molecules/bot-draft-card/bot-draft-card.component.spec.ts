@@ -609,7 +609,9 @@ describe('BotDraftCardComponent', () => {
     });
     const fixture = await mountCard(draft);
 
-    expect(el(fixture).textContent).toContain('Skill not installed.');
+    expect(el(fixture).textContent).toContain(
+      'The skill pr-checklist is not installed.',
+    );
     buttonByText(fixture, 'Install skill now').click();
     fixture.detectChanges();
     expect(el(fixture).textContent).toContain('Install pr-checklist now?');
@@ -963,11 +965,7 @@ describe('BotDraftCardComponent', () => {
     fixture = await mountCard(
       makeDraft({ status: 'superseded', supersededBy: NEWER_DRAFT_ID }),
     );
-    const goNewerSpy = jest.fn();
-    fixture.componentInstance.goToNewerDraft.subscribe(goNewerSpy);
     expect(el(fixture).textContent).toContain('Replaced by a newer draft');
-    buttonByText(fixture, 'Go to the newer draft').click();
-    expect(goNewerSpy).toHaveBeenCalledWith({ draftId: NEWER_DRAFT_ID });
     TestBed.resetTestingModule();
 
     // 8. Remote client: every draft method is desktop only, so nothing is sent
@@ -1204,14 +1202,213 @@ describe('BotDraftCardComponent', () => {
     expect(el(fixture).textContent).toContain('a user-wide bot needs Private');
   });
 
-  it('keeps keyboard order equal to visual order, visible focus styles, and 44px narrow targets', () => {
+  describe('action failures', () => {
+    const ACTION = 'Create bot';
+
+    async function failAccept(
+      error: string,
+      code?: ConstructorParameters<typeof RpcResult>[3],
+    ): Promise<ComponentFixture<BotDraftCardComponent>> {
+      const fixture = await mountCard();
+      review(fixture);
+      rpcMock.call.mockResolvedValueOnce(
+        new RpcResult(false, undefined, error, code),
+      );
+      buttonByText(fixture, ACTION).click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      return fixture;
+    }
+
+    it.each([
+      ['Data store is busy', undefined, 'Create failed.'],
+      ['x', 'DESKTOP_CONTROL_ACTIVE', 'An agent controls this desktop.'],
+      ['x', 'REVISION_CONFLICT', 'can no longer be saved.'],
+    ] as const)(
+      'shows "%s" %s once, as an alert in the footer',
+      async (error, code, expected) => {
+        const fixture = await failAccept(error, code);
+        const alerts = el(fixture).querySelectorAll('[role="alert"]');
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0].textContent).toContain(expected);
+        expect(alerts[0].closest('.bd-foot')).toBe(
+          buttonByText(fixture, ACTION).closest('.bd-foot'),
+        );
+        // No live region around it, and no live list that says the same.
+        expect(
+          alerts[0].parentElement?.closest('[role="status"], [aria-live]'),
+        ).toBeNull();
+        expect(el(fixture).querySelector('.bd-blockers[aria-live]')).toBeNull();
+      },
+    );
+
+    it('shows a failed "Turn on" outside the status text', async () => {
+      const fixture = await mountCard(
+        makeDraft({
+          status: 'created',
+          result: { botId: BOT_ID, revision: 1, enabled: false },
+        }),
+      );
+      rpcMock.call.mockResolvedValueOnce(
+        new RpcResult(false, undefined, 'x', 'DESKTOP_CONTROL_ACTIVE'),
+      );
+      buttonByText(fixture, 'Turn on and talk').click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      const alert = requireEl(el(fixture), '.bd-foot [role="alert"]');
+      expect(alert.closest('[role="status"]')).toBeNull();
+    });
+
+    it('gives focus back to the pressed button', async () => {
+      const fixture = await mountCard();
+      review(fixture);
+      rpcMock.call.mockImplementationOnce(async () => {
+        // Chromium drops focus from a button that becomes disabled.
+        (document.activeElement as HTMLElement).blur();
+        return new RpcResult(false, undefined, 'Data store is busy');
+      });
+      const button = buttonByText(fixture, ACTION);
+      button.focus();
+      button.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(button);
+    });
+  });
+
+  it.each([
+    ['Reject', 'Rejected'],
+    ['Create bot', 'Created · off'],
+  ])('moves focus to the title of the result after %s', async (name, state) => {
+    const fixture = await mountCard();
+    review(fixture);
+    const button = buttonByText(fixture, name);
+    button.focus();
+    button.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(el(fixture).textContent).toContain(state);
+    expect(document.activeElement).toBe(requireEl(el(fixture), '.bd-title'));
+  });
+
+  it('leaves focus alone when the user moved it during the save', async () => {
+    const fixture = await mountCard();
+    review(fixture);
+    const other = document.body.appendChild(document.createElement('button'));
+    buttonByText(fixture, 'Create bot').click();
+    other.focus();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(other);
+    other.remove();
+  });
+
+  it('goes to the title of the newer draft, or says that it is not on the page', async () => {
+    const fixture = await mountCard(
+      makeDraft({ status: 'superseded', supersededBy: NEWER_DRAFT_ID }),
+    );
+    const go = () => {
+      buttonByText(fixture, 'Go to the newer draft').click();
+      fixture.detectChanges();
+    };
+    go();
+    expect(requireEl(el(fixture), '[role="alert"]').textContent).toContain(
+      'The newer draft is not shown on this page.',
+    );
+
+    const newer = document.body.appendChild(document.createElement('article'));
+    newer.dataset['botDraftId'] = NEWER_DRAFT_ID;
+    newer.innerHTML = '<h3 class="bd-title" tabindex="-1">Newer</h3>';
+    go();
+    expect(document.activeElement).toBe(newer.querySelector('h3'));
+    expect(el(fixture).querySelector('[role="alert"]')).toBeNull();
+    newer.remove();
+  });
+
+  it('lets user-written text choose its own direction', async () => {
+    const arabic = 'اقرأ الملف README.md ثم اكتب.';
+    const proposed = {
+      ...makeDraft().proposed,
+      name: `${arabic}1`,
+      whyBot: `${arabic}2`,
+      description: `${arabic}3`,
+      instructions: `${arabic}4`,
+    };
+    const fixture = await mountCard(
+      makeDraft({
+        proposed,
+        hints: [
+          {
+            code: 'link',
+            field: 'instructions',
+            line: 1,
+            detail: `${arabic}5`,
+          },
+        ],
+      }),
+    );
+    const own = Array.from(
+      el(fixture).querySelectorAll<HTMLElement>('[dir="auto"]'),
+    ).map((node) => node.textContent?.trim());
+    for (const n of [1, 2, 3, 4, 5]) expect(own).toContain(`${arabic}${n}`);
+    expect(el(fixture).textContent?.replace(/\s+/g, ' ')).toContain(
+      `Line 1: ${arabic}5`,
+    );
+
+    buttonByText(fixture, 'Edit').click();
+    fixture.detectChanges();
+    for (const field of ['name', 'why', 'desc', 'instr']) {
+      expect(requireEl(el(fixture), `#bd-edit-${field}-${DRAFT_ID}`).dir).toBe(
+        'auto',
+      );
+    }
+  });
+
+  it('says in one sentence that a skill is not found', async () => {
+    const fixture = await mountCard(
+      makeDraft({
+        diagnostics: [
+          {
+            code: 'SKILL_NOT_FOUND',
+            field: 'skills',
+            severity: 'error',
+            message: '`pr-review-checklist` is not installed and not found.',
+          },
+        ],
+      }),
+    );
+    expect(el(fixture).textContent?.replace(/\s+/g, ' ')).toContain(
+      'Ptah cannot find the skill pr-review-checklist. Remove it to continue.',
+    );
+  });
+
+  it.each([
+    ['bd-hints-title', 'need'],
+    ['bd-blockers', 'err'],
+    ['bd-agent-label', 'run'],
+  ])('writes .%s in the readable %s ink', (rule, ink) => {
+    const css = readFileSync(
+      join(__dirname, 'bot-draft-card.component.css'),
+      'utf8',
+    );
+    // The raw daisyUI status colours measure 1.7 to 4.1:1 in the light theme.
+    const body = new RegExp(`\\.${rule} \\{([^}]*)\\}`).exec(css)?.[1];
+    expect(body).toContain(`color: var(--state-ink-${ink},`);
+  });
+
+  it('enlarges targets on touch and phone windows only, and leaves room for the focus ring', () => {
     const css = readFileSync(
       join(__dirname, 'bot-draft-card.component.css'),
       'utf8',
     );
     expect(css).toContain(':focus-visible');
-    expect(css).toContain('min-height: 44px');
-    expect(css).toContain('@container (max-width: 560px)');
+    expect(css).toMatch(/\.bd-foot button \{\s*scroll-margin-block:/);
+    const [desktop, touch] = css.split('@media (pointer: coarse)');
+    // The UI library reads these tokens; a min-height rule here loses to it.
+    expect(touch).toContain('--ptah-control-h-sm: var(--ptah-touch-target)');
+    expect(touch).toContain('--ptah-control-h-xs: var(--ptah-touch-target)');
+    expect(desktop).not.toMatch(/--ptah-touch-target|44px/);
   });
 
   it('renders BotDraftCardComponent inside ExecutionNodeComponent for ptah_bot_propose and opens the Bots page', async () => {
@@ -1286,8 +1483,27 @@ describe('BotDraftCardComponent', () => {
     });
     fixture.detectChanges();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain(
-      'Bot draft failed.',
+      'Bot draft failed. DRAFT_LIMIT: review the open drafts first.',
     );
+
+    // An MCP content array works the same, as plain text of limited length.
+    fixture.componentRef.setInput('node', {
+      ...node,
+      isError: true,
+      toolOutput: [{ type: 'text', text: `<b>No</b>\n${'x'.repeat(5_000)}` }],
+    });
+    fixture.detectChanges();
+    const issue = requireEl(fixture.nativeElement, '.bd-issue-msg');
+    expect(issue.querySelector('b')).toBeNull();
+    expect(issue.textContent).toContain('<b>No</b> x');
+    expect(issue.textContent?.length).toBeLessThan(360);
+
+    // A result object is not a sentence for the user.
+    fixture.componentRef.setInput('node', { ...node, toolOutput: '{"a":1}' });
+    fixture.detectChanges();
+    expect(
+      requireEl(fixture.nativeElement, '.bd-issue-msg').textContent,
+    ).toContain('Could not propose a bot draft.');
   });
 
   it.each([

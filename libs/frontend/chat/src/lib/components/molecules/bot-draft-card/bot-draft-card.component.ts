@@ -2,6 +2,9 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -60,6 +63,8 @@ const PREVIEW_LINE_LIMIT = 6;
 export class BotDraftCardComponent {
   private readonly client = inject(BotDraftClient);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   protected readonly icons = h.BOT_DRAFT_CARD_ICONS;
 
@@ -69,12 +74,13 @@ export class BotDraftCardComponent {
   readonly toolResult = input<BotDraftToolResultRef | null>(null);
   readonly isError = input<boolean>(false);
   readonly nodeError = input<string | undefined>(undefined);
+  /** Raw tool output; holds the reason when the proposal was refused. */
+  readonly toolOutput = input<unknown>(undefined);
   readonly executionAvailable = input<boolean>(true);
 
   // Outputs
   readonly talkToBot = output<{ botId: string }>();
   readonly openInBots = output<{ botId: string }>();
-  readonly goToNewerDraft = output<{ draftId: string }>();
 
   // Internal state
   protected readonly loadError = signal<string | null>(null);
@@ -86,6 +92,8 @@ export class BotDraftCardComponent {
   protected readonly desktopControlBlocked = signal(false);
   protected readonly revisionConflict = signal(false);
   protected readonly actionFeedback = signal<string | null>(null);
+  /** The newer draft has no card that can take focus on this page. */
+  protected readonly newerDraftMissing = signal(false);
 
   protected readonly detailsOpen = signal(false);
   protected readonly instructionsExpanded = signal(false);
@@ -137,6 +145,13 @@ export class BotDraftCardComponent {
     if (!id) return null;
     return this.client.draftFor(id)();
   });
+
+  protected readonly failureReason = computed(
+    () =>
+      this.nodeError() ||
+      h.extractDraftFailureReason(this.toolOutput()) ||
+      'Could not propose a bot draft.',
+  );
 
   protected readonly canAcceptOnHost = this.client.canAcceptOnHost;
 
@@ -646,12 +661,15 @@ export class BotDraftCardComponent {
     const d = this.draft();
     if (!d || this.primaryDisabled()) return;
     this.turningOn.set(turnOn);
+    const pressed = document.activeElement;
     await this.submitAccept(d, turnOn);
+    this.restoreFocus(pressed);
   }
 
   protected async rejectDraft(): Promise<void> {
     const id = this.draftId();
     if (!id || this.submitting()) return;
+    const pressed = document.activeElement;
     this.submitting.set(true);
     this.acceptError.set(null);
     const result = await this.client.reject(id);
@@ -660,11 +678,13 @@ export class BotDraftCardComponent {
       this.errorTitle.set('Reject failed.');
       this.acceptError.set(result.error ?? 'Could not reject draft.');
     }
+    this.restoreFocus(pressed);
   }
 
   protected async renewDraft(): Promise<void> {
     const id = this.draftId();
     if (!id || this.submitting()) return;
+    const pressed = document.activeElement;
     this.submitting.set(true);
     this.acceptError.set(null);
     const result = await this.client.renew(id);
@@ -672,23 +692,50 @@ export class BotDraftCardComponent {
     if (!result.isSuccess()) {
       this.acceptError.set(result.error ?? 'Could not renew draft.');
     }
+    this.restoreFocus(pressed);
   }
 
   protected navigateToNewerDraft(): void {
     const newerId = this.draft()?.supersededBy;
     if (!newerId) return;
-    if (typeof document !== 'undefined') {
-      const target = document.querySelector<HTMLElement>(
-        `[data-bot-draft-id="${newerId}"]`,
-      );
-      const reduceMotion =
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? true;
-      target?.scrollIntoView({
-        behavior: reduceMotion ? 'auto' : 'smooth',
-        block: 'center',
-      });
+    const title = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-bot-draft-id]'),
+    )
+      .find((card) => card.dataset['botDraftId'] === newerId)
+      ?.querySelector<HTMLElement>('.bd-title');
+    title?.focus({ preventScroll: true });
+    // A card in a collapsed part of the chat cannot take focus.
+    if (!title || document.activeElement !== title) {
+      this.newerDraftMissing.set(true);
+      return;
     }
-    this.goToNewerDraft.emit({ draftId: newerId });
+    this.newerDraftMissing.set(false);
+    const reduceMotion =
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? true;
+    title.scrollIntoView?.({
+      behavior: reduceMotion ? 'auto' : 'smooth',
+      block: 'center',
+    });
+  }
+
+  /**
+   * An action disables or removes its own button, which drops focus to the
+   * page body. Focus goes back to the button, or to the card title when the
+   * result replaced the buttons. Focus that the user moved stays where it is.
+   */
+  private restoreFocus(pressed: Element | null): void {
+    if (this.destroyRef.destroyed) return;
+    afterNextRender(
+      () => {
+        const active = document.activeElement;
+        if (active && active !== document.body) return;
+        const next = pressed?.isConnected
+          ? pressed
+          : this.host.nativeElement.querySelector('.bd-title');
+        if (next instanceof HTMLElement) next.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   protected onOpenInBots(): void {

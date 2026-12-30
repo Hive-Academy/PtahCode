@@ -364,6 +364,7 @@ function scheduleFrame(cb: () => void): FrameHandle {
                 [toolResult]="botDraftToolResult()"
                 [isError]="botDraftFailed()"
                 [nodeError]="node().error"
+                [toolOutput]="node().toolOutput"
                 (talkToBot)="openBot($event.botId, true)"
                 (openInBots)="openBot($event.botId, false)"
               />

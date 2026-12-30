@@ -132,6 +132,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const FAILURE_REASON_LIMIT = 300;
+const FAILURE_REASON_SCAN_LIMIT = 4 * FAILURE_REASON_LIMIT;
+
 function extractToolOutputText(output: unknown): string | null {
   if (typeof output === 'string') return output;
   const content = Array.isArray(output)
@@ -186,6 +189,25 @@ export function parseBotDraftToolResult(
         }
       : {}),
   };
+}
+
+/**
+ * One line of plain text from a refused proposal, or null when the result has
+ * none. The text comes from a tool, so its length is limited and hidden
+ * characters become markers.
+ */
+export function extractDraftFailureReason(output: unknown): string | null {
+  const text = (extractToolOutputText(output) ?? '')
+    .slice(0, FAILURE_REASON_SCAN_LIMIT)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text || /^[[{]/.test(text)) return null;
+  const characters = Array.from(text);
+  return reveal(
+    characters.length > FAILURE_REASON_LIMIT
+      ? `${characters.slice(0, FAILURE_REASON_LIMIT).join('').trimEnd()}…`
+      : text,
+  );
 }
 
 /** Two-letter uppercase initials for the bot avatar chip. */

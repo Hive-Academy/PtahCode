@@ -14,7 +14,7 @@
         />
         <span>
           <strong>Bot draft failed.</strong>
-          {{ nodeError() || 'Could not propose a bot draft.' }}
+          {{ failureReason() }}
         </span>
       </p>
     </div>
@@ -22,7 +22,12 @@
     <header class="bd-head">
       <span class="bd-avatar" aria-hidden="true">{{ initials() }}</span>
       <div class="bd-head-text">
-        <h3 class="bd-title" [id]="'bd-title-' + (draftId() ?? 'pending')">
+        <h3
+          class="bd-title"
+          [id]="'bd-title-' + (draftId() ?? 'pending')"
+          dir="auto"
+          tabindex="-1"
+        >
           {{ currentName() }}
         </h3>
         <span class="bd-sub"
@@ -36,7 +41,12 @@
       <span class="bd-avatar" aria-hidden="true">{{ initials() }}</span>
       <div class="bd-head-text">
         <div class="bd-title-line">
-          <h3 class="bd-title" [id]="'bd-title-' + (draftId() ?? 'pending')">
+          <h3
+            class="bd-title"
+            [id]="'bd-title-' + (draftId() ?? 'pending')"
+            dir="auto"
+            tabindex="-1"
+          >
             {{ currentName() }}
           </h3>
           <span ptahBadge tone="neutral" size="xs">Draft · not created</span>
@@ -72,7 +82,12 @@
         <span class="bd-avatar" aria-hidden="true">{{ initials() }}</span>
         <div class="bd-head-text">
           <div class="bd-title-line">
-            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+            <h3
+              class="bd-title"
+              [id]="'bd-title-' + current.draftId"
+              dir="auto"
+              tabindex="-1"
+            >
               {{ currentName() }}
             </h3>
             <span ptahBadge tone="ok" size="xs">
@@ -98,7 +113,7 @@
           </p>
         } @else if (current.status === 'updated') {
           <p>
-            Your changes to {{ currentName() }}
+            Your changes to <bdi>{{ currentName() }}</bdi>
             are saved.
             {{
               current.result?.enabled
@@ -107,14 +122,19 @@
             }}
           </p>
         } @else if (current.result?.enabled) {
-          <p>{{ currentName() }} is on. It waits until you talk to it.</p>
+          <p>
+            <bdi>{{ currentName() }}</bdi> is on. It waits until you talk to it.
+          </p>
         } @else {
           <p>
-            {{ currentName() }} is saved in {{ locationText() }} and is off.
-            Nothing runs.
+            <bdi>{{ currentName() }}</bdi> is saved in {{ locationText() }} and
+            is off. Nothing runs.
           </p>
         }
+      </div>
 
+      <footer class="bd-foot">
+        <!-- Outside the status box above: nested live regions speak twice. -->
         @if (desktopControlBlocked()) {
           <div class="bd-note bd-note-amber" role="alert">
             <lucide-angular
@@ -122,7 +142,7 @@
               class="bd-ic"
               aria-hidden="true"
             />
-            <span [id]="'bd-dc-' + current.draftId">
+            <span>
               <strong>An agent controls this desktop.</strong> Stop desktop
               control to turn on this bot.
             </span>
@@ -140,9 +160,6 @@
             </p>
           </div>
         }
-      </div>
-
-      <footer class="bd-foot">
         <div class="bd-actions">
           @if (!executionAvailable()) {
             <button
@@ -169,9 +186,6 @@
                 size="sm"
                 [busy]="submitting()"
                 [disabled]="submitting()"
-                [attr.aria-describedby]="
-                  desktopControlBlocked() ? 'bd-dc-' + current.draftId : null
-                "
                 (click)="onTurnOnAndTalk()"
               >
                 <lucide-angular
@@ -206,7 +220,12 @@
         }}</span>
         <div class="bd-head-text">
           <div class="bd-title-line">
-            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+            <h3
+              class="bd-title"
+              [id]="'bd-title-' + current.draftId"
+              dir="auto"
+              tabindex="-1"
+            >
               {{ shownProposed().name }}
             </h3>
             <span ptahBadge tone="neutral" size="xs">Rejected</span>
@@ -229,7 +248,12 @@
         }}</span>
         <div class="bd-head-text">
           <div class="bd-title-line">
-            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+            <h3
+              class="bd-title"
+              [id]="'bd-title-' + current.draftId"
+              dir="auto"
+              tabindex="-1"
+            >
               {{ shownProposed().name }}
             </h3>
             <span ptahBadge tone="neutral" size="xs">Expired</span>
@@ -277,7 +301,12 @@
         }}</span>
         <div class="bd-head-text">
           <div class="bd-title-line">
-            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+            <h3
+              class="bd-title"
+              [id]="'bd-title-' + current.draftId"
+              dir="auto"
+              tabindex="-1"
+            >
               {{ shownProposed().name }}
             </h3>
             <span ptahBadge tone="neutral" size="xs"
@@ -288,9 +317,23 @@
       </header>
       <div class="bd-body-pad">
         <p>
-          The agent wrote a newer draft of {{ shownProposed().name }} further
-          down in this chat. This one cannot be created.
+          The agent wrote a newer draft of
+          <bdi>{{ shownProposed().name }}</bdi> further down in this chat. This
+          one cannot be created.
         </p>
+        @if (newerDraftMissing()) {
+          <p class="bd-note bd-note-info" role="alert">
+            <lucide-angular
+              [img]="icons.info"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            <span>
+              The newer draft is not shown on this page. Look for it further
+              down in this chat.
+            </span>
+          </p>
+        }
       </div>
       @if (current.supersededBy) {
         <footer class="bd-foot">
@@ -322,7 +365,12 @@
         </span>
         <div class="bd-head-text">
           <div class="bd-title-line">
-            <h3 class="bd-title" [id]="'bd-title-' + current.draftId">
+            <h3
+              class="bd-title"
+              [id]="'bd-title-' + current.draftId"
+              dir="auto"
+              tabindex="-1"
+            >
               @if (editing()) {
                 Bot draft · editing
               } @else {
@@ -342,7 +390,7 @@
               Your edits stay on this card. Nothing is saved until you decide
               below.
             } @else if (operation() === 'update') {
-              Changes to your saved bot {{ shownSaved()?.name }} ·
+              Changes to your saved bot <bdi>{{ shownSaved()?.name }}</bdi> ·
               {{ proposerSubline() }}
             } @else {
               {{ proposerSubline() }}
@@ -370,7 +418,7 @@
         <span>{{ outcomeLine() }}</span>
       </p>
 
-      <!-- Host / transport / conflict banners (outside agent area) -->
+      <!-- The agent changed an edited draft (outside agent area) -->
       @if (agentChangedWhileEdited()) {
         <div class="bd-mx">
           <div class="bd-note bd-note-info" role="status">
@@ -406,13 +454,15 @@
                 <div class="bd-diff">
                   <div class="bd-diff-row">
                     <span class="bd-diff-lbl">Your edit</span>
-                    <span>{{ shown().name }} — {{ shown().whyBot }}</span>
+                    <span dir="auto"
+                      >{{ shown().name }} — {{ shown().whyBot }}</span
+                    >
                   </div>
                   <div class="bd-diff-row">
                     <span class="bd-diff-lbl"
                       >Agent rev {{ current.draftRevision }}</span
                     >
-                    <span
+                    <span dir="auto"
                       >{{ shownProposed().name }} —
                       {{ shownProposed().whyBot }}</span
                     >
@@ -437,67 +487,6 @@
         </div>
       }
 
-      @if (revisionConflict()) {
-        <div class="bd-mx">
-          <div class="bd-issue bd-issue-err" role="alert">
-            <p class="bd-issue-msg">
-              <lucide-angular
-                [img]="icons.alertCircle"
-                class="bd-ic"
-                aria-hidden="true"
-              />
-              <span>
-                <strong
-                  >{{ shownProposed().name }} changed. This draft can no longer
-                  be saved.</strong
-                >
-                Someone saved the bot while this draft waited. Reject this draft
-                and ask the agent to propose again.
-              </span>
-            </p>
-          </div>
-        </div>
-      }
-
-      @if (desktopControlBlocked()) {
-        <div class="bd-mx">
-          <div class="bd-note bd-note-amber" role="alert">
-            <lucide-angular
-              [img]="icons.monitor"
-              class="bd-ic"
-              aria-hidden="true"
-            />
-            <span [id]="'bd-dc-' + current.draftId">
-              <strong>An agent controls this desktop.</strong> Stop desktop
-              control to
-              {{
-                operation() === 'update'
-                  ? 'save these changes.'
-                  : 'create this bot.'
-              }}
-            </span>
-          </div>
-        </div>
-      }
-
-      @if (acceptError(); as err) {
-        <div class="bd-mx">
-          <div class="bd-issue bd-issue-err" role="alert">
-            <p class="bd-issue-msg">
-              <lucide-angular
-                [img]="icons.xCircle"
-                class="bd-ic"
-                aria-hidden="true"
-              />
-              <span>
-                <strong>{{ errorTitle() }}</strong>
-                {{ err }}
-              </span>
-            </p>
-          </div>
-        </div>
-      }
-
       <!-- Required blockers FIRST (name, missing skills, unavailable model) -->
       @if (showNameBox() && !editing()) {
         <div class="bd-mx">
@@ -514,8 +503,8 @@
                   aria-hidden="true"
                 />
                 <span>
-                  <strong>Name</strong> · {{ shown().name }} is free in
-                  {{ locationText() }}.
+                  <strong>Name</strong> · <bdi>{{ shown().name }}</bdi> is free
+                  in {{ locationText() }}.
                 </span>
               } @else if (nameCheckState() === 'checking') {
                 <lucide-angular
@@ -558,9 +547,9 @@
                 <span>
                   <span class="bd-req">Required</span>
                   <strong>Name in use.</strong> A bot named
-                  {{ shown().name }} exists in {{ locationText() }}. Rename this
-                  bot, or reject the draft and ask the agent to change the
-                  existing bot.
+                  <bdi>{{ shown().name }}</bdi> exists in {{ locationText() }}.
+                  Rename this bot, or reject the draft and ask the agent to
+                  change the existing bot.
                 </span>
               }
             </p>
@@ -574,6 +563,7 @@
                   ptahInput
                   size="sm"
                   type="text"
+                  dir="auto"
                   [id]="'bd-name-' + current.draftId"
                   [value]="workingDefinition().name"
                   maxlength="60"
@@ -588,7 +578,10 @@
                   size="sm"
                   (click)="applySuggestedName()"
                 >
-                  Use "{{ reveal(suggestedAlternateName()) }}"
+                  <span
+                    >Use "<bdi>{{ reveal(suggestedAlternateName()) }}</bdi
+                    >"</span
+                  >
                 </button>
               }
             </div>
@@ -610,13 +603,19 @@
                 <span>
                   <span class="bd-req">Required</span>
                   @if (diag?.notInRegistry) {
-                    <strong>Skill not found.</strong>
-                    <span class="bd-mono-inline">{{ reveal(skillId) }}</span>
-                    was not found. Remove it to continue.
+                    <strong
+                      >Ptah cannot find the skill
+                      <span class="bd-mono-inline">{{ reveal(skillId) }}</span
+                      >.</strong
+                    >
+                    Remove it to continue.
                   } @else {
-                    <strong>Skill not installed.</strong>
-                    <span class="bd-mono-inline">{{ reveal(skillId) }}</span> is
-                    not installed. It is in the registry.
+                    <strong
+                      >The skill
+                      <span class="bd-mono-inline">{{ reveal(skillId) }}</span>
+                      is not installed.</strong
+                    >
+                    You can install it from the registry.
                   }
                 </span>
               </p>
@@ -778,6 +777,7 @@
                 ptahInput
                 size="sm"
                 type="text"
+                dir="auto"
                 [id]="'bd-edit-name-' + current.draftId"
                 [value]="editBuffer().name"
                 maxlength="60"
@@ -790,6 +790,7 @@
                 ptahTextarea
                 size="sm"
                 rows="2"
+                dir="auto"
                 [id]="'bd-edit-why-' + current.draftId"
                 [value]="editBuffer().whyBot"
                 maxlength="500"
@@ -802,6 +803,7 @@
                 ptahTextarea
                 size="sm"
                 rows="2"
+                dir="auto"
                 [id]="'bd-edit-desc-' + current.draftId"
                 [value]="editBuffer().description"
                 maxlength="300"
@@ -817,6 +819,7 @@
                 size="sm"
                 rows="12"
                 maxlength="16000"
+                dir="auto"
                 [id]="'bd-edit-instr-' + current.draftId"
                 [value]="editBuffer().instructions"
                 (input)="updateEditField('instructions', inputValue($event))"
@@ -897,8 +900,10 @@
             @if (operation() === 'update') {
               <div class="bd-field">
                 <dt>Why this change</dt>
-                <dd class="bd-text">
-                  {{ reveal(current.rationale || current.proposed.whyBot) }}
+                <dd>
+                  <span class="bd-text" dir="auto">{{
+                    reveal(current.rationale || current.proposed.whyBot)
+                  }}</span>
                 </dd>
               </div>
               @if (changedFields().has('name')) {
@@ -907,11 +912,13 @@
                   <dd class="bd-diff">
                     <div class="bd-diff-row">
                       <span class="bd-diff-lbl">Before</span>
-                      <del class="bd-text">{{ shownSaved()?.name }}</del>
+                      <del class="bd-text" dir="auto">{{
+                        shownSaved()?.name
+                      }}</del>
                     </div>
                     <div class="bd-diff-row">
                       <span class="bd-diff-lbl">After</span>
-                      <ins class="bd-text">{{ shown().name }}</ins>
+                      <ins class="bd-text" dir="auto">{{ shown().name }}</ins>
                     </div>
                   </dd>
                 </div>
@@ -919,7 +926,9 @@
             } @else {
               <div class="bd-field">
                 <dt>Why a bot</dt>
-                <dd class="bd-text">{{ shown().whyBot }}</dd>
+                <dd>
+                  <span class="bd-text" dir="auto">{{ shown().whyBot }}</span>
+                </dd>
               </div>
             }
 
@@ -929,17 +938,23 @@
                 <dd class="bd-diff">
                   <div class="bd-diff-row">
                     <span class="bd-diff-lbl">Before</span>
-                    <del class="bd-text">{{
+                    <del class="bd-text" dir="auto">{{
                       shownSaved()?.description || '—'
                     }}</del>
                   </div>
                   <div class="bd-diff-row">
                     <span class="bd-diff-lbl">After</span>
-                    <ins class="bd-text">{{ shown().description || '—' }}</ins>
+                    <ins class="bd-text" dir="auto">{{
+                      shown().description || '—'
+                    }}</ins>
                   </div>
                 </dd>
               } @else {
-                <dd class="bd-text">{{ shown().description || '—' }}</dd>
+                <dd>
+                  <span class="bd-text" dir="auto">{{
+                    shown().description || '—'
+                  }}</span>
+                </dd>
               }
             </div>
 
@@ -981,7 +996,7 @@
                         [class.bd-ln-flag]="flaggedLines().has($index + 1)"
                         [attr.data-n]="$index + 1"
                       >
-                        {{ line || '\u00a0' }}
+                        <span dir="auto">{{ line || '\u00a0' }}</span>
                       </div>
                     }
                   </div>
@@ -1007,7 +1022,9 @@
                                 : 'Same'
                           }}
                         </span>
-                        <span>{{ reveal(entry.text) || '\u00a0' }}</span>
+                        <span dir="auto">{{
+                          reveal(entry.text) || '\u00a0'
+                        }}</span>
                       </div>
                     }
                   </div>
@@ -1028,7 +1045,7 @@
                         [class.bd-ln-flag]="flaggedLines().has($index + 1)"
                         [attr.data-n]="$index + 1"
                       >
-                        {{ line || '\u00a0' }}
+                        <span dir="auto">{{ line || '\u00a0' }}</span>
                       </div>
                     }
                   </div>
@@ -1106,8 +1123,8 @@
                   />
                   <span>
                     <span class="bd-req">Required</span>
-                    I understand that {{ shown().name }} gains wider tool
-                    access.
+                    I understand that <bdi>{{ shown().name }}</bdi> gains wider
+                    tool access.
                   </span>
                 </label>
                 <div>
@@ -1321,7 +1338,7 @@
                       · Line {{ hint.line }}:
                     }
                   </strong>
-                  {{ reveal(hint.detail) }}
+                  &ngsp;<span dir="auto">{{ reveal(hint.detail) }}</span>
                 </span>
               </li>
             }
@@ -1437,13 +1454,17 @@
                 <dd class="bd-stack">
                   <ul class="bd-later-notes">
                     @for (note of shown().triggerNotes; track $index) {
-                      <li>{{ note }}</li>
+                      <li>
+                        <span dir="auto">{{ note }}</span>
+                      </li>
                     }
                   </ul>
                   @if (changedFields().has('triggerNotes')) {
                     <p class="bd-small bd-muted">
                       Saved now:
-                      {{ shownSaved()?.triggerNotes?.join('; ') || 'none' }}
+                      <bdi>{{
+                        shownSaved()?.triggerNotes?.join('; ') || 'none'
+                      }}</bdi>
                     </p>
                   }
                   <p class="bd-small bd-muted">
@@ -1477,15 +1498,72 @@
       <!-- Footer: blockers live status + expiry + action buttons -->
       <footer class="bd-foot">
         @if (blockers().length > 0) {
+          <!-- The conflict alert below says the same, so the list stays silent. -->
           <ul
             class="bd-blockers"
             [id]="'bd-blockers-' + current.draftId"
-            aria-live="polite"
+            [attr.aria-live]="revisionConflict() ? null : 'polite'"
           >
             @for (blocker of blockers(); track $index) {
               <li class="bd-blocker">{{ blocker.message }}</li>
             }
           </ul>
+        }
+
+        <!-- Action failures sit next to the buttons that caused them. -->
+        @if (revisionConflict()) {
+          <div class="bd-issue bd-issue-err" role="alert">
+            <p class="bd-issue-msg">
+              <lucide-angular
+                [img]="icons.alertCircle"
+                class="bd-ic"
+                aria-hidden="true"
+              />
+              <span>
+                <strong
+                  ><bdi>{{ shownProposed().name }}</bdi> changed. This draft can
+                  no longer be saved.</strong
+                >
+                Someone saved the bot while this draft waited. Reject this draft
+                and ask the agent to propose again.
+              </span>
+            </p>
+          </div>
+        }
+
+        @if (desktopControlBlocked()) {
+          <div class="bd-note bd-note-amber" role="alert">
+            <lucide-angular
+              [img]="icons.monitor"
+              class="bd-ic"
+              aria-hidden="true"
+            />
+            <span>
+              <strong>An agent controls this desktop.</strong> Stop desktop
+              control to
+              {{
+                operation() === 'update'
+                  ? 'save these changes.'
+                  : 'create this bot.'
+              }}
+            </span>
+          </div>
+        }
+
+        @if (acceptError(); as err) {
+          <div class="bd-issue bd-issue-err" role="alert">
+            <p class="bd-issue-msg">
+              <lucide-angular
+                [img]="icons.xCircle"
+                class="bd-ic"
+                aria-hidden="true"
+              />
+              <span>
+                <strong>{{ errorTitle() }}</strong>
+                {{ err }}
+              </span>
+            </p>
+          </div>
         }
 
         <div class="bd-foot-row">

@@ -46,11 +46,11 @@
 }
 
 .bd-ok {
-  color: oklch(var(--su));
+  color: var(--state-ink-done, oklch(var(--su)));
 }
 
 .bd-err {
-  color: oklch(var(--er));
+  color: var(--state-ink-err, oklch(var(--er)));
 }
 
 .bd-mono-inline {
@@ -97,6 +97,8 @@
 
 .bd-title {
   margin: 0;
+  /* A long right-to-left name wraps next to the avatar, not across from it. */
+  text-align: left;
   font-size: 0.875rem;
   font-weight: 650;
 }
@@ -119,7 +121,7 @@
   height: 2rem;
   border-radius: 0.5rem;
   background: oklch(var(--p) / 0.16);
-  color: oklch(var(--p));
+  color: oklch(var(--bc));
   display: grid;
   place-items: center;
   font-weight: 700;
@@ -163,6 +165,7 @@
 
 /* Agent text keeps its own line breaks. */
 .bd-text {
+  display: block;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -202,7 +205,7 @@
   border-radius: 0.375rem;
   background: oklch(var(--b2));
   border: 1px solid oklch(var(--in) / 0.55);
-  color: oklch(var(--in));
+  color: var(--state-ink-run, oklch(var(--in)));
   font-size: 0.71875rem;
   font-weight: 650;
 }
@@ -276,7 +279,7 @@
 
 .bd-ln[data-n]::before {
   content: attr(data-n);
-  color: oklch(var(--bc) / 0.55);
+  color: oklch(var(--bc) / 0.7);
   text-align: right;
 }
 
@@ -316,7 +319,7 @@
   gap: 0.375rem;
   font-size: 0.75rem;
   font-weight: 650;
-  color: oklch(var(--wa));
+  color: var(--state-ink-need, oklch(var(--wa)));
 }
 
 .bd-hints {
@@ -568,6 +571,11 @@
   border-top: 1px solid var(--surface-border, oklch(var(--b3)));
 }
 
+/* Room for the whole focus ring when Tab scrolls a button into view. */
+.bd-foot button {
+  scroll-margin-block: 0.75rem;
+}
+
 .bd-blockers {
   margin: 0;
   padding-left: 1rem;
@@ -575,7 +583,7 @@
   flex-direction: column;
   gap: 0.1875rem;
   font-size: 0.75rem;
-  color: oklch(var(--er));
+  color: var(--state-ink-err, oklch(var(--er)));
 }
 
 .bd-foot-row {
@@ -609,13 +617,6 @@
     gap: 0.25rem;
   }
 
-  .bd-card button,
-  .bd-card input[type='text'],
-  .bd-card select,
-  .bd-tick {
-    min-height: 44px;
-  }
-
   .bd-actions {
     width: 100%;
     justify-content: stretch;
@@ -623,5 +624,22 @@
 
   .bd-actions > button {
     flex: 1 1 auto;
+  }
+}
+
+/* Touch and phone windows only; a narrow card on a desktop keeps its sizes.
+   The UI library sizes its controls from these tokens with selectors that a
+   min-height rule here cannot beat. The width part of the query matches
+   LAYOUT_BREAKPOINT_QUERIES.compact. */
+@media (pointer: coarse),
+  (max-width: 639.98px),
+  (max-height: 499.98px) and (max-width: 1023.98px) {
+  .bd-card {
+    --ptah-control-h-xs: var(--ptah-touch-target);
+    --ptah-control-h-sm: var(--ptah-touch-target);
+  }
+
+  .bd-tick {
+    min-height: var(--ptah-touch-target);
   }
 }
