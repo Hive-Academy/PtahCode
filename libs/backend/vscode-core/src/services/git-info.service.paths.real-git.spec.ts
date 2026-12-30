@@ -318,6 +318,27 @@ describe('GitInfoService paths (real git)', () => {
     expect(git(repo, 'diff', '--cached', '--name-only')).toBe('');
   });
 
+  it.each([
+    ['source.txt', 'copy.txt'],
+    ['copy.txt', 'source.txt'],
+  ])('unstages only %s of a staged copy', async (selected, kept) => {
+    const repo = makeRepo();
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
+    fs.writeFileSync(path.join(repo, 'source.txt'), lines);
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'init');
+    git(repo, 'config', 'status.renames', 'copies');
+    fs.writeFileSync(path.join(repo, 'copy.txt'), lines);
+    fs.writeFileSync(path.join(repo, 'source.txt'), `${lines}\nmore`);
+    git(repo, 'add', '.');
+    expect(git(repo, 'status', '--porcelain')).toContain(
+      'C  source.txt -> copy.txt',
+    );
+    const result = await service.unstageFiles(repo, [selected], denyProtected);
+    expect(result.success).toBe(true);
+    expect(git(repo, 'diff', '--cached', '--name-only').trim()).toBe(kept);
+  });
+
   it('stages and unstages both sides of an edited staged rename', async () => {
     const repo = repoWithModified('old.txt');
     git(repo, 'commit', '-qam', 'settled');

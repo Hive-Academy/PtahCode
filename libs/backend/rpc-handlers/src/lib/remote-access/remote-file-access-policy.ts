@@ -492,26 +492,35 @@ export async function isRemoteRestrictedRoot(
  * Whether a folder that the desktop has open is this folder or lies below it.
  * A remote caller must not remove such a folder. The folder list of a device
  * can be out of date, so the host decides. An open folder that is missing on
- * disk is judged from its nearest existing parent. A folder that cannot be
- * resolved counts as open.
+ * disk is judged from its nearest existing parent. An open folder that cannot
+ * be resolved is judged by its name, so it does not block the removal of other
+ * folders. A folder to remove that cannot be resolved counts as open.
  */
 export async function containsOpenFolder(
   folder: string,
   registeredFolders: readonly string[],
   fsApi: PolicyFileSystem = fs,
 ): Promise<boolean> {
+  const named = path.resolve(folder);
   try {
-    const [realFolder, realRegistered] = await Promise.all([
-      resolveCandidate(path.resolve(folder), fsApi, false),
+    const [realFolder, openFolders] = await Promise.all([
+      resolveCandidate(named, fsApi, false),
       Promise.all(
-        registeredFolders.map((open) =>
-          resolveCandidate(path.resolve(open), fsApi, false),
-        ),
+        registeredFolders.map(async (open) => {
+          const openNamed = path.resolve(open);
+          return resolveCandidate(openNamed, fsApi, false).catch(
+            // degradation-audit: reported - the name of the open folder is
+            // still compared below.
+            () => openNamed,
+          );
+        }),
       ),
     ]);
-    return realRegistered.some((open) =>
-      isContainedRelative(
-        path.relative(canonicalPath(realFolder), canonicalPath(open)),
+    return openFolders.some((open) =>
+      [realFolder, named].some((target) =>
+        isContainedRelative(
+          path.relative(canonicalPath(target), canonicalPath(open)),
+        ),
       ),
     );
   } catch {

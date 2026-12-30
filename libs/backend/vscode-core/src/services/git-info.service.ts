@@ -1466,7 +1466,10 @@ export class GitInfoService {
       ) {
         checked.add(file.path);
         checked.add(file.origPath);
-        if (side === 'index' && file.staged) {
+        // Only a rename is one change of two paths. With
+        // `status.renames=copies` a copy also names its source, whose own
+        // staged change the caller did not select.
+        if (side === 'index' && file.staged && file.status === 'R') {
           selected.add(file.path);
           selected.add(file.origPath);
         }
