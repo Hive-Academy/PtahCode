@@ -39,6 +39,7 @@ export type IdleSignal =
       readonly sessionId: string;
       readonly runToken: string;
       readonly nativeAnthropic?: boolean;
+      readonly isBotSession?: boolean;
     }
   | { readonly type: 'request-started'; readonly sessionId: string }
   | {
@@ -237,7 +238,12 @@ export interface IdleStep {
 
 /** Calls are fire-and-forget and must not throw into event producers. */
 export interface IdleCompactionSignals {
-  sessionBound(sessionId: string, runToken: string, nativeAnthropic?: boolean): void;
+  sessionBound(
+    sessionId: string,
+    runToken: string,
+    nativeAnthropic?: boolean,
+    isBotSession?: boolean,
+  ): void;
   requestStarted(sessionId: string): void;
   turnEnded(
     sessionId: string,
@@ -265,6 +271,7 @@ export type IdleCompactionFacadePort = IdleCompactionSignals & {
 
 export interface IdleCompactSender {
   sendIdleCompact(sessionId: string, beforeEnqueue: () => void): Promise<void>;
+  isBotSession?(sessionId: string): boolean;
 }
 
 export interface IdleBoundaryNotice {

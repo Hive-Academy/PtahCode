@@ -16,7 +16,10 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import type { ProviderAccountActionKind } from '@ptah-extension/core';
+import {
+  VSCodeService,
+  type ProviderAccountActionKind,
+} from '@ptah-extension/core';
 import {
   PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY,
   PROVIDER_ACCOUNT_LABEL_MAX_LENGTH,
@@ -39,6 +42,7 @@ import {
   PtahInputDirective,
   type PtahDescriptionItem,
 } from '@ptah-extension/ui';
+import { DesktopOnlyNoticeComponent } from '../../shared/desktop-only-notice.component';
 import { AlertTriangle, Copy, Lock, LucideAngularModule } from 'lucide-angular';
 import { SettingsBusyDisabledDirective } from '../../feedback/busy-disabled.directive';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
@@ -76,9 +80,11 @@ const STATE_DOT: Readonly<Record<ProviderAccountState, string>> = {
 const FOCUS =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
 
-const HEADER_ROW_CLASS = 'flex w-full min-w-0 items-start gap-[var(--ptah-gap-heading)]';
+const HEADER_ROW_CLASS =
+  'flex w-full min-w-0 items-start gap-[var(--ptah-gap-heading)]';
 /** The attention bar of the header row (failed, disconnected). Spacing from tokens only. */
-const ATTENTION_CLASS = 'border-l-4 border-l-state-err pl-[var(--ptah-gap-heading)]';
+const ATTENTION_CLASS =
+  'border-l-4 border-l-state-err pl-[var(--ptah-gap-heading)]';
 
 const LOCK_REASON_ID = 'account-detail-lock-reason';
 
@@ -107,6 +113,7 @@ const REMOVE_CONSEQUENCE =
   selector: 'ptah-account-detail-view',
   standalone: true,
   imports: [
+    DesktopOnlyNoticeComponent,
     AccountEmailRevealComponent,
     NativeModalComponent,
     LucideAngularModule,
@@ -143,7 +150,8 @@ const REMOVE_CONSEQUENCE =
           <span
             class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-base-300 font-bold"
             aria-hidden="true"
-          >{{ initial() }}</span>
+            >{{ initial() }}</span
+          >
           <div class="flex min-w-0 flex-1 flex-col gap-[var(--ptah-gap-label)]">
             <h3
               #heading
@@ -151,21 +159,35 @@ const REMOVE_CONSEQUENCE =
               class="truncate text-[15px] font-semibold outline-none"
               [attr.title]="account().label"
               data-testid="account-detail-heading"
-            >{{ account().label }}</h3>
-            <div class="flex flex-wrap items-center gap-[var(--ptah-gap-inline)]">
-              <span class="flex items-center gap-[var(--ptah-gap-label)]" data-testid="account-detail-state">
+            >
+              {{ account().label }}
+            </h3>
+            <div
+              class="flex flex-wrap items-center gap-[var(--ptah-gap-inline)]"
+            >
+              <span
+                class="flex items-center gap-[var(--ptah-gap-label)]"
+                data-testid="account-detail-state"
+              >
                 @if (account().state === 'pending') {
                   <span
                     class="inline-block h-3 w-3 shrink-0 loading loading-spinner text-base-content-muted motion-reduce:animate-none"
                     aria-hidden="true"
                   ></span>
                 } @else {
-                  <span [class]="'inline-block h-2 w-2 shrink-0 rounded-full ' + stateDot()" aria-hidden="true"></span>
+                  <span
+                    [class]="
+                      'inline-block h-2 w-2 shrink-0 rounded-full ' + stateDot()
+                    "
+                    aria-hidden="true"
+                  ></span>
                 }
                 <span>{{ stateWord() }}</span>
               </span>
               @if (account().activeRunCount > 0) {
-                <span ptahBadge data-testid="account-detail-runs">{{ account().activeRunCount }} running</span>
+                <span ptahBadge data-testid="account-detail-runs"
+                  >{{ account().activeRunCount }} running</span
+                >
               }
               @if (resumeUnavailable()) {
                 <span
@@ -174,7 +196,11 @@ const REMOVE_CONSEQUENCE =
                   [attr.title]="copy.resumeUnavailable"
                   data-testid="account-detail-resume-unavailable"
                 >
-                  <lucide-angular [img]="AlertTriangleIcon" class="h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
+                  <lucide-angular
+                    [img]="AlertTriangleIcon"
+                    class="h-3 w-3 shrink-0 text-warning"
+                    aria-hidden="true"
+                  />
                   <span aria-hidden="true">Cannot resume</span>
                   <span class="sr-only">{{ copy.resumeUnavailable }}</span>
                 </span>
@@ -191,22 +217,67 @@ const REMOVE_CONSEQUENCE =
         divider
         data-testid="account-detail-sign-in-section"
       >
-        @if (account().state === 'signed-in') {
+        @if (account().state === 'signed-in' && canManage()) {
           <ptah-account-email-reveal [profileId]="account().profileId" />
         }
+        @if (!canManage()) {
+          <ptah-desktop-only-notice
+            text="Sign in, rename or remove this account in the desktop app."
+            data-testid="account-detail-desktop-only"
+          />
+        }
         <ptah-form-actions label="Sign-in actions">
-          @switch (account().state) {
-            @case ('signed-in') {
-              <button type="button" [class]="'btn btn-outline btn-error btn-sm min-h-8 ' + focusRing" [ptahBusyDisabled]="busyNow()" (click)="act('sign-out')" data-testid="account-detail-sign-out">Sign out</button>
-            }
-            @case ('pending') {
-              <button type="button" ptahButton [busy]="busyNow()" (click)="act('cancel-sign-in')" data-pending-control data-testid="account-detail-cancel-sign-in">Cancel sign-in</button>
-            }
-            @default {
-              <button type="button" ptahButton variant="primary" [busy]="busyNow()" (click)="act('sign-in')" data-testid="account-detail-sign-in">{{ account().state === 'failed' ? 'Try again' : 'Sign in' }}</button>
+          @if (canManage()) {
+            @switch (account().state) {
+              @case ('signed-in') {
+                <button
+                  type="button"
+                  [class]="
+                    'btn btn-outline btn-error btn-sm min-h-8 ' + focusRing
+                  "
+                  [ptahBusyDisabled]="busyNow()"
+                  (click)="act('sign-out')"
+                  data-testid="account-detail-sign-out"
+                >
+                  Sign out
+                </button>
+              }
+              @case ('pending') {
+                <button
+                  type="button"
+                  ptahButton
+                  [busy]="busyNow()"
+                  (click)="act('cancel-sign-in')"
+                  data-pending-control
+                  data-testid="account-detail-cancel-sign-in"
+                >
+                  Cancel sign-in
+                </button>
+              }
+              @default {
+                <button
+                  type="button"
+                  ptahButton
+                  variant="primary"
+                  [busy]="busyNow()"
+                  (click)="act('sign-in')"
+                  data-testid="account-detail-sign-in"
+                >
+                  {{ account().state === 'failed' ? 'Try again' : 'Sign in' }}
+                </button>
+              }
             }
           }
-          <button type="button" ptahButton variant="ghost" [busy]="busyNow()" (click)="act('check-status')" data-testid="account-detail-check-status">Check status</button>
+          <button
+            type="button"
+            ptahButton
+            variant="ghost"
+            [busy]="busyNow()"
+            (click)="act('check-status')"
+            data-testid="account-detail-check-status"
+          >
+            Check status
+          </button>
           @if (fallbackShown()) {
             <button
               type="button"
@@ -217,7 +288,9 @@ const REMOVE_CONSEQUENCE =
               (click)="terminalOpen.set(!terminalOpen())"
               data-pending-control
               data-testid="account-detail-terminal-toggle"
-            >Use terminal</button>
+            >
+              Use terminal
+            </button>
           }
         </ptah-form-actions>
         @if (fallbackShown(); as f) {
@@ -231,9 +304,12 @@ const REMOVE_CONSEQUENCE =
                 tabindex="0"
                 aria-label="Sign-in script"
                 data-pending-control
-                [class]="'max-h-40 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-box border border-base-content/15 bg-base-100 p-[var(--ptah-gap-controls)] font-mono text-xs text-base-content ' + focusRing"
+                [class]="
+                  'max-h-40 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-box border border-base-content/15 bg-base-100 p-[var(--ptah-gap-controls)] font-mono text-xs text-base-content ' +
+                  focusRing
+                "
                 data-testid="account-detail-fallback-script"
-              >{{ f.script }}</pre>
+                >{{ f.script }}</pre>
               <button
                 type="button"
                 ptahIconButton
@@ -243,7 +319,11 @@ const REMOVE_CONSEQUENCE =
                 data-pending-control
                 data-testid="account-detail-copy-script"
               >
-                <lucide-angular [img]="CopyIcon" class="h-3.5 w-3.5" aria-hidden="true" />
+                <lucide-angular
+                  [img]="CopyIcon"
+                  class="h-3.5 w-3.5"
+                  aria-hidden="true"
+                />
               </button>
             </div>
           }
@@ -260,18 +340,34 @@ const REMOVE_CONSEQUENCE =
         [dirty]="edited()"
         [saving]="renaming()"
         [error]="renameError()"
-        [disabled]="locked()"
+        [disabled]="locked() || !canManage()"
         [disabledReason]="pending() ? copy.signInLocked : null"
         (edit)="startEdit()"
         (save)="submitRename()"
         (cancelEdit)="stopEdit()"
       >
         @if (pending()) {
-          <span status class="inline-flex" role="img" [attr.aria-label]="copy.signInLocked" [attr.title]="copy.signInLocked" data-testid="account-detail-locked">
-            <lucide-angular [img]="LockIcon" class="h-3.5 w-3.5 text-base-content-muted" aria-hidden="true" />
+          <span
+            status
+            class="inline-flex"
+            role="img"
+            [attr.aria-label]="copy.signInLocked"
+            [attr.title]="copy.signInLocked"
+            data-testid="account-detail-locked"
+          >
+            <lucide-angular
+              [img]="LockIcon"
+              class="h-3.5 w-3.5 text-base-content-muted"
+              aria-hidden="true"
+            />
           </span>
         }
-        <ptah-description-list view ariaLabel="Account details" [items]="facts()" data-testid="account-detail-facts" />
+        <ptah-description-list
+          view
+          ariaLabel="Account details"
+          [items]="facts()"
+          data-testid="account-detail-facts"
+        />
         <ng-template ptahEditTemplate>
           <ptah-field label="Name">
             <input
@@ -290,17 +386,25 @@ const REMOVE_CONSEQUENCE =
         </ng-template>
       </ptah-editable-section>
 
-      <ptah-form-section heading="Danger zone" [level]="4" data-testid="account-detail-danger-zone">
+      <ptah-form-section
+        heading="Danger zone"
+        [level]="4"
+        data-testid="account-detail-danger-zone"
+      >
         <button
           footer
           #removeButton
           type="button"
-          [class]="'btn btn-outline btn-error btn-sm min-h-8 self-start ' + focusRing"
-          [ptahBusyDisabled]="locked()"
+          [class]="
+            'btn btn-outline btn-error btn-sm min-h-8 self-start ' + focusRing
+          "
+          [ptahBusyDisabled]="locked() || !canManage()"
           [attr.aria-describedby]="pending() ? lockReasonId : null"
           (click)="askRemove()"
           data-testid="account-detail-remove"
-        >Remove account</button>
+        >
+          Remove account
+        </button>
       </ptah-form-section>
 
       @if (pending()) {
@@ -313,11 +417,44 @@ const REMOVE_CONSEQUENCE =
         size="sm"
         (closed)="cancelRemove()"
       >
-        <h3 modal-header id="account-detail-remove-title" class="text-sm font-bold text-base-content">Remove {{ account().label }}?</h3>
-        <p id="account-detail-remove-body" class="mt-[var(--ptah-gap-heading)] text-sm text-base-content" data-testid="account-detail-remove-body">{{ removeConsequence }}</p>
-        <div modal-footer class="mt-[var(--ptah-gap-group)] flex justify-end gap-[var(--ptah-gap-controls)]">
-          <button #removeCancel type="button" ptahButton (click)="cancelRemove()" data-testid="account-detail-remove-cancel">Cancel</button>
-          <button type="button" ptahButton variant="danger" [busy]="busyNow()" [disabled]="pending()" (click)="confirmRemove()" data-testid="account-detail-remove-confirm">Remove</button>
+        <h3
+          modal-header
+          id="account-detail-remove-title"
+          class="text-sm font-bold text-base-content"
+        >
+          Remove {{ account().label }}?
+        </h3>
+        <p
+          id="account-detail-remove-body"
+          class="mt-[var(--ptah-gap-heading)] text-sm text-base-content"
+          data-testid="account-detail-remove-body"
+        >
+          {{ removeConsequence }}
+        </p>
+        <div
+          modal-footer
+          class="mt-[var(--ptah-gap-group)] flex justify-end gap-[var(--ptah-gap-controls)]"
+        >
+          <button
+            #removeCancel
+            type="button"
+            ptahButton
+            (click)="cancelRemove()"
+            data-testid="account-detail-remove-cancel"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            ptahButton
+            variant="danger"
+            [busy]="busyNow()"
+            [disabled]="pending()"
+            (click)="confirmRemove()"
+            data-testid="account-detail-remove-confirm"
+          >
+            Remove
+          </button>
         </div>
       </ptah-native-modal>
     </div>
@@ -325,6 +462,11 @@ const REMOVE_CONSEQUENCE =
 })
 export class AccountDetailViewComponent {
   private readonly injector = inject(Injector);
+  private readonly vscode = inject(VSCodeService);
+  /** Accounts are added, signed in, renamed and removed in the desktop app; a paired phone only reads them. */
+  protected readonly canManage = computed(() =>
+    this.vscode.isAvailableRemotely('provider:startAccountSignIn'),
+  );
   private readonly document = inject(DOCUMENT);
   private readonly clipboard = inject(Clipboard);
   private readonly feedback = inject(SettingsSaveFeedbackService);
@@ -367,28 +509,40 @@ export class AccountDetailViewComponent {
   protected readonly confirmingRemove = signal(false);
   protected readonly terminalOpen = signal(false);
 
-  private readonly heading = viewChild.required<ElementRef<HTMLElement>>('heading');
-  private readonly removeButton = viewChild<ElementRef<HTMLButtonElement>>('removeButton');
-  private readonly removeCancel = viewChild<ElementRef<HTMLButtonElement>>('removeCancel');
+  private readonly heading =
+    viewChild.required<ElementRef<HTMLElement>>('heading');
+  private readonly removeButton =
+    viewChild<ElementRef<HTMLButtonElement>>('removeButton');
+  private readonly removeCancel =
+    viewChild<ElementRef<HTMLButtonElement>>('removeCancel');
 
   private readonly committedLabel = computed(() => this.account().label);
   protected readonly busyNow = computed(() => this.busy() !== null);
   protected readonly renaming = computed(() => this.busy() === 'rename');
-  protected readonly pending = computed(() => this.account().state === 'pending');
+  protected readonly pending = computed(
+    () => this.account().state === 'pending',
+  );
   /** A pending sign-in holds name and removal; any action in flight holds everything. */
   protected readonly locked = computed(() => this.busyNow() || this.pending());
-  protected readonly initial = computed(() => accountInitial(this.account().label));
+  protected readonly initial = computed(() =>
+    accountInitial(this.account().label),
+  );
   protected readonly headerRowClass = computed(() =>
-    ATTENTION_STATES.has(this.account().state) ? `${HEADER_ROW_CLASS} ${ATTENTION_CLASS}` : HEADER_ROW_CLASS,
+    ATTENTION_STATES.has(this.account().state)
+      ? `${HEADER_ROW_CLASS} ${ATTENTION_CLASS}`
+      : HEADER_ROW_CLASS,
   );
   protected readonly stateDot = computed(() => STATE_DOT[this.account().state]);
   protected readonly stateWord = computed(() =>
     this.pending()
-      ? this.fallbackShown() ? PENDING_TERMINAL_WORD : PENDING_WORD
+      ? this.fallbackShown()
+        ? PENDING_TERMINAL_WORD
+        : PENDING_WORD
       : STATE_LABEL[this.account().state],
   );
   protected readonly resumeUnavailable = computed(
-    () => this.account().activeRunCount > 0 && this.account().state !== 'signed-in',
+    () =>
+      this.account().activeRunCount > 0 && this.account().state !== 'signed-in',
   );
   /** The view-mode facts of the Details section. */
   protected readonly facts = computed<readonly PtahDescriptionItem[]>(() => [
@@ -414,7 +568,10 @@ export class AccountDetailViewComponent {
 
   private shownProfileId: string | null = null;
   /** The account and pending flag of the last render, to see a pending sign-in end. */
-  private pendingSeen: { readonly profileId: string; readonly pending: boolean } | null = null;
+  private pendingSeen: {
+    readonly profileId: string;
+    readonly pending: boolean;
+  } | null = null;
   /** The last element inside this panel that took focus. */
   private lastFocus: Element | null = null;
   private destroyed = false;
@@ -429,7 +586,8 @@ export class AccountDetailViewComponent {
       untracked(() => {
         const before = this.pendingSeen;
         this.pendingSeen = { profileId, pending };
-        if (before?.profileId === profileId && before.pending && !pending) this.repairPendingFocus();
+        if (before?.profileId === profileId && before.pending && !pending)
+          this.repairPendingFocus();
       });
     });
     // A different account starts closed, in view mode and with its committed name; focus goes to the heading.
@@ -441,7 +599,9 @@ export class AccountDetailViewComponent {
         this.resetDraft(account.label);
         this.confirmingRemove.set(false);
         this.terminalOpen.set(false);
-        afterNextRender(() => this.heading().nativeElement.focus(), { injector: this.injector });
+        afterNextRender(() => this.heading().nativeElement.focus(), {
+          injector: this.injector,
+        });
       });
     });
     // A committed rename resets the field and closes edit mode; an unrelated snapshot does not touch the draft.
@@ -451,11 +611,14 @@ export class AccountDetailViewComponent {
     });
     // The disclosure closes with its script (sign-in finished, cancelled or failed).
     effect(() => {
-      if (this.fallbackShown() === null) untracked(() => this.terminalOpen.set(false));
+      if (this.fallbackShown() === null)
+        untracked(() => this.terminalOpen.set(false));
     });
   }
 
-  protected act(action: 'sign-in' | 'cancel-sign-in' | 'sign-out' | 'check-status'): void {
+  protected act(
+    action: 'sign-in' | 'cancel-sign-in' | 'sign-out' | 'check-status',
+  ): void {
     if (this.busyNow()) return;
     const profileId = this.account().profileId;
     switch (action) {
@@ -501,30 +664,43 @@ export class AccountDetailViewComponent {
   /** The value is re-read and re-validated at submit; an invalid name shows as the section alert (D60). */
   protected submitRename(): void {
     if (this.locked() || !this.edited()) return;
-    const check = validateAccountName(this.draftLabel(), this.accounts(), this.account().profileId);
+    const check = validateAccountName(
+      this.draftLabel(),
+      this.accounts(),
+      this.account().profileId,
+    );
     if (!check.ok) {
       if (check.message !== null) {
         this.renameError.set(
-          check.message === PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY ? ACCOUNT_COPY.nameTaken : check.message,
+          check.message === PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY
+            ? ACCOUNT_COPY.nameTaken
+            : check.message,
         );
       }
       return;
     }
     this.renameError.set(null);
-    this.rename.emit({ profileId: this.account().profileId, label: check.label });
+    this.rename.emit({
+      profileId: this.account().profileId,
+      label: check.label,
+    });
   }
 
   protected askRemove(): void {
     if (this.locked()) return;
     this.confirmingRemove.set(true);
-    afterNextRender(() => this.removeCancel()?.nativeElement.focus(), { injector: this.injector });
+    afterNextRender(() => this.removeCancel()?.nativeElement.focus(), {
+      injector: this.injector,
+    });
   }
 
   /** Cancel, Escape or the backdrop: only the dialog closes; focus returns to "Remove account". */
   protected cancelRemove(): void {
     if (!this.confirmingRemove()) return;
     this.confirmingRemove.set(false);
-    afterNextRender(() => this.removeButton()?.nativeElement.focus(), { injector: this.injector });
+    afterNextRender(() => this.removeButton()?.nativeElement.focus(), {
+      injector: this.injector,
+    });
   }
 
   /** Focus after the write belongs to the parent (B-2: `Accounts` heading when this view goes). */
@@ -567,7 +743,8 @@ export class AccountDetailViewComponent {
 
   /** Copies the script text only; the script is never logged. */
   protected copyScript(script: string): void {
-    if (this.clipboard.copy(script)) this.feedback.announce(ACCOUNT_COPY.copied, 'status');
+    if (this.clipboard.copy(script))
+      this.feedback.announce(ACCOUNT_COPY.copied, 'status');
     else this.feedback.announce(ACCOUNT_COPY.copyFailed, 'alert');
   }
 }

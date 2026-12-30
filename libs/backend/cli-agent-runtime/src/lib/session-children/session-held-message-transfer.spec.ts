@@ -1,13 +1,11 @@
 import type { IAgentAdapter, SessionId } from '@ptah-extension/shared';
+import { ParentNoticeGate } from '../cli-agents/parent-delivery/parent-notice-gate';
 import { transferHeldPeerMessages } from './session-held-message-transfer';
 
 describe('transferHeldPeerMessages', () => {
   const origin = { kind: 'peer' as const, from: 'parent' };
 
-  function adapterWith(
-    held: unknown[],
-    send: jest.Mock,
-  ): IAgentAdapter {
+  function adapterWith(held: unknown[], send: jest.Mock): IAgentAdapter {
     return {
       claimHeldPeerMessages: jest.fn().mockReturnValue(held),
       sendMessageToSession: send,
@@ -68,7 +66,55 @@ describe('transferHeldPeerMessages', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(result).toHaveLength(1);
     expect(result[0].index).toBe(1);
-    expect(result[0].preview).toMatch(/^x y y.*\.\.\. \[1 file\(s\), 1 image\(s\)\]$/);
+    expect(result[0].preview).toMatch(
+      /^x y y.*\.\.\. \[1 file\(s\), 1 image\(s\)\]$/,
+    );
     expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it('names every notice of a failed joined batch and consumes no carried note', async () => {
+    const report = (body: string) =>
+      `<agent-report agent-id="c1" agent="Child" cli="codex">\n${body}\n</agent-report>`;
+    const takeQuietCarried = jest.fn().mockReturnValue([]);
+    const gate = new ParentNoticeGate();
+    gate.setCarrySource({ takeQuietCarried });
+    const queued: { content: string; renderAtDelivery?: () => unknown }[] = [];
+    const predecessor = {
+      isSessionActive: () => true,
+      batchesPeerNotices: () => true,
+      isTurnQueued: () => true,
+      sendMessageToSession: async (
+        _id: unknown,
+        content: string,
+        options: { renderAtDelivery?: () => unknown },
+      ) => {
+        queued.push({ content, renderAtDelivery: options.renderAtDelivery });
+      },
+    } as unknown as IAgentAdapter;
+    for (const name of ['One', 'Two', 'Three']) {
+      await gate.send(predecessor, 'p', {
+        text: report(`${name} is ready`),
+        label: `codex · ${name}`,
+        origin,
+      });
+    }
+    expect(queued).toHaveLength(1);
+
+    const [undelivered] = await transferHeldPeerMessages(
+      adapterWith(
+        queued.map((turn) => ({ ...turn, origin })),
+        jest.fn().mockRejectedValue(new Error('boom')),
+      ),
+      'p' as SessionId,
+      's' as SessionId,
+      jest.fn(),
+    );
+
+    expect(undelivered).toEqual({
+      index: 1,
+      preview:
+        '3 notices: codex · One: One is ready; codex · Two: Two is ready; codex · Three: Three is ready',
+    });
+    expect(takeQuietCarried).not.toHaveBeenCalled();
   });
 });

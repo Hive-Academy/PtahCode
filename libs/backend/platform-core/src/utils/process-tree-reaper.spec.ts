@@ -73,18 +73,36 @@ describe('killProcessTree', () => {
   });
 
   it('reports taskkill exit code and stderr', async () => {
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
     mockExecFile.mockImplementationOnce((...args: unknown[]) => {
-      const done = args.at(-1) as (error: Error, stdout: string, stderr: string) => void;
-      done(Object.assign(new Error('failed'), { code: 5 }), '', 'Access denied');
+      const done = args.at(-1) as (
+        error: Error,
+        stdout: string,
+        stderr: string,
+      ) => void;
+      done(
+        Object.assign(new Error('failed'), { code: 5 }),
+        '',
+        'Access denied',
+      );
     });
     const onError = jest.fn();
     await killProcessTree(4242, 'SIGTERM', onError);
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('exit code 5): Access denied') }));
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('exit code 5): Access denied'),
+      }),
+    );
   });
 
   it('reports taskkill errors when a mock supplies no output arguments', async () => {
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
     mockExecFile.mockImplementationOnce((...args: unknown[]) => {
       const done = args.at(-1) as (error: Error) => void;
       done(new Error('failed without output'));
@@ -92,14 +110,29 @@ describe('killProcessTree', () => {
     const onError = jest.fn();
     await killProcessTree(4242, 'SIGTERM', onError);
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('failed without output') }));
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('failed without output'),
+      }),
+    );
   });
 
   it('accepts a taskkill process-not-found result', async () => {
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
     mockExecFile.mockImplementationOnce((...args: unknown[]) => {
-      const done = args.at(-1) as (error: Error, stdout: string, stderr: string) => void;
-      done(Object.assign(new Error('failed'), { code: 128 }), '', 'Der Prozess "4242" wurde nicht gefunden.');
+      const done = args.at(-1) as (
+        error: Error,
+        stdout: string,
+        stderr: string,
+      ) => void;
+      done(
+        Object.assign(new Error('failed'), { code: 128 }),
+        '',
+        'Der Prozess "4242" wurde nicht gefunden.',
+      );
     });
     const onError = jest.fn();
     await killProcessTree(4242, 'SIGTERM', onError);
@@ -107,7 +140,10 @@ describe('killProcessTree', () => {
   });
 
   it('starts taskkill in the same tick once preloaded (quit path)', async () => {
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
     await preloadProcessTreeKill();
 
     const done = killProcessTree(5151);
@@ -119,7 +155,10 @@ describe('killProcessTree', () => {
   });
 
   it('preload is a no-op off Windows', async () => {
-    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'linux',
+      configurable: true,
+    });
     await expect(preloadProcessTreeKill()).resolves.toBeUndefined();
     expect(mockExecFile).not.toHaveBeenCalled();
   });
@@ -143,12 +182,17 @@ describe('killProcessTree', () => {
 
   it('never signals a reused bare PID in group-only mode', async () => {
     jest.useFakeTimers();
-    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'linux',
+      configurable: true,
+    });
     const kill = jest.spyOn(process, 'kill').mockImplementation((pid) => {
       if (pid < 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
       return true;
     });
-    const reaped = killProcessTree(8084, 'SIGTERM', undefined, { groupOnly: true });
+    const reaped = killProcessTree(8084, 'SIGTERM', undefined, {
+      groupOnly: true,
+    });
     await jest.advanceTimersByTimeAsync(100);
     await reaped;
     expect(kill).not.toHaveBeenCalledWith(8084, 'SIGTERM');
@@ -157,13 +201,20 @@ describe('killProcessTree', () => {
 
   it('does not fall back to a bare PID if the group vanishes at escalation', async () => {
     jest.useFakeTimers();
-    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    const kill = jest.spyOn(process, 'kill').mockImplementation((pid, signal) => {
-      if (pid === -8087 && signal === 'SIGKILL')
-        throw Object.assign(new Error('group gone'), { code: 'ESRCH' });
-      return true;
+    Object.defineProperty(process, 'platform', {
+      value: 'linux',
+      configurable: true,
     });
-    const reaped = killProcessTree(8087, 'SIGTERM', undefined, { groupOnly: true });
+    const kill = jest
+      .spyOn(process, 'kill')
+      .mockImplementation((pid, signal) => {
+        if (pid === -8087 && signal === 'SIGKILL')
+          throw Object.assign(new Error('group gone'), { code: 'ESRCH' });
+        return true;
+      });
+    const reaped = killProcessTree(8087, 'SIGTERM', undefined, {
+      groupOnly: true,
+    });
     await jest.advanceTimersByTimeAsync(PROCESS_TREE_KILL_GRACE_MS);
     await reaped;
     expect(kill).toHaveBeenCalledWith(-8087, 0);
@@ -264,6 +315,24 @@ describe('killProcessTree', () => {
 
     expect(onError).toHaveBeenCalledWith(eperm);
   });
+
+  it.each([0, 1, -1, NaN, 1.5])(
+    'refuses pid %p on POSIX: no signal, the caller is told',
+    async (badPid) => {
+      Object.defineProperty(process, 'platform', {
+        value: 'linux',
+        configurable: true,
+      });
+      const kill = jest.spyOn(process, 'kill').mockImplementation(() => true);
+      const onError = jest.fn();
+
+      await killProcessTree(badPid, 'SIGKILL', onError);
+
+      expect(kill).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(String(onError.mock.calls[0][0])).toContain('Refusing to signal');
+    },
+  );
 
   it('does not report a POSIX process that already exited (ESRCH)', async () => {
     jest.useFakeTimers();

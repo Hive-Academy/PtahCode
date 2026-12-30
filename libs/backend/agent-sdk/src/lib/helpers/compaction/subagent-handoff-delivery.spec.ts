@@ -1,5 +1,8 @@
 import 'reflect-metadata';
-import { formatHandoffRecordFailure, parseLaneEnvelope } from '@ptah-extension/shared';
+import {
+  formatHandoffRecordFailure,
+  parseLaneEnvelope,
+} from '@ptah-extension/shared';
 import { RpcUserError, type Logger } from '@ptah-extension/vscode-core';
 import { MainThreadNoticeQueue } from '../main-thread-notice-queue';
 import type { HandoffDeliveryPort } from './subagent-handoff-delivery';
@@ -31,10 +34,9 @@ function makeHarness() {
   };
   const notices = new MainThreadNoticeQueue(logger as unknown as Logger);
   const port = {
-    pushParentMessage: jest.fn<
-      Promise<void>,
-      Parameters<HandoffDeliveryPort['pushParentMessage']>
-    >().mockResolvedValue(undefined),
+    pushParentMessage: jest
+      .fn<Promise<void>, Parameters<HandoffDeliveryPort['pushParentMessage']>>()
+      .mockResolvedValue(undefined),
     postMainThreadNotice: jest.fn(
       (sessionId: string, text: string, onDropped?: () => void) =>
         notices.post(sessionId, text, onDropped),
@@ -72,10 +74,16 @@ describe('SubagentHandoffDelivery', () => {
     const [owner, envelope, origin] = h.port.pushParentMessage.mock.calls[0];
     expect(owner).toBe(SESSION);
     expect(origin).toEqual({
-      kind: 'peer', from: 'ptah-budget-monitor', name: 'Ptah budget monitor',
+      kind: 'peer',
+      from: 'ptah-budget-monitor',
+      name: 'Ptah budget monitor',
     });
     expect(parseLaneEnvelope(envelope)).toMatchObject({
-      kind: 'report', agentId: 'task-1', agent: 'Subagent handoff · Explore', cli: 'ptah-budget-monitor', body: TEXT,
+      kind: 'report',
+      agentId: 'task-1',
+      agent: 'Subagent handoff · Explore',
+      cli: 'ptah-budget-monitor',
+      body: TEXT,
     });
     expect(h.port.postMainThreadNotice).not.toHaveBeenCalled();
   });
@@ -84,11 +92,20 @@ describe('SubagentHandoffDelivery', () => {
     const h = makeHarness();
     const value = '<&">';
     await h.delivery.send(SESSION, TOOL_CALL, {
-      ...HANDOFF, subject: { ...HANDOFF.subject, agentId: value, agentType: '', teammateName: value },
+      ...HANDOFF,
+      subject: {
+        ...HANDOFF.subject,
+        agentId: value,
+        agentType: '',
+        teammateName: value,
+      },
     });
     const envelope = h.port.pushParentMessage.mock.calls[0][1];
     expect(envelope).toContain('agent-id="&lt;&amp;&quot;&gt;"');
-    expect(parseLaneEnvelope(envelope)).toMatchObject({ agentId: value, agent: `Subagent handoff · ${value}` });
+    expect(parseLaneEnvelope(envelope)).toMatchObject({
+      agentId: value,
+      agent: `Subagent handoff · ${value}`,
+    });
   });
 
   it('send: a push that rejects once is retried after the backoff and sent once', async () => {
@@ -166,14 +183,21 @@ describe('SubagentHandoffDelivery', () => {
     const text = `${formatHandoffRecordFailure('agent-1')}\nFinal response: done; files: src/a.ts`;
     h.port.pushParentMessage.mockRejectedValueOnce(new Error('inactive'));
 
-    const sent = h.delivery.send(SESSION, TOOL_CALL, { text, subject: HANDOFF.subject });
+    const sent = h.delivery.send(SESSION, TOOL_CALL, {
+      text,
+      subject: HANDOFF.subject,
+    });
     await jest.advanceTimersByTimeAsync(ALL_RETRIES_MS);
     await sent;
 
     expect(h.port.pushParentMessage).toHaveBeenCalledTimes(2);
-    expect(parseLaneEnvelope(h.port.pushParentMessage.mock.calls[1][1])?.body).toBe(text);
+    expect(
+      parseLaneEnvelope(h.port.pushParentMessage.mock.calls[1][1])?.body,
+    ).toBe(text);
     expect(h.port.postMainThreadNotice).not.toHaveBeenCalled();
-    expect(text).toContain('Ptah could not save the handoff record for agent-1');
+    expect(text).toContain(
+      'Ptah could not save the handoff record for agent-1',
+    );
     expect(text).not.toMatch(/stopped|interrupted|the user did not/i);
   });
 
@@ -196,6 +220,23 @@ describe('SubagentHandoffDelivery', () => {
     );
   });
 
+  it('send: a bot session refusal is not retried and falls back to the notice path', async () => {
+    const h = makeHarness();
+    h.port.pushParentMessage.mockRejectedValue(
+      new RpcUserError('bot session', 'BOT_SESSION_OWNED'),
+    );
+
+    const sent = h.delivery.send(SESSION, TOOL_CALL, HANDOFF);
+    await jest.advanceTimersByTimeAsync(ALL_RETRIES_MS);
+    await sent;
+
+    expect(h.port.pushParentMessage).toHaveBeenCalledTimes(1);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Handoff not pushed'),
+      expect.objectContaining({ errorType: expect.any(String) }),
+    );
+  });
+
   it('send: a session released between attempts gets no further push or notice', async () => {
     const h = makeHarness();
     h.port.pushParentMessage.mockRejectedValue(new Error('inactive'));
@@ -208,5 +249,4 @@ describe('SubagentHandoffDelivery', () => {
     expect(h.port.pushParentMessage).toHaveBeenCalledTimes(1);
     expect(h.port.postMainThreadNotice).not.toHaveBeenCalled();
   });
-
 });

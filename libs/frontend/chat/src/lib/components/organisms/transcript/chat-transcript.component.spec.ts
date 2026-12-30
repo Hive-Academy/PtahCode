@@ -79,6 +79,51 @@ describe('ChatTranscriptComponent — lane event slots', () => {
       h.slots()[1].querySelector('ptah-message-bubble, ptah-lane-event'),
     ).toBeNull();
   });
+
+  it('renders a joined notice batch as lane rows with its carried note, and a broken batch as a message', () => {
+    const h = makeHarness(signal(true));
+    const batch = [
+      'Notices while you were busy (2):',
+      '',
+      '--- Notice 1 of 2: codex · Child A ---',
+      '<agent-report agent-id="c1" agent="Child A" cli="codex">',
+      'First',
+      '</agent-report>',
+      '',
+      '--- Notice 2 of 2: session · Child B ---',
+      '<agent-report agent-id="c2" agent="Child B" cli="ptah-session">',
+      'Second',
+      '</agent-report>',
+      '',
+      '--- Not new, written after the report ---',
+      'Not new, written after the report (auth-fix): Paraphrased summary',
+    ].join('\n');
+    const peer = (id: string, rawContent: string) =>
+      createExecutionChatMessage({
+        id,
+        role: 'user',
+        inboundPeer: { label: 'codex · Child A' },
+        rawContent,
+      });
+    h.messagesSig.set([
+      peer('m1', batch),
+      peer('m2', batch.replace('busy (2)', 'busy (3)')),
+    ]);
+    h.fixture.detectChanges();
+
+    const [joined, broken] = h.slots();
+    const rows = [...joined.querySelectorAll('[data-testid="lane-event"]')];
+    expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual([
+      'Child A lane, Report',
+      'Child B lane, Report',
+    ]);
+    expect(
+      joined.querySelector('[data-testid="lane-carried-note"]')?.textContent,
+    ).toBe('Not new, written after the report (auth-fix): Paraphrased summary');
+    expect(joined.querySelector('ptah-message-bubble')).toBeNull();
+    expect(broken.querySelector('ptah-lane-event')).toBeNull();
+    expect(broken.querySelector('ptah-message-bubble')).not.toBeNull();
+  });
 });
 
 import { By } from '@angular/platform-browser';

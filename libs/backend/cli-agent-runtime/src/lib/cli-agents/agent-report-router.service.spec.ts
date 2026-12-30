@@ -7,6 +7,7 @@
  */
 import 'reflect-metadata';
 
+import { SessionAdmissionRefusedError } from '@ptah-extension/agent-sdk';
 import { AgentProcessInfo, CliOutputSegment } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { AgentProcessManager } from './agent-process-manager.service';
@@ -23,10 +24,19 @@ import {
   SessionChildRegistry,
   type SessionChildRecord,
 } from '../session-children/session-child.registry';
-import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
+import {
+  SessionHandoffAckStore,
+  type HandoffAckRecord,
+} from '../session-children/session-handoff-ack.store';
 import { ParentEnvelopeStoreService } from './parent-delivery/parent-envelope-store.service';
 import { ParentDeliveryDrainerService } from './parent-delivery/parent-delivery-drainer.service';
+import {
+  PARENT_ENVELOPE_INDEX_KEY,
+  type ParentSessionOwner,
+} from './parent-delivery/parent-envelope.schema';
 import { FakeStateStorage } from './parent-delivery/__fixtures__/fake-state-storage';
+import { LaneCompletionNotifier } from './lane-completion-notifier.service';
+import { ChildNoticeLedger } from './child-notice-ledger';
 
 const PARENT = '11111111-2222-4333-8444-555555555555';
 const AGENT_ID = 'agent-abc';
@@ -167,9 +177,16 @@ describe('AgentReportRouter.deliver', () => {
       agentId: AGENT_ID,
       message: 'Need a decision',
     });
-    expect(urgent.delivered).toBe(true);
-    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
-    coalescer.dispose();
+    // It goes at once, but not before the held report.
+    expect(urgent).toMatchObject({ delivered: false, pending: true });
+    expect(urgent.reason).toBeUndefined();
+    await coalescer.dispose();
+    await drainer.drain(PARENT);
+    expect(h.sendMessageToSession.mock.calls.map((call) => call[1])).toEqual([
+      expect.stringContaining('finished'),
+      expect.stringContaining('Need a decision'),
+    ]);
+    expect(h.markReportDelivered).toHaveBeenCalledTimes(2);
     drainer.dispose();
   });
 
@@ -220,9 +237,11 @@ describe('AgentReportRouter.deliver', () => {
         reason: 'duplicate-report',
       });
       expect(h.sendMessageToSession).not.toHaveBeenCalled();
-      expect(coalescer.peek(AGENT_ID)?.message).toBe('closing');
+      expect(coalescer.pending(AGENT_ID)).toMatchObject([
+        { message: 'closing' },
+      ]);
     } finally {
-      coalescer.take(AGENT_ID);
+      (await coalescer.claim(AGENT_ID, 1))?.accept();
       drainer.dispose();
     }
   });
@@ -867,12 +886,10 @@ describe('AgentReportRouter.deliver — session child', () => {
           } as never)
         : options.handoffBinding
           ? ({
-              findBySuccessor: jest
-                .fn()
-                .mockResolvedValue({
-                  ...options.handoffBinding,
-                  state: 'recorded',
-                }),
+              findBySuccessor: jest.fn().mockResolvedValue({
+                ...options.handoffBinding,
+                state: 'recorded',
+              }),
               records: jest.fn().mockResolvedValue([]),
             } as never)
           : null,
@@ -1429,11 +1446,20 @@ describe('AgentReportRouter.deliver — session child', () => {
     it('returns the saved receipt when the same owner gains its SDK alias after the report was queued', async () => {
       const d = await durableSession();
       d.registry.reparent(CHILD, PARENT, undefined);
-      const first = await d.router.deliver({ childSessionId: CHILD, message: 'alias' });
+      const first = await d.router.deliver({
+        childSessionId: CHILD,
+        message: 'alias',
+      });
       expect(first).toMatchObject({ queued: true });
       d.registry.reparent(CHILD, PARENT, PARENT_SDK);
-      const repeat = await d.router.deliver({ childSessionId: CHILD, message: 'alias' });
-      expect(repeat).toMatchObject({ queued: true, receiptId: first.receiptId });
+      const repeat = await d.router.deliver({
+        childSessionId: CHILD,
+        message: 'alias',
+      });
+      expect(repeat).toMatchObject({
+        queued: true,
+        receiptId: first.receiptId,
+      });
       expect(d.store.list()).toHaveLength(1);
       d.drainer.dispose();
     });
@@ -1442,9 +1468,17 @@ describe('AgentReportRouter.deliver — session child', () => {
       const d = await durableSession();
       const legacyKey = (
         AgentReportRouter as unknown as {
-          legacySessionReportKey(id: string, binding: { tab: string; sdk?: string }, message: string): string;
+          legacySessionReportKey(
+            id: string,
+            binding: { tab: string; sdk?: string },
+            message: string,
+          ): string;
         }
-      ).legacySessionReportKey(CHILD, { tab: PARENT, sdk: PARENT_SDK }, 'legacy');
+      ).legacySessionReportKey(
+        CHILD,
+        { tab: PARENT, sdk: PARENT_SDK },
+        'legacy',
+      );
       expect(legacyKey).toMatch(/^session-report:v2:/);
       const seeded = await d.store.enqueue({
         id: `lane-delivery:${legacyKey}`,
@@ -1458,7 +1492,10 @@ describe('AgentReportRouter.deliver — session child', () => {
         originKind: 'session',
       });
       if ('refused' in seeded) throw new Error('seed failed');
-      const repeat = await d.router.deliver({ childSessionId: CHILD, message: 'legacy' });
+      const repeat = await d.router.deliver({
+        childSessionId: CHILD,
+        message: 'legacy',
+      });
       expect(repeat).toMatchObject({ queued: true, receiptId: seeded.id });
       expect(d.store.list()).toHaveLength(1);
       d.drainer.dispose();
@@ -1886,7 +1923,10 @@ describe('AgentReportRouter.deliver — session child', () => {
         await d.store.markDelivered(entry.dedupeKey);
         afterWindow();
         expect(
-          await d.router.deliver({ childSessionId: CHILD, message: 'done once' }),
+          await d.router.deliver({
+            childSessionId: CHILD,
+            message: 'done once',
+          }),
         ).toEqual({ delivered: true, parentSessionId: PARENT_SDK });
         d.drainer.dispose();
       });
@@ -1914,10 +1954,15 @@ describe('AgentReportRouter.deliver — session child', () => {
     });
 
     it('attributes an ended child resumed in a new tab through its SDK id', async () => {
-      const h = createSessionHarness({ lifecycleSessions: { [NEW_TAB]: CHILD_SDK } });
+      const h = createSessionHarness({
+        lifecycleSessions: { [NEW_TAB]: CHILD_SDK },
+      });
       h.registry.markEnded(CHILD, 'ended', 'provider-error');
 
-      const result = await h.router.deliver({ childSessionId: NEW_TAB, message: 'back' });
+      const result = await h.router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'back',
+      });
 
       expect(result).toEqual({ delivered: true, parentSessionId: PARENT });
       expect(String(h.sendMessageToSession.mock.calls[0][1])).toContain(
@@ -1938,22 +1983,33 @@ describe('AgentReportRouter.deliver — session child', () => {
       h.registry.reparent(C2, P2, P2_SDK);
       h.registry.markEnded(C2, 'ended', 'provider-error');
 
-      const result = await h.router.deliver({ childSessionId: NEW_TAB, message: 'both' });
+      const result = await h.router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'both',
+      });
 
       expect(result).toEqual({ delivered: true, parentSessionId: P2 });
       expect(h.sendMessageToSession.mock.calls.map((c) => c[0])).toEqual([P2]);
     });
 
     it('does not attribute through an SDK id inferred from the worktree path', async () => {
-      const h = createSessionHarness({ lifecycleSessions: { [NEW_TAB]: C2_SDK } });
+      const h = createSessionHarness({
+        lifecycleSessions: { [NEW_TAB]: C2_SDK },
+      });
       const reservation = h.registry.reserveSlot(3);
       if (!reservation) throw new Error('expected a slot');
       h.registry.add(successor(h, C1), reservation);
       h.registry.bindSdkSessionId(C1, C2_SDK, { inferred: true });
 
       // Another chat in the same worktree, with its own tab and that SDK id.
-      const viaTab = await h.router.deliver({ childSessionId: NEW_TAB, message: 'x' });
-      const viaSdk = await h.router.deliver({ childSessionId: C2_SDK, message: 'y' });
+      const viaTab = await h.router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'x',
+      });
+      const viaSdk = await h.router.deliver({
+        childSessionId: C2_SDK,
+        message: 'y',
+      });
       expect(viaTab.reason).toBe('unattributed-caller');
       expect(viaSdk.reason).toBe('unattributed-caller');
       expect(h.sendMessageToSession).not.toHaveBeenCalled();
@@ -1961,13 +2017,17 @@ describe('AgentReportRouter.deliver — session child', () => {
       // The child's own session-id event confirms the binding.
       h.registry.bindSdkSessionId(C1, C2_SDK);
       expect(
-        (await h.router.deliver({ childSessionId: NEW_TAB, message: 'z' })).delivered,
+        (await h.router.deliver({ childSessionId: NEW_TAB, message: 'z' }))
+          .delivered,
       ).toBe(true);
     });
 
     it('names the possible causes when no record matches', async () => {
       const h = createSessionHarness({ lifecycleSessions: {} });
-      const result = await h.router.deliver({ childSessionId: NEW_TAB, message: 'x' });
+      const result = await h.router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'x',
+      });
       expect(result.reason).toBe('unattributed-caller');
       expect(h.logger.warn).toHaveBeenCalledWith(
         expect.any(String),
@@ -1982,7 +2042,10 @@ describe('AgentReportRouter.deliver — session child', () => {
       const router = new AgentReportRouter(
         h.logger,
         h.manager,
-        { isSessionActive: h.isSessionActive, sendMessageToSession: h.sendMessageToSession } as never,
+        {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never,
         h.registry,
         null,
         null,
@@ -1993,9 +2056,673 @@ describe('AgentReportRouter.deliver — session child', () => {
           }),
         } as never,
       );
-      const result = await router.deliver({ childSessionId: NEW_TAB, message: 'x' });
+      const result = await router.deliver({
+        childSessionId: NEW_TAB,
+        message: 'x',
+      });
       expect(result.reason).toBe('unattributed-caller');
       expect(h.logger.error).toHaveBeenCalled();
+    });
+  });
+
+  describe('child final hold and notice ledger', () => {
+    it('holds a final child report, refuses an identical repeat, and flushes durably via deliverStandalone even when parent is active', async () => {
+      const h = createSessionHarness({ activeIds: [PARENT] });
+      const storage = new FakeStateStorage();
+      const store = new ParentEnvelopeStoreService(h.logger, storage);
+      await store.ready;
+      const adapter = {
+        isSessionActive: h.isSessionActive,
+        sendMessageToSession: h.sendMessageToSession,
+      } as never;
+      const drainer = new ParentDeliveryDrainerService(
+        h.logger,
+        store,
+        adapter,
+        null,
+        null,
+        h.registry,
+      );
+      const coalescer = new AgentReportCoalescer(h.logger);
+      const router = new AgentReportRouter(
+        h.logger,
+        h.manager,
+        adapter,
+        h.registry,
+        drainer,
+        coalescer,
+      );
+
+      const heldResult = await router.deliver({
+        childSessionId: CHILD,
+        message: 'final closing report',
+        final: true,
+      });
+      expect(heldResult).toEqual({
+        delivered: false,
+        pending: true,
+        reason: 'held-for-completion',
+        parentSessionId: PARENT,
+      });
+      expect(h.sendMessageToSession).not.toHaveBeenCalled();
+      expect(h.registry.get(CHILD)?.reportsDelivered).toBe(0);
+
+      const repeat = await router.deliver({
+        childSessionId: CHILD,
+        message: 'final closing report',
+        final: true,
+      });
+      expect(repeat).toEqual({
+        delivered: false,
+        reason: 'duplicate-report',
+      });
+
+      const claim = await coalescer.claim(`session:${CHILD}`, 1);
+      expect(await claim?.release()).toBe(1);
+      expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+      expect(store.list(PARENT)).toHaveLength(1);
+      expect(h.registry.get(CHILD)?.reportsDelivered).toBe(1);
+
+      drainer.dispose();
+      await coalescer.dispose();
+    });
+
+    it('stamps noticeLedger only when the drainer actually delivers a queued child report, and never for lane reports', async () => {
+      jest.useFakeTimers();
+      try {
+        const h = createSessionHarness({ activeIds: [] });
+        const storage = new FakeStateStorage();
+        const store = new ParentEnvelopeStoreService(h.logger, storage);
+        await store.ready;
+        const ledger = new ChildNoticeLedger();
+        const adapter = {
+          isSessionActive: h.isSessionActive,
+          sendMessageToSession: h.sendMessageToSession,
+        } as never;
+        const drainer = new ParentDeliveryDrainerService(
+          h.logger,
+          store,
+          adapter,
+          null,
+          null,
+          h.registry,
+        );
+        const router = new AgentReportRouter(
+          h.logger,
+          h.manager,
+          adapter,
+          h.registry,
+          drainer,
+          null,
+          null,
+          null,
+          null,
+          ledger,
+        );
+
+        // Parent is offline: report is admitted/queued in durable store, NOT delivered yet.
+        const queued = await router.deliver({
+          childSessionId: CHILD,
+          message: 'Queued child report',
+        });
+        expect(queued).toMatchObject({ delivered: false, queued: true });
+        expect(ledger.snapshot(CHILD)).toBeUndefined();
+
+        // Parent comes online and fails once with a retryable refusal: still not stamped on ledger.
+        h.active.add(PARENT_SDK);
+        h.sendMessageToSession.mockRejectedValueOnce(
+          new SessionAdmissionRefusedError('busy', 'busy'),
+        );
+        await drainer.drain(PARENT_SDK);
+        expect(ledger.snapshot(CHILD)).toBeUndefined();
+
+        // Advance past retry backoff and drain again: drainer recordDelivered invokes onAccepted and stamps the ledger.
+        jest.advanceTimersByTime(10_000);
+        await drainer.drain(PARENT_SDK);
+        expect(ledger.snapshot(CHILD)?.openReports?.[0]?.text).toBe(
+          'Queued child report',
+        );
+
+        // Direct lane send stamps nothing in the notice ledger.
+        const laneManager = {
+          findAgentInfo: jest.fn(() => createInfo()),
+          recordAgentNote: jest.fn(),
+          markReportDelivered: jest.fn(),
+        } as unknown as AgentProcessManager;
+        const laneRouter = new AgentReportRouter(
+          h.logger,
+          laneManager,
+          {
+            isSessionActive: () => true,
+            sendMessageToSession: h.sendMessageToSession,
+          } as never,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          ledger,
+        );
+        await laneRouter.deliver({ agentId: AGENT_ID, message: 'Lane report' });
+        expect(ledger.snapshot(AGENT_ID)).toBeUndefined();
+
+        drainer.dispose();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+  });
+
+  describe('held final report across a host restart (TASK_2026_2683)', () => {
+    const SUCCESSOR = 'dddddddd-2222-4333-8444-555555555555';
+    const SUCCESSOR_SDK = 'eeeeeeee-2222-4333-8444-555555555555';
+    const THIRD = '99999999-2222-4333-8444-555555555555';
+    const THIRD_SDK = 'ffffffff-2222-4333-8444-555555555555';
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const drainers: ParentDeliveryDrainerService[] = [];
+
+    afterEach(() => {
+      for (const drainer of drainers.splice(0)) drainer.dispose();
+      jest.restoreAllMocks();
+    });
+
+    /** Holds a final report under a live parent and flushes it as the host shutdown does. */
+    async function shutDownWithHeldReport(): Promise<FakeStateStorage> {
+      const storage = new FakeStateStorage();
+      const h = createSessionHarness({ activeIds: [PARENT, PARENT_SDK] });
+      const store = new ParentEnvelopeStoreService(h.logger, storage);
+      await store.ready;
+      const adapter = {
+        isSessionActive: h.isSessionActive,
+        sendMessageToSession: h.sendMessageToSession,
+      } as never;
+      const drainer = new ParentDeliveryDrainerService(
+        h.logger,
+        store,
+        adapter,
+        null,
+        null,
+        h.registry,
+      );
+      const coalescer = new AgentReportCoalescer(h.logger);
+      const router = new AgentReportRouter(
+        h.logger,
+        h.manager,
+        adapter,
+        h.registry,
+        drainer,
+        coalescer,
+      );
+      const notifier = new LaneCompletionNotifier(
+        h.logger,
+        {} as never,
+        adapter,
+        () => null,
+        drainer,
+        () => null,
+        coalescer,
+      );
+      expect(
+        await router.deliver({
+          childSessionId: CHILD,
+          message: 'closing report',
+          final: true,
+        }),
+      ).toMatchObject({ pending: true });
+      await notifier.dispose();
+      expect(h.sendMessageToSession).not.toHaveBeenCalled();
+      expect(store.list()).toEqual([
+        expect.objectContaining({ state: 'pending', originKind: 'session' }),
+      ]);
+      return storage;
+    }
+
+    /** A new host over the same storage. The child registry is empty by default. */
+    async function restart(
+      storage: FakeStateStorage,
+      activeIds: readonly string[] = [],
+      registry = new SessionChildRegistry(),
+    ) {
+      const logger = createLogger();
+      const active = new Set(activeIds);
+      const send = jest.fn((..._args: unknown[]) => Promise.resolve());
+      const store = new ParentEnvelopeStoreService(logger, storage);
+      await store.ready;
+      const handoffs = new SessionHandoffAckStore(storage);
+      const drainer = new ParentDeliveryDrainerService(
+        logger,
+        store,
+        {
+          isSessionActive: (id: string) => active.has(id),
+          sendMessageToSession: send,
+        } as never,
+        null,
+        null,
+        registry,
+        handoffs,
+      );
+      drainers.push(drainer);
+      const drainAll = async () => {
+        for (let pass = 0; pass < 3; pass++)
+          for (const id of [
+            PARENT,
+            PARENT_SDK,
+            SUCCESSOR,
+            SUCCESSOR_SDK,
+            THIRD_SDK,
+          ])
+            await drainer.drain(id);
+      };
+      return { logger, active, send, store, handoffs, drainer, drainAll };
+    }
+
+    const recipients = (send: jest.Mock) =>
+      send.mock.calls.map(([sessionId]) => sessionId);
+
+    async function editSavedOwner(
+      storage: FakeStateStorage,
+      edit: (owner: unknown) => unknown,
+    ): Promise<void> {
+      const index = storage.get<{
+        version: 1;
+        records: Record<string, unknown>[];
+      }>(PARENT_ENVELOPE_INDEX_KEY);
+      if (!index) throw new Error('expected a saved index');
+      for (const record of index.records)
+        record['sessionOwner'] = edit(record['sessionOwner']);
+      await storage.update(PARENT_ENVELOPE_INDEX_KEY, index);
+    }
+
+    /** A committed handoff of the owner, or the given variation of it. */
+    async function recordHandoff(
+      storage: FakeStateStorage,
+      change: Partial<HandoffAckRecord> = {},
+    ) {
+      await new SessionHandoffAckStore(storage).record({
+        predecessorTabId: PARENT,
+        predecessorSdkId: PARENT_SDK,
+        successorTabId: SUCCESSOR,
+        successorSdkId: SUCCESSOR_SDK,
+        workspaceRoot: '/ws',
+        handoffPath: '/ws/HANDOFF.md',
+        state: 'recorded',
+        ...change,
+      });
+    }
+
+    it('delivers exactly once to the recorded parent reopened on a new tab', async () => {
+      const storage = await shutDownWithHeldReport();
+      const next = await restart(storage);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+
+      // A reopened parent keeps its SDK session id, not its old tab id.
+      next.active.add(PARENT_SDK);
+      await next.drainAll();
+      expect(next.send).toHaveBeenCalledTimes(1);
+      expect(next.send).toHaveBeenCalledWith(
+        PARENT_SDK,
+        expect.stringContaining('closing report'),
+        expect.any(Object),
+      );
+      next.drainer.dispose();
+
+      const third = await restart(storage, [PARENT, PARENT_SDK]);
+      await third.drainAll();
+      expect(third.send).not.toHaveBeenCalled();
+      expect(third.store.list()).toEqual([
+        expect.objectContaining({ state: 'delivered' }),
+      ]);
+    });
+
+    it('does not deliver when a live record names a different owner', async () => {
+      const storage = await shutDownWithHeldReport();
+      const { registry } = createSessionHarness();
+      registry.reparent(CHILD, SUCCESSOR, undefined);
+      const next = await restart(
+        storage,
+        [PARENT, PARENT_SDK, SUCCESSOR],
+        registry,
+      );
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+      expect(next.store.list()).toEqual([
+        expect.objectContaining({ lastError: 'owner-lineage-unverified' }),
+      ]);
+    });
+
+    it('sends the report to the successor when the recorded parent was handed off', async () => {
+      const storage = await shutDownWithHeldReport();
+      await recordHandoff(storage);
+      const next = await restart(storage, [PARENT_SDK, SUCCESSOR_SDK]);
+      await next.drainAll();
+      expect(recipients(next.send)).toEqual([SUCCESSOR_SDK]);
+    });
+
+    it('delivers to the successor on a new tab while the predecessor is closed', async () => {
+      const storage = await shutDownWithHeldReport();
+      await recordHandoff(storage);
+      const next = await restart(storage);
+      await next.drainAll();
+      next.active.add(SUCCESSOR_SDK);
+      await next.drainer.resolveParentSessionId(THIRD, SUCCESSOR_SDK);
+      expect(recipients(next.send)).toEqual([SUCCESSOR_SDK]);
+    });
+
+    it('delivers to the successor on its own tab while the predecessor is closed', async () => {
+      const storage = await shutDownWithHeldReport();
+      await recordHandoff(storage);
+      const next = await restart(storage);
+      await next.drainAll();
+      next.active.add(SUCCESSOR);
+      next.active.add(SUCCESSOR_SDK);
+      await next.drainer.resolveParentSessionId(SUCCESSOR, SUCCESSOR_SDK);
+      expect(recipients(next.send)).toEqual([SUCCESSOR_SDK]);
+    });
+
+    it('delivers a report already on the successor tab when the successor SDK id resolves', async () => {
+      const storage = await shutDownWithHeldReport();
+      await recordHandoff(storage);
+      const moved = new ParentEnvelopeStoreService(createLogger(), storage);
+      await moved.ready;
+      await moved.rerouteReport(moved.list()[0].id, SUCCESSOR);
+
+      const next = await restart(storage);
+      next.active.add(SUCCESSOR);
+      next.active.add(SUCCESSOR_SDK);
+      await next.drainer.resolveParentSessionId(SUCCESSOR, SUCCESSOR_SDK);
+      await next.drainAll();
+      expect(recipients(next.send)).toEqual([SUCCESSOR_SDK]);
+    });
+
+    it('follows two handoffs in a row to the last successor', async () => {
+      const storage = await shutDownWithHeldReport();
+      await recordHandoff(storage);
+      await recordHandoff(storage, {
+        predecessorTabId: SUCCESSOR,
+        predecessorSdkId: SUCCESSOR_SDK,
+        successorTabId: THIRD,
+        successorSdkId: THIRD_SDK,
+      });
+      const next = await restart(storage, [SUCCESSOR_SDK, THIRD_SDK]);
+      await next.drainAll();
+      expect(recipients(next.send)).toEqual([THIRD_SDK]);
+    });
+
+    it('does not follow a handoff that was not committed', async () => {
+      const storage = await shutDownWithHeldReport();
+      await recordHandoff(storage, { state: 'starting' });
+      const next = await restart(storage, [SUCCESSOR, SUCCESSOR_SDK]);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+      next.active.add(PARENT_SDK);
+      await next.drainAll();
+      expect(recipients(next.send)).toEqual([PARENT_SDK]);
+    });
+
+    it('holds the report while the SDK id of the successor is not known', async () => {
+      const storage = await shutDownWithHeldReport();
+      await recordHandoff(storage, { successorSdkId: null });
+      const next = await restart(storage, [PARENT_SDK, SUCCESSOR]);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+    });
+
+    it('does not follow the handoff of another session that used the owner tab', async () => {
+      const storage = await shutDownWithHeldReport();
+      await recordHandoff(storage, { predecessorSdkId: THIRD_SDK });
+      const next = await restart(storage, [PARENT_SDK, SUCCESSOR_SDK]);
+      await next.drainAll();
+      expect(recipients(next.send)).toEqual([PARENT_SDK]);
+    });
+
+    it('holds the report of a saved owner when the handoff lineage cannot be read', async () => {
+      const storage = await shutDownWithHeldReport();
+      jest
+        .spyOn(SessionHandoffAckStore.prototype, 'records')
+        .mockRejectedValue(new Error('unreadable'));
+      const next = await restart(storage, [PARENT, PARENT_SDK]);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+      expect(next.store.list()).toEqual([
+        expect.objectContaining({ lastError: 'owner-lookup-failed' }),
+      ]);
+    });
+
+    it('holds the report after a failed address write, then sends it to the owner only', async () => {
+      const storage = await shutDownWithHeldReport();
+      jest
+        .spyOn(ParentEnvelopeStoreService.prototype, 'rerouteReport')
+        .mockRejectedValueOnce(new Error('disk full'));
+      const next = await restart(storage, [PARENT, PARENT_SDK]);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+      await next.drainAll();
+      expect(recipients(next.send)).toEqual([PARENT_SDK]);
+    });
+
+    it('keeps a row without a recorded owner waiting for its binding', async () => {
+      const storage = await shutDownWithHeldReport();
+      await editSavedOwner(storage, () => undefined);
+
+      const next = await restart(storage, [PARENT, PARENT_SDK]);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+      expect(next.store.list(PARENT)).toEqual([
+        expect.objectContaining({
+          state: 'blocked-retryable',
+          lastError: 'waiting-for-binding',
+        }),
+      ]);
+    });
+
+    it('holds a row whose owner has only a tab id when another session opens in that tab', async () => {
+      const storage = await shutDownWithHeldReport();
+      await editSavedOwner(storage, () => ({ tab: PARENT }));
+      const next = await restart(storage);
+      await next.drainAll();
+      next.active.add(PARENT);
+      next.active.add(THIRD_SDK);
+      await next.drainer.resolveParentSessionId(PARENT, THIRD_SDK);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+      expect(next.store.list()).toEqual([
+        expect.objectContaining({
+          parentSessionId: PARENT,
+          lastError: 'waiting-for-binding',
+          sessionOwner: { tab: PARENT },
+        }),
+      ]);
+    });
+
+    it('adds the SDK id of an owner tab only in the process that accepted the report', async () => {
+      const storage = new FakeStateStorage();
+      const next = await restart(storage);
+      await next.drainer.enqueue({
+        id: 'lane-delivery:tab-only',
+        dedupeKey: 'tab-only',
+        parentSessionId: PARENT,
+        agentId: CHILD,
+        kind: 'report',
+        body: 'body',
+        createdAt: Date.now(),
+        originKind: 'session',
+        sessionOwner: { tab: PARENT },
+      });
+      await next.drainAll();
+      next.active.add(PARENT_SDK);
+      await next.drainer.resolveParentSessionId(PARENT, PARENT_SDK);
+      expect(recipients(next.send)).toEqual([PARENT_SDK]);
+      expect(next.store.list()[0].sessionOwner).toEqual({
+        tab: PARENT,
+        sdk: PARENT_SDK,
+      });
+    });
+
+    it.each([
+      {
+        name: 'a successor without a recorded SDK id',
+        prepare: (storage: FakeStateStorage) =>
+          recordHandoff(storage, { successorSdkId: null }),
+        activeIds: [PARENT, PARENT_SDK, SUCCESSOR],
+      },
+      {
+        name: 'an owner with only a tab id and another session in that tab',
+        prepare: (storage: FakeStateStorage) =>
+          editSavedOwner(storage, () => ({ tab: PARENT })),
+        activeIds: [PARENT, THIRD_SDK],
+      },
+    ])(
+      'holds the report for 30 days, not 24 hours: $name',
+      async ({ prepare, activeIds }) => {
+        const storage = await shutDownWithHeldReport();
+        await prepare(storage);
+        const now = Date.now();
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 2 * DAY_MS);
+        const next = await restart(storage, activeIds);
+        await next.drainAll();
+        expect(next.store.list()).toEqual([
+          expect.objectContaining({
+            state: 'blocked-retryable',
+            lastError: 'waiting-for-binding',
+          }),
+        ]);
+
+        clock.mockReturnValue(now + 31 * DAY_MS);
+        await next.drainAll();
+        expect(next.store.list()).toEqual([
+          expect.objectContaining({
+            state: 'cancelled',
+            lastError: 'binding-unavailable',
+          }),
+        ]);
+        expect(next.send).not.toHaveBeenCalled();
+      },
+    );
+
+    /** A report accepted by this process for the owner tab, not sent yet. */
+    async function acceptForOwnerTab(
+      next: Awaited<ReturnType<typeof restart>>,
+      sessionOwner: ParentSessionOwner,
+    ) {
+      const saved = await next.store.enqueue({
+        id: 'lane-delivery:owner-tab',
+        dedupeKey: 'owner-tab',
+        parentSessionId: PARENT,
+        agentId: CHILD,
+        kind: 'report',
+        body: 'body',
+        createdAt: Date.now(),
+        originKind: 'session',
+        sessionOwner,
+      });
+      if ('refused' in saved) throw new Error(saved.refused);
+      return saved;
+    }
+
+    it('keeps the known owner when another session opens in the owner tab of a live child', async () => {
+      const { registry } = createSessionHarness();
+      const next = await restart(new FakeStateStorage(), [], registry);
+      await acceptForOwnerTab(next, { tab: PARENT, sdk: PARENT_SDK });
+      next.active.add(PARENT);
+      next.active.add(THIRD_SDK);
+      await next.drainer.resolveParentSessionId(PARENT, THIRD_SDK);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+
+      next.active.add(PARENT_SDK);
+      await next.drainAll();
+      expect(recipients(next.send)).toEqual([PARENT_SDK]);
+    });
+
+    it('adds the SDK id of the owner tab to a report that waits for a retry', async () => {
+      const next = await restart(new FakeStateStorage());
+      const { id } = await acceptForOwnerTab(next, { tab: PARENT });
+      expect(await next.store.markDeferred(id, 'busy', 5_000)).toMatchObject({
+        state: 'blocked-retryable',
+      });
+      await next.drainer.resolveParentSessionId(PARENT, PARENT_SDK);
+      expect(next.store.list()).toEqual([
+        expect.objectContaining({
+          parentSessionId: PARENT_SDK,
+          sessionOwner: { tab: PARENT, sdk: PARENT_SDK },
+        }),
+      ]);
+
+      next.active.add(PARENT_SDK);
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+      await next.drainAll();
+      expect(recipients(next.send)).toEqual([PARENT_SDK]);
+    });
+
+    it('moves a report to the live owner after a committed handoff while the predecessor is closed', async () => {
+      const storage = await shutDownWithHeldReport();
+      await recordHandoff(storage);
+      const { registry } = createSessionHarness();
+      registry.reparent(CHILD, SUCCESSOR, SUCCESSOR_SDK);
+      const next = await restart(storage, [SUCCESSOR], registry);
+      await next.drainAll();
+      expect(recipients(next.send)).toEqual([SUCCESSOR]);
+    });
+
+    it('does not deliver to another session that opens in the owner tab', async () => {
+      const storage = await shutDownWithHeldReport();
+      const next = await restart(storage, [SUCCESSOR]);
+      await next.drainer.resolveParentSessionId(PARENT, SUCCESSOR);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+    });
+
+    it('ends the report with a warning when the recorded parent was deleted', async () => {
+      const storage = await shutDownWithHeldReport();
+      const deleting = new ParentEnvelopeStoreService(createLogger(), storage);
+      await deleting.ready;
+      await deleting.markIntent(PARENT_SDK);
+
+      const next = await restart(storage, [PARENT]);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+      expect(next.store.list()).toEqual([
+        expect.objectContaining({
+          state: 'cancelled',
+          lastError: 'parent-session-deleted',
+        }),
+      ]);
+      expect(next.logger.warn).toHaveBeenCalledWith(
+        '[ParentDeliveryDrainer] Child session report cancelled',
+        expect.objectContaining({ reason: 'parent-session-deleted' }),
+      );
+    });
+
+    it('ends the report with a warning when the recorded parent stays offline for 30 days', async () => {
+      const storage = await shutDownWithHeldReport();
+      const now = Date.now();
+      const clock = jest.spyOn(Date, 'now');
+      clock.mockReturnValue(now + 29 * DAY_MS);
+      const waiting = await restart(storage);
+      await waiting.drainAll();
+      expect(waiting.store.list(PARENT_SDK)).toEqual([
+        expect.objectContaining({ state: 'pending' }),
+      ]);
+      waiting.drainer.dispose();
+
+      clock.mockReturnValue(now + 31 * DAY_MS);
+      const next = await restart(storage);
+      await next.drainAll();
+      expect(next.send).not.toHaveBeenCalled();
+      expect(next.store.list()).toEqual([
+        expect.objectContaining({
+          state: 'cancelled',
+          lastError: 'parent-unavailable',
+        }),
+      ]);
+      expect(next.logger.warn).toHaveBeenCalledWith(
+        '[ParentDeliveryDrainer] Child session report cancelled',
+        expect.objectContaining({ reason: 'parent-unavailable' }),
+      );
     });
   });
 });

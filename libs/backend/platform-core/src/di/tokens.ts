@@ -142,7 +142,7 @@ export const PLATFORM_TOKENS = {
   /** IMcpGateway — serves the user's own MCP servers through the `ptah` server. Bound by cli-agent-runtime only when auth secrets are registered; inject as optional. */
   MCP_GATEWAY: Symbol.for('PlatformMcpGateway'),
 
-  /** ITracer — performance tracing port (spans + breadcrumbs). Adapters: SentryTracerAdapter / NoopTracer (vscode-core). */
+  /** ITracer — performance tracing port (spans + breadcrumbs). Adapter: NoopTracer (vscode-core). */
   TRACER: Symbol.for('Ptah.ITracer'),
 
   /**

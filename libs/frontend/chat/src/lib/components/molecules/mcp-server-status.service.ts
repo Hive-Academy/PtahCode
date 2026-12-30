@@ -32,7 +32,8 @@ const RENDERED_NOTICE_CODES: readonly SessionMcpNotice['code'][] = [
 export function mcpPillClasses(status: string): string {
   const base = 'rounded px-1.5 py-0.5 whitespace-nowrap';
   if (status === 'connected') return `${base} bg-success/15 text-success`;
-  if (ACTIONABLE_STATUSES.includes(status)) return `${base} bg-warning/15 text-warning`;
+  if (ACTIONABLE_STATUSES.includes(status))
+    return `${base} bg-warning/15 text-warning`;
   return `${base} bg-base-content/10 text-base-content-muted`;
 }
 
@@ -48,12 +49,18 @@ function normalizeUrl(url: string): string {
 
 function statusLabel(status: string): string {
   switch (status) {
-    case 'connected': return 'Connected';
-    case 'needs-auth': return 'Needs authorization';
-    case 'failed': return 'Failed';
-    case 'pending': return 'Connecting';
-    case 'disabled': return 'Disabled';
-    default: return status;
+    case 'connected':
+      return 'Connected';
+    case 'needs-auth':
+      return 'Needs authorization';
+    case 'failed':
+      return 'Failed';
+    case 'pending':
+      return 'Connecting';
+    case 'disabled':
+      return 'Disabled';
+    default:
+      return status;
   }
 }
 
@@ -64,23 +71,34 @@ export class McpServerStatusService {
   private readonly appState = inject(AppStateManager);
   /** Session ids with a status read in flight; callers only recover a session with no recorded status. */
   private readonly recovering = new Set<string>();
-  private readonly _oauthRecords = signal<readonly McpOAuthConnectedRecord[]>([]);
+  private readonly _oauthRecords = signal<readonly McpOAuthConnectedRecord[]>(
+    [],
+  );
   private readonly _providerName = signal<string | null>(null);
   readonly providerName = this._providerName.asReadonly();
 
-  notices(notices: readonly SessionMcpNotice[] = []): readonly SessionMcpNotice[] {
-    return notices.filter((notice) => RENDERED_NOTICE_CODES.includes(notice.code));
+  notices(
+    notices: readonly SessionMcpNotice[] = [],
+  ): readonly SessionMcpNotice[] {
+    return notices.filter((notice) =>
+      RENDERED_NOTICE_CODES.includes(notice.code),
+    );
   }
 
-  rows(servers: readonly SessionMcpServerEntry[] = []): readonly McpServerRow[] {
+  rows(
+    servers: readonly SessionMcpServerEntry[] = [],
+  ): readonly McpServerRow[] {
     const records = this._oauthRecords();
     return servers.map((server) => {
       const record = records.find((r) => r.serverKey === server.name);
       // Match the catalog by server URL. Server keys can contain provider names
       // by coincidence and would attach the wrong label if matched by substring.
       const catalog = record
-        ? PTAH_CONNECTORS.find((entry) =>
-            entry.url && normalizeUrl(entry.url) === normalizeUrl(record.serverUrl))
+        ? PTAH_CONNECTORS.find(
+            (entry) =>
+              entry.url &&
+              normalizeUrl(entry.url) === normalizeUrl(record.serverUrl),
+          )
         : undefined;
       return {
         key: server.name,
@@ -121,12 +139,17 @@ export class McpServerStatusService {
 
   async loadOAuthRecords(): Promise<void> {
     const result = await this.rpc.call('mcpDirectory:listOAuthConnected', {});
-    if (result.isSuccess()) this._oauthRecords.set(result.data.servers);
+    // A reply without a list (a host that has none yet) is an empty list: an
+    // undefined value would make rows() throw and freeze the chip's view.
+    if (result.isSuccess()) this._oauthRecords.set(result.data?.servers ?? []);
   }
 
   async loadProviderName(notices: readonly SessionMcpNotice[]): Promise<void> {
     // Read on every notice change: the user may switch provider without a restart.
-    if (!notices.some((notice) => notice.code === 'claude-ai-connectors-disabled')) return;
+    if (
+      !notices.some((notice) => notice.code === 'claude-ai-connectors-disabled')
+    )
+      return;
     const result = await this.rpc.call('auth:getAuthStatus', {});
     if (!result.isSuccess()) return;
     const { anthropicProviderId, availableProviders } = result.data;
@@ -138,11 +161,15 @@ export class McpServerStatusService {
     if (row.key.startsWith('oauth-')) {
       const record = this._oauthRecords().find((r) => r.serverKey === row.key);
       if (record) {
-        await this.rpc.call('mcpDirectory:connectOAuth', {
-          serverUrl: record.serverUrl,
-          serverKey: record.serverKey,
-          name: record.name,
-        }, { timeout: MARKETPLACE_RPC_TIMEOUTS.OAUTH_CONNECT_MS });
+        await this.rpc.call(
+          'mcpDirectory:connectOAuth',
+          {
+            serverUrl: record.serverUrl,
+            serverKey: record.serverKey,
+            name: record.name,
+          },
+          { timeout: MARKETPLACE_RPC_TIMEOUTS.OAUTH_CONNECT_MS },
+        );
         return;
       }
     }

@@ -3,9 +3,13 @@ import {
   BOTS_TOKENS,
   registerBotsServices,
   type BotApplicationService,
+  type BotConversationService,
+  type BotWorkspaceAuthorizationPort,
 } from '@ptah-extension/bots';
 import {
+  BOT_TRANSCRIPT_READER_TOKEN,
   BotsRpcHandlers,
+  type BotTranscriptReaderPort,
   registerBotAdapters,
   registerHarnessServices,
 } from '@ptah-extension/rpc-handlers';
@@ -26,7 +30,9 @@ export function registerBotsComposition(
   enableRpc: boolean,
 ): void {
   registerHarnessServices(container);
-  registerBotAdapters(container);
+  // The same run source as `bots:message` below: a chat:continue on a bot
+  // tab of this host records source and channel `cli`.
+  registerBotAdapters(container, { source: 'cli' });
   registerBotsServices(container);
 
   if (enableRpc) {
@@ -39,6 +45,16 @@ export function registerBotsComposition(
             () => c.resolve<BotApplicationService>(BOTS_TOKENS.APPLICATION),
             c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER),
             logger,
+            {
+              resolveConversation: () =>
+                c.resolve<BotConversationService>(BOTS_TOKENS.CONVERSATION),
+              resolveTranscript: () =>
+                c.resolve<BotTranscriptReaderPort>(BOT_TRANSCRIPT_READER_TOKEN),
+              source: 'cli',
+              workspaceAuthorization: c.resolve<BotWorkspaceAuthorizationPort>(
+                BOTS_TOKENS.WORKSPACE_AUTHORIZATION,
+              ),
+            },
           ),
       ),
     });

@@ -99,7 +99,7 @@ test.describe('Thoth MESSAGE_HANDLERS — eager while Thoth is unopened (R4, TAS
     // (memory-curator-tab.component.ts's own @switch).
     await page
       .locator('[data-testid="thoth-section-memory"]')
-      .getByRole('tab', { name: 'Health', exact: true })
+      .locator('[role="tab"][data-tab-id="health"]')
       .click();
 
     await expect(page.locator('[data-testid="vec-badge"]')).toHaveText(
@@ -163,4 +163,3 @@ test.describe('Thoth MESSAGE_HANDLERS — eager while Thoth is unopened (R4, TAS
     await expect(gatewayPillarValue).toHaveText('2');
   });
 });
-

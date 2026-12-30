@@ -6,6 +6,7 @@ import {
   decideAcpPermission,
   type AcpPermissionDecision,
 } from './acp-permission-policy';
+import { antigravityGrantsWithoutAutoApprove } from './profiles/antigravity-acp-profile';
 
 /**
  * The three real `session/request_permission` requests Grok 1.0.46 sent in the
@@ -425,7 +426,11 @@ describe('decideAcpPermission', () => {
   it('grants what `grant` accepts with auto-approve off (live F1)', () => {
     const grant = jest.fn(() => true);
     assertDecision(
-      decideAcpPermission(GROK_EXECUTE_REQUEST, { autoApprove: false, grant, mode: 'plan' }),
+      decideAcpPermission(GROK_EXECUTE_REQUEST, {
+        autoApprove: false,
+        grant,
+        mode: 'plan',
+      }),
       {
         selectedOptionId: 'allow-once',
         cancelled: false,
@@ -461,4 +466,34 @@ describe('decideAcpPermission', () => {
       toolTitle: 'Execute `echo b0 > shell.txt`',
     });
   });
+
+  it.each(['plan', 'auto-edit'] as const)(
+    'R8: a %s lane does not select allow_once for a call_mcp_tool title with a lane ServerName',
+    (permission) => {
+      const decision = decideAcpPermission(
+        {
+          sessionId: 's',
+          toolCall: {
+            toolCallId: 'c',
+            kind: 'other',
+            title: 'call_mcp_tool',
+            rawInput: { ServerName: 'ptah_lane' },
+          },
+          options: [
+            { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+          ],
+        } as unknown as RequestPermissionRequest,
+        {
+          autoApprove: false,
+          grant: (asked) =>
+            antigravityGrantsWithoutAutoApprove(asked, { permission }),
+        },
+      );
+      expect(decision.refused).toBe(true);
+      expect(decision.response).toEqual({
+        outcome: { outcome: 'selected', optionId: 'no' },
+      });
+    },
+  );
 });

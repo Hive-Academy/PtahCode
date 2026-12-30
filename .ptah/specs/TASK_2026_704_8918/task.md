@@ -1,14 +1,15 @@
 ---
 id: TASK_2026_704_8918
-status: backlog
+status: cancelled
 type: BUGFIX
 title: Find and fix the NG0956 track-by-identity warning in the chat view
 depends_on: []
-created: "2026-10-19T01:28:47.811Z"
-updated: "2026-11-07T00:00:00.000Z"
+created: '2026-10-19T01:28:47.811Z'
+updated: '2026-12-29T13:15:13.023Z'
 description: >-
-  The Electron console repeated NG0956 (track by identity re-creates a size-1 collection) on
-  2026-10-19. The emitting template is unknown. Check current main first; cancel if it is gone.
+  The Electron console repeated NG0956 (track by identity re-creates a size-1
+  collection) on 2026-10-19. The emitting template is unknown. Check current
+  main first; cancel if it is gone.
 estimate: S
 labels:
   - frontend

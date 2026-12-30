@@ -327,7 +327,7 @@ jobs:
       - name: Rebuild better-sqlite3 for runner Node ABI
         run: npm rebuild better-sqlite3
 
-      # Cross-platform gate against Sentry NODE-NESTJS-46/47: runs the
+      # Cross-platform gate against a missing platform binary: runs the
       # persistence-sqlite suite against real better-sqlite3 + the platform's
       # sqlite-vec binary. The SQL-M block auto-detects native availability,
       # so this is the only path that exercises real vec0 DDL and the 0007
@@ -370,7 +370,7 @@ jobs:
       # source via @electron/rebuild. Without this the installer ships a
       # Node-ABI binary that crashes Electron 40 with NODE_MODULE_VERSION
       # mismatch (Memory/Skills/Cron/Gateway/Corpus all report
-      # PERSISTENCE_UNAVAILABLE on first run — Sentry 124004638).
+      # PERSISTENCE_UNAVAILABLE on first run, a first-run persistence failure).
       - name: Rebuild better-sqlite3 for Electron ABI (pre-pack, from source)
         run: node apps/ptah-electron/scripts/rebuild-native.js
         env:

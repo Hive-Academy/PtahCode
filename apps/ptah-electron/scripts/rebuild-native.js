@@ -16,7 +16,7 @@
  *   no-op target while a platform prebuild exists. We force the source build,
  *   copy its output over the loader-selected prebuild, then load it and run a
  *   real query under Electron 44 (ABI 149). Shipping an untested native binary
- *   crashes every DB feature on first run (Sentry 124004638).
+ *   crashes every DB feature on first run (a first-run persistence failure).
  *
  * Other native deps do NOT need an Electron-specific rebuild:
  *   - sqlite-vec: SQLite loadable extension (.dll/.so/.dylib), not a Node addon.
@@ -168,23 +168,42 @@ async function main() {
 function buildWindowsJob() {
   if (process.platform === 'win32' && process.arch === 'x64') {
     const nativeDir = path.join(ROOT, 'libs', 'backend', 'windows-job-native');
-    const nodeGyp = path.join(ROOT, 'node_modules', 'node-gyp', 'bin', 'node-gyp.js');
+    const nodeGyp = path.join(
+      ROOT,
+      'node_modules',
+      'node-gyp',
+      'bin',
+      'node-gyp.js',
+    );
     const env = { ...process.env };
     delete env._CL_;
     try {
-      execFileSync(process.execPath, [nodeGyp, 'rebuild', '--directory', nativeDir, '--arch=x64'], {
-        cwd: ROOT,
-        stdio: 'inherit',
-        env,
-      });
+      execFileSync(
+        process.execPath,
+        [nodeGyp, 'rebuild', '--directory', nativeDir, '--arch=x64'],
+        {
+          cwd: ROOT,
+          stdio: 'inherit',
+          env,
+        },
+      );
     } catch (error) {
       throw new Error('Windows job source build failed', { cause: error });
     }
-    const jobBinary = path.join(nativeDir, 'build', 'Release', 'windows_job.node');
+    const jobBinary = path.join(
+      nativeDir,
+      'build',
+      'Release',
+      'windows_job.node',
+    );
     if (!fs.existsSync(jobBinary)) {
-      throw new Error('Windows job source build did not produce windows_job.node');
+      throw new Error(
+        'Windows job source build did not produce windows_job.node',
+      );
     }
-    console.log(`[ok] Windows job source build: ${path.relative(ROOT, jobBinary)}`);
+    console.log(
+      `[ok] Windows job source build: ${path.relative(ROOT, jobBinary)}`,
+    );
   }
 }
 
@@ -192,7 +211,9 @@ function handleFailure(err) {
   const message = err instanceof Error ? err.message : String(err);
   if (IS_POSTINSTALL) {
     if (message.startsWith('Windows job source build')) {
-      console.warn(`[warn] Windows job source build skipped during postinstall: ${message}`);
+      console.warn(
+        `[warn] Windows job source build skipped during postinstall: ${message}`,
+      );
       process.exit(0);
     }
     // Never break `npm install` for contributors without a build toolchain;

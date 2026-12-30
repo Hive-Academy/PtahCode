@@ -166,8 +166,7 @@ export function buildPersistedTabState(
 
 /** The two workflows whose tabs were replaced by Setup run records (D6). */
 export type LegacySetupWorkflow =
-  | 'setup-agent-generation'
-  | 'setup-project-prompt';
+  'setup-agent-generation' | 'setup-project-prompt';
 
 /** One dropped Setup tab, handed once to the Setup run store. */
 export interface LegacySetupTab {
@@ -374,7 +373,12 @@ export function validCommandCenterOrigin(
  * on the way back in, so neither can arrive from an older blob either.
  */
 export function sanitizeRestoredTab(tab: TabState): TabState {
-  const providerId = z.string().trim().min(1).max(128).safeParse(tab.providerId);
+  const providerId = z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .safeParse(tab.providerId);
   const sanitized: TabState & { compactHeightUnits?: unknown } = {
     ...tab,
     providerId: providerId.success ? providerId.data : undefined,
@@ -387,6 +391,7 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
     // Persisted, but external input on the way back: a malformed record is
     // dropped and the tab restores as an ordinary one.
     agentOrigin: restoredAgentOrigin(tab),
+    isChildSession: tab.isChildSession === true ? true : undefined,
     handoffFrom: restoredHandoffLineage(tab.handoffFrom),
     commandCenterOrigin: validCommandCenterOrigin(tab.commandCenterOrigin)
       ? tab.commandCenterOrigin
@@ -394,6 +399,13 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
     commandCenterHandsOn:
       validCommandCenterOrigin(tab.commandCenterOrigin) &&
       tab.commandCenterHandsOn === true,
+    delegateFirst:
+      !validCommandCenterOrigin(tab.commandCenterOrigin) &&
+      !restoredAgentOrigin(tab) &&
+      tab.isChildSession !== true &&
+      typeof tab.delegateFirst === 'boolean'
+        ? tab.delegateFirst
+        : undefined,
     viewMode: restoredViewMode(tab),
     // Mirror projectTabForPersist explicitly. Only a recognized placeholder or
     // generated name on an empty draft is safe to treat as default.

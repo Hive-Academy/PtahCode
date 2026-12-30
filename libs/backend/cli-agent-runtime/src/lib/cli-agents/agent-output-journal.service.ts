@@ -23,7 +23,13 @@ import {
   type IStateStorage,
 } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { CliOutputSegment } from '@ptah-extension/shared';
+import {
+  antigravityMcpToolName,
+  DESKTOP_REDACTED_TEXT,
+  isDesktopSecretTool,
+  redactDesktopToolInput,
+  type CliOutputSegment,
+} from '@ptah-extension/shared';
 
 export const AGENT_OUTPUT_CHECKPOINT_KEY_PREFIX =
   'ptah:agent-output-checkpoint:v1:';
@@ -52,7 +58,9 @@ export const AgentOutputCheckpointSchema = z
     seq: z.number().int().positive(),
     at: z.iso.datetime({ offset: true }),
     stdoutTail: z.string().max(AGENT_OUTPUT_CHECKPOINT_MAX_STDOUT_CHARS),
-    segmentsTail: z.array(segmentSchema).max(AGENT_OUTPUT_CHECKPOINT_MAX_SEGMENTS),
+    segmentsTail: z
+      .array(segmentSchema)
+      .max(AGENT_OUTPUT_CHECKPOINT_MAX_SEGMENTS),
     changedFiles: z
       .array(z.string())
       .max(AGENT_OUTPUT_CHECKPOINT_MAX_CHANGED_FILES),
@@ -63,9 +71,12 @@ export type AgentOutputCheckpoint = z.infer<typeof AgentOutputCheckpointSchema>;
 
 /** The live output the journal copies from (the process manager). */
 export interface AgentOutputSource {
-  readOutput(
-    agentId: string,
-  ): { readonly stdout: string; readonly segments: readonly CliOutputSegment[] } | undefined;
+  readOutput(agentId: string):
+    | {
+        readonly stdout: string;
+        readonly segments: readonly CliOutputSegment[];
+      }
+    | undefined;
   /** True while at least one lane in this host runs. */
   hasRunningLanes(): boolean;
 }
@@ -82,24 +93,72 @@ function tail(value: string, max: number): string {
   return value.length > max ? value.slice(-max) : value;
 }
 
+const AGY_DIRECT_PTAH_TITLE = /^Run mcp_ptah_lane_(\w+)$/;
+
+function resolveDesktopSegmentToolName(
+  toolName: string | undefined,
+  toolInput: unknown,
+): string | undefined {
+  if (typeof toolName !== 'string') return undefined;
+  if (isDesktopSecretTool(toolName)) return toolName;
+  const direct = AGY_DIRECT_PTAH_TITLE.exec(toolName)?.[1];
+  if (direct && isDesktopSecretTool(direct)) {
+    return `mcp__ptah__${direct}`;
+  }
+  const agyName = antigravityMcpToolName(toolName, toolInput);
+  if (agyName && isDesktopSecretTool(agyName)) {
+    return `mcp__ptah__${agyName}`;
+  }
+  return undefined;
+}
+
+function safeStringifyInput(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? DESKTOP_REDACTED_TEXT;
+  } catch {
+    return DESKTOP_REDACTED_TEXT;
+  }
+}
+
 /** One segment cut to its bounded fields; a large raw tool input is dropped. */
 function boundSegment(segment: CliOutputSegment): CliOutputSegment {
   const { toolInput, ...rest } = segment;
+  const canonicalDesktopName = resolveDesktopSegmentToolName(
+    segment.toolName,
+    toolInput,
+  );
+  const isSecretDesktopTool = canonicalDesktopName !== undefined;
+  const safeInput = isSecretDesktopTool
+    ? redactDesktopToolInput(canonicalDesktopName, toolInput ?? {})
+    : toolInput;
   const keepInput =
-    toolInput !== undefined &&
-    JSON.stringify(toolInput).length <= MAX_SEGMENT_FIELD_CHARS;
+    safeInput !== undefined &&
+    JSON.stringify(safeInput).length <= MAX_SEGMENT_FIELD_CHARS;
+  const safeToolArgs =
+    segment.toolArgs !== undefined
+      ? isSecretDesktopTool
+        ? safeInput !== undefined
+          ? safeStringifyInput(safeInput)
+          : DESKTOP_REDACTED_TEXT
+        : segment.toolArgs
+      : undefined;
   return {
     ...rest,
-    content: tail(segment.content, MAX_SEGMENT_FIELD_CHARS),
-    ...(segment.toolArgs !== undefined
-      ? { toolArgs: tail(segment.toolArgs, MAX_SEGMENT_FIELD_CHARS) }
+    ...(canonicalDesktopName !== undefined
+      ? { toolName: canonicalDesktopName }
       : {}),
-    ...(keepInput ? { toolInput } : {}),
+    content: tail(segment.content, MAX_SEGMENT_FIELD_CHARS),
+    ...(safeToolArgs !== undefined
+      ? { toolArgs: tail(safeToolArgs, MAX_SEGMENT_FIELD_CHARS) }
+      : {}),
+    ...(keepInput ? { toolInput: safeInput } : {}),
   };
 }
 
 /** Newest segments that fit the count and byte budgets, in original order. */
-function segmentsTail(segments: readonly CliOutputSegment[]): CliOutputSegment[] {
+function segmentsTail(
+  segments: readonly CliOutputSegment[],
+): CliOutputSegment[] {
   const kept: CliOutputSegment[] = [];
   // Brackets plus one separator per element: never under the array's JSON size.
   let bytes = 2;
@@ -253,7 +312,10 @@ export class AgentOutputJournal {
       });
       return undefined;
     }
-    return parsed.data;
+    return {
+      ...parsed.data,
+      segmentsTail: parsed.data.segmentsTail.map(boundSegment),
+    };
   }
 
   /**
@@ -264,16 +326,21 @@ export class AgentOutputJournal {
    */
   async pruneExpired(): Promise<number> {
     try {
-      if (hasStateStorageReadiness(this.storage)) await this.storage.whenReady();
+      if (hasStateStorageReadiness(this.storage))
+        await this.storage.whenReady();
       const cutoff = this.now() - AGENT_OUTPUT_CHECKPOINT_RETENTION_MS;
       const stale: string[] = [];
       for (const key of this.storage.keys()) {
         if (!key.startsWith(AGENT_OUTPUT_CHECKPOINT_KEY_PREFIX)) continue;
-        const parsed = AgentOutputCheckpointSchema.safeParse(this.storage.get(key));
+        const parsed = AgentOutputCheckpointSchema.safeParse(
+          this.storage.get(key),
+        );
         if (parsed.success && Date.parse(parsed.data.at) >= cutoff) continue;
         stale.push(key);
       }
-      await Promise.all(stale.map((key) => this.storage.update(key, undefined)));
+      await Promise.all(
+        stale.map((key) => this.storage.update(key, undefined)),
+      );
       return stale.length;
     } catch (error: unknown) {
       this.logger.error(
@@ -295,18 +362,25 @@ export class AgentOutputJournal {
     this.timer = undefined;
   }
 
-  private write(agentId: string, retryOnFailure: boolean): Promise<number | undefined> {
+  private write(
+    agentId: string,
+    retryOnFailure: boolean,
+  ): Promise<number | undefined> {
     const own = this.enqueue(agentId, async () => {
       try {
         const output = this.source().readOutput(agentId);
         if (!output) return undefined;
         const seq =
-          Math.max(this.seqs.get(agentId) ?? 0, this.read(agentId)?.seq ?? 0) + 1;
+          Math.max(this.seqs.get(agentId) ?? 0, this.read(agentId)?.seq ?? 0) +
+          1;
         const checkpoint: AgentOutputCheckpoint = {
           agentId,
           seq,
           at: new Date(this.now()).toISOString(),
-          stdoutTail: tail(output.stdout, AGENT_OUTPUT_CHECKPOINT_MAX_STDOUT_CHARS),
+          stdoutTail: tail(
+            output.stdout,
+            AGENT_OUTPUT_CHECKPOINT_MAX_STDOUT_CHARS,
+          ),
           segmentsTail: segmentsTail(output.segments),
           changedFiles: changedFiles(output.segments),
         };
@@ -321,7 +395,8 @@ export class AgentOutputJournal {
         );
         // A later write carries newer output, and a retry after a discard
         // would undo it. A queued `remove` does not cancel the retry.
-        if (retryOnFailure && this.latest.get(agentId) === own) this.markDirty(agentId);
+        if (retryOnFailure && this.latest.get(agentId) === own)
+          this.markDirty(agentId);
         return undefined;
       }
     });

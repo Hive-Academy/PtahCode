@@ -20,6 +20,8 @@ export * from './lib/types/rpc.types';
 export { isValidSpacePath } from './mcp-apps-contracts/space-path';
 export * from './lib/types/rpc-bots.types';
 export * from './lib/types/rpc-bots.schemas';
+export * from './lib/types/rpc-bots-conversation.types';
+export * from './lib/types/rpc-bots-conversation.schemas';
 export * from './lib/types/rpc/machine-security-profile';
 export * from './lib/types/source-slug';
 export * from './lib/types/sdk-hook.types';
@@ -120,6 +122,7 @@ export * from './lib/constants/environment.constants';
 export * from './lib/constants/workspace-scan.constants';
 export * from './lib/constants/git-operation.constants';
 export * from './lib/constants/stack-profiles';
+export * from './lib/constants/chat-persona.constants';
 export * from './lib/connectors/ptah-connectors.catalog';
 
 export type {
@@ -149,3 +152,4 @@ export * from './lib/tool-guidance/tool-substitutions';
 export * from './lib/tool-guidance/tool-guidance.render';
 export * from './lib/tool-guidance/tool-call-classify';
 export * from './lib/tool-guidance/tool-call-summary';
+export * from './lib/desktop-control-redaction';

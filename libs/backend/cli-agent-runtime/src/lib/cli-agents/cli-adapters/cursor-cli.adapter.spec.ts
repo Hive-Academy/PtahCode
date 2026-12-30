@@ -69,7 +69,13 @@ function createFakeRun(agentId: string): FakeRunControls {
       wake();
     },
     cancel,
-    run: { id: 'run-1', agentId, stream, cancel, wait: jest.fn(async () => ({ id: 'run-1', status: 'completed' })) },
+    run: {
+      id: 'run-1',
+      agentId,
+      stream,
+      cancel,
+      wait: jest.fn(async () => ({ id: 'run-1', status: 'completed' })),
+    },
   };
 }
 
@@ -258,13 +264,20 @@ describe('CursorCliAdapter', () => {
       const debugMock = jest.fn();
       const warnMock = jest.fn();
       const logged = new CursorCliAdapter(
-        { debug: debugMock, info: jest.fn(), warn: warnMock, error: jest.fn() } as unknown as Logger,
+        {
+          debug: debugMock,
+          info: jest.fn(),
+          warn: warnMock,
+          error: jest.fn(),
+        } as unknown as Logger,
         resolveKey,
       );
 
       await expect(logged.listModels()).resolves.toEqual([]);
       expect(mockModelsList).not.toHaveBeenCalled();
-      expect(debugMock).toHaveBeenCalledWith(expect.stringContaining('not configured'));
+      expect(debugMock).toHaveBeenCalledWith(
+        expect.stringContaining('not configured'),
+      );
       expect(warnMock).not.toHaveBeenCalled();
     });
 
@@ -272,12 +285,19 @@ describe('CursorCliAdapter', () => {
       mockModelsList.mockResolvedValue([{ id: '' }]);
       const warnMock = jest.fn();
       const logged = new CursorCliAdapter(
-        { debug: jest.fn(), info: jest.fn(), warn: warnMock, error: jest.fn() } as unknown as Logger,
+        {
+          debug: jest.fn(),
+          info: jest.fn(),
+          warn: warnMock,
+          error: jest.fn(),
+        } as unknown as Logger,
         resolveKey,
       );
 
       await expect(logged.listModels()).resolves.toEqual([]);
-      expect(warnMock).toHaveBeenCalledWith(expect.stringContaining('returned no models'));
+      expect(warnMock).toHaveBeenCalledWith(
+        expect.stringContaining('returned no models'),
+      );
       expect(JSON.stringify(warnMock.mock.calls)).not.toMatch(/fallback/i);
     });
 
@@ -297,97 +317,204 @@ describe('CursorCliAdapter', () => {
 
     it('emits one completed-turn telemetry record from the SDK usage event', async () => {
       const handle = await adapter.runSdk(defaultOptions);
-      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> =
+        [];
       handle.onSegment?.((value) => segments.push(value));
       await Promise.resolve();
       await Promise.resolve();
-      currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1', usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, totalTokens: 15 } });
+      currentRun?.push({
+        type: 'usage',
+        agent_id: 'agent-abc',
+        run_id: 'run-1',
+        usage: {
+          inputTokens: 12,
+          outputTokens: 3,
+          cacheReadTokens: 2,
+          cacheWriteTokens: 1,
+          totalTokens: 15,
+        },
+      });
       currentRun?.end();
       await handle.done;
-      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(1);
-      expect(handle).toMatchObject({ outcomeUsageIsTurnTotal: true, usageScope: 'turn' });
+      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(
+        1,
+      );
+      expect(handle).toMatchObject({
+        outcomeUsageIsTurnTotal: true,
+        usageScope: 'turn',
+      });
       expect(handle.getObservedNativeThreadId?.()).toBe('agent-abc');
-      expect(segments.find((segment) => segment.turnTelemetry)?.turnTelemetry).toMatchObject({ status: 'reported', usage: { turnId: 'run-1', modelId: 'cursor/unknown', inputTokens: 12, outputTokens: 3 } });
+      expect(
+        segments.find((segment) => segment.turnTelemetry)?.turnTelemetry,
+      ).toMatchObject({
+        status: 'reported',
+        usage: {
+          turnId: 'run-1',
+          modelId: 'cursor/unknown',
+          inputTokens: 12,
+          outputTokens: 3,
+        },
+      });
     });
 
     it('uses only the final usage snapshot when the SDK repeats it', async () => {
       const handle = await adapter.runSdk(defaultOptions);
-      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> =
+        [];
       handle.onSegment?.((value) => segments.push(value));
       await Promise.resolve();
       await Promise.resolve();
-      currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1', usage: { inputTokens: 5, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 6 } });
-      currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1', usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, totalTokens: 15 } });
+      currentRun?.push({
+        type: 'usage',
+        agent_id: 'agent-abc',
+        run_id: 'run-1',
+        usage: {
+          inputTokens: 5,
+          outputTokens: 1,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 6,
+        },
+      });
+      currentRun?.push({
+        type: 'usage',
+        agent_id: 'agent-abc',
+        run_id: 'run-1',
+        usage: {
+          inputTokens: 12,
+          outputTokens: 3,
+          cacheReadTokens: 2,
+          cacheWriteTokens: 1,
+          totalTokens: 15,
+        },
+      });
       currentRun?.end();
       await handle.done;
       const records = segments.filter((segment) => segment.turnTelemetry);
       expect(records).toHaveLength(1);
-      expect(records[0]?.turnTelemetry).toMatchObject({ status: 'reported', usage: { inputTokens: 12, outputTokens: 3 } });
+      expect(records[0]?.turnTelemetry).toMatchObject({
+        status: 'reported',
+        usage: { inputTokens: 12, outputTokens: 3 },
+      });
     });
 
     it('records unavailable telemetry when a successful stream has no usage', async () => {
       const handle = await adapter.runSdk(defaultOptions);
-      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> =
+        [];
       handle.onSegment?.((value) => segments.push(value));
       await Promise.resolve();
       await Promise.resolve();
       currentRun?.end();
       await handle.done;
-      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(1);
-      expect(segments.find((segment) => segment.turnTelemetry)?.turnTelemetry).toMatchObject({
-        status: 'unavailable', reason: 'no-usage-event',
+      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(
+        1,
+      );
+      expect(
+        segments.find((segment) => segment.turnTelemetry)?.turnTelemetry,
+      ).toMatchObject({
+        status: 'unavailable',
+        reason: 'no-usage-event',
       });
     });
 
     it('reconciles usage from the final run result when the stream omits it', async () => {
       const handle = await adapter.runSdk(defaultOptions);
-      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> =
+        [];
       handle.onSegment?.((value) => segments.push(value));
       await Promise.resolve();
       await Promise.resolve();
       currentRun?.run.wait.mockResolvedValue({
-        id: 'run-1', status: 'completed', model: { id: 'billed-model' },
-        usage: { inputTokens: 9, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 11 },
+        id: 'run-1',
+        status: 'completed',
+        model: { id: 'billed-model' },
+        usage: {
+          inputTokens: 9,
+          outputTokens: 2,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 11,
+        },
       });
       currentRun?.end();
       await handle.done;
-      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(1);
-      expect(segments.find((segment) => segment.turnTelemetry)?.turnTelemetry).toMatchObject({
-        status: 'reported', usage: { turnId: 'run-1', modelId: 'billed-model', inputTokens: 9, outputTokens: 2 },
+      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(
+        1,
+      );
+      expect(
+        segments.find((segment) => segment.turnTelemetry)?.turnTelemetry,
+      ).toMatchObject({
+        status: 'reported',
+        usage: {
+          turnId: 'run-1',
+          modelId: 'billed-model',
+          inputTokens: 9,
+          outputTokens: 2,
+        },
       });
     });
     it('keeps streamed usage when wait rejects after stream completion', async () => {
       const handle = await adapter.runSdk(defaultOptions);
-      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> = [];
+      const segments: Array<import('@ptah-extension/shared').CliOutputSegment> =
+        [];
       handle.onSegment?.((value) => segments.push(value));
       await Promise.resolve();
       await Promise.resolve();
       currentRun?.run.wait.mockRejectedValue(new Error('late SDK failure'));
-      currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1',
-        usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 15 } });
+      currentRun?.push({
+        type: 'usage',
+        agent_id: 'agent-abc',
+        run_id: 'run-1',
+        usage: {
+          inputTokens: 12,
+          outputTokens: 3,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 15,
+        },
+      });
       currentRun?.end();
       expect(await handle.done).toBe(0);
-      expect(segments.find((segment) => segment.turnTelemetry)?.turnTelemetry).toMatchObject({
-        status: 'reported', usage: { inputTokens: 12, outputTokens: 3 },
+      expect(
+        segments.find((segment) => segment.turnTelemetry)?.turnTelemetry,
+      ).toMatchObject({
+        status: 'reported',
+        usage: { inputTokens: 12, outputTokens: 3 },
       });
     });
 
     it('binds yolo to agent mode with the local sandbox disabled', async () => {
-      const handle = await adapter.runSdk({ ...defaultOptions, permission: 'yolo', network: 'allow' });
+      const handle = await adapter.runSdk({
+        ...defaultOptions,
+        permission: 'yolo',
+        network: 'allow',
+      });
       handle.onOutput(() => {});
       await Promise.resolve();
       await Promise.resolve();
       currentRun?.end();
       await handle.done;
-      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
-        mode: 'agent',
-        local: { cwd: '/proj', settingSources: [], sandboxOptions: { enabled: false } },
-      }));
+      expect(mockCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: 'agent',
+          local: {
+            cwd: '/proj',
+            settingSources: [],
+            sandboxOptions: { enabled: false },
+          },
+        }),
+      );
     });
 
     it('rejects unverified plan mode before creating an SDK agent', async () => {
-      await expect(adapter.runSdk({ ...defaultOptions, permission: 'plan', network: 'allow' }))
-        .rejects.toThrow('no local no-mutation proof');
+      await expect(
+        adapter.runSdk({
+          ...defaultOptions,
+          permission: 'plan',
+          network: 'allow',
+        }),
+      ).rejects.toThrow('no local no-mutation proof');
       expect(mockCreate).not.toHaveBeenCalled();
       expect(mockResume).not.toHaveBeenCalled();
     });
@@ -556,7 +683,11 @@ describe('CursorCliAdapter', () => {
         'agent-resumed',
         expect.objectContaining({
           mode: 'agent',
-          local: { cwd: '/proj', settingSources: [], sandboxOptions: { enabled: false } },
+          local: {
+            cwd: '/proj',
+            settingSources: [],
+            sandboxOptions: { enabled: false },
+          },
         }),
       );
       expect(mockCreate).not.toHaveBeenCalled();
@@ -589,42 +720,51 @@ describe('CursorCliAdapter', () => {
       await handle.done;
     });
 
-    it.each([undefined, 'agent-resumed'])('passes one authenticated Ptah MCP server and each instruction (resume=%s)', async (resumeSessionId) => {
-      expect(adapter.supportsMcp).toBe(true);
-      const handle = await adapter.runSdk({
-        ...defaultOptions,
-        agentId: 'lane-agent',
-        mcpPort: 4321,
-        mcpToken: 'lane-token',
-        resumeSessionId,
-      });
-      handle.onOutput(() => {
-        /* drain */
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-      currentRun?.end();
-      await handle.done;
+    it.each([undefined, 'agent-resumed'])(
+      'passes one authenticated Ptah MCP server and each instruction (resume=%s)',
+      async (resumeSessionId) => {
+        expect(adapter.supportsMcp).toBe(true);
+        const handle = await adapter.runSdk({
+          ...defaultOptions,
+          agentId: 'lane-agent',
+          mcpPort: 4321,
+          mcpToken: 'lane-token',
+          resumeSessionId,
+        });
+        handle.onOutput(() => {
+          /* drain */
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        currentRun?.end();
+        await handle.done;
 
-      const createArg = (resumeSessionId ? mockResume.mock.calls[0][1] : mockCreate.mock.calls[0][0]) as {
-        mcpServers?: Record<
-          string,
-          { url?: string; headers?: Record<string, string> }
-        >;
-      };
-      // Scoped to the spawn's working directory (TASK_2026_364).
-      expect(createArg.mcpServers).toEqual({
-        ptah: expect.objectContaining({
-          url: 'http://localhost:4321/agent/lane-agent/workspace/%2Fproj',
-          headers: { Authorization: 'Bearer lane-token' },
-        }),
-      });
-      const prompt = mockSend.mock.calls[0][0] as string;
-      expect(prompt.match(/Lane policy id:/g)).toHaveLength(1);
-      expect(prompt.match(/Two-way messaging:/g)).toHaveLength(1);
-      expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
-      expect(prompt).toContain('The host attaches the Ptah MCP server as `ptah`.');
-    });
+        const createArg = (
+          resumeSessionId
+            ? mockResume.mock.calls[0][1]
+            : mockCreate.mock.calls[0][0]
+        ) as {
+          mcpServers?: Record<
+            string,
+            { url?: string; headers?: Record<string, string> }
+          >;
+        };
+        // Scoped to the spawn's working directory (TASK_2026_364).
+        expect(createArg.mcpServers).toEqual({
+          ptah: expect.objectContaining({
+            url: 'http://localhost:4321/agent/lane-agent/workspace/%2Fproj',
+            headers: { Authorization: 'Bearer lane-token' },
+          }),
+        });
+        const prompt = mockSend.mock.calls[0][0] as string;
+        expect(prompt.match(/Lane policy id:/g)).toHaveLength(1);
+        expect(prompt.match(/Two-way messaging:/g)).toHaveLength(1);
+        expect(prompt.match(/## Before you exit/g)).toHaveLength(1);
+        expect(prompt).toContain(
+          'The host attaches the Ptah MCP server as `ptah`.',
+        );
+      },
+    );
 
     // A5 (TASK_2026_979): `@cursor/sdk` loads project and user
     // `.cursor/mcp.json` and plugin MCP only for the matching
@@ -858,7 +998,11 @@ describe('CursorCliAdapter', () => {
         };
       });
 
-      const handle = await adapter.runSdk({ ...defaultOptions, permission: 'yolo', network: 'allow' });
+      const handle = await adapter.runSdk({
+        ...defaultOptions,
+        permission: 'yolo',
+        network: 'allow',
+      });
       handle.onOutput(() => {
         /* drain */
       });
@@ -880,10 +1024,16 @@ describe('CursorCliAdapter', () => {
 
       expect(code).toBe(0);
       expect(mockCreate).toHaveBeenCalledTimes(1);
-      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
-        mode: 'agent',
-        local: { cwd: '/proj', settingSources: [], sandboxOptions: { enabled: false } },
-      }));
+      expect(mockCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: 'agent',
+          local: {
+            cwd: '/proj',
+            settingSources: [],
+            sandboxOptions: { enabled: false },
+          },
+        }),
+      );
       expect(mockSend).toHaveBeenCalledTimes(2);
       expect(mockSend.mock.calls[1][0]).toContain('Follow-up');
       expect(mockSend.mock.calls[1][0]).not.toContain(
@@ -1066,7 +1216,9 @@ describe('CursorCliAdapter', () => {
         interrupt: { state: 'supported' },
         continuation: { state: 'supported' },
       });
-      expect(adapter.capabilities().limitReader.state).toBe('no-reliable-source');
+      expect(adapter.capabilities().limitReader.state).toBe(
+        'no-reliable-source',
+      );
     });
 
     it('strips ANSI escape codes', () => {
@@ -1297,7 +1449,10 @@ describe('CursorCliAdapter lane turn input (B9)', () => {
       },
       close: mockClose,
     }));
-    adapter = new CursorCliAdapter(undefined, jest.fn(async () => undefined));
+    adapter = new CursorCliAdapter(
+      undefined,
+      jest.fn(async () => undefined),
+    );
   });
 
   afterEach(() => {
@@ -1305,8 +1460,13 @@ describe('CursorCliAdapter lane turn input (B9)', () => {
   });
 
   async function firstTurn(): Promise<SdkHandle> {
-    const handle = await adapter.runSdk({ task: 'Refactor module', workingDirectory: '/proj', model: 'cursor-a' });
-    for (let tick = 0; tick < 10 && !currentRun; tick += 1) await Promise.resolve();
+    const handle = await adapter.runSdk({
+      task: 'Refactor module',
+      workingDirectory: '/proj',
+      model: 'cursor-a',
+    });
+    for (let tick = 0; tick < 10 && !currentRun; tick += 1)
+      await Promise.resolve();
     currentRun?.end();
     await handle.done;
     return handle;
@@ -1322,7 +1482,10 @@ describe('CursorCliAdapter lane turn input (B9)', () => {
       commands: { state: 'unsupported' },
       skills: { state: 'unsupported' },
     });
-    expect(manifest.usage).toEqual({ timing: 'turn-end', reason: 'Cursor reports usage once, when the turn ends.' });
+    expect(manifest.usage).toEqual({
+      timing: 'turn-end',
+      reason: 'Cursor reports usage once, when the turn ends.',
+    });
     const handle = await firstTurn();
     expect(laneTurnInputContractViolations(handle, manifest)).toEqual([]);
   });
@@ -1330,40 +1493,175 @@ describe('CursorCliAdapter lane turn input (B9)', () => {
   it('sends the applied model and inline images on the next send of the same agent', async () => {
     const handle = await firstTurn();
     mockModelsList.mockResolvedValue([{ id: 'cursor-a' }, { id: 'cursor-b' }]);
-    await expect(handle.applyTurnSettings?.({ model: 'cursor-b' }))
-      .resolves.toEqual({ model: 'cursor-b', appliesAt: 'next-turn' });
-    const next = await handle.continue?.('Follow-up', { images: [{ data: 'iVBORw0KGgo=', mediaType: 'image/png' }] });
-    for (let tick = 0; tick < 10 && mockSend.mock.calls.length < 2; tick += 1) await Promise.resolve();
+    await expect(
+      handle.applyTurnSettings?.({ model: 'cursor-b' }),
+    ).resolves.toEqual({ model: 'cursor-b', appliesAt: 'next-turn' });
+    const next = await handle.continue?.('Follow-up', {
+      images: [{ data: 'iVBORw0KGgo=', mediaType: 'image/png' }],
+    });
+    for (let tick = 0; tick < 10 && mockSend.mock.calls.length < 2; tick += 1)
+      await Promise.resolve();
     currentRun?.end();
     await next?.done;
     expect(mockCreate).toHaveBeenCalledTimes(1);
-    const [message, sendOptions] = mockSend.mock.calls[1] as [{ text: string; images: unknown[] }, unknown];
+    const [message, sendOptions] = mockSend.mock.calls[1] as [
+      { text: string; images: unknown[] },
+      unknown,
+    ];
     expect(message.text).toContain('Follow-up');
-    expect(message.images).toEqual([{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }]);
+    expect(message.images).toEqual([
+      { data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+    ]);
     expect(sendOptions).toEqual({ model: { id: 'cursor-b' } });
     expect(mockSend.mock.calls[0]).toHaveLength(1);
   });
 
   it('refuses effort, an unknown model and an unreadable model list', async () => {
     const handle = await firstTurn();
-    await expect(handle.applyTurnSettings?.({ reasoningEffort: 'high' }))
-      .rejects.toMatchObject({ field: 'reasoningEffort' });
+    await expect(
+      handle.applyTurnSettings?.({ reasoningEffort: 'high' }),
+    ).rejects.toMatchObject({ field: 'reasoningEffort' });
     mockModelsList.mockResolvedValue([{ id: 'cursor-a' }]);
-    await expect(handle.applyTurnSettings?.({ model: 'cursor-z' }))
-      .rejects.toMatchObject({ field: 'model', reason: 'Cursor has no model "cursor-z".' });
+    await expect(
+      handle.applyTurnSettings?.({ model: 'cursor-z' }),
+    ).rejects.toMatchObject({
+      field: 'model',
+      reason: 'Cursor has no model "cursor-z".',
+    });
     mockModelsList.mockRejectedValue(new Error('network'));
-    await expect(handle.applyTurnSettings?.({ model: 'cursor-a' }))
-      .rejects.toMatchObject({ field: 'model', reason: 'Cursor models could not be read; the model was not changed.' });
+    await expect(
+      handle.applyTurnSettings?.({ model: 'cursor-a' }),
+    ).rejects.toMatchObject({
+      field: 'model',
+      reason: 'Cursor models could not be read; the model was not changed.',
+    });
   });
 
   it('marks the one turn-end usage segment as the turn total', async () => {
-    const handle = await adapter.runSdk({ task: 'Refactor module', workingDirectory: '/proj' });
+    const handle = await adapter.runSdk({
+      task: 'Refactor module',
+      workingDirectory: '/proj',
+    });
     const segments: CliOutputSegment[] = [];
     handle.onSegment?.((value) => segments.push(value));
-    for (let tick = 0; tick < 10 && !currentRun; tick += 1) await Promise.resolve();
-    currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1', usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, totalTokens: 15 } });
+    for (let tick = 0; tick < 10 && !currentRun; tick += 1)
+      await Promise.resolve();
+    currentRun?.push({
+      type: 'usage',
+      agent_id: 'agent-abc',
+      run_id: 'run-1',
+      usage: {
+        inputTokens: 12,
+        outputTokens: 3,
+        cacheReadTokens: 2,
+        cacheWriteTokens: 1,
+        totalTokens: 15,
+      },
+    });
     currentRun?.end();
     await handle.done;
-    expect(segments.filter((segment) => segment.usage).map((segment) => segment.usageScope)).toEqual(['turn']);
+    expect(
+      segments
+        .filter((segment) => segment.usage)
+        .map((segment) => segment.usageScope),
+    ).toEqual(['turn']);
+  });
+
+  it('scrubs desktop secret toolInput and toolArgs including rejected calls', async () => {
+    const sentinel = 'SENTINEL-hunter2-xyz';
+    const handle = await adapter.runSdk({
+      task: 'Type secret',
+      workingDirectory: '/proj',
+    });
+    const segments: CliOutputSegment[] = [];
+    const outputChunks: string[] = [];
+    handle.onSegment?.((value) => segments.push(value));
+    handle.onOutput?.((chunk) => outputChunks.push(chunk));
+    for (let tick = 0; tick < 10 && !currentRun; tick += 1)
+      await Promise.resolve();
+
+    currentRun?.push({
+      type: 'tool_call',
+      call_id: 'c-type',
+      name: 'mcp__ptah__ptah_desktop_type_text',
+      status: 'running',
+      args: { text: sentinel },
+    });
+    currentRun?.push({
+      type: 'tool_call',
+      call_id: 'c-type',
+      name: 'mcp__ptah__ptah_desktop_type_text',
+      status: 'error',
+      result: 'Rejected',
+    });
+    currentRun?.push({
+      type: 'tool_call',
+      call_id: 'c-keys',
+      name: 'ptah_desktop_press_keys',
+      status: 'running',
+      args: { keys: ['Control', 'a', 'Enter'] },
+    });
+    currentRun?.push({
+      type: 'tool_call',
+      call_id: 'c-bash',
+      name: 'run_shell_command',
+      status: 'running',
+      args: { command: 'echo ok' },
+    });
+    currentRun?.end();
+    await handle.done;
+
+    const dump = JSON.stringify([segments, outputChunks]);
+    expect(dump).not.toContain(sentinel);
+    expect(dump).toContain('[redacted]');
+    expect(dump).toContain('echo ok');
+    const typeSeg = segments.find(
+      (s) => s.toolCallId === 'c-type' && s.type === 'tool-call',
+    );
+    expect(typeSeg?.toolInput).toEqual({ text: '[redacted]' });
+    expect(typeSeg?.toolArgs).toContain('[redacted]');
+  });
+
+  it('N9: preserves array input for ordinary non-desktop tool summaries and argument copies', async () => {
+    const handle = await adapter.runSdk({
+      task: 'Inspect array args',
+      workingDirectory: '/proj',
+    });
+    const segments: CliOutputSegment[] = [];
+    const outputChunks: string[] = [];
+    handle.onSegment?.((value) => segments.push(value));
+    handle.onOutput?.((chunk) => outputChunks.push(chunk));
+    for (let tick = 0; tick < 10 && !currentRun; tick += 1)
+      await Promise.resolve();
+
+    currentRun?.push({
+      type: 'tool_call',
+      call_id: 'c-arr',
+      name: 'custom_batch_tool',
+      status: 'running',
+      args: ['first-item', 'second-item'],
+    });
+    currentRun?.push({
+      type: 'tool_call',
+      call_id: 'c-desk-arr',
+      name: 'ptah_desktop_press_keys',
+      status: 'running',
+      args: ['SECRET42'],
+    });
+    currentRun?.end();
+    await handle.done;
+
+    const arrSeg = segments.find(
+      (s) => s.toolCallId === 'c-arr' && s.type === 'tool-call',
+    );
+    expect(arrSeg?.toolInput).toEqual(['first-item', 'second-item']);
+    expect(arrSeg?.toolArgs).toBe('0: "first-item"');
+    expect(outputChunks.join('')).toContain('0: "first-item"');
+
+    const deskSeg = segments.find(
+      (s) => s.toolCallId === 'c-desk-arr' && s.type === 'tool-call',
+    );
+    expect(deskSeg?.toolInput).toEqual({ keys: '[redacted]' });
+    expect(JSON.stringify([segments, outputChunks])).not.toContain('SECRET42');
   });
 });

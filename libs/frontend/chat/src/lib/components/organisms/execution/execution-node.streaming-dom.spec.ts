@@ -156,6 +156,9 @@ describe('ExecutionNodeComponent — incremental streaming DOM', () => {
 
     streamFrame('<!-- spoken: hidden -->\nVisible');
     expect(root().textContent?.trim()).toBe('Visible');
+
+    streamFrame('<!-- spoken: hidden -->\nVisible\n<!-- spoken: closing');
+    expect(root().textContent?.trim()).toBe('Visible');
   });
 
   it('renders HTML in the open tail as text, never as elements', () => {
@@ -233,8 +236,20 @@ describe('ExecutionNodeComponent — incremental streaming DOM', () => {
         status: 'streaming',
         content: '',
         children: [
-          { id: 't1', type: 'text', status: 'complete', content: first, children: [] },
-          { id: 't2', type: 'text', status: 'streaming', content: 'Still\n\nopen', children: [] },
+          {
+            id: 't1',
+            type: 'text',
+            status: 'complete',
+            content: first,
+            children: [],
+          },
+          {
+            id: 't2',
+            type: 'text',
+            status: 'streaming',
+            content: 'Still\n\nopen',
+            children: [],
+          },
         ],
       } as unknown as ExecutionNode;
       fixture.componentRef.setInput('node', message);
@@ -246,13 +261,20 @@ describe('ExecutionNodeComponent — incremental streaming DOM', () => {
 
     function textBranches(): HTMLElement[] {
       return Array.from(
-        (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.exec-text-branch'),
+        (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(
+          '.exec-text-branch',
+        ),
       );
     }
 
     /** The protected view state of the first child node. */
-    function firstChild(): { mermaidHost(): boolean; renderedContent(): string } {
-      const nodes = fixture.debugElement.queryAll(By.directive(ExecutionNodeComponent));
+    function firstChild(): {
+      mermaidHost(): boolean;
+      renderedContent(): string;
+    } {
+      const nodes = fixture.debugElement.queryAll(
+        By.directive(ExecutionNodeComponent),
+      );
       return nodes[0].componentInstance as unknown as {
         mermaidHost(): boolean;
         renderedContent(): string;

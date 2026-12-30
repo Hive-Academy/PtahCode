@@ -1256,6 +1256,35 @@ describe('GitStatusService keeps last good data when status is unavailable (TASK
       expect(service.isStale()).toBe(false);
     });
 
+    it('keeps a newer timeout of an inactive root when an older RPC fails with another reason (#1617)', async () => {
+      await loadGood();
+      service.startListening();
+      await flush();
+      let finishOlder: (value: unknown) => void = () => undefined;
+      mockRpcCall.mockImplementationOnce(
+        () => new Promise((resolve) => (finishOlder = resolve)),
+      );
+      const older = service.refresh();
+
+      mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+      service.switchWorkspace('/ws/b');
+      await flush();
+      // The newer observation of A is an unavailable watcher push.
+      push(unavailable('timeout'), '/ws/a');
+
+      // The older RPC answers with a different structured failure.
+      finishOlder(rpcOk(unavailable('output-too-large')));
+      await older;
+
+      // Neither A's cached reason nor its timeout backoff may be replaced
+      // by the older read: switching back inside the backoff neither
+      // re-reads nor shows the older reason.
+      mockRpcCall.mockClear();
+      service.switchWorkspace('/ws/a');
+      expect(mockRpcCall).not.toHaveBeenCalled();
+      expect(service.statusUnavailable()).toBe('timeout');
+    });
+
     it.each(['watcher push', 'newer read'] as const)(
       'keeps the backoff of a newer timeout (%s) when an older read fails differently (#1602)',
       async (newer) => {

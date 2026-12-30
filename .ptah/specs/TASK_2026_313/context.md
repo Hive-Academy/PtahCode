@@ -103,3 +103,9 @@ Backlog audit after the October refactors: partly delivered, still open.
 
 - Still open: Add e2e coverage that asserts the remaining Marketplace harness disclosure is visible and functional.
 - Evidence on main: 76c137ee3 deleted libs/frontend/dashboard/src/lib/components/harness-card/harness-card.component.ts, removing the uncapped Dashboard list. main:libs/frontend/marketplace/src/lib/harness/harness-health-badge.component.ts:59 remains; the only e2e harness-health reference found is a comment at apps/ptah-electron-e2e/src/specs/marketplace/marketplace.spec.ts:64.
+
+## Cancelled (2026-12-29)
+
+Rated low value; it has no issue of its own (only a checklist line in epic issue #2179). Unit coverage already checks badge behavior, and no Electron rendering failure was reported for the marketplace view.
+
+Issue and task sync (goal G7). It can be opened again when there is new evidence.

@@ -171,7 +171,10 @@ export interface BootRefs extends ThothRuntimeRefs {
    * {@link agentProcessManager}; captured eagerly for the same reason as
    * {@link cliRegistry}.
    */
-  sessionSpawner: { dispose: () => void } | null;
+  sessionSpawner: {
+    dispose: () => void;
+    flushPendingNotices?: () => Promise<void>;
+  } | null;
   /**
    * Main-chat SDK sessions (`SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER`).
    * `disposeAllSessionsForShutdown()` ends every live session and waits for

@@ -12,7 +12,11 @@ import {
   signal,
   type OnInit,
 } from '@angular/core';
-import { AppStateManager, CliSetupService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  CliSetupService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   CliInstallStateStore,
   CliSetupActionComponent,
@@ -159,30 +163,55 @@ let nextStripId = 0;
         [attr.aria-labelledby]="headingId"
       >
         <h3 [id]="headingId" class="lanes-strip-header">
-          <lucide-angular [img]="PackageIcon" class="lanes-strip-icon" aria-hidden="true" />
+          <lucide-angular
+            [img]="PackageIcon"
+            class="lanes-strip-icon"
+            aria-hidden="true"
+          />
           Add more CLI agents
-          <span class="lanes-strip-count" data-testid="lanes-strip-count">{{ rows().length }}</span>
+          <span class="lanes-strip-count" data-testid="lanes-strip-count">{{
+            rows().length
+          }}</span>
           <ptah-lanes-redetect-button testId="lanes-strip-redetect" />
         </h3>
         <ul class="lanes-strip-grid">
           @for (row of rows(); track row.id) {
             <li
-              class="lanes-strip-card" data-glass-surface="tile"
+              class="lanes-strip-card"
+              data-glass-surface="tile"
               [attr.data-testid]="'cli-provider-card-' + row.id"
             >
               <div class="lanes-strip-identity">
-                <ptah-provider-mark [providerId]="installer(row.cli) ?? row.cli" size="sm" />
-                <span class="lanes-strip-name" [title]="row.name">{{ row.name }}</span>
+                <ptah-provider-mark
+                  [providerId]="installer(row.cli) ?? row.cli"
+                  size="sm"
+                />
+                <span class="lanes-strip-name" [title]="row.name">{{
+                  row.name
+                }}</span>
               </div>
               <span class="lanes-strip-state">
-                <lucide-angular [img]="DashedIcon" class="lanes-strip-icon" aria-hidden="true" />
-                {{ row.cli === 'codex' ? 'Also runs Codex (API)' : 'Not installed' }}
+                <lucide-angular
+                  [img]="DashedIcon"
+                  class="lanes-strip-icon"
+                  aria-hidden="true"
+                />
+                {{
+                  row.cli === 'codex'
+                    ? 'Also runs Codex (API)'
+                    : 'Not installed'
+                }}
               </span>
-              <div class="flex flex-wrap items-start gap-[var(--ptah-gap-inline)]">
+              <div
+                class="flex flex-wrap items-start gap-[var(--ptah-gap-inline)]"
+              >
                 @if (installer(row.cli); as id) {
                   @if (installStore.isRefused(id)) {
-                    <p class="text-sm" role="status">Ptah cannot install {{ entry(id).displayName }} on this system. To install it yourself, choose Guide.</p>
-                  } @else {
+                    <p class="text-sm" role="status">
+                      Ptah cannot install {{ entry(id).displayName }} on this
+                      system. To install it yourself, choose Guide.
+                    </p>
+                  } @else if (vscode.isAvailableRemotely('agent:installCli')) {
                     <ptah-cli-setup-action
                       [providerId]="id"
                       phase="missing"
@@ -196,7 +225,16 @@ let nextStripId = 0;
                   }
                 }
                 @if (row.cli === 'claude') {
-                  <button ptahButton type="button" size="sm" [attr.data-focus-key]="claudeFocusKey" (click)="checkClaude()">Check Claude account</button>
+                  <button
+                    class="compact:!min-h-11 compact:!min-w-11"
+                    ptahButton
+                    type="button"
+                    size="sm"
+                    [attr.data-focus-key]="claudeFocusKey"
+                    (click)="checkClaude()"
+                  >
+                    Check Claude account
+                  </button>
                 }
                 <ptah-native-popover
                   [restoreFocus]="false"
@@ -208,6 +246,7 @@ let nextStripId = 0;
                   (closed)="close(row.id)"
                 >
                   <button
+                    class="compact:!min-h-11 compact:!min-w-11"
                     trigger
                     type="button"
                     ptahButton
@@ -219,23 +258,71 @@ let nextStripId = 0;
                     [attr.aria-expanded]="openId() === row.id"
                     (click)="toggle(row.id)"
                   >
-                    <lucide-angular [img]="InstallIcon" class="lanes-strip-icon" aria-hidden="true" />
+                    <lucide-angular
+                      [img]="InstallIcon"
+                      class="lanes-strip-icon"
+                      aria-hidden="true"
+                    />
                     Guide
                   </button>
                   @if (openId() === row.id) {
                     <div content>
                       @if (installer(row.cli); as id) {
                         <div class="grid gap-[var(--ptah-space-2)]">
-                          <div class="flex items-center justify-between gap-[var(--ptah-space-2)]">
-                            <span class="min-w-0 truncate text-sm font-semibold" [title]="row.name">{{ row.name }}</span>
-                            <button ptahButton type="button" size="sm" (click)="close(row.id)" [attr.aria-label]="'Close guide for ' + row.name">Close</button>
+                          <div
+                            class="flex items-center justify-between gap-[var(--ptah-space-2)]"
+                          >
+                            <span
+                              class="min-w-0 truncate text-sm font-semibold"
+                              [title]="row.name"
+                              >{{ row.name }}</span
+                            >
+                            <button
+                              class="compact:!min-h-11 compact:!min-w-11"
+                              ptahButton
+                              type="button"
+                              size="sm"
+                              (click)="close(row.id)"
+                              [attr.aria-label]="'Close guide for ' + row.name"
+                            >
+                              Close
+                            </button>
                           </div>
-                          <ptah-cli-setup-guide [providerId]="id" mode="manual" phase="missing" [besideAction]="!installStore.isRefused(id)" />
-                          <button ptahButton type="button" size="sm" class="justify-self-start" [disabled]="busy()" (click)="redetect.emit(row.id)">Check again</button>
+                          @if (vscode.isAvailableRemotely('agent:installCli')) {
+                            <ptah-cli-setup-guide
+                              [providerId]="id"
+                              mode="manual"
+                              phase="missing"
+                              [besideAction]="!installStore.isRefused(id)"
+                            />
+                          } @else {
+                            <p>{{ guides()[row.cli]?.note }}</p>
+                            <a
+                              [href]="entry(id).docsUrl"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              >Install guide</a
+                            >
+                          }
+                          <button
+                            ptahButton
+                            type="button"
+                            size="sm"
+                            class="compact:!min-h-11 compact:!min-w-11 justify-self-start"
+                            [disabled]="busy()"
+                            (click)="redetect.emit(row.id)"
+                          >
+                            Check again
+                          </button>
                         </div>
                       } @else {
                         @if (row.cli === 'opencode') {
-                          <a href="https://opencode.ai/docs/" target="_blank" rel="noopener noreferrer">OpenCode install guide</a>
+                          <a
+                            href="https://opencode.ai/docs/"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            >OpenCode install guide</a
+                          >
                         }
                         <ptah-cli-provider-card-popovers
                           [row]="row"
@@ -250,14 +337,22 @@ let nextStripId = 0;
                   }
                 </ptah-native-popover>
               </div>
-              <ptah-disclosure class="[&_button[aria-controls]]:min-h-6" label="Details" size="sm" [attr.data-strip-details]="row.id">
+              <ptah-disclosure
+                class="[&_button[aria-controls]]:min-h-6"
+                label="Details"
+                size="sm"
+                [attr.data-strip-details]="row.id"
+              >
                 <dl class="lanes-strip-details">
                   <dt>Provider</dt>
                   <dd>{{ row.provider ?? 'CLI default' }}</dd>
                   <dt>Native behavior</dt>
                   <dd>{{ row.permission.detail }}</dd>
                 </dl>
-                <ptah-cli-capability-detail class="lanes-strip-capabilities" [manifest]="row.manifest" />
+                <ptah-cli-capability-detail
+                  class="lanes-strip-capabilities"
+                  [manifest]="row.manifest"
+                />
               </ptah-disclosure>
             </li>
           }
@@ -268,6 +363,7 @@ let nextStripId = 0;
 })
 export class LanesAddMoreStripComponent implements OnInit {
   protected readonly headingId = 'lanes-strip-title-' + nextStripId++;
+  protected readonly vscode = inject(VSCodeService);
   protected readonly installer = laneInstaller;
   protected readonly installStore = inject(CliInstallStateStore);
   protected readonly entry = cliSetupEntry;
@@ -293,16 +389,17 @@ export class LanesAddMoreStripComponent implements OnInit {
 
   /** System CLIs with `status.kind === 'not-installed'`, in detection order (`CliMatrixRows.uninstalled`). */
   readonly rows = input.required<readonly SystemCliMatrixRow[]>();
-  readonly guides = input.required<
-    Readonly<
-      Partial<
-        Record<
-          CliType,
-          { readonly command: string | null; readonly note: string }
+  readonly guides =
+    input.required<
+      Readonly<
+        Partial<
+          Record<
+            CliType,
+            { readonly command: string | null; readonly note: string }
+          >
         >
       >
-    >
-  >();
+    >();
   readonly busy = input(false);
   /** Row id, from the install popover's Re-detect (U-6). */
   readonly redetect = output<string>();
@@ -324,7 +421,8 @@ export class LanesAddMoreStripComponent implements OnInit {
         const id = laneInstaller(row.cli);
         if (!id) continue;
         const run = this.injector.get(CliSetupService).installState(id)();
-        if (run?.status === 'succeeded') untracked(() => this.autoRecheck(id, row.id));
+        if (run?.status === 'succeeded')
+          untracked(() => this.autoRecheck(id, row.id));
       }
     });
   }
@@ -423,10 +521,11 @@ export class LanesAddMoreStripComponent implements OnInit {
     afterNextRender(
       () =>
         this.element.nativeElement
-          .querySelector<HTMLElement>(`[data-testid="lanes-strip-install-${rowId}"]`)
+          .querySelector<HTMLElement>(
+            `[data-testid="lanes-strip-install-${rowId}"]`,
+          )
           ?.focus(),
       { injector: this.injector },
     );
   }
-
 }

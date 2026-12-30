@@ -50,7 +50,14 @@ describe('LocalSttPanelComponent', () => {
           provide: ProvidersSettingsStateService,
           useValue: { commit: signal({ status: 'idle' }) },
         },
-        { provide: VSCodeService, useValue: { isElectron: true, config: signal({}) } },
+        {
+          provide: VSCodeService,
+          useValue: {
+            isAvailableRemotely: () => true,
+            isElectron: true,
+            config: signal({}),
+          },
+        },
         SettingsSaveFeedbackService,
       ],
     });
@@ -74,15 +81,19 @@ describe('LocalSttPanelComponent', () => {
     return el;
   }
   function richSelect(testId: string): PtahRichSelectComponent<string> {
-    return fixture.debugElement.query(By.css(`[data-testid="${testId}"]`)).componentInstance;
+    return fixture.debugElement.query(By.css(`[data-testid="${testId}"]`))
+      .componentInstance;
   }
   function choose(testId: string, value: string): void {
     const host = byTestId(testId);
     host.querySelector<HTMLButtonElement>('button[role="combobox"]')?.click();
     fixture.detectChanges();
-    const label = richSelect(testId).options().find(option => option.value === value)?.label;
-    const option = Array.from(overlay().querySelectorAll<HTMLElement>('[role="option"]'))
-      .find(button => button.textContent?.includes(label ?? '\0'));
+    const label = richSelect(testId)
+      .options()
+      .find((option) => option.value === value)?.label;
+    const option = Array.from(
+      overlay().querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((button) => button.textContent?.includes(label ?? '\0'));
     if (!option) throw new Error(`Missing option ${value}`);
     option.click();
   }
@@ -100,34 +111,48 @@ describe('LocalSttPanelComponent', () => {
     mount(localConfig({ whisperModel: 'small.en' }));
     expect(richSelect('local-stt-model-select').value()).toBe('small.en');
     expect(byTestId('local-stt-panel-table').tagName).toBe('PTAH-FORM-SECTION');
-    expect(byTestId('local-stt-source-curated').closest('ptah-setting-row')).not.toBeNull();
+    expect(
+      byTestId('local-stt-source-curated').closest('ptah-setting-row'),
+    ).not.toBeNull();
   });
   it('keeps short model help below a full-row custom field with Save at the end', () => {
     rpc.call.mockResolvedValue(rpcSuccess({ ok: true }));
     mount(localConfig());
     const curated = byTestId('local-stt-model-select').closest('ptah-field');
     expect(curated?.querySelector('.ptah-field__info')).toBeNull();
-    expect(curated?.querySelector('.ptah-field__message')?.textContent?.trim()).toBe('Downloads on first use.');
+    expect(
+      curated?.querySelector('.ptah-field__message')?.textContent?.trim(),
+    ).toBe('Downloads on first use.');
     byTestId<HTMLButtonElement>('local-stt-source-hf').click();
     fixture.detectChanges();
     const custom = byTestId('local-stt-custom-input').closest('ptah-field');
     expect(custom?.querySelector('.ptah-field__info')).toBeNull();
-    expect(custom?.querySelector('.ptah-field__message')?.textContent?.trim()).toBe('Use owner/name or an absolute folder path.');
+    expect(
+      custom?.querySelector('.ptah-field__message')?.textContent?.trim(),
+    ).toBe('Use owner/name or an absolute folder path.');
     expect(custom?.closest('.col-span-full')).not.toBeNull();
     // Field and Save share one row: the field takes the free width, Save sits at the end.
     expect(custom?.parentElement?.classList.contains('flex-col')).toBe(false);
     expect(custom?.classList.contains('flex-1')).toBe(true);
-    expect(custom?.nextElementSibling?.querySelector('[data-testid="local-stt-custom-save"]')).not.toBeNull();
+    expect(
+      custom?.nextElementSibling?.querySelector(
+        '[data-testid="local-stt-custom-save"]',
+      ),
+    ).not.toBeNull();
   });
   it('places download progress text in one polite status region', () => {
     rpc.call.mockResolvedValue(rpcSuccess({ ok: true }));
     const component = mount(localConfig());
     component.isDownloading.set(true);
     fixture.detectChanges();
-    const statuses = byTestId('local-stt-download-status').querySelectorAll<HTMLElement>('[role="status"]');
-    expect(Array.from(statuses, (status) => status.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
-      'Downloading speech model Starting…',
-    ]);
+    const statuses = byTestId(
+      'local-stt-download-status',
+    ).querySelectorAll<HTMLElement>('[role="status"]');
+    expect(
+      Array.from(statuses, (status) =>
+        status.textContent?.replace(/\s+/g, ' ').trim(),
+      ),
+    ).toEqual(['Downloading speech model Starting…']);
   });
   it('persists a curated model change and toasts it with Undo, with no Saved chip (V14/V20)', async () => {
     rpc.call.mockResolvedValue(rpcSuccess({ ok: true }));
@@ -175,7 +200,9 @@ describe('LocalSttPanelComponent', () => {
       message: 'Could not save the voice configuration.',
       canUndo: false,
     });
-    expect(element.querySelector('[data-testid="local-stt-panel-error"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="local-stt-panel-error"]'),
+    ).toBeNull();
     expect(element.textContent).not.toContain('disk full');
     expect(element.querySelector('[data-testid="local-stt-saved"]')).toBeNull();
   });
@@ -190,13 +217,13 @@ describe('LocalSttPanelComponent', () => {
       message: 'Could not save the voice configuration.',
       canUndo: false,
     });
-    expect(element.querySelector('[data-testid="local-stt-panel-error"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="local-stt-panel-error"]'),
+    ).toBeNull();
     expect(element.textContent).not.toContain('secret host detail');
   });
   it('never surfaces a { ok:false } host error in the save alert (F1)', async () => {
-    rpc.call.mockResolvedValue(
-      rpcSuccess({ ok: false, error: 'host detail' }),
-    );
+    rpc.call.mockResolvedValue(rpcSuccess({ ok: false, error: 'host detail' }));
     const component = mount(localConfig());
     choose('local-stt-model-select', 'medium');
     await settle();
@@ -206,7 +233,9 @@ describe('LocalSttPanelComponent', () => {
       message: 'Could not save the voice configuration.',
       canUndo: false,
     });
-    expect(element.querySelector('[data-testid="local-stt-panel-error"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="local-stt-panel-error"]'),
+    ).toBeNull();
     expect(element.textContent).not.toContain('host detail');
   });
   it('shows the custom input for the HF source and validates repo id shape (V13/V15)', async () => {
@@ -220,7 +249,9 @@ describe('LocalSttPanelComponent', () => {
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(component.customModelValid()).toBe(false);
-    expect(isDisabledControl(byTestId<HTMLButtonElement>('local-stt-custom-save'))).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-stt-custom-save')),
+    ).toBe(true);
     input.value = 'openai/whisper-base';
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
@@ -228,7 +259,11 @@ describe('LocalSttPanelComponent', () => {
     byTestId<HTMLButtonElement>('local-stt-custom-save').click();
     await settle();
     expect(calls('voice:setConfig')).toEqual([
-      { whisperModel: 'base.en', modelSource: 'hf', customModel: 'openai/whisper-base' },
+      {
+        whisperModel: 'base.en',
+        modelSource: 'hf',
+        customModel: 'openai/whisper-base',
+      },
     ]);
     expect(feedback.toast()).toEqual({
       tone: 'status',
@@ -257,7 +292,9 @@ describe('LocalSttPanelComponent', () => {
       message: 'Could not save the voice configuration.',
       canUndo: false,
     });
-    expect(element.querySelector('[data-testid="local-stt-panel-error"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="local-stt-panel-error"]'),
+    ).toBeNull();
     expect(element.textContent).not.toContain('disk full');
   });
   it('returns to Curated immediately and Undo restores the previous source (V13, S-sel)', async () => {
@@ -344,7 +381,9 @@ describe('LocalSttPanelComponent', () => {
       mount(localConfig({ whisperModel: 'small.en' }));
       byTestId<HTMLButtonElement>('local-stt-download-btn').click();
       await settle();
-      expect(element.querySelector('[data-testid="local-stt-panel-error"]')).toBeNull();
+      expect(
+        element.querySelector('[data-testid="local-stt-panel-error"]'),
+      ).toBeNull();
       expect(feedback.toast()).toEqual({
         tone: 'alert',
         message: 'Could not download the voice model.',
@@ -366,13 +405,56 @@ describe('LocalSttPanelComponent', () => {
     choose('local-stt-model-select', 'medium');
     fixture.detectChanges();
     expect(select.disabled()).toBe(true);
-    expect(isDisabledControl(byTestId<HTMLButtonElement>('local-stt-source-hf'))).toBe(true);
-    expect(isDisabledControl(byTestId<HTMLButtonElement>('local-stt-download-btn'))).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-stt-source-hf')),
+    ).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-stt-download-btn')),
+    ).toBe(true);
     resolveWrite(rpcSuccess({ ok: true }));
     await settle();
     expect(select.disabled()).toBe(false);
     expect(calls('voice:setConfig')).toEqual([
       { whisperModel: 'medium', modelSource: 'curated' },
     ]);
+  });
+
+  it('disables the model choice on a paired phone and keeps Download', async () => {
+    const blocked = new Set<string>(['voice:setConfig']);
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: {
+        isAvailableRemotely: (method: string) => !blocked.has(method),
+        isElectron: true,
+        config: signal({}),
+      },
+    });
+    rpc.call.mockClear();
+    const component = mount(localConfig());
+    await settle();
+    expect(byTestId('local-stt-desktop-only').textContent).toContain(
+      'desktop app',
+    );
+    for (const id of ['curated', 'hf']) {
+      expect(
+        byTestId<HTMLButtonElement>(`local-stt-source-${id}`).disabled,
+      ).toBe(true);
+    }
+    expect(richSelect('local-stt-model-select').disabled()).toBe(true);
+    expect(
+      isDisabledControl(byTestId<HTMLButtonElement>('local-stt-download-btn')),
+    ).toBe(false);
+    component.onSourceChange('hf');
+    expect(component.source()).toBe('curated');
+    expect(calls('voice:setConfig')).toEqual([]);
+  });
+  it('shows no desktop-only notice on the desktop', () => {
+    mount(localConfig());
+    expect(
+      element.querySelector('[data-testid="local-stt-desktop-only"]'),
+    ).toBeNull();
+    expect(byTestId<HTMLButtonElement>('local-stt-source-hf').disabled).toBe(
+      false,
+    );
+    expect(richSelect('local-stt-model-select').disabled()).toBe(false);
   });
 });

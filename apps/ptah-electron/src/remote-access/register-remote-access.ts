@@ -8,6 +8,7 @@ import {
   type RemoteAccessService,
 } from '@ptah-extension/remote-access';
 import type { IpcBridge } from '../ipc/ipc-bridge';
+import { installE2eRemotePushHook } from './e2e-remote-push-hook';
 import { ElectronRemoteGateway } from './electron-remote-gateway';
 import { electronRemotePlatform } from './electron-remote-platform';
 
@@ -43,4 +44,5 @@ export function wireRemoteAccess(
   container.registerInstance(REMOTE_BRIDGE, bridge);
   const service = container.resolve<RemoteAccessService>(REMOTE_ACCESS_SERVICE);
   bridge.setRemotePushSink(service.hub);
+  installE2eRemotePushHook(bridge, app.isPackaged, process.env);
 }

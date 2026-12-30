@@ -910,6 +910,20 @@ export interface SessionMetadata extends SessionEvidence {
    * per-turn `cards` override is never stored.
    */
   readonly questionCards?: 'page';
+
+  /**
+   * Durable bot identifier for bot-owned sessions. Written only for bot
+   * sessions (absent on ordinary chats) and preserved across saves/touches so
+   * resume cannot drop bot identity. Read through {@link sessionBotId}.
+   */
+  readonly botId?: string;
+
+  /**
+   * Positive session provenance recorded at creation (`'ordinary'` for user
+   * chats, `'bot'` for bot conversations). Legacy records omit this field, so
+   * absence of `botId` alone never proves ordinary ownership.
+   */
+  readonly sessionKind?: 'ordinary' | 'bot';
 }
 
 /**
@@ -921,6 +935,18 @@ export function sessionQuestionCards(
   metadata: Pick<SessionMetadata, 'questionCards'> | null | undefined,
 ): 'page' | undefined {
   return metadata?.questionCards === 'page' ? 'page' : undefined;
+}
+
+/**
+ * The durable bot identifier stored on a session record, or `undefined` when
+ * absent or malformed/blank.
+ */
+export function sessionBotId(
+  metadata: Pick<SessionMetadata, 'botId'> | null | undefined,
+): string | undefined {
+  if (typeof metadata?.botId !== 'string') return undefined;
+  const trimmed = metadata.botId.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 export type SessionPluginConfigAncestorRootsRead =
@@ -1064,6 +1090,8 @@ export const SESSION_METADATA_MIGRATION: StateStorageArraySplitPlan = {
     { sourcePath: ['totalCost'] },
     { sourcePath: ['totalTokens'] },
     { sourcePath: ['isChildSession'] },
+    { sourcePath: ['botId'] },
+    { sourcePath: ['sessionKind'] },
   ],
   nestedExtractions: [
     {
@@ -2627,8 +2655,37 @@ export class SessionMetadataStore {
         { sessionId: metadata.sessionId },
       );
     }
+    const existingBotId = sessionBotId(existing);
+    const metadataBotId = sessionBotId(metadata);
+    if (existingBotId && metadataBotId && existingBotId !== metadataBotId) {
+      throw new SdkError('Cannot change botId on an existing session');
+    }
+    const existingKind =
+      existing?.sessionKind === 'bot' || existingBotId !== undefined
+        ? ('bot' as const)
+        : existing?.sessionKind === 'ordinary'
+          ? ('ordinary' as const)
+          : undefined;
+    if (existingKind === 'ordinary' && metadataBotId) {
+      throw new SdkError('Cannot change botId on an existing session');
+    }
+    const resolvedBotId = existingBotId ?? metadataBotId;
+    const resolvedSessionKind =
+      resolvedBotId !== undefined ||
+      existingKind === 'bot' ||
+      metadata.sessionKind === 'bot'
+        ? ('bot' as const)
+        : (existingKind ??
+          (metadata.sessionKind === 'ordinary'
+            ? ('ordinary' as const)
+            : undefined));
+    const {
+      botId: _ignoredBotId,
+      sessionKind: _ignoredSessionKind,
+      ...metadataWithoutBotId
+    } = metadata;
     const merged: SessionMetadata = {
-      ...metadata,
+      ...metadataWithoutBotId,
       ...(existing?.codexExecution
         ? {
             codexExecution: existing.codexExecution,
@@ -2704,6 +2761,8 @@ export class SessionMetadataStore {
       ...(metadata.questionCards === undefined && sessionQuestionCards(existing)
         ? { questionCards: sessionQuestionCards(existing) }
         : {}),
+      ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+      ...(resolvedSessionKind ? { sessionKind: resolvedSessionKind } : {}),
       ...(existing?.cliSessions && !metadata.cliSessions
         ? { cliSessions: existing.cliSessions }
         : {}),
@@ -3756,6 +3815,7 @@ export class SessionMetadataStore {
     phase?: PhaseDispatchV1,
     childLimit?: SessionChildLimit,
     questionCards?: ChatQuestionCards,
+    botId?: string,
   ): Promise<SessionMetadata> {
     // Same invariant SessionRegistry.bindRealSessionId enforces on the same
     // value three lines away in SdkAgentAdapter. A record keyed by '' is not a
@@ -3769,11 +3829,28 @@ export class SessionMetadataStore {
     }
     // The read and the write run in one queued step, so a concurrent
     // `setChildLimit` cannot land between them and be overwritten.
+    const normalizedBotId = sessionBotId({ botId });
     let result: SessionMetadata | undefined;
     let emitted: { kind: SessionMetadataChangeKind } | undefined;
     await this.enqueueWrite(async () => {
       const existing = await this.get(sessionId);
       if (existing) {
+        const existingBotId = sessionBotId(existing);
+        if (
+          existingBotId &&
+          normalizedBotId &&
+          existingBotId !== normalizedBotId
+        ) {
+          throw new SdkError('Cannot change botId on an existing session');
+        }
+        if (existing.sessionKind === 'ordinary' && normalizedBotId) {
+          throw new SdkError('Cannot change botId on an existing session');
+        }
+        const effectiveBotId = existingBotId ?? normalizedBotId;
+        const effectiveSessionKind =
+          effectiveBotId !== undefined || existing.sessionKind === 'bot'
+            ? ('bot' as const)
+            : existing.sessionKind;
         this.logger.info(
           `[SessionMetadataStore] Metadata already exists for ${sessionId}, preserving name "${existing.name}"`,
         );
@@ -3786,6 +3863,10 @@ export class SessionMetadataStore {
             : {}),
           ...(questionCards === 'page'
             ? { questionCards: 'page' as const }
+            : {}),
+          ...(effectiveBotId ? { botId: effectiveBotId } : {}),
+          ...(effectiveSessionKind
+            ? { sessionKind: effectiveSessionKind }
             : {}),
           ...(phase ? { phase } : {}),
           phaseState:
@@ -3833,6 +3914,9 @@ export class SessionMetadataStore {
         // Written with the record itself, so a crash cannot leave a page
         // session without its mode.
         ...(questionCards === 'page' ? { questionCards: 'page' as const } : {}),
+        ...(normalizedBotId
+          ? { botId: normalizedBotId, sessionKind: 'bot' as const }
+          : { sessionKind: 'ordinary' as const }),
       };
       await this._saveInternal(metadata);
       this.logger.info(

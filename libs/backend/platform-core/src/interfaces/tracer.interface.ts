@@ -1,10 +1,10 @@
 /**
  * ITracer — platform port for performance tracing / spans.
  *
- * Domain libs (memory-curator, etc.) depend on this interface only and never
- * import `@sentry/*` directly. Adapters live in the platform/host layer:
- *   - `SentryTracerAdapter` (vscode-core) delegates to `SentryService`.
- *   - `NoopTracer` (vscode-core) is a dependency-free passthrough.
+ * Domain libs (memory-curator, etc.) depend on this interface only. The
+ * adapter lives in the platform/host layer:
+ *   - `NoopTracer` (vscode-core) is a dependency-free passthrough: it runs the
+ *     span body and records nothing.
  */
 export interface ITracer {
   startSpan<T>(
