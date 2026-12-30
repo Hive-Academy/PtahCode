@@ -1242,59 +1242,132 @@ describe('ProvidersConnectionSetupService', () => {
       expect(methods()).toEqual(['provider:listCustomEntries']);
     });
 
-    it('retries only its own partially created draft as an edit', async () => {
-      handlers.set(
-        'provider:addCustomEntry',
-        async () =>
-          new RpcResult(
-            false,
-            undefined,
-            'Key not saved',
-            'PERSISTENCE_UNAVAILABLE',
-          ),
-      );
-      handlers.set('provider:updateCustomEntry', async () =>
-        success({ entry: {} }),
-      );
-      const customDraft = draft({
-        providerId: 'my-endpoint',
+    describe('custom creation ownership', () => {
+      const providerId = 'my-endpoint';
+      const baseUrl = 'https://custom.example.test';
+      const token = Symbol();
+      const custom = {
+        ...draft(),
+        verified: { probeId: 'p1' },
+        providerId,
         authMode: 'custom',
         customIntent: 'create',
+        customDraftToken: token,
         customName: 'My endpoint',
         customProtocol: 'openai',
-        baseUrl: 'https://custom.example.test',
+        baseUrl,
+        credential: { kind: 'apiKey', value: 'invented-key' },
+      } satisfies ProvidersConnectionDraft;
+      async function verifyAndSave(current: typeof custom) {
+        await service.verifyDraft({
+          probeId: current.verified.probeId,
+          providerId,
+          authMode: 'custom',
+          baseUrl: current.baseUrl,
+          credential: current.credential,
+        });
+        await service.connectProvider(current, context, hooks);
+      }
+
+      beforeEach(() => {
+        handlers.set(
+          'provider:addCustomEntry',
+          async () =>
+            new RpcResult(
+              false,
+              undefined,
+              'Key not saved',
+              'PERSISTENCE_UNAVAILABLE',
+            ),
+        );
+        handlers.set('provider:updateCustomEntry', async () =>
+          success({ entry: {} }),
+        );
       });
-      await service.verifyDraft({
-        probeId: 'p1',
-        providerId: 'my-endpoint',
-        authMode: 'custom',
-      });
-      await service.connectProvider(customDraft, context, hooks);
-      connections.set({
-        status: 'ready',
-        error: null,
-        data: [
-          { ...openrouter, id: 'my-endpoint', custom: true, configured: false },
-        ],
-      });
-      call.mockClear();
-      await service.connectProvider(customDraft, context, hooks);
-      expect(methods()).toContain('provider:updateCustomEntry');
-      expect(methods()).not.toContain('provider:addCustomEntry');
-      expect(commits.commit().status).toBe('saved');
-      await service.verifyDraft({
-        probeId: 'another-wizard',
-        providerId: 'my-endpoint',
-        authMode: 'custom',
-      });
-      call.mockClear();
-      await service.connectProvider(
-        { ...customDraft, verified: { probeId: 'another-wizard' } },
-        context,
-        hooks,
+
+      it.each([
+        ['key', 'invented-replacement', baseUrl],
+        ['address', 'invented-key', 'https://corrected.example.test'],
+      ])(
+        'updates the same entry after correcting the %s and verifying again',
+        async (_, value, address) => {
+          await verifyAndSave(custom);
+          connections.set({
+            status: 'ready',
+            error: null,
+            data: [
+              {
+                ...openrouter,
+                id: providerId,
+                custom: true,
+                configured: false,
+              },
+            ],
+          });
+          await verifyAndSave({
+            ...custom,
+            verified: { probeId: 'p2' },
+            credential: { kind: 'apiKey', value },
+            baseUrl: address,
+          });
+          expect(
+            methods().filter((method) => method === 'provider:addCustomEntry'),
+          ).toHaveLength(1);
+          expect(
+            call.mock.calls.filter(
+              ([method]) => method === 'provider:updateCustomEntry',
+            ),
+          ).toEqual([
+            [
+              'provider:updateCustomEntry',
+              expect.objectContaining({
+                id: providerId,
+                apiKey: value,
+                changes: expect.objectContaining({ baseUrl: address }),
+              }),
+              undefined,
+            ],
+          ]);
+          expect(commits.commit().status).toBe('saved');
+        },
       );
-      expect(methods()).toContain('provider:addCustomEntry');
-      expect(methods()).not.toContain('provider:updateCustomEntry');
+
+      it('does not transfer ownership to another draft even using the same probe', async () => {
+        await verifyAndSave(custom);
+        handlers.set(
+          'provider:addCustomEntry',
+          async () => new RpcResult(false, undefined, 'Duplicate'),
+        );
+        call.mockClear();
+        await service.connectProvider(
+          { ...custom, customDraftToken: Symbol() },
+          context,
+          hooks,
+        );
+        expect(methods()).toContain('provider:addCustomEntry');
+        expect(methods()).not.toContain('provider:updateCustomEntry');
+      });
+
+      it('only exposes a successful create in its original workspace scope', async () => {
+        handlers.set('provider:addCustomEntry', async () =>
+          success({ entry: { id: providerId } }),
+        );
+        await verifyAndSave(custom);
+        expect(service.createdCustomId(token)).toBe(providerId);
+        TestBed.inject(WorkspaceScopeService).switchTo('/other');
+        expect(service.createdCustomId(token)).toBeNull();
+      });
+
+      it('does not adopt an entry after a collision on the same draft', async () => {
+        handlers.set(
+          'provider:addCustomEntry',
+          async () => new RpcResult(false, undefined, 'Duplicate'),
+        );
+        await verifyAndSave(custom);
+        expect(service.createdCustomId(token)).toBeNull();
+        await service.connectProvider(custom, context, hooks);
+        expect(methods()).not.toContain('provider:updateCustomEntry');
+      });
     });
 
     it.each([

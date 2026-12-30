@@ -54,6 +54,7 @@ import {
 } from 'lucide-angular';
 import {
   CliSetupService,
+  ProvidersConnectionSetupService,
   VSCodeService,
   LoggingService,
   injectWallClock,
@@ -168,6 +169,8 @@ export interface ProviderWizardCommit {
   readonly customName: string | null;
   /** Explicit wizard intent; older credential editors may omit it. */
   readonly customIntent?: 'create' | 'edit';
+  /** Renderer-only identity of a new custom draft, stable across verification attempts. */
+  readonly customDraftToken?: symbol;
   /** Set only for a custom endpoint draft. */
   readonly customProtocol: 'openai' | 'anthropic' | null;
   /** TRANSIENT draft credential; `null` when no new key was entered. */
@@ -2197,7 +2200,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   private readonly _search = signal('');
   private readonly _customName = signal('');
   private readonly _customId = signal('');
-  private readonly _attemptedCustomId = signal('');
+  private readonly setup = inject(ProvidersConnectionSetupService);
+  private readonly customDraftToken = signal(Symbol());
   private readonly _customProtocol = signal<'openai' | 'anthropic' | null>(
     null,
   );
@@ -3105,7 +3109,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     );
     this._customName.set('');
     this._customId.set('');
-    this._attemptedCustomId.set('');
+    this.customDraftToken.set(Symbol());
     this._customProtocol.set(null);
     this._apiKeyDraft.set('');
     this._showApiKey.set(false);
@@ -3312,7 +3316,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected verifyProviderId(): string {
     const selection = this._selection();
     if (selection?.kind === 'custom') {
-      if (this._attemptedCustomId()) return this._attemptedCustomId();
+      const createdId = this.setup.createdCustomId(this.customDraftToken());
+      if (createdId) return createdId;
       const generated =
         this._customId() ||
         this._customName()
@@ -3380,10 +3385,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected onCommit(): void {
     if (this.commitBusy() || !this.modelsValid() || this.contextChanged())
       return;
-    const draft = this.buildCommit();
-    if (draft.customIntent === 'create')
-      this._attemptedCustomId.set(draft.providerId);
-    this.commitRequested.emit(draft);
+    this.commitRequested.emit(this.buildCommit());
   }
 
   protected onDone(): void {
@@ -3405,6 +3407,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       customName: isCustom ? this._customName().trim() : null,
       ...(isCustom
         ? {
+            customDraftToken: this.customDraftToken(),
             customIntent: this._customId()
               ? ('edit' as const)
               : ('create' as const),
@@ -3501,7 +3504,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this._search.set('');
     this._customName.set('');
     this._customId.set('');
-    this._attemptedCustomId.set('');
+    this.customDraftToken.set(Symbol());
     this._customProtocol.set(null);
     this._apiKeyDraft.set('');
     this._showApiKey.set(false);

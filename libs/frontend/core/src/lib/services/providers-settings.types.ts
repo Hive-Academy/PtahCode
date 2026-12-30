@@ -216,6 +216,8 @@ export interface ProvidersConnectionDraft {
   readonly customName: string | null;
   /** Explicit wizard intent; older credential editors may omit it. */
   readonly customIntent?: 'create' | 'edit';
+  /** Renderer-only identity of a new custom draft, stable across verification attempts. */
+  readonly customDraftToken?: symbol;
   readonly customProtocol: 'openai' | 'anthropic' | null;
   readonly credential: { kind: 'apiKey'; value: string } | null;
   readonly baseUrl: string | null;

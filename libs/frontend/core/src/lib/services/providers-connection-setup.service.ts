@@ -426,12 +426,20 @@ export class ProvidersConnectionSetupService {
       await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
   }
 
-  // A probe identifies one wizard draft; a different draft cannot adopt this entry.
-  private createdCustomDraft: {
+  private readonly createdCustomDraft = signal<{
     id: string;
-    probeId: string | undefined;
+    token: symbol;
     scopeKey: string;
-  } | null = null;
+  } | null>(null);
+
+  /** Only a confirmed create can reserve an ID across probes for this draft. */
+  createdCustomId(token: symbol): string | null {
+    const created = this.createdCustomDraft();
+    return created?.token === token &&
+      created.scopeKey === this.workspace.scopeKey()
+      ? created.id
+      : null;
+  }
 
   /**
    * Store setup without selecting it, then optionally activate only after all earlier writes succeed.
@@ -463,10 +471,11 @@ export class ProvidersConnectionSetupService {
       haiku: draft.tiers.fast,
     };
     if (custom) {
+      const token = draft.customDraftToken;
       const retryCreated =
-        this.createdCustomDraft?.id === draft.providerId &&
-        this.createdCustomDraft.probeId === draft.verified?.probeId &&
-        this.createdCustomDraft.scopeKey === context.scopeKey;
+        token !== undefined &&
+        context.scopeKey === this.workspace.scopeKey() &&
+        this.createdCustomId(token) === draft.providerId;
       const exists = draft.customIntent
         ? draft.customIntent === 'edit' || retryCreated
         : hooks
@@ -546,14 +555,15 @@ export class ProvidersConnectionSetupService {
             });
             // Only this request's host confirmation grants ownership for a retry.
             if (
-              result.isSuccess() ||
-              result.errorCode === 'PERSISTENCE_UNAVAILABLE'
+              token !== undefined &&
+              (result.isSuccess() ||
+                result.errorCode === 'PERSISTENCE_UNAVAILABLE')
             ) {
-              this.createdCustomDraft = {
+              this.createdCustomDraft.set({
                 id: draft.providerId,
-                probeId: draft.verified?.probeId,
+                token,
                 scopeKey: context.scopeKey,
-              };
+              });
             }
             if (!result.isSuccess()) {
               if (result.errorCode === 'REMOTE_FORBIDDEN')
