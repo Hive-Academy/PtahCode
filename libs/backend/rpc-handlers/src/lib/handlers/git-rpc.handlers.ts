@@ -43,13 +43,19 @@ import {
   isCanonicalRepoRelativePath,
   isRemoteCaller,
   isRemoteRestrictedPath,
+  isRemoteRestrictedRoot,
   checkRemoteReadable,
   checkRemoteRoot,
   checkRemoteOpenedFile,
   resolveRemoteRegisteredRoots,
   REMOTE_FILE_REFUSAL_MESSAGE,
+  REMOTE_FOLDER_REFUSAL_MESSAGE,
 } from '../remote-access/remote-file-access-policy';
-import { GitFileRefusedError, TOKENS } from '@ptah-extension/vscode-core';
+import {
+  GitFileRefusedError,
+  resolveWorktreePath,
+  TOKENS,
+} from '@ptah-extension/vscode-core';
 import type {
   GitInfoService,
   Logger,
@@ -399,11 +405,15 @@ export class GitRpcHandlers {
    *
    * Falls back to the synchronous path when no `operationId` is supplied so
    * legacy callers continue to work.
+   *
+   * A worktree becomes a readable root, so a remote caller cannot create one
+   * in a restricted folder.
    */
   private registerAddWorktree(): void {
     this.rpcHandler.registerMethod<GitAddWorktreeParams, GitAddWorktreeResult>(
       'git:addWorktree',
       async (params) => {
+        const remote = isRemoteCaller();
         const wsRoot = await this.roots.resolve(
           params?.workspaceRoot,
           'git:addWorktree',
@@ -416,16 +426,24 @@ export class GitRpcHandlers {
           return { success: false, error: 'branch is required' };
         }
 
+        let targetPath = params.path;
+        if (remote) {
+          const checked = await this.checkRemoteWorktreePath(wsRoot, params);
+          if ('error' in checked)
+            return { success: false, error: checked.error };
+          targetPath = checked.path;
+        }
+
         this.logger.info('[GitRpc] Adding worktree', {
           branch: params.branch,
-          path: params.path,
+          path: targetPath,
           createBranch: params.createBranch,
           operationId: params.operationId,
         } as unknown as Error);
 
         const work = this.gitInfo.addWorktree(wsRoot, {
           branch: params.branch,
-          path: params.path,
+          path: targetPath,
           createBranch: params.createBranch,
         });
 
@@ -460,6 +478,30 @@ export class GitRpcHandlers {
         return { success: true, pending: true, operationId };
       },
     );
+  }
+
+  /**
+   * The folder a remote `git:addWorktree` may create. The checked spelling is
+   * the one git gets, so `..` cannot mean another folder there.
+   */
+  private async checkRemoteWorktreePath(
+    root: string,
+    params: GitAddWorktreeParams,
+  ): Promise<{ path: string } | { error: string }> {
+    let target: string;
+    try {
+      target = path.resolve(
+        resolveWorktreePath(root, params.branch, params.path),
+      );
+    } catch (error: unknown) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+    return (await isRemoteRestrictedRoot(
+      target,
+      this.workspace.getWorkspaceFolders(),
+    ))
+      ? { error: REMOTE_FOLDER_REFUSAL_MESSAGE }
+      : { path: target };
   }
 
   /**

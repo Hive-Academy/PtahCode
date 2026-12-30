@@ -196,7 +196,11 @@ async function sweep(h: SweepHarness) {
       stat: async () => stat,
       close: async () => undefined,
       read: async (buffer: Buffer) => ({ bytesRead: bytes.copy(buffer) }),
+      chmod: async () => undefined,
+      writeFile: async () => undefined,
+      sync: async () => undefined,
     } as unknown as fs.FileHandle);
+    jest.spyOn(fs, 'rename').mockResolvedValue(undefined);
   }
   if (h.method.startsWith('tasks:hygiene')) {
     // A remote caller gets only text of a regular file that is on disk.

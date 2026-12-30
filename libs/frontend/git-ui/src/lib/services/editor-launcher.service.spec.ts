@@ -10,16 +10,26 @@ jest.mock('@ptah-extension/core', () => ({
   rpcCall: (...args: unknown[]) => rpc(...args),
 }));
 describe('EditorLauncherService', () => {
+  const isAvailableRemotely = jest.fn((_method: string) => true);
   beforeEach(() => {
     rpc.mockReset();
+    isAvailableRemotely.mockReturnValue(true);
     TestBed.configureTestingModule({
       providers: [
         EditorLauncherService,
-        { provide: VSCodeService, useValue: {} },
+        { provide: VSCodeService, useValue: { isAvailableRemotely } },
       ],
     });
   });
   afterEach(() => TestBed.resetTestingModule());
+  it('looks for no editor where no host editor can open', async () => {
+    isAvailableRemotely.mockReturnValue(false);
+    const service = TestBed.inject(EditorLauncherService);
+    await service.detect();
+    expect(service.available).toBe(false);
+    expect(service.targets()).toEqual([]);
+    expect(rpc).not.toHaveBeenCalled();
+  });
   it('single-flights detection and surfaces launch errors', async () => {
     rpc.mockResolvedValueOnce({
       success: true,
@@ -45,7 +55,7 @@ describe('EditorLauncherService', () => {
       path: 'C:\\outside\\a.ts',
       line: 12,
     });
-    expect(rpc).toHaveBeenCalledWith({}, 'editor:openFile', {
+    expect(rpc).toHaveBeenCalledWith(expect.anything(), 'editor:openFile', {
       target: 'kiro',
       path: 'C:\\outside\\a.ts',
       line: 12,
@@ -143,7 +153,7 @@ describe('EditorLauncherService', () => {
       await expect(
         service.openMerge('vscode', '/ws', 'src/a.ts'),
       ).resolves.toEqual({ status: 'ok' });
-      expect(rpc).toHaveBeenCalledWith({}, 'editor:openMerge', {
+      expect(rpc).toHaveBeenCalledWith(expect.anything(), 'editor:openMerge', {
         target: 'vscode',
         path: 'src/a.ts',
         workspaceRoot: '/ws',

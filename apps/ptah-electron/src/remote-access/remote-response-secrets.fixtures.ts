@@ -12,6 +12,7 @@ import {
 import * as handlers from '@ptah-extension/rpc-handlers';
 import { IMPLEMENTATION_PLAN_FILE } from '@ptah-extension/shared';
 import { RpcHandler, TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { chatWorkFixtures } from './remote-response-secrets.chat-work.fixtures';
 
 type Method = RemoteReachableMethod;
 type Driven = {
@@ -261,6 +262,7 @@ function drive(
     allow,
   };
 }
+export type DriveFixture = typeof drive;
 
 function llm(h: SweepHarness) {
   h.register(
@@ -1873,6 +1875,7 @@ function sessionHandlers(h: SweepHarness) {
 
 export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> =
   {
+    ...chatWorkFixtures(drive),
     'auth:getEffectiveRoute': drive(auth, {
       providers: [{ id: 'gemini-api', nativeApiKeyStatus: saved }],
     }),

@@ -2,6 +2,8 @@ import {
   ChangeDetectionStrategy,
   Component,
   CUSTOM_ELEMENTS_SCHEMA,
+  inject,
+  InjectionToken,
   Input,
   NgModule,
   signal,
@@ -61,15 +63,25 @@ jest.mock('@ptah-extension/chat-ui/ptah-ui', () => {
  */
 let mockChunkFails = false;
 jest.mock('@ptah-extension/git-ui', () => {
+  const GIT_WINDOW_CONTEXT = new InjectionToken<{ detach?: () => void }>(
+    'GIT_WINDOW_CONTEXT',
+  );
   @Component({
     selector: 'ptah-review-shell',
     standalone: true,
     changeDetection: ChangeDetectionStrategy.OnPush,
-    template: `<div data-testid="review-shell-stub"></div>`,
+    template: `<div
+      data-testid="review-shell-stub"
+      [attr.data-can-detach]="canDetach"
+    ></div>`,
   })
-  class ReviewShellStubComponent {}
+  class ReviewShellStubComponent {
+    readonly canDetach =
+      inject(GIT_WINDOW_CONTEXT, { optional: true })?.detach !== undefined;
+  }
 
   return {
+    GIT_WINDOW_CONTEXT,
     get ReviewShellComponent() {
       if (mockChunkFails) throw new Error('chunk load failed');
       return ReviewShellStubComponent;
@@ -127,7 +139,7 @@ describe('ElectronShellComponent review dock', () => {
     ).find((button) => button.textContent?.trim() === 'Retry');
   }
 
-  async function createFixture(): Promise<void> {
+  async function createFixture(remote = false): Promise<void> {
     mockChunkFails = false;
     layoutStub.editorPanelVisible.set(false);
     error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -152,6 +164,7 @@ describe('ElectronShellComponent review dock', () => {
           provide: VSCodeService,
           useValue: {
             isElectron: true,
+            isAvailableRemotely: () => !remote,
             getPtahIconUri: () => 'icon.png',
             config: () => ({ platform: 'win32' }),
           },
@@ -182,10 +195,34 @@ describe('ElectronShellComponent review dock', () => {
     await settle();
 
     expect(query('[data-testid="review-shell-stub"]')).not.toBeNull();
-    expect(query('.electron-git-dock')?.getAttribute('data-glass-surface')).toBe('chrome');
-    expect(query('ptah-sidebar-tab[label="Git"]')?.getAttribute('data-glass-surface')).toBe('chrome');
+    expect(
+      query('.electron-git-dock')?.getAttribute('data-glass-surface'),
+    ).toBe('chrome');
+    expect(
+      query('ptah-sidebar-tab[label="Git"]')?.getAttribute(
+        'data-glass-surface',
+      ),
+    ).toBe('chrome');
     expect(retryButton()).toBeUndefined();
   }, 20_000); // Cold shell compilation resolves execution-node's deferred import wiring even with the ptah-ui stub.
+
+  it.each([
+    [false, 'true'],
+    [true, 'false'],
+  ])(
+    'offers a separate Git window (remote client: %s): %s',
+    async (remote, offered) => {
+      await createFixture(remote);
+      layoutStub.editorPanelVisible.set(true);
+      await settle();
+      expect(
+        query('[data-testid="review-shell-stub"]')?.getAttribute(
+          'data-can-detach',
+        ),
+      ).toBe(offered);
+    },
+    20_000,
+  );
 
   it('shows Retry when the chunk fails, and Retry loads the shell', async () => {
     await createFixture();

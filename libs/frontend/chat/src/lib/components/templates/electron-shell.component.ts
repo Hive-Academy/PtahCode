@@ -1322,7 +1322,9 @@ export class ElectronShellComponent {
                       provide: m.GIT_WINDOW_CONTEXT,
                       useValue: {
                         role: 'main',
-                        detach: () => void this.gitWindowSync.detach(),
+                        detach: this.gitWindowSync.available
+                          ? () => void this.gitWindowSync.detach()
+                          : undefined,
                       },
                     },
                   ],

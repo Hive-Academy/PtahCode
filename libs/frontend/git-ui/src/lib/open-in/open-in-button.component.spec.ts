@@ -32,14 +32,31 @@ const terminal: EditorTarget = { id: 'terminal', displayName: 'Terminal' };
 describe('OpenInButtonComponent', () => {
   let fixture: ComponentFixture<OpenInButtonComponent>;
 
+  const isAvailableRemotely = jest.fn((_method: string) => true);
+
   beforeEach(async () => {
+    isAvailableRemotely.mockReturnValue(true);
     mockRpcCall.mockReset();
     mockRpcCall.mockResolvedValue({ success: true, data: { success: true } });
     await TestBed.configureTestingModule({
       imports: [OpenInButtonComponent],
-      providers: [{ provide: VSCodeService, useValue: {} }],
+      providers: [
+        { provide: VSCodeService, useValue: { isAvailableRemotely } },
+      ],
     }).compileComponents();
     fixture = TestBed.createComponent(OpenInButtonComponent);
+  });
+
+  it('shows nothing and reads nothing where no host editor can open', () => {
+    isAvailableRemotely.mockImplementation(
+      (method) => method !== 'editor:openFile',
+    );
+    fixture = TestBed.createComponent(OpenInButtonComponent);
+    render([terminal]);
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="open-in-button"]'),
+    ).toBeNull();
+    expect(mockRpcCall).not.toHaveBeenCalled();
   });
 
   function render(targets: EditorTarget[], remembered: string | null = null) {

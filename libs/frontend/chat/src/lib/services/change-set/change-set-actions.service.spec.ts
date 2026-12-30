@@ -286,6 +286,26 @@ describe('ChangeSetActionsService', () => {
       expect(mockRpcCall).not.toHaveBeenCalled();
     });
 
+    it('opens a linked file read-only in the review surface', async () => {
+      await create().openLinkedFile(
+        {
+          path: 'src/a.ts',
+          line: 7,
+          column: undefined,
+          workspaceRoot: 'D:/repo',
+          documentPath: undefined,
+        },
+        null,
+      );
+
+      expect(setEditorPanelVisible).toHaveBeenCalledWith(true);
+      expect(mockOpenFile).toHaveBeenCalledWith(
+        'src/a.ts',
+        7,
+        expect.objectContaining({ workspaceRoot: 'D:/repo' }),
+      );
+    });
+
     it('opens Source Control as the working-tree comparison', async () => {
       await create().openScm();
 

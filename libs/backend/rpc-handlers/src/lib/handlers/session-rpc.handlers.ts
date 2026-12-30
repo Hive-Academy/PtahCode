@@ -153,6 +153,8 @@ import {
   SessionMessageCounter,
   type SessionTranscriptRef,
 } from './session-message-count';
+import { isRemoteCaller } from '../remote-access/remote-file-access-policy';
+import { remoteRewindRefusal } from '../remote-access/remote-rewind';
 import { readSessionStatsRangeFromLedger } from './session-stats-ledger-reader';
 import {
   BOT_SESSION_OWNERSHIP_GUARD_TOKEN,
@@ -2224,6 +2226,9 @@ export class SessionRpcHandlers {
    * `session-not-active` error code so the existing frontend error path
    * still works — but the routine success path no longer requires the
    * frontend retry dance.
+   *
+   * For a remote caller, a dry run comes first. The rewind is refused when a
+   * file of that list is one the caller cannot open.
    */
   private registerRewindFiles(): void {
     this.rpcHandler.registerMethod<
@@ -2231,6 +2236,16 @@ export class SessionRpcHandlers {
       | SessionRewindResult
       | NonNullable<ReturnType<typeof mainSessionAccountFailure>>
     >('session:rewindFiles', async (params: SessionRewindParams) => {
+      const remote = isRemoteCaller();
+      const refusalFor = async (
+        preview: () => SessionRewindResult | Promise<SessionRewindResult>,
+      ) =>
+        remote
+          ? remoteRewindRefusal(
+              await preview(),
+              this.workspaceProvider.getWorkspaceFolders() ?? [],
+            )
+          : undefined;
       try {
         const activation = RewindActivationSchema.safeParse(params);
         if (!activation.success) {
@@ -2256,13 +2271,17 @@ export class SessionRpcHandlers {
         const anchorHint = this.sanitizeAnchorHint(params.anchorHint);
         const dryRun = params.dryRun;
         await this.chatSession.gateSessionAccount(sessionId as SessionId);
-        if (pi)
-          return pi.rewind({
+        if (pi) {
+          const request = {
             sessionId: params.sessionId,
             userMessageId,
             anchorHint,
-            dryRun,
-          });
+          };
+          return (
+            (await refusalFor(() => pi.rewind({ ...request, dryRun: true }))) ??
+            pi.rewind({ ...request, dryRun })
+          );
+        }
 
         this.logger.debug('RPC: session:rewindFiles called', {
           sessionId,
@@ -2295,6 +2314,16 @@ export class SessionRpcHandlers {
             throw new Error(`session-not-active: ${outcome.error}`);
           }
         }
+
+        const remoteRefusal = await refusalFor(() =>
+          this.sdkAdapter.rewindFiles(
+            sessionId as SessionId,
+            userMessageId,
+            true,
+            anchorHint,
+          ),
+        );
+        if (remoteRefusal) return remoteRefusal;
 
         const result = await this.sdkAdapter.rewindFiles(
           sessionId as SessionId,

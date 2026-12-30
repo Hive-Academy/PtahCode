@@ -249,7 +249,7 @@ let nextBannerId = 0;
                   folder instead.
                 </p>
               }
-              @if (!editorTarget()) {
+              @if (launchers.available && !editorTarget()) {
                 <p
                   class="text-[11px] text-base-content-muted"
                   data-testid="conflict-banner-no-editor"
@@ -343,7 +343,7 @@ let nextBannerId = 0;
 export class ConflictBannerComponent {
   private readonly gitStatus = inject(GitStatusService);
   private readonly sourceControl = inject(SourceControlService);
-  private readonly launchers = inject(EditorLauncherService);
+  protected readonly launchers = inject(EditorLauncherService);
   /** Optional: no provider means asking the agent is unavailable, not a crash. */
   private readonly sender = inject(AGENT_FEEDBACK_SENDER, { optional: true });
 
@@ -394,7 +394,6 @@ export class ConflictBannerComponent {
   protected readonly canContinue = computed(
     () => this.operation()?.conflictedPaths.length === 0,
   );
-
 
   protected readonly abortDescription = computed(() => {
     const name = this.kindName();

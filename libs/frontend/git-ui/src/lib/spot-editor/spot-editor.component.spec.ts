@@ -161,7 +161,10 @@ describe('SpotEditorComponent', () => {
     TestBed.configureTestingModule({
       imports: [SpotEditorComponent],
       providers: [
-        { provide: VSCodeService, useValue: {} },
+        {
+          provide: VSCodeService,
+          useValue: { isAvailableRemotely: () => true },
+        },
         { provide: ThemeService, useValue: { isDarkMode } },
       ],
     });

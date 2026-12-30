@@ -8,7 +8,8 @@
  * its worktrees, lexically AND after `realpath`, a regular file, under
  * {@link FILE_VIEW_MAX_BYTES}. It never creates a file — a missing target is
  * `not-found`. A path with a `.git` segment, lexically or after `realpath`,
- * is refused: the editor never writes git's own metadata.
+ * is refused: the editor never writes git's own metadata. A remote caller can
+ * save only a file that the viewer shows to it (`remote-file-access-policy`).
  *
  * The write is guarded three ways:
  *
@@ -53,11 +54,18 @@ import {
   type RpcMethodName,
 } from '@ptah-extension/shared';
 
+import {
+  checkRemoteReadable,
+  isRemoteCaller,
+  REMOTE_FILE_REFUSAL_MESSAGE,
+} from '../remote-access/remote-file-access-policy';
 import { FileLinkRootPolicy } from './file-link-root-policy';
+import { remoteViewOptions } from './file-view-rpc.handlers';
 import { FileSaveContentParamsSchema } from './file-edit-rpc.schema';
 
 /** One fixed, sanitized sentence per reason. */
 const FAILURE_MESSAGE: Record<FileSaveFailureReason, string> = {
+  'not-available-remotely': REMOTE_FILE_REFUSAL_MESSAGE,
   conflict: 'This file changed on disk since it was opened.',
   'outside-roots': 'This file is outside the workspaces open in Ptah.',
   'not-found': 'That file no longer exists.',
@@ -79,7 +87,7 @@ const SAVE_REASON_FOR_VIEW_REFUSAL: Record<
   FileViewFailureReason,
   FileSaveFailureReason
 > = {
-  'not-available-remotely': 'unwritable',
+  'not-available-remotely': 'not-available-remotely',
   'invalid-request': 'invalid-request',
   'unsupported-path': 'invalid-request',
   'no-base-root': 'invalid-request',
@@ -118,6 +126,7 @@ export class FileEditRpcHandlers {
   }
 
   private async saveContent(raw: unknown): Promise<FileSaveContentResult> {
+    const remote = isRemoteCaller();
     const parsed = FileSaveContentParamsSchema.safeParse(raw);
     if (!parsed.success) return this.refuse('invalid-request');
     const request = parsed.data;
@@ -128,7 +137,7 @@ export class FileEditRpcHandlers {
       return this.refuse('too-large');
     }
 
-    const opened = await this.openTarget(request);
+    const opened = await this.openTarget(request, remote);
     if (typeof opened === 'string') return this.refuse(opened);
     const { target, current } = opened;
 
@@ -175,21 +184,24 @@ export class FileEditRpcHandlers {
    * on disk now. Returns the refusal reason, or the resolved real path with
    * its current bytes and permission bits.
    */
-  private async openTarget(request: {
-    path: string;
-    workspaceRoot?: string;
-  }): Promise<
+  private async openTarget(
+    request: { path: string; workspaceRoot?: string },
+    remote: boolean,
+  ): Promise<
     | FileSaveFailureReason
     | { target: string; current: { bytes: Buffer; mode: number } }
   > {
     let resolution;
     try {
-      resolution = await this.policy.resolveForView({
-        path: request.path,
-        ...(request.workspaceRoot !== undefined
-          ? { workspaceRoot: request.workspaceRoot }
-          : {}),
-      });
+      resolution = await this.policy.resolveForView(
+        {
+          path: request.path,
+          ...(request.workspaceRoot !== undefined
+            ? { workspaceRoot: request.workspaceRoot }
+            : {}),
+        },
+        remoteViewOptions(remote),
+      );
     } catch (error: unknown) {
       // degradation-audit: reported - logged below; the caller gets the 'unwritable' reason
       // The policy is not supposed to throw; if it does, the caller still gets
@@ -217,6 +229,19 @@ export class FileEditRpcHandlers {
     }
 
     const target = resolution.realPath;
+    // The resolution does not look at hard links; this check does.
+    if (
+      remote &&
+      !(
+        await checkRemoteReadable(
+          resolution.realRoot ?? resolution.root,
+          [target],
+          undefined,
+          resolution.realRegisteredRoots ?? [],
+        )
+      ).ok
+    )
+      return 'not-available-remotely';
     try {
       return {
         target,

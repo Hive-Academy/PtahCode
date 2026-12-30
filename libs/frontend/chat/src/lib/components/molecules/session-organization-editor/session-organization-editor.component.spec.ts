@@ -18,7 +18,7 @@ import {
   signal,
 } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   SESSION_ORGANIZATION_DEFAULTS,
   type ChatSessionSummary,
@@ -141,12 +141,18 @@ describe('SessionOrganizationEditorComponent', () => {
   const callsTo = (method: string): unknown[] =>
     rpc.call.mock.calls.filter(([m]) => m === method).map(([, p]) => p);
 
+  const isAvailableRemotely = jest.fn((_method: string) => true);
+
   beforeEach(() => {
+    isAvailableRemotely.mockReturnValue(true);
     responders = new Map();
     rpc.call.mockClear();
     TestBed.configureTestingModule({
       imports: [SessionOrganizationEditorComponent],
-      providers: [{ provide: ClaudeRpcService, useValue: rpc }],
+      providers: [
+        { provide: ClaudeRpcService, useValue: rpc },
+        { provide: VSCodeService, useValue: { isAvailableRemotely } },
+      ],
     });
     fixture = TestBed.createComponent(SessionOrganizationEditorComponent);
     host = fixture.nativeElement as HTMLElement;
@@ -172,16 +178,22 @@ describe('SessionOrganizationEditorComponent', () => {
     );
     await open(organization());
 
-    el('session-org-priority').querySelector<HTMLButtonElement>('[role="combobox"]')!.click();
+    el('session-org-priority')
+      .querySelector<HTMLButtonElement>('[role="combobox"]')!
+      .click();
     await settle();
     [...overlay().querySelectorAll<HTMLElement>('[role="option"]')]
-      .find((option) => option.textContent?.includes('Urgent'))!.click();
+      .find((option) => option.textContent?.includes('Urgent'))!
+      .click();
     await settle();
 
-    el('session-org-status').querySelector<HTMLButtonElement>('[role="combobox"]')!.click();
+    el('session-org-status')
+      .querySelector<HTMLButtonElement>('[role="combobox"]')!
+      .click();
     await settle();
     [...overlay().querySelectorAll<HTMLElement>('[role="option"]')]
-      .find((option) => option.textContent?.includes('Done'))!.click();
+      .find((option) => option.textContent?.includes('Done'))!
+      .click();
     await settle();
 
     el<HTMLInputElement>('session-org-pinned').click();
@@ -323,10 +335,13 @@ describe('SessionOrganizationEditorComponent', () => {
     );
     await open(organization());
 
-    el('session-org-status').querySelector<HTMLButtonElement>('[role="combobox"]')!.click();
+    el('session-org-status')
+      .querySelector<HTMLButtonElement>('[role="combobox"]')!
+      .click();
     await settle();
     [...overlay().querySelectorAll<HTMLElement>('[role="option"]')]
-      .find((option) => option.textContent?.includes('Archived'))!.click();
+      .find((option) => option.textContent?.includes('Archived'))!
+      .click();
     await settle();
     const alert = el('session-org-error');
     expect(alert.getAttribute('role')).toBe('alert');
@@ -367,6 +382,16 @@ describe('SessionOrganizationEditorComponent', () => {
     const notice = el('session-org-worktree-notice');
     expect(notice.textContent).toContain('outside the workspace');
     expect(notice.textContent).toContain('Copy path');
+  });
+
+  it('offers only Copy path where no host editor can open', async () => {
+    isAvailableRemotely.mockReturnValue(false);
+    await open(
+      organization({ worktreePath: '/repo/.wt/feature', branch: 'feat/x' }),
+    );
+    expect(callsTo('editor:detectTargets')).toEqual([]);
+    expect(maybe('session-org-open-worktree')).toBeNull();
+    expect(maybe('session-org-copy-path')).not.toBeNull();
   });
 
   it('copies the worktree path and falls back to copy when no editor is detected', async () => {

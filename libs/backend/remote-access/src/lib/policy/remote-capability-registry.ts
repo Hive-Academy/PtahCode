@@ -157,10 +157,11 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
 
   /**
    * Config the host later executes or acts on: workspace files and skills,
-   * harness presets, bots and their approval modes, indexing pipelines against
-   * a caller-selected root, voice model sources, review publication settings.
+   * harness presets, bots and their approval modes, voice model sources, review
+   * publication settings.
    */
-  'file:saveContent': HOST_ONLY,
+  // The handler checks the real target with the remote file access policy.
+  'file:saveContent': SHARED,
   'agent:setClaudeBuiltin': HOST_ONLY,
   'bots:create': HOST_ONLY,
   'bots:update': HOST_ONLY,
@@ -182,37 +183,43 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'skillSynthesis:rebaseClone': HOST_ONLY,
   'skillSynthesis:revertEnhancement': HOST_ONLY,
   'skillSynthesis:saveCloneBody': HOST_ONLY,
-  'indexing:start': HOST_ONLY,
-  'indexing:resume': HOST_ONLY,
-  'indexing:setPipelineEnabled': HOST_ONLY,
-  'indexing:dismissStale': HOST_ONLY,
-  'indexing:acknowledgeDisclosure': HOST_ONLY,
+  // The gateway admits only an open workspace folder as the root.
+  'indexing:start': SHARED,
+  'indexing:resume': SHARED,
+  'indexing:setPipelineEnabled': SHARED,
+  'indexing:dismissStale': SHARED,
+  'indexing:acknowledgeDisclosure': SHARED,
   'voice:setConfig': HOST_ONLY,
   'voice:setTtsConfig': HOST_ONLY,
   'review:updateSettings': HOST_ONLY,
   'review:setPublicationPause': HOST_ONLY,
 
-  /** Git operations that change the repository, contact a remote or run hooks. */
-  'git:stage': HOST_ONLY,
-  'git:unstage': HOST_ONLY,
-  'git:discard': HOST_ONLY,
-  'git:applyHunks': HOST_ONLY,
-  'git:commit': HOST_ONLY,
-  'git:checkout': HOST_ONLY,
-  'git:fetch': HOST_ONLY,
-  'git:pull': HOST_ONLY,
-  'git:push': HOST_ONLY,
-  'git:stashApply': HOST_ONLY,
-  'git:stashPop': HOST_ONLY,
-  'git:stashDrop': HOST_ONLY,
-  'git:operationContinue': HOST_ONLY,
-  'git:operationAbort': HOST_ONLY,
-  'git:addWorktree': HOST_ONLY,
-  'git:removeWorktree': HOST_ONLY,
+  /**
+   * Git operations that change the repository, contact a remote or run hooks: a
+   * paired device does the same Git work as the desktop. `git:addWorktree`
+   * refuses a restricted folder in its handler.
+   */
+  'git:stage': SHARED,
+  'git:unstage': SHARED,
+  'git:discard': SHARED,
+  'git:applyHunks': SHARED,
+  'git:commit': SHARED,
+  'git:checkout': SHARED,
+  'git:fetch': SHARED,
+  'git:pull': SHARED,
+  'git:push': SHARED,
+  'git:stashApply': SHARED,
+  'git:stashPop': SHARED,
+  'git:stashDrop': SHARED,
+  'git:operationContinue': SHARED,
+  'git:operationAbort': SHARED,
+  'git:addWorktree': SHARED,
+  'git:removeWorktree': SHARED,
 
-  /** Destructive: wipes host state, or restores files outside a checked root. */
+  /** Destructive: wipes host state. */
   'db:reset': HOST_ONLY,
-  'session:rewindFiles': HOST_ONLY,
+  // The handler refuses a rewind that changes a restricted file.
+  'session:rewindFiles': SHARED,
 
   /**
    * Config the host later executes (MCP servers, CLI installs and definitions,
