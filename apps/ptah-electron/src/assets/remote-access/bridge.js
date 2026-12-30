@@ -816,19 +816,33 @@
     });
   }
 
-  function onAuthOk(frame) {
-    authed = true;
-    supportsPing =
-      Array.isArray(frame.features) &&
-      frame.features.indexOf(REMOTE_PING.feature) !== -1;
-    cancelSessionCheck();
-    clearTimers();
-    resetRetryState();
-    clearHostQuit();
-    if (modulesStarted && moduleLoadFailed) {
-      reloadPage();
-      return;
+  /**
+   * The page is about to reload because the host permissions changed. Until the
+   * navigation commits the old document stays alive, so cut it off first, as the
+   * freeze handler does: detach the socket (its listeners then ignore every
+   * frame and its close), clear authentication so a call of the old page fails
+   * at once, drop queued pushes, then close the socket and request the reload.
+   * The host lets the fresh page take over the one live connection of this
+   * device, so the closed socket does not block it.
+   */
+  function detachAndReload() {
+    const ws = socket;
+    socket = null;
+    authed = false;
+    supportsPing = false;
+    pushQueue.length = 0;
+    failPendingCalls();
+    if (ws) {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
     }
+    reloadPage();
+  }
+
+  function onAuthOk(frame) {
     const nextConfig = buildConfig(frame.config, frame.capabilities);
     if (
       modulesStarted &&
@@ -838,9 +852,25 @@
     ) {
       // Another permission snapshot means another host build or setting. The
       // loaded renderer code and its mounted controls read the old one, so
-      // start clean. No reconnect push goes to the old page, and `stopped`
-      // (set by reloadPage) keeps this bridge from reconnecting again. After
-      // the reload `modulesStarted` is false, so the reload cannot repeat.
+      // start clean. Nothing reaches the old page and no reconnect push goes to
+      // it. `stopped` (set by reloadPage) keeps this bridge from reconnecting.
+      // After the reload `modulesStarted` is false, so the reload cannot repeat.
+      cancelSessionCheck();
+      clearTimers();
+      resetRetryState();
+      clearHostQuit();
+      detachAndReload();
+      return;
+    }
+    authed = true;
+    supportsPing =
+      Array.isArray(frame.features) &&
+      frame.features.indexOf(REMOTE_PING.feature) !== -1;
+    cancelSessionCheck();
+    clearTimers();
+    resetRetryState();
+    clearHostQuit();
+    if (modulesStarted && moduleLoadFailed) {
       reloadPage();
       return;
     }

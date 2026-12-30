@@ -1247,6 +1247,52 @@ describe('permission snapshot change on an in-place reconnect', () => {
     expect(reconnectPushes(env)).toHaveLength(0);
   });
 
+  it('cuts the old page off while the reload is still pending', async () => {
+    // The mocked reload does nothing, so the old document stays alive as it
+    // does until a real navigation commits.
+    const env = await startPage(v2);
+    const sockets = FakeSocket.instances.length;
+    const vscode = (
+      window as unknown as { vscode: { postMessage(m: unknown): void } }
+    ).vscode;
+    const messagesBefore = env.messages.length;
+    await reconnectWith(env, undefined);
+    const fresh = lastSocket();
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+
+    // The socket is closed and detached: a push on it reaches nobody.
+    expect(fresh.readyState).toBe(3);
+    fresh.receive({ type: 'chat:chunk', payload: { text: 'late' } });
+    expect(
+      env.messages
+        .slice(messagesBefore)
+        .filter((m) => (m as { type?: string }).type === 'chat:chunk'),
+    ).toHaveLength(0);
+
+    // A call of the old page fails at once and nothing goes on the wire.
+    const sentBefore = fresh.sent.length;
+    vscode.postMessage({
+      type: 'rpc:call',
+      payload: { method: 'session:status', params: {}, correlationId: 'late1' },
+    });
+    expect(fresh.sent).toHaveLength(sentBefore);
+    expect(env.messages).toContainEqual(
+      expect.objectContaining({
+        type: 'rpc:response',
+        correlationId: 'late1',
+        success: false,
+      }),
+    );
+
+    // Closing the socket starts no retry, no overlay loop and no second reload.
+    fresh.serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(sockets + 1);
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+    expect(reconnectPushes(env)).toHaveLength(0);
+  });
+
   it('cannot loop: the reloaded page starts fresh and connects without a reload', async () => {
     const first = await startPage(v2);
     await reconnectWith(first, undefined);
