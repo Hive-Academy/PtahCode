@@ -1675,6 +1675,9 @@ describe('ChatSessionService and delegate-first', () => {
 
       it('a query that ends during the close of its last tab leaves no level', async () => {
         const h = await liveChat('ask', 'ask');
+        Object.assign((h.service as unknown as { ptahCli: object }).ptahCli, {
+          handleAbort: async () => ({ error: '__NOT_PTAH_CLI__' }),
+        });
         h.adapter.interruptSession.mockImplementationOnce(async () => {
           h.deregister();
           h.endSession(SESSION, { permissionLevel: 'ask' });
