@@ -1706,6 +1706,212 @@ describe('remote writes to output styles', () => {
     },
   );
 
+  describe('a hidden style whose file text gives another name', () => {
+    const remote = <T>(method: RpcMethodName, params: object = {}) =>
+      runWithRpcSource(remoteSource, () =>
+        h.call<T>(method, { workspaceRoot: root, ...params }),
+      );
+    async function writeHidden(fileName: string): Promise<void> {
+      const file = path.join(directory, fileName);
+      const text =
+        '---\nname: Parsed secret\nkeep-coding-instructions: true\n---\n\nBody.\n';
+      await nodeFs.writeFile(file, text);
+      await h.fs.writeFile(file, text);
+      await nodeFs.link(file, path.join(base, `${fileName}.second-name`));
+    }
+
+    it('is listed, opened, activated and reported by its file name', async () => {
+      await writeHidden('house.md');
+      const activated = await remote<OutputStyleActivateResult>(
+        'outputStyle:activate',
+        { name: 'house' },
+      );
+      expect(activated).toMatchObject({
+        success: true,
+        decision: { styleName: 'house' },
+      });
+      const list = await remote<OutputStyleListResult>('outputStyle:list');
+      expect(
+        list.styles.find((style) => style.fileName === 'house.md'),
+      ).toMatchObject({
+        name: 'house',
+        contentHidden: true,
+        keepCodingInstructions: false,
+        shadowed: false,
+      });
+      expect(list.active).toMatchObject({ name: 'house', missing: false });
+      const opened = await remote<OutputStyleGetResult>('outputStyle:get', {
+        name: 'house',
+        tier: 'project',
+      });
+      expect(opened.style).toMatchObject({ name: 'house', body: '' });
+      const diagnosed = await remote<OutputStyleDiagnoseResult>(
+        'outputStyle:diagnose',
+      );
+      expect(diagnosed).toMatchObject({
+        activeName: 'house',
+        decision: { styleName: 'house' },
+      });
+      expect(
+        JSON.stringify([activated, list, opened, diagnosed]),
+      ).not.toContain('Parsed secret');
+
+      const desktop = await runWithRpcSource({ kind: 'desktop' }, () =>
+        h.call<OutputStyleListResult>('outputStyle:list', {
+          workspaceRoot: root,
+        }),
+      );
+      expect(desktop.active).toMatchObject({
+        name: 'Parsed secret',
+        missing: false,
+      });
+    });
+
+    it('does not confirm a guess of the name in the file', async () => {
+      await writeHidden('house.md');
+      expect(
+        await remote<OutputStyleGetResult>('outputStyle:get', {
+          name: 'Parsed secret',
+          tier: 'project',
+        }),
+      ).toEqual({ style: null });
+      expect(
+        await remote<OutputStyleActivateResult>('outputStyle:activate', {
+          name: 'Parsed secret',
+        }),
+      ).toMatchObject({ success: false, error: { code: 'NOT_FOUND' } });
+    });
+
+    it('does not take the name of a style that can be read', async () => {
+      const file = path.join(directory, 'other.md');
+      await nodeFs.writeFile(file, styleFile('house'));
+      await h.fs.writeFile(file, styleFile('house'));
+      await writeHidden('house.md');
+      const list = await remote<OutputStyleListResult>('outputStyle:list');
+      const shadowed = (fileName: string) =>
+        list.styles.find((style) => style.fileName === fileName)?.shadowed;
+      expect(shadowed('other.md')).toBe(false);
+      expect(shadowed('house.md')).toBe(true);
+      expect(
+        await remote<OutputStyleGetResult>('outputStyle:get', {
+          name: 'house',
+          tier: 'project',
+        }),
+      ).toMatchObject({ style: { fileName: 'other.md' } });
+    });
+
+    async function writeNamed(fileName: string, name: string): Promise<void> {
+      const file = path.join(directory, fileName);
+      await nodeFs.writeFile(file, styleFile(name));
+      await h.fs.writeFile(file, styleFile(name));
+    }
+    const desktopList = () =>
+      runWithRpcSource({ kind: 'desktop' }, () =>
+        h.call<OutputStyleListResult>('outputStyle:list', {
+          workspaceRoot: root,
+        }),
+      );
+
+    it('does not mark a style that only the name in the file outranks', async () => {
+      await writeNamed('guess.md', 'Parsed secret');
+      await writeHidden('house.md');
+      const shadowed = ({ styles }: OutputStyleListResult) =>
+        styles.find((style) => style.fileName === 'guess.md')?.shadowed;
+      expect(shadowed(await desktopList())).toBe(true);
+      expect(
+        shadowed(await remote<OutputStyleListResult>('outputStyle:list')),
+      ).toBe(false);
+    });
+
+    it.each([
+      ['a readable style that it outranks', 'guess.md', 'Parsed secret'],
+      ['it when a readable style outranks it', 'zebra.md', 'house'],
+    ])('refuses to activate %s', async (_, fileName, requested) => {
+      await writeHidden('house.md');
+      await writeNamed(fileName, 'Parsed secret');
+      const result = await remote<OutputStyleActivateResult>(
+        'outputStyle:activate',
+        { name: requested, parity: { enabled: true, tier: 'project' } },
+      );
+      expect(result).toEqual({
+        success: false,
+        decision: { path: 'none' },
+        error: {
+          code: 'IMMUTABLE',
+          message: 'This file is not available on a remote device.',
+        },
+      });
+      expect((await desktopList()).active.name).toBeNull();
+    });
+
+    it('selects the hidden style when its file name ranks higher', async () => {
+      await writeNamed('first.md', 'house');
+      await writeHidden('house.md');
+      const list = await remote<OutputStyleListResult>('outputStyle:list');
+      expect(
+        list.styles
+          .filter((style) => style.name === 'house')
+          .map((style) => [style.fileName, style.shadowed]),
+      ).toEqual([
+        ['first.md', true],
+        ['house.md', false],
+      ]);
+      expect(
+        await remote<OutputStyleActivateResult>('outputStyle:activate', {
+          name: 'house',
+        }),
+      ).toMatchObject({ success: true });
+      expect((await desktopList()).active.name).toBe('Parsed secret');
+    });
+
+    it('does not mirror its name into a settings file', async () => {
+      await writeHidden('house.md');
+      const result = await remote<OutputStyleActivateResult>(
+        'outputStyle:activate',
+        { name: 'house', parity: { enabled: true, tier: 'project' } },
+      );
+      expect(result).toMatchObject({
+        success: true,
+        parity: {
+          written: false,
+          tier: 'project',
+          error: {
+            code: 'IMMUTABLE',
+            message: 'This file is not available on a remote device.',
+          },
+        },
+      });
+      expect(
+        await h.fs.exists(path.join(root, '.claude', 'settings.json')),
+      ).toBe(false);
+      expect(
+        await remote<OutputStyleActivateResult>('outputStyle:activate', {
+          name: 'ordinary',
+          parity: { enabled: true, tier: 'project' },
+        }),
+      ).toMatchObject({ parity: { written: true } });
+    });
+
+    it('does not name a selection without a style in this folder', async () => {
+      // The selection can come from a hidden file of another folder.
+      h = makeHarness({
+        workspaceRoot: root,
+        registeredFolders: [root],
+        selected: 'Parsed secret',
+      });
+      expect(
+        await remote<OutputStyleListResult>('outputStyle:list'),
+      ).toMatchObject({ active: { name: 'Hidden style', missing: true } });
+      expect(
+        await remote<OutputStyleDiagnoseResult>('outputStyle:diagnose'),
+      ).toMatchObject({ activeName: 'Hidden style', activeMissing: true });
+      expect((await desktopList()).active).toMatchObject({
+        name: 'Parsed secret',
+        missing: true,
+      });
+    });
+  });
+
   it.each([
     ['an edit', { name: 'shared', originalName: 'shared' }],
     ['a confirmed replacement', { name: 'shared', overwrite: true }],

@@ -253,6 +253,11 @@ describe('AutocompleteRpcHandlers', () => {
       await fsPromises.link(file, `${file}.second-name`);
       return file;
     };
+    /** The file as the template scan reports it. */
+    const scanned = async (realPath: string) => {
+      const { dev, ino } = await fsPromises.stat(realPath);
+      return { realPath, dev, ino };
+    };
     const makeRemoteHarness = (
       lookup?: jest.Mocked<AntigravityCommandLookup>,
     ) =>
@@ -482,24 +487,107 @@ describe('AutocompleteRpcHandlers', () => {
       },
     );
 
+    it('checks provider templates when the open folder is a link', async () => {
+      const file = await write(join(workspace, '.claude/commands/plain.md'));
+      const alias = join(home, 'alias');
+      await fsPromises.symlink(workspace, alias, 'junction');
+      const lookup: jest.Mocked<AntigravityCommandLookup> = {
+        peekAvailableCommands: jest.fn().mockReturnValue([]),
+        listTemplates: jest.fn().mockResolvedValue([
+          {
+            name: 'plain',
+            folded: 'plain',
+            scope: 'project',
+            description: 'plain text',
+            file: await scanned(file),
+          },
+        ]),
+      };
+      const h = makeHarness(
+        undefined,
+        {
+          getWorkspaceRoot: jest.fn().mockReturnValue(alias),
+          getWorkspaceFolders: jest.fn().mockReturnValue([alias]),
+        },
+        lookup,
+      );
+      h.handlers.register();
+      const result = await remoteCall<AutocompleteCommandsResult>(
+        h,
+        'autocomplete:commands',
+        { providerId: 'antigravity-cli' },
+      );
+      expect(result.commands).toContainEqual(
+        expect.objectContaining({ name: 'plain', description: 'plain text' }),
+      );
+    });
+
+    it('hides the description of a provider template that was replaced after the scan', async () => {
+      const file = await writeRestricted(
+        join(workspace, '.claude/commands/plain.md'),
+      );
+      const lookup: jest.Mocked<AntigravityCommandLookup> = {
+        peekAvailableCommands: jest.fn().mockReturnValue([]),
+        listTemplates: jest.fn().mockImplementation(async () => {
+          const listed = {
+            name: 'plain',
+            folded: 'plain',
+            scope: 'project',
+            description: 'restricted text',
+            file: await scanned(file),
+          };
+          // The new file passes the check, but the text is of the old one.
+          await fsPromises.unlink(file);
+          await write(file);
+          return [listed];
+        }),
+      };
+      const h = makeRemoteHarness(lookup);
+      h.handlers.register();
+      const result = await remoteCall<AutocompleteCommandsResult>(
+        h,
+        'autocomplete:commands',
+        { providerId: 'antigravity-cli' },
+      );
+      expect(result.commands).toContainEqual(
+        expect.objectContaining({ name: 'plain', description: '' }),
+      );
+      expect(JSON.stringify(result)).not.toContain('restricted text');
+    });
+
     it('hides the description of a provider template from a restricted file', async () => {
-      await write(join(workspace, '.claude/commands/plain.md'));
-      await writeRestricted(join(workspace, '.claude/commands/linked.md'));
-      await writeRestricted(join(home, '.claude/commands/user-linked.md'));
-      const template = (name: string, scope: 'project' | 'user') => ({
+      const project = join(workspace, '.claude/commands');
+      const user = join(home, '.claude/commands');
+      const plain = await write(join(project, 'plain.md'));
+      const linked = await writeRestricted(join(project, 'linked.md'));
+      const nested = await write(join(project, 'folder/nested.md'));
+      // The folder has the name of a template file.
+      const inner = await writeRestricted(join(project, 'inner.md/inner.md'));
+      const userPlain = await write(join(user, 'folder/user-plain.md'));
+      const userLinked = await writeRestricted(join(user, 'user-linked.md'));
+      await write(join(project, 'unknown.md'));
+      const template = async (
+        name: string,
+        scope: 'project' | 'user',
+        file?: string,
+      ) => ({
         name,
         folded: name,
         scope,
         description: `${name} text`,
+        ...(file ? { file: await scanned(file) } : {}),
       });
       const lookup: jest.Mocked<AntigravityCommandLookup> = {
         peekAvailableCommands: jest.fn().mockReturnValue([]),
         listTemplates: jest.fn().mockResolvedValue([
-          template('plain', 'project'),
-          template('linked', 'project'),
-          // Listed from a subfolder: the reference does not say which one.
-          template('nested', 'project'),
-          template('user-linked', 'user'),
+          await template('plain', 'project', plain),
+          await template('linked', 'project', linked),
+          await template('nested', 'project', nested),
+          await template('inner', 'project', inner),
+          await template('user-plain', 'user', userPlain),
+          await template('user-linked', 'user', userLinked),
+          // Without a path there is nothing to check.
+          await template('unknown', 'project'),
         ]),
       };
       const h = makeRemoteHarness(lookup);
@@ -510,14 +598,21 @@ describe('AutocompleteRpcHandlers', () => {
           .filter((entry) => entry.source === 'command')
           .map((entry) => [entry.name, entry.description]);
 
-      expect(
-        described(await remoteCall(h, 'autocomplete:commands', params)),
-      ).toEqual([
+      const remote = await remoteCall<AutocompleteCommandsResult>(
+        h,
+        'autocomplete:commands',
+        params,
+      );
+      expect(described(remote)).toEqual([
         ['plain', 'plain text'],
         ['linked', ''],
-        ['nested', ''],
+        ['nested', 'nested text'],
+        ['inner', ''],
+        ['user-plain', 'user-plain text'],
         ['user-linked', ''],
+        ['unknown', ''],
       ]);
+      expect(JSON.stringify(remote)).not.toContain('.claude');
       expect(
         described(
           await remoteCall(h, 'autocomplete:commands', {

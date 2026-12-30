@@ -161,6 +161,10 @@ export class TasksEvidenceRpcHandlers {
         ? await hideRestrictedTaskRows(root, scan.tasks, folders)
         : scan.tasks;
       for (const task of tasks) {
+        // A hidden row has a placeholder status, not the one in its file. All
+        // of them are left out: to leave out only the finished ones would tell
+        // the caller which hidden tasks are finished.
+        if (isHiddenTaskRow(task)) continue;
         const carrierStatus = task.carrierStatus ?? task.status;
         if (!REPORTED_STATUSES.has(carrierStatus)) continue;
         const found = evidenceForTask(read.snapshot, task.id);
@@ -173,7 +177,6 @@ export class TasksEvidenceRpcHandlers {
           verdict,
           strength: found?.strength ?? null,
           commits: found ? found.commits.map((commit) => ({ ...commit })) : [],
-          ...(isHiddenTaskRow(task) ? { contentHidden: true as const } : {}),
         });
       }
       entries.sort((a, b) => a.taskId.localeCompare(b.taskId));

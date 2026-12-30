@@ -323,7 +323,7 @@ describe('remote tasks:gitReconcileReport', () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it('hides the title and status of a task with a restricted task.md, also when it is finished', async () => {
+  it('leaves out every task with a restricted task.md, finished or not', async () => {
     const ids = ['TASK_2026_611', 'TASK_2026_612', 'TASK_2026_613'];
     for (const id of ids) {
       const file = path.join(root, '.ptah', 'specs', id, 'task.md');
@@ -347,27 +347,15 @@ describe('remote tasks:gitReconcileReport', () => {
       entries: [
         {
           ...plain,
-          taskId: ids[0],
-          title: ids[0],
-          carrierStatus: 'backlog',
-          contentHidden: true,
-        },
-        {
-          ...plain,
-          taskId: ids[1],
-          title: ids[1],
-          carrierStatus: 'backlog',
-          contentHidden: true,
-        },
-        {
-          ...plain,
           taskId: ids[2],
           title: `Title ${ids[2]}`,
           carrierStatus: 'blocked',
         },
       ],
-      counts: { merged: 0, indeterminate: 0, 'no-evidence': 3 },
+      counts: { merged: 0, indeterminate: 0, 'no-evidence': 1 },
     });
+    expect(JSON.stringify(visible)).not.toContain(ids[0]);
+    expect(JSON.stringify(visible)).not.toContain(ids[1]);
 
     const desktop = await runWithRpcSource({ kind: 'desktop' }, () => call({}));
     expect(desktop).toMatchObject({

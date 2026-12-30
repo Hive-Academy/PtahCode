@@ -75,8 +75,6 @@ export interface DoctorBatchRow {
   defaultSelected: boolean;
   /** Exact carrier text written (repair/adopt); null for retirement rows. */
   proposedText: string | null;
-  /** The proposed carrier text is unavailable for this caller. */
-  contentHidden?: true;
   /** Days since the carrier's `updated`/`created`, 0 when unknown. */
   ageDays: number;
 }

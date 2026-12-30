@@ -118,10 +118,22 @@ function nameFromPath(filePath: string): string {
     : path.basename(filePath, '.md');
 }
 
-async function exists(file: string): Promise<boolean> {
+async function realFolder(folder: string): Promise<string | undefined> {
   try {
-    await fs.lstat(file);
-    return true;
+    return await fs.realpath(folder);
+  } catch {
+    // degradation-audit: reported - the caller hides the descriptions.
+    return undefined;
+  }
+}
+
+async function isSameFile(
+  file: AntigravitySlashTemplateRef['file'],
+): Promise<boolean> {
+  if (!file) return false;
+  try {
+    const { dev, ino } = await fs.lstat(file.realPath);
+    return dev === file.dev && ino === file.ino;
   } catch {
     // degradation-audit: reported - the caller hides the description.
     return false;
@@ -391,29 +403,34 @@ export class AutocompleteRpcHandlers {
   }
 
   /**
-   * Template references for a remote caller. A reference has no path, so only
-   * a file directly in the commands folder can be checked. Any other template
-   * loses its description.
+   * Template references for a remote caller. The check uses the file that
+   * discovery read, wherever it is in the commands folder. A template without
+   * that file loses its description.
    */
   private async hideRestrictedTemplates(
     templates: readonly AntigravitySlashTemplateRef[],
     workspaceRoot: string,
   ): Promise<AntigravitySlashTemplateRef[]> {
-    const userDirectory = path.join(os.homedir(), '.claude', 'commands');
-    const files = await Promise.all(
-      templates.map(async ({ name, scope }) => {
-        const root = scope === 'user' ? userDirectory : workspaceRoot;
-        const directory =
-          scope === 'user'
-            ? userDirectory
-            : path.join(workspaceRoot, '.claude', 'commands');
-        const file = path.join(directory, `${name}.md`);
-        return { root, file: (await exists(file)) ? file : undefined };
-      }),
+    // The file paths are real paths, so the owning folders must be as well.
+    const [userRoot, projectRoot] = await Promise.all([
+      realFolder(path.join(os.homedir(), '.claude', 'commands')),
+      realFolder(workspaceRoot),
+    ]);
+    const readable = await this.checkOwnedFiles(
+      templates.map(({ scope, file }) => ({
+        root: scope === 'user' ? userRoot : projectRoot,
+        file: file?.realPath,
+      })),
     );
-    const readable = await this.checkOwnedFiles(files);
+    // The check is of the file that is there now. The description is of the file
+    // that the scan read, so both must be the same file.
+    const unchanged = await Promise.all(
+      templates.map(({ file }) => isSameFile(file)),
+    );
     return templates.map((template, index) =>
-      readable[index] ? template : { ...template, description: '' },
+      readable[index] && unchanged[index]
+        ? template
+        : { ...template, description: '' },
     );
   }
 

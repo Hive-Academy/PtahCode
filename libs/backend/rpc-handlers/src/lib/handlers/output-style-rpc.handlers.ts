@@ -124,6 +124,20 @@ import {
   OutputStyleDiagnoseParamsSchema,
 } from './output-style-rpc.schema';
 
+/** Stands for the stored selection when its style cannot be shown remotely. */
+const HIDDEN_STYLE_NAME = 'Hidden style';
+
+const REMOTE_STYLE_REFUSAL: OutputStyleOperationError = {
+  code: 'IMMUTABLE',
+  message: REMOTE_FILE_REFUSAL_MESSAGE,
+};
+
+/** A discovered style and the copy of it that a remote caller gets. */
+interface RemoteStyle {
+  readonly source: OutputStyleEntry;
+  readonly visible: OutputStyleEntry;
+}
+
 @injectable()
 export class OutputStyleRpcHandlers {
   /** RPC methods owned by this handler (manifest coverage invariant). */
@@ -202,13 +216,14 @@ export class OutputStyleRpcHandlers {
           activeName: this.readSelectedName(),
         });
         if (!remote) return result;
+        const styles = await this.remoteStyles(result.styles, workspaceRoot);
         return {
           ...result,
-          styles: await Promise.all(
-            result.styles.map((style) =>
-              this.remoteStyle(style, workspaceRoot),
-            ),
-          ),
+          styles: styles.map(({ visible }) => visible),
+          active: {
+            ...result.active,
+            name: this.remoteName(styles, result.active.name),
+          },
           invalid: await Promise.all(
             result.invalid.map((entry) =>
               this.remoteInvalidStyle(entry, workspaceRoot),
@@ -252,21 +267,26 @@ export class OutputStyleRpcHandlers {
             activeName: this.readSelectedName(),
           });
 
-          const entry = styles.find(
-            (style) => style.name === parsed.name && style.tier === parsed.tier,
+          // A remote caller asks by the name that the list gave it.
+          const listed = remote
+            ? await this.remoteStyles(styles, workspaceRoot)
+            : styles.map((style) => ({ source: style, visible: style }));
+          const matches = listed.filter(
+            ({ visible }) =>
+              visible.name === parsed.name && visible.tier === parsed.tier,
           );
-          if (entry === undefined) return { style: null };
+          const match =
+            matches.find(({ visible }) => !visible.contentHidden) ?? matches[0];
+          if (match === undefined) return { style: null };
+          const entry = match.visible;
 
           if (parsed.tier !== 'user' && parsed.tier !== 'project') {
             return { style: entry as OutputStyleDetail };
           }
 
-          if (remote) {
-            // Hidden content gets no stamp: nothing was read that a save could
-            // be based on.
-            const visible = await this.remoteStyle(entry, workspaceRoot);
-            if (visible.contentHidden) return { style: visible };
-          }
+          // Hidden content gets no stamp: nothing was read that a save could
+          // be based on.
+          if (entry.contentHidden) return { style: entry };
 
           const stamped = await this.fileWriter.stat({
             tier: parsed.tier,
@@ -363,10 +383,6 @@ export class OutputStyleRpcHandlers {
   ): (
     location: OutputStyleFileLocation,
   ) => Promise<OutputStyleOperationError | null> {
-    const refusal: OutputStyleOperationError = {
-      code: 'IMMUTABLE',
-      message: REMOTE_FILE_REFUSAL_MESSAGE,
-    };
     return async ({ fileName, absolutePath }) => {
       if (
         tier === 'user' &&
@@ -376,7 +392,7 @@ export class OutputStyleRpcHandlers {
         // An existing parent can still be a link to a restricted folder.
         return (await this.isNearestParentAllowed(path.dirname(absolutePath)))
           ? null
-          : refusal;
+          : REMOTE_STYLE_REFUSAL;
       }
       return (await this.isRemoteStyleFileReadable(
         tier,
@@ -385,7 +401,7 @@ export class OutputStyleRpcHandlers {
         absolutePath,
       ))
         ? null
-        : refusal;
+        : REMOTE_STYLE_REFUSAL;
     };
   }
 
@@ -408,6 +424,42 @@ export class OutputStyleRpcHandlers {
     }
   }
 
+  /**
+   * Every style with its copy for a remote caller. A hidden style is listed by
+   * its file name. `shadowed` is computed again from the listed names, so it
+   * does not tell which name is in a hidden file.
+   */
+  private async remoteStyles(
+    styles: readonly OutputStyleEntry[],
+    workspaceRoot: string | undefined,
+  ): Promise<RemoteStyle[]> {
+    const listed = await Promise.all(
+      styles.map((source) => this.remoteStyle(source, workspaceRoot)),
+    );
+    // Discovery lists the styles from the lowest rank to the highest, and of
+    // equal names the last one wins.
+    const last = new Map(listed.map(({ name }, index) => [name, index]));
+    return listed.map((visible, index) => ({
+      source: styles[index],
+      visible: { ...visible, shadowed: last.get(visible.name) !== index },
+    }));
+  }
+
+  /**
+   * The name a remote caller sees for the stored selection. A selection without
+   * a style here can come from a hidden file of another folder.
+   */
+  private remoteName(
+    styles: readonly RemoteStyle[],
+    name: string | null,
+  ): string | null {
+    if (name === null) return null;
+    const winner = styles.find(
+      ({ source }) => source.name === name && source.shadowed !== true,
+    );
+    return winner?.visible.name ?? HIDDEN_STYLE_NAME;
+  }
+
   private async remoteStyle(
     entry: OutputStyleEntry,
     workspaceRoot: string | undefined,
@@ -422,6 +474,9 @@ export class OutputStyleRpcHandlers {
       return entry;
     return {
       ...entry,
+      // The parsed name and flag are text of the refused file.
+      name: path.parse(entry.fileName ?? '').name,
+      keepCodingInstructions: false,
       body: '',
       description: '',
       contentHidden: true,
@@ -453,14 +508,14 @@ export class OutputStyleRpcHandlers {
     };
   }
 
-  private async remoteDecision(
+  private remoteDecision(
     decision: ActivationDecision,
-    winner: OutputStyleEntry,
-    workspaceRoot: string | undefined,
-  ): Promise<ActivationDecision> {
-    if (decision.path !== 'inject') return decision;
-    const checked = await this.remoteStyle(winner, workspaceRoot);
-    return checked.contentHidden ? { ...decision, body: '' } : decision;
+    visible: OutputStyleEntry,
+  ): ActivationDecision {
+    if (decision.path === 'none' || !visible.contentHidden) return decision;
+    return decision.path === 'inject'
+      ? { ...decision, styleName: visible.name, body: '' }
+      : { ...decision, styleName: visible.name };
   }
 
   /**
@@ -490,12 +545,14 @@ export class OutputStyleRpcHandlers {
       const requested = this.normalizeSelection(parsed.name);
 
       let selection: OutputStyleActivateResult;
+      let selectedName: string | null;
+      let contentHidden: boolean;
       try {
-        selection = await this.applySelection(
+        ({ selection, selectedName, contentHidden } = await this.applySelection(
           requested,
           parsed.workspaceRoot,
           remote,
-        );
+        ));
       } catch (error: unknown) {
         throw this.sanitize(
           error,
@@ -507,11 +564,24 @@ export class OutputStyleRpcHandlers {
       // A refused selection changed nothing, so there is nothing to mirror.
       if (!selection.success) return selection;
 
+      // The mirror would write the name from the hidden file into a settings
+      // file that the remote caller can read.
+      if (contentHidden && parsed.parity?.enabled) {
+        return {
+          ...selection,
+          parity: {
+            written: false,
+            tier: parsed.parity.tier,
+            error: REMOTE_STYLE_REFUSAL,
+          },
+        };
+      }
+
       return {
         ...selection,
         parity: await this.runParity(
           parsed.parity,
-          requested,
+          selectedName,
           parsed.workspaceRoot,
         ),
       };
@@ -523,15 +593,27 @@ export class OutputStyleRpcHandlers {
    *
    * Everything that can legitimately fail an activate lives here; the caller
    * turns a throw into a sanitized rejection. Knows nothing about parity.
+   *
+   * `selectedName` is the stored name. It differs from `requested` when a remote
+   * caller selects a hidden style, which it knows only by its file name.
+   * `contentHidden` is true for such a style.
    */
   private async applySelection(
     requested: string | null,
     requestedRoot: string | undefined,
     remote: boolean,
-  ): Promise<OutputStyleActivateResult> {
+  ): Promise<{
+    selection: OutputStyleActivateResult;
+    selectedName: string | null;
+    contentHidden: boolean;
+  }> {
     if (requested === null) {
       await this.writeSelectedName(null);
-      return { success: true, decision: { path: 'none' } };
+      return {
+        selection: { success: true, decision: { path: 'none' } },
+        selectedName: null,
+        contentHidden: false,
+      };
     }
 
     const workspaceRoot = remote
@@ -542,28 +624,57 @@ export class OutputStyleRpcHandlers {
       activeName: requested,
     });
 
-    const winner = this.winnerFor(styles, requested);
-    if (winner === null) {
+    const listed = remote
+      ? await this.remoteStyles(styles, workspaceRoot)
+      : styles.map((style) => ({ source: style, visible: style }));
+    const winner = listed.find(
+      ({ visible }) => visible.name === requested && visible.shadowed !== true,
+    );
+    if (winner === undefined) {
       // Selecting something that does not exist would create the E5 orphan
       // state on purpose. Refuse, and leave the previous selection intact.
       return {
-        success: false,
-        decision: { path: 'none' },
-        error: {
-          code: 'NOT_FOUND',
-          message: `"${requested}" is no longer available, so it was not activated.`,
+        selection: {
+          success: false,
+          decision: { path: 'none' },
+          error: {
+            code: 'NOT_FOUND',
+            message: `"${requested}" is no longer available, so it was not activated.`,
+          },
         },
+        selectedName: null,
+        contentHidden: false,
       };
     }
 
-    await this.writeSelectedName(requested);
+    // A higher ranked style has the name in this file, so the selection would
+    // start that other style. The refusal shows that the names are equal. That
+    // is accepted: the caller must know that the style was not activated.
+    if (remote && winner.source.shadowed) {
+      return {
+        selection: {
+          success: false,
+          decision: { path: 'none' },
+          error: REMOTE_STYLE_REFUSAL,
+        },
+        selectedName: null,
+        contentHidden: false,
+      };
+    }
 
-    const decision = this.decisionFor(winner);
+    const selectedName = winner.source.name;
+    await this.writeSelectedName(selectedName);
+
     return {
-      success: true,
-      decision: remote
-        ? await this.remoteDecision(decision, winner, workspaceRoot)
-        : decision,
+      selection: {
+        success: true,
+        decision: this.remoteDecision(
+          this.decisionFor(winner.source),
+          winner.visible,
+        ),
+      },
+      selectedName,
+      contentHidden: winner.visible.contentHidden === true,
     };
   }
 
@@ -759,14 +870,15 @@ export class OutputStyleRpcHandlers {
         const winner =
           activeName === null ? null : this.winnerFor(styles, activeName);
         const decision = this.decisionFor(winner);
+        const listed = remote
+          ? await this.remoteStyles(styles, workspaceRoot)
+          : [];
+        const copy = listed.find(({ source }) => source === winner)?.visible;
 
         return {
-          decision:
-            remote && winner !== null
-              ? await this.remoteDecision(decision, winner, workspaceRoot)
-              : decision,
+          decision: copy ? this.remoteDecision(decision, copy) : decision,
           visibleTiers: this.visibleTiers(),
-          activeName,
+          activeName: remote ? this.remoteName(listed, activeName) : activeName,
           activeMissing: activeName !== null && winner === null,
         };
       } catch (error: unknown) {
