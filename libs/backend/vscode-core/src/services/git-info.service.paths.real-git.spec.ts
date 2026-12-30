@@ -130,14 +130,15 @@ describe('GitInfoService paths (real git)', () => {
     '%s gives one answer for present and missing files that the caller may not know',
     async (method) => {
       const repo = makeRepo();
-      const outside = makeRepo();
+      const outside = path.join(makeRepo(), 'host');
+      fs.mkdirSync(outside);
       fs.writeFileSync(path.join(outside, 'secret'), 'host file');
-      fs.writeFileSync(path.join(repo, '.gitignore'), 'ignored\n');
+      fs.writeFileSync(path.join(repo, '.gitignore'), 'ignored\nlink\n');
       fs.writeFileSync(path.join(repo, 'protected'), 'tracked');
-      fs.symlinkSync(outside, path.join(repo, 'link'), 'junction');
       git(repo, 'add', '.');
       git(repo, 'commit', '-qm', 'base');
       fs.writeFileSync(path.join(repo, 'ignored'), 'local');
+      fs.symlinkSync(outside, path.join(repo, 'link'), 'junction');
       const authorize = jest.fn(async (files: readonly string[]) => {
         if (files.includes('protected')) throw new Error('refused');
       });
