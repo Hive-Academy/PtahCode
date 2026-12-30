@@ -13,6 +13,7 @@ import {
   type MessageHandler,
   type ThothActiveTabId,
 } from '@ptah-extension/core';
+import { formatRelative } from '@ptah-extension/ui';
 import { formatCompact } from '../utils/format.utils';
 // Services-only subpaths, NOT the wide barrels. This service is eager (it is a
 // MESSAGE_HANDLERS entry, and the dashboard is a startup-reachable view via the
@@ -20,6 +21,7 @@ import { formatCompact } from '../utils/format.utils';
 // all four Thoth tab libs into the initial bundle and defeat the @defer on
 // ThothShellComponent. See TASK_2026_187 Unit 4.
 import {
+  KnowledgeRpcService,
   MemoryDiagnosticsRpcService,
   MemoryRpcService,
 } from '@ptah-extension/memory-curator-ui/services';
@@ -52,14 +54,16 @@ export interface ThothGatewayPlatformSummary {
 export interface ThothMemorySummary {
   readonly available: true;
   readonly totalFacts: number;
-  /**
-   * Approximate count of items still to be processed by the curator. We do
-   * not yet have a dedicated "queue length" RPC — surface the recall-tier
-   * count as a stand-in (it represents memories that have not yet been
-   * promoted into core).
-   */
-  readonly queueLength: number;
+  readonly lastCuratedAt: number | null;
 }
+
+export type ThothKnowledgeSummary =
+  | {
+      readonly available: true;
+      readonly boardsCount: number;
+      readonly basesCount: number | null;
+    }
+  | { readonly available: false; readonly reason: 'desktop-only' | 'error' };
 
 export interface ThothSkillsSummary {
   readonly available: true;
@@ -89,14 +93,13 @@ export type ThothUnavailable<T extends string> = {
 
 export interface ThothStatusSummary {
   readonly memory: ThothMemorySummary | ThothUnavailable<'error'>;
+  readonly knowledge: ThothKnowledgeSummary;
   readonly skills: ThothSkillsSummary | ThothUnavailable<'error'>;
   readonly cron: ThothCronSummary;
   readonly gateway: ThothGatewaySummary;
   readonly isLoading: boolean;
   readonly lastUpdatedAt: number | null;
-  readonly errors: Readonly<
-    Record<'memory' | 'skills' | 'cron' | 'gateway', string | null>
-  >;
+  readonly errors: Readonly<Record<ThothActiveTabId, string | null>>;
   /**
    * The Memory / Skills master switches are paused (`memory.enabled` /
    * `skillSynthesis.enabled` is `false`). Desktop only; always `false` in
@@ -112,7 +115,7 @@ export interface ThothStatusSummary {
  */
 export interface ThothPillarStatus {
   readonly id: ThothActiveTabId;
-  /** Tailwind text-colour class for the headline value (e.g. `text-primary`). */
+  /** Tailwind text-colour class for the headline value (`text-base-content` for >= 4.5:1 contrast across themes). */
   readonly accent: string;
   /** Headline metric, already compacted (e.g. `6.5K`, `0`, `—`). */
   readonly value: string;
@@ -128,10 +131,11 @@ export interface ThothPillarStatus {
 }
 
 const PILLAR_ACCENTS: Readonly<Record<ThothActiveTabId, string>> = {
-  memory: 'text-primary',
-  skills: 'text-secondary',
-  cron: 'text-info',
-  gateway: 'text-accent',
+  memory: 'text-base-content',
+  knowledge: 'text-base-content',
+  skills: 'text-base-content',
+  cron: 'text-base-content',
+  gateway: 'text-base-content',
 };
 
 const PLATFORMS: readonly GatewayPlatformId[] = [
@@ -160,6 +164,7 @@ export class ThothStatusService implements MessageHandler {
   private readonly vscode = inject(VSCodeService);
   private readonly appState = inject(AppStateManager);
   private readonly memoryRpc = inject(MemoryRpcService);
+  private readonly knowledgeRpc = inject(KnowledgeRpcService);
   private readonly memoryDiagnosticsRpc = inject(MemoryDiagnosticsRpcService);
   private readonly settingsRpc = inject(ClaudeRpcService);
   private readonly cronRpc = inject(CronRpcService);
@@ -175,13 +180,24 @@ export class ThothStatusService implements MessageHandler {
   /** Generation of the newest {@link refresh}; older ones drop their results. */
   private refreshGeneration = 0;
 
+  /**
+   * Monotonic Boards revision per workspace root across both writers
+   * (`loadKnowledge` and `updateKnowledgeBoards`) so a slow refresh never
+   * overwrites a newer Boards count or an "Unavailable" state.
+   */
+  private readonly boardsRevisions = new Map<string | null, number>();
+
   public constructor() {
     effect(() => {
       const root = this.appState.workspaceInfo()?.path ?? null;
       const prev = this.lastWorkspaceRoot;
       this.lastWorkspaceRoot = root;
       if (prev === undefined || prev === root) return;
-      untracked(() => void this.refresh());
+      untracked(() => {
+        this.bumpBoardsRevision(prev);
+        this._knowledge.set(null);
+        void this.refresh();
+      });
     });
   }
 
@@ -196,18 +212,20 @@ export class ThothStatusService implements MessageHandler {
   private readonly _memory = signal<
     ThothMemorySummary | ThothUnavailable<'error'> | null
   >(null);
+  private readonly _knowledge = signal<ThothKnowledgeSummary | null>(null);
   private readonly _skills = signal<
     ThothSkillsSummary | ThothUnavailable<'error'> | null
   >(null);
   private readonly _cron = signal<ThothCronSummary | null>(null);
   private readonly _gateway = signal<ThothGatewaySummary | null>(null);
 
-  private readonly _errors = signal<{
-    memory: string | null;
-    skills: string | null;
-    cron: string | null;
-    gateway: string | null;
-  }>({ memory: null, skills: null, cron: null, gateway: null });
+  private readonly _errors = signal<Record<ThothActiveTabId, string | null>>({
+    memory: null,
+    knowledge: null,
+    skills: null,
+    cron: null,
+    gateway: null,
+  });
 
   private readonly _paused = signal<{ memory: boolean; skills: boolean }>({
     memory: false,
@@ -220,6 +238,9 @@ export class ThothStatusService implements MessageHandler {
   readonly summary = computed<ThothStatusSummary>(() => {
     const isElectron = this.vscode.config()?.isElectron === true;
 
+    const knowledgeFallback: ThothKnowledgeSummary = isElectron
+      ? { available: false, reason: 'error' }
+      : { available: false, reason: 'desktop-only' };
     const cronFallback: ThothCronSummary = isElectron
       ? { available: false, reason: 'error' }
       : { available: false, reason: 'desktop-only' };
@@ -229,6 +250,7 @@ export class ThothStatusService implements MessageHandler {
 
     return {
       memory: this._memory() ?? { available: false, reason: 'error' },
+      knowledge: this._knowledge() ?? knowledgeFallback,
       skills: this._skills() ?? { available: false, reason: 'error' },
       cron: this._cron() ?? cronFallback,
       gateway: this._gateway() ?? gatewayFallback,
@@ -270,6 +292,9 @@ export class ThothStatusService implements MessageHandler {
     const isElectron = this.vscode.config()?.isElectron === true;
 
     const memoryPromise = this.loadMemory(isCurrent);
+    const knowledgePromise = isElectron
+      ? this.loadKnowledge(isCurrent)
+      : Promise.resolve(this.markDesktopOnly('knowledge'));
     const skillsPromise = this.loadSkills(isCurrent);
     // Pause badges are supplementary state. Do not let an unavailable or slow
     // pause RPC delay the primary status load: callers rely on hasLoadedOnce()
@@ -284,6 +309,7 @@ export class ThothStatusService implements MessageHandler {
 
     await Promise.all([
       memoryPromise,
+      knowledgePromise,
       skillsPromise,
       cronPromise,
       gatewayPromise,
@@ -296,6 +322,38 @@ export class ThothStatusService implements MessageHandler {
     this._lastUpdatedAt.set(Date.now());
     this._hasLoadedOnce.set(true);
     this._isLoading.set(false);
+  }
+
+  /**
+   * Sync the Knowledge sidebar boards count from an in-page CorpusList reload
+   * (build, prime, rebuild, delete, or load error) without a duplicate RPC.
+   */
+  updateKnowledgeBoards(state: {
+    readonly count: number | null;
+    readonly error: boolean;
+    readonly workspaceRoot?: string | null;
+  }): void {
+    const workspaceKey = this.appState.workspaceInfo()?.path ?? null;
+    if (
+      state.workspaceRoot !== undefined &&
+      state.workspaceRoot !== workspaceKey
+    ) {
+      return;
+    }
+    this.bumpBoardsRevision(workspaceKey);
+    if (state.error || state.count === null) {
+      this._knowledge.set({ available: false, reason: 'error' });
+      this.setError('knowledge', 'Could not load boards');
+      return;
+    }
+    const current = this._knowledge();
+    const basesCount = current && current.available ? current.basesCount : null;
+    this._knowledge.set({
+      available: true,
+      boardsCount: state.count,
+      basesCount,
+    });
+    this.clearError('knowledge');
   }
 
   /**
@@ -364,7 +422,7 @@ export class ThothStatusService implements MessageHandler {
       this._memory.set({
         available: true,
         totalFacts,
-        queueLength: stats.recall,
+        lastCuratedAt: stats.lastCuratedAt ?? null,
       });
       this.clearError('memory');
     } catch (err) {
@@ -375,12 +433,86 @@ export class ThothStatusService implements MessageHandler {
     }
   }
 
+  private boardsRevisionFor(workspaceKey: string | null): number {
+    return this.boardsRevisions.get(workspaceKey) ?? 0;
+  }
+
+  private bumpBoardsRevision(workspaceKey: string | null): number {
+    const next = this.boardsRevisionFor(workspaceKey) + 1;
+    this.boardsRevisions.set(workspaceKey, next);
+    return next;
+  }
+
+  private async loadKnowledge(isCurrent: () => boolean): Promise<void> {
+    const workspaceRoot = this.appState.workspaceInfo()?.path ?? undefined;
+    const workspaceKey = workspaceRoot ?? null;
+    const startBoardsRevision = this.bumpBoardsRevision(workspaceKey);
+    const canReadLibrary = !this.vscode.isRemoteClient;
+    const corporaPromise = this.memoryRpc.listCorpora(workspaceRoot);
+    const basesPromise = canReadLibrary
+      ? this.knowledgeRpc.listBases().catch((err: unknown) => {
+          // degradation-audit: optional-capability - the knowledge base count is
+          // an extra on the tile; a failed read is logged and the count is left out.
+          console.warn('[thoth-status] listBases failed', err);
+          return null;
+        })
+      : Promise.resolve(null);
+    const [corporaSettled, basesSettled] = await Promise.allSettled([
+      corporaPromise,
+      basesPromise,
+    ]);
+    const currentWorkspaceKey = this.appState.workspaceInfo()?.path ?? null;
+    if (!isCurrent() || currentWorkspaceKey !== workspaceKey) return;
+
+    const basesResult =
+      basesSettled.status === 'fulfilled' ? basesSettled.value : null;
+    const bases = basesResult?.bases;
+    const basesCount = Array.isArray(bases) ? bases.length : null;
+
+    if (this.boardsRevisionFor(workspaceKey) !== startBoardsRevision) {
+      const current = this._knowledge();
+      if (current && current.available) {
+        this._knowledge.set({
+          available: true,
+          boardsCount: current.boardsCount,
+          basesCount,
+        });
+      }
+      return;
+    }
+
+    if (corporaSettled.status === 'rejected') {
+      this._knowledge.set({ available: false, reason: 'error' });
+      this.setError('knowledge', corporaSettled.reason);
+      return;
+    }
+    // A malformed answer is a failed read of this tile, like a rejected one. It
+    // must not throw: a throw rejects refresh() before `hasLoadedOnce` is set,
+    // and the next open then reloads and overwrites a gateway push.
+    if (!Array.isArray(corporaSettled.value?.corpora)) {
+      this._knowledge.set({ available: false, reason: 'error' });
+      this.setError('knowledge', 'Could not read the boards list');
+      return;
+    }
+
+    this._knowledge.set({
+      available: true,
+      boardsCount: corporaSettled.value.corpora.length,
+      basesCount,
+    });
+    this.clearError('knowledge');
+  }
+
   private async loadSkills(isCurrent: () => boolean): Promise<void> {
     try {
       const result = await this.settingsRpc.call('settings:get', {
         key: 'skills.telemetry.enabled',
       });
-      if (!result.isSuccess() || !result.data?.success || typeof result.data.value !== 'boolean') {
+      if (
+        !result.isSuccess() ||
+        !result.data?.success ||
+        typeof result.data.value !== 'boolean'
+      ) {
         throw new Error('Could not read skill telemetry setting');
       }
       if (!isCurrent()) return;
@@ -481,25 +613,23 @@ export class ThothStatusService implements MessageHandler {
     });
   }
 
-  private markDesktopOnly(pillar: 'cron' | 'gateway'): void {
+  private markDesktopOnly(pillar: 'knowledge' | 'cron' | 'gateway'): void {
     const value: ThothUnavailable<'desktop-only'> = {
       available: false,
       reason: 'desktop-only',
     };
-    if (pillar === 'cron') this._cron.set(value);
+    if (pillar === 'knowledge') this._knowledge.set(value);
+    else if (pillar === 'cron') this._cron.set(value);
     else this._gateway.set(value);
     this.clearError(pillar);
   }
 
-  private setError(
-    pillar: 'memory' | 'skills' | 'cron' | 'gateway',
-    err: unknown,
-  ): void {
+  private setError(pillar: ThothActiveTabId, err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
     this._errors.update((current) => ({ ...current, [pillar]: message }));
   }
 
-  private clearError(pillar: 'memory' | 'skills' | 'cron' | 'gateway'): void {
+  private clearError(pillar: ThothActiveTabId): void {
     this._errors.update((current) => ({ ...current, [pillar]: null }));
   }
 }
@@ -511,9 +641,11 @@ export class ThothStatusService implements MessageHandler {
  */
 export function deriveThothPillars(
   s: ThothStatusSummary,
+  now: number = Date.now(),
 ): Record<ThothActiveTabId, ThothPillarStatus> {
   return {
-    memory: deriveMemory(s),
+    memory: deriveMemory(s, now),
+    knowledge: deriveKnowledge(s),
     skills: deriveSkills(s),
     cron: deriveCron(s),
     gateway: deriveGateway(s),
@@ -533,7 +665,7 @@ function pillarBase(
   };
 }
 
-function deriveMemory(s: ThothStatusSummary): ThothPillarStatus {
+function deriveMemory(s: ThothStatusSummary, now: number): ThothPillarStatus {
   const base = pillarBase('memory', s);
   const m = s.memory;
   if (!m.available) {
@@ -548,11 +680,41 @@ function deriveMemory(s: ThothStatusSummary): ThothPillarStatus {
   return {
     ...base,
     value: formatCompact(m.totalFacts),
-    unit: m.totalFacts === 1 ? 'fact' : 'facts',
-    desc:
-      m.queueLength > 0
-        ? `${formatCompact(m.queueLength)} queued for curation`
-        : 'All curated',
+    unit: m.totalFacts === 1 ? 'memory' : 'memories',
+    desc: formatLastCurated(m.lastCuratedAt, now),
+    available: true,
+  };
+}
+
+function formatLastCurated(lastCuratedAt: number | null, now: number): string {
+  if (lastCuratedAt === null) return 'Not curated yet';
+  const rel = formatRelative(lastCuratedAt, now);
+  return rel ? `Curated ${rel}` : 'Not curated yet';
+}
+
+function deriveKnowledge(s: ThothStatusSummary): ThothPillarStatus {
+  const base = pillarBase('knowledge', s);
+  const k = s.knowledge;
+  if (!k.available) {
+    return {
+      ...base,
+      value: '—',
+      unit: '',
+      desc: k.reason === 'desktop-only' ? 'Desktop only' : 'Unavailable',
+      available: false,
+    };
+  }
+  let desc = 'Snapshots of memories';
+  if (k.basesCount !== null) {
+    if (k.basesCount === 0) desc = 'No knowledge base yet';
+    else if (k.basesCount === 1) desc = '1 knowledge base';
+    else desc = `${formatCompact(k.basesCount)} knowledge bases`;
+  }
+  return {
+    ...base,
+    value: formatCompact(k.boardsCount),
+    unit: k.boardsCount === 1 ? 'board' : 'boards',
+    desc,
     available: true,
   };
 }

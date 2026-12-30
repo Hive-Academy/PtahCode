@@ -23,6 +23,7 @@ import {
   isProviderIdentityEnvName,
   redactProviderEnvEntry,
   redactProviderEnvAssignments,
+  redactDesktopToolInput,
 } from '@ptah-extension/shared';
 import { isMcpTool } from './permission-tool-classifier';
 import { describeCronToolRequest } from './cron-tool-policy';
@@ -54,7 +55,8 @@ export function generateDescription(
     case 'Bash': {
       if (isBashToolInput(input)) {
         const command = redactProviderEnvAssignments(input.command);
-        const truncated = command.length > 100 ? command.substring(0, 100) + '...' : command;
+        const truncated =
+          command.length > 100 ? command.substring(0, 100) + '...' : command;
         return `Execute bash command: ${truncated}`;
       }
       return 'Execute a bash command';
@@ -145,12 +147,17 @@ export function generateDescription(
  */
 export function sanitizeToolInput(
   input: Record<string, unknown>,
+  toolName?: string,
 ): Record<string, unknown> {
-  if (!input || typeof input !== 'object') {
-    return input;
+  const baseInput =
+    typeof toolName === 'string'
+      ? redactDesktopToolInput(toolName, input)
+      : input;
+  if (!baseInput || typeof baseInput !== 'object') {
+    return baseInput;
   }
 
-  const sanitized = { ...input };
+  const sanitized = { ...baseInput };
   const env = sanitized['env'];
   if (env && typeof env === 'object' && !Array.isArray(env)) {
     const envRecord = env as Record<string, unknown>;

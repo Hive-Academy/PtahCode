@@ -383,7 +383,10 @@ describe('SdkStreamProcessor', () => {
       const h = makeProcessor();
       const structuredOutput = {
         items: [
-          { itemId: 'valid', outcomes: [{ verdict: 'no-skill', reason: 'Already covered' }] },
+          {
+            itemId: 'valid',
+            outcomes: [{ verdict: 'no-skill', reason: 'Already covered' }],
+          },
           { itemId: 123, rejections: [{ reason: false }] },
         ],
       };
@@ -402,7 +405,10 @@ describe('SdkStreamProcessor', () => {
       const h = makeProcessor({ skipStructuredOutput: true });
       const resultText = '# Draft\n';
       const stream = createFakeAsyncGenerator<SDKMessage>([
-        successResultMessage({ structuredOutput: { would: 'use' }, resultText }),
+        successResultMessage({
+          structuredOutput: { would: 'use' },
+          resultText,
+        }),
       ]);
 
       const result = await h.processor.process(stream);
@@ -427,7 +433,10 @@ describe('SdkStreamProcessor', () => {
         terminal: { kind: 'provider-error', subtype: 'error_max_turns' },
       });
       expect(h.logger.error.mock.calls).toEqual([
-        ['[TestProcessor] Query failed', { subtype: 'error_max_turns', errorCount: 2 }],
+        [
+          '[TestProcessor] Query failed',
+          { subtype: 'error_max_turns', errorCount: 2 },
+        ],
       ]);
       expect(h.emit).not.toHaveBeenCalled();
     });
@@ -440,10 +449,13 @@ describe('SdkStreamProcessor', () => {
 
       await h.processor.process(stream);
 
-      expect(h.logger.error).toHaveBeenCalledWith('[TestProcessor] Query failed', {
-        subtype: 'error_during_execution',
-        errorCount: 0,
-      });
+      expect(h.logger.error).toHaveBeenCalledWith(
+        '[TestProcessor] Query failed',
+        {
+          subtype: 'error_during_execution',
+          errorCount: 0,
+        },
+      );
     });
   });
 
@@ -789,6 +801,724 @@ describe('SdkStreamProcessor', () => {
       // Ensure the pending promise is resolved so Jest exits cleanly
       // (the wrapping catch() above swallows the never-resolving iterator).
       void processPromise;
+    });
+  });
+
+  describe('desktop tool input redaction before phaseTracker and emitter', () => {
+    it('redacts ptah_desktop_type_text, ptah_desktop_press_keys, and malformed JSON before onToolStop and emit', async () => {
+      const sentinel = 'SENTINEL-hunter2-xyz';
+      const onToolStop = jest.fn();
+      const emitted: StreamEvent[] = [];
+      const h = makeProcessor({
+        phaseTracker: {
+          onThinking: jest.fn(),
+          onToolStart: jest.fn(),
+          onToolStop,
+        },
+        emitter: { emit: (ev) => emitted.push(ev) },
+      });
+
+      const msgs: SDKMessage[] = [
+        systemInit(),
+        streamEventContentBlockStart(0, {
+          type: 'tool_use',
+          id: 'tu-type',
+          name: 'mcp__ptah__ptah_desktop_type_text',
+          input: {},
+        }),
+        streamEventJsonDelta(0, `{"text":"${sentinel}"}`),
+        {
+          type: 'stream_event',
+          event: { type: 'content_block_stop', index: 0 },
+        } as unknown as SDKMessage,
+        streamEventContentBlockStart(1, {
+          type: 'tool_use',
+          id: 'tu-keys',
+          name: 'ptah_desktop_press_keys',
+          input: {},
+        }),
+        streamEventJsonDelta(1, '{"keys":["Control","a","Enter"]}'),
+        {
+          type: 'stream_event',
+          event: { type: 'content_block_stop', index: 1 },
+        } as unknown as SDKMessage,
+        streamEventContentBlockStart(2, {
+          type: 'tool_use',
+          id: 'tu-bad',
+          name: 'ptah_desktop_type_text',
+          input: {},
+        }),
+        streamEventJsonDelta(2, `{"text":"${sentinel}`),
+        {
+          type: 'stream_event',
+          event: { type: 'content_block_stop', index: 2 },
+        } as unknown as SDKMessage,
+        streamEventContentBlockStart(3, {
+          type: 'tool_use',
+          id: 'tu-bash',
+          name: 'Bash',
+          input: {},
+        }),
+        streamEventJsonDelta(3, '{"command":"echo safe"}'),
+        {
+          type: 'stream_event',
+          event: { type: 'content_block_stop', index: 3 },
+        } as unknown as SDKMessage,
+      ];
+
+      await h.processor.process(createFakeAsyncGenerator(msgs));
+
+      const dump = JSON.stringify([onToolStop.mock.calls, emitted]);
+      expect(dump).not.toContain(sentinel);
+      expect(dump).toContain('[redacted]');
+      expect(dump).toContain('echo safe');
+    });
+
+    it('ignores missing start and redacts interleaved desktop/Bash tool calls', async () => {
+      const sentinel = 'SENTINEL-hunter2-xyz';
+      const onToolStop = jest.fn();
+      const emitted: StreamEvent[] = [];
+      const h = makeProcessor({
+        phaseTracker: {
+          onThinking: jest.fn(),
+          onToolStart: jest.fn(),
+          onToolStop,
+        },
+        emitter: { emit: (ev) => emitted.push(ev) },
+      });
+
+      const msgs: SDKMessage[] = [
+        systemInit(),
+        // Orphan delta without content_block_start
+        streamEventJsonDelta(9, `{"text":"${sentinel}"}`),
+        streamEventContentBlockStop(9),
+        // Two interleaved tool calls
+        streamEventContentBlockStart(0, {
+          type: 'tool_use',
+          id: 'tu-sec',
+          name: 'ptah_desktop_type_text',
+          input: {},
+        }),
+        streamEventContentBlockStart(1, {
+          type: 'tool_use',
+          id: 'tu-bash',
+          name: 'Bash',
+          input: {},
+        }),
+        streamEventJsonDelta(0, `{"text":"${sentinel.slice(0, 8)}`),
+        streamEventJsonDelta(1, '{"command":"echo '),
+        streamEventJsonDelta(0, `${sentinel.slice(8)}"}`),
+        streamEventJsonDelta(1, 'interleaved"}'),
+        streamEventContentBlockStop(0),
+        streamEventContentBlockStop(1),
+      ];
+
+      await h.processor.process(createFakeAsyncGenerator(msgs));
+
+      const dump = JSON.stringify([onToolStop.mock.calls, emitted]);
+      expect(dump).not.toContain(sentinel);
+      expect(dump).not.toContain(sentinel.slice(0, 8));
+      expect(dump).toContain('[redacted]');
+      expect(dump).toContain('echo interleaved');
+      expect(onToolStop).toHaveBeenCalledWith(
+        'tu-sec',
+        JSON.stringify({ redacted: '[redacted]' }),
+      );
+      expect(onToolStop).toHaveBeenCalledWith(
+        'tu-bash',
+        '{"command":"echo interleaved"}',
+      );
+    });
+
+    it('isolates root index 0 desktop call from subagent index 0 Bash, rejects missing/invalid delta index, and clears on message replacement and abort', async () => {
+      const sentinel = 'SECRET42';
+      const onToolStop = jest.fn();
+      const emitted: StreamEvent[] = [];
+      const h = makeProcessor({
+        phaseTracker: {
+          onThinking: jest.fn(),
+          onToolStart: jest.fn(),
+          onToolStop,
+        },
+        emitter: { emit: (ev) => emitted.push(ev) },
+      });
+
+      const msgs: SDKMessage[] = [
+        systemInit(),
+        // Root desktop call at index 0 (synthesized before message_start)
+        {
+          type: 'stream_event',
+          uuid: 'r-start',
+          session_id: 's1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-root-desk',
+              name: 'ptah_desktop_type_text',
+              input: { text: sentinel },
+            },
+          },
+        } as unknown as SDKMessage,
+        // Subagent Bash call ALSO at index 0 under parent-b
+        {
+          type: 'stream_event',
+          uuid: 'p-mstart',
+          session_id: 's1',
+          parent_tool_use_id: 'parent-b',
+          event: { type: 'message_start', message: { id: 'msg-sub' } },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'p-start',
+          session_id: 's1',
+          parent_tool_use_id: 'parent-b',
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-sub-bash',
+              name: 'Bash',
+              input: {},
+            },
+          },
+        } as unknown as SDKMessage,
+        // Missing delta index must NOT default to 0 and attach to Bash
+        {
+          type: 'stream_event',
+          uuid: 'bad-idx-1',
+          session_id: 's1',
+          parent_tool_use_id: 'parent-b',
+          event: {
+            type: 'content_block_delta',
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as unknown as SDKMessage,
+        // Root desktop delta + stop
+        {
+          type: 'stream_event',
+          uuid: 'r-delta',
+          session_id: 's1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'p-delta',
+          session_id: 's1',
+          parent_tool_use_id: 'parent-b',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"pwd"}',
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'r-stop',
+          session_id: 's1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 0 },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'p-stop',
+          session_id: 's1',
+          parent_tool_use_id: 'parent-b',
+          event: { type: 'content_block_stop', index: 0 },
+        } as unknown as SDKMessage,
+        // Missing stop followed by message replacement clears stale block
+        {
+          type: 'stream_event',
+          uuid: 'rep-1',
+          session_id: 's1',
+          parent_tool_use_id: null,
+          event: { type: 'message_start', message: { id: 'msg-r1' } },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'rep-2',
+          session_id: 's1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-stale',
+              name: 'Bash',
+              input: {},
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'rep-3',
+          session_id: 's1',
+          parent_tool_use_id: null,
+          event: { type: 'message_start', message: { id: 'msg-r2' } },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'rep-4',
+          session_id: 's1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'rep-5',
+          session_id: 's1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 0 },
+        } as unknown as SDKMessage,
+      ];
+
+      await h.processor.process(createFakeAsyncGenerator(msgs));
+
+      expect(onToolStop).toHaveBeenCalledWith(
+        'tu-root-desk',
+        JSON.stringify({ redacted: '[redacted]' }),
+      );
+      expect(onToolStop).toHaveBeenCalledWith(
+        'tu-sub-bash',
+        '{"command":"pwd"}',
+      );
+      expect(onToolStop).not.toHaveBeenCalledWith(
+        'tu-stale',
+        expect.anything(),
+      );
+      expect(JSON.stringify([onToolStop.mock.calls, emitted])).not.toContain(
+        sentinel,
+      );
+    });
+
+    it('clears active blocks on stream abort', async () => {
+      const sentinel = 'SECRET42';
+      const abortController = new AbortController();
+      const onToolStop = jest.fn();
+      const h = makeProcessor({
+        timeout: { ms: 1000, abortController },
+        phaseTracker: {
+          onThinking: jest.fn(),
+          onToolStart: jest.fn(),
+          onToolStop,
+        },
+      });
+
+      const stream: AsyncIterable<SDKMessage> = {
+        async *[Symbol.asyncIterator]() {
+          yield {
+            type: 'stream_event',
+            uuid: 'a-1',
+            session_id: 's-abort',
+            parent_tool_use_id: null,
+            event: {
+              type: 'content_block_start',
+              index: 0,
+              content_block: {
+                type: 'tool_use',
+                id: 'tu-aborted',
+                name: 'ptah_desktop_type_text',
+                input: {},
+              },
+            },
+          } as unknown as SDKMessage;
+          abortController.abort('user_abort');
+          yield {
+            type: 'stream_event',
+            uuid: 'a-2',
+            session_id: 's-abort',
+            parent_tool_use_id: null,
+            event: {
+              type: 'content_block_delta',
+              index: 0,
+              delta: {
+                type: 'input_json_delta',
+                partial_json: `{"text":"${sentinel}"}`,
+              },
+            },
+          } as unknown as SDKMessage;
+          yield {
+            type: 'stream_event',
+            uuid: 'a-3',
+            session_id: 's-abort',
+            parent_tool_use_id: null,
+            event: { type: 'content_block_stop', index: 0 },
+          } as unknown as SDKMessage;
+        },
+      };
+
+      await h.processor.process(stream);
+      expect(onToolStop).not.toHaveBeenCalled();
+    });
+
+    it('N1: fails closed on an unindexable desktop start under the same parent as open Bash 0, preserves sibling and two-Bash normal streams', async () => {
+      const sentinel = 'SECRET42';
+      const onToolStop = jest.fn();
+      const emitted: StreamEvent[] = [];
+      const h = makeProcessor({
+        phaseTracker: {
+          onThinking: jest.fn(),
+          onToolStart: jest.fn(),
+          onToolStop,
+        },
+        emitter: { emit: (ev) => emitted.push(ev) },
+      });
+
+      const msgs: SDKMessage[] = [
+        systemInit('s-n1'),
+        {
+          type: 'stream_event',
+          uuid: 'm1',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: { type: 'message_start', message: { id: 'msg-1' } },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'b0',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-bash-0',
+              name: 'Bash',
+              input: {},
+            },
+          },
+        } as unknown as SDKMessage,
+        // Unaffected sibling under parent-b
+        {
+          type: 'stream_event',
+          uuid: 'sib-m1',
+          session_id: 's-n1',
+          parent_tool_use_id: 'parent-b',
+          event: { type: 'message_start', message: { id: 'msg-sib' } },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'sib-b0',
+          session_id: 's-n1',
+          parent_tool_use_id: 'parent-b',
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-sib-bash',
+              name: 'Bash',
+              input: {},
+            },
+          },
+        } as unknown as SDKMessage,
+        // Malformed desktop start WITHOUT index under root parent
+        {
+          type: 'stream_event',
+          uuid: 'bad-desk',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_start',
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-desk-bad',
+              name: 'ptah_desktop_type_text',
+              input: { text: sentinel },
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'd0',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: `{"text":"${sentinel}"}`,
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'stop0',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 0 },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'sib-d0',
+          session_id: 's-n1',
+          parent_tool_use_id: 'parent-b',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"pwd"}',
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'sib-stop0',
+          session_id: 's-n1',
+          parent_tool_use_id: 'parent-b',
+          event: { type: 'content_block_stop', index: 0 },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'm1-stop',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: { type: 'message_stop' },
+        } as unknown as SDKMessage,
+        // Negative control: fresh message with two normal Bash blocks
+        {
+          type: 'stream_event',
+          uuid: 'm2',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: { type: 'message_start', message: { id: 'msg-2' } },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'm2-b0',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-bash-1',
+              name: 'Bash',
+              input: {},
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'm2-b1',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_start',
+            index: 1,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-bash-2',
+              name: 'Bash',
+              input: {},
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'm2-d0',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"ls"}',
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'm2-d1',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_delta',
+            index: 1,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"command":"whoami"}',
+            },
+          },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'm2-stop0',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 0 },
+        } as unknown as SDKMessage,
+        {
+          type: 'stream_event',
+          uuid: 'm2-stop1',
+          session_id: 's-n1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 1 },
+        } as unknown as SDKMessage,
+      ];
+
+      await h.processor.process(createFakeAsyncGenerator(msgs));
+
+      expect(JSON.stringify([onToolStop.mock.calls, emitted])).not.toContain(
+        sentinel,
+      );
+      expect(onToolStop).not.toHaveBeenCalledWith(
+        'tu-bash-0',
+        expect.anything(),
+      );
+      expect(onToolStop).toHaveBeenCalledWith(
+        'tu-sib-bash',
+        '{"command":"pwd"}',
+      );
+      expect(onToolStop).toHaveBeenCalledWith('tu-bash-1', '{"command":"ls"}');
+      expect(onToolStop).toHaveBeenCalledWith(
+        'tu-bash-2',
+        '{"command":"whoami"}',
+      );
+    });
+
+    it('N8: never reads sensitive partial_json fragments before stop and masks desktop tool_result echoes for native and rewritten IDs', async () => {
+      const sentinel = 'SENTINEL-hunter2-xyz';
+      const partialJsonSpy = jest.fn(() => `{"text":"${sentinel}"}`);
+      const deltaWithSpy: { type: string; partial_json?: string } = {
+        type: 'input_json_delta',
+      };
+      Object.defineProperty(deltaWithSpy, 'partial_json', {
+        enumerable: true,
+        get: partialJsonSpy,
+      });
+
+      const runWithFactory = async (
+        toolCallIdFactory?: (name: string, index: number, id: string) => string,
+      ) => {
+        partialJsonSpy.mockClear();
+        const onToolStop = jest.fn();
+        const emitted: StreamEvent[] = [];
+        const h = makeProcessor({
+          toolCallIdFactory,
+          phaseTracker: {
+            onThinking: jest.fn(),
+            onToolStart: jest.fn(),
+            onToolStop,
+          },
+          emitter: { emit: (ev) => emitted.push(ev) },
+        });
+        const expectedId = toolCallIdFactory
+          ? toolCallIdFactory('ptah_desktop_type_text', 0, 'tu-desk-n8')
+          : 'tu-desk-n8';
+
+        const msgs: SDKMessage[] = [
+          systemInit('s-n8'),
+          streamEventContentBlockStart(0, {
+            type: 'tool_use',
+            id: 'tu-desk-n8',
+            name: 'ptah_desktop_type_text',
+            input: { text: sentinel },
+          }),
+          {
+            type: 'stream_event',
+            event: {
+              type: 'content_block_delta',
+              index: 0,
+              delta: deltaWithSpy,
+            },
+          } as unknown as SDKMessage,
+          streamEventContentBlockStop(0),
+          {
+            type: 'user',
+            message: {
+              role: 'user',
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: expectedId,
+                  content: `echoed ${sentinel}`,
+                  is_error: false,
+                },
+              ],
+            },
+          } as unknown as SDKMessage,
+        ];
+
+        await h.processor.process(createFakeAsyncGenerator(msgs));
+        return { onToolStop, emitted, expectedId };
+      };
+
+      const nativeRun = await runWithFactory();
+      expect(partialJsonSpy).not.toHaveBeenCalled();
+      expect(nativeRun.onToolStop).toHaveBeenCalledWith(
+        'tu-desk-n8',
+        JSON.stringify({ redacted: '[redacted]' }),
+      );
+      expect(nativeRun.emitted).toContainEqual(
+        expect.objectContaining({
+          kind: 'tool_result',
+          toolCallId: 'tu-desk-n8',
+          content: '[redacted]',
+        }),
+      );
+      expect(
+        JSON.stringify([nativeRun.onToolStop.mock.calls, nativeRun.emitted]),
+      ).not.toContain(sentinel);
+
+      const rewrittenRun = await runWithFactory(
+        (_name, _idx, id) => `gen-${id}`,
+      );
+      expect(partialJsonSpy).not.toHaveBeenCalled();
+      expect(rewrittenRun.onToolStop).toHaveBeenCalledWith(
+        'gen-tu-desk-n8',
+        JSON.stringify({ redacted: '[redacted]' }),
+      );
+      expect(rewrittenRun.emitted).toContainEqual(
+        expect.objectContaining({
+          kind: 'tool_input',
+          toolCallId: 'gen-tu-desk-n8',
+          content: JSON.stringify({ redacted: '[redacted]' }),
+        }),
+      );
+      expect(rewrittenRun.emitted).toContainEqual(
+        expect.objectContaining({
+          kind: 'tool_result',
+          toolCallId: 'gen-tu-desk-n8',
+          content: '[redacted]',
+        }),
+      );
+      expect(
+        JSON.stringify([
+          rewrittenRun.onToolStop.mock.calls,
+          rewrittenRun.emitted,
+        ]),
+      ).not.toContain(sentinel);
     });
   });
 });

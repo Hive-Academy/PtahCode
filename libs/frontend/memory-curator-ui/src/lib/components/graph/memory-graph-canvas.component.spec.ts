@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { FakeGraphRenderer } from './renderer/fake-graph-renderer';
 import { GRAPH_RENDERER_FACTORY } from './renderer/graph-renderer.token';
 import { MemoryGraphCanvasComponent } from './memory-graph-canvas.component';
+import { GRAPH_CANVAS_HOST_STYLE } from './memory-graph-view.helpers';
 import type { GraphModel } from './model/graph.types';
 
 const model: GraphModel = {
@@ -87,6 +88,39 @@ describe('MemoryGraphCanvasComponent', () => {
     fixture.detectChanges();
     return fixture;
   }
+  it('pans to a node beside the docked inspector', async () => {
+    const fixture = await create();
+    const host = fixture.nativeElement as HTMLElement;
+    Object.defineProperty(host, 'clientWidth', {
+      configurable: true,
+      value: 1000,
+    });
+    const lastFocus = () =>
+      fake.calls.filter((call) => call.method === 'focus').at(-1)?.args;
+
+    // Inspector closed: a plain pan, no inset.
+    fixture.componentInstance.panToNode('a');
+    expect(lastFocus()).toEqual(['a', {}]);
+
+    // The view pans right after a selection, before the input updates.
+    fixture.componentInstance.panToNode('b', true);
+    // 20rem at 16 px, below 85% of the 1000 px canvas.
+    expect(lastFocus()).toEqual(['b', { rightInset: 320 }]);
+
+    fixture.componentRef.setInput('inspectorOpen', true);
+    fixture.detectChanges();
+    fixture.componentInstance.panToNode('a');
+    expect(lastFocus()).toEqual(['a', { rightInset: 320 }]);
+
+    // A narrow canvas: the inspector takes 85% of it.
+    Object.defineProperty(host, 'clientWidth', {
+      configurable: true,
+      value: 300,
+    });
+    fixture.componentInstance.panToNode('a');
+    expect(lastFocus()).toEqual(['a', { rightInset: 255 }]);
+  });
+
   it('mounts with reduced motion, propagates inputs and announces load', async () => {
     const fixture = await create();
     expect(fake.calls.find((call) => call.method === 'mount')?.args[1]).toEqual(
@@ -139,6 +173,8 @@ describe('MemoryGraphCanvasComponent', () => {
     host.focus();
     fake.emit('nodeClick', { id: 'a', additive: false });
     fake.emit('stageClick', undefined);
+    fixture.componentRef.setInput('selectedIds', ['a']);
+    fixture.detectChanges();
     for (const key of [
       'ArrowRight',
       'ArrowLeft',
@@ -378,5 +414,412 @@ describe('MemoryGraphCanvasComponent', () => {
     expect(
       fixture.nativeElement.querySelector('[role="alert"]'),
     ).not.toBeNull();
+  });
+  it('emits nodeEnter on Enter, falls back to subject order for coincident nodes, and shows hover tooltip', async () => {
+    const fixture = await create();
+    const host = fixture.nativeElement as HTMLElement;
+    const enters: string[] = [];
+    fixture.componentInstance.nodeEnter.subscribe((id) => enters.push(id));
+    fake.positions = () =>
+      new Map([
+        ['a', { x: 0, y: 0 }],
+        ['b', { x: 0, y: 0 }],
+      ]);
+    host.focus();
+    // First arrow focuses first in subject order ('a' Alpha) and announces it
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(
+      fake.calls.filter((call) => call.method === 'focus').pop()?.args[0],
+    ).toBe('a');
+    expect(
+      host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
+    ).toContain('Alpha, fact, core, 0 links');
+    // Coincident node: ArrowRight falls back to next in subject order ('b')
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+    expect(
+      fake.calls.filter((call) => call.method === 'focus').pop()?.args[0],
+    ).toBe('b');
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    expect(enters).toEqual(['b']);
+
+    // Hover tooltip shows subject, kind and tier as words
+    fake.emit('nodeHover', { id: 'a', x: 20, y: 30 });
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-tooltip"]')?.textContent,
+    ).toContain('Alpha — Fact · Core');
+    fake.emit('nodeHover', { id: null });
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-tooltip"]'),
+    ).toBeNull();
+  });
+  it('stops Escape propagation only when a selection is active and shifts controls when inspector is open', async () => {
+    const fixture = await create();
+    const host = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('inspectorOpen', true);
+    fixture.detectChanges();
+    const zoom = host.querySelector(
+      '[role="group"][aria-label="Zoom"]',
+    ) as HTMLElement;
+    expect(zoom.style.right).toMatch(/20(\.75)?rem/);
+
+    const escapeWithoutSelection = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    const stopSpy1 = jest.spyOn(escapeWithoutSelection, 'stopPropagation');
+    let clearsWithoutSelection = 0;
+    const sub = fixture.componentInstance.selectionClear.subscribe(
+      () => clearsWithoutSelection++,
+    );
+    host.dispatchEvent(escapeWithoutSelection);
+    sub.unsubscribe();
+    expect(stopSpy1).not.toHaveBeenCalled();
+    expect(escapeWithoutSelection.defaultPrevented).toBe(false);
+    expect(clearsWithoutSelection).toBe(0);
+
+    fixture.componentRef.setInput('selectedIds', ['a']);
+    fixture.detectChanges();
+    const escapeWithSelection = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    const stopSpy2 = jest.spyOn(escapeWithSelection, 'stopPropagation');
+    host.dispatchEvent(escapeWithSelection);
+    expect(stopSpy2).toHaveBeenCalled();
+    expect(escapeWithSelection.defaultPrevented).toBe(true);
+  });
+
+  it('hides legend when showLegend is false and avoids copying positions on viewportChange or when minimap is hidden', async () => {
+    const fixture = await create();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(
+      host.querySelector('[data-testid="memory-graph-legend"]'),
+    ).toBeTruthy();
+
+    fixture.componentRef.setInput('showLegend', false);
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-legend"]'),
+    ).toBeNull();
+
+    // With minimap visible, viewportChange only calls viewport(), not positions()
+    const posBefore = fake.calls.filter((c) => c.method === 'positions').length;
+    const vpBefore = fake.calls.filter((c) => c.method === 'viewport').length;
+    fake.emit('viewportChange', undefined);
+    expect(fake.calls.filter((c) => c.method === 'positions').length).toBe(
+      posBefore,
+    );
+    expect(fake.calls.filter((c) => c.method === 'viewport').length).toBe(
+      vpBefore + 1,
+    );
+
+    // With minimap hidden, neither positions() nor viewport() is called
+    fixture.componentRef.setInput('showMinimap', false);
+    fixture.detectChanges();
+    const posHiddenBefore = fake.calls.filter(
+      (c) => c.method === 'positions',
+    ).length;
+    const vpHiddenBefore = fake.calls.filter(
+      (c) => c.method === 'viewport',
+    ).length;
+    fake.emit('viewportChange', undefined);
+    fake.emit('layoutState', { running: false });
+    expect(fake.calls.filter((c) => c.method === 'positions').length).toBe(
+      posHiddenBefore,
+    );
+    expect(fake.calls.filter((c) => c.method === 'viewport').length).toBe(
+      vpHiddenBefore,
+    );
+  });
+
+  it('uses opaque surface-2 overlays, reserves right clearance for legend, and keeps 12px zoom inset', async () => {
+    const fixture = await create();
+    const host = fixture.nativeElement as HTMLElement;
+
+    const rendererHost = host.querySelector('.z-0') as HTMLElement;
+    expect(rendererHost).toBeTruthy();
+
+    const legend = host.querySelector(
+      '[data-testid="memory-graph-legend"]',
+    ) as HTMLElement;
+    expect(legend.className).toContain('bg-surface-2');
+    expect(legend.className).not.toContain('bg-surface-2/90');
+    expect(fixture.componentInstance['legendMaxWidth']()).toBe(
+      'calc(100% - 15.75rem)',
+    );
+
+    const minimapSvg = host.querySelector(
+      'ptah-graph-minimap svg',
+    ) as SVGElement;
+    expect(minimapSvg.getAttribute('class')).toContain('bg-surface-2');
+    expect(minimapSvg.getAttribute('class')).not.toContain('bg-surface-2/90');
+
+    const zoomGroup = host.querySelector(
+      '[role="group"][aria-label="Zoom"]',
+    ) as HTMLElement;
+    expect(zoomGroup.className).toContain('bg-surface-2');
+    expect(zoomGroup.className).toContain('bottom-3');
+    expect(zoomGroup.style.right).toBe('0.75rem');
+
+    fixture.componentRef.setInput('showMinimap', false);
+    fixture.componentRef.setInput('inspectorOpen', true);
+    fixture.detectChanges();
+    expect(fixture.componentInstance['legendMaxWidth']()).toBe(
+      'calc(100% - 25.25rem)',
+    );
+  });
+
+  it('does not re-run setModel when toggling showMinimap or inspectorOpen', async () => {
+    const fixture = await create();
+    const setModelCount = () =>
+      fake.calls.filter((call) => call.method === 'setModel').length;
+    const before = setModelCount();
+
+    fixture.componentRef.setInput('showMinimap', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('inspectorOpen', true);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('showMinimap', true);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('inspectorOpen', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('frozen', true);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('showLabels', true);
+    fixture.detectChanges();
+
+    expect(setModelCount()).toBe(before);
+    expect(
+      fake.calls.filter((call) => call.method === 'setFrozen').pop()?.args[0],
+    ).toBe(true);
+    expect(
+      fake.calls.filter((call) => call.method === 'setLabelsVisible').pop()
+        ?.args[0],
+    ).toBe(true);
+  });
+
+  it('visits all 5 isolated nodes via N and Shift+N and documents the shortcut in help text', async () => {
+    const makeNode = (id: string) => ({
+      id,
+      label: id,
+      color: '#fff',
+      size: 5,
+      cluster: id,
+      pinned: false,
+      core: false,
+      wire: {
+        id,
+        subject: id,
+        preview: '',
+        tier: 'core' as const,
+        kind: 'fact' as const,
+        salience: 1,
+        hits: 0,
+        pinned: false,
+        sessionId: null,
+        workspaceRoot: null,
+        createdAt: 0,
+        lastUsedAt: 0,
+      },
+    });
+    const fiveModel: GraphModel = {
+      nodes: ['A', 'B', 'C', 'D', 'E'].map(makeNode),
+      edges: [],
+      clusters: ['A', 'B', 'C', 'D', 'E'],
+    };
+    fake.positions = () =>
+      new Map([
+        ['A', { x: 1, y: 0 }],
+        ['B', { x: 9, y: 7 }],
+        ['C', { x: 1, y: 9 }],
+        ['D', { x: 7, y: 3 }],
+        ['E', { x: 10, y: 9 }],
+      ]);
+    const fixture = await create();
+    fixture.componentRef.setInput('model', fiveModel);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(
+      host.querySelector('#memory-graph-keyboard-help')?.textContent,
+    ).toContain('N or Shift N');
+
+    host.focus();
+    const visitedForward: unknown[] = [];
+    for (let i = 0; i < 5; i++) {
+      host.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'n', bubbles: true }),
+      );
+      visitedForward.push(
+        fake.calls.filter((call) => call.method === 'focus').pop()?.args[0],
+      );
+    }
+    expect(visitedForward).toEqual(['A', 'B', 'C', 'D', 'E']);
+
+    const visitedBackward: unknown[] = [];
+    for (let i = 0; i < 5; i++) {
+      host.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'N',
+          shiftKey: true,
+          bubbles: true,
+        }),
+      );
+      visitedBackward.push(
+        fake.calls.filter((call) => call.method === 'focus').pop()?.args[0],
+      );
+    }
+    expect(visitedBackward).toEqual(['D', 'C', 'B', 'A', 'E']);
+  });
+
+  it('exposes the active cluster or session group as text in the tooltip and live region', async () => {
+    const groupedModel: GraphModel = {
+      nodes: [
+        {
+          ...model.nodes[0],
+          cluster: 's1',
+          color: '#112233',
+          wire: { ...model.nodes[0].wire, sessionId: 's1' },
+        },
+        {
+          ...model.nodes[1],
+          cluster: 's1',
+          color: '#112233',
+          wire: { ...model.nodes[1].wire, subject: 'Beta', sessionId: 's1' },
+        },
+      ],
+      edges: [],
+      clusters: ['s1'],
+    };
+    const fixture = await create();
+    fixture.componentRef.setInput('model', groupedModel);
+    fixture.componentRef.setInput('colorBy', 'cluster');
+    fixture.componentRef.setInput('mode', 'clusters');
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+
+    expect(fixture.componentInstance['legendColors']()).toEqual([
+      { label: 's1', color: '#112233' },
+    ]);
+
+    fake.emit('nodeHover', { id: 'a', x: 20, y: 30 });
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-tooltip"]')?.textContent,
+    ).toContain('Cluster: s1');
+
+    host.focus();
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'n', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
+    ).toContain('Cluster: s1');
+
+    fixture.componentRef.setInput('colorBy', 'session');
+    fixture.componentRef.setInput('mode', 'nodes');
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-tooltip"]')?.textContent,
+    ).toContain('Session: s1');
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'n', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[data-testid="memory-graph-live"]')?.textContent,
+    ).toContain('Session: s1');
+  });
+
+  it('calls setModel once on first draw, updates minimap positions during running layout viewportChange, and uses focus token ring', async () => {
+    await create();
+    expect(fake.calls.filter((c) => c.method === 'setModel')).toHaveLength(1);
+
+    // While layout is running, viewportChange (e.g. fullscreen resize) refreshes positions too
+    fake.emit('layoutState', { running: true });
+    const posRunningBefore = fake.calls.filter(
+      (c) => c.method === 'positions',
+    ).length;
+    const vpRunningBefore = fake.calls.filter(
+      (c) => c.method === 'viewport',
+    ).length;
+    fake.emit('viewportChange', undefined);
+    expect(
+      fake.calls.filter((c) => c.method === 'positions').length,
+    ).toBeGreaterThan(posRunningBefore);
+    expect(
+      fake.calls.filter((c) => c.method === 'viewport').length,
+    ).toBeGreaterThan(vpRunningBefore);
+
+    // Once layout stops, viewportChange no longer copies positions
+    fake.emit('layoutState', { running: false });
+    const posIdleBefore = fake.calls.filter(
+      (c) => c.method === 'positions',
+    ).length;
+    fake.emit('viewportChange', undefined);
+    expect(fake.calls.filter((c) => c.method === 'positions').length).toBe(
+      posIdleBefore,
+    );
+
+    // Host component styles define :host:focus-visible with --ptah-focus-ring-color
+    expect(GRAPH_CANVAS_HOST_STYLE).toMatch(
+      /:host:focus-visible[\s\S]*--ptah-focus-ring-width[\s\S]*--ptah-focus-ring-color[\s\S]*outline-offset:\s*-3px/,
+    );
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: GRAPH_RENDERER_FACTORY,
+          useValue: () => Promise.resolve(fake),
+        },
+      ],
+    });
+    TestBed.overrideComponent(MemoryGraphCanvasComponent, {
+      set: { styles: [GRAPH_CANVAS_HOST_STYLE] },
+    });
+    const styledFixture = await create();
+    const styledHost = styledFixture.nativeElement as HTMLElement;
+    expect(getComputedStyle(styledHost).outlineOffset).toBe('-3px');
+  });
+
+  it('keeps the hover tooltip inside the pane near the right and bottom edges', async () => {
+    const width = jest
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockReturnValue(200);
+    const height = jest
+      .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+      .mockReturnValue(30);
+    try {
+      const fixture = await create();
+      const host = fixture.nativeElement as HTMLElement;
+      Object.defineProperty(host, 'clientWidth', { value: 800 });
+      Object.defineProperty(host, 'clientHeight', { value: 500 });
+      const place = (x: number, y: number): [string, string] => {
+        fake.emit('nodeHover', { id: 'a', x, y });
+        fixture.detectChanges();
+        fixture.detectChanges();
+        const tooltip = host.querySelector(
+          '[data-testid="memory-graph-tooltip"]',
+        ) as HTMLElement;
+        return [tooltip.style.left, tooltip.style.top];
+      };
+
+      expect(place(790, 490)).toEqual(['588px', '458px']);
+      expect(place(100, 100)).toEqual(['112px', '118px']);
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+    }
   });
 });

@@ -91,9 +91,10 @@ export interface BotSessionHostDependencies {
     'register'
   >;
   readonly sessionEndEvents?: Pick<SessionEndCallbackRegistry, 'register'>;
-  readonly turnStateRegistry?: Pick<
+  /** Required: a dispatched run settles only on an end the registry recorded. */
+  readonly turnStateRegistry: Pick<
     SessionTurnStateRegistry,
-    'get' | 'generatingSessions' | 'onGeneratingChange' | 'turnEndSequence'
+    'get' | 'generatingSessions' | 'onGeneratingChange' | 'lastTurnEnd'
   >;
   /**
    * `onBotTurnDispatched` is optional: without it no turn is bound to a run,
@@ -130,13 +131,18 @@ interface TurnRunBinding {
   /** Turn-end sequence at dispatch; the run's own turn end is newer. */
   turnEndFloor: number;
   /**
-   * The stream reported at dispatch that the previous turn's interrupt
-   * retirement was still to be drained, so the next turn end is that turn's.
-   * Cleared by that end, or when this run's turn starts generating (the
-   * stream drains a retirement before any later SDK message).
+   * Prompt id of the interrupted previous turn whose retirement the stream
+   * reported as still to be drained at dispatch. The end that retires that
+   * prompt is the previous turn's and does not settle this run; any other end
+   * does, so a retirement that is abandoned instead of drained cannot strand
+   * the run. Cleared by that end.
    */
-  skipPreviousEnd: boolean;
+  previousRetirementId: string | null;
 }
+
+type TurnEndMark = NonNullable<
+  ReturnType<SessionTurnStateRegistry['lastTurnEnd']>
+>;
 
 interface PendingRetirementEntry {
   readonly retirementId: string;
@@ -487,7 +493,7 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
   }
 
   isTurnActive(sessionId: string): boolean {
-    if (this.deps.turnStateRegistry?.get(sessionId)?.phase === 'generating') {
+    if (this.deps.turnStateRegistry.get(sessionId)?.phase === 'generating') {
       return true;
     }
     const record = this.deps.sessionLifecycle?.find(sessionId);
@@ -663,13 +669,12 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
       this.upstreamUnsubscribers.push(unsub);
     }
 
-    if (this.deps.turnStateRegistry) {
-      for (const entry of this.deps.turnStateRegistry.generatingSessions()) {
-        this.knownGeneratingIds.add(entry.sessionId);
-      }
-      const unsub = this.deps.turnStateRegistry.onGeneratingChange(() => {
+    for (const entry of this.deps.turnStateRegistry.generatingSessions()) {
+      this.knownGeneratingIds.add(entry.sessionId);
+    }
+    const unsubGenerating = this.deps.turnStateRegistry.onGeneratingChange(
+      () => {
         const registry = this.deps.turnStateRegistry;
-        if (!registry) return;
         const currentGenerating = new Set(
           registry.generatingSessions().map((s) => s.sessionId),
         );
@@ -682,14 +687,11 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
           }
         }
         for (const id of currentGenerating) {
-          if (!this.knownGeneratingIds.has(id)) {
-            this.noteTurnGenerating(id);
-          }
           this.knownGeneratingIds.add(id);
         }
-      });
-      this.upstreamUnsubscribers.push(unsub);
-    }
+      },
+    );
+    this.upstreamUnsubscribers.push(unsubGenerating);
 
     const lifecycle = this.deps.sessionLifecycle;
     if (lifecycle?.onBotTurnDispatched) {
@@ -790,8 +792,9 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
    * Binds the run of an admitted bot turn to its session at the moment the
    * stream hands the turn to the SDK. A binding left by a turn that ended
    * without a terminal state is replaced, so it cannot take this turn's settle.
-   * The binding records the turn-end sequence at dispatch, and whether the
-   * previous turn is still open, so only this turn's own end settles the run.
+   * The binding records the turn-end sequence at dispatch, and the prompt id
+   * of a previous turn whose retirement is still to be drained, so only this
+   * turn's own end settles the run.
    */
   private bindDispatchedRun(dispatch: BotTurnDispatch): void {
     const keys = [
@@ -809,8 +812,8 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     }
     const binding: TurnRunBinding = {
       runId: dispatch.botRunId,
-      turnEndFloor: this.turnEndSequence(keys),
-      skipPreviousEnd: dispatch.previousEndPending,
+      turnEndFloor: this.lastTurnEnd(keys)?.sequence ?? 0,
+      previousRetirementId: dispatch.previousEndRetirementId,
     };
     for (const key of keys) {
       setCapped(this.turnRunBySession, key, binding);
@@ -842,8 +845,11 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
    *
    * - A terminal state with no newer turn end since dispatch is a snapshot
    *   re-commit of the previous phase; it carries no run id.
-   * - The first turn end while the previous turn's end was pending at
-   *   dispatch is that turn's; it carries no run id and keeps the binding.
+   * - The end that retires the previous turn's prompt, pending at dispatch,
+   *   is that turn's; it carries no run id and keeps the binding.
+   * - An end the stream could not attribute (a result without a message id
+   *   while the interrupted turn's result was owed) carries no run id and
+   *   keeps the binding until the run's own end or the session end.
    * - A settle with no bound run carries no run id.
    */
   private takeTurnRun(
@@ -852,15 +858,20 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
   ): string | undefined {
     const binding = this.turnRunBySession.get(sessionId);
     if (binding === undefined) return undefined;
-    const turnEnd = this.turnEndSequence([sessionId, tabId]);
-    if (this.deps.turnStateRegistry && turnEnd <= binding.turnEndFloor) {
+    const turnEnd = this.lastTurnEnd([sessionId, tabId]);
+    if (turnEnd === undefined || turnEnd.sequence <= binding.turnEndFloor) {
       return undefined;
     }
-    if (binding.skipPreviousEnd) {
-      binding.skipPreviousEnd = false;
-      binding.turnEndFloor = Math.max(binding.turnEndFloor, turnEnd);
+    const retiresPrevious =
+      binding.previousRetirementId !== null &&
+      turnEnd.clientMessageId === binding.previousRetirementId;
+    if (retiresPrevious || turnEnd.unattributed) {
+      if (retiresPrevious) binding.previousRetirementId = null;
+      binding.turnEndFloor = Math.max(binding.turnEndFloor, turnEnd.sequence);
       this.deps.logger.debug(
-        '[BotSessionHostAdapter] Turn end of the previous turn skipped for the dispatched run',
+        retiresPrevious
+          ? '[BotSessionHostAdapter] Turn end of the previous turn skipped for the dispatched run'
+          : '[BotSessionHostAdapter] Unattributed turn end keeps the dispatched run bound',
         { sessionId, runId: binding.runId },
       );
       return undefined;
@@ -869,26 +880,17 @@ export class BotSessionHostAdapter implements BotSessionHostPort {
     return binding.runId;
   }
 
-  /**
-   * The session entered `generating` after a dispatch: the run's own turn
-   * started, so no end of the previous turn can still come before it.
-   */
-  private noteTurnGenerating(sessionId: string): void {
-    const binding = this.turnRunBySession.get(sessionId);
-    if (binding?.skipPreviousEnd) {
-      binding.skipPreviousEnd = false;
-    }
-  }
-
-  /** Highest turn-end sequence the registry reports for any of `keys`. */
-  private turnEndSequence(keys: readonly (string | undefined)[]): number {
+  /** The newest real turn end the registry reports for any of `keys`. */
+  private lastTurnEnd(
+    keys: readonly (string | undefined)[],
+  ): TurnEndMark | undefined {
     const registry = this.deps.turnStateRegistry;
-    if (!registry) return 0;
-    let sequence = 0;
+    let newest: TurnEndMark | undefined;
     for (const key of keys) {
-      if (key) sequence = Math.max(sequence, registry.turnEndSequence(key));
+      const mark = key ? registry.lastTurnEnd(key) : undefined;
+      if (mark && mark.sequence > (newest?.sequence ?? 0)) newest = mark;
     }
-    return sequence;
+    return newest;
   }
 
   /** Drops the bound run of a session that ended. */
