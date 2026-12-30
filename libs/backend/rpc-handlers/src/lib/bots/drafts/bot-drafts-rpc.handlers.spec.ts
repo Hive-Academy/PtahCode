@@ -248,6 +248,21 @@ describe('BotDraftsRpcHandlers', () => {
     expect(err).toMatchObject({ errorCode: 'DESKTOP_CONTROL_ACTIVE' });
   });
 
+  it('reports a draft limit on renew as DRAFT_LIMIT', async () => {
+    const { call, service } = setup();
+    service.renew.mockRejectedValueOnce(new BotDraftError('DRAFT_LIMIT'));
+
+    const err = await runWithRpcSource(DESKTOP_SOURCE, () =>
+      call('bots:draft-renew', { draftId: DRAFT_ID }),
+    ).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(RpcUserError);
+    expect(err).toMatchObject({
+      errorCode: 'DRAFT_LIMIT',
+      message: 'Ask the user to review or reject the open drafts first.',
+    });
+  });
+
   it('rejects invalid params with INVALID_PARAMS without calling the service', async () => {
     const { call, resolveService } = setup();
 

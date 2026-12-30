@@ -120,6 +120,8 @@ export const RPC_USER_ERROR_CODES = [
   'DRAFT_EXPIRED',
   /** The agent changed the draft after the user opened it. */
   'DRAFT_CHANGED',
+  /** Too many open drafts or revisions; the user must decide open drafts first. */
+  'DRAFT_LIMIT',
   /** A bot with this name already exists in the scope. */
   'DUPLICATE_NAME',
   /** The bot changed after the draft was made. */
