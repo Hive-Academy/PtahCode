@@ -509,8 +509,7 @@ export async function containsOpenFolder(
         registeredFolders.map(async (open) => {
           const openNamed = path.resolve(open);
           return resolveCandidate(openNamed, fsApi, false).catch(
-            // degradation-audit: reported - the name of the open folder is
-            // still compared below.
+            // Not fatal: the name of the open folder is compared below.
             () => openNamed,
           );
         }),
